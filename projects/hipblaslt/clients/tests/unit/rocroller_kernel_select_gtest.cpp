@@ -6,6 +6,7 @@
 // The relative include avoids shadowing the clients' utility.hpp with the
 // library's internal header of the same name.
 
+#include "../../../library/src/amd_detail/rocblaslt/src/include/rocroller_buffer_limit.hpp"
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocroller_kernel_fields.hpp"
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocroller_kernel_select.hpp"
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocroller_selected.hpp"
@@ -79,6 +80,13 @@ namespace
     constexpr RocRollerSelectedTile t64sk{64, 64, 128, false, true, false, false, 2};
     constexpr RocRollerSelectedTile t256{256, 256, 128, false, false, false, false, 2};
     constexpr RocRollerSelectedTile t48{48, 48, 128, false, false, false, false, 2};
+
+    // The tile as recorded in unbuildable_configs.def.
+    RocRollerSelectedTile unbuildable(RocRollerSelectedTile tile)
+    {
+        tile.unbuildable = true;
+        return tile;
+    }
 
     auto always = [](size_t) { return true; };
     auto never  = [](size_t) { return false; };
@@ -335,12 +343,13 @@ TEST(HostUnitRocRollerKernelSelect, smoke_FourGiBOperandExceedsTheBuffer)
         HIP_R_4F_E2M1, HIP_R_4F_E2M1, HIP_R_16F, HIP_R_16F, 1, 1, size_t(1) << 32));
     EXPECT_TRUE(rocRollerOperandExceeds4GiB(
         HIP_R_4F_E2M1, HIP_R_4F_E2M1, HIP_R_16F, HIP_R_16F, 1, 1, size_t(1) << 33));
-    // FP6 rounds up to a byte. 5726623060 elements is 4 GiB - 1 byte; the next
-    // element is 4 GiB.
+    // FP6 is 6 bits, four values in 3 bytes. 5726623060 values are 4 GiB - 1
+    // byte. The next multiple of 4, 5726623064, is 4 GiB + 2 bytes. A count
+    // that is not a multiple of 4 is not a packed FP6 buffer.
     EXPECT_FALSE(rocRollerOperandExceeds4GiB(
         HIP_R_6F_E2M3, HIP_R_6F_E2M3, HIP_R_16F, HIP_R_16F, 1, 1, 5726623060u));
     EXPECT_TRUE(rocRollerOperandExceeds4GiB(
-        HIP_R_6F_E2M3, HIP_R_6F_E2M3, HIP_R_16F, HIP_R_16F, 1, 1, 5726623061u));
+        HIP_R_6F_E2M3, HIP_R_6F_E2M3, HIP_R_16F, HIP_R_16F, 1, 1, size_t(5726623064ull)));
 }
 
 TEST(HostUnitRocRollerKernelSelect, smoke_KernelFieldsReadTheSolution)
@@ -574,8 +583,9 @@ TEST(HostUnitRocRollerKernelSelect, smoke_SelectionProblemAppliesUniformSummatio
 #ifndef _WIN32
 // rocroller_pick_without_kernel_no_solution. The ranker reads device 0, the
 // same call the heuristic makes. 1024x4096x512 TN bf6 x bf8, block-scaled,
-// is the yaml problem. On gfx950 its first tile is 128x128x128. With no
-// kernel for that tile the walk stops there.
+// is the yaml problem. On gfx950 its first tile is 128x128x128, and that tile
+// is in the unbuildable record, so the walk passes over it. The walk stops at
+// the first tile that is not recorded and has no checked-in kernel.
 TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
 {
     int device = 0;
@@ -607,15 +617,94 @@ TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
     EXPECT_EQ(tiles.front().m, 128);
     EXPECT_EQ(tiles.front().n, 128);
     EXPECT_EQ(tiles.front().k, 128);
+    EXPECT_TRUE(tiles.front().unbuildable);
+
+    size_t firstOpen = 0;
+    while(firstOpen < tiles.size() && tiles[firstOpen].unbuildable)
+        ++firstOpen;
+    ASSERT_LT(firstOpen, tiles.size());
+    EXPECT_GT(firstOpen, 0u);
 
     const auto walked = walkRocRollerTiles(
         tiles, prob.m, prob.n, prob.k, {}, -1, always, never);
     EXPECT_TRUE(walked.picks.empty());
     EXPECT_EQ(walked.stop, RocRollerWalkStop::NoKernel);
-    EXPECT_EQ(walked.stopTile, 0u);
+    EXPECT_EQ(walked.stopTile, firstOpen);
 
     int bias = 1;
     prob.bias = &bias;
     EXPECT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_invalid_value);
 }
+
+// The ranker copies the checked-in record onto the tile. TN FP8 x FP8, bf16
+// out, 96x32x2816 ranks 16x16x256 first, and that row is recorded.
+TEST(HostUnitRocRollerKernelSelect, smoke_RankerMarksARecordedTileUnbuildable)
+{
+    int device = 0;
+    if(hipGetDevice(&device) != hipSuccess)
+        GTEST_SKIP() << "the ranker reads a HIP device";
+    hipDeviceProp_t props{};
+    ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+    if(std::string(props.gcnArchName).find("gfx950") == std::string::npos)
+        GTEST_SKIP() << "the recorded tile is the gfx950 rank";
+
+    RocblasltContractionProblem prob{};
+    prob.trans_a      = HIPBLAS_OP_T;
+    prob.trans_b      = HIPBLAS_OP_N;
+    prob.m            = 96;
+    prob.n            = 32;
+    prob.k            = 2816;
+    prob.batch_count  = 1;
+    prob.a_type       = HIP_R_8F_E4M3;
+    prob.b_type       = HIP_R_8F_E4M3;
+    prob.c_type       = HIP_R_16BF;
+    prob.d_type       = HIP_R_16BF;
+    prob.compute_type = rocblaslt_compute_f32;
+    prob.scaleAType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+    prob.scaleBType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+
+    std::vector<RocRollerSelectedTile> tiles;
+    ASSERT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_success);
+    ASSERT_FALSE(tiles.empty());
+    EXPECT_EQ(tiles.front().m, 16);
+    EXPECT_EQ(tiles.front().n, 16);
+    EXPECT_EQ(tiles.front().k, 256);
+    EXPECT_TRUE(tiles.front().unbuildable);
+}
 #endif
+
+// rocRoller passes over a tile it fails to build, so the walk passes over a
+// recorded one and keeps the kernel of the next tile.
+TEST(HostUnitRocRollerKernelSelect, smoke_PassesOverAnUnbuildableTile)
+{
+    const auto r = walk({unbuildable(t256), t16}, {k16});
+    EXPECT_EQ(r.picks, (std::vector<size_t>{0}));
+    EXPECT_EQ(r.stop, RocRollerWalkStop::Exhausted);
+}
+
+// rocRoller never runs a configuration it fails to build, so a checked-in
+// kernel for a recorded tile is passed over too.
+TEST(HostUnitRocRollerKernelSelect, smoke_AnUnbuildableTileIsPassedOverEvenWithAKernel)
+{
+    const auto r = walk({unbuildable(t16), t32}, {k16, k32}, 1);
+    EXPECT_EQ(r.picks, (std::vector<size_t>{1}));
+}
+
+// A tile that is neither recorded nor checked in still ends the walk, after
+// the recorded tiles before it.
+TEST(HostUnitRocRollerKernelSelect, smoke_AnUnrecordedTileWithoutAKernelStillStops)
+{
+    const auto r = walk({unbuildable(t32), t256, t16}, {k16});
+    EXPECT_TRUE(r.picks.empty());
+    EXPECT_EQ(r.stop, RocRollerWalkStop::NoKernel);
+    EXPECT_EQ(r.stopTile, 1u);
+}
+
+// A recorded tile keeps nothing, so it does not count toward the request.
+TEST(HostUnitRocRollerKernelSelect, smoke_AnUnbuildableTileDoesNotCountTowardTheRequest)
+{
+    const auto r = walk({unbuildable(t256), t32, t16}, {k16, k32}, 1);
+    EXPECT_EQ(r.picks, (std::vector<size_t>{1}));
+    EXPECT_EQ(r.stop, RocRollerWalkStop::CountReached);
+    EXPECT_EQ(r.stopTile, 2u);
+}
