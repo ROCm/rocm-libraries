@@ -10786,7 +10786,9 @@ TEST(TestFlydslSdpaRdnaBiasDeclineLog, SizesAKeyStridedSliceThroughItsKeyStride)
 
 TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
 {
-    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(nullptr, 42, 1, 8, 128, 128, DataType::HALF),
+    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(
+                  nullptr, 42, 1, 8, 128, 128, DataType::HALF,
+                  flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD),
               "bias tensor (uid 42) is not in the graph");
 }
 

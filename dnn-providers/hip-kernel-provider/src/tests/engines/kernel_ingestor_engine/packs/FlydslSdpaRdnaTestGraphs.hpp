@@ -244,10 +244,6 @@ struct SdpaGraphSpec
     std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> outputDataType;
     /// Q's head-dim stride, when it should not be 1.
     std::optional<int64_t> queryHeadDimStride;
-    /// Independent batch pitches for Q/K/V strided views.
-    std::optional<int64_t> queryBatchStride;
-    std::optional<int64_t> keyBatchStride;
-    std::optional<int64_t> valueBatchStride;
     /// Q's and K's sequence strides, when they should not be the layout's (a padded row pitch).
     std::optional<int64_t> querySequenceStride;
     std::optional<int64_t> keySequenceStride;
@@ -1289,10 +1285,6 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
 
     auto qStrides = spec.packedQkv ? sdpaPackedQkvStrides(spec)
                                    : sdpaStrides(spec.layout, spec.heads, qStrideSeq, spec.headDim);
-    if(spec.queryBatchStride.has_value())
-    {
-        qStrides[0] = *spec.queryBatchStride;
-    }
     if(spec.queryHeadDimStride.has_value())
     {
         qStrides[3] = *spec.queryHeadDimStride;
