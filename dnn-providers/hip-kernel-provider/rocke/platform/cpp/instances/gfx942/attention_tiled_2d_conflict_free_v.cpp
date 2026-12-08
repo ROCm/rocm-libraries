@@ -77,10 +77,12 @@ static rocke_value_t* rocke__max_seq_prefix_len(rocke_gfx942_attn2d_build_ctx_t*
     if(ctx->max_seq_prefix_len_v != NULL)
         return ctx->max_seq_prefix_len_v;
     int bm1_div_nqk = (ctx->BLOCK_M - 1) / ctx->NQK;
-    rocke_value_t* msp_raw = b ? rocke_b_add(b,
-                                             rocke_b_add(b, ctx->context_len, ctx->qb_start_pos),
-                                             rocke_b_const_i32(b, bm1_div_nqk + 1))
-                               : NULL;
+    rocke_value_t* msp_raw = NULL;
+    if(b)
+    {
+        rocke_value_t* q_block_pos = rocke_b_add(b, ctx->context_len, ctx->qb_start_pos);
+        msp_raw = rocke_b_add(b, q_block_pos, rocke_b_const_i32(b, bm1_div_nqk + 1));
+    }
     return rocke_b_select(b, rocke_b_cmp_lt(b, msp_raw, ctx->seq_len), msp_raw, ctx->seq_len);
 }
 
