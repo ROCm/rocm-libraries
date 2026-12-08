@@ -697,7 +697,7 @@ class FmhaFwdSplitKVKernel:
     @property
     def template(self) -> str:
         assert self.F_pipeline.F_lse == "t"
-        return target_ids_prologue(self.F_arch) + FMHA_FWD_KERNEL_HEADER + FMHA_FWD_SPLITKV_KERNEL_BODY.format(
+        return FMHA_FWD_KERNEL_HEADER + FMHA_FWD_SPLITKV_KERNEL_BODY.format(
             F_idx=self.F_idx,
             F_arch=self.F_arch,
             F_hdim=self.F_hdim,
@@ -778,7 +778,7 @@ class FmhaFwdSplitKVCombineKernel:
 
     @property
     def template(self) -> str:
-        return target_ids_prologue(self.F_arch) + FMHA_FWD_KERNEL_HEADER + FMHA_FWD_SPLITKV_COMBINE_KERNEL_BODY.format(
+        return FMHA_FWD_KERNEL_HEADER + FMHA_FWD_SPLITKV_COMBINE_KERNEL_BODY.format(
             F_idx=self.F_idx,
             F_arch=self.F_arch,
             F_hdim=self.F_hdim,
@@ -1247,9 +1247,11 @@ def get_fwd_splitkv_combine_blobs(
 
 
 def write_single_kernel(
-    kernel: Union[FmhaFwdSplitKVKernel, FmhaFwdSplitKVCombineKernel], autogen_dir: Path
+    kernel: Union[FmhaFwdSplitKVKernel, FmhaFwdSplitKVCombineKernel],
+    autogen_dir: Path,
+    prologue: str = "",
 ) -> None:
-    update_file(autogen_dir / kernel.filename, kernel.template)
+    update_file(autogen_dir / kernel.filename, prologue + kernel.template)
 
 
 def write_fwd_splitkv_api(api_pool: FmhaFwdSplitKVApiPool, autogen_dir: Path) -> None:
@@ -1306,12 +1308,14 @@ def write_blobs(
         targets, filter_list[0], receipt, optdim_list
     )
     for kernel in combine_kernels:
-        write_single_kernel(kernel, output_dir)
+        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
+        write_single_kernel(kernel, output_dir, prologue)
     kernels = get_fwd_splitkv_blobs(
         targets, filter_list[1], receipt, mask_impl, optdim_list
     )
     for kernel in kernels:
-        write_single_kernel(kernel, output_dir)
+        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
+        write_single_kernel(kernel, output_dir, prologue)
 
     api_pool = FmhaFwdSplitKVApiPool(mask_impl)
     for kernel in kernels:

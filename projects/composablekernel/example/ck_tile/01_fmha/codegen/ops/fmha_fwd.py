@@ -954,10 +954,9 @@ class FmhaFwdKernel:
 
     def render(self) -> str:
         is_packgqa = self.F_pipeline.F_packgqa == "t"
-        body = target_ids_prologue(self.F_arch) + type(self)._get_kernel_header(
-            self.F_pipeline.tag
-        )
-        body += type(self)._KERNEL_BODY_TEMPLATE.format(
+        body = type(self)._get_kernel_header(self.F_pipeline.tag) + type(
+            self
+        )._KERNEL_BODY_TEMPLATE.format(
             F_kname=self.name,
             F_arch=self.F_arch,
             F_hdim=self.F_hdim,
@@ -3360,8 +3359,10 @@ def get_fwd_blobs(
     return (api_pool, gen)
 
 
-def write_single_fwd_kernel(kernel: FmhaFwdKernel, autogen_dir: Path) -> None:
-    update_file(autogen_dir / kernel.filename, kernel.render())
+def write_single_fwd_kernel(
+    kernel: FmhaFwdKernel, autogen_dir: Path, prologue: str = ""
+) -> None:
+    update_file(autogen_dir / kernel.filename, prologue + kernel.render())
 
 
 def write_fwd_api(
@@ -3398,7 +3399,8 @@ def write_blobs(
         targets, kernel_filter, receipt, optdim_list, mask_impl
     )
     for kernel in kernels:
-        write_single_fwd_kernel(kernel, output_dir)
+        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
+        write_single_fwd_kernel(kernel, output_dir, prologue)
     write_fwd_api(api_pool, output_dir)
 
 

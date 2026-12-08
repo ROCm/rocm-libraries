@@ -406,7 +406,7 @@ class FmhaBwdDQDKDVKernel:
 
     @property
     def template(self) -> str:
-        return target_ids_prologue(self.F_arch) + FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DQ_DK_DV_KERNEL_BODY.format(
+        return FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DQ_DK_DV_KERNEL_BODY.format(
             F_kname=self.name,
             F_idx=self.F_idx,
             F_arch=self.F_arch,
@@ -737,7 +737,7 @@ class FmhaBwdOGradDotOKernel:
 
     @property
     def template(self) -> str:
-        return target_ids_prologue(self.F_arch) + FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DOT_DO_O_KERNEL_BODY.format(
+        return FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DOT_DO_O_KERNEL_BODY.format(
             F_kname=self.name,
             F_idx=self.F_idx,
             F_arch=self.F_arch,
@@ -864,7 +864,7 @@ class FmhaBwdConvertQGradKernel:
 
     @property
     def template(self) -> str:
-        return target_ids_prologue(self.F_arch) + FMHA_BWD_KERNEL_HEADER + FMHA_BWD_CONVERT_DQ_KERNEL_BODY.format(
+        return FMHA_BWD_KERNEL_HEADER + FMHA_BWD_CONVERT_DQ_KERNEL_BODY.format(
             F_kname=self.name,
             F_idx=self.F_idx,
             F_arch=self.F_arch,
@@ -1379,12 +1379,9 @@ def write_blobs(
         targets, filter_list, receipt, mask_impl, optdim_list
     )
     update_file(output_dir / FMHA_BWD_API_FILENAME, api_pool.api)
-    for k in kernels_dot_do_o:
-        update_file(output_dir / k.filename, k.template)
-    for k in kernels_convert_dq:
-        update_file(output_dir / k.filename, k.template)
-    for k in kernels_dq_dk_dv:
-        update_file(output_dir / k.filename, k.template)
+    for k in (*kernels_dot_do_o, *kernels_convert_dq, *kernels_dq_dk_dv):
+        prologue = target_ids_prologue(k.F_arch, targets, get_factory)
+        update_file(output_dir / k.filename, prologue + k.template)
 
 
 def list_blobs(
