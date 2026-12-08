@@ -572,23 +572,6 @@ ORIGAMI_EXPORT double compute_parallel_reduction_latency(const problem_t& proble
                                           const context_t& context);
 
 /**
- * @brief Measured correction factor for odd MIWaveTile MXFP8 subtile kernels on gfx950.
- *
- * compute_total_latency multiplies its result by this factor. It is 1 for every kernel whose
- * MFMA tile counts per wave are both even, for every other architecture and data type, and for
- * every odd combination that is not in the table (@see gemm.cpp for the table and its source).
- * Exactly one table entry applies to a kernel; entries are never multiplied together.
- *
- * @param problem Problem description (data types, MX block sizes)
- * @param hardware Hardware characteristics (@see origami::hardware_t)
- * @param config Kernel configuration
- * @return double Factor on the total latency (1.0 = no correction).
- */
-ORIGAMI_EXPORT double odd_wave_tile_calibration(const problem_t& problem,
-                                                const hardware_t& hardware,
-                                                const config_t& config);
-
-/**
  * @brief Compute the total latency of a gemm based on the latency of one timestep multiplied by the
  * number of timesteps. (@see compute_timestep_latency)
  *

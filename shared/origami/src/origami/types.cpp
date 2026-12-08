@@ -47,17 +47,11 @@ dim3_t runtime_options::read_gemm_pick_from_env() {
   return {0, 0, 0};
 }
 
-bool runtime_options::read_odd_tile_calibration_from_env() {
-  const char* env = std::getenv("ANALYTICAL_GEMM_ODD_TILE_CALIBRATION");
-  return !(env && std::string(env) == "0");
-}
-
 void runtime_options::update_from_env() {
-  debug_enabled                = read_debug_from_env();
-  heuristics_enabled           = read_heuristics_from_env();
-  heuristics_variance          = read_heuristics_variance_from_env();
-  gemm_pick                    = read_gemm_pick_from_env();
-  odd_tile_calibration_enabled = read_odd_tile_calibration_from_env();
+  debug_enabled       = read_debug_from_env();
+  heuristics_enabled  = read_heuristics_from_env();
+  heuristics_variance = read_heuristics_variance_from_env();
+  gemm_pick           = read_gemm_pick_from_env();
 }
 
 int datatype_to_bits(data_type_t type) {
