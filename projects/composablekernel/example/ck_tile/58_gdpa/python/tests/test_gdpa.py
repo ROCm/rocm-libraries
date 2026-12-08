@@ -362,7 +362,7 @@ def test_gdpa_fused_norms_eps():
 
 
 def test_gdpa_fused_layernorm_of_nearly_constant_rows():
-    # E[x^2] - E[x]^2 of such a row rounds below 0 in fp32: no NaN comes of it
+    # a row of nearly one value: its variance is far below the squares it is made of; no NaN
     n = 256
     x = torch.full((1, n, 3, 128), 27.0, device="cuda", dtype=torch.bfloat16)
     x[:, :, 0, 0] = 27.125
@@ -372,6 +372,31 @@ def test_gdpa_fused_layernorm_of_nearly_constant_rows():
             x, kv, kv, fused_rms_norm=True, fused_q_residual_add=True, fused_layernorm=True, **kwargs
         )
         assert torch.isfinite(out.float()).all()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("keys", [64, 300])
+def test_gdpa_fused_layernorm_matches_layer_norm_on_nearly_constant_rows(dtype, keys):
+    # rows of large values that differ little: the variance is far below what
+    # E[x^2] - E[x]^2 resolves in fp32, and the layer norm still has layer_norm's value
+    torch.manual_seed(0)
+    q_lens, k_lens = [300, 129], [keys, keys]
+    q, k, v = jagged(q_lens, k_lens, 3, 3, dtype)
+    base = 900.0 if dtype == torch.float16 else 27.0
+    step = 0.5 if dtype == torch.float16 else 0.125
+    q = (base + step * torch.randint(0, 3, q.shape, device=q.device)).to(dtype)
+    args = (q, k, v, offsets(q_lens, q.device), offsets(k_lens, q.device), 300, keys)
+    for residual in (None, q):
+        out = gdpa_varlen_func(
+            *args,
+            scale=1 / 16,
+            fused_rms_norm=True,
+            fused_q_residual_add=True,
+            fused_layernorm=True,
+            residual=residual,
+        )
+        ref = norms_ref(q, k, v, q_lens, k_lens, 1 / 16, True, True, None, None, None, residual)
+        assert rel_l2(out, ref) < tolerance(dtype), residual is None
 
 
 def test_gdpa_fused_norms_forward_only():
