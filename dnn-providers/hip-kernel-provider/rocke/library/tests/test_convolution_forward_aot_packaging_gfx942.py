@@ -70,26 +70,26 @@ _DTYPES = ("fp16", "bf16")
 #: Instances per dtype in the gfx942 list; of these the group-merged implicit-GEMM
 #: ones per merge degree, the direct ones per algorithm, and the split-C direct ones
 #: per algorithm.
-_CATALOG_SIZE = {"fp16": 410, "bf16": 410}
+_CATALOG_SIZE = {"fp16": 269, "bf16": 269}
 _MERGED_COUNTS = {
-    "fp16": {4: 3, 8: 5, 16: 2},
-    "bf16": {4: 3, 8: 5, 16: 2},
+    "fp16": {4: 1, 8: 6, 16: 2},
+    "bf16": {4: 1, 8: 6, 16: 2},
 }
 _DIRECT_COUNTS = {
     dtype: {
-        "direct_nongrouped": 98,
-        "direct_depthwise_tiled": 76,
-        "direct_grouped_halo": 33,
+        "direct_nongrouped": 63,
+        "direct_depthwise_tiled": 57,
+        "direct_grouped_halo": 27,
         "direct_grouped": 5,
-        "direct_depthwise": 6,
-        "direct_depthwise_col": 5,
-        "direct_depthwise_spatial": 4,
+        "direct_depthwise": 9,
+        "direct_depthwise_col": 3,
+        "direct_depthwise_spatial": 3,
     }
     for dtype in _DTYPES
 }
 _SPLIT_C_COUNTS = {
-    "fp16": {"direct_nongrouped": 43},
-    "bf16": {"direct_nongrouped": 43},
+    "fp16": {"direct_nongrouped": 34},
+    "bf16": {"direct_nongrouped": 34},
 }
 #: Unmerged implicit-GEMM instances per dtype the served-problem test samples, spread
 #: evenly over the catalog; every merged instance is checked.

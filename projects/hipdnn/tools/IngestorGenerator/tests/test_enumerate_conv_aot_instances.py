@@ -156,9 +156,9 @@ def test_the_catalog_lists_233_kernels_per_dtype_the_same_in_both(packaged_catal
     )
 
 
-def test_the_gfx942_catalog_lists_the_same_410_kernels_per_dtype():
-    """Per dtype: 183 implicit-GEMM kernels, 10 of them group-merged, and 227 direct
-    ones, 43 of them split-C non-grouped; the two dtypes list the same kernels."""
+def test_the_gfx942_catalog_lists_the_same_269_kernels_per_dtype():
+    """Per dtype: 102 implicit-GEMM kernels, 9 of them group-merged, and 167 direct
+    ones, 34 of them split-C non-grouped; the two dtypes list the same kernels."""
     by_dtype = _by_dtype(
         _packaged(tool.read_dispatcher_instances(_ROCKE, "gfx942"), "gfx942")
     )
@@ -167,19 +167,19 @@ def test_the_gfx942_catalog_lists_the_same_410_kernels_per_dtype():
         map(_without_dtype, by_dtype["bf16"])
     )
     per_dtype = {
-        ("implicit_gemm", True): 10,
-        ("implicit_gemm", False): 173,
-        ("direct_nongrouped", False): 98,
-        ("direct_depthwise_tiled", False): 76,
-        ("direct_grouped_halo", False): 33,
+        ("implicit_gemm", True): 9,
+        ("implicit_gemm", False): 93,
+        ("direct_nongrouped", False): 63,
+        ("direct_depthwise_tiled", False): 57,
+        ("direct_grouped_halo", False): 27,
         ("direct_grouped", False): 5,
-        ("direct_depthwise", False): 6,
-        ("direct_depthwise_col", False): 5,
-        ("direct_depthwise_spatial", False): 4,
+        ("direct_depthwise", False): 9,
+        ("direct_depthwise_col", False): 3,
+        ("direct_depthwise_spatial", False): 3,
     }
     expected = {"fp16": per_dtype, "bf16": per_dtype}
-    merged_degrees = {"fp16": {4: 3, 8: 5, 16: 2}, "bf16": {4: 3, 8: 5, 16: 2}}
-    split_c = {"fp16": 43, "bf16": 43}
+    merged_degrees = {"fp16": {4: 1, 8: 6, 16: 2}, "bf16": {4: 1, 8: 6, 16: 2}}
+    split_c = {"fp16": 34, "bf16": 34}
     for dtype, identities in by_dtype.items():
         assert {i["arch"] for i in identities} == {"gfx942"}
         kinds = collections.Counter(
