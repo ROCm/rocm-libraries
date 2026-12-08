@@ -3860,8 +3860,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
     # read would start at the K-advanced base, where tensor dim1 (SizeL) no
     # longer bounds K, and can run past the end of A/B.
+    # TailFolding: the partial iteration is an unrolled one, so only an empty K range (an empty StreamK work
+    # unit, whose K dim is negative) runs none.
     skipZeroIterLoads = None
-    if (kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"]
+    tfNoRap = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
+    if (kernel["enableTDMA"] and kernel["enableTDMB"] and (not kernel["NoTailLoop"] or tfNoRap)
         and self.states.currentTileWork.k_start is not None):
       skipZeroIterLoads = Label(self.labels.getNameInc("PapSkipZeroIterLoads"), "")
       module.add(SCmpEQU32(src0=sgpr(self.loopCounterName(kernel, self.states.unrollIdx)), src1=0,
