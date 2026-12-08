@@ -4197,7 +4197,13 @@ class KernelWriterAssembly(KernelWriter):
       if kernel["GlobalSplitU"] != 0 or kernel["AdaptiveGemmNTAB"] != 0:
         moduleRegInit.add(SAndB32(dst=sgpr("GSU"), src0=sgpr(sgprPackedArgs), src1=hex(0xFFFF), comment="Restore GSUConfig and GSU"))
 
-      if scaleAlphaSupportsDeviceScalar(kernel["ProblemType"]["UseScaleAlphaVec"]):
+      self.states.pureGemmArgBit = self.pureGemmArgBitEnabled(kernel)
+      if self.states.pureGemmArgBit:
+        # Keep the host's pure-gemm bit (common arg dword 0 bit 29, still in the
+        # gemm count) in ArgType; named ArgType compares mask the low byte.
+        moduleRegInit.add(SAndB32(dst=sgpr("ArgType"), src0=hex(1 << self.PureGemmArgBit), src1=sgpr(sgprNumsOfGemm), comment="host pure-gemm bit"))
+        moduleRegInit.add(SOrB32(dst=sgpr("ArgType"), src0=sgpr("ArgType"), src1=sgpr(sgprArgType), comment="ArgType |= pure-gemm bit %u" % self.PureGemmArgBit))
+      elif scaleAlphaSupportsDeviceScalar(kernel["ProblemType"]["UseScaleAlphaVec"]):
         # Preserve internalArg0 bit 11 in an otherwise unused ArgType bit.
         # ArgType is live through the epilogue, unlike the packed-args temp.
         moduleRegInit.add(SAndB32(dst=sgpr(sgprPackedArgs), src0=sgpr(sgprPackedArgs), src1=hex(0x0800), comment="device scalar alpha bit"))
@@ -12143,11 +12149,16 @@ class KernelWriterAssembly(KernelWriter):
       # join. The name is cosmetic, but reusing it leaves every kernel outside the
       # MXF4 subtile path byte-identical, so a full-library codegen diff reads as
       # exactly the in-scope kernels and nothing else.
+      #   * pure-gemm host bit (ArgType bit 29): the pure store pass reads none of them.
+      emitPureBitSkip = self.states.pureGemmArgBit
       skipStoreLoadLabel = None
-      if emitGsuSkip or emitPlsinSkip:
+      if emitGsuSkip or emitPlsinSkip or emitPureBitSkip:
         skipStoreLoadLabel = Label(
-            label=self.labels.getNameInc("SkipStoreSgprLoad" if emitPlsinSkip else "GSU"),
+            label=self.labels.getNameInc("SkipStoreSgprLoad" if emitPlsinSkip or not emitGsuSkip else "GSU"),
             comment="")
+      if emitPureBitSkip:
+        module.add(SBitcmp1B32(src0=sgpr("ArgType"), src1=self.PureGemmArgBit, comment="host pure-gemm bit?"))
+        module.add(SCBranchSCC1(labelName=skipStoreLoadLabel.getLabelName(), comment="pure gemm: skip the store-kernarg load"))
       if emitGsuSkip:
         with self.allocTmpSgpr(1, tag="endSummation_tmpSgprGSU") as tmpSgprGSU:
           module.add(SAndB32(dst=sgpr(tmpSgprGSU.idx), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
@@ -21115,6 +21126,48 @@ class KernelWriterAssembly(KernelWriter):
     module.add(notPure)
     return module
 
+  # Bit of the first common kernarg dword (gemm count, ArgType in bits 30-31) that the host
+  # sets for a pure-gemm call; mirrored by ContractionSolution's PureGemmArgBit.
+  PureGemmArgBit = 29
+
+  def pureGemmArgBitEnabled(self, kernel):
+    """Whether the host selects the pure-gemm store pass through ArgType bit 29.
+
+    For a single (non-grouped) call the host sets bit 29 of the first common kernarg dword
+    when beta == 0, the bias and scaleAlphaVec pointers are null and the activation is none,
+    the same test pureGemmEpilogueFlag makes. Bit 29 is part of the gemm count, which only
+    grouped gemm reads, and the host never sets it there. The prologue copies the bit into
+    ArgType; when it is set, endSummation skips the epilogue kernarg loads and the final
+    store pass branches to the pure pass, with no s_load and no s_wait_kmcnt. When it is
+    clear, the lazy loads and the epilogue flag are unchanged.
+
+    Only non-persistent kernels with the pure pass whose epilogue kernargs are all flag
+    terms (or bias type/stride and activation arguments): the pure pass reads none of them.
+    """
+    if not kernel["InternalSupportParams"].get("SupportPureGemmArgBit", False):
+      return False
+    if isPersistent(kernel) or self.states.postLoopStoreInNll or self.states.numStoreSgprToLoad2:
+      return False
+    # persistent kernels returned above, so (unlike globalWriteElements) no isPersistentDataParallel term
+    noGSUBranch = kernel["GlobalSplitU"] == 0 and not self.states.tileProcessing.requiresWorkspaceReductionStorePath
+    gsuLimit = 1 if noGSUBranch or self.debugConfig.splitGSU else 2
+    if not self.pureGemmEpilogueTerms(kernel, gsuLimit, kernel["GlobalSplitU"]):
+      return False
+    unused = {"AddressScaleAlphaVec", "AddressBias", "BiasType", "BiasStride", "ActivationType"}
+    unused.update(kernel["ProblemType"]["ActivationType"].getAdditionalArgStringList())
+    return all(name in unused for name in self.states.numStoreSgprNames)
+
+  def pureGemmArgBitBranch(self, pureLabel):
+    """Branch to *pureLabel* when the host set the pure-gemm bit, else fall through."""
+    module = Module("PureGemmArgBitBranch")
+    noBit = Label(self.labels.getNameInc("GW_NoPureBit"), "")
+    module.add(SBitcmp1B32(src0=sgpr("ArgType"), src1=self.PureGemmArgBit, comment="host pure-gemm bit?"))
+    module.add(SCBranchSCC0(labelName=noBit.getLabelName(), comment="no -> epilogue flag"))
+    with self.allocTmpSgpr(3, tag="pureGemmBitBranchTmp") as tmpSgprInfo:
+      module.add(SLongBranchPositive(pureLabel, tmpSgprInfo, comment="pure-gemm store pass (host bit)"))
+    module.add(noBit)
+    return module
+
   def globalWriteElements(self, kernel, tPA, tPB, vectorWidths_2, vectorWidths_1, elements_2, elements_1,
                           noGSUBranch=False,
                           applyAlpha=True, # defaults to generating *=alpha codes
@@ -21222,6 +21275,8 @@ class KernelWriterAssembly(KernelWriter):
     # Persistent kernels route through storeBranches (fixup/partials) first, so the pure
     # pass can only be entered after it; otherwise enter before the bias/scale prelude.
     pureAtTrees = bool(pureTerms) and isPersistent(kernel)
+    assert not self.states.pureGemmArgBit or (pureTerms and not pureAtTrees), \
+      "pure-gemm host bit needs the non-persistent pure pass"
     gsuPasses = [(idx, False) for idx in range(gsuLimit)] # generate GSU1 and GSUM label
     if pureTerms:
       gsuPasses.append((gsuLimit - 1, True))
@@ -21335,6 +21390,9 @@ class KernelWriterAssembly(KernelWriter):
           pureFlagSgpr = self.sgprPool.checkOut(1, tag="globalWriteElements_pureFlag", preventOverflow=False)
           module.add(self.pureGemmEpilogueFlag(kernel, pureTerms, pureFlagSgpr))
         else:
+          if self.states.pureGemmArgBit:
+            # Host bit set: the epilogue kernargs were not loaded, so branch before the flag reads them.
+            module.add(self.pureGemmArgBitBranch(pureLabel))
           with self.allocTmpSgpr(1, tag="globalWriteElements_pureFlagTmp") as pureFlagTmp:
             module.add(self.pureGemmEpilogueFlag(kernel, pureTerms, pureFlagTmp.idx))
             module.add(self.pureGemmEpilogueBranch(pureFlagTmp.idx, pureLabel))
