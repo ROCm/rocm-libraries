@@ -31,6 +31,7 @@ import yaml
 
 from geko import pipeline as pipeline_mod
 from geko.pipeline import run_optimize
+from tests.uid_codec import install_codec
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -66,8 +67,9 @@ def _patch_optimize_config(path, n_gen_target=10, pop_size_target=128):
 class TestPipelineFast:
     """Call ``run_optimize`` with heavy steps stubbed; no real tuning or benchmarks."""
 
-    def test_main_completes_with_mocks(self, tmp_path):
+    def test_main_completes_with_mocks(self, tmp_path, monkeypatch):
         """Full control-flow: validation, state flags, mocked run → merge → analyze."""
+        install_codec(monkeypatch)
         hip = tmp_path / "hipblaslt_stub"
         hip.mkdir()
         workdir = tmp_path / "workdir"

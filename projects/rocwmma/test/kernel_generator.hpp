@@ -312,6 +312,7 @@ namespace rocwmma
                        && arch != DeviceInfo::hipGcnArch_t::GFX1200
                        && arch != DeviceInfo::hipGcnArch_t::GFX1201
                        && arch != DeviceInfo::hipGcnArch_t::GFX1250
+                       && arch != DeviceInfo::hipGcnArch_t::GFX1251
                     )
                     // clang-format on
                     {

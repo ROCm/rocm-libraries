@@ -12,6 +12,7 @@ import pytest
 import geko.optim.optim as optim_mod
 from geko import pipeline
 from geko.schemas import RunState
+from tests.uid_codec import install_codec, remove_codec
 
 
 def _make_workload(path: Path) -> Path:
@@ -712,9 +713,54 @@ def test_run_optimize_raises_for_no_completed(monkeypatch: pytest.MonkeyPatch, t
         MagicMock(side_effect=[(1, 0, 0), (1, 0, 1)]),
     )
     monkeypatch.setattr(pipeline.optim, "run", lambda *_a, **_k: None)
+    install_codec(monkeypatch)
 
     with pytest.raises(ValueError, match="No GEMMs completed"):
         pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0])
+
+
+def test_run_optimize_rejects_a_missing_codec_before_tuning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing tensilelite package fails before cleanup and before optim.run.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the import error is not raised, optim.run is
+            called, or a stale artifact is removed.
+    """
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    workdir = tmp_path / "w"
+    (workdir / "optimizations").mkdir(parents=True)
+    stale = workdir / "libs" / "keep.txt"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("keep\n")
+
+    state = RunState.create(_make_workload(tmp_path / "wkld.yaml"))
+    state.configured = True
+    state.dump(workdir / "run_state.json")
+
+    monkeypatch.setattr(
+        pipeline.optim.utils,
+        "check_progress",
+        MagicMock(side_effect=[(2, 1, 0), (2, 2, 0)]),
+    )
+    run = MagicMock()
+    monkeypatch.setattr(pipeline.optim, "run", run)
+    remove_codec(monkeypatch)
+
+    with pytest.raises(ImportError, match="needs the tensilelite package"):
+        pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0])
+
+    run.assert_not_called()
+    assert stale.is_file()
 
 
 def test_run_optimize_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -745,6 +791,7 @@ def test_run_optimize_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(pipeline.optim, "analyze", lambda *_a, **_k: (pd.DataFrame([{"dummy": 1}]), pd.DataFrame([{"dummy": 1, "winner": "reference", "lib": "lib.yaml"}])))
     monkeypatch.setattr(pipeline.library, "from_dataframe", lambda *_a, **_k: _FakeLibs())
     monkeypatch.setattr(pipeline.library, "from_full_dataframe", lambda *_a, **_k: _FakeLibs())
+    install_codec(monkeypatch)
 
     pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0])
     assert (workdir / "final_libs" / "lib.yaml").is_file()
@@ -777,6 +824,7 @@ def test_run_optimize_success_without_analysis_result(monkeypatch: pytest.Monkey
     monkeypatch.setattr(pipeline.library, "merge_solutions", lambda *_a, **_k: _FakeLibs())
     monkeypatch.setattr(pipeline.optim, "analyze", lambda *_a, **_k: (None, pd.DataFrame([{"dummy": 1, "winner": "reference", "lib": "lib.yaml"}])))
     monkeypatch.setattr(pipeline.library, "from_full_dataframe", lambda *_a, **_k: _FakeLibs())
+    install_codec(monkeypatch)
 
     pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0])
     assert not (workdir / "final_libs").exists()
@@ -813,6 +861,7 @@ def test_run_optimize_skips_cleanup_when_not_needed(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(pipeline.library, "merge_solutions", lambda *_a, **_k: _FakeLibs())
     monkeypatch.setattr(pipeline.optim, "analyze", lambda *_a, **_k: (None, pd.DataFrame([{"dummy": 1, "winner": "reference", "lib": "lib.yaml"}])))
     monkeypatch.setattr(pipeline.library, "from_full_dataframe", lambda *_a, **_k: _FakeLibs())
+    install_codec(monkeypatch)
 
     pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0], retry=False)
     assert (workdir / "build" / "keep.txt").is_file()

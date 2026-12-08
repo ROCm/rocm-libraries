@@ -8,22 +8,20 @@
 
 #include <gtest/gtest.h>
 
+#include "client_process.hpp"
 #include "fast_check.hpp"
 #include "hipBuffer.hpp"
 #include "hipblaslt_test.hpp"
 #include "host_memory.hpp"
+#include "scoped_env.hpp"
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
-
-#ifndef _WIN32
-#include <unistd.h>
-#endif
 
 namespace
 {
@@ -44,40 +42,14 @@ namespace
             GTEST_SKIP() << "could not pin " #PTR " on this host"; \
     } while(0)
 
-    // Sets HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT, or unsets it for nullptr, for one scope, and then
-    // restores the value the run started with.
-    class ScopedLimit
+    // Sets HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT, or unsets it for nullptr, for one scope.
+    class ScopedLimit : public test_env::ScopedEnv
     {
     public:
         explicit ScopedLimit(const char* value)
+            : ScopedEnv("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", value)
         {
-            if(const char* old = std::getenv(kName))
-                saved = old;
-            set(value);
         }
-        ~ScopedLimit()
-        {
-            set(saved ? saved->c_str() : nullptr);
-        }
-        ScopedLimit(const ScopedLimit&)            = delete;
-        ScopedLimit& operator=(const ScopedLimit&) = delete;
-
-    private:
-        static constexpr const char* kName = "HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT";
-
-        static void set(const char* value)
-        {
-#ifdef _WIN32
-            _putenv_s(kName, value ? value : "");
-#else
-            if(value)
-                setenv(kName, value, 1);
-            else
-                unsetenv(kName);
-#endif
-        }
-
-        std::optional<std::string> saved;
     };
 
     TEST(HostMemory_pre_checkin, large_buffer_released_after_a_test_that_does_not_reuse_it)
@@ -255,6 +227,21 @@ namespace
             << why;
     }
 
+    TEST(HostMemory_pre_checkin, buffer_emptied_after_allocating_is_not_a_failure)
+    {
+        // A test that hands a buffer's memory on early leaves a null buffer in its vector, and a
+        // later allocation check of that vector must not report it as a memory shortage.
+        std::vector<HipHostBuffer> group;
+        group.emplace_back(HIP_R_8I, 4096);
+        ASSERT_EQ(group[0].memcheck(), hipSuccess);
+        HipHostBuffer taken = std::move(group[0]);
+        ASSERT_EQ(group[0].buf(), nullptr);
+        EXPECT_FALSE(group[0].allocation_failed());
+        EXPECT_EQ(host_allocation_failure(group[0]), "");
+        EXPECT_EQ(host_allocation_failure({&group}), "");
+        EXPECT_EQ(taken.memcheck(), hipSuccess);
+    }
+
     TEST(HostMemory_pre_checkin, memory_shortages_are_listed_with_their_reasons)
     {
         MemoryShortageLog log;
@@ -277,6 +264,44 @@ namespace
                   "[ MEMORY   ] Suite.huge: a device allocation failed: out of memory\n");
     }
 
+    TEST(HostMemory_pre_checkin, allocation_stop_fails_the_tests_the_pr_tiers_run)
+    {
+        auto fails = [](const char* setting, const char* name) {
+            return hipblaslt_memory_stop_fails(setting, name, false);
+        };
+        EXPECT_TRUE(fails(nullptr, "_/matmul_test.matmul/pre_checkin_gemm"));
+        EXPECT_TRUE(fails(nullptr, "_/matmul_test.matmul/quick_gemm"));
+        EXPECT_TRUE(fails("", "_/matmul_test.matmul/smoke_gemm"));
+        EXPECT_TRUE(fails(nullptr, "MatmulMemory_pre_checkin.case"));
+        EXPECT_FALSE(fails(nullptr, "_/matmul_test.matmul/nightly_gemm"));
+        EXPECT_FALSE(fails(nullptr, "_/matmul_test.matmul/stress_gemm"));
+        EXPECT_FALSE(fails(nullptr, "_/matmul_test.matmul/HMM_gemm"));
+        EXPECT_FALSE(fails(nullptr, ""));
+    }
+
+    TEST(HostMemory_pre_checkin, preflight_stop_skips_by_default)
+    {
+        // A runner with less host memory than a pre_checkin case needs skips the case rather than
+        // failing the job.
+        EXPECT_FALSE(
+            hipblaslt_memory_stop_fails(nullptr, "_/matmul_test.matmul/pre_checkin_gemm", true));
+        EXPECT_FALSE(hipblaslt_memory_stop_fails("", "_/matmul_test.matmul/smoke_gemm", true));
+    }
+
+    TEST(HostMemory_pre_checkin, memory_stop_setting_overrides_the_default)
+    {
+        for(bool preflight : {false, true})
+        {
+            SCOPED_TRACE(preflight);
+            EXPECT_FALSE(hipblaslt_memory_stop_fails(
+                "0", "_/matmul_test.matmul/pre_checkin_gemm", preflight));
+            EXPECT_TRUE(
+                hipblaslt_memory_stop_fails("1", "_/matmul_test.matmul/stress_gemm", preflight));
+            EXPECT_TRUE(
+                hipblaslt_memory_stop_fails("yes", "_/matmul_test.matmul/nightly_gemm", preflight));
+        }
+    }
+
 #ifndef _WIN32
     constexpr uint64_t kGiB = uint64_t(1) << 30;
 
@@ -288,7 +313,7 @@ namespace
         {
             static int count = 0;
             dir              = std::filesystem::temp_directory_path()
-                  / ("hipblaslt_host_memory_" + std::to_string(getpid()) + "_"
+                  / ("hipblaslt_host_memory_" + std::to_string(hipblaslt_clients::processId()) + "_"
                      + std::to_string(count++));
             std::filesystem::create_directories(dir / "cgroup");
             sources.meminfo     = (dir / "meminfo").string();

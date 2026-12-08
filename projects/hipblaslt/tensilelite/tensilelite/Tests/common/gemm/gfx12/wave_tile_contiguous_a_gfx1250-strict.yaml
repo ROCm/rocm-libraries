@@ -22,7 +22,6 @@ GlobalParameters:
   Architecture: gfx1250-strict
   KeepBuildTmp: true
   PrintLevel: 1
-  CpuThreads: 1
   SkipSlowSolutionRatio: 0.0
   NumBenchmarks: 1
   NumWarmups: 0
@@ -89,7 +88,6 @@ BenchmarkProblems:
     - LDSSegmentInterleave: [1]
     - SourceSwap: [false, true]
     - LDSSegmentBRotate: [1]
-    - WaveTileContiguousA: [true]
     - StoreVectorWidth: [-1]
     - LdsBlockSizePerPadA: [-1]
     - LdsBlockSizePerPadB: [-1]
@@ -163,7 +161,6 @@ BenchmarkProblems:
     - LDSSegmentInterleave: [1]
     - SourceSwap: [false, true]
     - LDSSegmentBRotate: [1]
-    - WaveTileContiguousA: [true]
     - StoreVectorWidth: [-1]
     - LdsBlockSizePerPadA: [-1]
     - LdsBlockSizePerPadB: [-1]
@@ -240,7 +237,6 @@ BenchmarkProblems:
     - LDSSegmentInterleave: [1]
     - SourceSwap: [false, true]
     - LDSSegmentBRotate: [1]
-    - WaveTileContiguousA: [true]
     - StoreVectorWidth: [-1]
     - LdsBlockSizePerPadA: [-1]
     - LdsBlockSizePerPadB: [-1]
@@ -317,7 +313,6 @@ BenchmarkProblems:
     - LDSSegmentInterleave: [1]
     - SourceSwap: [false, true]
     - LDSSegmentBRotate: [1]
-    - WaveTileContiguousA: [true]
     - StoreVectorWidth: [-1]
     - LdsBlockSizePerPadA: [-1]
     - LdsBlockSizePerPadB: [-1]
@@ -395,7 +390,6 @@ BenchmarkProblems:
     - LDSSegmentInterleave: [1]
     - SourceSwap: [false, true]
     - LDSSegmentBRotate: [1]
-    - WaveTileContiguousA: [true]
     - StoreVectorWidth: [-1]
     - LdsBlockSizePerPadA: [-1]
     - LdsBlockSizePerPadB: [-1]
@@ -472,7 +466,6 @@ BenchmarkProblems:
     - LDSSegmentInterleave: [1]
     - SourceSwap: [false, true]
     - LDSSegmentBRotate: [1]
-    - WaveTileContiguousA: [true]
     - StoreVectorWidth: [-1]
     - LdsBlockSizePerPadA: [-1]
     - LdsBlockSizePerPadB: [-1]

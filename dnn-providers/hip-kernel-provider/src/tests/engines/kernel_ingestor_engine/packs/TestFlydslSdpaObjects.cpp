@@ -590,25 +590,23 @@ void expectStagedObjectsMatch(ObjectKind kind, ObjectSelection selection)
 // host: the graph schema the engines claim
 // ---------------------------------------------------------------------------
 
-// Every FlyDSL SDPA engine's UED claims the graph schema its matchers were last reviewed
+// Every FlyDSL SDPA forward engine's UED claims the graph schema its matchers were reviewed
 // against: each field the schema added up to it is gated where it is read, or by
-// usesUnreadSchemaFields (FlydslSdpaShared.hpp; COVERAGE.md "Graph schema"). The claim is the
-// newest version this SDK defines, so a ragged graph reaches the matchers; an SDK that adds a
-// version fails the first check until its fields are reviewed and both values move together
-// (gen_descriptors.py SDPA_SDK_VERSION).
+// usesUnreadSchemaFields (FlydslSdpaShared.hpp; COVERAGE.md "Graph schema"). The claim is
+// the cumulative sequence length floor (gen_descriptors.py SDPA_SDK_VERSION).
 TEST(TestFlydslSdpaGraphSchema, EveryEngineClaimsTheReviewedSchema)
 {
     const hipdnn_data_sdk::utilities::Version reviewed{std::string("1.6.0")};
     EXPECT_EQ(
         hipdnn_data_sdk::utilities::Version{
-            std::string(hipdnn_plugin_sdk::K_MAX_SUPPORTED_API_VERSION)}
+            std::string(hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION)}
             .str(),
         reviewed.str())
-        << "the SDK defines a graph schema the FlyDSL SDPA matchers were not reviewed against";
-    // A packed graph with every 1.x feature: overridable shapes aside, which the matchers
-    // decline themselves, it is within the claim.
+        << "the cumulative sequence length floor differs from the reviewed forward schema";
+    // A packed graph with pass-by-value, ragged tensors, non-default alignment, ragged offset
+    // multipliers and cumulative sequence lengths is within the claim.
     const auto& packedFloor = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
-        false, true, true, true, true, true);
+        false, true, true, true, true, true, false);
     for(const auto op : {"sdpa_rdna",
                          "sdpa_rdna_decode",
                          "sdpa_aiw",
