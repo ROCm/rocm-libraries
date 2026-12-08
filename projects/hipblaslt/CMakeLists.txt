@@ -32,10 +32,28 @@ include(fetch_rocm_cmake)
 include(hipblaslt_python)
 include(hipblaslt_target_configure_sanitizers)
 include(tensilelite_supported_architectures)
+include(hipblaslt_version)
 
-set(HIPBLASLT_PROJECT_VERSION "1.5.1" CACHE STRING "Semantic version string.")
+# A build tree configured before the version was computed caches the old default,
+# which would now read as an explicit override and hide ROCM_VERSION.
+get_property(_hipblaslt_version_doc CACHE HIPBLASLT_PROJECT_VERSION PROPERTY HELPSTRING)
+if(_hipblaslt_version_doc STREQUAL "Semantic version string."
+   AND HIPBLASLT_PROJECT_VERSION MATCHES "^1\\.5\\.[01]$")
+    message(STATUS "Clearing HIPBLASLT_PROJECT_VERSION=${HIPBLASLT_PROJECT_VERSION} cached by an older hipBLASLt configure")
+    unset(HIPBLASLT_PROJECT_VERSION CACHE)
+endif()
+set(HIPBLASLT_PROJECT_VERSION "" CACHE STRING
+    "Override the hipBLASLt version (X.Y.Z); empty computes it from ROCM_VERSION and version-keyframes.txt.")
+set(THEROCK_PACKAGE_VERSION "" CACHE STRING
+    "ROCm package version for the build identity, e.g. 10.4.0a20261210 (from TheRock).")
 
-set(PROJECT_VERSION "${HIPBLASLT_PROJECT_VERSION}")
+set(_hipblaslt_strict_keyframes FALSE)
+if(HIPBLASLT_ENABLE_THEROCK)
+    hipblaslt_is_release_identity("${THEROCK_PACKAGE_VERSION}" _hipblaslt_strict_keyframes)
+endif()
+hipblaslt_resolve_project_version("${HIPBLASLT_PROJECT_VERSION}" "${ROCM_VERSION}"
+    "${HIPBLASLT_ENABLE_THEROCK}" "${_hipblaslt_strict_keyframes}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/version-keyframes.txt" PROJECT_VERSION)
 string(REPLACE "." ";" VERSION_LIST ${PROJECT_VERSION})
 list(GET VERSION_LIST 0 PROJECT_VERSION_MAJOR)
 list(GET VERSION_LIST 1 PROJECT_VERSION_MINOR)
@@ -46,8 +64,9 @@ set(hipblaslt_VERSION_MAJOR "${PROJECT_VERSION_MAJOR}")
 set(hipblaslt_VERSION_MINOR "${PROJECT_VERSION_MINOR}")
 set(hipblaslt_VERSION_PATCH "${PROJECT_VERSION_PATCH}")
 set(hipblaslt_VERSION_TWEAK "${PROJECT_VERSION_TWEAK}")
-
-set(hipblaslt_SOVERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+hipblaslt_build_version("${PROJECT_VERSION}" "${ROCM_VERSION}" "${THEROCK_PACKAGE_VERSION}"
+    "${HIPBLASLT_ENABLE_THEROCK}" "${PROJECT_VERSION_TWEAK}" hipblaslt_BUILD_VERSION)
+message(STATUS "hipBLASLt build version: ${hipblaslt_BUILD_VERSION}")
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     if(WIN32)
@@ -528,7 +547,14 @@ if(HIPBLASLT_ENABLE_HOST)
     if(NOT HIPBLASLT_ENABLE_YAML)
         target_link_libraries(hipblaslt PRIVATE ${hipblaslt_msgpack_target})
     endif()
-    rocm_set_soversion(hipblaslt "${hipblaslt_SOVERSION}")
+    # The major is the ABI version, so it names the SONAME (libhipblaslt.so.1), and
+    # the file carries the full version (libhipblaslt.so.1.6.0), which sorts above
+    # an older release's file for ldconfig.
+    if(NOT WIN32 AND NOT APPLE)
+        set_target_properties(hipblaslt PROPERTIES
+            SOVERSION "${PROJECT_VERSION_MAJOR}"
+            VERSION "${PROJECT_VERSION}")
+    endif()
     add_library(roc::hipblaslt ALIAS hipblaslt)
 
     # roc::hipblaslt plus ROCM_ENABLE_EXPERIMENTAL_APIS=1, the ROCm-wide switch that makes
@@ -624,6 +650,16 @@ if(HIPBLASLT_ENABLE_HOST
     else()
         message(STATUS "llvm-ifs not found; hipblaslt.symbol-contract.tensilelite-host test disabled")
     endif()
+endif()
+
+if(HIPBLASLT_BUILD_TESTING OR BUILD_TESTING)
+    enable_testing()
+    add_test(
+        NAME hipblaslt.version-resolution
+        COMMAND "${CMAKE_COMMAND}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/version-resolution"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/hipblaslt_version_tests.cmake"
+    )
 endif()
 
 if(HIPBLASLT_ENABLE_DEVICE)

@@ -30,7 +30,11 @@
 #include "testing_auxiliary.hpp"
 #include <cctype>
 #include <cstring>
+#include <gtest/gtest.h>
+#include <hipblaslt/hipblaslt.h>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 namespace
 {
@@ -231,5 +235,75 @@ namespace
         run_test_on_devices(GetParam(), aux_testing{});
     }
     INSTANTIATE_TEST_CATEGORIES(aux_test);
+
+    // hipblasLtGetBuildVersion needs no handle or GPU, so these run host-only.
+#define AUX_BUILD_VERSION_STR2(x) #x
+#define AUX_BUILD_VERSION_STR(x) AUX_BUILD_VERSION_STR2(x)
+
+    constexpr char    kGuard = '#';
+    const std::string kBuildVersion{HIPBLASLT_BUILD_VERSION};
+
+    TEST(AuxBuildVersion, smoke_ReportsTheConfiguredBuild)
+    {
+        char buf[HIPBLASLT_BUILD_VERSION_MAX_LENGTH];
+        ASSERT_EQ(hipblasLtGetBuildVersion(buf, sizeof(buf)), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::string(buf), kBuildVersion);
+
+        // "<major>.<minor>.<patch>", then an optional PEP 440 local label.
+        const std::string version = std::to_string(HIPBLASLT_VERSION_MAJOR) + "."
+                                    + std::to_string(HIPBLASLT_VERSION_MINOR) + "."
+                                    + std::to_string(HIPBLASLT_VERSION_PATCH);
+        ASSERT_EQ(kBuildVersion.rfind(version, 0), 0u) << kBuildVersion;
+        EXPECT_TRUE(kBuildVersion.size() == version.size() || kBuildVersion[version.size()] == '+')
+            << kBuildVersion;
+
+        // The label ends with "g<revision>", its "-" turned into "." ("abc-dirty"
+        // becomes "gabc.dirty").
+        std::string revision = AUX_BUILD_VERSION_STR(HIPBLASLT_VERSION_TWEAK);
+        if(revision.empty())
+            return;
+        for(char& c : revision)
+            c = (c == '-' || c == '_' || c == '+') ? '.' : static_cast<char>(std::tolower(c));
+        const std::string suffix = "g" + revision;
+        ASSERT_GT(kBuildVersion.size(), suffix.size());
+        EXPECT_EQ(kBuildVersion.substr(kBuildVersion.size() - suffix.size()), suffix);
+        const char before = kBuildVersion[kBuildVersion.size() - suffix.size() - 1];
+        EXPECT_TRUE(before == '+' || before == '.') << kBuildVersion;
+    }
+
+    TEST(AuxBuildVersion, smoke_RejectsNullBuffer)
+    {
+        EXPECT_EQ(hipblasLtGetBuildVersion(nullptr, HIPBLASLT_BUILD_VERSION_MAX_LENGTH),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
+    TEST(AuxBuildVersion, smoke_ShortBufferWritesOnlyAnEmptyString)
+    {
+        // One byte short: the identity fits but its terminating null does not.
+        const size_t      len = kBuildVersion.size();
+        std::vector<char> buf(len + 8, kGuard);
+        EXPECT_EQ(hipblasLtGetBuildVersion(buf.data(), len), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buf[0], '\0');
+        for(size_t i = 1; i < buf.size(); ++i)
+            EXPECT_EQ(buf[i], kGuard) << "byte " << i;
+    }
+
+    TEST(AuxBuildVersion, smoke_ZeroLengthWritesNothing)
+    {
+        char buf[4] = {kGuard, kGuard, kGuard, kGuard};
+        EXPECT_EQ(hipblasLtGetBuildVersion(buf, 0), HIPBLAS_STATUS_INVALID_VALUE);
+        for(char c : buf)
+            EXPECT_EQ(c, kGuard);
+    }
+
+    TEST(AuxBuildVersion, smoke_ExactBufferHoldsTheIdentity)
+    {
+        const size_t      len = kBuildVersion.size() + 1;
+        std::vector<char> buf(len + 8, kGuard);
+        ASSERT_EQ(hipblasLtGetBuildVersion(buf.data(), len), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::string(buf.data()), kBuildVersion);
+        for(size_t i = len; i < buf.size(); ++i)
+            EXPECT_EQ(buf[i], kGuard) << "byte " << i;
+    }
 
 } // namespace
