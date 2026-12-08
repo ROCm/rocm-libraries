@@ -778,7 +778,7 @@ tracked as a gap.
   on gfx942 and gfx950 (`hipblaslt-rocjitsu-race`). These are not running on PRs yet; activation
   requires the integration and both repository revision updates described above
 - The Python bindings lanes (`hipBLASLt Python bindings` in Component CI), when
-  `projects/hipblaslt/python/` or the public headers change. They build the opt-in bindings
+  `projects/hipblaslt/python/` changes. They build the opt-in bindings
   against a pinned TheRock nightly and run their pytest suite: Linux CPU and gfx942 on every such
   pull request, gfx950 with the `ci:run-gfx950` label or on a manual run, and Windows. The Linux lanes become trusted
   gates after 20 green runs each (pull requests and `develop` pushes, at most one flake); until
@@ -788,16 +788,15 @@ tracked as a gap.
 **Unstable / flaky.** Not tracked as a category; hipBLASLt has no `UNSTABLE` tag. That is a real gap
 rather than a claim that nothing is flaky. What exists instead is a quarantine list, described next.
 
-### Python bindings enum sync
+### Python bindings enum upkeep
 
-The opt-in Python bindings (`projects/hipblaslt/python/`) bind every value of every public enum. The `hipblaslt-python-enum-sync` pre-commit hook checks that, on any PR that changes `hipblaslt.h`, `hipblaslt-ext.hpp` or `hipblas-common.h`, with nothing built. It runs locally if pre-commit is installed, and in the `pre-commit` workflow.
+The opt-in Python bindings (`projects/hipblaslt/python/`) bind every value of every public enum and status. Adding a value to `hipblaslt.h`, `hipblaslt-ext.hpp` or `hipblas-common.h` needs nothing from them: their CI builds against a pinned TheRock nightly (`HIPBLASLT_PY_ROCM_VERSION` in `.github/workflows/component-ci-hipblaslt-python.yml`), and the coverage tests read that nightly's headers.
 
-If it fires on your PR, you added an enum value. Fix it in one of two ways, as the message says:
+The PR that bumps the pin does the upkeep. Its coverage tests fail for each value the new nightly adds, and the message says how to fix it:
 
 - add a `reg(e, "<C enum>", "<Python name>", <C value>);` line to `projects/hipblaslt/python/csrc/enums.cpp`, under the same `#if HIPBLASLT_HAS_...` guard if the value has one;
+- map a new status in `projects/hipblaslt/python/csrc/status.hpp`;
 - or, for a sentinel or a value the header marks "Not supported yet", add it to `ALLOWED_MISSING` in `projects/hipblaslt/python/src/hipblaslt/_coverage.py` with a one-line reason.
-
-The bindings' coverage test is the backstop. It reads the headers after the preprocessor has run, in the bindings' Component CI lanes.
 
 ### Flaky Test Policy
 
@@ -995,7 +994,7 @@ the set of architectures the library supports or builds for.
 | Windows, gfx1151 | Partial | Nightly | Forced to the quick tier regardless of requested tier, for memory reasons |
 | Linux, gfx950 (MI350) | Benchmarks only | Nightly, in the rocPTS lane outside this repository | Non-gating, and not surfaced on a pull request. See [Performance and Benchmarking Testing](#performance-and-benchmarking-testing) |
 | Linux, gfx103X / gfx120X | None | | No CI lane runs GEMM tests on these families, though gfx120X runners exist |
-| Linux CPU, and Linux gfx942 | Python bindings suite | PR, when `projects/hipblaslt/python/` or the public headers change, via Component CI | Informational until 20 green runs per lane. Builds against the TheRock nightly pinned in `component-ci-hipblaslt-python.yml`, not against the PR's own hipBLASLt |
+| Linux CPU, and Linux gfx942 | Python bindings suite | PR, when `projects/hipblaslt/python/` changes, via Component CI | Informational until 20 green runs per lane. Builds against the TheRock nightly pinned in `component-ci-hipblaslt-python.yml`, not against the PR's own hipBLASLt |
 | Linux, gfx950 | Python bindings suite | PR with the `ci:run-gfx950` label, or a manual Component CI run | Same pinned nightly |
 | Windows CPU, and Windows gfx1151 | Python bindings build, import and CPU tests; GPU tests on gfx1151 | CPU on every bindings PR; GPU only when the lanes change or on a manual Component CI run | Never required checks |
 | Linux, gfx1250-strict | Client test suite and TensileLite common tests | Eligible PRs, nightly on develop, and manual dispatch | The [gfx1250 workflow](../../.github/workflows/gfx1250_hipblaslt_tensilelite_test.yml) (`gfx1250 HW hipBLASLt + TensileLite Tests`) checks non-draft PRs with an accepted organization label and relevant file changes. It skips PRs that change only docs, and skips the TensileLite tests when only `projects/hipblaslt/library/` or `projects/hipblaslt/clients/` change. It verifies strict mode before testing. The client suite runs as 4 shards, then the large-memory cases one group per process; a large case that skips for lack of memory fails the job (`HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP=1`). The job summary lists each process's peak memory and every test that stopped for memory. See [Scoping test cases to architectures](#scoping-test-cases-to-architectures) |
@@ -2004,7 +2003,7 @@ collected under the umbrella epic AIHPBLAS-5028.
 | No CI lane runs TSAN yet, and there is no UBSAN at all | Low | High if hit | None. Thread-safety bugs would be found downstream | AIHPBLAS-5035 |
 | Multi-GPU tests cover two features, fused GEMM plus all-to-all and `PartitionedGemm`, on two gfx950 HIP devices; none runs on a gfx1250 in DPX mode | Low | High if hit | Math CI's `precheckin` runs the `*multi_gpu*` cases on pull requests | AIHPBLAS-4625 |
 | Three parallel enum-to-string tables can drift | Low | Medium | None automated | AIHPBLAS-3558 |
-| The Python bindings lanes compile and test against an installed hipBLASLt (a pinned TheRock nightly), so changes to its declarations or behavior reach these tests only after the pinned version is bumped. New status and enum values are still caught on the PR that adds them | Medium | Medium | The lanes run when the public headers change, and the bindings' status and enum checks read the PR's own headers | AIHPBLAS-5268 |
+| The Python bindings lanes compile and test against an installed hipBLASLt (a pinned TheRock nightly), so changes to its declarations, values or behavior reach these tests only after the pinned version is bumped | Medium | Medium | The bindings' status and enum coverage tests read the pinned headers, so the pin-bump PR fails until every new value is bound | AIHPBLAS-5268 |
 | TheRock's CI path filter keeps only the new path of a renamed file, so moving a library source into `projects/hipblaslt/python/` could let the bindings' entry in `.github/skip-ci-config.toml` skip TheRock CI for that pull request | Low | High if hit | Any other library change in the same pull request still runs TheRock CI, and the gfx1250 gate reads both paths of a rename | AIHPBLAS-5276 |
 
 ## Owners and Review Cadence

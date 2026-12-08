@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 //
 // Every public enum in hipBLASLt's headers, plus HIP's hipDataType and hipBLAS's common enums.
-// Bind each value with one reg(e, "<C enum>", "<Python name>", <C value>) call: the
-// hipblaslt-python-enum-sync pre-commit hook reads this file as text and compares it with the
-// headers. Values left out on purpose are in ALLOWED_MISSING in src/hipblaslt/_coverage.py.
+// Bind each value with one reg(e, "<C enum>", "<Python name>", <C value>) call, which also
+// records it in the registry tests/test_enums.py compares with the headers. Values left out on
+// purpose are in ALLOWED_MISSING in src/hipblaslt/_coverage.py.
 #include "init.hpp"
 
 #include <hipblaslt/hipblaslt-ext.hpp>
@@ -74,6 +74,14 @@ void init_enums(nb::module_& m)
         reg(e, "hipblasComputeType_t", "COMPUTE_32F_FAST_TF32", HIPBLAS_COMPUTE_32F_FAST_TF32);
         reg(e, "hipblasComputeType_t", "COMPUTE_64F", HIPBLAS_COMPUTE_64F);
         reg(e, "hipblasComputeType_t", "COMPUTE_32I", HIPBLAS_COMPUTE_32I);
+        reg(e,
+            "hipblasComputeType_t",
+            "COMPUTE_64F_EMULATED_FIXEDPOINT",
+            HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
+        reg(e,
+            "hipblasComputeType_t",
+            "COMPUTE_32F_EMULATED_FIXEDPOINT",
+            HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT);
     }
     {
         nb::enum_<hipblasOperation_t> e(m, "Operation", nb::is_arithmetic());
@@ -117,6 +125,8 @@ void init_enums(nb::module_& m)
         reg(e, "hipblasLtEpilogue_t", "SIGMOID", HIPBLASLT_EPILOGUE_SIGMOID);
         reg(e, "hipblasLtEpilogue_t", "SWISH_EXT", HIPBLASLT_EPILOGUE_SWISH_EXT);
         reg(e, "hipblasLtEpilogue_t", "SWISH_BIAS_EXT", HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT);
+        reg(e, "hipblasLtEpilogue_t", "SWISH_AUX_EXT", HIPBLASLT_EPILOGUE_SWISH_AUX_EXT);
+        reg(e, "hipblasLtEpilogue_t", "SWISH_AUX_BIAS_EXT", HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT);
         reg(e, "hipblasLtEpilogue_t", "CLAMP_EXT", HIPBLASLT_EPILOGUE_CLAMP_EXT);
         reg(e, "hipblasLtEpilogue_t", "CLAMP_BIAS_EXT", HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT);
         reg(e, "hipblasLtEpilogue_t", "CLAMP_AUX_EXT", HIPBLASLT_EPILOGUE_CLAMP_AUX_EXT);
@@ -241,6 +251,10 @@ void init_enums(nb::module_& m)
             "hipblasLtMatmulDescAttributes_t",
             "A_INT4_ENCODING_EXT",
             HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT);
+        reg(e,
+            "hipblasLtMatmulDescAttributes_t",
+            "EMULATION_DESCRIPTOR",
+            HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR);
     }
     {
         nb::enum_<hipblasLtMatrixLayoutAttribute_t> e(m, "MatrixLayoutAttr", nb::is_arithmetic());
@@ -397,6 +411,35 @@ void init_enums(nb::module_& m)
             "hipblasLtMatmulMatrixScale_t",
             "BLK32_UE8M0_128_4_EXT",
             HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT);
+        reg(e,
+            "hipblasLtMatmulMatrixScale_t",
+            "VEC128_UE8M0_EXT",
+            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT);
+    }
+    {
+        nb::enum_<hipblasLtEmulationDescAttributes_t> e(
+            m, "EmulationDescAttr", nb::is_arithmetic());
+        reg(e, "hipblasLtEmulationDescAttributes_t", "STRATEGY", HIPBLASLT_EMULATION_DESC_STRATEGY);
+        reg(e,
+            "hipblasLtEmulationDescAttributes_t",
+            "SPECIAL_VALUES_SUPPORT",
+            HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT);
+        reg(e,
+            "hipblasLtEmulationDescAttributes_t",
+            "FIXEDPOINT_MANTISSA_CONTROL",
+            HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL);
+        reg(e,
+            "hipblasLtEmulationDescAttributes_t",
+            "FIXEDPOINT_MAX_MANTISSA_BIT_COUNT",
+            HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT);
+        reg(e,
+            "hipblasLtEmulationDescAttributes_t",
+            "FIXEDPOINT_MANTISSA_BIT_OFFSET",
+            HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET);
+        reg(e,
+            "hipblasLtEmulationDescAttributes_t",
+            "FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER",
+            HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER);
     }
     {
         nb::enum_<hipblasLtPointerMode_t> e(m, "PointerMode", nb::is_arithmetic());

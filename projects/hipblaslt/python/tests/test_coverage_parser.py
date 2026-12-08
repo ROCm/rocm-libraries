@@ -7,7 +7,7 @@ One real case: a doc comment inside hipblasLtMatmulDescAttributes_t contains a b
 which a simple regex mistakes for the end of the enum.
 """
 
-from hipblaslt._coverage import BoundValue, bound_values, parse_enums
+from hipblaslt._coverage import parse_enums
 
 SYNTHETIC = """
 /* A file comment with a brace { that never closes */
@@ -103,24 +103,3 @@ def test_select_skips_enums_it_rejects_even_unreadable_ones():
 def test_crlf_line_endings():
     # The installed Windows headers have them.
     assert parse_enums(SYNTHETIC.replace("\n", "\r\n")) == parse_enums(SYNTHETIC)
-
-
-def test_bound_values_reads_reg_calls_and_their_guards():
-    cpp = """
-        reg(e, "enumA_t", "ZERO", A_ZERO);
-        reg(e,
-            "GemmLike",
-            "ONE",
-            ns::GemmLike::G_ONE);
-        // reg(e, "enumA_t", "COMMENTED", A_COMMENTED);
-    #if HIPBLASLT_HAS_SOME_FEATURE
-        reg(e, "enumA_t", "GUARDED", A_GUARDED);
-    #endif
-    """
-    assert bound_values(cpp) == {
-        "enumA_t": {
-            "A_ZERO": BoundValue("ZERO"),
-            "A_GUARDED": BoundValue("GUARDED", "if HIPBLASLT_HAS_SOME_FEATURE"),
-        },
-        "GemmLike": {"G_ONE": BoundValue("ONE")},
-    }

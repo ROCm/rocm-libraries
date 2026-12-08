@@ -20,10 +20,10 @@ namespace hipblaslt_py
         }
     };
 
-    // By number, not by enumerator, so a PR that adds a status to hipblas-common.h can name it
-    // here before the installed ROCm the bindings compile against has it. test_errors.py checks
-    // every name and number against the checkout's header. It takes an int, so a value outside
-    // the installed header's enumerators is never stored in a hipblasStatus_t.
+    // By number, not by enumerator, so the bindings still compile against an installed
+    // hipblas-common.h that predates a status named here. test_errors.py checks every name and
+    // number against the header the bindings were built against. It takes an int, so a value
+    // outside that header's enumerators is never stored in a hipblasStatus_t.
     inline const char* status_name(int code)
     {
         struct Name
