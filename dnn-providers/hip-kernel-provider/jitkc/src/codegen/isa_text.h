@@ -35,8 +35,8 @@ std::string disassemble(const std::vector<uint8_t>& codeObject,
 // resolved to instruction indices). Functions are the listing's "name:" ... ".Lfunc_end" bodies.
 std::vector<Function> listingFunctions(const std::string& listing);
 
-// The ISA side output for a compile: `listing` (LLVM's assembly listing of a codegen run on a copy of the
-// module, which can allocate differently from the run that produced the object) is kept, with a first line
+// The ISA side output for a compile: `listing` (LLVM's assembly listing of a second codegen run, made from
+// the same input as the object's) is kept, with a first line
 // saying so, when its instructions are the code object's instruction for instruction; otherwise the text
 // is the code object's disassembly, with its resource metadata (metadataJson: amdhsa.kernels) and kernel
 // descriptor fields, and a first line naming the first difference. Either way it describes the code that

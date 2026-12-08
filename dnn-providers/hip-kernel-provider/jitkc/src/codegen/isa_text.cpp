@@ -831,8 +831,8 @@ std::string sideOutput(const std::vector<uint8_t>& codeObject,
     const bool always = getEnv("JITKC_ISA_DISASSEMBLE").value_or("") == "1";
     const std::string diff
         = always ? std::string() : firstDifference(listingFunctions(text), object);
-    const std::string why = always ? std::string("JITKC_ISA_DISASSEMBLE=1")
-                                   : "LLVM's listing of the copy differed: " + diff;
+    const std::string why
+        = always ? std::string("JITKC_ISA_DISASSEMBLE=1") : "LLVM's listing differed: " + diff;
     if(!always && diff.empty())
     {
         size_t n = 0;
@@ -840,13 +840,12 @@ std::string sideOutput(const std::vector<uint8_t>& codeObject,
         {
             n += f.insts.size();
         }
-        text = "; jitkc: LLVM's listing of a copy of the module, checked against the shipped code "
-               "object's "
-               "disassembly: the same "
+        text = "; jitkc: LLVM's listing, checked against the shipped code object's disassembly: "
+               "the same "
                + std::to_string(n) + " instructions in " + std::to_string(object.size())
                + " function(s) (s_nop not compared: alignment padding). Not assembled; the code "
-                 "object was "
-                 "emitted directly.\n"
+                 "object "
+                 "was emitted directly.\n"
                + text;
         return {};
     }

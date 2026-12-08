@@ -201,10 +201,10 @@ void applyCommandLine([[maybe_unused]] const OptionsGuard& held,
 
 std::vector<uint8_t> writeBitcode(LLVMModuleRef mod)
 {
-    // LLVM's bitcode writer keeps use-list order when its preserve-bc-uselistorder option has been
-    // given (the C API has no parameter for it). Set before every write, with the same value in every
-    // compile, so it holds whatever reset LLVM's options in between; it changes only what bitcode
-    // records, never code generation.
+    // Asks LLVM's bitcode writer to record use-list order (the C API has no parameter for it); LLVM
+    // 24's LLVMWriteBitcodeToMemoryBuffer does not reliably honour it (backend.h). Set before every
+    // write, with the same value in every compile, so the bytes never depend on what reset LLVM's
+    // options in between.
     const std::array<const char*, 2> argv = {"jitkc", "-preserve-bc-uselistorder=true"};
     LLVMParseCommandLineOptions(static_cast<int>(argv.size()), argv.data(), nullptr);
     LLVMMemoryBufferRef buf = LLVMWriteBitcodeToMemoryBuffer(mod);
@@ -362,63 +362,62 @@ std::string runBackend(LLVMModuleRef mod,
 
 } // namespace
 
+namespace
+{
+
+std::string
+    targetOf(const std::string& target, std::string& cpu, std::string& features, LLVMTargetRef& tgt)
+{
+    if(const auto e = desc::parseTargetFeatures(target, &cpu, &features); !e.empty())
+    {
+        return "codegen: " + e;
+    }
+    char* err = nullptr;
+    if(LLVMGetTargetFromTriple(targetTriple(cpu).c_str(), &tgt, &err) != 0)
+    {
+        return "codegen: " + takeMessage(err, "no AMDGPU target");
+    }
+    return {};
+}
+
+} // namespace
+
 std::string codegenModule(LLVMModuleRef mod,
                           const std::string& llvmErrors,
                           const std::string& target,
-                          bool keepIsa,
                           const std::vector<std::string>& llvmOptions,
                           OptionsGuard& guard,
                           Output& out)
 {
     std::string cpu;
     std::string features;
-    if(const auto e = desc::parseTargetFeatures(target, &cpu, &features); !e.empty())
-    {
-        return "codegen: " + e;
-    }
     LLVMTargetRef tgt = nullptr;
-    char* err = nullptr;
-    if(LLVMGetTargetFromTriple(targetTriple(cpu).c_str(), &tgt, &err) != 0)
+    if(auto e = targetOf(target, cpu, features, tgt); !e.empty())
     {
-        return "codegen: " + takeMessage(err, "no AMDGPU target");
+        return e;
     }
     applyOptions(guard, llvmOptions);
-    // The ISA run needs a module the object run has not lowered: a bitcode copy, parsed again in a
-    // context of its own (writeBitcode keeps use-list order, so the ISA text is the object's code).
-    std::vector<uint8_t> isaBitcode;
-    if(keepIsa)
+    return runBackend(mod, tgt, target, cpu, features, false, llvmErrors, out);
+}
+
+std::string codegenIsa(LLVMModuleRef mod,
+                       const std::string& llvmErrors,
+                       const std::string& target,
+                       Output& out)
+{
+    std::string cpu;
+    std::string features;
+    LLVMTargetRef tgt = nullptr;
+    if(auto e = targetOf(target, cpu, features, tgt); !e.empty())
     {
-        isaBitcode = writeBitcode(mod);
+        return e;
     }
-    std::string diag = runBackend(mod, tgt, target, cpu, features, false, llvmErrors, out);
-    if(diag.empty() && keepIsa)
-    {
-        LLVMContextRef ctx = LLVMContextCreate();
-        std::string isaErrors;
-        LLVMContextSetDiagnosticHandler(ctx, diagHandler, &isaErrors);
-        LLVMMemoryBufferRef buf = LLVMCreateMemoryBufferWithMemoryRange(
-            reinterpret_cast<const char*>(isaBitcode.data()), isaBitcode.size(), "kernel.bc", 0);
-        LLVMModuleRef isaMod = nullptr;
-        if(LLVMParseBitcodeInContext2(ctx, buf, &isaMod) != 0)
-        {
-            diag = "codegen: cannot read the module copy for the ISA";
-        }
-        LLVMDisposeMemoryBuffer(buf);
-        if(diag.empty())
-        {
-            // The phase times describe the object run that ships, not this side run.
-            const double backO3Ms = out.backO3Ms;
-            const double codegenMs = out.codegenMs;
-            diag = runBackend(isaMod, tgt, target, cpu, features, true, isaErrors, out);
-            out.backO3Ms = backO3Ms;
-            out.codegenMs = codegenMs;
-        }
-        if(isaMod != nullptr)
-        {
-            LLVMDisposeModule(isaMod);
-        }
-        LLVMContextDispose(ctx);
-    }
+    // The phase times describe the object run that ships, not this listing run.
+    const double backO3Ms = out.backO3Ms;
+    const double codegenMs = out.codegenMs;
+    std::string diag = runBackend(mod, tgt, target, cpu, features, true, llvmErrors, out);
+    out.backO3Ms = backO3Ms;
+    out.codegenMs = codegenMs;
     return diag;
 }
 

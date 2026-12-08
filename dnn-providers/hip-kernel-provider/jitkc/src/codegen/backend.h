@@ -54,28 +54,37 @@ std::string optionsRefusal();
 // True once a compile in this process applied LLVM options.
 bool optionsEverApplied();
 
-// The module as bitcode (LLVMWriteBitcodeToMemoryBuffer) with its use-list order recorded, so
-// LLVMParseBitcodeInContext2 restores it. The order reaches the binary (instruction selection,
-// scheduling and register allocation walk use lists): without it the ISA text, which comes from a
-// bitcode copy, differs from the code object for 10 of 110 jitkc kernel/target pairs.
+// The module as bitcode (LLVMWriteBitcodeToMemoryBuffer). Its use-list order is not reliably recorded:
+// with -preserve-bc-uselistorder set, LLVM 24's C API writer leaves it out in a process's first compile
+// (and always in a standalone program) and records it in a worker's later compiles; without it
+// LLVMParseBitcodeInContext2 gives each value the reader's order. The order reaches the binary
+// (instruction selection, scheduling and register allocation walk use lists), so a bitcode or
+// LLVMCloneModule copy of an optimized module can compile to other code than the module itself;
+// reading the same bytes again gives the same order.
 std::vector<uint8_t> writeBitcode(LLVMModuleRef mod);
 
 // JITKC_LLVM_ARGS split into words (empty when unset). Debug aid only.
 const std::vector<std::string>& debugLlvmArgs();
 
 // The backend half of a compile, run under the caller's guard on a module already in memory (the
-// caller owns mod and its context; the module is lowered in place): runs the backend's own O3
-// pipeline (what comgr's clang -cc1 did) and emits the relocatable object and, when asked, the ISA
-// text. Fills out.relocatable / out.isa. No bitcode hand-off, so the module keeps its use-list
+// caller owns mod and its context; the module is lowered in place): applies the kernel's LLVM
+// options, runs the backend's own O3 pipeline (what comgr's clang -cc1 did) and emits the
+// relocatable object into out.relocatable. No bitcode hand-off, so the module keeps its use-list
 // order, as clang's -emit-llvm-uselists bitcode keeps it between comgr's jobs.
 // llvmErrors is the string the module's context diagnostic handler appends to.
 std::string codegenModule(LLVMModuleRef mod,
                           const std::string& llvmErrors,
                           const std::string& target,
-                          bool keepIsa,
                           const std::vector<std::string>& llvmOptions,
                           OptionsGuard& guard,
                           Output& out);
+// The same back half on a module made the way the object's module was (llvm_emit.cpp, IsaModule),
+// after codegenModule (its LLVM options still in effect), emitting LLVM's annotated listing into
+// out.isa instead of an object.
+std::string codegenIsa(LLVMModuleRef mod,
+                       const std::string& llvmErrors,
+                       const std::string& target,
+                       Output& out);
 
 // The target triple a compile for processor `cpu` ("gfx942", "gfx11-generic") uses: the triple clang
 // and comgr use for that processor. LLVM 24 gives every AMDGPU processor a versioned triple

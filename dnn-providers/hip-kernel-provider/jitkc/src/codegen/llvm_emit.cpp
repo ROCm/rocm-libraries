@@ -2018,6 +2018,128 @@ std::string takeError(LLVMErrorRef err)
     return s;
 }
 
+LLVMTargetMachineRef createTargetMachine(LLVMTargetRef target,
+                                         const std::string& triple,
+                                         const std::string& cpu,
+                                         const std::string& features)
+{
+    return LLVMCreateTargetMachine(target,
+                                   triple.c_str(),
+                                   cpu.c_str(),
+                                   backend::machineFeatures(features).c_str(),
+                                   LLVMCodeGenLevelAggressive,
+                                   LLVMRelocPIC,
+                                   LLVMCodeModelDefault);
+}
+
+// The front half's O3 on the module read back from the emitted bitcode, in place. llvmErrors is the
+// string the module's context diagnostic handler appends to.
+std::string frontOptimize(const Kernel& k,
+                          LLVMModuleRef mod,
+                          LLVMTargetMachineRef tm,
+                          const std::string& llvmErrors)
+{
+    std::string diag;
+    LLVMPassBuilderOptionsRef po = LLVMCreatePassBuilderOptions();
+    LLVMPassBuilderOptionsSetSLPVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
+    LLVMPassBuilderOptionsSetLoopVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
+    setPhase("LLVM optimization (O3)");
+    if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
+    {
+        diag = "codegen: optimization failed: " + takeError(e);
+    }
+    else if(!llvmErrors.empty())
+    {
+        diag = "codegen: " + llvmErrors;
+    }
+    LLVMDisposePassBuilderOptions(po);
+    if(!k.autoVectorize)
+    {
+        if(LLVMValueRef f = LLVMGetNamedFunction(mod, k.name.c_str()))
+        {
+            LLVMRemoveEnumAttributeAtIndex(f,
+                                           LLVMAttributeFunctionIndex,
+                                           LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
+        }
+        for(const auto& fn : k.funcs)
+        {
+            if(LLVMValueRef f = LLVMGetNamedFunction(mod, ("__jitkc_fn_" + fn->name).c_str()))
+            {
+                LLVMRemoveEnumAttributeAtIndex(
+                    f,
+                    LLVMAttributeFunctionIndex,
+                    LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
+            }
+        }
+    }
+    return diag;
+}
+
+// The module of the ISA text (--emit isa): LLVM's listing comes from a second codegen run, after the
+// code object is final, on a module made the way the object's was: the emitted bitcode read again,
+// then the same front O3. A copy of the optimized module would not do: LLVM-C's bitcode writer does
+// not reliably record use-list order (backend::writeBitcode) and LLVMCloneModule does not keep it, so
+// a copy walks predecessors and users in another order and can allocate and schedule differently
+// from the code object. Reading the same bytes gives the same use lists every
+// time. The front O3 runs before the back half applies the kernel's LLVM options, as the object
+// module's does. Never feeds the code object, its key or a cache entry.
+class IsaModule
+{
+public:
+    IsaModule() = default;
+    IsaModule(const IsaModule&) = delete;
+    IsaModule& operator=(const IsaModule&) = delete;
+    ~IsaModule()
+    {
+        if(_mod != nullptr)
+        {
+            LLVMDisposeModule(_mod);
+        }
+        if(_ctx != nullptr)
+        {
+            LLVMContextDispose(_ctx);
+        }
+    }
+
+    std::string build(const Kernel& k,
+                      const std::vector<uint8_t>& emitted,
+                      LLVMTargetRef target,
+                      const std::string& triple,
+                      const std::string& cpu,
+                      const std::string& features)
+    {
+        _ctx = LLVMContextCreate();
+        LLVMContextSetDiagnosticHandler(_ctx, diagHandler, &_llvmErrors);
+        LLVMMemoryBufferRef buf = LLVMCreateMemoryBufferWithMemoryRange(
+            reinterpret_cast<const char*>(emitted.data()), emitted.size(), "emitted.bc", 0);
+        std::string diag;
+        if(LLVMParseBitcodeInContext2(_ctx, buf, &_mod) != 0)
+        {
+            _mod = nullptr;
+            diag = "codegen: cannot read the emitted module again for the ISA";
+        }
+        LLVMDisposeMemoryBuffer(buf);
+        if(diag.empty())
+        {
+            LLVMTargetMachineRef tm = createTargetMachine(target, triple, cpu, features);
+            diag = frontOptimize(k, _mod, tm, _llvmErrors);
+            LLVMDisposeTargetMachine(tm);
+        }
+        return diag;
+    }
+
+    // The listing into out.isa; call after the code object's back half (same options in effect).
+    std::string codegen(const std::string& targetName, Output& out)
+    {
+        return backend::codegenIsa(_mod, _llvmErrors, targetName, out);
+    }
+
+private:
+    LLVMContextRef _ctx = nullptr;
+    LLVMModuleRef _mod = nullptr;
+    std::string _llvmErrors;
+};
+
 } // namespace
 
 std::array<int, 3> llvmVersion()
@@ -2110,13 +2232,7 @@ static std::string compileGuarded(const ir::Kernel& k,
         LLVMDisposeMessage(err);
         return "codegen: " + s;
     }
-    LLVMTargetMachineRef tm = LLVMCreateTargetMachine(target,
-                                                      triple.c_str(),
-                                                      cpu.c_str(),
-                                                      backend::machineFeatures(features).c_str(),
-                                                      LLVMCodeGenLevelAggressive,
-                                                      LLVMRelocPIC,
-                                                      LLVMCodeModelDefault);
+    LLVMTargetMachineRef tm = createTargetMachine(target, triple, cpu, features);
     LLVMContextRef ctx = LLVMContextCreate();
     std::string llvmErrors;
     LLVMContextSetDiagnosticHandler(ctx, diagHandler, &llvmErrors);
@@ -2162,6 +2278,7 @@ static std::string compileGuarded(const ir::Kernel& k,
     // the intrinsic-signature errors the upgrade exists to repair are let through to the round trip;
     // the module is verified again after it.
     std::string preVerify;
+    std::vector<uint8_t> emitted;
     setPhase("LLVM verify and bitcode round trip");
     if(diag.empty())
     {
@@ -2189,8 +2306,9 @@ static std::string compileGuarded(const ir::Kernel& k,
     }
     if(diag.empty())
     {
-        // writeBitcode keeps use-list order, so the round trip keeps the order the emitter built.
-        std::vector<uint8_t> emitted = backend::writeBitcode(mod);
+        // The module read back can have the reader's use-list order rather than the emitter's
+        // (backend::writeBitcode); reading the same bytes again gives the same order (IsaModule).
+        emitted = backend::writeBitcode(mod);
         LLVMMemoryBufferRef buf = LLVMCreateMemoryBufferWithMemoryRange(
             reinterpret_cast<const char*>(emitted.data()), emitted.size(), "emitted.bc", 0);
         LLVMModuleRef canon = nullptr;
@@ -2238,39 +2356,7 @@ static std::string compileGuarded(const ir::Kernel& k,
     tPhase = std::chrono::steady_clock::now();
     if(diag.empty())
     {
-        LLVMPassBuilderOptionsRef po = LLVMCreatePassBuilderOptions();
-        LLVMPassBuilderOptionsSetSLPVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
-        LLVMPassBuilderOptionsSetLoopVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
-        setPhase("LLVM optimization (O3)");
-        if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
-        {
-            diag = "codegen: optimization failed: " + takeError(e);
-        }
-        else if(!llvmErrors.empty())
-        {
-            diag = "codegen: " + llvmErrors;
-        }
-        LLVMDisposePassBuilderOptions(po);
-        if(!k.autoVectorize)
-        {
-            if(LLVMValueRef f = LLVMGetNamedFunction(mod, k.name.c_str()))
-            {
-                LLVMRemoveEnumAttributeAtIndex(
-                    f,
-                    LLVMAttributeFunctionIndex,
-                    LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
-            }
-            for(const auto& fn : k.funcs)
-            {
-                if(LLVMValueRef f = LLVMGetNamedFunction(mod, ("__jitkc_fn_" + fn->name).c_str()))
-                {
-                    LLVMRemoveEnumAttributeAtIndex(
-                        f,
-                        LLVMAttributeFunctionIndex,
-                        LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
-                }
-            }
-        }
+        diag = frontOptimize(k, mod, tm, llvmErrors);
     }
     out.frontO3Ms = msSince(tPhase);
     tPhase = std::chrono::steady_clock::now();
@@ -2285,13 +2371,21 @@ static std::string compileGuarded(const ir::Kernel& k,
     }
     LLVMDisposeTargetData(dl);
     LLVMDisposeTargetMachine(tm);
+    IsaModule isaModule;
+    if(diag.empty() && opts.keepIsa)
+    {
+        diag = isaModule.build(k, emitted, target, triple, cpu, features);
+    }
     // The optimized module goes to the back half in memory, keeping its use-list order as clang's
     // -emit-llvm-uselists bitcode does between comgr's two jobs (a bitcode hand-off without use-list
     // order changes the code of 56 of 451 jitkc objects).
     if(diag.empty())
     {
-        diag = backend::codegenModule(
-            mod, llvmErrors, opts.target, opts.keepIsa, k.llvmOptions, options, out);
+        diag = backend::codegenModule(mod, llvmErrors, opts.target, k.llvmOptions, options, out);
+    }
+    if(diag.empty() && opts.keepIsa)
+    {
+        diag = isaModule.codegen(opts.target, out);
     }
     LLVMDisposeModule(mod);
     LLVMContextDispose(ctx);
