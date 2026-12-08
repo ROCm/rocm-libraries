@@ -52,7 +52,7 @@ from rocke.helpers.mfma_attention import (
     MFMA_ATTN_BLOCK_M,
     mfma_attention_fwd_inner_body,
 )
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 from .fmha_arch import validate_fmha_mfma_atom
 
@@ -141,6 +141,10 @@ class VsaSparseSpec:
     # because most VSA workloads stay below the wave cap; falls back
     # to the legacy chunked form when ``max_blocks_per_q > 64``.
     use_wave_ballot_scatter: bool = True
+
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
 
     @property
     def num_q_blocks(self) -> int:

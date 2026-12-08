@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx1151_wmma_fmha_fwd_v2.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -255,6 +256,7 @@ static void build_table(void)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     build_table();
     if(argc < 2)
     {

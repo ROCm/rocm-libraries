@@ -34,12 +34,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaHeadPad.hpp"
@@ -111,12 +111,19 @@ std::optional<SdpaTile> candidateTile(const KernelDefinition& kernel)
     return SdpaTile{*blockM, *blockN, *dvSplit, *hdPair == 1 ? 2 : 1};
 }
 
-/// The workgroup count `batch_x_qtiles_x_heads_x_dv_split`, or nullopt past int32.
+/// Work-items per workgroup: block_m / WAVE_ROWS row groups of waves_per_row_tile waves.
+int64_t candidateThreads(const SdpaTile& tile)
+{
+    return tile.blockM / WAVE_ROWS * tile.wavesPerRowTile * WAVE_SIZE;
+}
+
+/// The workgroup count `batch_x_qtiles_x_heads_x_dv_split`, or nullopt past int32 workgroups
+/// or 32 bits of work-items.
 std::optional<int64_t> candidateGrid(const SdpaProblem& problem, const SdpaTile& tile)
 {
     const auto queryTiles = (problem.seqLenQ + tile.blockM - 1) / tile.blockM;
     const auto grid = checkedProduct({problem.batch, queryTiles, problem.numHeads, tile.dvSplit});
-    if(!grid.has_value() || *grid > INT32_LIMIT)
+    if(!grid.has_value() || *grid > INT32_LIMIT || !launchAxisFits(*grid, candidateThreads(tile)))
     {
         return std::nullopt;
     }
@@ -399,13 +406,10 @@ public:
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "flydsl_sdpa_rdna: launch grid exceeds int32 for kernel '"
+                "flydsl_sdpa_rdna: launch grid exceeds the launch limits for kernel '"
                     + toString(kernel.kernelId) + "'");
         }
-        code.setBlockSize(
-            static_cast<unsigned int>(tile->blockM / WAVE_ROWS * tile->wavesPerRowTile * WAVE_SIZE),
-            1,
-            1);
+        code.setBlockSize(static_cast<unsigned int>(candidateThreads(*tile)), 1, 1);
         code.setGridSize(static_cast<unsigned int>(*gridX), 1, 1);
 
         std::optional<hipdnn_plugin_sdk::ScalarOperand> scaleOperand;
@@ -521,9 +525,8 @@ public:
                                  "flydsl_sdpa_rdna");
         }
         void* sink = optionalBuffer(binding.sink, deviceBuffers, numDeviceBuffers);
-        // The head stride, with bit 32 set for the FLOAT sink (kernel modification 31).
-        const int64_t sinkStride
-            = rdnaSinkStrideArgument(binding.sinkStride, binding.sink != NO_SINK);
+        // The head stride, with bit 32 set for a FLOAT sink (kernel modification 31).
+        const int64_t sinkStride = rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat);
         // Each batch's lengths under padding; null (the launch's lengths) for a dense graph.
         // seq_len_kv alone over packed sequences: the query lengths are Q's table one entry on
         // (queryLengthsArgument).
@@ -639,7 +642,7 @@ namespace
 /// graph reaches the engine's own handler unchanged.
 const flydsl_sdpa::HeadPadDispatchHandler& flydslSdpaRdnaDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(flydslSdpaRdnaKpackModuleCache());
     static const FlydslSdpaRdnaDispatchHandler s_engineHandler(s_kernelCompiler, s_kpackLoader);
     static const flydsl_sdpa::HeadPadDispatchHandler s_dispatchHandler(s_engineHandler,
