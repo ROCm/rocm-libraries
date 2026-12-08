@@ -9,6 +9,10 @@ Documentation for rocRAND is available at
 
 * gfx1251 support.
 
+### Changed
+
+* Benchmarks now accept a `--sync` command-line option, which marks the benchmarked kernel as synchronous and disables stream blocking. It replaces `primbench::flags::sync`. In the JSON results, the `context.flags` object was removed, `sync` is now reported in `context.settings`, and `results_version` is now `5.0.0`.
+
 ## rocRAND 5.3.0 for ROCm 10.3.0
 
 ### Changed

@@ -8,6 +8,10 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 
 * gfx1251 support.
 
+### Changed
+
+* Benchmarks now accept a `--sync` command-line option, which marks the benchmarked kernel as synchronous and disables stream blocking. It replaces `primbench::flags::sync`. In the JSON results, the `context.flags` object was removed, `sync` is now reported in `context.settings`, and `results_version` is now `5.0.0`.
+
 ### Resolved issues
 
 * Fixed `CachingDeviceAllocator` handing a block that was still in use to a different host thread when both threads used `hipStreamPerThread`, or stream `0` with per-thread default streams. These handles name a different stream on each thread, so cached blocks are now matched by stream ID rather than stream handle. A block freed from a different thread than the one it was allocated on is now released instead of cached, because its ready event can't be recorded on the stream that used it.
