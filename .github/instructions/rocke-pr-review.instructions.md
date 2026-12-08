@@ -114,21 +114,23 @@ Each rule says what to flag and what not to flag. Name the rule in your comment.
 
 ## Rule 12 — Tests meet the testing bar
 
-The rules live in `dnn-providers/hip-kernel-provider/rocke/TESTING.md`; section 5.0.3
-opens with the checklist these items follow.
+`rocke/TESTING.md` holds the rules; section 5.0.3 opens with the checklist these
+items follow, and each item names the section that owns its rule.
 
 - Flag a new or moved test file that no CTest entry runs and no record in
   `rocke/platform/python/rocke/tests/pending_lanes.py` names, or whose record's ticket is
-  closed or has no expiry.
+  closed or has no expiry (section 5.4).
 - Flag `import torch` in a test, and any new line or raised count in
-  `rocke/platform/tests/tools/no_torch_allowlist.txt`.
+  `rocke/platform/tests/tools/no_torch_allowlist.txt` (section 6).
 - Flag a numeric test whose expected values come from the kernel, spec or helper under
-  test instead of an independent reference.
-- Flag a test that would still pass with a known bug planted in the code it covers: an
-  assertion that cannot fail, a sweep whose every case can skip, an empty
-  parametrization.
-- Flag enabled cases for a target nobody has run them on: they ship disabled, with a
-  record, until their first green run there.
-- Flag a change that grows a CTest entry (more tests, or slower ones) without re-recording
-  the entry's time in `rocke/tools/entry_times.json`.
+  test instead of an independent reference (section 3.1).
+- Flag a test that would still pass with a bug planted in the code it covers (section
+  5.0.3, "Make the test prove the claim").
+- Flag a GPU test of a library kernel that builds its spec by hand instead of taking it
+  from the dispatch factory (section 3.1).
+- Flag enabled cases for a target nobody has run them on (section 5.4).
+- Flag a change that grows a CTest entry (more tests, or slower ones) without
+  re-recording the entry's time in `rocke/tools/entry_times.json` (Budgets).
+- Flag a pull request whose pre-commit job failed or did not run ("What CI checks
+  today").
 - Do not flag benchmark or standalone-tool scripts that no CTest entry is meant to run.

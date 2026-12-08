@@ -173,17 +173,23 @@ def parse_rocm_index(workflow_yml: str) -> str:
 
 
 def parse_therock_ref(action_yml: str) -> str:
-    """The 40-hex ``therock-ref`` value from ``ci-env/action.yml`` text."""
-    match = re.search(
-        r"^\s*therock-ref:\s*$.*?^\s*value:\s*[\"']?([0-9a-f]{40})",
-        action_yml,
-        re.MULTILINE | re.DOTALL,
-    )
-    if not match:
-        raise SetupError(
-            "could not find a 40-hex therock-ref value in ci-env/action.yml"
-        )
-    return match.group(1)
+    """The 40-hex ``therock-ref`` value from ``ci-env/action.yml`` text: the
+    ``value`` line inside the ``therock-ref`` key's block, which ends at the next
+    line indented no deeper than the key."""
+    lines = action_yml.splitlines()
+    for index, line in enumerate(lines):
+        key = re.match(r"^(\s*)therock-ref:\s*$", line)
+        if not key:
+            continue
+        for inner in lines[index + 1 :]:
+            if not inner.strip():
+                continue
+            if len(inner) - len(inner.lstrip()) <= len(key.group(1)):
+                break
+            value = re.match(r"^\s*value:\s*[\"']?([0-9a-f]{40})\b", inner)
+            if value:
+                return value.group(1)
+    raise SetupError("could not find a 40-hex therock-ref value in ci-env/action.yml")
 
 
 def _fetch(

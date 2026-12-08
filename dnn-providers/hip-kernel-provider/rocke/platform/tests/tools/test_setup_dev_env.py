@@ -70,6 +70,19 @@ def test_parse_therock_ref_reads_the_value_under_its_key(sde):
         sde.parse_therock_ref("outputs:\n  kpack-ref:\n    value: x\n")
 
 
+def test_parse_therock_ref_stops_at_the_next_key(sde):
+    """A therock-ref key with no value of its own does not take the next key's."""
+    text = (
+        "outputs:\n"
+        "  therock-ref:\n"
+        '    description: "TheRock commit hash to use"\n'
+        "  kpack-ref:\n"
+        f'    value: "{PIN}"\n'
+    )
+    with pytest.raises(sde.SetupError, match="could not find a 40-hex therock-ref"):
+        sde.parse_therock_ref(text)
+
+
 def _workflow(*install_lines: str) -> str:
     """CI workflow text with one install step per line of ``install_lines``."""
     steps = "".join(

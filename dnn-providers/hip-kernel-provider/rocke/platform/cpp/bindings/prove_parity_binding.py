@@ -33,8 +33,8 @@ Env:
 
 Selector parity (the C++ spec-from-problem and tiled-2D selectors against
 Python) is not checked here: it lives in
-library/tests/test_attention_selector_cpp_parity.py, which CTest runs as
-rocke_attention_cpp_parity_pytest when the module is built.
+library/tests/test_attention_selector_cpp_parity.py, which CTest runs in
+rocke_library_engine_parity_pytest when the module is built.
 """
 
 import hashlib

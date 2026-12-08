@@ -652,7 +652,8 @@ _NOT_OPTIONAL_BOOLS = ("false", 1, np.bool_(True))
 # The flags each C++ spec reader takes from the dict (rocke_engine_attention.cpp
 # and rocke_engine.cpp), every one through dict_spec_flag or
 # dict_spec_optional_flag. A flag of the Python spec that the C struct has no
-# member for is not read, so the C++ entry cannot refuse it.
+# member for, or that the entry refuses as not ported yet, is not read, so the
+# C++ entry cannot refuse it like Python.
 _TILED_2D_NATIVE_FLAGS = frozenset(
     (
         "use_kq_lds_pad",
@@ -700,22 +701,10 @@ _TILED_2D_NATIVE_FLAGS = frozenset(
         "use_softmax_mfma_interleave",
         "use_staggered_iter_wait",
         "use_v_double_buffer",
-    )
-)
-_FASTKV_NATIVE_FLAGS = frozenset(
-    (
-        "use_sinks",
-        "has_softcap",
-        "use_mfma_32x32",
-        "use_transposed_qk_32x32",
-        "use_transposed_scalar_state",
-        "use_transposed_mask_once",
-        "use_fast_paged_kv_desc",
-        "use_transposed_half_local_pv",
-        "use_mfma32_skip_legacy_qreg",
-        "use_agpr_alloc_zero",
-        "use_grouped_kv2_softmax",
-        "emit_lse",
+        "use_additive_bias",
+        "use_mask_phase_split",
+        "use_causal_mask_phase_split",
+        "causal_top_left",
     )
 )
 _TILED_3D_NATIVE_FLAGS = frozenset(
@@ -731,9 +720,13 @@ _TILED_3D_NATIVE_FLAGS = frozenset(
         "use_kv_lds_swizzle",
         "use_wave_page_id_load",
         "emit_lse",
+        "use_additive_bias",
+        "causal_top_left",
     )
 )
-_UNIFIED_SCALAR_NATIVE_FLAGS = frozenset(("use_sinks",))
+_UNIFIED_SCALAR_NATIVE_FLAGS = frozenset(
+    ("use_sinks", "use_alibi", "use_qq_bias", "causal_top_left", "use_additive_bias")
+)
 _SELECTOR_PROBLEM_NATIVE_FLAGS = frozenset(
     (
         "emit_lse",
@@ -801,7 +794,7 @@ def _flags_read_natively(spec, native_flags):
 
 # Each C++ entry, the Python spec its dict carries, the arches it builds for, the
 # flags its reader takes, and the spec's flags it does not read (the C struct has
-# no member for them, so its entry cannot refuse them). Every flag of the spec
+# no member for them, or the entry refuses them as not ported). Every flag of the spec
 # is in one of the two sets (test_every_spec_flag_is_read_or_named_unread), so a
 # new flag cannot go untested without a decision.
 _FLAG_ENTRY_TABLE = (
@@ -810,46 +803,22 @@ _FLAG_ENTRY_TABLE = (
         "gfx942_attention_tiled_2d",
         ("gfx942", "gfx950"),
         _TILED_2D_NATIVE_FLAGS,
-        frozenset(("use_causal_mask_phase_split",)),
+        frozenset(),
     ),
     (
         Gfx950Spec2D(**_GFX950_GKV2),
         "gfx950_attention_tiled_2d",
         ("gfx950",),
         _TILED_2D_NATIVE_FLAGS,
-        frozenset(("causal_top_left", "use_additive_bias", "use_mask_phase_split")),
+        frozenset(),
     ),
     (
         Gfx950Spec2D(**_FASTKV_GKV2),
         "gfx950_attention_tiled_2d_fastkv_regp",
         ("gfx950",),
-        _FASTKV_NATIVE_FLAGS,
-        # The fastKV register-P builder fixes these itself.
-        frozenset(
-            (
-                "causal_top_left",
-                "use_additive_bias",
-                "use_alibi",
-                "use_early_v_schedule",
-                "use_fp8_mfma_pv",
-                "use_fp8_mfma_qk",
-                "use_i64_kv_addr",
-                "use_k_single_buffer",
-                "use_kq_lds_pad",
-                "use_mask_phase_split",
-                "use_q_direct_reg",
-                "use_q_reread",
-                "use_qblock_reverse",
-                "use_qq_bias",
-                "use_register_pv",
-                "use_sched_barrier",
-                "use_softmax_mfma_interleave",
-                "use_staggered_iter_wait",
-                "use_transposed_invariant_hoist",
-                "use_transposed_mask_limit",
-                "use_v_double_buffer",
-            )
-        ),
+        # The fastKV register-P entry reads the tiled 2D spec with the same reader.
+        _TILED_2D_NATIVE_FLAGS,
+        frozenset(),
     ),
     (
         Gfx942Spec3D(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM),
@@ -863,24 +832,14 @@ _FLAG_ENTRY_TABLE = (
         "gfx950_attention_tiled_3d",
         ("gfx950",),
         _TILED_3D_NATIVE_FLAGS,
-        frozenset(("causal_top_left", "use_additive_bias")),
+        frozenset(),
     ),
     (
         _UNIFIED_PROBLEM,
         "attention_unified",
         ("gfx942", "gfx950"),
         _UNIFIED_SCALAR_NATIVE_FLAGS,
-        frozenset(
-            (
-                "causal_top_left",
-                "emit_lse",
-                "fp8_fnuz",
-                "use_additive_bias",
-                "use_alibi",
-                "use_fp8",
-                "use_qq_bias",
-            )
-        ),
+        frozenset(("emit_lse", "fp8_fnuz", "use_fp8")),
     ),
     (
         WmmaFmhaFwdV2Spec(layout="paged", page_block_size=16),

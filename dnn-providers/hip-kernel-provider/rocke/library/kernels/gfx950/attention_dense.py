@@ -424,11 +424,6 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 )
             if self.paged or self.varlen:
                 raise ValueError("right_bound > 0 is not supported with paged / varlen")
-        if type(self.use_additive_bias) is not bool:
-            raise ValueError(
-                "use_additive_bias must be a bool, got "
-                f"{type(self.use_additive_bias).__name__}"
-            )
         if self.use_additive_bias:
             # The persistent body declares no shape params and runs its own
             # softmax; only the grid body adds the bias.
@@ -4087,7 +4082,6 @@ def run_attention_dense_torch(
         additive_bias=additive_bias,
         validate_paged=validate_paged,
         validate_varlen=validate_varlen,
-        strides_admitted=True,
     )
     # The 12 stride kernargs, read off the views (packed for a tensor without
     # strides) and admitted before anything launches: a body that does not serve

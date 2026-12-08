@@ -160,9 +160,11 @@ the strategy's biggest holes live (see
   [`instances/differential/numeric.py`](platform/tests/instances/differential/numeric.py))
   drive kernels on device and check the result within tolerance. Model-glue lanes
   exercise end-to-end kernel wiring for real model shapes.
-- **A GPU test reaches the kernel through the dispatcher.** It asks for a real
-  problem and launches what dispatch selects, so it checks the kernel users
-  get; a spec built by hand checks a kernel the shipped path may never select.
+- **A GPU test of a library kernel reaches it through the dispatcher.** It asks
+  the dispatch factory for a real problem's spec and launches that, so it
+  checks the kernel users get; pinning knobs on the dispatched spec (the grid, a
+  tile, a load form) keeps that. A spec built by hand checks a kernel the shipped
+  path may never select.
 - **How a GPU numeric test bounds the error.** Hold each output element to its
   own bound, `|out - ref| <= atol + rtol * |ref|` (`Tolerance` and
   `assert_within_tolerance` in `rocke.numeric.compare`). A bound on the
@@ -1189,9 +1191,10 @@ outside the CTest directory. There, entries that put only `tests/library` on
    CTest entry (this section), or a registry record with its lane, a live
    ticket and an expiry ([§5.4](#54-tests-that-do-not-run-normally-one-registry)).
 2. No torch ([§6](#6-invariants--contracts)).
-3. Compare against an independent reference, not the kernel or spec under test
-   ([§3.1](#31-are-the-kernels-correct)).
-4. A GPU test reaches the kernel through the dispatcher
+3. Make it prove its claim: against an independent reference, not the kernel
+   or spec under test ([§3.1](#31-are-the-kernels-correct)), and failing on a
+   planted bug ("Make the test prove the claim", below).
+4. Reach a library kernel through the dispatcher
    ([§3.1](#31-are-the-kernels-correct)).
 5. A test for a target nobody has run it on ships disabled, with a record
    ([§5.4](#54-tests-that-do-not-run-normally-one-registry)).
@@ -1249,8 +1252,11 @@ what the level below cannot see.
 **Make the test prove the claim.** Each new refusal has a test that asserts the
 error's type and message. A claim people rely on has a test that fails if the
 claim is false: assert the property claimed (the `align N` of a load, not only
-its vector type). Use real inputs, not stubs. A one-time claim (a measurement,
-"IR unchanged") needs evidence in the PR instead. Drop a claim you can't back.
+its vector type). Use real inputs, not stubs. A test that would still pass with a
+bug planted in the code it covers proves nothing: an assertion that cannot fail,
+a sweep whose every case can skip, an empty parametrization. A one-time claim (a
+measurement, "IR unchanged") needs evidence in the PR instead. Drop a claim you
+can't back.
 
 The golden entries lower with the Python engine only. The byte-identity
 gate over the kernel families runs in `tests/run_all.py`, through

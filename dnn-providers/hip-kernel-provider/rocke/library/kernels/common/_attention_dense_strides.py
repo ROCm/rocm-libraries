@@ -797,8 +797,9 @@ def admit_dense_launch_strides(
             got = tuple(verdict.strides[key] for key in keys)
             want = tuple(packed[key] for key in keys)
             raise ValueError(
-                f"dense attention: {t} is not packed: (batch, head, token) strides "
-                f"{got} != packed {want}; this kernel reads packed [B, S, H, D] only"
+                f"dense attention launch failed - {t} (batch, head, token) "
+                f"strides={got}, expected the packed {want}: this kernel reads "
+                "packed [B, S, H, D] only"
             )
         if t == "o" and getattr(spec, "kv_segments", 1) > 1:
             raise ValueError(

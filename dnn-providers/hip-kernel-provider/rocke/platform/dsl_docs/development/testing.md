@@ -55,10 +55,9 @@ PYTHONPATH=python python -c \
   "from rocke.runtime import hip_module as hip; print(hip.get_device_arch(hip.current_device()))"
 ```
 
-rocKE's tests do not use torch ([`TESTING.md` §6](../../../TESTING.md#6-invariants--contracts)).
-The harnesses and demos below that still import torch are legacy uses listed in
-`tests/tools/no_torch_allowlist.txt`, which only shrinks; they are not how rocKE
-is tested.
+rocKE adds no new torch uses ([`TESTING.md` §6](../../../TESTING.md#6-invariants--contracts));
+the remaining legacy uses, the harnesses and demos below among them, are listed in
+[`tests/tools/no_torch_allowlist.txt`](../../tests/tools/no_torch_allowlist.txt).
 
 ## Static Unit Tests
 

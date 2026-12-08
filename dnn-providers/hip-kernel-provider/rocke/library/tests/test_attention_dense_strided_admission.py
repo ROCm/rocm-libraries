@@ -1241,13 +1241,31 @@ def test_launch_a_batch_of_one_canonicalizes_the_unused_stride():
 def test_launch_bhsd_views_need_a_body_that_serves_strides():
     spec = _launch_spec()
     views = _views(P0, _bhsd_view)
-    with pytest.raises(ValueError, match="not packed"):
+    packed = ds.packed_launch_strides(spec)
+
+    def refusal(tensor):
+        """The whole refusal of ``tensor``'s BHSD view on a packed-only body."""
+        got, want = (
+            tuple(strides[f"stride_{tensor}_{axis}"] for axis in ds.DENSE_STRIDE_AXES)
+            for strides in (_P0_BHSD, packed)
+        )
+        return (
+            "^"
+            + re.escape(
+                f"dense attention launch failed - {tensor} (batch, head, token) "
+                f"strides={got}, expected the packed {want}: this kernel reads packed "
+                "[B, S, H, D] only"
+            )
+            + "$"
+        )
+
+    with pytest.raises(ValueError, match=refusal("q")):
         admit_dense_launch_strides(spec, **views, serves_strides=False)
     got = admit_dense_launch_strides(spec, **views, serves_strides=True)
     assert got == _P0_BHSD
     # One BHSD view is enough to refuse a body that reads packed storage only.
     one = _views(P0, k=_bhsd_view(P0, "k", _BASES["k"]))
-    with pytest.raises(ValueError, match="k is not packed"):
+    with pytest.raises(ValueError, match=refusal("k")):
         admit_dense_launch_strides(spec, **one, serves_strides=False)
 
 

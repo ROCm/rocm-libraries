@@ -28,6 +28,7 @@ recording launcher, and pin that:
 from __future__ import annotations
 
 import dataclasses
+import re
 from types import SimpleNamespace
 
 import kernels.common.attention_unified as au
@@ -194,6 +195,26 @@ def _bhsd_view(view):
     return _View(view.shape, (h * s * d, d, s * d, 1), view.data_ptr(), view.dtype)
 
 
+def _packed_only_refusal(spec, tensor, view):
+    """The whole refusal of ``view`` (``[B, S, H, D]`` dims) as ``tensor`` on a body
+    that reads packed storage only, as a pattern: its (batch, head, token) strides
+    against the packed ones."""
+    batch, token, head, _ = view.stride()
+    packed = packed_launch_strides(spec)
+    want = tuple(
+        packed[f"stride_{tensor}_{axis}"] for axis in ("batch", "head", "token")
+    )
+    return (
+        "^"
+        + re.escape(
+            f"dense attention launch failed - {tensor} (batch, head, token) "
+            f"strides={(batch, head, token)}, expected the packed {want}: this kernel "
+            "reads packed [B, S, H, D] only"
+        )
+        + "$"
+    )
+
+
 def _bias(seqlen_kv):
     """Host-only fp32 additive bias ``[1, 1, 1, Skv]``."""
     return _View(
@@ -293,7 +314,7 @@ def test_a_gqa_pair_persistent_order_stays_packed_only(arm, order, monkeypatch):
     _forbid_build(monkeypatch, k950)
     views = _packed_views(spec)
     views["k"] = _bhsd_view(views["k"])
-    with pytest.raises(ValueError, match=r"k is not packed"):
+    with pytest.raises(ValueError, match=_packed_only_refusal(spec, "k", views["k"])):
         _run(k950, spec, views)
     launches, _ = _record_launches(monkeypatch, k950, spec)
     _run(k950, spec, _packed_views(spec))
@@ -334,7 +355,7 @@ def test_the_fp8_kv_cache_body_takes_the_strides_but_stays_packed_only(
     views = _packed_views(spec)
     views[tensor] = _bhsd_view(views[tensor])
     with pytest.raises(
-        ValueError, match=rf"{tensor} is not packed.*reads packed \[B, S, H, D\] only"
+        ValueError, match=_packed_only_refusal(spec, tensor, views[tensor])
     ):
         run(views)
     launches, _ = _record_launches(monkeypatch, k950, spec)
@@ -423,9 +444,11 @@ def test_a_gfx950_spec_with_per_sequence_or_partial_extents_stays_packed_only(
             (spec.head_size * 2 * spec.num_query_heads, spec.head_size * 2, 1),
             _ADDRESSES["q"],
         )
+        refusal = "q is not packed: a varlen or paged body reads contiguous storage"
     else:
         views["q"] = _bhsd_view(views["q"])
-    with pytest.raises(ValueError, match=r"q is not packed"):
+        refusal = _packed_only_refusal(spec, "q", views["q"])
+    with pytest.raises(ValueError, match=refusal):
         admit_dense_launch_strides(spec, **views, serves_strides=False)
 
 
@@ -481,7 +504,9 @@ def test_a_view_that_is_not_packed_is_refused_before_any_compile(
     views = _packed_views(spec)
     views[tensor] = _bhsd_view(views[tensor])
     assert not views[tensor].is_contiguous()
-    with pytest.raises(ValueError, match=rf"{tensor} is not packed"):
+    with pytest.raises(
+        ValueError, match=_packed_only_refusal(spec, tensor, views[tensor])
+    ):
         _run(module, spec, views)
 
 

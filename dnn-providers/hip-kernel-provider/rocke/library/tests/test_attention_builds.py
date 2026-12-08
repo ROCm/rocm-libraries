@@ -1934,8 +1934,6 @@ class TestAttentionHelpers(unittest.TestCase):
         before compiling (no torch, no GPU needed)."""
         from types import SimpleNamespace
 
-        from rocke.tests.host_arrays import HostArray
-
         from kernels.common.attention_dense_spec import validate_dense_tensor_shapes
         from kernels.gfx942.attention_dense import (
             Gfx942AttentionDenseSpec,
@@ -1983,15 +1981,6 @@ class TestAttentionHelpers(unittest.TestCase):
             validate_dense_tensor_shapes(spec, **good)
             # A raw device address carries no shape to check.
             validate_dense_tensor_shapes(spec, **{**good, "k": 0x1000})
-            # A described array of the right shape must also be contiguous.
-            strided_k = HostArray(
-                (2, 768, 8, 128), "bf16", strides=(768 * 8 * 256, 8 * 256, 256, 1)
-            )
-            with self.assertRaisesRegex(
-                ValueError,
-                r"k\.strides=\(1572864, 2048, 256, 1\), expected a contiguous",
-            ):
-                validate_dense_tensor_shapes(spec, **{**good, "k": strided_k})
             for name, bad, expected in bad_shapes:
                 with self.subTest(arch=spec_cls.__name__, tensor=name, shape=bad.shape):
                     with self.assertRaisesRegex(
@@ -2006,7 +1995,8 @@ class TestAttentionHelpers(unittest.TestCase):
     def test_packed_varlen_launch_holds_tensors_to_one_token_count(self):
         """A packed launch's tensors are [tokens, heads, head_size]: q and out
         share one token count and k and v another, which the offsets are then
-        checked against; each must be a contiguous described array."""
+        checked against; each must be a described array (its strides are the
+        runners' stride admission's)."""
         from rocke.tests.host_arrays import HostArray
 
         from kernels.common.attention_dense_spec import validate_dense_tensor_shapes
@@ -2047,11 +2037,6 @@ class TestAttentionHelpers(unittest.TestCase):
                 r"k\.shape=\(384, 2, 128\), expected \[tokens, num_kv_heads=1",
             ),
             ("k", HostArray((2, 192, 1, 128), "bf16"), r"k\.shape=\(2, 192, 1, 128\)"),
-            (
-                "k",
-                HostArray((384, 1, 128), "bf16", strides=(256, 256, 1)),
-                r"k\.strides=\(256, 256, 1\), expected a contiguous array",
-            ),
         ):
             with self.subTest(tensor=name, expected=expected):
                 with self.assertRaisesRegex(ValueError, expected):

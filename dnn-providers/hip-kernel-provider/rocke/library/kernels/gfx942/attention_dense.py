@@ -3594,7 +3594,6 @@ def run_attention_dense_torch(
         sinks=sinks,
         additive_bias=additive_bias,
         validate_paged=validate_paged,
-        strides_admitted=True,
     )
     # The 12 stride kernargs, read off the views (packed for a tensor without
     # strides) and admitted before anything launches: a body that does not serve
