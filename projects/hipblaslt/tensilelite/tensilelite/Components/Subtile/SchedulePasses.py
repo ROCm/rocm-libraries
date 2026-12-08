@@ -10,17 +10,16 @@ from rocisa.instruction import (
     LocalWriteInstruction, GlobalReadInstruction, CommonInstruction, SMemLoadInstruction, VXorB32,
 )
 from .InstructionPredicates import (
-    _MAX_LGKM_COUNT, _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _incrementsLgkm,
+    _MAX_LGKM_COUNT, _bodyLeaves, _dsReadDstAddr, _incrementsLgkm,
     _lgkmInFlightAfter,
-    _instructionRegisterSpans, _instructionVgprs, _isBarrier, _isBufferLoad, _isBufferStore,
+    _instructionVgprs, _isBarrier, _isBufferLoad, _isBufferStore,
     _isCodeModule, _isComment, _isControlFlow, _isDsRead, _isFullLgkmDrain, _isM0Update, _isMfma,
     _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr, _issuedCounts, _lgkmCount,
-    _mayReorder, _operandsVisible, _readsScc, _registerIndex, _spansOverlap, _vgprIndices,
+    _mayReorder, _operandsVisible, _readsScc, _registerIndex, _vgprIndices,
     _vmCount, _writesScc,
 )
 from .InstructionScheduler import (
-    _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT, _MXFP8_DATA_DS_READS, _issueExcess,
-    placeScaleShadowReads,
+    _issueExcess, placeScaleShadowReads,
 )
 
 

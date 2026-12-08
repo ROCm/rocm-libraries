@@ -8266,6 +8266,11 @@ class TestCheckBarriersFollowLocalReadDrain:
             self._check(self._body(
                 SBarrier(comment="b"), SWaitCnt(dscnt=0, comment="drain"), self._read()))
 
+    def test_a_loop_with_no_barrier_reports_none_checked(self):
+        """The caller turns a count of zero into an error."""
+        from rocisa.instruction import SWaitCnt
+        assert self._check(self._body(self._read(), SWaitCnt(dscnt=0, comment="drain"))) == 0
+
 
 class TestSplitBalancedCells:
     """_splitBalancedCells cuts partition 0 at the MFMA a balanced read feeds."""
@@ -8300,7 +8305,7 @@ class TestSplitBalancedCells:
 
     def test_the_cell_is_cut_at_the_consumer(self):
         cell = self._cell(rank=5)
-        (first, second), = LogicalScheduler._splitBalancedCells([[cell]])
+        (first, second), = LogicalScheduler._splitBalancedCells([[cell]], 1)
         # The first cell keeps the opener and the balanced read; its MFMAs
         # wait on nothing the cell issues.
         assert self._kinds(first) == [
@@ -8325,4 +8330,48 @@ class TestSplitBalancedCells:
     @pytest.mark.parametrize("rank", [None, 1, 7])
     def test_a_cell_without_two_mfmas_on_each_side_stays_whole(self, rank):
         cell = self._cell(rank=rank)
-        assert LogicalScheduler._splitBalancedCells([[cell]]) == [[cell]]
+        assert LogicalScheduler._splitBalancedCells([[cell]], 1) == [[cell]]
+
+    @pytest.mark.parametrize("rank", [2, 6])
+    def test_two_mfmas_on_a_side_are_enough(self, rank):
+        cell = self._cell(rank=rank)
+        (first, second), = LogicalScheduler._splitBalancedCells([[cell]], 1)
+        assert [len(em.instructions) for em in (first[-1], second[1])] == [rank, 8 - rank]
+
+    def test_later_reads_stay_when_the_second_cell_has_no_gap_for_them(self):
+        """Three MFMAs behind the consumer leave no gap four MFMAs ahead of
+        the next wait, so the read behind the balanced one keeps its place
+        in the first cell and its path."""
+        cell = self._cell(rank=5)
+        (first, second), = LogicalScheduler._splitBalancedCells([[cell]], 4)
+        assert self._kinds(first) == [
+            ("wait_gr", 1), ("wait_lr", 1), ("sync", 1), ("lr", 1), ("lr", 1),
+            ("wait_lr", 1), ("mfma", 5)]
+        assert first[4].before == 3
+        assert self._kinds(second) == [("wait_lr", 1), ("mfma", 3)]
+
+    def test_a_chain_of_later_reads_moves_whole(self):
+        """Only the read directly behind the balanced one starts a path;
+        the ones behind it keep their order."""
+        cell = self._cell(rank=3)
+        deeper, deeperInsts = TestHalfDisjointCell._data_read(5)
+        cell.insert(5, EmittedModule(moduleId=7, instructions=list(deeperInsts),
+                                     before=4, source=deeper))
+        (first, second), = LogicalScheduler._splitBalancedCells([[cell]], 1)
+        assert [em.moduleId for em in first if em.opType == "lr"] == [3]
+        assert [(em.moduleId, em.before) for em in second if em.opType == "lr"] == [
+            (4, None), (7, 4)]
+
+    def test_a_wait_that_is_not_on_the_balanced_read_leaves_the_cell_whole(self):
+        cell = self._cell(rank=5)
+        cell[5].before = 4
+        assert LogicalScheduler._splitBalancedCells([[cell]], 1) == [[cell]]
+
+    @pytest.mark.parametrize("rank", [1, 7])
+    def test_a_main_loop_cell_that_cannot_be_split_raises(self, rank):
+        with pytest.raises(RuntimeError, match=f"cannot be split at MFMA {rank}"):
+            LogicalScheduler._splitBalancedCells([[self._cell(rank=rank)]], 1, mustSplit=True)
+
+    def test_a_main_loop_cell_with_no_balanced_read_is_left_alone(self):
+        cell = self._cell(rank=None)
+        assert LogicalScheduler._splitBalancedCells([[cell]], 1, mustSplit=True) == [[cell]]

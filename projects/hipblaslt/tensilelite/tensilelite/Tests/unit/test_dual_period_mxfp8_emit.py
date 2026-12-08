@@ -202,8 +202,8 @@ def balanced_8x10():
     split = ls.LogicalScheduler._splitBalancedCells
     calls, cut = [], []
 
-    def recordSplit(emitted_3d):
-        cells = split(emitted_3d)
+    def recordSplit(emitted_3d, *args, **kwargs):
+        cells = split(emitted_3d, *args, **kwargs)
         cut.append(sum(map(len, cells)) > sum(map(len, emitted_3d)))
         return cells
 
@@ -1280,7 +1280,7 @@ def test_8x10_balanced_reads_follow_their_opening_barrier(balanced_8x10):
     write may come between the body's entry and the read."""
     from tensilelite.Components.Subtile.InstructionPredicates import _isBarrier
     from tensilelite.Components.Subtile.SchedulePasses import _writesLds
-    for body, reads, _applied in balanced_8x10[1]:
+    for body, reads, _split in balanced_8x10[1]:
         items = list(body.flatitems())
         at = [next(k for k, inst in enumerate(items) if inst is read) for read in reads]
         if body.name.startswith("NLL"):
@@ -1307,7 +1307,7 @@ def test_8x10_balanced_reads_have_one_covering_wait(balanced_8x10):
         counts = [c for c in (wait.dscnt, wait.kmcnt) if c >= 0]
         return min(counts) if counts else (0 if getattr(wait, "waitAll", False) else None)
 
-    for body, reads, _applied in balanced_8x10[1]:
+    for body, reads, _split in balanced_8x10[1]:
         items = list(body.flatitems())
         for read in reads:
             at = next(k for k, inst in enumerate(items) if inst is read)

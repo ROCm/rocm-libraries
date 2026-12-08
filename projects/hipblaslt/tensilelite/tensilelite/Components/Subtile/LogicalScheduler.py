@@ -6082,7 +6082,8 @@ class LogicalScheduler:
                     for em_list in partition_emitted for em in em_list):
                 raise RuntimeError(
                     "BALANCE_MIN_LEAD_MFMAS leaves no gap for a balanced read")
-            emitted_3d = self._splitBalancedCells(emitted_3d)
+            emitted_3d = self._splitBalancedCells(
+                emitted_3d, minGapDsReadToWait, mustSplit=label.startswith("MAINLOOP"))
         # A half-disjoint main loop schedules all cells of a half with more
         # than one partition together, so its loads and reads share the
         # half's MFMA gaps.
@@ -6288,6 +6289,9 @@ class LogicalScheduler:
         if shadow_entries and label.startswith("MAINLOOP"):
             # The second-half opener's logical count (_apply_half_disjoint_sync)
             # retires the scale loads; hold the final order to it.
+            if self._mainloopC0Schedule is None:
+                raise RuntimeError(
+                    f"{label}: entry scale reads with no MAINLOOP_C0 schedule to hold them to")
             checkScaleLoadsRetireBeforeEntryReads(
                 self._mainloopC0Schedule, module,
                 {entry["canonicalVgpr"] for entry in shadow_entries})
@@ -6373,8 +6377,8 @@ class LogicalScheduler:
         return label in (ngll, f"{ngll}_INIT")
 
     @staticmethod
-    def _splitBalancedCells(emitted_3d):
-        """Split partition 0 at the MFMA a balanced current-cell read feeds.
+    def _splitBalancedCells(emitted_3d, minGapDsReadToWait, mustSplit=False):
+        """Split a cell at the MFMA its balanced current-cell read feeds.
 
         The logical schedule puts the read in partition 0 and names the first
         MFMA that reads it (LRPlacement.consumerMfmaRank). Emitted as one
@@ -6382,14 +6386,22 @@ class LogicalScheduler:
         the read ahead of that. Split at the consumer, the first cell keeps
         the opener, the balanced read and the loads, and has the MFMAs before
         the consumer behind a wait of their own; the second is the read's
-        wait, the MFMAs from the consumer on, and the reads that followed the
-        balanced one in its path. Those feed a later partition, so only the
-        balanced read is owed to the consumer's wait. That is the shape the
-        half scheduler already handles: a cell's reads feed the next cell and
+        wait and the MFMAs from the consumer on. That is the shape the half
+        scheduler already handles: a cell's reads feed the next cell and
         retire at the next cell's wait.
 
-        A cell is left whole when it has no balanced read or the split would
-        leave a cell with fewer than two MFMAs.
+        The reads that followed the balanced one in its path feed a later
+        partition. They go with the second cell when it has a gap that keeps
+        them minGapDsReadToWait MFMAs ahead of the next wait, and stay in the
+        first otherwise. Balanced reads are planned in partition 0 only
+        (planHalfDisjointBalance), so the rank is an index into its cell.
+
+        A cell is left whole when it has no balanced read, when the split
+        would leave a cell with fewer than two MFMAs, or when the cell's MFMA
+        wait does not sit directly on the balanced read. With mustSplit (the
+        main loop) a cell that has a balanced read and is left whole raises:
+        kept ahead of the cell's first MFMA, the read is slower than no
+        balance.
         """
         cells_3d = []
         for partition in emitted_3d:
@@ -6401,9 +6413,14 @@ class LogicalScheduler:
                 mfma = next((em for em in em_list if em.opType == "mfma"), None)
                 wait = byId.get(mfma.before) if mfma is not None else None
                 rank = balanced[0].source.consumerMfmaRank if balanced else None
+                balancedIds = {em.moduleId for em in balanced}
                 if (rank is None or wait is None or wait.opType != "wait_lr"
-                        or byId.get(wait.before) not in balanced
+                        or wait.before not in balancedIds
                         or not 2 <= rank <= len(mfma.instructions) - 2):
+                    if balanced and mustSplit:
+                        raise RuntimeError(
+                            "a balanced current-cell read's cell cannot be split at "
+                            f"MFMA {rank}: the read would stay ahead of the cell's first MFMA")
                     cells.append(em_list)
                     continue
 
@@ -6421,7 +6438,6 @@ class LogicalScheduler:
                     source=wait.source)
                 fence = copy.copy(wait)
                 fence.before = None
-                balancedIds = {em.moduleId for em in balanced}
 
                 def followsBalanced(em):
                     seen = set()
@@ -6433,9 +6449,11 @@ class LogicalScheduler:
                     return False
 
                 # Behind the balanced read in its path: reads for a later
-                # partition. Their path starts over in the second cell.
+                # partition. Their path starts over in the second cell, when
+                # it has a gap far enough ahead of the next wait.
+                roomy = len(mfma.instructions) - rank - 1 > minGapDsReadToWait
                 later = {em.moduleId: em for em in em_list
-                         if em is not wait and em is not mfma
+                         if roomy and em is not wait and em is not mfma
                          and em.moduleId not in balancedIds and followsBalanced(em)}
                 for mid, em in later.items():
                     if em.before in balancedIds:
@@ -8772,7 +8790,9 @@ class LogicalScheduler:
             # remove_unnecessary_wait_lr_sync drops an opener's drain on the
             # strength of where the opener is placed; this holds the placement
             # to it for every tensor, scales included.
-            checkBarriersFollowLocalReadDrain(bodies)
+            if not checkBarriersFollowLocalReadDrain(bodies):
+                raise RuntimeError(
+                    "the main-loop barrier check found no s_barrier")
         # Every subtile kernel, half-disjoint or not: the loop, and each exit
         # that runs an NGLL and an NLL (_exitPaths).
         if bodies and not checkLocalReadsRetireBeforeMfmas(bodies * 2):
