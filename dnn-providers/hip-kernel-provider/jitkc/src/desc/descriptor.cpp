@@ -1199,7 +1199,12 @@ namespace
 // clang-format off
 constexpr auto TARGETS = std::to_array<TargetInfo>({
     // Buffer resource DWORD3: 0x00027000 on gfx9 (CDNA), 0x31014000 on gfx10.3+ (CK Tile; the
-    // gfx9 value makes every gfx11 buffer access out of range).
+    // gfx9 value makes every gfx11 buffer access out of range), 0 on gfx1250 (CK, CK Tile and the hip kernel
+    // provider's gfx1250 kernels: no legacy format / out-of-range bits; LLVM repacks the gfx1250 resource and
+    // maps 0x31014000 to 0 as well, tests/gfx1250/check_gfx1250.py). gfx1250 register file (LLVM 24's model,
+    // measured by compiles): up to 1024 VGPRs a wave through s_set_vgpr_msb; LLVM's per-wave budget follows
+    // the workgroup size (1024 threads: 128, 256: 512, 64 or fewer: 1024). LDS: 327680 bytes a workgroup
+    // (327684 is refused: "local memory exceeds limit (327680)").
     // Register-file facts (from LLVM's occupancy model, clang 23 / TheRock 10.3.0a20261121): vgprFile
     // registers per lane that the waves of a SIMD share (VGPRs, plus AGPRs where unified), vgprGranule the
     // allocation unit, maxWaves per SIMD, agpr "none" / "separate" (its own file of vgprFile) / "unified",
@@ -1229,7 +1234,7 @@ constexpr auto TARGETS = std::to_array<TargetInfo>({
     {.name="gfx1153",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx1200",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx1201",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
-    {.name="gfx1250",         .waveSize=32,  .ldsBytes=327680,  .hasWmma=true,  .hasMfma=false, .isRdna=false, .isCdna=true,  .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx1250",   .minLlvm=22, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106}, // LLVM 20 lacks it
+    {.name="gfx1250",         .waveSize=32,  .ldsBytes=327680,  .hasWmma=true,  .hasMfma=false, .isRdna=false, .isCdna=true,  .gfxMajor=12, .bufferRsrcWord3=0x00000000, .wmmaLayout="gfx1250",   .minLlvm=22, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106}, // LLVM 20 lacks it
     {.name="gfx11-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx12-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
 });
