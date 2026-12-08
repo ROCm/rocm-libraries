@@ -5,7 +5,7 @@
       "sha256": "b9a00cfd4cefaffbccfbd4982813635fede4513a63077586c2440f890019f9ba"
     },
     "add_rmsnorm2d_rdquant": {
-      "sha256": "816b1f039a642e2a9586854b24c95a4ecc328da23f2a00a72c4df127d24b1e6b"
+      "sha256": "d29939bd6ea637ffcfec266f602d6919d525f5a55b4d2d26728682c8aa34c02b"
     },
     "batched_gemm": {
       "sha256": "c69096c7b984a087f90c62d6e1c6969f14b41e1631d4c63d94553c65827aed99"
@@ -110,13 +110,13 @@
       "sha256": "37f0b9cb9abfa68a5bc1ae0bd8edc25f64b8028cb03dea459f3a84ea1ec24d2c"
     },
     "moe_fused_mega_fp8": {
-      "sha256": "655e42c45481980d7d92a8a7d2a65c16de31a7627cbff0647f7ca107d34a1bd8"
+      "sha256": "40a712fd5d0b0bedcc0a5e96770300e05495de32a4eb119b14691bd6fa819bb1"
     },
     "moe_gemm_fused": {
       "sha256": "df47c5db8d10ad365a9404ea901a6c044f6696ec5adfa11295c71420b92a43b1"
     },
     "moe_smoothquant": {
-      "sha256": "07fff410cc886ef33faaf451003768f35b51f661110dd02aaa287495b3319608"
+      "sha256": "754cb5a5de67ec61622d968c0cbbbc9879cd56f86aa327b3658840cf70cf3b6d"
     },
     "moe_sorting": {
       "sha256": "340adc9b914d2b3f917d5bf3c0d654d194da7ac7e5b1fa4da574b2b554a51672"
@@ -146,7 +146,7 @@
       "sha256": "6bcfb5b128866ec564a44d2745df994cb3c1428e34ebe7d9ab856454a31f577b"
     },
     "smoothquant": {
-      "sha256": "3f040b94efc93cb7670637715f1376903f99d9aed1a2337b3fd181415c758512"
+      "sha256": "57c879b9f1f2a96ce3cd3f6913a574141a9608dc654353f7e69ea25cea1ab64c"
     },
     "streamk_gemm": {
       "sha256": "f5acc6abd7d95dda3b1d77c2d5f40b607755589f1fd311e65d28d28e9bd2087b"

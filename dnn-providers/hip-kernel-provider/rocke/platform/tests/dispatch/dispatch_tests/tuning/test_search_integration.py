@@ -38,8 +38,8 @@ from rocke.dispatch.tuning.search import (
 )
 from rocke.dispatch.tuning.search.__main__ import main as cli_main
 from rocke.dispatch.tuning.search.synthetic import gemm_like
-from rocke.tests.subprocess_launcher import rocke_python_command
 from rocke.helpers.autotune import AutotuneConfig, Autotuner
+from rocke.tests.subprocess_launcher import rocke_python_command
 
 ABI = "rocke-searchtoy/v1"
 
