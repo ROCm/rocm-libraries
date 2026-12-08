@@ -263,8 +263,8 @@ if(JITKC_BUILD_TESTS AND JITKC_HIP_LIB)
   jitkc_add_kernel_tests(DIR ${_B}/tests ROOT ${_B} ARG_DIR ${_K})
   if(Python3_FOUND)
     # jitkc-tools run on the test kernels (takes the GPU lock itself, after validation and compile)
-    add_test(NAME jitkc_run_gpu COMMAND ${Python3_EXECUTABLE} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR} --gpu ${JITKC_TEST_TARGET})
-    set_tests_properties(jitkc_run_gpu PROPERTIES LABELS "gpu" RESOURCE_LOCK gpu TIMEOUT 1200)
+    jitkc_gpu_script_test(jitkc_run_gpu 1200 ${Python3_EXECUTABLE} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR}
+                          --gpu ${JITKC_TEST_TARGET})
   endif()
 endif()
 
