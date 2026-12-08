@@ -4978,7 +4978,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # generate no Load Loop Body code
     body = self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
                                NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr)
-    if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+    # F32X kernels whose part-major groups span the call keep DsSpread (see f32xGroupSpansCall).
+    if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR) and not self.f32xGroupSpansCall(kernel):
       # Without local-read prefetch the NGLL and NLL ds_loads feed their own WMMAs, as in the
       # unroll loop: there is no next trip to hide a held-back load, so StinkyTofu's DsSpread
       # must not pace them. With local-read prefetch they stay spread, the NLL included.
@@ -7126,7 +7127,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             if self.states.dcpTokenGate:
               self._dcpAdvanceTokens("Read")
 
-      if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+      if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR) and not self.f32xGroupSpansCall(kernel):
         # Each trip reads its own k-tile from LDS, so a ds_load DsSpread holds back is waited
         # on by a WMMA of the same trip (an exposed s_wait_dscnt), as in the no-load loop.
         moveIntoNoDsSpread(loop)
@@ -13195,6 +13196,22 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def closeShadowInit(self, kernel):
     return ""
+
+  def f32xGroupSpansCall(self, kernel) -> bool:
+    """True if mfmaIter emits the part-major F32X WMMAs of a call as one group.
+
+    That happens with fewer than two inner tiles per call. The scheduler keeps the
+    order of such a group only while DsSpread paces the loop's ds_loads.
+    """
+    if not (self.states.asmCaps["HasWMMA_V3"] and kernel["UseF32XEmulation"]
+            and not kernel["ProblemType"]["DataType"].isComplex()
+            and not kernel["ProblemType"]["Sparse"]):
+      return False
+    inner = 1 if kernel["HalfPLRA"] else 0  # mfmaIter's inner tile index
+    innerTiles = kernel["MIWaveTile"][inner]
+    if kernel["numSubTiles"] > 1:
+      innerTiles //= kernel["numSubTiles"]
+    return innerTiles < 2
 
   ##############################################################################
   # Initialize C
