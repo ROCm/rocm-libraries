@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -17,7 +16,6 @@
 
 #include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dGeometry.hpp"
-#include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dQueryOffsets.hpp"
 
 /**
  * @file MetadataFillTestSupport.hpp
@@ -102,21 +100,9 @@ inline ::testing::AssertionResult sectionBytesMatchImage(const MetadataFillPlan&
     return ::testing::AssertionSuccess();
 }
 
-/// Host memory for Gfx942GrowOnlyArange. The arange never frees a block it hands out, so the
-/// blocks are held here until the process ends.
-inline void* allocateArangeBlock(std::size_t bytes)
-{
-    static std::mutex s_mutex;
-    static std::vector<std::vector<int32_t>> s_blocks;
-    const std::lock_guard<std::mutex> lock(s_mutex);
-    // Each block's storage stays where it is when the list of blocks grows.
-    s_blocks.emplace_back(bytes / sizeof(int32_t));
-    return s_blocks.back().data();
-}
-
-/// What the gfx942 3D engine's launch() used to leave in the workspace, built from the real
-/// pieces it used: seqused_k = a 32-bit memset of the key length over `batch` entries, and
-/// cu_seqlens_q = the first `batch + 1` entries of Gfx942GrowOnlyArange. Padding is zero.
+/// What the gfx942 3D engine's launch() used to leave in the workspace: seqused_k = the key
+/// length over `batch` entries, and cu_seqlens_q = 0, 1, ..., batch (`batch + 1` entries).
+/// Padding is zero.
 inline std::vector<unsigned char> gfx942Unified3dOldImage(
     const Gfx942AttentionUnified3dWorkspace& ws, int64_t batch, int64_t seqLenKv)
 {
@@ -130,9 +116,13 @@ inline std::vector<unsigned char> gfx942Unified3dOldImage(
                     sizeof(keyLength));
     }
 
-    Gfx942GrowOnlyArange arange(&allocateArangeBlock);
-    const std::size_t entries = static_cast<std::size_t>(batch) + 1;
-    std::memcpy(image.data() + ws.cuSeqlensQ, arange.acquire(entries), entries * sizeof(int32_t));
+    for(int64_t b = 0; b <= batch; ++b)
+    {
+        const auto offset = static_cast<int32_t>(b);
+        std::memcpy(image.data() + ws.cuSeqlensQ + static_cast<std::size_t>(b) * sizeof(int32_t),
+                    &offset,
+                    sizeof(offset));
+    }
     return image;
 }
 

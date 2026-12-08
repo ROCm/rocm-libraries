@@ -115,8 +115,8 @@ TEST(TestMetadataFillSections, Gfx942Unified3dWorkedExample)
     }
 }
 
-// U1: the gfx942 3D sections against what launch() used to do, built from the real pieces: a
-// 32-bit memset of the key length and a prefix of Gfx942GrowOnlyArange.
+// U1: the gfx942 3D sections against what launch() used to do: a 32-bit memset of the key length
+// and the offsets 0..batch.
 TEST(TestMetadataFillSections, Gfx942Unified3dMatchesTheOldMemsetAndCopy)
 {
     for(const auto& c : GFX942_CASES)
