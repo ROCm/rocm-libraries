@@ -1241,12 +1241,18 @@ PARITY_CHILDREN_PER_TASK = 2
 GOLDEN_CHILDREN_PER_TASK = 1
 
 
+# At most this many tasks run at once, whatever the host: each keeps an emitter
+# process of a few hundred MB, so a many-core workstation does not run hundreds.
+# It is the CPU count of a CI runner's job, so a CI golden check fills its CPUs.
+MAX_FAMILY_WORKERS = 16
+
+
 def _default_family_workers(task_count: int, children_per_task: int) -> int:
     """Size the outer pool from the child processes each task keeps busy."""
     return min(
         task_count,
         max(1, available_cpus() // children_per_task),
-        8,
+        MAX_FAMILY_WORKERS,
     )
 
 
