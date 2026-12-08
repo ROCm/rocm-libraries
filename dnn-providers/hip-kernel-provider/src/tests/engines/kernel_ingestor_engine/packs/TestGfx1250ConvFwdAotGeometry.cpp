@@ -164,7 +164,10 @@ TEST(TestGfx1250ConvFwdAotGeometry, EveryInstanceRefusesANegativePadding)
             EXPECT_FALSE(conv::servedPlan(kernel, negativeH))
                 << "instance " << expected.instanceId << " serves pad_h=-1 (problem " << index
                 << ")";
-            directChecked += kernel.family() != "implicit_gemm";
+            if(kernel.family() != "implicit_gemm")
+            {
+                ++directChecked;
+            }
             break;
         }
     }
