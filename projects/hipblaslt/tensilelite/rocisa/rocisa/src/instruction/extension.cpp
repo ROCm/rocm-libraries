@@ -138,6 +138,20 @@ void ext_inst(nb::module_ m)
           nb::arg("src"),
           nb::arg("sel"),
           nb::arg("comment") = "");
+    m.def("ECvtFP8toF32",
+          &rocisa::ECvtFP8toF32,
+          nb::arg("dst"),
+          nb::arg("src"),
+          nb::arg("hiByte"),
+          nb::arg("byteSelSyntax"),
+          nb::arg("comment") = "");
+    m.def("ECvtBF8toF32",
+          &rocisa::ECvtBF8toF32,
+          nb::arg("dst"),
+          nb::arg("src"),
+          nb::arg("hiByte"),
+          nb::arg("byteSelSyntax"),
+          nb::arg("comment") = "");
     m.def("VCvtBF16toFP32",
           &rocisa::VCvtBF16toFP32,
           nb::arg("dst"),
