@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  optional-args-regression:
-    name: Optional Argument Regression
+  shared-ctest-tests:
+    name: Shared CTest Tests
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -37,8 +37,17 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install pyyaml
 
+      - name: Run shared/ctest unit tests
+        run: python -m unittest discover -s shared/ctest/tests -p 'test_parse_*.py' -v
+
       - name: Configure optional argument regression fixture
         run: |
           cmake -S shared/ctest/tests/optional_args_scope \
             -B build/shared-ctest-optional-args-scope-test \
             -DROCM_LIBRARIES_ROOT="$PWD"
+
+      - name: Configure shared/ctest tests
+        run: cmake -S shared/ctest/tests/ci -B build/shared-ctest-tests
+
+      - name: Run shared/ctest tests
+        run: ctest --test-dir build/shared-ctest-tests --output-on-failure

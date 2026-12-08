@@ -572,10 +572,10 @@ TEST(HostUnitRocRollerKernelSelect, smoke_SelectionProblemAppliesUniformSummatio
 }
 
 #ifndef _WIN32
-// rocroller_pick_without_kernel_no_solution. The ranker reads device 0, the
-// same call the heuristic makes. 1024x4096x512 TN bf6 x bf8, block-scaled,
-// is the yaml problem. On gfx950 its first tile is 128x128x128. With no
-// kernel for that tile the walk stops there.
+// rocroller_pick_without_kernel_no_solution. The ranker models the device it is
+// given; this passes the current one, as a handle created here would.
+// 1024x4096x512 TN bf6 x bf8, block-scaled, is the yaml problem. On gfx950 its
+// first tile is 128x128x128. With no kernel for that tile the walk stops there.
 TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
 {
     int device = 0;
@@ -602,7 +602,7 @@ TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
     prob.scaleBType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
 
     std::vector<RocRollerSelectedTile> tiles;
-    ASSERT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_success);
+    ASSERT_EQ(rankRocRollerSelectedTiles(prob, device, props, tiles), rocblaslt_status_success);
     ASSERT_FALSE(tiles.empty());
     EXPECT_EQ(tiles.front().m, 128);
     EXPECT_EQ(tiles.front().n, 128);
@@ -616,6 +616,7 @@ TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
 
     int bias = 1;
     prob.bias = &bias;
-    EXPECT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_invalid_value);
+    EXPECT_EQ(rankRocRollerSelectedTiles(prob, device, props, tiles),
+              rocblaslt_status_invalid_value);
 }
 #endif

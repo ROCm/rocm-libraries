@@ -302,7 +302,7 @@ struct _rocblaslt_handle
     // off or its setup failed.
     std::unique_ptr<rocblaslt::adaptive_sm::Controller> adaptive_sm;
 
-    // Device communicator, registered once by hipblasLtExperimentalSetDeviceComm. Every rank
+    // Device communicator, registered once by hipblasLtExperimentalSetDeviceComm_v2. Every rank
     // registers on its own handle; the W handles form one communicator, of which
     // this is the local view. A world of zero is the absent one: registration
     // rejects a world below one and publishes it only once it has succeeded, so
@@ -316,6 +316,9 @@ struct _rocblaslt_handle
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
     void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
+    bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 };
 
 /********************************************************************************

@@ -36,8 +36,17 @@ namespace gemm_a2a_test
         return hipGetDeviceCount(&deviceCount) == hipSuccess && deviceCount > 0;
     }
 
+    inline bool onGfx1250()
+    {
+        int             device = 0;
+        hipDeviceProp_t prop{};
+        return hipGetDevice(&device) == hipSuccess
+               && hipGetDeviceProperties(&prop, device) == hipSuccess
+               && std::string(prop.gcnArchName).find("gfx1250") != std::string::npos;
+    }
+
     // A zeroed, fine-grained flag region on the current device, sized for
-    // nChannels, as hipblasLtExperimentalSetDeviceComm requires of the caller.
+    // nChannels, as hipblasLtExperimentalSetDeviceComm_v2 requires of the caller.
     struct FlagRegion
     {
         explicit FlagRegion(uint32_t nChannels)
@@ -301,11 +310,11 @@ namespace gemm_a2a_test
                 EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
         }
 
-        void registerOneRank()
+        void registerOneRank(const hipblasLtExperimentalPeerRelation_t* relation = nullptr)
         {
             ASSERT_NE(flags.ptr, nullptr);
             void* const one[1] = {flags.ptr};
-            ASSERT_EQ(hipblasLtExperimentalSetDeviceComm(handle, 0, 1, 1, one),
+            ASSERT_EQ(hipblasLtExperimentalSetDeviceComm_v2(handle, 0, 1, 1, one, relation),
                       HIPBLAS_STATUS_SUCCESS);
         }
 
@@ -459,7 +468,7 @@ namespace gemm_a2a_test
             flags = std::make_unique<FlagRegion>(channels);
             ASSERT_NE(flags->ptr, nullptr);
             void* const one[1] = {flags->ptr};
-            ASSERT_EQ(hipblasLtExperimentalSetDeviceComm(handle, 0, 1, channels, one),
+            ASSERT_EQ(hipblasLtExperimentalSetDeviceComm_v2(handle, 0, 1, channels, one, nullptr),
                       HIPBLAS_STATUS_SUCCESS);
         }
 

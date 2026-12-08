@@ -27,13 +27,14 @@
 #include "hipblaslt/hipblaslt.h"
 #include "UserDrivenTuningParser.hpp"
 #include "check_numerics_matrix.hpp"
-#include "exceptions.hpp"
 #include "emulation.hpp"
+#include "exceptions.hpp"
 #include "handle.h"
 #include "hipblaslt/hipblaslt-ext-op.h"
 #include "hipblaslt_internal.hpp"
-#include "utility.hpp" /* fixedPointEmulatedComputeDataType */
+#include "rocblaslt_fused_a2a_peers.hpp"
 #include "rocblaslt_mat_utils.hpp"
+#include "utility.hpp" /* fixedPointEmulatedComputeDataType */
 
 #include <hip/hip_runtime_api.h>
 #include <iostream>
@@ -453,8 +454,9 @@ namespace
         for(size_t j = 0; j < desc->a2a_queues.size(); ++j)
         {
             const hipblasLtExperimentalSdmaQueue_t& q = desc->a2a_queues[j];
-            if(q.queueBuf == nullptr || q.rptr == nullptr || q.wptr == nullptr
-               || q.doorbell == nullptr)
+            if(!rocblaslt::sdmaQueueEmpty(q)
+               && (q.queueBuf == nullptr || q.rptr == nullptr || q.wptr == nullptr
+                   || q.doorbell == nullptr))
             {
                 log_error(__func__, "incomplete all-to-all SDMA queue for rank", (int)j);
                 return HIPBLAS_STATUS_INVALID_VALUE;
@@ -485,7 +487,7 @@ namespace
         {
             log_error(
                 __func__,
-                "all-to-all stage requires hipblasLtExperimentalSetDeviceComm on this handle");
+                "all-to-all stage requires hipblasLtExperimentalSetDeviceComm_v2 on this handle");
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
@@ -498,6 +500,15 @@ namespace
         if(desc->a2a_recv_ptrs.size() != world || desc->a2a_queues.size() != world)
         {
             log_error(__func__, "all-to-all per-rank arrays do not have world entries");
+            return HIPBLAS_STATUS_INVALID_VALUE;
+        }
+
+        if(rocblaslt::emptySdmaQueueOutside(
+               desc->a2a_queues.data(), world, handle->device_comm_direct))
+        {
+            log_error(
+                __func__,
+                "empty all-to-all SDMA queue entry for a rank this rank does not write directly");
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
@@ -568,7 +579,7 @@ namespace
         {
             log_error(
                 __func__,
-                "all-to-all stage requires hipblasLtExperimentalSetDeviceComm on this handle");
+                "all-to-all stage requires hipblasLtExperimentalSetDeviceComm_v2 on this handle");
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
@@ -1373,14 +1384,16 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-hipblasStatus_t hipblasLtExperimentalSetDeviceComm(hipblasLtHandle_t handle,
-                                                   uint32_t          rank,
-                                                   uint32_t          world,
-                                                   uint32_t          nChannels,
-                                                   void* const*      peerFlags)
+hipblasStatus_t
+    hipblasLtExperimentalSetDeviceComm_v2(hipblasLtHandle_t                          handle,
+                                          uint32_t                                   rank,
+                                          uint32_t                                   world,
+                                          uint32_t                                   nChannels,
+                                          void* const*                               peerFlags,
+                                          const hipblasLtExperimentalPeerRelation_t* peerRelation)
 try
 {
-    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalSetDeviceComm");
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalSetDeviceComm_v2");
 
     if(handle == nullptr)
     {
@@ -1432,6 +1445,19 @@ try
         return HIPBLAS_STATUS_INVALID_VALUE;
     }
 
+    if(peerRelation != nullptr && !rocblaslt::peerRelationsValid(peerRelation, world, rank))
+    {
+        log_error(__func__, "invalid peer relations; rank", (int)rank);
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    rocblaslt::fusedA2ADirectRanks(peerRelation,
+                                   world,
+                                   rank,
+                                   rocblaslt_internal_get_arch_name(h->device).find("gfx1250")
+                                       != std::string::npos,
+                                   h->device_comm_direct);
     for(uint32_t j = 0; j < world; ++j)
         h->device_comm_peer_flags[j] = peerFlags[j];
     h->device_comm_rank     = rank;

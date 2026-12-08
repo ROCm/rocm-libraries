@@ -21,7 +21,7 @@
  *  type replaced by a renamed version, a retired enumerator, or a changed contract test.
  *  Additions do not increment it. tools/scripts/check_experimental_api.py enforces this.
  */
-#define HIPBLASLT_EXPERIMENTAL_GEMM_A2A 1
+#define HIPBLASLT_EXPERIMENTAL_GEMM_A2A 2
 
 #ifdef __cplusplus
 extern "C" {
@@ -98,7 +98,7 @@ typedef enum {
  *  \brief Attributes settable on a fusion descriptor.
  */
 typedef enum {
-  HIPBLASLT_EXPERIMENTAL_FUSION_A2A_SDMA_QUEUES = 7, /**<Required by a solution using the SDMA transport. Host array of ``world`` ``hipblasLtExperimentalSdmaQueue_t`` entries; entry ``j`` is this device's copy-engine queue targeting rank ``j``, with ``j == rank`` the loopback queue. On gfx942 and gfx950 every other queue must be on an even xGMI SDMA engine in 2..14. On a prologue the entry ``j == rank`` is not used and may be all null, and without this attribute ``hipblasLtMatmulAlgoGetHeuristic`` returns no algorithm. The library copies the entries and never interprets the addresses, so the caller's array need not outlive the call - but the queues themselves must outlive the launch group. Data type: ``const hipblasLtExperimentalSdmaQueue_t*``.*/
+  HIPBLASLT_EXPERIMENTAL_FUSION_A2A_SDMA_QUEUES = 7, /**<Required by a solution using the SDMA transport. Host array of ``world`` ``hipblasLtExperimentalSdmaQueue_t`` entries; entry ``j`` is this device's copy-engine queue targeting rank ``j``, with ``j == rank`` the loopback queue. On gfx942 and gfx950 every other queue must be on an even xGMI SDMA engine in 2..14. On a gfx1250 epilogue the entries of this rank and of the ``HIPBLASLT_EXPERIMENTAL_PEER_SAME_CARD`` ranks given to ``hipblasLtExperimentalSetDeviceComm_v2`` are not used and may be all null: this rank's kernel stores their tiles straight into their receive buffers, which must then be writable by this device's kernels. On a prologue the entry ``j == rank`` is not used and may be all null, and without this attribute ``hipblasLtMatmulAlgoGetHeuristic`` returns no algorithm. The library copies the entries and never interprets the addresses, so the caller's array need not outlive the call - but the queues themselves must outlive the launch group. Data type: ``const hipblasLtExperimentalSdmaQueue_t*``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_RECV_PTRS = 8, /**<Required on an epilogue; not used on a prologue. Host array of ``world`` pointers in rank order; entry ``j`` is the address, in this process, of rank ``j``'s receive buffer. The buffer holds ``world * N * (AM / world)`` elements of D's type, laid out ``[source, token, feature]`` with feature contiguous and the unpadded ``N`` as the source stride. Data type: ``void* const*``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_EXTENT = 9, /**<Required on an epilogue; optional on a prologue. ``AM``, the number of leading free-0 (feature) positions of D that are redistributed; the per-rank shard is ``AM / world``. Must be positive and divide by ``world``. This participates in solution selection, so it has the same standing as M, N, and K: setting it after ``hipblasLtMatmulAlgoGetHeuristic`` invalidates the returned algo. On a prologue it is ``AK``, the number of leading K positions gathered, defaulting to K; it must equal K in this release. Data type: ``int64_t``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE = 10, /**<Optional. How receive completion is established. ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL`` is the only accepted value in this release, and the default. Data type: ``hipblasLtExperimentalA2ACompletionMode_t``.*/
@@ -133,6 +133,16 @@ typedef struct {
   void* wptr;     /**<Hardware write pointer.*/
   void* doorbell; /**<Doorbell.*/
 } hipblasLtExperimentalSdmaQueue_t;
+
+/*! \ingroup experimental_module
+ *  \brief Where a rank's device sits relative to this rank's; see the \p peerRelation argument of
+ *  ``hipblasLtExperimentalSetDeviceComm_v2``.
+ */
+typedef enum {
+  HIPBLASLT_EXPERIMENTAL_PEER_SELF      = 15, /**<This rank.*/
+  HIPBLASLT_EXPERIMENTAL_PEER_SAME_CARD = 16, /**<Another partition of this rank's card.*/
+  HIPBLASLT_EXPERIMENTAL_PEER_SAME_NODE = 17, /**<A device on another card of this node.*/
+} hipblasLtExperimentalPeerRelation_t;
 
 /*! \ingroup experimental_module
  *  \brief Opaque handle representing a fused epilogue or prologue.
@@ -171,7 +181,7 @@ typedef struct hipblasLtExperimentalFusionDescriptor* hipblasLtExperimentalFusio
 
 /*! \ingroup experimental_module
  *  \brief Alignment, in bytes, every flag region passed to
- *  ``hipblasLtExperimentalSetDeviceComm`` must have.
+ *  ``hipblasLtExperimentalSetDeviceComm_v2`` must have.
  */
 #define HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_FLAG_ALIGNMENT 64
 
@@ -180,7 +190,7 @@ typedef struct hipblasLtExperimentalFusionDescriptor* hipblasLtExperimentalFusio
  *
  *  \details
  *  Each rank owns one flag region of this size, which the caller allocates and every peer then
- *  addresses; see ``hipblasLtExperimentalSetDeviceComm``. The size is a property of the kernels
+ *  addresses; see ``hipblasLtExperimentalSetDeviceComm_v2``. The size is a property of the kernels
  *  the library was built with, so query it rather than hard-coding it.
  *
  *  @param[in]
@@ -248,20 +258,35 @@ hipblasStatus_t hipblasLtExperimentalDeviceCommFlagBytes(uint32_t nChannels, siz
  *              own. Peer entries must already be accessible from this rank's device, through
  *              peer access, an IPC mapping, or a VMM access descriptor. The library copies the
  *              entries, so the array need not outlive the call.
+ *  @param[in]
+ *  peerRelation NULL, or a host array of \p world relations in rank order; entry ``j`` is
+ *              where rank ``j``'s device sits relative to this rank's. Entry \p rank must be
+ *              ``HIPBLASLT_EXPERIMENTAL_PEER_SELF`` and no other entry may be. NULL makes every
+ *              other rank ``HIPBLASLT_EXPERIMENTAL_PEER_SAME_NODE``. On gfx1250, a fused GemmA2A
+ *              epilogue writes this rank and the ``HIPBLASLT_EXPERIMENTAL_PEER_SAME_CARD`` ranks
+ *              with its own kernel stores instead of a copy engine, so their
+ *              ``HIPBLASLT_EXPERIMENTAL_FUSION_A2A_SDMA_QUEUES`` entries are not used. The library
+ *              copies the entries, so the array need not outlive the call.
  *
  *  \retval HIPBLAS_STATUS_SUCCESS         the communicator is registered on this handle.
  *  \retval HIPBLAS_STATUS_NOT_INITIALIZED \p handle is null / uninitialized.
  *  \retval HIPBLAS_STATUS_INVALID_VALUE   \p rank is not less than \p world, \p world is outside
  *                                         its range, \p nChannels is zero, \p peerFlags or one of
- *                                         its entries is NULL or misaligned, or this handle
+ *                                         its entries is NULL or misaligned, \p peerRelation has
+ *                                         an entry that is not a
+ *                                         ``hipblasLtExperimentalPeerRelation_t`` or does not
+ *                                         mark exactly entry \p rank as
+ *                                         ``HIPBLASLT_EXPERIMENTAL_PEER_SELF``, or this handle
  *                                         already carries a communicator.
  */
 HIPBLASLT_EXPORT
-hipblasStatus_t hipblasLtExperimentalSetDeviceComm(hipblasLtHandle_t handle,
-                                                   uint32_t          rank,
-                                                   uint32_t          world,
-                                                   uint32_t          nChannels,
-                                                   void* const*      peerFlags);
+hipblasStatus_t
+    hipblasLtExperimentalSetDeviceComm_v2(hipblasLtHandle_t                          handle,
+                                          uint32_t                                   rank,
+                                          uint32_t                                   world,
+                                          uint32_t                                   nChannels,
+                                          void* const*                               peerFlags,
+                                          const hipblasLtExperimentalPeerRelation_t* peerRelation);
 
 /*! \ingroup experimental_module
  *  \brief Create a fusion descriptor.

@@ -51,6 +51,17 @@ class ComponentCIPathsTest(unittest.TestCase):
             unmatched, [], f"Component CI patterns matching no file: {unmatched}"
         )
 
+    def test_workflow_only_change_runs_its_component(self):
+        cases = {
+            ".github/workflows/component-ci-stinkytofu.yml": "stinkytofu",
+            ".github/workflows/component-ci-rocisa.yml": "rocisa",
+        }
+        for workflow_path, expected_component in cases.items():
+            with self.subTest(workflow_path=workflow_path):
+                changed = detect_changed_components({workflow_path})
+                selected = {component for component, runs in changed.items() if runs}
+                self.assertEqual(selected, {expected_component})
+
 
 class LogicCorpusSelectionTest(unittest.TestCase):
     # Code outside logic/ that TensileLogic --check-all decides with. A change
