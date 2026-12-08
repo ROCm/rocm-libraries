@@ -197,14 +197,16 @@ namespace TensileLite
 
         private:
             // startSwallowed carries the first kernel's start record to the last
-            // kernel's stop.
+            // kernel's stop. copyIdx is the rotation copy the kernel runs from; every
+            // kernel of one launchKernels call gets the same one.
             hipError_t launchKernelMeasured(KernelInvocation const& kernel,
                                             hipStream_t             stream,
                                             hipEvent_t              startEvent,
                                             hipEvent_t              stopEvent,
                                             bool                    isKernelLoaded,
                                             EventRecording          recording,
-                                            bool&                   startSwallowed);
+                                            bool&                   startSwallowed,
+                                            int                     copyIdx);
 
             hipError_t loadCodeObjectFileOnce(std::string const& path);
             hipError_t getKernel(hipFunction_t&     rv,
@@ -217,8 +219,10 @@ namespace TensileLite
                                          std::string const& codeObjectFile,
                                          bool               helperKernel,
                                          int                copyIdx);
-            // The copy the next launch uses: the next one in turn under automatic
-            // rotation, else the one selectRotationCopy chose.
+            // The copy the next launch call (one kernel, or all the kernels of one
+            // launchKernels call) runs from: the next one in turn under automatic
+            // rotation, so a call that always launches the same kernels rotates each of
+            // them through every copy; else the one selectRotationCopy chose.
             int nextLaunchCopy();
             // Loads the automatic rotation copies of a code object file that was
             // just loaded. A failure turns automatic rotation off.
@@ -273,12 +277,17 @@ namespace TensileLite
             std::vector<std::unordered_map<std::string, hipFunction_t>> m_extraKernels;
             std::atomic<int>                                            m_currentRotationCopy{0};
             // Automatic rotation (setCodeObjectRotation): the extra copies loaded
-            // for each code object file, and the launches made so far, whose count
-            // picks each launch's copy. The copy is passed to getKernelFromCopy
+            // for each code object file, and the launch calls made so far, whose count
+            // picks each call's copy. The copy is passed to getKernelFromCopy
             // rather than stored in m_currentRotationCopy, so a launch from another
             // thread cannot change it.
             std::atomic<int>      m_autoRotationCopies{0};
             std::atomic<uint64_t> m_autoRotationLaunches{0};
+            // Incremented by the out-of-memory reload, which empties m_extraModuleCopies.
+            // loadCodeObjectFileExtraCopies loads a copy without m_access and records it
+            // only if this is unchanged, so a copy never lands in a slot the reload
+            // removed. Guarded by m_access.
+            uint64_t m_moduleGeneration = 0;
 
             // Record for module reload
             std::string m_lazyLoadArchitecture;

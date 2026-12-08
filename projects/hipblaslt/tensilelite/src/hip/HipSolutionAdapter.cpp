@@ -281,6 +281,9 @@ namespace TensileLite
                 });
                 m_extraKernels.clear();
                 m_currentRotationCopy.store(0);
+                // A copy another thread is loading now must not be recorded into the
+                // slots just removed.
+                ++m_moduleGeneration;
                 // The retry runs short of device memory, so automatic rotation
                 // does not load its copies again: it would multiply the memory
                 // that ran out.
@@ -797,8 +800,10 @@ namespace TensileLite
             // m_access so it cannot race with loadCodeObjectFileExtraCopies'
             // resize/push_back. In practice the benchmark client is single-
             // threaded and all rotation copies are loaded before any launch,
-            // but the lock keeps this correct regardless.
-            if(copyIdx <= 0 || copyIdx > (int)m_extraModuleCopies.size())
+            // but the lock keeps this correct regardless. Both parallel arrays are
+            // checked, since a copy index reads both.
+            if(copyIdx <= 0 || copyIdx > (int)m_extraModuleCopies.size()
+               || copyIdx > (int)m_extraKernels.size())
                 copyIdx = 0;
 
             auto const& modules = copyIdx ? m_extraModuleCopies[copyIdx - 1] : m_modules;
@@ -901,13 +906,28 @@ namespace TensileLite
             if(extraCopies <= 0)
                 return hipSuccess;
 
-            // Pre-grow the parallel arrays
+            // Pre-grow the parallel arrays. getKernelFromCopy indexes both with one
+            // copy index, so a failed allocation must not leave them different
+            // sizes: shrinking back does not allocate.
+            uint64_t generation = 0;
             {
                 std::lock_guard<std::mutex> guard(m_access);
-                if((int)m_extraModuleCopies.size() < extraCopies)
-                    m_extraModuleCopies.resize(extraCopies);
-                if((int)m_extraKernels.size() < extraCopies)
-                    m_extraKernels.resize(extraCopies);
+                size_t const modulesBefore = m_extraModuleCopies.size();
+                size_t const kernelsBefore = m_extraKernels.size();
+                try
+                {
+                    if((int)m_extraModuleCopies.size() < extraCopies)
+                        m_extraModuleCopies.resize(extraCopies);
+                    if((int)m_extraKernels.size() < extraCopies)
+                        m_extraKernels.resize(extraCopies);
+                }
+                catch(...)
+                {
+                    m_extraModuleCopies.resize(modulesBefore);
+                    m_extraKernels.resize(kernelsBefore);
+                    throw;
+                }
+                generation = m_moduleGeneration;
             }
 
             // Re-load the same .co N times. Each hipModuleLoad allocates its
@@ -938,6 +958,16 @@ namespace TensileLite
                 // Record the module in the i-th rotation slot, plus a debug
                 // name (printed by operator<<).
                 std::lock_guard<std::mutex> guard(m_access);
+                // The copy was loaded without m_access. An out-of-memory reload on
+                // another thread may have removed the slots meanwhile: then the copy
+                // is not recorded, and `pending` unloads it.
+                if(m_moduleGeneration != generation || i >= (int)m_extraModuleCopies.size())
+                {
+                    std::cerr << "[icache-rotate] a module reload removed the rotation copies "
+                                 "while copy "
+                              << (i + 1) << " of " << path << " was loading" << std::endl;
+                    return hipErrorContextIsDestroyed;
+                }
                 recordModule(pending, m_moduleImages, [this, i](hipModule_t module) {
                     m_extraModuleCopies[i].push_back(module);
                 });
@@ -1030,7 +1060,19 @@ namespace TensileLite
             if(extraCopies <= 0)
                 return;
 
-            hipError_t const err = loadCodeObjectFileExtraCopies(path, extraCopies);
+            hipError_t err = hipSuccess;
+            try
+            {
+                err = loadCodeObjectFileExtraCopies(path, extraCopies);
+            }
+            catch(...)
+            {
+                // An allocation failed. loadCodeObjectFileExtraCopies left the copy
+                // slots consistent; turn rotation off before the caller sees the
+                // failure, so a later launch on this adapter uses the originals.
+                m_autoRotationCopies.store(0, std::memory_order_release);
+                throw;
+            }
             if(err == hipSuccess)
                 return;
 
@@ -1205,7 +1247,8 @@ namespace TensileLite
                                         stopEvent,
                                         isKernelLoaded,
                                         EventRecording::Strict,
-                                        startSwallowed);
+                                        startSwallowed,
+                                        nextLaunchCopy());
         }
 
         hipError_t SolutionAdapter::launchKernelMeasured(KernelInvocation const& kernel,
@@ -1214,7 +1257,8 @@ namespace TensileLite
                                                          hipEvent_t              stopEvent,
                                                          bool                    isKernelLoaded,
                                                          EventRecording          recording,
-                                                         bool&                   startSwallowed)
+                                                         bool&                   startSwallowed,
+                                                         int                     copyIdx)
         {
 #ifdef HIP_HAS_CLUSTER_LAUNCH
             const bool enableCluster = (kernel.clusterDim.x > 1 || kernel.clusterDim.y > 1);
@@ -1312,7 +1356,6 @@ namespace TensileLite
             }
 
             hipFunction_t function;
-            int const     copyIdx    = nextLaunchCopy();
             auto          findKernel = [&]() {
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
                 // Helper kernels carry their solution's code object name, but
@@ -1425,9 +1468,19 @@ namespace TensileLite
 
         hipError_t SolutionAdapter::launchKernels(std::vector<KernelInvocation> const& kernels)
         {
+            // One copy for the whole call (see nextLaunchCopy).
+            int const copyIdx = nextLaunchCopy();
             for(auto const& k : kernels)
             {
-                HIP_CHECK_RETURN_WITH_LOG(launchKernel(k),
+                bool startSwallowed = false;
+                HIP_CHECK_RETURN_WITH_LOG(launchKernelMeasured(k,
+                                                               nullptr,
+                                                               nullptr,
+                                                               nullptr,
+                                                               false,
+                                                               EventRecording::Strict,
+                                                               startSwallowed,
+                                                               copyIdx),
                     [&](hipError_t error) {
                         std::cerr << "launchKernel failed: " << k.kernelName << std::endl
                                 << " with workgroup size: " << k.workGroupSize << std::endl
@@ -1461,6 +1514,8 @@ namespace TensileLite
             auto last  = kernels.end() - 1;
 
             bool startSwallowed = false;
+            // One copy for the whole call (see nextLaunchCopy).
+            int const copyIdx = nextLaunchCopy();
 
             for(auto iter = kernels.begin(); iter != kernels.end(); iter++)
             {
@@ -1478,7 +1533,8 @@ namespace TensileLite
                                                                kStop,
                                                                isKernelLoaded,
                                                                recording,
-                                                               startSwallowed),
+                                                               startSwallowed,
+                                                               copyIdx),
                     [&](hipError_t error) {
                         std::cerr << "launchKernel failed: " << iter->kernelName << std::endl
                                 << " with workgroup size: " << iter->workGroupSize << std::endl
@@ -1505,9 +1561,19 @@ namespace TensileLite
                                                      stopEvents.size(),
                                                      ")"));
 
+            // One copy for the whole call (see nextLaunchCopy).
+            int const copyIdx = nextLaunchCopy();
             for(size_t i = 0; i < kernels.size(); i++)
             {
-                HIP_CHECK_RETURN_WITH_LOG(launchKernel(kernels[i], stream, startEvents[i], stopEvents[i]),
+                bool startSwallowed = false;
+                HIP_CHECK_RETURN_WITH_LOG(launchKernelMeasured(kernels[i],
+                                                               stream,
+                                                               startEvents[i],
+                                                               stopEvents[i],
+                                                               false,
+                                                               EventRecording::Strict,
+                                                               startSwallowed,
+                                                               copyIdx),
                     [&](hipError_t error) {
                         std::cerr << "launchKernel failed: " << kernels[i].kernelName << std::endl
                                 << " with workgroup size: " << kernels[i].workGroupSize << std::endl
