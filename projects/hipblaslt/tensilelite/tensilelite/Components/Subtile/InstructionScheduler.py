@@ -725,17 +725,17 @@ class _SchedulingRules:
         ds_read over the region left after what issues before them: a read's
         share of an interval (oneDsReadPerInterval), a slot per sync and the
         read-to-wait gap, so those reads stay spread too.  Loads among the
-        reads share their intervals and just follow them, unless an
-        interleaved path has no loads after its reads: then all its loads
-        are spread over the whole region."""
+        reads share their intervals and just follow them.  An interleaved
+        path spreads all its loads, among its reads or after them, evenly
+        over the whole region instead."""
         # pathInsts is reversed: what issues first comes last.
         numLoads = sum(1 for _, inst in pathInsts if _isBufferLoad(inst))
-        lastRead = next((i for i, (_, inst) in enumerate(pathInsts) if _isDsRead(inst)), len(pathInsts))
-        tail = sum(1 for _, inst in pathInsts[:lastRead] if _isBufferLoad(inst))
-        if interleaved and tail < 2 and numLoads > 1:
+        if interleaved and numLoads > 1:
             self.reverseBufLoadCount = numLoads
             self.reverseBufLoadStride = max(1, self._totalSlots // numLoads)
             return
+        lastRead = next((i for i, (_, inst) in enumerate(pathInsts) if _isDsRead(inst)), len(pathInsts))
+        tail = sum(1 for _, inst in pathInsts[:lastRead] if _isBufferLoad(inst))
         if tail < 2:
             return
         prefix = [inst for _, inst in pathInsts[lastRead:]]
