@@ -78,8 +78,9 @@ namespace hipblaslt_experimental
      * shape changes, not on every launch: it queries where the memory is
      * (``hipPointerGetAttributes``) to decide which partition computes which slice.
      *
-     *  The current implementation supports plain GEMM: no epilogue, no scale or aux inputs, and
-     * no MX types. Device user arguments are declared but not supported yet.
+     *  The epilogue, scale, aux and amaxD inputs and the MX (block-scaled) types of
+     * hipblaslt_ext::Gemm are supported, except the combinations listed at setProblem. Device
+     * user arguments are declared but not supported yet.
      */
     class PartitionedGemm
     {
@@ -145,10 +146,10 @@ namespace hipblaslt_experimental
         * the other partition (see below).
         *
         *  \details ``inputs`` holds one GemmInputs per partition, N in total, with ``setA``,
-        * ``setB``, ``setC``, ``setD``, ``setAlpha`` and ``setBeta`` set; any other pointer (bias,
-        * scales, aux, amax) must stay null, because a PartitionedGemm runs a plain GEMM. Each
-        * pointer points at a whole matrix (the library adds the partition's slice offset), and
-        * the leading dimensions and batch strides describe that whole matrix. The same pointer
+        * ``setB``, ``setC``, ``setD``, ``setAlpha`` and ``setBeta`` set. Each pointer points at
+        * a whole matrix (the library adds the partition's slice offset), and the leading
+        * dimensions and batch strides describe that whole matrix. The other inputs (bias,
+        * scales, aux, amaxD) are described with the overload that takes a GemmEpilogue. The same pointer
         * in every element shares one matrix between the partitions (it must be accessible from
         * every partition device, see below); different pointers give each partition its own copy, which
         * the caller keeps equal. For D, the same pointer means every partition writes its slice
@@ -195,7 +196,8 @@ namespace hipblaslt_experimental
         * number of partitions.
         *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     If a partition's device is not a gfx1250
         * (the only architecture PartitionedGemm supports), the types or operations are not
-        * supported (conjugate transpose, sub-byte types), or a partition rejects its slice.
+        * supported (conjugate transpose; any type other than f64, f32, i32, f16, bf16, i8,
+        * fp8, fp6 and fp4, such as int4 or complex types), or a partition rejects its slice.
         */
         HIPBLASLT_EXPORT hipblasStatus_t
             setProblem(int64_t                                       m,
@@ -211,6 +213,101 @@ namespace hipblaslt_experimental
                        int64_t                                       strideC,
                        int64_t                                       strideD,
                        SplitDim                                      dim,
+                       const std::vector<hipblaslt_ext::GemmInputs>& inputs,
+                       bool                                          storePeerD = false);
+
+        /*! \ingroup experimental_module
+        *  \brief Sets up the full GEMM problem with an epilogue, and its partitioning.
+        *
+        *  \details The same as the overload without ``epilogue`` (which runs with a default
+        * GemmEpilogue), plus the epilogue and the extra inputs of hipblaslt_ext::Gemm: the
+        * epilogue mode and its activation arguments, bias, scaleA, scaleB, scaleC, scaleD,
+        * scaleAlphaVec or scaleAlphaScalar, aux and amaxD, and the scaling types of A and B
+        * (MX block scales). ``epilogue`` and every GemmInputs describe the full problem, as for
+        * one Gemm. The aux leading dimension and batch stride describe the whole aux matrix;
+        * 0 means ``m`` for the leading dimension and the leading dimension times ``n`` for the
+        * batch stride (each partition's Gemm is given both explicitly). Smaller values return
+        * ``HIPBLAS_STATUS_INVALID_VALUE``.
+        *
+        *  Every extra pointer is set in every element of ``inputs`` or in none. As for A to D,
+        * the same pointer in every element is one tensor shared by the partitions and different
+        * pointers are copies. The extra pointers are not sampled for placement: those of
+        * element ``j`` go to the partition that the copies of A to D in element ``j`` go to.
+        * The library adds the slice offset to each:
+        *
+        *  - bias (a vector over the rows of D): offset by the slice with SplitDim::M; whole
+        *   with N and Batch (one bias for every batch). A bias gradient output
+        *   (HIPBLASLT_EPILOGUE_BGRADA, DRELU_BGRAD, DGELU_BGRAD: over the rows; BGRADB: over the
+        *   columns) needs a split that cuts its dimension, M (N for BGRADB); any other split
+        *   would leave each partition a partial reduction and returns
+        *   ``HIPBLAS_STATUS_NOT_SUPPORTED``.
+        *  - scaleAlphaVec, and scaleA (scaleB) with HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F:
+        *   vectors over M (N), offset with an M (N) split, whole otherwise.
+        *  - scaleA, scaleB with a scalar mode, scaleC, scaleD, scaleAlphaScalar: whole.
+        *  - aux: a matrix like D, offset like D. It is an output for the AUX epilogues and an
+        *   input for DRELU and DGELU.
+        *  - amaxD: each partition writes the amax of its own slice of D to its own pointer, so
+        *   the elements must be different pointers (otherwise ``HIPBLAS_STATUS_INVALID_VALUE``);
+        *   the amax of the whole D is the largest of them, which the caller takes after run().
+        *   There is no reduction across partitions in the library.
+        *  - scaleAux is refused (``HIPBLAS_STATUS_NOT_SUPPORTED``), as by Gemm.
+        *
+        *  An output (D, aux, a bias gradient, amaxD) on another device than its partition is
+        * published by run() as D is. With ``storePeerD`` only D is stored to the peer.
+        *
+        *  MX block scales (scaleA and scaleB with a VEC16/VEC32/VEC128 UE8M0, UE4M3 or UE5M3
+        * mode) hold one scale per block of 16, 32 or 128 elements along K, so a split never cuts
+        * a block. The scale tensor of A is laid out like A with K counted in blocks (``Kb`` =
+        * ``ceil(k / block)`` rounded up to a multiple of ``128 / block``) and batches of
+        * ``m * Kb`` scales; B likewise with ``n``. The slice offset is a whole number of scale
+        * rows or batches, and each partition reads only the scales of its own rows (columns
+        * for B) or batches, every K block of them. Because a partition's scale tensor is
+        * addressed with the strides of its slice, a split that cuts the rows of a scale tensor
+        * needs those rows outermost and one batch: an M split with an MX scaleA needs
+        * ``HIPBLAS_OP_T`` for A and ``batch_count`` 1, and an N split with an MX scaleB needs
+        * ``HIPBLAS_OP_N`` for B and ``batch_count`` 1. A Batch split works for every op.
+        * HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT is refused: it needs
+        * HIPBLASLT_ORDER_COL256_R128_EXT, which a PartitionedGemm cannot set.
+        * BLK32_UE8M0_32_8_EXT (a gfx950 layout) and the int4 group-scale modes are refused too.
+        * Each refusal returns ``HIPBLAS_STATUS_NOT_SUPPORTED`` and logs the reason.
+        *
+        *  Sub-byte types (fp4, fp6) are split so that every slice starts on a whole byte of
+        * each matrix it cuts: the slice size is rounded to the multiple of indices that needs.
+        *
+        *  What each partition reads and writes: partition ``i`` computes the slice that
+        * getSlice(i) reports, and touches only that slice of every split matrix and of each
+        * extra tensor above. That slice can differ from slice ``i``: setProblem may reassign
+        * slices to partitions by where the pages of A, B, C and D are (see above). Whole
+        * copies and shared tensors are always right. A caller that gives a partition a copy
+        * holding only its range (addressed as if it were the whole tensor; making such copies
+        * is the caller's job, the library copies nothing) must make the assignment
+        * predictable, for example by putting each partition's copies of A to D on that
+        * partition's own device, and check getSlice after setProblem. setProblem does not read
+        * memory: it queries which device owns a few addresses of A, B, C and D across the
+        * whole matrix, so addresses outside such a copy must be unmapped or on the same device
+        * as the copy. The extra inputs are not sampled.
+        *
+        *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     As for the other overload, and for the
+        * combinations listed above.
+        *  \retval HIPBLAS_STATUS_INVALID_VALUE     As for the other overload, or an extra
+        * pointer is set in some elements of ``inputs`` and not in others, or amaxD repeats a
+        * pointer.
+        */
+        HIPBLASLT_EXPORT hipblasStatus_t
+            setProblem(int64_t                                       m,
+                       int64_t                                       n,
+                       int64_t                                       k,
+                       int64_t                                       batch_count,
+                       int64_t                                       lda,
+                       int64_t                                       ldb,
+                       int64_t                                       ldc,
+                       int64_t                                       ldd,
+                       int64_t                                       strideA,
+                       int64_t                                       strideB,
+                       int64_t                                       strideC,
+                       int64_t                                       strideD,
+                       SplitDim                                      dim,
+                       const hipblaslt_ext::GemmEpilogue&            epilogue,
                        const std::vector<hipblaslt_ext::GemmInputs>& inputs,
                        bool                                          storePeerD = false);
 

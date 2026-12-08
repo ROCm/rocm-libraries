@@ -1555,7 +1555,6 @@
     'WaveSeparateGlobalReadA',
     'WaveSeparateGlobalReadB',
     'WaveSplitK',
-    'WaveTileContiguousA',
     'WavefrontSize',
     'WorkAssignment',
     'WorkGroup',
@@ -2387,11 +2386,11 @@
     }),
     'NonTemporalGate': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 8,
+      'len': 9,
       'type': 'list',
     }),
     'NonTemporalMXSA': dict({
@@ -3202,14 +3201,6 @@
       'type': 'list',
     }),
     'WaveSplitK': dict({
-      'head': list([
-        False,
-        True,
-      ]),
-      'len': 2,
-      'type': 'list',
-    }),
-    'WaveTileContiguousA': dict({
       'head': list([
         False,
         True,

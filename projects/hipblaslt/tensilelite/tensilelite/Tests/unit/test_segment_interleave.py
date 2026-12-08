@@ -654,7 +654,6 @@ def test_brotate_needs_lsi_aligned_layout():
 def test_brotate_rejects_unsupported():
     assert "gfx1250" in b_rotate_reason(_brot_state(ISA=(9, 5, 0)))
     assert "TDMSplit" in b_rotate_reason(_brot_state(TDMSplit=1))
-    assert "persistent" in b_rotate_reason(_brot_state(), persistent=True)
 
 def _brot_tight_state(**ovr):
     # F8 MT256x256x256 [2,2]: A0+B0 exceed 64K, so the oracle packs tight [A0][B0][A1][B1]

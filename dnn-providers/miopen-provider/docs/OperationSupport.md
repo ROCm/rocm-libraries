@@ -23,6 +23,7 @@ The following table lists all operations currently supported in hipDNN:
 | Convolution Forward + (Bias) + Activation<sup>4</sup> | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Fused graph<sup>2,3,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Wgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4, any dimension order | Single-node graph<sup>7</sup> |
+| Pointwise Unary Elementwise (standalone) | FP16, FP32 | Rank 1-5, any dense dimension order | Single-node graph |
 | Pointwise Binary Elementwise (standalone) | FP16, FP32 | NCHW, NCDHW | Single-node graph<sup>8</sup> |
 | Reduction (standalone) | FP16, FP32 | Any, rank 1-5 | Single-node graph<sup>9</sup> |
 | Resample Forward (pooling, standalone) | FP16, BFP16, FP32 | NCHW, NHWC, NCDHW, NDHWC | Single-node graph<sup>11</sup>, Deterministic<sup>5</sup> |
@@ -105,6 +106,10 @@ The following table lists all operations currently supported in hipDNN:
 
 > [!NOTE]
 > **Standalone Activation:** A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh. Tensors have rank 1-4. `x` and `y` have identical dims and are both packed with the same layout, in any dimension order; strides of unit dimensions are ignored. A padded, sliced, broadcast or otherwise non-packed tensor is declined because of [MIOpen issue 16024](https://github.com/ROCm/rocm-libraries/issues/16024).
+> Standalone ELU and Softplus forward are not supported: MIOpen produces incorrect results for negative inputs.
+
+> [!NOTE]
+> **Standalone Unary Elementwise:** A single-node pointwise graph supports ABS and IDENTITY. `x` and `y` are both FP16 or both FP32 with FP32 compute, have rank 1-5 and identical dims, share one dense dimension order with positive strides, and hold at most `INT32_MAX` elements.
 
 > [!NOTE]
 > **ReLU parameters:** An unset `relu_lower_clip` is treated as 0, an unset `relu_upper_clip` as no

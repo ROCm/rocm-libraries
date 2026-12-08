@@ -70,7 +70,7 @@ void run(const Case& c)
         char* ll = NULL;
         char err[512] = {0};
         const rocke_status_t st = rocke_conv_implicit_gemm_lower_to_llvm(
-            &spec, arch, ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &spec, arch, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
         if(st != ROCKE_OK || ll == NULL || ll[0] == '\0')
         {
             fprintf(stderr, "FAIL config %d: lowering failed (%d: %s)\n", c.idx, (int)st, err);

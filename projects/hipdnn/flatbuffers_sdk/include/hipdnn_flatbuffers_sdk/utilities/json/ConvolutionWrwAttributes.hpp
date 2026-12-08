@@ -34,9 +34,9 @@ template <>
 inline auto to<data_objects::ConvolutionWrwAttributes>(flatbuffers::FlatBufferBuilder& builder,
                                                        const nlohmann::json& entry)
 {
-    auto& inputs = entry["inputs"];
-    auto& outputs = entry["outputs"];
-    auto& params = entry["parameters"];
+    auto& inputs = entry.at("inputs");
+    auto& outputs = entry.at("outputs");
+    auto& params = entry.at("parameters");
 
     const std::vector<int64_t> prePadding = params.at("pre_padding").get<std::vector<int64_t>>();
     const std::vector<int64_t> postPadding = params.at("post_padding").get<std::vector<int64_t>>();

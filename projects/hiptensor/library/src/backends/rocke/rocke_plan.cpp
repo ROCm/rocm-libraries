@@ -6930,10 +6930,12 @@ namespace hiptensor
                 }
                 if(built.fallback != nullptr)
                 {
-                    if(auto status = loadFunctions(*built.fallback);
+                    std::string loadReason;
+                    if(auto status = loadFunctions(*built.fallback, loadReason);
                        status != HIPTENSOR_STATUS_SUCCESS)
                     {
-                        reason = "the fallback's kernels do not load";
+                        reason = "the fallback's kernels do not load"
+                                 + (loadReason.empty() ? "" : ": " + loadReason);
                         return status;
                     }
                 }
@@ -6962,7 +6964,7 @@ namespace hiptensor
             return HIPTENSOR_STATUS_NOT_SUPPORTED;
         }
 
-        hiptensorStatus_t loadFunctions(Program& program)
+        hiptensorStatus_t loadFunctions(Program& program, std::string& reason)
         {
             if(program.pending)
             {
@@ -6978,7 +6980,7 @@ namespace hiptensor
                 {
                     continue; // a JIT kernel, loaded when it was built
                 }
-                if(auto status = program.pack->function(*step.kernel, step.function);
+                if(auto status = program.pack->function(*step.kernel, step.function, reason);
                    status != HIPTENSOR_STATUS_SUCCESS)
                 {
                     return status;
@@ -6992,7 +6994,7 @@ namespace hiptensor
                     auto fallback = std::make_shared<std::vector<LaunchStep>>(*step.fallback);
                     for(auto& f : *fallback)
                     {
-                        if(auto status = program.pack->function(*f.kernel, f.function);
+                        if(auto status = program.pack->function(*f.kernel, f.function, reason);
                            status != HIPTENSOR_STATUS_SUCCESS)
                         {
                             return status;
@@ -7003,7 +7005,7 @@ namespace hiptensor
             }
             if(program.fallback != nullptr)
             {
-                return loadFunctions(*program.fallback);
+                return loadFunctions(*program.fallback, reason);
             }
             return HIPTENSOR_STATUS_SUCCESS;
         }

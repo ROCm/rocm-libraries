@@ -27,6 +27,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <algorithm>
 #include <limits>
 #include "common.hpp"
 
@@ -429,7 +430,17 @@ TEST_CASE("Origami: select_workgroup_mapping keeps the XCC remap off gfx1250", "
 TEST_CASE("origami: negative_occupancy", "[origami]") {
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - test negative occupancy") {
-      auto hardware              = make_hardware(gpu_arch);
+      // gfx1250 with its architecture constants: make_hardware(1250) reuses the gfx950
+      // placeholders, whose bandwidths make the gfx1250 model charge both tiles alike whatever
+      // their M.
+      auto hardware              = gpu_arch == 1250 ? origami::hardware_t::get_hardware_for_arch(
+                                             origami::hardware_t::architecture_t::gfx1250,
+                                             256,
+                                             327680,
+                                             512 * 1024,
+                                             4 << 20,
+                                             2400000)
+                                                    : make_hardware(gpu_arch);
       origami::problem_t problem = {
           .size            = {32, 800000, 16},
           .batch           = 1,
@@ -617,37 +628,51 @@ TEST_CASE("Origami: rank_configs unit test", "[origami]") {
       if (gpu_arch == 950) {
         auto small_k_problem = make_problem(1024, 1024, 256);
         std::vector<origami::config_t> mixed_configs;
-        mixed_configs.push_back(make_config(64, 64, 64, 32, 32, 8, false, 1, 6, 0, 0));
 
-        auto lds_invalid = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        // Put the lower-AI rejected config first to verify the rejected tail is ranked by AI.
+        auto heuristic_rejected  = make_heuristic_rejected();
+        heuristic_rejected.index = 3;
+        mixed_configs.push_back(heuristic_rejected);
+
+        auto valid_config  = make_config(64, 64, 64, 32, 32, 8, false, 1, 6, 0, 0);
+        valid_config.index = 2;
+        mixed_configs.push_back(valid_config);
+
+        auto lds_invalid  = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        lds_invalid.index = 1;
         mixed_configs.push_back(lds_invalid);
-        mixed_configs.push_back(make_heuristic_rejected());
 
         auto mixed_results = origami::rank_configs(small_k_problem, hardware, mixed_configs);
-        // Both the LDS-invalid 512x512x256 and the heuristic-rejected 480x480x32
-        // drop out; only the valid 64x64 tile survives with a finite latency.
-        REQUIRE(mixed_results.size() == 1);
+        REQUIRE(mixed_results.size() == mixed_configs.size());
         REQUIRE(mixed_results.front().latency < std::numeric_limits<double>::max());
-        REQUIRE(mixed_results.front().config.mt.m == 64);
+        REQUIRE(mixed_results.front().config.index == 2);
+        REQUIRE(mixed_results[1].latency == std::numeric_limits<double>::max());
+        REQUIRE(mixed_results[1].config.index == 1);
+        REQUIRE(mixed_results[2].latency == std::numeric_limits<double>::max());
+        REQUIRE(mixed_results[2].config.index == 3);
       }
 
-      // Test 2c: Catastrophic fallback when every path rejects (LDS + heuristic)
+      // Test 2c: Every rejected candidate remains available (LDS + heuristic)
       if (gpu_arch == 950) {
         auto small_k_problem = make_problem(1024, 1024, 256);
         std::vector<origami::config_t> all_rejected_configs;
-        all_rejected_configs.push_back(
-            make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0));
-        all_rejected_configs.push_back(make_heuristic_rejected());
+
+        auto heuristic_rejected  = make_heuristic_rejected();
+        heuristic_rejected.index = 3;
+        all_rejected_configs.push_back(heuristic_rejected);
+
+        auto lds_invalid  = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        lds_invalid.index = 1;
+        all_rejected_configs.push_back(lds_invalid);
 
         auto fallback_results =
             origami::rank_configs(small_k_problem, hardware, all_rejected_configs);
-        // Every path rejects (LDS-invalid + heuristic-rejected tile), so the
-        // catastrophic fallback keeps all candidates pegged at max latency rather
-        // than returning an empty set.
         REQUIRE(fallback_results.size() == all_rejected_configs.size());
         for (const auto& result : fallback_results) {
           REQUIRE(result.latency == std::numeric_limits<double>::max());
         }
+        REQUIRE(fallback_results[0].config.index == 1);
+        REQUIRE(fallback_results[1].config.index == 3);
       }
 
       // Test 3: Test tie-breaking with arithmetic intensity (TODO: Find the pair which has same
@@ -691,20 +716,19 @@ TEST_CASE("Origami: rank_configs unit test", "[origami]") {
       // If M == N, prefer tiles with larger MT_M
       require_tie_prefers(results_m_equals_n, identical_ai_configs[0].mt.m);
 
-      // Test 5: Test with different heuristics_variance values
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0", 1);
-      // Read back and parse
+      // Test 5: Test with different heuristics_variance values.
+      // Restore the previous env (Catch2 randomizes test order; leaving 1.0 set
+      // makes later rank_configs treat ~2% latency gaps as AI ties).
+      ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
       double env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 0.0);  // Return ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to 0.0
 
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "-1.0", 1);
-      // Read back and parse
+      variance_env.set("-1.0");
       env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 0.0);  // Return default value (tie-break disabled) when
                                 // ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to -1.0
 
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "1.0", 1);
-      // Read back and parse
+      variance_env.set("1.0");
       env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 1.0);  // Return ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to 1.0
 
@@ -752,9 +776,11 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
 
       auto results = origami::rank_configs(problem, hardware, configs);
       if (cdna_hints) {
-        REQUIRE(results.size() == 1);
+        REQUIRE(results.size() == configs.size());
         REQUIRE(results.front().latency < rejected);
         REQUIRE(results.front().config.cache_hints_b == 4);
+        REQUIRE(results.back().latency == rejected);
+        REQUIRE(results.back().config.cache_hints_b == 0);
       } else {
         // TemporalHint archs have no admission rule: both variants are scored.
         REQUIRE(results.size() == configs.size());
@@ -787,9 +813,11 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
 
       auto results = origami::rank_configs(problem, hardware, configs);
       if (cdna_hints) {
-        REQUIRE(results.size() == 1);
+        REQUIRE(results.size() == configs.size());
         REQUIRE(results.front().latency < rejected);
         REQUIRE(results.front().config.cache_hints_a == 4);
+        REQUIRE(results.back().latency == rejected);
+        REQUIRE(results.back().config.cache_hints_a == 0);
       } else {
         REQUIRE(results.size() == configs.size());
         for (const auto& result : results) REQUIRE(result.latency < rejected);
@@ -849,6 +877,58 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
       REQUIRE(saw_other_tile);
       REQUIRE(saw_nt_a);
     }
+  }
+}
+
+// gfx950 bf16, M=64 N=4096 K=4096, B not transposed. Every tile hits the
+// small-M short circuit (non-temporal on B), and none is non-temporal.
+// Rejecting all three reports DBL_MAX and rank_configs falls back to input
+// order, so the latency ranking disappears. Availability stays false here,
+// and the order must match compute_total_latency.
+TEST_CASE("Origami: rank_configs keeps latency order with no non-temporal kernel",
+          "[origami][cache-hints]") {
+  ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
+  const double rejected = std::numeric_limits<double>::max();
+
+  auto hardware = make_hardware(950);
+  auto problem  = make_problem(64, 4096, 4096, origami::transpose_t::T, origami::transpose_t::N);
+  std::vector<origami::config_t> configs;
+  configs.push_back(make_config(64, 64, 64));
+  configs.push_back(make_config(128, 128, 64));
+  configs.push_back(make_config(256, 256, 64));
+  origami::memoize_non_temporal_availability(configs);
+
+  for (const auto& config : configs) {
+    REQUIRE(config.cache_hints_b == 0);
+    REQUIRE_FALSE(config.non_temporal_a_available);
+    REQUIRE_FALSE(config.non_temporal_b_available);
+  }
+
+  struct ranked_tile {
+    double latency;
+    size_t mt_m;
+    size_t mt_n;
+  };
+  std::vector<ranked_tile> expected;
+  expected.reserve(configs.size());
+  for (const auto& config : configs) {
+    const double latency = origami::gemm::compute_total_latency(problem, hardware, config);
+    REQUIRE(latency < rejected);
+    expected.push_back({latency, config.mt.m, config.mt.n});
+  }
+  std::stable_sort(expected.begin(), expected.end(), [](const ranked_tile& a, const ranked_tile& b) {
+    return a.latency < b.latency;
+  });
+  REQUIRE(expected.front().latency < expected.back().latency);
+
+  auto results = origami::rank_configs(problem, hardware, configs);
+  REQUIRE(results.size() == expected.size());
+  for (size_t i = 0; i < results.size(); ++i) {
+    REQUIRE(results[i].latency == expected[i].latency);
+    REQUIRE(results[i].latency < rejected);
+    REQUIRE(results[i].config.mt.m == expected[i].mt_m);
+    REQUIRE(results[i].config.mt.n == expected[i].mt_n);
+    REQUIRE(results[i].config.cache_hints_b == 0);
   }
 }
 
@@ -1852,6 +1932,11 @@ TEST_CASE("Origami: num_cus changes selected config", "[origami]") {
   // Verified to hold on every architecture in test_architectures.
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - CU budget flips ranked winner") {
+      // This assertion is about timestep scaling, not AI tie-breaking. Pin
+      // variance to 0 so a leaked ANALYTICAL_GEMM_HEURISTICS_VARIANCE cannot
+      // re-sort 256x128 vs 192x192 (~2% full-CU latency gap) by intensity.
+      ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
+
       auto       hardware = make_hardware(gpu_arch);
       const auto mi = hardware.get_recommended_matrix_instruction(origami::data_type_t::BFloat16);
 
@@ -2028,4 +2113,19 @@ TEST_CASE("gfx1250 WGP count selects the 6-XCD part", "[hardware]") {
   REQUIRE(p8.NUM_XCD == 8);
   REQUIRE(p8.mem1_perf_ratio * p8.compute_clock_ghz == Catch::Approx(41930.0));
   REQUIRE(p8.mem3_perf_ratio * p8.compute_clock_ghz == Catch::Approx(17130.0));
+}
+
+TEST_CASE("Origami: prediction_result_t score defaults to NaN", "[origami]") {
+  origami::prediction_result_t result{1.5, origami::config_t{}};
+  REQUIRE(result.latency == 1.5);
+  REQUIRE(std::isnan(result.score));
+
+  // The analytical model fills in latency only.
+  const auto hardware = make_hardware(950);
+  const auto problem  = make_problem(2048, 2048, 2048);
+  std::vector<origami::config_t> configs = {make_config(256, 256, 64), make_config(128, 128, 32)};
+  for (const auto& r : origami::rank_configs(problem, hardware, configs)) {
+    REQUIRE(std::isfinite(r.latency));
+    REQUIRE(std::isnan(r.score));
+  }
 }
