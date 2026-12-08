@@ -177,14 +177,18 @@ struct heuristic_defaults_t {
   /// ones with measured kernel times.
   static constexpr size_t GFX1250_CLUSTER_DIM_SIDES[] = {1, 2, 4};
   /// Weights of the ClusterDim score (unit: one round = every usable WGP running all K-iterations
-  /// of a tile once), fitted together to 108 groups of BF16 TN kernel times on 256 WGPs (ClusterDim
-  /// timing sweep; optimum 0.39 and 28, rounded).
+  /// of a tile once), fitted to BF16 TN kernel times on 256 WGPs (ClusterDim timing sweeps).
   /// REQUEST_SHARE: time of the L2 requests of a tile that shares no load over the time of its
-  /// K-iterations (a ratio).  SPLIT_COST: K-iterations of every usable WGP that a K split costs
-  /// per launch (its partial tiles are stored and summed afterwards); identified by MT256x256x64
-  /// only, and at the upper end of the range with the same picks.
-  static constexpr double GFX1250_CLUSTER_DIM_REQUEST_SHARE = 0.4;
-  static constexpr double GFX1250_CLUSTER_DIM_SPLIT_COST    = 28.0;
+  /// K-iterations (a ratio).  SPLIT_COST: K-iterations of every usable WGP that a K split with
+  /// the parallel reduction costs per launch (its partial tiles are stored and summed afterwards).
+  /// Both fitted together to 108 groups (optimum 0.39 and 28, rounded); SPLIT_COST is identified
+  /// by MT256x256x64 only, and at the upper end of the range with the same picks.
+  /// SPLIT_COST_PER_CHUNK: the same for the tree reduction, per K chunk of a tile after the first
+  /// (measured: about 11 us per chunk whatever K is); fitted to 120 more groups of grids of at
+  /// most 81 tiles, with the same picks from 10 to 16.
+  static constexpr double GFX1250_CLUSTER_DIM_REQUEST_SHARE        = 0.4;
+  static constexpr double GFX1250_CLUSTER_DIM_SPLIT_COST           = 28.0;
+  static constexpr double GFX1250_CLUSTER_DIM_SPLIT_COST_PER_CHUNK = 12.0;
   /// L2 requests of a kernel with PrefetchGL2 over those of one without (a ratio): the prefetch
   /// issues about as many requests again (counted, not fitted).
   static constexpr double GFX1250_CLUSTER_DIM_PREFETCH_REQUESTS = 2.0;

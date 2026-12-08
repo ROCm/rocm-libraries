@@ -457,9 +457,11 @@ workgroup_mapping_t select_workgroup_mapping(const problem_t& problem,
 
 // gfx1250 scores a ClusterDim [Cm, Cn] as the time of its launch in rounds; one round is every
 // usable WGP running all K-iterations of a tile once:
-//   score = rounds + SPLIT_COST * split + phantoms + REQUEST_SHARE * loads
+//   score = rounds + split + phantoms + REQUEST_SHARE * loads
 //   rounds    L / I: the launch ends with its longest worker, and a cluster runs in lockstep.
-//   split     [K split] / I: partial tiles are stored and summed afterwards, a cost per launch.
+//   split     cost of the K split / I: partial tiles are stored and summed afterwards.  The
+//             parallel reduction costs SPLIT_COST per launch; the tree reduction costs
+//             SPLIT_COST_PER_CHUNK for every K chunk of a tile after the first.
 //   phantoms  (padded - real tiles) / WGPs: a tile past the grid edge runs with its cluster and
 //             holds a WGP.
 //   loads     unshared tile loads / WGPs: multicast loads A once per Cn peers and B once per Cm
@@ -510,15 +512,22 @@ static cluster_dim_score_t score_cluster_dim_gfx1250(const problem_t& problem,
                               ? heuristic_defaults_t::GFX1250_CLUSTER_DIM_PREFETCH_REQUESTS
                               : 1.0;
 
+  // K-iterations a K split costs: the parallel reduction sums all chunks at once, the tree
+  // reduction one chunk after the other.
+  const double split_cost = (context.splitting_factor <= 1) ? 0.0
+                            : (context.reduction_strategy == reduction_t::parallel)
+                                ? heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST
+                                : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST_PER_CHUNK *
+                                      static_cast<double>(context.splitting_factor - 1);
+
   cluster_dim_score_t result;
   result.cluster_dim = cluster_dim;
   result.rounds      = static_cast<double>(schedule.longest_k_iters) / iters;
-  result.split       = (context.splitting_factor > 1 ? 1.0 : 0.0) / iters;
+  result.split       = split_cost / iters;
   result.phantoms    = static_cast<double>(padded - context.num_output_tiles) / wgps;
   result.loads       = static_cast<double>(rows) / unit * requests / wgps;
-  result.score =
-      result.rounds + heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST * result.split +
-      result.phantoms + heuristic_defaults_t::GFX1250_CLUSTER_DIM_REQUEST_SHARE * result.loads;
+  result.score       = result.rounds + result.split + result.phantoms +
+                 heuristic_defaults_t::GFX1250_CLUSTER_DIM_REQUEST_SHARE * result.loads;
   return result;
 }
 

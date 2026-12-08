@@ -856,7 +856,8 @@ struct cluster_dim_score_t {
   /// K-iterations of the longest worker over the K-iterations of a tile.
   double rounds = 0.0;
 
-  /// One over the K-iterations of a tile when the launch splits K, else 0.
+  /// K-iterations the K split of the launch costs over the K-iterations of a tile; 0 without a
+  /// K split.
   double split = 0.0;
 
   /// Tiles past the grid edge that pad the boundary clusters, per usable WGP.
@@ -865,7 +866,7 @@ struct cluster_dim_score_t {
   /// Tile loads of A and B that no cluster peer shares, per usable WGP.
   double loads = 0.0;
 
-  /// Weighted sum of the four terms; the lowest is the best.
+  /// rounds + split + phantoms + weighted loads; the lowest is the best.
   double score = 0.0;
 };
 

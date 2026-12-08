@@ -444,6 +444,7 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
         return config;
       };
   const double split_cost    = origami::heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST;
+  const double chunk_cost = origami::heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST_PER_CHUNK;
   const double request_share = origami::heuristic_defaults_t::GFX1250_CLUSTER_DIM_REQUEST_SHARE;
   auto rank = [&](const origami::problem_t& problem, const origami::config_t& config) {
     const auto ranked = origami::rank_cluster_dims(problem, hardware, config);
@@ -460,8 +461,7 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
     }
     for (const auto& r : ranked) {
       REQUIRE(r.cluster_dim.k == 1);
-      REQUIRE(r.score ==
-              Approx(r.rounds + split_cost * r.split + r.phantoms + request_share * r.loads));
+      REQUIRE(r.score == Approx(r.rounds + r.split + r.phantoms + request_share * r.loads));
     }
     return ranked;
   };
@@ -499,10 +499,10 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
     REQUIRE(ranked[0].cluster_dim == dim3_t{1, 4, 1});
     // 96 tiles on 256 WGPs: K is split in two, and 1x4 keeps the split of 1x1.
     REQUIRE(ranked[0].rounds == 0.5);
-    REQUIRE(ranked[0].split == 1.0 / 64.0);
+    REQUIRE(ranked[0].split == chunk_cost / 64.0);
     REQUIRE(ranked[0].phantoms == 0.0);
     REQUIRE(ranked[0].loads == 0.234375);
-    REQUIRE(ranked[0].score == Approx(1.03125));
+    REQUIRE(ranked[0].score == Approx(0.78125));
     REQUIRE(ranked[1].cluster_dim == dim3_t{1, 2, 1});
     REQUIRE(ranked[2].cluster_dim == dim3_t{1, 1, 1});
     // A cluster along M pads the three tile rows to four and loses the K split.
@@ -518,20 +518,18 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
     REQUIRE(on[0].cluster_dim == off[0].cluster_dim);
     REQUIRE(on[0].loads == 2.0 * off[0].loads);
     REQUIRE(on[0].rounds == off[0].rounds);
-    REQUIRE(on[0].score == Approx(1.125));
-    // With the requests doubled, 4x4 passes 1x1.
-    REQUIRE(off[2].cluster_dim == dim3_t{1, 1, 1});
-    REQUIRE(on[2].cluster_dim == dim3_t{4, 4, 1});
-
-    const auto problem = make_problem(768, 7936, 4096);
-    REQUIRE(origami::select_cluster_dim(problem, hardware, kernel(256, 256, 0)) == dim3_t{1, 1, 1});
-    REQUIRE(origami::select_cluster_dim(problem, hardware, kernel(256, 256, 2)) == dim3_t{1, 4, 1});
+    REQUIRE(on[0].score == Approx(0.875));
+    // Measured: 4096 x 4096 x 512 on MT128x384x64 is fastest with 4x1 without the prefetch and
+    // with 4x4 with it.
+    const auto problem = make_problem(4096, 4096, 512);
+    REQUIRE(origami::select_cluster_dim(problem, hardware, kernel(128, 384, 0)) == dim3_t{4, 1, 1});
+    REQUIRE(origami::select_cluster_dim(problem, hardware, kernel(128, 384, 2)) == dim3_t{4, 4, 1});
     // A config without TensileLite params has no PrefetchGL2.
-    auto plain                      = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
+    auto plain                      = make_config(128, 384, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
     plain.workspace_size            = size_t{128} << 20;
     plain.workspace_size_per_elem_c = 4;
     REQUIRE(!plain.has_tensile_params());
-    REQUIRE(origami::select_cluster_dim(problem, hardware, plain) == dim3_t{1, 1, 1});
+    REQUIRE(origami::select_cluster_dim(problem, hardware, plain) == dim3_t{4, 1, 1});
   }
 
   SECTION("the launch's workspace decides the K split of the 1x1 candidate") {
@@ -540,7 +538,7 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
     const auto ranked  = rank(problem, kernel(256, 256));
     REQUIRE(ranked[0].cluster_dim == dim3_t{1, 1, 1});
     REQUIRE(ranked[0].rounds == 13.0 / 128.0);
-    REQUIRE(ranked[0].split == 1.0 / 128.0);
+    REQUIRE(ranked[0].split == split_cost / 128.0);
     REQUIRE(ranked[0].score == Approx(0.359375));
     // config_t's default workspace (0) takes the K split from 1x1 only, and the pick moves.
     auto no_workspace           = kernel(256, 256);
@@ -552,6 +550,26 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
         whole.begin(), whole.end(), [](const auto& r) { return r.cluster_dim == dim3_t{1, 1, 1}; });
     REQUIRE(single->rounds == 1.0);
     REQUIRE(single->split == 0.0);
+  }
+
+  SECTION("a tree-reduced K split costs per K chunk and moves the pick off 1x1") {
+    // 5 x 5 tiles.  64 K-iterations: parallel reduction, one cost per launch, and 1x1 is picked.
+    const auto parallel = rank(make_problem(1280, 1280, 4096), kernel(256, 256));
+    REQUIRE(parallel[0].cluster_dim == dim3_t{1, 1, 1});
+    REQUIRE(parallel[0].split == split_cost / 64.0);
+    // 63 K-iterations: tree reduction; the six K chunks of 1x1 cost five times the two of 1x2.
+    const auto tree   = rank(make_problem(1280, 1280, 4032), kernel(256, 256));
+    const auto single = std::find_if(
+        tree.begin(), tree.end(), [](const auto& r) { return r.cluster_dim == dim3_t{1, 1, 1}; });
+    REQUIRE(single->split == 5.0 * chunk_cost / 63.0);
+    REQUIRE(tree[0].cluster_dim != dim3_t{1, 1, 1});
+    REQUIRE(tree[0].split < single->split);
+    // 3 x 8 tiles, 16 K-iterations: a cluster along M takes every WGP's worth of tiles unsplit.
+    const auto shallow = rank(make_problem(768, 2048, 1024), kernel(256, 256));
+    REQUIRE(shallow[0].cluster_dim == dim3_t{4, 4, 1});
+    REQUIRE(shallow[0].split == 0.0);
+    REQUIRE(shallow.back().cluster_dim == dim3_t{1, 1, 1});
+    REQUIRE(shallow.back().split == chunk_cost / 16.0);
   }
 
   SECTION("two workgroups per WGP: clusters past one wave wait a round") {
