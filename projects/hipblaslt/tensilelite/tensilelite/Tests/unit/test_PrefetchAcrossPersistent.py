@@ -86,9 +86,11 @@ class _ClassicPapWriter:
             b=SimpleNamespace(numVgprGlobalReadOffsets=2),
             dcpTokenGate=False,
             kernel={"TDMPlusLdsBuf": 0},
+            ldsReadTokenIdx=0,
             ldsTensorTokenIdx=0,
             memTokenLdsBuffer0=0,
             memTokenLdsBuffer1=1,
+            numItersPLR=0,
             numLDSBlk=2,
             staggerUCode=False,
             unrollIdx=0,
@@ -162,6 +164,7 @@ class _ClassicPapWriter:
 
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
 _ClassicPapWriter._nextLdsToken = KernelWriter._nextLdsToken
+_ClassicPapWriter._papWriteToken = KernelWriter._papWriteToken
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
