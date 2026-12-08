@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "stinkytofu/analysis/asm/ScalarBranchFacts.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
@@ -255,6 +256,38 @@ struct SpanResult {
     bool unaccounted = false;
 };
 
+/// What one walk at one span saw: the fewest issues on a path that reached the anchor, whether
+/// any path reached it, whether one ended unmodelled, whether branch facts ruled out an edge, and
+/// what the paths that reached it counted by predecessor (`perPred`, `perPredTail` below).
+struct SpanWalk {
+    int best = -1;
+    bool reached = false;
+    bool unaccounted = false;
+    bool pruned = false;
+    std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred;
+    std::map<BasicBlock*, int, std::less<BasicBlock*>> perPredTail;
+};
+
+/// Everything `facts` proves, as one hash: two span-walk states that differ only here stay two,
+/// since the one with fewer facts may take edges the other cannot.
+size_t factsKey(const ScalarBranchFacts& facts) {
+    size_t key = 0;
+    const auto mix = [&key](size_t part) { key = key * 1099511628211ULL ^ part; };
+    mix(facts.scc ? 1 + static_cast<size_t>(*facts.scc) : 0);
+    mix(facts.predicate ? 1 : 0);
+    if (facts.predicate) {
+        mix(facts.predicate->reg);
+        mix(facts.predicate->value);
+        mix(facts.predicate->equal);
+    }
+    for (const auto& [compare, equal] : facts.comparisons) {
+        mix(compare.first);
+        mix(compare.second);
+        mix(equal);
+    }
+    return key;
+}
+
 /// An instruction a span walk has to look at. The rest of a block only moves the position on.
 struct SpanEvent {
     size_t index = 0;
@@ -265,12 +298,21 @@ struct SpanEvent {
     std::array<int, CK_Count> observed{};
     std::array<int, CK_Count> keep{};
     bool planned = false;  ///< A wait may be planned here.
+    bool facts = false;    ///< It can change the branch facts of a path.
 };
 
 struct SpanBlock {
     std::vector<SpanEvent> events;
     /// The planned drain at the block's end, `kUnused` when there is none.
     std::array<int, CK_Count> tailKeep{};
+    /// `edgeScc` of the edges walked so far.
+    std::vector<std::pair<const BasicBlock*, std::optional<bool>>> sccByEdge;
+
+    std::optional<bool> sccTo(const BasicBlock& block, const BasicBlock& successor) {
+        for (const auto& [to, scc] : sccByEdge)
+            if (to == &successor) return scc;
+        return sccByEdge.emplace_back(&successor, edgeScc(block, successor)).second;
+    }
 };
 
 /// What span walks read of each block, scanned once. A plan walks the same blocks thousands of
@@ -312,7 +354,11 @@ class SpanBlocks {
                 event.observed[counter] = waits ? counts[counter] : WaitCountSpec::kUnused;
             event.keep = event.observed;
             event.planned = plannedAt.contains(inst);
-            if (event.issues != CK_Count || waits || event.planned) summary.events.push_back(event);
+            // A PHI changes no value along any one path.
+            event.facts =
+                inst->getUnifiedOpcode() != GFX::PHI && ScalarBranchFacts::canTransfer(*inst);
+            if (event.issues != CK_Count || waits || event.planned || event.facts)
+                summary.events.push_back(event);
         }
         summary.tailKeep.fill(WaitCountSpec::kUnused);
     }
@@ -369,14 +415,15 @@ class SpanBlocks {
 /// the arm's tail, so that is the point its number has to be measured at; the count at the
 /// consumer is a different quantity whenever anything issues on the same counter in between.
 ///
+/// With `branchFacts`, each path carries the `ScalarBranchFacts` its own instructions prove, from
+/// the producer on, and does not take an SCC edge they contradict.
+///
 /// `reading` is told each block the walk looks at: its answer holds for as long as what is decided
 /// in those blocks does.
-SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, CounterKind counter,
-                    const GirFrameNode& producerNode, size_t producerIndex, int gap,
-                    const GirFrameNode& anchorNode, size_t anchorIndex,
-                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred,
-                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail,
-                    const std::function<void(const BasicBlock*)>& reading = {}) {
+SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, CounterKind counter,
+                    const GirFrameNode& producerNode, size_t producerIndex, int span,
+                    bool branchFacts, const GirFrameNode& anchorNode, size_t anchorIndex,
+                    const std::function<void(const BasicBlock*)>& reading) {
     struct Step {
         GirFrameNode node;
         size_t index = 0;
@@ -391,34 +438,39 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
         // without seeing that wait, so such a path must still be WALKED -- it just stops
         // contributing a count.
         bool spent = false;
+        ScalarBranchFacts facts;
+
+        bool operator==(const Step&) const = default;
     };
 
-    const int span = std::max(0, gap);
     int best = -1;
     bool reached = false;  // the traversal got to the anchor, discharged or not
     bool unaccounted = false;
-    std::deque<Step> work{{producerNode, producerIndex + 1, 0, 1, nullptr, -1, false}};
+    bool pruned = false;
+    std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred, perPredTail;
+    std::deque<Step> work{{producerNode, producerIndex + 1, 0, 1, nullptr, -1, false, {}}};
     // The frame graph is a graph, so the same state is reachable many ways and an unmemoised walk
     // re-expands it exponentially.  Truncating that with a budget is what made the answer depend
     // on exploration order; deduplicating the state makes the walk finite AND complete, because a
-    // state already enqueued can contribute nothing a second time.
-    std::unordered_set<size_t> visited;
-    const auto stateKey = [](const Step& step) {
+    // state already enqueued can contribute nothing a second time. States compare whole: two that
+    // merely hash alike are two, and dropping one could drop the path a wait is needed on.
+    const auto stateHash = [](const Step& step) {
         size_t key = GirFrameNodeHash{}(step.node);
         for (const size_t part :
              {step.index, static_cast<size_t>(step.steps), static_cast<size_t>(step.count),
               static_cast<size_t>(step.armCount), static_cast<size_t>(step.spent),
-              std::hash<BasicBlock*>{}(step.pred)})
+              std::hash<BasicBlock*>{}(step.pred), factsKey(step.facts)})
             key = key * 1099511628211ULL ^ part;
         return key;
     };
-    visited.insert(stateKey(work.front()));
+    std::unordered_set<Step, decltype(stateHash)> visited(64, stateHash);
+    visited.insert(work.front());
 
     while (!work.empty()) {
         Step step = std::move(work.front());
         work.pop_front();
 
-        const SpanBlock& block = blocks[step.node.block];
+        SpanBlock& block = blocks[step.node.block];
         if (reading) reading(step.node.block);
         // Match the chosen dynamic anchor occurrence exactly. The same static fence can occur
         // more than once within a ring period; accepting another occurrence would either bind
@@ -436,20 +488,21 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
             if (keep >= 0 && step.count > keep) step.spent = true;
 
             if (!step.spent && event.issues == counter) ++step.count;
+            // Without branch facts nothing reads them, and leaving them empty keeps them out of
+            // the state key.
+            if (branchFacts && event.facts) step.facts.transfer(*event.inst);
         }
         if (atAnchor) {
             reached = true;  // the model's own path, found
             if (!step.spent) {
                 if (best < 0 || step.count < best) best = step.count;
-                if (perPred) {
-                    auto [entry, inserted] = perPred->emplace(step.pred, step.count);
-                    if (!inserted) entry->second = std::min(entry->second, step.count);
-                }
+                auto [entry, inserted] = perPred.emplace(step.pred, step.count);
+                if (!inserted) entry->second = std::min(entry->second, step.count);
                 // A path that never left an arm proves nothing about an arm's tail, and
                 // recording it as 0 would plant a drain no path has to run.
-                if (perPredTail && step.armCount >= 0) {
-                    auto [entry, inserted] = perPredTail->emplace(step.pred, step.armCount);
-                    if (!inserted) entry->second = std::min(entry->second, step.armCount);
+                if (step.armCount >= 0) {
+                    auto [tail, fresh] = perPredTail.emplace(step.pred, step.armCount);
+                    if (!fresh) tail->second = std::min(tail->second, step.armCount);
                 }
             }
             continue;  // this path is answered; do not walk past its own anchor
@@ -459,8 +512,6 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
         if (tailKeep >= 0 && step.count > tailKeep) step.spent = true;
 
         auto successors = frames.edges.find(step.node);
-        // Ran out of span, or off the end of the frame graph, without ever reaching the anchor:
-        // this path was not modelled, so it proves nothing about the producer being retired.
         // Span is counted in GIR blocks, so an edge within one spends none of it.
         const auto costOf = [&](const GirFrameNode& successor) {
             return frames.insideOneGirBlock(step.node, successor) ? 0 : 1;
@@ -471,18 +522,29 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
         const auto holds = [&](const GirFrameNode& successor) {
             return frames.edges.find(successor) != frames.edges.end();
         };
-        if (successors == frames.edges.end() ||
-            std::none_of(successors->second.begin(), successors->second.end(),
-                         [&](const GirFrameNode& successor) {
-                             return holds(successor) && step.steps + costOf(successor) <= span;
-                         })) {
+        // Ran out of span, or off the end of the frame graph, without ever reaching the anchor:
+        // this path was not modelled, so it proves nothing about the producer being retired. A
+        // path whose own facts rule out every edge left ends where the program would, and asks
+        // for nothing.
+        if (successors == frames.edges.end()) {
             unaccounted = true;
             continue;
         }
+        bool held = false, feasible = false, extended = false;
         for (const GirFrameNode& successor : successors->second) {
             if (!holds(successor)) continue;
+            held = true;
+            ScalarBranchFacts facts = step.facts;
+            if (const std::optional<bool> scc =
+                    branchFacts ? block.sccTo(*step.node.block, *successor.block) : std::nullopt;
+                scc && !facts.assumeScc(*scc)) {
+                pruned = true;
+                continue;
+            }
+            feasible = true;
             const int advance = costOf(successor);
             if (step.steps + advance > span) continue;
+            extended = true;
             // Which ARM this path took, recorded going forward, because that is the direction the
             // walk runs. The block one step back is not it: a branch's arms rejoin before the
             // anchor through blocks the model forwards over, so reading the anchor's predecessors
@@ -513,12 +575,60 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
             // scanned IS the arm, so `count` is what stands outstanding at the drain's seat.
             const int armCount = arm == step.node.block ? step.count : step.armCount;
             Step next{successor, 0, step.steps + advance, step.count, arm, armCount, step.spent};
-            if (visited.insert(stateKey(next)).second) work.push_back(std::move(next));
+            next.facts = std::move(facts);
+            if (visited.insert(next).second) work.push_back(std::move(next));
         }
+        // A path every edge of which its facts rule out asks for nothing; one that had an edge in
+        // hand and could not spend it within the span was not modelled.
+        if (!extended && (!held || feasible)) unaccounted = true;
     }
+    return {best, reached, unaccounted, pruned, std::move(perPred), std::move(perPredTail)};
+}
+
+/// How far past the hazard's distance `walkSpan` looks for a path that can run, in GIR blocks.
+/// Each is a block the nearest path skipped, such as a prologue's second fill; past the bound the
+/// walk answers without branch facts, which is never weaker.
+constexpr int kMaxFeasibleDetour = 4;
+
+/// `walkSpanAt` the hazard's distance, ruling out the edges the paths' own branch facts
+/// contradict. A PrefetchGlobalRead=2 prologue skips its second fill when the loop counter is 1
+/// and then sends that same counter to the one-trip exit, so the path with only the first fill in
+/// flight never reaches the loop; without the facts, the loop's reads would wait for the newest
+/// fill on every trip.
+///
+/// The hazard analysis keeps only the NEAREST distance of a pair, and in that prologue it is the
+/// skipping path's: the path that runs crosses one GIR block more. When the facts rule out every
+/// path that reaches the anchor at the hazard's distance -- a walk without them reaches it -- look
+/// for the nearest distance a path that can run reaches it at, which is the one the hazard analysis
+/// would have measured without the ruled-out paths. A walk that misses the anchor even without
+/// the facts disagrees with the hazard model, and its answer says so.
+SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, CounterKind counter,
+                    const GirFrameNode& producerNode, size_t producerIndex, int gap,
+                    const GirFrameNode& anchorNode, size_t anchorIndex,
+                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred,
+                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail,
+                    const std::function<void(const BasicBlock*)>& reading = {}) {
+    const int span = std::max(0, gap);
+    const auto walk = [&](int at, bool branchFacts) {
+        return walkSpanAt(frames, blocks, counter, producerNode, producerIndex, at, branchFacts,
+                          anchorNode, anchorIndex, reading);
+    };
     // The hazard model asserted a path at this distance. If the traversal reached the anchor at
     // all -- even on a path a standing wait had already discharged -- the model is reproduced.
-    return {best, unaccounted && !reached};
+    const auto answer = [&](SpanWalk walked) {
+        if (perPred) *perPred = std::move(walked.perPred);
+        if (perPredTail) *perPredTail = std::move(walked.perPredTail);
+        return SpanResult{walked.best, walked.unaccounted && !walked.reached};
+    };
+    SpanWalk nearest = walk(span, true);
+    if (nearest.reached || !nearest.pruned) return answer(std::move(nearest));
+    SpanWalk unpruned = walk(span, false);
+    if (!unpruned.reached) return answer(std::move(unpruned));
+    for (int detour = 1; detour <= kMaxFeasibleDetour; ++detour) {
+        SpanWalk longer = walk(span + detour, true);
+        if (longer.reached) return answer(std::move(longer));
+    }
+    return answer(std::move(unpruned));
 }
 
 /// One span walk's answer, and the decision state it was asked under.
