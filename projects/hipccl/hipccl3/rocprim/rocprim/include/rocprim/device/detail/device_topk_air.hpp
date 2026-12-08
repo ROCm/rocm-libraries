@@ -65,13 +65,6 @@ struct matched_int
                                    std::conditional_t<sizeof(T) == 16, rocprim::int128_t, void>>>>>;
 };
 
-template<class T, class = void>
-constexpr bool has_operator_left_shift_v = false;
-
-template<class T>
-constexpr bool has_operator_left_shift_v<T, std::void_t<decltype(std::declval<T&>() << sizeof(T))>>
-    = true;
-
 template<class SizeType, class SizeIn>
 static inline constexpr auto in_range(const SizeIn& size)
 {

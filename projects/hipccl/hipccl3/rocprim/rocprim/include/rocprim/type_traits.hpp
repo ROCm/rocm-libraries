@@ -523,7 +523,7 @@ struct radix_key_codec
         }
 
         template<bool KillNegativeZeros>
-        ROCPRIM_FORCE_INLINE
+        ROCPRIM_HOST_DEVICE ROCPRIM_FORCE_INLINE
         static constexpr Key twiddle_in(Key bit_key)
         {
             return bit_key;
@@ -566,10 +566,15 @@ struct radix_key_codec
         }
 
         template<bool KillNegativeZeros>
-        ROCPRIM_FORCE_INLINE
+        ROCPRIM_HOST_DEVICE ROCPRIM_FORCE_INLINE
         static constexpr Key twiddle_in(Key bit_key)
         {
-            return bit_key ^ sign_bit;
+            // Flip the sign bit, going through bit casts (like encode()) so that
+            // custom integer types work even without arithmetic operators.
+            const auto twiddled = bit_cast<bit_key_type>(bit_key) ^ sign_bit;
+            // XOR promotes small types like unsigned char to int, so cast back
+            // before the final bit cast to Key, which requires an exact size match.
+            return bit_cast<Key>(static_cast<bit_key_type>(twiddled));
         }
     };
 
@@ -627,12 +632,12 @@ struct radix_key_codec
         }
 
         template<bool KillNegativeZeros>
-        ROCPRIM_FORCE_INLINE
+        ROCPRIM_HOST_DEVICE ROCPRIM_FORCE_INLINE
         static constexpr Key twiddle_in(Key bit_key)
         {
             static_assert(!std::is_same<bit_key_type, void>::value, "Input type not supported");
             static_assert(sizeof(Key) == sizeof(bit_key_type),
-                          "Size of mathed_int_t is not the same as key_in_t");
+                          "Size of Key is not the same as bit_key_type");
             // Might have undefined behavior, kill negative zeros
             if constexpr(KillNegativeZeros)
             {
@@ -703,7 +708,7 @@ struct radix_key_codec
         }
 
         template<bool KillNegativeZeros>
-        ROCPRIM_FORCE_INLINE
+        ROCPRIM_HOST_DEVICE ROCPRIM_FORCE_INLINE
         static constexpr bool twiddle_in(bool bit_key)
         {
             return bit_key;
