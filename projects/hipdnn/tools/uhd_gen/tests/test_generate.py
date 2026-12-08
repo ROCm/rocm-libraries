@@ -1293,9 +1293,10 @@ def test_the_search_never_sees_the_evaluation_benchmarks(
     assert groups.tolist() == frame["benchmark"].astype(str).tolist()
 
 
-def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra):
+def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra, unbound=False):
     """`generate --feature-search` over a tree whose KDP kernels carry tile values, with a
-    bench that also publishes two tensor uids (one optional) and an optional attribute.
+    bench that also publishes two tensor uids (one optional) and an optional attribute
+    (`unbound`: only on the graphs whose dim is even, as an SDPA binds its attn_mask).
     Returns what `search_features` was called with (its frame and keywords), the columns the
     bench published and the metric asked for.
     """
@@ -1327,10 +1328,11 @@ def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra):
             {
                 # The matcher binds -1 to an absent optional tensor.
                 "graph.nodes[0].in_1.uid": -1 if size % 2 else 5,
-                "graph.nodes[0].swish_beta": 1.0 + size / 10,
                 "engine7.bias.uid": 3,
             }
         )
+        if not (unbound and size % 2):
+            response["features"]["graph.nodes[0].swish_beta"] = 1.0 + size / 10
         return response
 
     monkeypatch.setattr("uhd_gen.generate._run_json", publishing)
@@ -1418,6 +1420,26 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
     # The search adds to the recipe generate proposes without it.
     proposal = [entry for entry in options["baseline"] if isinstance(entry, str)]
     assert "$graph.flops" in proposal and "$graph.nodes[0].dy.dims[0]" in proposal
+
+
+def test_a_search_scores_a_proposed_optional_feature_some_graphs_leave_unbound(
+    monkeypatch, tmp_path, evaluator
+):
+    """The proposal reads an optional attribute bare, and `train` reads it through
+    value_or_default. The search scores the proposal the same way, so a corpus where some
+    graphs leave the attribute unbound is searched and trained rather than refused by the
+    evaluator; the recipe keeps the proposal's entry as written."""
+    frame, options, _, metric, _ = _spied_feature_search(
+        monkeypatch, tmp_path, evaluator, unbound=True
+    )
+    assert frame["graph.nodes[0].swish_beta"].isna().any()
+    assert frame["graph.nodes[0].swish_beta"].notna().any()
+    assert "$graph.nodes[0].swish_beta" in options["baseline"]
+    assert options["metric"] == metric
+    manifest = json.loads(
+        (tmp_path / "out" / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    assert "$graph.nodes[0].swish_beta" in manifest["features_signature"]
 
 
 def test_feature_search_without_options_searches_for_the_tree_with_the_runs_seed(
