@@ -2178,7 +2178,8 @@ def main() -> int:
     if args.shard_from_gtest_env:
         print(header_line(shard))
     if shard is not None:
-        print(shard.split_line(keys))
+        # Split by key, counted by probe (one per key and arch), as listed.
+        print(shard.split_line(key for key in keys for _ in arches))
         keys = [key for key in keys if shard.owns(key)]
     print(f"   arches : {', '.join(arches)}")
     print(f"   keys   : {len(keys)}")

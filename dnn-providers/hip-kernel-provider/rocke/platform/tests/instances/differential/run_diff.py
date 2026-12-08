@@ -1516,7 +1516,9 @@ def main():
         if args.shard_from_gtest_env:
             print(header_line(shard))
         if shard is not None:
-            print(shard.split_line(name for name, _ in fams))
+            # Split by family, counted by case, as the key listing names them.
+            cases = _shard_key_listing(args, kind, flavors, fams).key_of_case
+            print(shard.split_line(cases.values()))
             run_fams = [(name, d) for name, d in fams if shard.owns(name)]
         status = 0
         selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
