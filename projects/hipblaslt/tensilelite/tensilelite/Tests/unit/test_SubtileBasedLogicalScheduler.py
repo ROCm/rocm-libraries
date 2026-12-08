@@ -8105,6 +8105,36 @@ class TestSccClassification:
         assert not any(_writesScc(inst) for inst in branches + neutral)
 
 
+class TestLgkmWaitClassification:
+    """A wait on the LDS/scalar-load counter is a full drain, a partial wait or neither."""
+
+    @pytest.mark.parametrize("counts, full, partial", [
+        (dict(dscnt=0), True, False),
+        (dict(kmcnt=0), True, False),
+        (dict(dscnt=0, kmcnt=0), True, False),
+        (dict(dscnt=2), False, True),
+        (dict(kmcnt=1), False, True),
+        (dict(dscnt=0, kmcnt=1), False, True),
+        (dict(dscnt=3, vlcnt=0), False, True),
+        (dict(vlcnt=0), False, False),
+        (dict(vscnt=2), False, False),
+    ], ids=str)
+    def test_waits_by_their_counts(self, counts, full, partial):
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.InstructionPredicates import (
+            _isFullLgkmDrain, _isPartialLgkmWait)
+        wait = SWaitCnt(comment="wait", **counts)
+        assert (_isFullLgkmDrain(wait), _isPartialLgkmWait(wait)) == (full, partial)
+
+    def test_only_a_wait_is_either(self):
+        from rocisa.instruction import SBarrier
+        from tensilelite.Components.Subtile.InstructionPredicates import (
+            _isFullLgkmDrain, _isPartialLgkmWait)
+        read = TestCheckLocalReadsRetireBeforeMfmas._read(84)
+        for inst in (SBarrier(comment="b"), read, TextBlock("s_waitcnt lgkmcnt(1)\n")):
+            assert not _isFullLgkmDrain(inst) and not _isPartialLgkmWait(inst)
+
+
 class TestMxFollowerSlots:
     def test_slots_are_the_latency_left_less_the_scale_load(self):
         assert mxFollowerSlots(6) == 5

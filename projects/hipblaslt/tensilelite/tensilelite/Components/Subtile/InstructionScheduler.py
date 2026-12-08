@@ -11,12 +11,12 @@ import math
 from typing import List, Tuple, Optional
 from rocisa.code import Module, TextBlock
 from rocisa.instruction import (
-    SWaitCnt, MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction,
+    MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction,
 )
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _dsReadDstAddr, _incrementsLgkm, _isBarrier, _isBufferLoad, _isDsRead,
-    _isDtlLoad, _isFullLgkmDrain, _isM0Update, _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr,
-    _mayReorder, _operandsVisible, _readsScc, _vgprIndices, _writesScc,
+    _isDtlLoad, _isFullLgkmDrain, _isM0Update, _isPartialLgkmWait, _isScalarAlu, _isVALU,
+    _isWaitCnt, _isWaitGr, _mayReorder, _operandsVisible, _readsScc, _vgprIndices, _writesScc,
 )
 
 
@@ -1483,8 +1483,7 @@ def _scheduleHalfDisjointHalf(
     # builds. A partial count on the way in was written for another order.
     for em in modules:
         for inst in em.instructions:
-            if (isinstance(inst, SWaitCnt) and not _isFullLgkmDrain(inst)
-                    and (inst.dscnt > 0 or inst.kmcnt > 0)):
+            if _isPartialLgkmWait(inst):
                 raise RuntimeError(
                     f"half-disjoint cell given a partial local-read wait "
                     f"(lgkmcnt {max(inst.dscnt, inst.kmcnt)}): {inst.comment}")

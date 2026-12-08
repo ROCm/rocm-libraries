@@ -183,6 +183,12 @@ def _isFullLgkmDrain(inst) -> bool:
     return isinstance(inst, SWaitCnt) and _lgkmCount(inst) == 0
 
 
+def _isPartialLgkmWait(inst) -> bool:
+    """Whether inst waits on ds_reads or scalar loads and lets some stay outstanding."""
+    return (isinstance(inst, SWaitCnt) and not _isFullLgkmDrain(inst)
+            and (inst.dscnt > 0 or inst.kmcnt > 0))
+
+
 def _incrementsLgkm(inst) -> bool:
     return isinstance(inst, (LocalReadInstruction, LocalWriteInstruction, SMemLoadInstruction))
 
