@@ -125,48 +125,48 @@ struct Gfx942Traits : MfmaDgradVariants
 
 // ---- Per graph: the unbenchmarked plan and a capped benchmark ----
 
-class IntegrationGpuGfx942ConvDgradAot : public ConvDgradAotHarness<Gfx942Traits>
+class StandardIntegrationGpuGfx942ConvDgradAot : public ConvDgradAotHarness<Gfx942Traits>
 {
 };
 
-TEST_P(IntegrationGpuGfx942ConvDgradAot, UnbenchmarkedPlanServesFromTheWholeCatalog)
+TEST_P(StandardIntegrationGpuGfx942ConvDgradAot, UnbenchmarkedPlanServesFromTheWholeCatalog)
 {
     unbenchmarkedPlanServesFromTheWholeCatalog(GetParam());
 }
 
-TEST_P(IntegrationGpuGfx942ConvDgradAot, CappedBenchmarkMatchesCpuReference)
+TEST_P(StandardIntegrationGpuGfx942ConvDgradAot, CappedBenchmarkMatchesCpuReference)
 {
     cappedBenchmarkMatchesCpuReference(GetParam());
 }
 
-TEST_F(IntegrationGpuGfx942ConvDgradAot, ABatchPastTheChunkLimitRunsAsSlicesOnDevice)
+TEST_F(StandardIntegrationGpuGfx942ConvDgradAot, ABatchPastTheChunkLimitRunsAsSlicesOnDevice)
 {
     aBatchPastTheChunkLimitRunsAsSlicesOnDevice();
 }
 
-TEST_F(IntegrationGpuGfx942ConvDgradAot, ServesGraphsDeclaringWiderAlignments)
+TEST_F(StandardIntegrationGpuGfx942ConvDgradAot, ServesGraphsDeclaringWiderAlignments)
 {
     servesGraphsDeclaringWiderAlignments();
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----
 
-class IntegrationGpuGfx942ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx942Traits>
+class StandardIntegrationGpuGfx942ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx942Traits>
 {
 };
 
-TEST_P(IntegrationGpuGfx942ConvDgradAotCatalog, EveryInstanceMatchesCpuReference)
+TEST_P(StandardIntegrationGpuGfx942ConvDgradAotCatalog, EveryInstanceMatchesCpuReference)
 {
     everyInstanceMatchesCpuReference(GetParam());
 }
 
-INSTANTIATE_TEST_SUITE_P(AotCatalog,
-                         IntegrationGpuGfx942ConvDgradAot,
+INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
+                         StandardIntegrationGpuGfx942ConvDgradAot,
                          ::testing::ValuesIn(graphVariants(Gfx942Traits::graphs())),
                          [](const auto& info) { return info.param.name; });
 
-INSTANTIATE_TEST_SUITE_P(AotInstances,
-                         IntegrationGpuGfx942ConvDgradAotCatalog,
+INSTANTIATE_TEST_SUITE_P(StandardAotInstances,
+                         StandardIntegrationGpuGfx942ConvDgradAotCatalog,
                          ::testing::ValuesIn(dtypeVariants()),
                          [](const auto& info) { return info.param.name; });
 

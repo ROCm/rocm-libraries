@@ -713,7 +713,7 @@ void forEachStatableRow(Visit&& visit)
     }
 }
 
-TEST(TestGfx942ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
+TEST(StandardGfx942ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
     std::vector<std::string> knobs;
     const auto* manager = shippedManager(&knobs);
@@ -756,7 +756,7 @@ TEST(TestGfx942ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
     EXPECT_GT(graphs, 0U);
 }
 
-TEST(TestGfx942ConvDgradCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
+TEST(StandardGfx942ConvDgradCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
 {
     // One shipped kernel of each variant, pipeline and dtype, on the first served-matrix
     // problem the adapter serves it on, through prepare(): requireSignatureMatch compares
