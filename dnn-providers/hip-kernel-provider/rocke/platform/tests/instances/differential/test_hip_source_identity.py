@@ -129,9 +129,10 @@ FAMILIES = run_diff.find_families(python_only=True)
 
 # At most this many families are checked at once, ahead of the tests that read
 # them: one worker thread per CPU this process may use (run_diff's
-# rocke.tests.host_cpus count). The cap bounds memory, as a family's check holds
-# all of its kernels until it has compared them.
-MAX_PREFETCHED_FAMILIES = 8
+# rocke.tests.host_cpus count), up to run_diff's cap on emitter processes. The
+# cap also bounds memory, as a family's check holds all of its kernels until it
+# has compared them.
+MAX_PREFETCHED_FAMILIES = run_diff.MAX_FAMILY_WORKERS
 
 
 @dataclasses.dataclass(frozen=True)
