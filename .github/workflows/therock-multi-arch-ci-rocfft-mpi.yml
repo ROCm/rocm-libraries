@@ -1,0 +1,114 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Multi-Arch CI rocFFT MPI for rocm-libraries
+#
+# Builds rocFFT with MPI (TheRock's rocfft-mpi build variant) and runs its
+# multi-process tests, the *multi_gpu* tests over 4 MPI ranks as math-ci's rocFFT
+# multigpu job runs them, on gfx94X 8-GPU runners. develop runs it weekly; pull
+# requests that change this workflow run it too. A family override sets the tier
+# and selects only the rocfft-mpi test job, since scheduled runs ignore PR labels
+# in TheRock.
+
+name: TheRock Multi-Arch CI rocFFT MPI
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/therock-multi-arch-ci-rocfft-mpi.yml"
+  schedule:
+    - cron: "0 18 * * 0" # Sundays at 18:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+    with:
+      build_variant: "rocfft-mpi"
+      linux_amdgpu_families: "gfx94X"
+      windows_amdgpu_families: "none"
+      pr_labels: ""
+      # Only the rocFFT MPI tests run, so skip the wheel and native package builds.
+      build_python_packages: false
+      build_pytorch: false
+      build_jax: false
+      build_native_linux: false
+      build_native_windows: false
+      repository: ROCm/TheRock
+      ref: 1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+      # The SHAs, event name, and skip-CI config path let TheRock compute the
+      # changed-file set. Without them it falls back to `git diff HEAD^` against a
+      # depth-1 checkout, which fails.
+      external_repo: >-
+        {
+          "repository": "${{ github.repository }}",
+          "ref": "${{ github.sha }}",
+          "base_sha": "${{ github.event.pull_request.base.sha || github.event.before }}",
+          "head_sha": "${{ github.sha }}",
+          "pr_number": ${{ github.event.pull_request.number || 'null' }},
+          "event_name": "${{ github.event_name }}",
+          "skip_ci_config": ".github/skip-ci-config.toml",
+          "family_overrides": {
+            "gfx94x": {
+              "linux": {
+                "test_type_for_family": "comprehensive",
+                "test_labels_for_family": ["test:rocfft-mpi"]
+              }
+            }
+          }
+        }
+
+  linux_build_and_test:
+    name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
+    needs: setup
+    if: >-
+      ${{
+        needs.setup.outputs.linux_build_config != '' &&
+        needs.setup.outputs.enable_build_jobs == 'true'
+      }}
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+    secrets: inherit
+    with:
+      build_config: ${{ needs.setup.outputs.linux_build_config }}
+      test_labels: ${{ needs.setup.outputs.linux_test_labels }}
+      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
+      rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
+      rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
+      test_type: ${{ needs.setup.outputs.test_type }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
+      repository: ROCm/TheRock
+      ref: 1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+    permissions:
+      contents: read
+      id-token: write
+
+  multi_arch_ci_rocfft_mpi_summary:
+    name: Multi-Arch CI rocFFT MPI Summary
+    if: always()
+    needs:
+      - setup
+      - linux_build_and_test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout TheRock repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: "ROCm/TheRock"
+          ref: 1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+          sparse-checkout: build_tools/github_actions
+          sparse-checkout-cone-mode: true
+
+      - name: Evaluate workflow results
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python build_tools/github_actions/workflow_summary.py \
+            --needs-json '${{ toJSON(needs) }}'
