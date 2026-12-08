@@ -548,6 +548,34 @@ def _wmma_request_refusal(req: AttentionRequest) -> Optional[str]:
         left, right = _window_bounds(req)
         if left == -1 and right == -1:
             return "window attention requires at least one finite bound"
+    return _unread_band_refusal(req)
+
+
+def _unread_band_refusal(req: AttentionRequest) -> Optional[str]:
+    """Why the band fields these kernels do not read would change ``req``'s mask.
+
+    :func:`mask_arguments` takes the bounds from ``mask_type``,
+    ``sliding_window`` and the explicit ``window_*`` fields only. A
+    ``right_bound``, or a ``diagonal_alignment`` other than the one the mask
+    resolves to, would otherwise be dropped and a different mask computed. (With
+    explicit ``window_*`` fields both must stay unset; ``_request_errors``
+    rejects that combination.)
+    """
+    if int(req.right_bound) != -1:
+        return (
+            f"right_bound={int(req.right_bound)} is not read by the RDNA kernels; "
+            "give the band as window_left / window_right / window_bottom_right"
+        )
+    if req.diagonal_alignment is not None:
+        bottom_right, left, right = mask_arguments(req)
+        if (left, right) != (-1, -1) and int(req.diagonal_alignment) != int(
+            bottom_right
+        ):
+            return (
+                f"diagonal_alignment={int(req.diagonal_alignment)} is not read by "
+                "the RDNA kernels; give the band as window_left / window_right / "
+                "window_bottom_right"
+            )
     return None
 
 

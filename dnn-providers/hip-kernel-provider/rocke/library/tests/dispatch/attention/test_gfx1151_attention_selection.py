@@ -435,6 +435,46 @@ class TestRdnaAttentionSelection(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 dispatch_attention(_request(**fields))
 
+    def test_band_fields_the_kernels_do_not_read_are_declined(self):
+        """``mask_arguments`` reads only mask_type, sliding_window and the
+        explicit window fields; a right_bound or a contradicting alignment
+        would be dropped and a different mask computed, so it is declined."""
+        window = dict(
+            layout="dense",
+            mask_type=AttentionMaskType.SLIDING_WINDOW,
+            sliding_window=32,
+        )
+        declined = (
+            {**window, "right_bound": 4},
+            {**window, "diagonal_alignment": 1},
+            {
+                "layout": "dense",
+                "mask_type": AttentionMaskType.TOP_LEFT_CAUSAL,
+                "diagonal_alignment": 1,
+            },
+        )
+        for changes in declined:
+            with self.subTest(changes=changes), self.assertRaisesRegex(
+                ValueError, "not read by the RDNA kernels"
+            ):
+                dispatch_attention(_request(**changes))
+        admitted = (
+            {**window, "diagonal_alignment": 0},
+            {
+                "layout": "dense",
+                "mask_type": AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                "diagonal_alignment": 1,
+            },
+            # No bound on either side: the alignment is moot.
+            {"layout": "dense", "diagonal_alignment": 1},
+            {**window, "window_right": 4, "sliding_window": 0, "window_left": 31},
+        )
+        for changes in admitted:
+            with self.subTest(changes=changes):
+                self.assertEqual(
+                    dispatch_attention(_request(**changes)).candidate.name, PREFILL
+                )
+
     def test_lse_reuses_the_same_code_object(self):
         for make in (_request, _decode_request):
             for layout in ("dense", "ragged"):
