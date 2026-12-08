@@ -1,0 +1,195 @@
+// Copyright Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+// getAllAlgos() searches the solution library with GEMM_TYPE_ONLY, a search that ignores the
+// problem size. A Matching table lists a solution once for every benchmarked size it won, and the
+// loader builds a separate leaf for each entry, so that search used to visit each solution tens of
+// times per table. On gfx942 that made every getAllAlgos() call cost 0.3 to 0.8 s whatever it
+// returned (ROCM-35853). These tests count the leaf searches a Matching table makes, so the cost
+// cannot come back without a test failing. They are host-only.
+//
+// The test names carry the "smoke" token so PR CI (--gtest_filter=*smoke*) runs them.
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <map>
+#include <memory>
+#include <set>
+#include <vector>
+
+#include <Tensile/AMDGPU.hpp>
+#include <Tensile/ContractionLibrary.hpp>
+#include <Tensile/ContractionProblemProperties.hpp>
+#include <Tensile/ContractionSolution.hpp>
+#include <Tensile/MatchingLibrary.hpp>
+#include <Tensile/PropertyMatching.hpp>
+#include <Tensile/SingleSolutionLibrary.hpp>
+
+using namespace TensileLite;
+
+namespace
+{
+    using Key   = std::array<int64_t, 4>;
+    using Table = Matching::DistanceMatchingTable<Key,
+                                                  ContractionProblemGemm,
+                                                  std::shared_ptr<ContractionLibrary>,
+                                                  std::shared_ptr<ContractionSolution>,
+                                                  Matching::Equality<Key>>;
+
+    // A leaf for one solution, as the loader builds one per table entry. Leaves for the same
+    // index share one solution object, as they do when loaded. Counts its searches per index.
+    struct CountingSingleLibrary : public SingleContractionLibrary
+    {
+        CountingSingleLibrary(std::shared_ptr<ContractionSolution> solution,
+                              std::map<int, int>&                  searches)
+            : SingleContractionLibrary(std::move(solution))
+            , searches(searches)
+        {
+        }
+
+        std::map<int, int>& searches;
+
+        SolutionSet<ContractionSolution> findAllSolutions(ContractionProblemGemm const&,
+                                                          Hardware const&,
+                                                          SolutionLibrarySearchType) const override
+        {
+            ++searches[solution->index];
+            return {solution};
+        }
+    };
+
+    // A table with one entry per listed solution index, at sizes 64, 128, 256 and so on.
+    struct CountingTable
+    {
+        explicit CountingTable(std::vector<int> const& indices)
+        {
+            auto freeA   = std::make_shared<Contraction::FreeSizeA>();
+            auto freeB   = std::make_shared<Contraction::FreeSizeB>();
+            auto batch   = std::make_shared<Contraction::BatchSize>();
+            auto bound   = std::make_shared<Contraction::BoundSize>();
+            freeA->index = freeB->index = batch->index = bound->index = 0;
+
+            table             = std::make_shared<Table>();
+            table->properties = {freeA, freeB, batch, bound};
+            int64_t size      = 64;
+            for(int index : indices)
+            {
+                auto& solution = solutions[index];
+                if(!solution)
+                {
+                    solution        = std::make_shared<ContractionSolution>();
+                    solution->index = index;
+                }
+                table->table.push_back({Key{size, size, 1, size},
+                                        std::make_shared<CountingSingleLibrary>(solution, searches),
+                                        0.0});
+                size *= 2;
+            }
+        }
+
+        std::shared_ptr<Table>                              table;
+        std::map<int, std::shared_ptr<ContractionSolution>> solutions;
+        std::map<int, int>                                  searches;
+    };
+
+    ContractionProblemGemm makeProblem(size_t size)
+    {
+        auto problem = ContractionProblemGemm::GEMM_Strides(false,
+                                                            false,
+                                                            rocisa::DataType::Half,
+                                                            rocisa::DataType::Half,
+                                                            rocisa::DataType::Half,
+                                                            rocisa::DataType::Half,
+                                                            size,
+                                                            size,
+                                                            size,
+                                                            1,
+                                                            size,
+                                                            size * size,
+                                                            size,
+                                                            size * size,
+                                                            size,
+                                                            size * size,
+                                                            size,
+                                                            size * size,
+                                                            0.0);
+        problem.setComputeInputTypeA(rocisa::DataType::Half);
+        problem.setComputeInputTypeB(rocisa::DataType::Half);
+        return problem;
+    }
+
+    AMDGPU makeGpu()
+    {
+        return AMDGPU(AMDGPU::Processor::gfx942, 304, "gfx942");
+    }
+
+    std::set<std::shared_ptr<ContractionSolution>> solutionsOf(CountingTable const&    t,
+                                                               std::vector<int> const& indices)
+    {
+        std::set<std::shared_ptr<ContractionSolution>> rv;
+        for(int index : indices)
+            rv.insert(t.solutions.at(index));
+        return rv;
+    }
+
+    const SolutionLibrarySearchType kSizeIndependentSearches[]
+        = {SolutionLibrarySearchType::GEMM_TYPE_ONLY,
+           SolutionLibrarySearchType::GEMM_TYPE_ONLY_NO_RANKING,
+           SolutionLibrarySearchType::HARDWARE_ONLY};
+}
+
+// Solution 7 won three sizes and solution 9 two. A search that ignores the size returns both
+// solutions and searches each once, on the first search and on later ones.
+TEST(GetAllAlgosSearch, smoke_SizeIndependentSearchVisitsEachSolutionOnce)
+{
+    CountingTable                     t({7, 9, 7, 7, 9});
+    ContractionProblemMatchingLibrary library;
+    library.table = t.table;
+
+    for(auto searchType : kSizeIndependentSearches)
+    {
+        for(int repeat = 0; repeat < 2; ++repeat)
+        {
+            t.searches.clear();
+            auto solutions = library.findAllSolutions(makeProblem(1), makeGpu(), searchType);
+            EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
+            EXPECT_EQ(t.searches, (std::map<int, int>{{7, 1}, {9, 1}}))
+                << "search type " << static_cast<int>(searchType) << ", search " << repeat;
+        }
+    }
+}
+
+// The DEFAULT search depends on the problem size, so it still searches every entry the table
+// returns for that size, in the table's order, and merges nothing.
+TEST(GetAllAlgosSearch, smoke_DefaultSearchSearchesEveryMatchedEntry)
+{
+    CountingTable                     t({7, 9, 7, 7, 9});
+    ContractionProblemMatchingLibrary library;
+    library.table = t.table;
+
+    // A size-independent search first, so the DEFAULT search runs after the rows are kept.
+    library.findAllSolutions(makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
+    t.searches.clear();
+
+    auto solutions
+        = library.findAllSolutions(makeProblem(128), makeGpu(), SolutionLibrarySearchType::DEFAULT);
+    EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
+    EXPECT_EQ(t.searches, (std::map<int, int>{{7, 3}, {9, 2}}));
+}
+
+// A library given a different table searches that table, not the rows it kept for the old one.
+TEST(GetAllAlgosSearch, smoke_ReplacedTableIsSearched)
+{
+    CountingTable                     first({7, 9, 7});
+    CountingTable                     second({11, 11});
+    ContractionProblemMatchingLibrary library;
+    library.table = first.table;
+    library.findAllSolutions(makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
+
+    library.table  = second.table;
+    auto solutions = library.findAllSolutions(
+        makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
+    EXPECT_EQ(solutions, solutionsOf(second, {11}));
+    EXPECT_EQ(second.searches, (std::map<int, int>{{11, 1}}));
+}

@@ -27,10 +27,14 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <set>
+#include <unordered_set>
 #include <vector>
 
 #include <Tensile/PropertyMatching.hpp>
+#include <Tensile/SingleSolutionLibrary.hpp>
 
 #include <tensilelitehost/export.h>
 
@@ -106,15 +110,18 @@ namespace TensileLite
         {
             SolutionSet<MySolution> rv;
 
-            auto matches = searchType != SolutionLibrarySearchType::DEFAULT
-                               ? table->GetAll()
-                               : table->matchesInOrder(problem);
+            auto search = [&](std::vector<Element> const& rows) {
+                for(auto const& row : rows)
+                {
+                    auto rowSolutions = row->findAllSolutions(problem, hardware, searchType);
+                    rv.insert(rowSolutions.begin(), rowSolutions.end());
+                }
+            };
 
-            for(auto const& row : matches)
-            {
-                auto rowSolutions = row->findAllSolutions(problem, hardware, searchType);
-                rv.insert(rowSolutions.begin(), rowSolutions.end());
-            }
+            if(searchType == SolutionLibrarySearchType::DEFAULT)
+                search(table->matchesInOrder(problem));
+            else
+                search(*sizeIndependentRows());
 
             return rv;
         }
@@ -180,6 +187,43 @@ namespace TensileLite
                 = table->findTopMatch(problems[0], transform, numSolutions);
             return solutions;
         }
+
+    private:
+        struct SizeIndependentRows
+        {
+            std::mutex                                  mutex;
+            Table const*                                builtFor = nullptr;
+            std::shared_ptr<std::vector<Element> const> rows;
+        };
+
+        /// The table's rows for a search that ignores the problem size, with one
+        /// SingleSolutionLibrary per solution index. A table lists a solution at every
+        /// size it won, often as a separate leaf per entry, and those leaves resolve to
+        /// the same solution. Built on first use, because the table does not change
+        /// after loading.
+        std::shared_ptr<std::vector<Element> const> sizeIndependentRows() const
+        {
+            std::lock_guard<std::mutex> lock(m_sizeIndependentRows->mutex);
+            if(m_sizeIndependentRows->builtFor != table.get())
+            {
+                using Single                 = SingleSolutionLibrary<MyProblem, MySolution>;
+                auto                    rows = std::make_shared<std::vector<Element>>();
+                std::unordered_set<int> indices;
+                for(auto const& row : table->GetAll())
+                {
+                    auto single = dynamic_cast<Single const*>(row.get());
+                    if(!single || single->solutionIndex() < 0
+                       || indices.insert(single->solutionIndex()).second)
+                        rows->push_back(row);
+                }
+                m_sizeIndependentRows->rows     = std::move(rows);
+                m_sizeIndependentRows->builtFor = table.get();
+            }
+            return m_sizeIndependentRows->rows;
+        }
+
+        std::shared_ptr<SizeIndependentRows> m_sizeIndependentRows
+            = std::make_shared<SizeIndependentRows>();
     };
 } // namespace TensileLite
 
