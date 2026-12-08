@@ -70,6 +70,10 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_run_unit PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_check_mm COMMAND ${_py} ${_B}/tests/mm/check_mm.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_mm PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # gfx1250 codegen without hardware: WMMA atoms and lane maps, the buffer resource (tests/gfx1250).
+  add_test(NAME jitkc_check_gfx1250 COMMAND ${_py} ${_B}/tests/gfx1250/check_gfx1250.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_gfx1250 PROPERTIES LABELS "nogpu" TIMEOUT 600
+                       ENVIRONMENT "ROCM_PATH=${ROCM_PATH}")
   # Device loop exits (while_, break_, continue_): every case on every target, layout, ISA, diagnostics.
   add_test(NAME jitkc_check_ctl COMMAND ${_py} ${_B}/tests/ctl/check_ctl.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_ctl PROPERTIES LABELS "nogpu" TIMEOUT 600)

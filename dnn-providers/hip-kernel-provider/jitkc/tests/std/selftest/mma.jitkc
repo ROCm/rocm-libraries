@@ -8,6 +8,9 @@
 #   a(row, k) = (3 row + k) % 7 - 3,   b(col, k) = (5 col + 2 k) % 5 - 2,
 # runs one atom (C = A B^T over the atom's K), and each accumulator slot i is checked against the
 # integer dot product at A:c_coord(ln, i). A wrong lane map, K split or C layout shows as a mismatch.
+# gfx1250 runs its 16x16x32 f16 / bf16 and exact-fp32 16x16x4 atoms twice: through the hardware map
+# (a_coord / b_coord), and through the contiguous run load (A and B both from A:k_run): the run is a K
+# permutation shared by A and B, so the product must not change (std.wmma header).
 # Slots: consecutive per atom (acc_slots each); the dot atom computes the element (lane % 16, lane / 16).
 # Tolerance: |got - want| <= 2^-18 max(1, |want|). The f16/bf16 matrix and dot instructions are not exact
 # even on small integers (gfx1151: v_dot2_f32_f16 of (3, -3).(1, 1) gives -2^-23; WMMA results differ from
@@ -29,7 +32,7 @@ code:
     U:put(slot, g, jitkc.select(close, g, w))
     slot = slot + 1
   end
-  local function run(A)
+  local function run(A, by_run)
     local ln = A:lanes(F.mma == "mfma" and A.kind == "mfma" and (tid % 64) or tid)
     -- 4x4x4 (16 blocks): block b's rows and columns are 4b + row / col of the value functions
     local boff = (A.blocks or 1) > 1 and A:block(ln) * 4 or nil
@@ -37,8 +40,9 @@ code:
     local ea, eb = {}, {}
     for e = 0, A.k_per_lane - 1 do
       local r, k = A:a_coord(ln, e)
-      ea[e + 1] = (aval(off(r), k) + 0):cast(A.ab)
       local k2, c = A:b_coord(ln, e)
+      if by_run then k, k2 = A:k_run(ln, e), A:k_run(ln, e) end
+      ea[e + 1] = (aval(off(r), k) + 0):cast(A.ab)
       eb[e + 1] = (bval(off(c), k2) + 0):cast(A.ab)
     end
     local fa = #ea == 1 and ea[1] or jitkc.vec(table.unpack(ea))
@@ -75,9 +79,13 @@ code:
       put_near(acc:extract(i), s:cast("f32"))
     end
   end
-  if F.mma ~= "wmma_gfx1250" and F.mma ~= "dot" then
+  if F.mma ~= "dot" then
     run(mma.atom{ab = "f16"})
     run(mma.atom{ab = "bf16"})
+  end
+  if F.mma == "wmma_gfx1250" then
+    run(mma.atom{ab = "f32"})
+    for _, ab in ipairs({"f16", "bf16", "f32"}) do run(mma.atom{ab = ab}, true) end
   end
   if F.mma == "mfma" then
     -- every atom the target has (std.mfma.has); the 32x32x8 defaults ran above

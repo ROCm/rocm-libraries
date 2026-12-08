@@ -17,8 +17,7 @@
 --   "mfma"                      std.mfma, 32x32x8 default, wave64     VERIFIED(hw) gfx942, gfx950
 --   "dot"                       VALU, one C element per lane, k = 2 (f16: v_dot2_f32_f16) or 1
 --                               (bf16 / f32: fma); wave32 or 64        COMPILED (gfx1030); any target
---   "wmma_gfx1250"              declined (jitkc.require): the compiler has the 16x16x32 f16 / bf16 rows
---                               (intrinsic table); the backend waits for a hardware-verified lane map (std work)
+--   "wmma_gfx1250"              std.wmma, 16x16x32 f16 / bf16 and exact-fp32 16x16x4, wave32  COMPILED (no hw)
 -- opts.family forces a family ("dot" works everywhere: the portable fallback).
 -- opts.shape picks an MFMA shape (std.mfma); WMMA has one shape.
 --
@@ -30,7 +29,10 @@
 --   acc_slots       accumulator lanes            intrinsic      LLVM name (nil for "dot")
 --   k_lane_invariant  every lane's run starts at K = 0 (A:k0 is jkl 0)
 --   ab_replicated   upper half-wave holds the same A/B data (gfx11)
---   c_layout        "row_pairs" (gfx11) | "row_blocks" (gfx12) | "mfma" | "lane" (dot)
+--   c_layout        "row_pairs" (gfx11) | "row_blocks" (gfx12, gfx1250) | "mfma" | "lane" (dot)
+--   run_is_hw       (WMMA only; nil elsewhere = true) false when a contiguous run load is a K permutation of the
+--                   hardware map shared by A and B (gfx1250 16-bit): products unchanged, A:k_run(ln, e) gives the
+--                   memory K, a_coord / b_coord the hardware K
 -- and methods: lanes(tid_or_lane), zero_acc(), operand(v), mma(a, b, c), k0(ln), lane_offset(ln, ld),
 -- a_coord(ln, e) -> row, k;  b_coord(ln, e) -> k, col;  c_coord(ln, i) -> row, col;
 -- c_row(ln, i [, base]), c_col(ln [, base]).
@@ -41,10 +43,10 @@
 -- coordinates (jkl-computable maps only; a device-valued coordinate leaves its map out). Emits no device code.
 -- Do not use when: a kernel needs an atom-specific trick the contract does not name (acc_to_b,
 -- gather8, split): call the backend module (std.wmma / std.mfma) for those.
--- Targets: per family above; an unknown family is an error, gfx1250 declines.
+-- Targets: per family above; an unknown family is an error.
 
 local M = {}
-M.VERSION = 2
+M.VERSION = 3
 
 local FIELDS = {"kind", "wave", "m", "n", "k", "k_per_lane", "ab", "acc", "frag_type", "operand_type", "acc_type",
                 "acc_slots", "c_layout"}
@@ -104,14 +106,12 @@ function M.atom(p)
   local ab, acc = p.ab, p.acc or "f32"
   local fam = p.family or M.family()
   local A
-  if fam == "wmma_gfx11" or fam == "wmma_gfx12" then
+  if fam == "wmma_gfx11" or fam == "wmma_gfx12" or fam == "wmma_gfx1250" then
     A = jitkc.import("std.wmma").atom(ab, acc)
   elseif fam == "mfma" then
     A = jitkc.import("std.mfma").atom{ab = ab, acc = acc, shape = p.shape, mods = p.mods}
   elseif fam == "dot" then
     A = dot_atom(ab, acc)
-  elseif fam == "wmma_gfx1250" then
-    jitkc.require(false, "std.mma: gfx1250 WMMA atoms (16x16x32) need intrinsic-table rows the compiler does not admit yet")
   else
     error("std.mma.atom: unknown family '" .. tostring(fam) .. "'")
   end
@@ -140,8 +140,12 @@ function M.publish(A, key)
   collect("a", kpl, function(ln, e) return A:a_coord(ln, e) end)
   collect("b", kpl, function(ln, e) return A:b_coord(ln, e) end)
   collect("c", A.acc_slots, function(ln, i) return A:c_coord(ln, i) end)
+  if A.run_is_hw == false then
+    -- the memory K of each element under a contiguous run load (the same for A and B)
+    collect("k_run", kpl, function(ln, e) return A:k_run(ln, e), 0 end)
+  end
   local note = {kind = A.kind, wave = A.wave, m = A.m, n = A.n, k = A.k, ab = A.ab, acc = A.acc, c_layout = A.c_layout,
-                a = maps.a, b = maps.b, c = maps.c}
+                a = maps.a, b = maps.b, c = maps.c, k_run = maps.k_run}
   jitkc.note(key or ("std.mma." .. A.kind .. "." .. A.m .. "x" .. A.n .. "x" .. A.k), note)
 end
 

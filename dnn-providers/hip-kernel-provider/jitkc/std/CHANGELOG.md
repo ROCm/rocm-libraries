@@ -5,6 +5,12 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] wmma (3), mma (3), block.gemm: gfx1250 atoms. `std.wmma` has a `gfx1250` family: 16x16x32 f16 / bf16 and
+  exact-fp32 16x16x4 (`atom("f32")`, no TF32 rounding), with the instruction's operand modifiers (all off).
+  `std.mma` admits family `wmma_gfx1250` (it declined it); `std.block.gemm` accepts the atom. New contract field
+  `run_is_hw` and method `k_run(ln, e)`: on gfx1250 16-bit a contiguous run load (`lane_offset`, `k0`) is a K
+  permutation of the hardware map that A and B share, so products are unchanged; `a_coord` / `b_coord` give the
+  hardware map (CK Tile's gfx1250 traits), `publish` adds the `k_run` map. COMPILED; no hardware run.
 - [patch] lds: `Plan:load_global` reads the tile's first chunk for an idle chunk of the last round (`valid`
   false) instead of its own place past the tile, which could lie past the end of the matrix (a 64 x 16 16-bit
   tile on 256 threads read 64 rows past it). The values were never stored; the reads could fault. Code objects of
