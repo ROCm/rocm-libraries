@@ -121,6 +121,7 @@ namespace TensileLite
             , m_padMXScaleTensorFreeDim(false)
             , m_swizzleTensorA(false)
             , m_swizzleTensorB(false)
+            , m_mxScaleFormat(0)
             , m_fusedA2A(args["fused-a2a"].as<FusedA2A>())
             , m_worlds(args.count("world") ? args["world"].as<std::vector<int>>()
                                            : std::vector<int>())

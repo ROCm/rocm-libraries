@@ -159,9 +159,7 @@ namespace TensileLite
             bool                             m_useUserArgs;
             bool                             m_swizzleTensorA;
             bool                             m_swizzleTensorB;
-            // Host scale layout the problem declares; only the exact formats
-            // are told apart.
-            int                              m_mxScaleFormat = 0;
+            int                              m_mxScaleFormat;
             FusedA2A                         m_fusedA2A;
             std::vector<int>                 m_worlds;
             std::vector<int>                 m_fusedA2AExtents;
