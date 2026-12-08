@@ -5,6 +5,10 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] lds: `Plan:load_global` reads the tile's first chunk for an idle chunk of the last round (`valid`
+  false) instead of its own place past the tile, which could lie past the end of the matrix (a 64 x 16 16-bit
+  tile on 256 threads read 64 rows past it). The values were never stored; the reads could fault. Code objects of
+  plans whose chunks fill every round are unchanged.
 - [patch] rng, index, convert, mfma: the compiler makes i32 / i64 add, sub and mul `nsw` by default; the code that
   relies on wraparound is built in `jitkc.ir_flags("wrap")`: Philox rounds (rng), `mulhi64` and the `divisor64`
   setup and the magic bias of `divisor_from` / `divisor64_from` (index), the bf16 rounding adds (convert) and the

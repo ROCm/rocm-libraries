@@ -8,10 +8,10 @@
     {
      "branch": 1,
      "global.load.b32": 1,
-     "instructions": 14,
+     "instructions": 9,
      "s_waitcnt": 1,
      "salu": 2,
-     "valu": 6
+     "valu": 3
     }
    ],
    "resources": {
@@ -23,18 +23,18 @@
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
-    "vgpr": 5,
+    "vgpr": 6,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 3,
     "global.load.b32": 1,
     "global.store.b16": 1,
-    "instructions": 36,
+    "instructions": 38,
     "s_waitcnt": 2,
-    "salu": 6,
+    "salu": 8,
     "scalar_load": 1,
-    "valu": 16
+    "valu": 15
    }
   },
   "gfx1151": {
@@ -42,10 +42,10 @@
     {
      "branch": 1,
      "global.load.b32": 1,
-     "instructions": 14,
+     "instructions": 9,
      "s_waitcnt": 1,
      "salu": 2,
-     "valu": 6
+     "valu": 3
     }
    ],
    "resources": {
@@ -57,18 +57,18 @@
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
-    "vgpr": 5,
+    "vgpr": 6,
     "vgpr_spill": 0
    },
    "totals": {
     "branch": 3,
     "global.load.b32": 1,
     "global.store.b16": 1,
-    "instructions": 37,
+    "instructions": 38,
     "s_waitcnt": 2,
-    "salu": 6,
+    "salu": 8,
     "scalar_load": 1,
-    "valu": 16
+    "valu": 15
    }
   },
   "gfx942": {
@@ -76,10 +76,10 @@
     {
      "branch": 1,
      "global.load.b32": 1,
-     "instructions": 9,
+     "instructions": 7,
      "s_waitcnt": 1,
      "salu": 2,
-     "valu": 4
+     "valu": 2
     }
    ],
    "resources": {
@@ -100,9 +100,9 @@
     "global.store.b16": 1,
     "instructions": 27,
     "s_waitcnt": 2,
-    "salu": 6,
+    "salu": 8,
     "scalar_load": 1,
-    "valu": 12
+    "valu": 10
    }
   },
   "gfx950": {
@@ -110,10 +110,10 @@
     {
      "branch": 1,
      "global.load.b32": 1,
-     "instructions": 9,
+     "instructions": 7,
      "s_waitcnt": 1,
      "salu": 2,
-     "valu": 4
+     "valu": 2
     }
    ],
    "resources": {
@@ -134,9 +134,9 @@
     "global.store.b16": 1,
     "instructions": 27,
     "s_waitcnt": 2,
-    "salu": 6,
+    "salu": 8,
     "scalar_load": 1,
-    "valu": 12
+    "valu": 10
    }
   }
  },

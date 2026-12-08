@@ -22,5 +22,6 @@ code:
     local ks = jitkc.block_id(1)
     local k0, k1 = tiles.split_k(ks, knob.splits, K, knob.bk)
     G:mainloop(k0, (k1 - k0) / knob.bk, {depth = knob.prefetch})
-    G:store{ptr = ws:at(ks * M * N), ld = N, dtype = "f32"}
+    -- split ks's partials start at element ks * M * N: past 2^31 for big M * N, so formed in 64 bits
+    G:store{ptr = ws:at(ks:cast("i64") * (M:cast("i64") * N:cast("i64"))), ld = N, dtype = "f32"}
   end
