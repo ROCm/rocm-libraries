@@ -6,7 +6,7 @@
 #include "rocroller_interop.hpp"
 #include "runtime_args_selection.hpp"
 
-#include <Tensile/RocRollerStreamKGrid.hpp>
+#include <Tensile/Solution/Rocroller/RocRollerStreamKGrid.hpp>
 
 #include <stdexcept>
 
@@ -16,7 +16,7 @@ int chooseStreamKGridSize(std::shared_ptr<GemmKernel> gemm, const RocblasltContr
         throw std::runtime_error("Stream-K kernel without an origami hardware model");
 
     // One implementation, shared with the rocRoller-off launch. Filling the
-    // inputs here and calling TensileLite::rocRollerStreamKGrid means an edit
+    // inputs here and calling the shared grid helper means an edit
     // to the origami sequence cannot land on only one of the two paths.
     size_t elementSizeA_bits
         = rocRoller::DataTypeInfo::Get(hipblaslt::hip2RocRollerType(gemm->params->kernelType.typeA))
@@ -28,7 +28,7 @@ int chooseStreamKGridSize(std::shared_ptr<GemmKernel> gemm, const RocblasltContr
                                 hipblaslt::hip2RocRollerType(gemm->params->kernelType.typeAcc))
                                 .elementBytes;
 
-    TensileLite::RocRollerStreamKGridInputs inputs;
+    TensileLite::RocRoller::RocRollerStreamKGridInputs inputs;
     inputs.m                     = prob.m;
     inputs.n                     = prob.n;
     inputs.k                     = prob.k;
@@ -45,5 +45,6 @@ int chooseStreamKGridSize(std::shared_ptr<GemmKernel> gemm, const RocblasltContr
     inputs.aElementBits          = elementSizeA_bits;
     inputs.bElementBits          = elementSizeB_bits;
 
-    return static_cast<int>(TensileLite::rocRollerStreamKGrid(inputs, *gemm->streamKHardware));
+    return static_cast<int>(
+        TensileLite::RocRoller::rocRollerStreamKGrid(inputs, *gemm->streamKHardware));
 }

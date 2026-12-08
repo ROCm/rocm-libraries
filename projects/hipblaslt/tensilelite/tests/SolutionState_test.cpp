@@ -26,6 +26,7 @@
 #include <Tensile/AMDGPUPredicates.hpp>
 #include <Tensile/ContractionProblemPredicates.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/Solution/Rocroller/Solution.hpp>
 
 #include <msgpack.hpp>
 
@@ -196,6 +197,7 @@ namespace
         // of it when negative, and written as false or true otherwise.
         bool customKernel                = false;
         int  customUniformSummationOrder = -1;
+        char const* customArgSemantic           = nullptr;
         // Top-level integer keys written after the others.
         std::vector<std::pair<std::string, int64_t>> extraIntegers;
         // Top-level string keys written after the integers.
@@ -371,7 +373,15 @@ namespace
         {
             StateMap kernel;
             kernel.text("name", "hand_written");
-            kernel.maps("args", {});
+            if(options.customArgSemantic)
+            {
+                StateMap arg;
+                arg.text("type", "uint32");
+                arg.text("semantic", options.customArgSemantic);
+                kernel.maps("args", {arg});
+            }
+            else
+                kernel.maps("args", {});
             kernel.integers("macrotile", {32, 8, 16});
             kernel.integers("threads", {64, 1, 1});
             kernel.maps("grid", {});
@@ -461,7 +471,7 @@ TEST(SolutionState, RecordFromDerivedState)
     EXPECT_EQ(solution->linearModel.slope, 1.0);
     EXPECT_EQ(solution->linearModel.intercept, 0.0);
     EXPECT_EQ(solution->linearModel.max, 1000.0);
-    EXPECT_TRUE(solution->customKernel.name.empty());
+    EXPECT_TRUE(solution->getCustomKernel().name.empty());
 
     auto const& type = solution->problemType;
     EXPECT_EQ(type.operationIdentifier, "Contraction_l_Ailk_Bljk_Cijk_Dijk");
@@ -746,16 +756,31 @@ TEST(SolutionState, CustomKernelUniformSummationOrderFollowsTheState)
 
     options.customUniformSummationOrder = 1;
     auto declared                       = build(options);
-    EXPECT_EQ(declared->customKernel.name, "hand_written");
-    EXPECT_TRUE(declared->customKernel.uniformSummationOrder);
-    EXPECT_FALSE(declared->customKernel.generated);
+    EXPECT_EQ(declared->getCustomKernel().name, "hand_written");
+    EXPECT_TRUE(declared->getCustomKernel().uniformSummationOrder);
+    EXPECT_FALSE(declared->getCustomKernel().generated);
 
     options.customUniformSummationOrder = 0;
-    EXPECT_FALSE(build(options)->customKernel.uniformSummationOrder);
+    EXPECT_FALSE(build(options)->getCustomKernel().uniformSummationOrder);
 
     // Contractions.CustomKernel.FromOriginalState defaults it to false.
     options.customUniformSummationOrder = -1;
-    EXPECT_FALSE(build(options)->customKernel.uniformSummationOrder);
+    EXPECT_FALSE(build(options)->getCustomKernel().uniformSummationOrder);
+}
+
+TEST(SolutionState, ConstructsRocRollerSolutionFromOriginalState)
+{
+    StateOptions options;
+    options.customKernel      = true;
+    options.customArgSemantic = "RR_SKNumWGs";
+    auto solution             = build(options);
+    EXPECT_NE(dynamic_cast<RocRoller::Solution*>(solution.get()), nullptr);
+    EXPECT_TRUE(solution->usesStreamKFlags());
+
+    options.customArgSemantic = "SizeFree0";
+    solution                  = build(options);
+    EXPECT_EQ(dynamic_cast<RocRoller::Solution*>(solution.get()), nullptr);
+    EXPECT_FALSE(solution->usesStreamKFlags());
 }
 
 TEST(SolutionState, SizeMappingOptionalsFollowTheState)

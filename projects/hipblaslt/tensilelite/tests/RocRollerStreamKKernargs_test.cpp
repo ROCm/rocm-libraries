@@ -13,10 +13,11 @@
 #include <stdexcept>
 
 #include <gtest/gtest.h>
-#include <Tensile/CustomArgSemantic.hpp>
-#include <Tensile/RocRollerStreamKKernargs.hpp>
+#include <Tensile/KernelArguments/CustomArgSemantic.hpp>
+#include <Tensile/Solution/Rocroller/RocRollerStreamKKernargs.hpp>
 
 using namespace TensileLite;
+using namespace TensileLite::RocRoller;
 
 namespace
 {

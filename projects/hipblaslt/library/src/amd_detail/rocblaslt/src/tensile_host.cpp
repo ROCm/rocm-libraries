@@ -73,6 +73,7 @@
 #include <Tensile/MasterSolutionLibrary.hpp>
 #include <Tensile/PlaceholderLibrary.hpp>
 #include <Tensile/ScaleAlphaVec.hpp>
+#include <Tensile/Solution/Rocroller/Solution.hpp>
 #include <Tensile/Tensile.hpp>
 #include <Tensile/TensorDescriptor.hpp>
 #include <Tensile/Utils.hpp>
@@ -4007,7 +4008,7 @@ namespace
             log_error(caller, "custom kernels do not support batch_mode=POINTER_ARRAY");
             return rocblaslt_status_invalid_value;
         }
-        if(solution.customKernel.name.empty() || solution.customKernel.generated
+        if(solution.getCustomKernel().name.empty() || solution.getCustomKernel().generated
            || (*solution.problemPredicate)(problem))
             return rocblaslt_status_success;
         if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
@@ -6137,8 +6138,8 @@ static void storeSelectionProblem(TensileDataGemm& data, const RocblasltContract
 static bool isCheckedInRocRollerSolution(TensileLite::ContractionSolution const& solution)
 {
     // unroll > 0 marks rocRoller: getCustomKernelConfig refuses unroll on any other origin.
-    return !solution.customKernel.generated && !solution.customKernel.name.empty()
-           && solution.customKernel.unroll > 0;
+    return !solution.getCustomKernel().generated && !solution.getCustomKernel().name.empty()
+           && solution.getCustomKernel().unroll > 0;
 }
 
 static rocblaslt_status
@@ -6147,8 +6148,8 @@ static rocblaslt_status
 {
     if(isCheckedInRocRollerSolution(solution))
         return rocblaslt_status_success;
-    if(!solution.customKernel.generated && !solution.customKernel.name.empty()
-       && solution.customKernel.unroll <= 0)
+    if(!solution.getCustomKernel().generated && !solution.getCustomKernel().name.empty()
+       && solution.getCustomKernel().unroll <= 0)
     {
         log_error(caller,
                   "a GEMM routed to rocRoller was given an algorithm that declares no unroll");
@@ -6157,22 +6158,6 @@ static rocblaslt_status
     log_error(caller,
               "a GEMM routed to rocRoller was given an algorithm that is not a rocRoller kernel");
     return rocblaslt_status_invalid_value;
-}
-
-static bool readsStreamKFlags(const TensileLite::ContractionSolution& solution)
-{
-    // A handwritten rocRoller Stream-K custom kernel has sizeMapping.isStreamK()
-    // == false. Its Stream-K flags live on customKernel: one int per workgroup,
-    // zeroed before and after each launch, private to the stream. The GSU
-    // region is shared across streams.
-    // Same predicate as ContractionSolution::usesRocRollerStreamK and the
-    // client synchronizer scan: grid, workspace type, or any RR_SK kernarg.
-    if(solution.usesRocRollerStreamK())
-        return true;
-
-    // Amax uses Synchronizer for its counter, so retain its GSU region.
-    return solution.sizeMapping.isStreamK() && solution.sizeMapping.streamKAtomic == 0
-           && !solution.problemType.outputAmaxD;
 }
 
 // Stream-K needs one flag per workgroup; GSU reduction needs a much larger
@@ -6184,7 +6169,7 @@ static void* synchronizerForSolution(const TensileLite::ContractionSolution& sol
                                      void*                                   streamKRegion,
                                      void*                                   gsuRegion)
 {
-    if(readsStreamKFlags(solution) && streamKRegion != nullptr)
+    if(solution.usesStreamKFlags() && streamKRegion != nullptr)
         return streamKRegion;
     return gsuRegion;
 }
@@ -6197,7 +6182,7 @@ static rocblaslt_status bindSynchronizers(rocblaslt_handle                      
                                           TensileLite::ContractionInputs*         inputs,
                                           size_t                                  count = 1)
 {
-    const bool readsFlags = readsStreamKFlags(solution);
+    const bool readsFlags = solution.usesStreamKFlags();
     // Reject before changing bindings: problems in one launch must never
     // wrap onto another problem's flags.
     if(readsFlags && count > _rocblaslt_handle::c_syncSkSlotsPerStream)
@@ -7180,12 +7165,12 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     }
     // Must precede the generic handler: a user-input rejection, not an internal
     // failure.
-    catch(const TensileLite::RocRollerStreamKDataParallelError& e)
+    catch(const TensileLite::RocRoller::StreamKDataParallelError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKDataParallel(e);
     }
-    catch(const TensileLite::RocRollerStreamKBatchError& e)
+    catch(const TensileLite::RocRoller::StreamKBatchError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKBatch(e);
@@ -7697,12 +7682,12 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
         }
         status = rocblaslt_status_success;
     }
-    catch(const TensileLite::RocRollerStreamKDataParallelError& e)
+    catch(const TensileLite::RocRoller::StreamKDataParallelError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKDataParallel(e);
     }
-    catch(const TensileLite::RocRollerStreamKBatchError& e)
+    catch(const TensileLite::RocRoller::StreamKBatchError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKBatch(e);
@@ -8206,7 +8191,7 @@ inline bool isCustomKernelForPointerArray(TensileLite::ContractionProblemGemm co
                                           TensileLite::ContractionSolution const&    solution)
 {
     return problem.batchMode() == TensileLite::ContractionProblemGemm::BATCHMODE::POINTER_ARRAY
-           && !solution.customKernel.name.empty() && !solution.customKernel.generated;
+           && !solution.getCustomKernel().name.empty() && !solution.getCustomKernel().generated;
 }
 
 // Counted, and reported once. Runs in an exception handler, so must not throw.
@@ -8598,10 +8583,10 @@ static rocblaslt_status
             for(auto const& entry : library->solutions)
             {
                 const auto& solution = entry.second;
-                if(!solution || solution->customKernel.name.empty()
-                   || solution->customKernel.generated)
+                if(!solution || solution->getCustomKernel().name.empty()
+                   || solution->getCustomKernel().generated)
                     continue;
-                if(solution->customKernel.unroll <= 0)
+                if(solution->getCustomKernel().unroll <= 0)
                 {
                     ++skippedUnroll;
                     continue;
@@ -8984,7 +8969,7 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
                 if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
                 {
                     std::ostringstream msg;
-                    msg << "Skipping custom kernel " << solution->customKernel.name
+                    msg << "Skipping custom kernel " << solution->getCustomKernel().name
                         << " - does not support batch_mode=POINTER_ARRAY" << std::endl;
                     log_info(__func__, msg.str());
                 }
@@ -9349,11 +9334,9 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
             log_error(__func__, "Solution is not supported");
             return rocblaslt_status_invalid_value;
         }
-        if(solution->rocRollerStreamKHasDataParallelTiles(tensile_prob, *hardware))
+        if(!solution->isSolutionSupported(tensile_prob, *hardware))
         {
-            log_error(__func__,
-                      "rocRoller Stream-K solution would run data-parallel tiles for this "
-                      "problem; not supported");
+            log_error(__func__, "Solution does not support this launch configuration");
             return rocblaslt_status_invalid_value;
         }
         *workspaceSizeInBytes = solution->requiredWorkspaceSize(tensile_prob, *hardware);

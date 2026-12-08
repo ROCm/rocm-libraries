@@ -14,7 +14,7 @@
 #include <Tensile/AMDGPU.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
-#include <Tensile/RocRollerStreamKKernargs.hpp>
+#include <Tensile/Solution/Rocroller/RocRollerStreamKKernargs.hpp>
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -228,17 +228,16 @@ TEST(HostUnitRocRollerKernelSelect, smoke_KeepsAKernelOnce)
 // occupancy recorded its grid is the CU count capped by smCountTarget.
 TEST(HostUnitRocRollerKernelSelect, smoke_StreamKIsRefusedFromTwoTilesPerWorkgroup)
 {
-    auto kernel = [](TensileLite::ContractionSolution& solution,
-                     TensileLite::CustomWorkspaceType  workspaceType) {
-        solution.customKernel.name          = "rr_probe";
-        solution.customKernel.macrotile     = TensileLite::dim3(128, 128, 128);
-        solution.customKernel.unroll        = 2;
-        solution.customKernel.workspaceType = workspaceType;
+    auto kernel = [](TensileLite::CustomWorkspaceType workspaceType) {
+        TensileLite::CustomKernel descriptor;
+        descriptor.name          = "rr_probe";
+        descriptor.macrotile     = TensileLite::dim3(128, 128, 128);
+        descriptor.unroll        = 2;
+        descriptor.workspaceType = workspaceType;
+        return TensileLite::ContractionSolution::Create(std::move(descriptor));
     };
-    TensileLite::ContractionSolution streamK;
-    kernel(streamK, TensileLite::CustomWorkspaceType::RocRollerStreamK);
-    TensileLite::ContractionSolution plain;
-    kernel(plain, TensileLite::CustomWorkspaceType::None);
+    auto streamK = kernel(TensileLite::CustomWorkspaceType::RocRollerStreamK);
+    auto plain   = kernel(TensileLite::CustomWorkspaceType::None);
 
     const TensileLite::AMDGPU       device(TensileLite::AMDGPU::Processor::gfx950, 256, "gfx950");
     constexpr RocRollerKernelFields k128sk{128, 128, 128, 2, false, true};
@@ -263,7 +262,7 @@ TEST(HostUnitRocRollerKernelSelect, smoke_StreamKIsRefusedFromTwoTilesPerWorkgro
 
         const auto r
             = walkRocRollerTiles({t128sk}, 1024, 1024, 1024, {k128sk}, -1, always, [&](size_t) {
-                  return rocRollerKernelLaunchHasDataParallelTiles(streamK, problem, device);
+                  return !streamK->isSolutionSupported(problem, device);
               });
         if(c.served)
         {
@@ -277,7 +276,7 @@ TEST(HostUnitRocRollerKernelSelect, smoke_StreamKIsRefusedFromTwoTilesPerWorkgro
             EXPECT_EQ(r.stopTile, 0u) << "grid " << c.grid;
         }
 
-        EXPECT_FALSE(rocRollerKernelLaunchHasDataParallelTiles(plain, problem, device))
+        EXPECT_TRUE(plain->isSolutionSupported(problem, device))
             << "a kernel that is not Stream-K is never refused; grid " << c.grid;
     }
 }
@@ -345,13 +344,15 @@ TEST(HostUnitRocRollerKernelSelect, smoke_FourGiBOperandExceedsTheBuffer)
 
 TEST(HostUnitRocRollerKernelSelect, smoke_KernelFieldsReadTheSolution)
 {
-    TensileLite::ContractionSolution solution;
-    solution.customKernel.macrotile     = TensileLite::dim3(64, 32, 128);
-    solution.customKernel.unroll        = 4;
-    solution.customKernel.workspaceType = TensileLite::CustomWorkspaceType::RocRollerStreamK;
-    solution.customKernel.args.push_back(
+    TensileLite::CustomKernel descriptor;
+    descriptor.name          = "rr_fields_probe";
+    descriptor.macrotile     = TensileLite::dim3(64, 32, 128);
+    descriptor.unroll        = 4;
+    descriptor.workspaceType = TensileLite::CustomWorkspaceType::RocRollerStreamK;
+    descriptor.args.push_back(
         {TensileLite::CustomArgType::int32, TensileLite::CustomArgSemantic::RR_WorkgroupMapping});
-    const auto fields = rocRollerKernelFields(solution);
+    const auto solution = TensileLite::ContractionSolution::Create(std::move(descriptor));
+    const auto fields   = rocRollerKernelFields(*solution);
     EXPECT_EQ(fields.tileM, 64);
     EXPECT_EQ(fields.tileN, 32);
     EXPECT_EQ(fields.tileK, 128);
@@ -372,28 +373,31 @@ namespace
     // A handwritten kernel with enough metadata for the uniform summation
     // order check: 128x128 tiles, so 1024x1024 is 64 tiles. With no occupancy
     // recorded a Stream-K grid is the CU count capped by smCountTarget.
-    void configureRefusalProbe(TensileLite::ContractionSolution& solution, bool streamK)
+    std::shared_ptr<TensileLite::ContractionSolution> makeRefusalProbe(bool streamK, bool uniformSummationOrder = false)
     {
-        solution.sizeMapping.macroTile           = TensileLite::dim3(128, 128, 1);
-        solution.sizeMapping.depthU              = 64;
-        solution.sizeMapping.workGroupMapping    = 1;
-        solution.sizeMapping.workGroupMappingXCC = 1;
-        solution.customKernel.name               = "rr_probe";
-        solution.customKernel.macrotile          = TensileLite::dim3(128, 128, 128);
-        solution.customKernel.threads            = TensileLite::dim3(256, 1, 1);
-        solution.customKernel.unroll             = 2;
+        TensileLite::CustomKernel descriptor;
+        descriptor.name      = "rr_probe";
+        descriptor.macrotile = TensileLite::dim3(128, 128, 128);
+        descriptor.threads   = TensileLite::dim3(256, 1, 1);
+        descriptor.unroll    = 2;
+        descriptor.uniformSummationOrder = uniformSummationOrder;
         if(streamK)
         {
-            solution.customKernel.workspaceType
-                = TensileLite::CustomWorkspaceType::RocRollerStreamK;
-            solution.customKernel.grid = {TensileLite::CustomGridSize::RocRollerStreamKGrid,
-                                          TensileLite::CustomGridSize::One,
-                                          TensileLite::CustomGridSize::One};
+            descriptor.workspaceType = TensileLite::CustomWorkspaceType::RocRollerStreamK;
+            descriptor.grid          = {TensileLite::CustomGridSize::RocRollerStreamKGrid,
+                                        TensileLite::CustomGridSize::One,
+                                        TensileLite::CustomGridSize::One};
         }
         else
-            solution.customKernel.grid = {TensileLite::CustomGridSize::TilesX,
-                                          TensileLite::CustomGridSize::TilesY,
-                                          TensileLite::CustomGridSize::One};
+            descriptor.grid = {TensileLite::CustomGridSize::TilesX,
+                               TensileLite::CustomGridSize::TilesY,
+                               TensileLite::CustomGridSize::One};
+        auto solution = TensileLite::ContractionSolution::Create(std::move(descriptor));
+        solution->sizeMapping.macroTile           = TensileLite::dim3(128, 128, 1);
+        solution->sizeMapping.depthU              = 64;
+        solution->sizeMapping.workGroupMapping    = 1;
+        solution->sizeMapping.workGroupMappingXCC = 1;
+        return solution;
     }
 
     TensileLite::ContractionProblemGemm refusalProblem(int smCountTarget, bool uniform)
@@ -413,25 +417,25 @@ namespace
 // is refused. A grid that leaves data-parallel tiles is refused either way.
 TEST(HostUnitRocRollerKernelSelect, smoke_RefusalRunsTheUniformSummationOrderCheck)
 {
-    EXPECT_FALSE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 64));
-    EXPECT_TRUE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 48));
-    EXPECT_FALSE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 0));
+    using TensileLite::RocRoller::rocRollerStreamKSplitsTilesUnevenly;
+    EXPECT_FALSE(rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 64));
+    EXPECT_TRUE(rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 48));
+    EXPECT_FALSE(rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 0));
 
     const TensileLite::AMDGPU        device(TensileLite::AMDGPU::Processor::gfx950, 256, "gfx950");
-    TensileLite::ContractionSolution streamK;
-    configureRefusalProbe(streamK, true);
+    auto                             streamK = makeRefusalProbe(true);
 
-    EXPECT_EQ(rocRollerKernelRefusal(streamK, refusalProblem(64, true), device),
+    EXPECT_EQ(rocRollerKernelRefusal(*streamK, refusalProblem(64, true), device),
               RocRollerRefusal::None)
         << "even grid";
-    EXPECT_EQ(rocRollerKernelRefusal(streamK, refusalProblem(48, true), device),
+    EXPECT_EQ(rocRollerKernelRefusal(*streamK, refusalProblem(48, true), device),
               RocRollerRefusal::UniformSummationOrder)
         << "uneven grid";
-    EXPECT_EQ(rocRollerKernelRefusal(streamK, refusalProblem(48, false), device),
+    EXPECT_EQ(rocRollerKernelRefusal(*streamK, refusalProblem(48, false), device),
               RocRollerRefusal::None)
         << "uneven grid, request off";
-    EXPECT_EQ(rocRollerKernelRefusal(streamK, refusalProblem(32, true), device),
-              RocRollerRefusal::DataParallelTiles)
+    EXPECT_EQ(rocRollerKernelRefusal(*streamK, refusalProblem(32, true), device),
+              RocRollerRefusal::UnsupportedLaunch)
         << "two tiles per workgroup";
 
     constexpr RocRollerKernelFields k128sk{128, 128, 128, 2, false, true};
@@ -439,10 +443,10 @@ TEST(HostUnitRocRollerKernelSelect, smoke_RefusalRunsTheUniformSummationOrderChe
     for(int grid : {64, 48})
     {
         const auto problem = refusalProblem(grid, true);
-        const auto r
-            = walkRocRollerTiles({t128sk}, 1024, 1024, 1024, {k128sk}, -1, always, [&](size_t) {
-                  return rocRollerKernelRefusal(streamK, problem, device) != RocRollerRefusal::None;
-              });
+        const auto r       = walkRocRollerTiles(
+            {t128sk}, 1024, 1024, 1024, {k128sk}, -1, always, [&](size_t) {
+                return rocRollerKernelRefusal(*streamK, problem, device) != RocRollerRefusal::None;
+            });
         EXPECT_EQ(r.picks.empty(), grid == 48) << "grid " << grid;
     }
 }
@@ -453,16 +457,13 @@ TEST(HostUnitRocRollerKernelSelect, smoke_RefusalRunsTheUniformSummationOrderChe
 TEST(HostUnitRocRollerKernelSelect, smoke_KernelRefusingUniformSummationOrderIsNotReplaced)
 {
     const TensileLite::AMDGPU        device(TensileLite::AMDGPU::Processor::gfx950, 256, "gfx950");
-    TensileLite::ContractionSolution undeclared;
-    configureRefusalProbe(undeclared, false);
-    TensileLite::ContractionSolution declared;
-    configureRefusalProbe(declared, false);
-    declared.customKernel.uniformSummationOrder = true;
-    const auto problem                          = refusalProblem(0, true);
+    auto                             undeclared  = makeRefusalProbe(false);
+    auto                             declared    = makeRefusalProbe(false, true);
+    const auto problem                           = refusalProblem(0, true);
 
-    EXPECT_EQ(rocRollerKernelRefusal(undeclared, problem, device),
+    EXPECT_EQ(rocRollerKernelRefusal(*undeclared, problem, device),
               RocRollerRefusal::UniformSummationOrder);
-    EXPECT_EQ(rocRollerKernelRefusal(declared, problem, device), RocRollerRefusal::None);
+    EXPECT_EQ(rocRollerKernelRefusal(*declared, problem, device), RocRollerRefusal::None);
 
     constexpr RocRollerKernelFields k128{128, 128, 128, 2, false, false};
     constexpr RocRollerSelectedTile t128{128, 128, 128, false, false, false, false, 2};
@@ -473,14 +474,14 @@ TEST(HostUnitRocRollerKernelSelect, smoke_KernelRefusingUniformSummationOrderIsN
         };
     };
 
-    const Solutions first{&undeclared, &declared};
+    const Solutions first{undeclared.get(), declared.get()};
     const auto      refused = walkRocRollerTiles(
         {t128, t16}, 1024, 1024, 1024, {k128, k16}, -1, always, refuses(first));
     EXPECT_TRUE(refused.picks.empty());
     EXPECT_EQ(refused.stop, RocRollerWalkStop::KernelRefusesProblem);
     EXPECT_EQ(refused.stopTile, 0u);
 
-    const Solutions both{&declared, &declared};
+    const Solutions both{declared.get(), declared.get()};
     const auto      allowed
         = walkRocRollerTiles({t128, t16}, 1024, 1024, 1024, {k128, k16}, -1, always, refuses(both));
     EXPECT_EQ(allowed.picks, (std::vector<size_t>{0, 1}));

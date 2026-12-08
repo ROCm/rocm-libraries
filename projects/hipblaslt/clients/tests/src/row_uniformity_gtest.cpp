@@ -1442,7 +1442,7 @@ namespace
                 const auto        solution = solutionForAlgo(pickOff, unresolved);
                 ASSERT_TRUE(solution) << "Cannot tell whether " << nameOff
                                       << " declares uniformSummationOrder: " << unresolved;
-                const bool declared = solution->customKernel.uniformSummationOrder;
+                const bool declared = solution->getCustomKernel().uniformSummationOrder;
                 RecordProperty("default_pick_mode_off", nameOff);
                 RecordProperty("declares_uniform_order", declared ? 1 : 0);
 
@@ -3213,9 +3213,10 @@ namespace
     // defaults (0 and -1): calculateAutoWGM, called from the shared launch
     // obstacle helper, would otherwise dereference HipAMDGPU::analyticalHardware
     // on this mock.
-    std::shared_ptr<TensileLite::ContractionSolution> probeSolution()
+    std::shared_ptr<TensileLite::ContractionSolution>
+        probeSolution(TensileLite::CustomKernel descriptor = {})
     {
-        auto solution                            = std::make_shared<TensileLite::ContractionSolution>();
+        auto solution = TensileLite::ContractionSolution::Create(std::move(descriptor));
         solution->kernelName                     = "row_uniformity_probe_kernel";
         solution->sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
         solution->sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
@@ -3383,10 +3384,10 @@ namespace
     TEST(RowUniformityStreamKRejection_pre_checkin, HandwrittenCustomKernel)
     {
         const auto hardware              = probeHardware();
-        auto       solution              = probeSolution();
-        solution->customKernel.name      = "DummyCustomKernel";
-        solution->customKernel.generated = false;
-        solution->customKernel.macrotile = TensileLite::dim3(128, 128, 32);
+        TensileLite::CustomKernel descriptor;
+        descriptor.name      = "DummyCustomKernel";
+        descriptor.macrotile = TensileLite::dim3(128, 128, 32);
+        auto solution        = probeSolution(std::move(descriptor));
 
         EXPECT_FALSE(admitsUniformSummationOrder(*solution, hardware))
             << "A handwritten custom kernel must be refused under uniform summation order";
@@ -3399,12 +3400,12 @@ namespace
     TEST(RowUniformityStreamKRejection_pre_checkin, HandwrittenCustomKernelDeclaringUniformOrder)
     {
         const auto hardware                           = probeHardware();
-        auto       solution                           = probeSolution();
+        TensileLite::CustomKernel descriptor;
+        descriptor.name                  = "DummyCustomKernel";
+        descriptor.macrotile             = TensileLite::dim3(128, 128, 32);
+        descriptor.uniformSummationOrder = true;
+        auto solution                    = probeSolution(std::move(descriptor));
         solution->sizeMapping.tileProcessingStrategy  = TensileLite::TileProcessingStrategy::None;
-        solution->customKernel.name                   = "DummyCustomKernel";
-        solution->customKernel.generated              = false;
-        solution->customKernel.macrotile              = TensileLite::dim3(128, 128, 32);
-        solution->customKernel.uniformSummationOrder  = true;
 
         EXPECT_TRUE(admitsUniformSummationOrder(*solution, hardware))
             << "a handwritten custom kernel that declares uniform summation order must be admitted";
@@ -3553,13 +3554,13 @@ namespace
     TEST(RowUniformityStreamKRejection_pre_checkin, HandwrittenCustomKernelWithCompiledInStaggerU)
     {
         const auto hardware                    = probeHardware();
-        auto       solution                    = probeSolution();
+        TensileLite::CustomKernel descriptor;
+        descriptor.name                  = "DummyCustomKernel";
+        descriptor.uniformSummationOrder = true;
+        auto solution                    = probeSolution(std::move(descriptor));
         solution->sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::None;
         solution->internalArgsSupport.staggerU = false;
         solution->sizeMapping.staggerU         = 16;
-        solution->customKernel.name            = "DummyCustomKernel";
-        solution->customKernel.generated       = false;
-        solution->customKernel.uniformSummationOrder = true;
         auto problem                           = probeProblem();
 
         EXPECT_FALSE(solution->uniformSummationOrderSupported(problem, hardware))
@@ -4254,9 +4255,10 @@ namespace
         return device;
     }
 
-    std::shared_ptr<TensileLite::ContractionSolution> uniformitySteeringSolution()
+    std::shared_ptr<TensileLite::ContractionSolution>
+        uniformitySteeringSolution(TensileLite::CustomKernel descriptor = {})
     {
-        auto solution = probeSolution();
+        auto solution = probeSolution(std::move(descriptor));
         solution->sizeMapping.depthU                = 64;
         solution->sizeMapping.matrixInstruction     = {16, 16, 32, 1};
         solution->sizeMapping.CUOccupancy           = 1;
@@ -4322,9 +4324,9 @@ namespace
 
     TEST(RowUniformityGridSteering_pre_checkin, ForceTreeUnderUniformSummationOrderCustomKernel)
     {
-        auto solution = uniformitySteeringSolution();
-        solution->customKernel.name      = "DummyCustomKernel";
-        solution->customKernel.generated = false;
+        TensileLite::CustomKernel descriptor;
+        descriptor.name = "DummyCustomKernel";
+        auto solution   = uniformitySteeringSolution(std::move(descriptor));
         auto device  = uniformitySteeringDevice();
         auto problem = uniformityGemm(512, 512, 8192);
 

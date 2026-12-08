@@ -1836,7 +1836,13 @@ namespace TensileLite
     std::shared_ptr<ContractionSolution> solutionFromState(msgpack::object const& state)
     {
         Dict d{Value(state, "")};
-        auto rv = std::make_shared<ContractionSolution>();
+        // Create() checks the descriptor's scheduling arguments against this version.
+        auto const internalArgsSupport = internalArgsSupportFromState(d);
+        auto       rv                  = d.has("CustomKernel")
+                                             ? ContractionSolution::Create(
+                                                   customKernelFromState(d["CustomKernel"]),
+                                                   internalArgsSupport.persistentLoopArgsVersion)
+                                             : std::make_shared<ContractionSolution>();
 
         if(d.has("SolutionNameMin"))
             rv->solutionName = d.text("SolutionNameMin");
@@ -1863,11 +1869,9 @@ namespace TensileLite
             rv->solutionUid = solutionUidFromState(*uid);
 
         rv->sizeMapping = sizeMappingFromState(d, rv->sizeMapping);
-        if(d.has("CustomKernel"))
-            rv->customKernel = customKernelFromState(d["CustomKernel"]);
 
-        rv->internalArgsSupport = internalArgsSupportFromState(d);
-        rv->validatePersistentLoopArgs();
+        rv->internalArgsSupport = internalArgsSupport;
+        rv->validateKernelArgumentDescriptor();
 
         if(auto const* ideals = d.find("Ideals"))
         {

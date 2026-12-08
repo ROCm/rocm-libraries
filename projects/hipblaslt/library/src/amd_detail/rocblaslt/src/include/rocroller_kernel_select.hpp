@@ -34,28 +34,16 @@ bool rocRollerKernelFitsWorkspace(const Solution& solution,
     return solution.requiredWorkspaceSize(problem, hardware) <= maxWorkspaceBytes;
 }
 
-// rocRoller's Stream-K loop cannot run data-parallel tiles, which its grid
-// leaves once there are two or more tiles per workgroup. The launch throws at
-// exactly these points (ContractionSolution::rocRollerStreamKHasDataParallelTiles).
-template <typename Solution, typename Problem, typename Hardware>
-bool rocRollerKernelLaunchHasDataParallelTiles(const Solution& solution,
-                                               const Problem&  problem,
-                                               const Hardware& hardware)
-{
-    return solution.rocRollerStreamKHasDataParallelTiles(problem, hardware);
-}
-
 // Why a kernel must not launch on a problem. The walk's refuses(i).
 enum class RocRollerRefusal
 {
     None,
     // The problem requests uniform summation order and the kernel refuses it.
     UniformSummationOrder,
-    // rocRollerKernelLaunchHasDataParallelTiles.
-    DataParallelTiles,
+    UnsupportedLaunch,
 };
 
-// Same predicate as isSolutionSupported and the launch.
+// Keep the candidate walk consistent with the host support check and launch.
 template <typename Solution, typename Problem, typename Hardware>
 RocRollerRefusal rocRollerKernelRefusal(const Solution& solution,
                                         const Problem&  problem,
@@ -64,8 +52,8 @@ RocRollerRefusal rocRollerKernelRefusal(const Solution& solution,
     if(problem.getParams().uniformSummationOrder() != 0
        && !solution.uniformSummationOrderSupported(problem, hardware))
         return RocRollerRefusal::UniformSummationOrder;
-    if(rocRollerKernelLaunchHasDataParallelTiles(solution, problem, hardware))
-        return RocRollerRefusal::DataParallelTiles;
+    if(!solution.isSolutionSupported(problem, hardware))
+        return RocRollerRefusal::UnsupportedLaunch;
     return RocRollerRefusal::None;
 }
 
