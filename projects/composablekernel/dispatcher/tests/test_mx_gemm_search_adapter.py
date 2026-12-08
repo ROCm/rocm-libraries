@@ -1,7 +1,7 @@
-"""Tests for the MX GEMM build function's error records
-(mx_gemm_utils.setup_multiple_mx_gemm_dispatchers) and the worker's search
-options (run_one_mx_gemm_kernel.py). No GPU: builds are faked and the real
-worker runs in-process on a numpy stand-in of the kernel library. Kernel
+"""Tests for --pairs (mx_gemm_full_benchmark.py), the build function's error
+records (mx_gemm_utils.setup_multiple_mx_gemm_dispatchers) and the worker's
+search options (run_one_mx_gemm_kernel.py). No GPU: builds are faked and the
+real worker runs in-process on a numpy stand-in of the kernel library. Kernel
 names come from the real codegen (--list-name)."""
 
 import json
@@ -22,10 +22,22 @@ for _p in (
 ):
     sys.path.insert(0, str(_p))
 import gemm_full_benchmark as gfb  # noqa: E402
+import mx_gemm_full_benchmark as mxd  # noqa: E402
 import mx_gemm_utils as mx  # noqa: E402
 import run_one_mx_gemm_kernel as W  # noqa: E402
 
 TUNING_SWEEP = MX_CONFIGS / "comp_tdm_scheduled_tuning_gfx1250.json"
+
+
+def _fitted_sweep():
+    """The tuning sweep with its knobs in pipeline_tuning_config, whose shape traits
+    are fitted to each problem (--shape-specialize), instead of tuning_config."""
+    data = json.loads(TUNING_SWEEP.read_text())
+    data["pipeline_tuning_config"] = data.pop("_pipeline_tuning_config")
+    del data["tuning_config"]
+    return data
+
+
 # The first kernel of each tile_m, cluster size and split_b setting of the sweep.
 CFGS = list(
     {
@@ -35,6 +47,7 @@ CFGS = list(
 )[::-1]
 A, B, C, D = (c.name for c in CFGS[:4])
 P1, P2 = {"M": 128, "N": 256, "K": 1024}, {"M": 256, "N": 128, "K": 2048}
+K1, K2 = "128x256x1024", "256x128x2048"
 
 
 class _Runner(mx.GpuMxGemmRunner):
@@ -68,6 +81,101 @@ def _fresh_worker(tmp_path, monkeypatch):
     compute their inputs afresh in each test."""
     monkeypatch.setattr(W, "OOM_SCORE_ADJ", str(tmp_path / "oom_score_adj"))
     W._inputs.clear()
+
+
+def test_pairs_file_selects_listed_kernels_and_drops_unused_configs(tmp_path):
+    path = tmp_path / "pairs.json"
+    path.write_text(json.dumps({K2: [C, A], K1: "*"}))
+    pairs = [[0, 1, 2], [0, 1, 2, 3]]
+    problems, configs, out, unpaired = mxd.select_pairs(path, [P1, P2], CFGS, pairs)
+    assert problems == [P1, P2]
+    assert [c.name for c in configs] == [A, B, C]
+    assert [[configs[i].name for i in idx] for idx in out] == [[A, B, C], [A, C]]
+    assert unpaired == 0
+    path.write_text(json.dumps({K1: [D]}))
+    assert mxd.select_pairs(path, [P1, P2], CFGS, pairs)[3] == 1  # D is not P1's
+    path.write_text(json.dumps({"1x2x3": "*"}))
+    with pytest.raises(ValueError, match="1 problems this run does not have"):
+        mxd.select_pairs(path, [P1, P2], CFGS, pairs)
+    path.write_text(json.dumps({K1: ["mx_gemm_nope"]}))
+    with pytest.raises(ValueError, match="1 kernels this run does not have"):
+        mxd.select_pairs(path, [P1, P2], CFGS, pairs)
+
+
+def _sweep(tmp_path):
+    data = _fitted_sweep()
+    tile = data["tile_config"]
+    tile["tile_m"]["values"], tile["tile_k"]["values"] = [128], [512]
+    tuning = data["pipeline_tuning_config"]["comp_tdm_scheduled"]
+    # P1 is one tile tall: only c1x1 runs it.
+    tuning["cluster_dim"]["values"] = [[4, 4], [1, 1]]
+    tuning["gl2_prefetch_distance"]["values"] = [4]
+    tuning["interleave_lds_regions"]["values"] = [True]
+    path = tmp_path / "sweep.json"
+    path.write_text(json.dumps(data))
+    problems = tmp_path / "problems.json"
+    problems.write_text(json.dumps({"problems": [P1, {"M": 200, "N": 300, "K": 1024}]}))
+    return path, problems
+
+
+def _main(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["mx_gemm_full_benchmark.py", *argv])
+    return mxd.main()
+
+
+def test_pairs_run_builds_and_measures_only_the_listed_pairs(tmp_path, monkeypatch):
+    sweep, problems = _sweep(tmp_path)
+    configs = mx.expand_mx_sweep(sweep, "gfx1250", dtype="fp4")
+    fitted, pairs, _, _ = mxd.specialize_sweep(
+        configs, json.loads(problems.read_text())["problems"]
+    )
+    pick = fitted[pairs[0][1]].name
+    listed = tmp_path / "winners.json"
+    listed.write_text(json.dumps({K1: [pick]}))
+    built, measured = [], {}
+
+    def build(cfgs, output_dir=None, gfx_arch=None, max_workers=None):
+        built.extend(c.name for c in cfgs)
+        lib = tmp_path / "lib.so"
+        lib.write_text("x")
+        return [lib for _ in cfgs]
+
+    def bench(probs, prs, kernels, devices, args, *rest, extra=None):
+        measured.update(
+            problems=probs,
+            pairs=[list(p) for p in prs],
+            extra=extra,
+            kernels=[c.name for c, _ in kernels],
+        )
+        return {"failures": 0, "skipped": 0}
+
+    monkeypatch.setattr(mxd, "setup_multiple_mx_gemm_dispatchers", build)
+    monkeypatch.setattr(gfb, "benchmark_on_devices", bench)
+    monkeypatch.setattr(gfb, "print_summary", lambda *a, **kw: None)
+    assert (
+        _main(
+            monkeypatch,
+            [
+                str(sweep),
+                "--shape-specialize",
+                "--arch",
+                "gfx1250",
+                "--problems",
+                str(problems),
+                "--devices",
+                "0,",
+                "--pairs",
+                str(listed),
+                "--csv",
+                str(tmp_path / "out.csv"),
+            ],
+        )
+        == 0
+    )
+    assert built == [pick]
+    assert measured["problems"] == [P1] and measured["pairs"] == [[0]]
+    assert measured["kernels"] == [pick]
+    assert measured["extra"] == {"dtype": "fp4", "arch": "gfx1250", "init": "grid"}
 
 
 # --------------------------------------------------------- build function
