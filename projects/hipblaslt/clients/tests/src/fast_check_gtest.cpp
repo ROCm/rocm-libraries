@@ -696,12 +696,8 @@ namespace
                                 size_t       si;
                                 if(layout == MXScaleLayout::GFX1250)
                                 {
-                                    const size_t fast = kMajor ? blocks : mn;
-                                    const size_t slow = kMajor ? mn : blocks;
-                                    const size_t natural
-                                        = kMajor ? m * blocks + block : block * mn + m;
-                                    const size_t f = natural % fast, s = natural / fast;
-                                    si = (f / 4) * slow * 4 + s * 4 + f % 4;
+                                    // [MN][K block] in either orientation, 4 K blocks per group.
+                                    si = (block / 4) * mn * 4 + m * 4 + block % 4;
                                 }
                                 else
                                 {
