@@ -29,7 +29,7 @@ from builders.common import convolution_forward as cf
 from dispatch import grouped_convolution as gc
 from kernels.conv.aot_jobs import job_for_identity, kernel_for_job
 from kernels.conv.direct_aot_jobs import direct_job_for_identity, direct_kernel_for_job
-from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.core.ir_serialize import serialize
 
 _ARCH = "gfx1250"
 _TARGET = cf.TARGETS[_ARCH]
@@ -77,10 +77,10 @@ def _sweep_kernel(identity):
 
 
 def _ir(kernel) -> str:
-    text = _lower_kernel_to_llvm_python(
-        kernel, arch=_ARCH, llvm_flavor=_TARGET.llvm_flavor
-    )
-    return text.replace(kernel.name, "@K")
+    """The serialized kernel up to its symbol: what the C++ engine lowers from, so
+    equal serializations lower alike (the byte-identity gate holds the lowerings
+    equal at every flavor), with no private lowering entry point."""
+    return serialize(kernel).replace(kernel.name, "@K")
 
 
 def test_every_registered_instance_converts_and_round_trips(registered, specs):
@@ -99,7 +99,7 @@ def test_every_registered_instance_converts_and_round_trips(registered, specs):
 
 def test_every_family_is_packaged_with_the_sweeps_ir(firsts):
     """One instance per family, pipeline and dtype, built by the adapter and by the
-    sweep's ``--compile-all`` job, lowers to the same IR up to the symbol."""
+    sweep's ``--compile-all`` job, serializes to the same kernel up to the symbol."""
     for key, identity in sorted(firsts.items()):
         ours = cf.build_gfx1250_conv_fwd_aot(_spec(identity))
         assert ours.name.startswith("hkp_conv_fwd_"), key
@@ -108,8 +108,8 @@ def test_every_family_is_packaged_with_the_sweeps_ir(firsts):
 
 
 def test_the_dtype_reaches_the_kernel(firsts):
-    """A bf16 instance does not lower to its fp16 twin's IR, so the IR comparison
-    above tells a bf16 instance built as fp16 apart."""
+    """A bf16 instance does not serialize to its fp16 twin's kernel, so the
+    comparison above tells a bf16 instance built as fp16 apart."""
     for (algorithm, pipeline, dtype), bf16 in sorted(firsts.items()):
         if dtype != "bf16":
             continue
