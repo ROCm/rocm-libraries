@@ -289,6 +289,32 @@ TEST_CASE("GEMM: W4A16 epilogue does not depend on the resident workgroups", "[g
   CHECK(bf_short - (bf_long - bf_short) / 3.0 > 0.0);
 }
 
+TEST_CASE("GEMM: W4A16 epilogue is the tile's work plus its stores", "[gemm][w4a16][gfx1151]") {
+  // The K-independent part of a W4A16 tile: per-tile epilogue work at core clock (EPI_TILE_CYCLES +
+  // EPI_CYCLES_PER_ELEMENT per output element) plus the stores at the memory rate.  With DRAM and MALL
+  // 100x faster the stores are nearly free, so the extrapolation of the tile time to zero K-iterations
+  // grows with the tile's elements at EPI_CYCLES_PER_ELEMENT (plus the prologue's one K-iteration).
+  const auto gfx1151 = with_fast_mall_and_dram(make_w4a16_gfx1151_hardware());
+  auto tile          = [&](size_t mt_m, size_t mt_n, size_t k) {
+    auto problem    = make_problem(4096, 4096, k);
+    problem.a_dtype = origami::data_type_t::Int4;
+    problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype = origami::data_type_t::BFloat16;
+    problem.num_cus = 40;
+    auto config     = make_config(mt_m, mt_n, 64, 16, 16, 16, false, 1, 2, 0, 0, 0);
+    origami::gemm::context_t ctx(problem, gfx1151, config);
+    return origami::gemm::compute_tile_latency(problem, gfx1151, config, ctx);
+  };
+  auto intercept = [&](size_t mt_m, size_t mt_n) {
+    const double t1 = tile(mt_m, mt_n, 2048), t2 = tile(mt_m, mt_n, 4096);
+    return t1 - (t2 - t1);
+  };
+  const double small = intercept(64, 64), big = intercept(128, 128);
+  CAPTURE(small, big, tile(64, 64, 2048), tile(128, 128, 2048));
+  const double per_element = origami::w4a16_params_t::EPI_CYCLES_PER_ELEMENT;
+  CHECK(small > origami::w4a16_params_t::EPI_TILE_CYCLES + per_element * 64 * 64);
+  CHECK(big - small == Approx(per_element * (128 * 128 - 64 * 64)).epsilon(0.5));
+}
+
 TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
   auto config = make_config(64, 128, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
   auto tile   = [&](const origami::hardware_t& hardware, origami::data_type_t mi_dtype) {

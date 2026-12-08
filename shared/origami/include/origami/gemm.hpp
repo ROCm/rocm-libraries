@@ -585,13 +585,18 @@ ORIGAMI_EXPORT memory_latency_terms_t compute_memory_latency_terms(const problem
  * @param hardware Hardware characteristics (@see origami::hardware_t)
  * @param config Kernel configuration.
  * @param context Execution context with derived parameters.
+ * @param scalar_store_fraction Optional out: share of the epilogue that is scalar-edge store work.
+ * @param store_memory Optional out: the part of the epilogue that is the stores' memory time.
+ * @param reduction Optional out: the part that is the in-kernel K-split reduction.
  * @return double Epilogue latency in cycles.
  */
 ORIGAMI_EXPORT double compute_epilogue_latency(const problem_t& problem,
                                 const hardware_t& hardware,
                                 const config_t& config,
                                 const context_t& context,
-                                double* scalar_store_fraction = nullptr);
+                                double* scalar_store_fraction = nullptr,
+                                double* store_memory = nullptr,
+                                double* reduction = nullptr);
 
 /**
  * @brief LDS->VGPR read time of one MT_K-deep K-iteration of a tile.

@@ -308,6 +308,14 @@ struct w4a16_params_t {
   // times the workgroups per CU.
   static constexpr double GFX1151_K_ITER_CYCLES = 165.0;  // [MEASURED]
   static constexpr double GFX1150_K_ITER_CYCLES = 205.0;  // [MEASURED]
+  // Epilogue work of an output tile other than its stores (accumulator read-out, conversion,
+  // address and bounds work, Stream-K bookkeeping), in core cycles per tile:
+  // EPI_TILE_CYCLES + EPI_CYCLES_PER_ELEMENT * MT_M * MT_N.  Fit of the K-independent time with
+  // the global stores also removed (DebugDisableInstrMask 63, K swept at fixed M, N) as
+  // launch + timesteps * (per-tile term): 851 + 0.435 / tile element on gfx1150, 947 + 0.467 on
+  // gfx1151 (133 kernel x (M, N) each, median error 14%).
+  static constexpr double EPI_TILE_CYCLES        = 900.0;  // [MEASURED]
+  static constexpr double EPI_CYCLES_PER_ELEMENT = 0.45;   // [MEASURED]
 
   // --- Stream-K grid (grid_k_split_aware_w4a16) ---
   // Waves of a workgroup when the config does not carry its wave layout.

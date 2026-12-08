@@ -2482,7 +2482,11 @@ double compute_epilogue_latency(const problem_t& problem,
                                 const hardware_t& hardware,
                                 const config_t& config,
                                 const context_t& context,
-                                double* scalar_store_fraction) {
+                                double* scalar_store_fraction,
+                                double* store_memory,
+                                double* reduction) {
+  if (store_memory) *store_memory = 0.0;
+  if (reduction) *reduction = 0.0;
   if (hardware.is_cdna5()) {
     if (scalar_store_fraction) *scalar_store_fraction = 0.0;
     return compute_epilogue_latency_cdna5(problem, hardware, config, context);
@@ -2802,6 +2806,15 @@ double compute_epilogue_latency(const problem_t& problem,
     for (const auto& c : cands)
       if (c.second > best_w) { best_w = c.second; selected_epilogue = *c.first; }
   }
+
+  // The store-memory and reduction parts, combined over the tile types as L_epilogue is.
+  auto combine = [&](double tile_epilogue_plan_t::*part) {
+    if (few_tiles) return selected_epilogue.*part;
+    return w_interior * epilogue_interior.*part + w_m_edge * epilogue_m_edge.*part +
+           w_n_edge * epilogue_n_edge.*part + w_corner * epilogue_corner.*part;
+  };
+  if (store_memory) *store_memory = combine(&tile_epilogue_plan_t::store_memory);
+  if (reduction) *reduction = combine(&tile_epilogue_plan_t::reduction);
 
   // Fraction of the representative epilogue that is scalar-edge store work: a
   // serialized per-element predicated loop exposed only when store-bound.
@@ -3299,18 +3312,33 @@ static double tile_latency_impl(const problem_t&      problem,
       : w4 ? 1.0
            : std::max(1.0, heuristic_defaults_t::EPILOGUE_OCC_SATURATION / cu_occ_epi);
   double scalar_store_fraction = 0.0;
+  double L_epi_store = 0.0, L_epi_reduction = 0.0;
   double L_epilogue =
-      compute_epilogue_latency(problem, hardware, config, context, &scalar_store_fraction) *
+      compute_epilogue_latency(problem, hardware, config, context, &scalar_store_fraction, &L_epi_store,
+                               &L_epi_reduction) *
       epi_occ_exposure;
-  const double store_exposure_den = L_mainloop + L_epilogue;
-  const double store_exposure = (store_exposure_den > 0.0) ? L_epilogue / store_exposure_den : 0.0;
+  double L_epi_tile = 0.0;
+  double store_exposure = 0.0, scalar_store_mult = 1.0;
+  if (w4 && !hardware.is_cdna5()) {
+    // W4A16: the tile's epilogue work plus its stores at the memory rate, without an occupancy factor.
+    // Tile work: the K-independent time with MI, LDS, dequantize, loads and global stores removed
+    // (DebugDisableInstrMask 63, Stream-K flag stores kept), core-clock work, the same on gfx1150 and gfx1151.
+    // Stores: the full kernel's time minus its time without global stores (mask 4) is 0.84x (gfx1150) and
+    // 1.25x (gfx1151) the store bytes at the model's per-CU store rate, where it is over 2% of the kernel.
+    L_epi_tile = w4a16_params_t::EPI_TILE_CYCLES +
+                 w4a16_params_t::EPI_CYCLES_PER_ELEMENT * static_cast<double>(config.mt.m * config.mt.n);
+    L_epilogue = L_epi_tile + L_epi_store + L_epi_reduction;
+  } else {
+    const double store_exposure_den = L_mainloop + L_epilogue;
+    store_exposure = (store_exposure_den > 0.0) ? L_epilogue / store_exposure_den : 0.0;
 
-  // Scalar/edge stores (a serialized per-element predicated loop) are exposed
-  // only when store-bound; amplify them in proportion to store_exposure rather
-  // than occupancy (which stays healthy even at CUOccupancy=1).
-  const double scalar_store_mult =
-      1.0 + (heuristic_defaults_t::SCALAR_STORE_EXPOSED_PENALTY - 1.0) * scalar_store_fraction * store_exposure;
-  L_epilogue *= scalar_store_mult;
+    // Scalar/edge stores (a serialized per-element predicated loop) are exposed
+    // only when store-bound; amplify them in proportion to store_exposure rather
+    // than occupancy (which stays healthy even at CUOccupancy=1).
+    scalar_store_mult =
+        1.0 + (heuristic_defaults_t::SCALAR_STORE_EXPOSED_PENALTY - 1.0) * scalar_store_fraction * store_exposure;
+    L_epilogue *= scalar_store_mult;
+  }
 
   // ---------------------------------------------------------------------------
   // 4. Total tile latency
@@ -3451,6 +3479,8 @@ static double tile_latency_impl(const problem_t&      problem,
     OLOG_DEBUG("store_exposure: " << store_exposure);
     OLOG_DEBUG("scalar_store_fraction: " << scalar_store_fraction);
     OLOG_DEBUG("scalar_store_mult: " << scalar_store_mult);
+    OLOG_DEBUG("L_epi_tile: " << L_epi_tile);
+    OLOG_DEBUG("L_epi_store: " << L_epi_store);
     OLOG_DEBUG("L_epilogue: " << L_epilogue);
     OLOG_DEBUG("L_lsu_reduce: " << L_lsu_reduce);
     // Both hand-tuning discounts, to check for double-counting on hand-opt tiles.
