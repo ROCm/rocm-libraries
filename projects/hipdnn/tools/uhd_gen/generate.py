@@ -2272,9 +2272,10 @@ def _search_recipe(
     """What `--feature-search` adds to `proposal` on the training rows (never the evaluation
     slice), for the label of the run's one metric: the recipe, the proposals omitted, and the
     summary the manifest records. The search reads the proposal as `train` reads it (its
-    optional features guarded for the metric), and the omissions it records are the
-    proposal's, plus the exclusions of the columns only the search reads. The report and
-    `recipe.json` are written under `stage`.
+    optional features guarded for the metric) and records the proposal's omissions: it reads
+    no column the proposal does not, and the recipe keeps every proposal entry, so an entry
+    the search alone leaves out (an `optional_categorical` column the proposal reads) would
+    name a column the recipe reads. The report and `recipe.json` are written under `stage`.
     """
     from .feature_search import (
         catalog_values_from_tree,
@@ -2284,17 +2285,9 @@ def _search_recipe(
     )
 
     declared, target = label[0], label[1]
-    columns, identifiers, guards, searched_omitted = search_inputs(
+    columns, identifiers, guards, _ = search_inputs(
         train_frame, published, kmd_fields, knobs, declared, args.feature_evaluator
     )
-    named = {
-        json.dumps(entry["expression"], sort_keys=True) for entry in proposal_omitted
-    }
-    omitted = list(proposal_omitted) + [
-        entry
-        for entry in searched_omitted
-        if json.dumps(entry["expression"], sort_keys=True) not in named
-    ]
     report = search_features(
         train_frame,
         columns=columns,
@@ -2313,7 +2306,7 @@ def _search_recipe(
         catalog_source=str(tree),
         seed=args.seed,
         max_candidates=args.max_candidates,
-        omitted=omitted,
+        omitted=proposal_omitted,
         feature_evaluator=args.feature_evaluator,
         adapter=args.adapter,
         boost_rounds=args.num_boost_round,

@@ -879,8 +879,8 @@ The search never removes a baseline feature, and scores the baseline as `train` 
 optional feature a valid graph may leave unbound through its default (for `generate`, as the
 run's metric decides; `feature-search` guards them all), so rows that leave one unbound are
 scored, not refused. Under `generate`, `omitted_proposals` lists the proposal's omissions (with
-`--dim-tile`, a grid divided by a `$device.cu_count` that does not vary included) and the
-exclusions of columns only the search reads, such as `optional_categorical`.
+`--dim-tile`, a grid divided by a `$device.cu_count` that does not vary included): the search
+reads no column the proposal does not, and the recipe keeps every proposal entry.
 
 The **candidates** it may add are `jsonexpr` expressions over the published columns every row
 binds and the optional features (see "Optional features are read through a default") some rows
@@ -892,8 +892,9 @@ the column's default: every candidate over it reads it as `{"value_or_default": 
 optional names need the guard follows the run's metric, as `hipdnn_uhd_features --lint`
 decides; `uhd_gen feature-search`, which names no metric, guards them all). The fill
 `d / (ceil_div(d, m) * m)` of an optional dim is read as 1 where the dim is unbound. An optional
-column that holds strings cannot take a default and is left out (`omitted_proposals` reason
-`optional_categorical`). The templates are: padding (`ceil_div(d, m) * m`,
+column that holds strings cannot take a default, so no candidate reads it (standalone
+`feature-search` lists it under `exclusions` with the reason `optional_categorical`). The
+templates are: padding (`ceil_div(d, m) * m`,
 `d / (ceil_div(d, m) * m)`, `d % m`, for m in 8..128), ratios of dims of different tensor roles,
 stride order (`{">": ["$q.strides[1]", "$q.strides[2]"]}`, for each adjacent pair before a
 tensor's innermost stride), grid counts (`ceil_div(d, t)` of one non-innermost axis times the

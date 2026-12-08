@@ -1400,7 +1400,7 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
     assert options["catalog_source"] == str(tree)
     # What the search may read is what the proposal rules leave: the identifiers only as
     # presence flags, the optional ones with the default an unbound row takes.
-    columns, identifiers, guards, searched_omitted = search_inputs(
+    columns, identifiers, guards, _ = search_inputs(
         frame, published, None, [], metric, evaluator
     )
     assert identifiers == ["engine7.bias.uid", "graph.nodes[0].in_1.uid"]
@@ -1408,17 +1408,11 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
     assert options["columns"] == columns
     assert options["presence_columns"] == identifiers
     assert options["guards"] == guards
-    # The omissions it records are the proposal's, then those of the columns only the
-    # search reads.
+    # The omissions it records are the proposal's.
     _, proposal_omitted = feature_recipe(
         frame, published, None, None, [], [], optional_features(evaluator)
     )
-    named = {json.dumps(e["expression"], sort_keys=True) for e in proposal_omitted}
-    assert options["omitted"] == proposal_omitted + [
-        entry
-        for entry in searched_omitted
-        if json.dumps(entry["expression"], sort_keys=True) not in named
-    ]
+    assert options["omitted"] == proposal_omitted
     # The proposal is read as `train` reads it, for the run's metric.
     assert options["metric"] == metric
     # The search adds to the recipe generate proposes without it.
@@ -1701,6 +1695,44 @@ def test_dim_tiles_join_the_proposal_the_search_adds_to_and_their_omissions_are_
         "expression": {"/": [grid, "$device.cu_count"]},
         "constant_device_fields": ["device.cu_count"],
     } in omitted
+
+
+def test_a_searched_run_records_the_proposals_omissions_not_the_searchs(
+    monkeypatch, tmp_path, evaluator
+):
+    """The search reads no column the proposal does not and keeps every proposal entry, so
+    an exclusion only the search makes (an optional column holding strings, which the
+    proposal reads as written) would name a column the recipe reads: the run records the
+    proposal's omissions, and the search's own exclusions stay out of the manifest."""
+    import uhd_gen.generate
+    from uhd_gen.optional import optional_features
+
+    real = uhd_gen.generate.search_inputs
+    excluded = {
+        "expression": "$graph.nodes[0].swish_beta",
+        "reason": "optional_categorical",
+    }
+
+    def search_inputs(*arguments):
+        columns, identifiers, guards, omitted = real(*arguments)
+        return columns, identifiers, guards, [*omitted, excluded]
+
+    monkeypatch.setattr(uhd_gen.generate, "search_inputs", search_inputs)
+    frame, options, signature, omitted, _ = _catalog_recipe(
+        monkeypatch, tmp_path, evaluator
+    )
+    assert "$graph.nodes[0].swish_beta" in signature
+    assert excluded not in options["omitted"] and excluded not in omitted
+    _, proposal_omitted = feature_recipe(
+        frame,
+        set(frame.columns) - {"benchmark", "device", "tflops"},
+        None,
+        ["block_m"],
+        ["block_m"],
+        [],
+        optional_features(evaluator),
+    )
+    assert omitted == proposal_omitted
 
 
 def _passing_gate(monkeypatch):

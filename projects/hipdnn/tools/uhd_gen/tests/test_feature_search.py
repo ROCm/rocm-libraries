@@ -534,32 +534,57 @@ def test_the_search_needs_enough_graphs_for_its_folds():
         )
 
 
+def _padded_rows(graphs: int, count: int = 400) -> pd.DataFrame:
+    """`count` rows dealt over `graphs` graphs; the target follows a dim padded to 64, which
+    the pad template explains, so cross-validation selects a prefix."""
+    rng = np.random.default_rng(0)
+    dim = rng.integers(1, 1000, count)
+    other = rng.integers(1, 1000, count)
+    return pd.DataFrame(
+        {
+            "benchmark": [f"b{i % graphs}" for i in range(count)],
+            "g.q.dims[2]": dim,
+            "g.q.dims[3]": other,
+            "tflops": np.ceil(dim / 64) * 64 * 0.01 + other * 0.001 + 1.0,
+        }
+    )
+
+
+def _padded_search(frame: pd.DataFrame) -> dict:
+    return search_features(
+        frame,
+        columns=["g.q.dims[2]", "g.q.dims[3]"],
+        target="tflops",
+        objective="max",
+        groups=frame["benchmark"],
+        boost_rounds=50,
+    )
+
+
 @pytest.mark.parametrize("graphs", [5, 9])
 def test_a_search_with_one_gate_graph_keeps_the_baseline_and_writes_its_report(
-    tmp_path, graphs
+    monkeypatch, tmp_path, graphs
 ):
     """The graphs are dealt round-robin into 5 folds, so 5 to 9 graphs put one graph in the
-    gate fold: a gain has no standard error there, so the search keeps the baseline, says
-    why, and writes its whole report (no infinite value for the JSON writer to refuse).
-    """
-    output = tmp_path / "out"
-    code, report = _run_search(
-        _csv(tmp_path, _rows(count=graphs)),
-        output,
-        *("--loss", "relative_error", "--feature-evaluator", _evaluator_path()),
-    )
-    assert code == 0
-    assert {path.name for path in output.iterdir()} == {
-        "recipe.json",
-        "feature_search_report.json",
-        "feature_search_report.md",
-    }
+    gate fold, where a gain has no standard error: the search keeps the baseline, says why,
+    and writes its whole report rather than an infinite standard error the JSON writer
+    refuses after `recipe.json`."""
+    frame = _padded_rows(graphs)
+    report = _padded_search(frame)
+    paths = feature_search.write_search(report, tmp_path / "out")
+    assert all(path.is_file() for path in paths.values())
     assert report["scored_graphs"] == {"selection": graphs - 1, "gate": 1}
     assert report["chosen"] == "baseline" and report["gate"] is None
     assert report["decision"] == (
         "baseline: the gate folds hold 1 graph(s) the loss scores; a gain needs at least 2"
     )
-    assert report["recipe"][: report["baseline"]["features"]] == report["recipe"]
+    assert report["recipe"] == ["$g.q.dims[2]", "$g.q.dims[3]"]
+    # These rows do reach the gate when one graph is allowed to score there: the case the
+    # minimum exists for.
+    monkeypatch.setattr(feature_search, "MIN_SCORED_GRAPHS", 1)
+    unguarded = _padded_search(frame)
+    assert unguarded["selected"] is not None
+    assert unguarded["gate"]["graphs"] == 1
 
 
 def test_a_catalog_graph_counts_for_the_gate_only_with_a_problem_of_two_rows():
