@@ -986,6 +986,51 @@ TEST_F(DAGSchedulerPassTest, BeforeOnlyBarrierWithoutLaterTokenPairDoesNotUseHea
         << scheduleOrder(*bb);
 }
 
+// A GIR WAR fence need not share a token with the reads it waits for; here it shares none, so the
+// A -> ds_load -> B chain shows only in the fence coverage. Without a contract the same IR has no
+// chain, and the head pair keeps its estimator placement.
+TEST_F(DAGSchedulerPassTest, LoopCarriedChainFollowsAGirWarFenceThatSharesNoToken) {
+    auto schedule = [&](bool contract) {
+        SetUp();
+        config.NumWaves = 2;  // a WAR across waves is what a fence orders
+        func->setGemmTileConfig(config);
+        makeCurrentBlockLoopHeader();
+        LoopHeadBarriers out;
+        for (int i = 0; i < 12; ++i)
+            createWmmaScaleF8(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+        std::tie(out.headSignal, out.headWait) = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        for (int i = 0; i < 4; ++i) {
+            StinkyInstruction* read =
+                createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/0);
+            read->addModifier<GirActionData>(
+                GirActionData{static_cast<uint64_t>(i),
+                              0,
+                              GirActionKind::Ds,
+                              {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+        }
+        for (int i = 0; i < 4; ++i)
+            createWmmaScaleF8(/*destStart=*/500 + i * 16, /*src0Start=*/100 + i * 8);
+        std::tie(out.laterSignal, out.laterWait) =
+            createMovableWorkgroupBarrier(bb, /*ldsToken=*/8);
+        StinkyInstruction* fill =
+            createMovableTensorLoad(bb, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/8);
+        fill->addModifier<GirActionData>(GirActionData{
+            4, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+        createWmmaScaleF8(/*destStart=*/700, /*src0Start=*/3400);
+        if (contract) func->setStringMetaData(kGirFrameContractKey, "gir-frame-contract\n");
+        runPassWithWmmaQueue(/*coverCycles=*/32);
+        return std::pair{wmmaCountBefore(*bb, out.headSignal), scheduleOrder(*bb)};
+    };
+
+    const auto [tokensOnly, tokensOnlyOrder] = schedule(/*contract=*/false);
+    const auto [girHead, girOrder] = schedule(/*contract=*/true);
+    const int kDepth = hardwareWmmaQueueDepth();
+    ASSERT_GT(kDepth, 1);
+    EXPECT_NE(tokensOnly, kDepth) << "without the coverage the tokens show no chain\n"
+                                  << tokensOnlyOrder;
+    EXPECT_EQ(girHead, kDepth) << girOrder;
+}
+
 // Non-overlapping after/before groups still keep the after token's next
 // tensor_load between them when the after threshold is earlier. The load
 // defines that token, so it is not a register user of the barrier. The before
@@ -4401,6 +4446,45 @@ TEST_F(DAGSchedulerPassTest, StalledSaluDoesNotDelayFirstWmma) {
     EXPECT_LT(positionOf(*bb, wmma), positionOf(*bb, nodes[2]))
         << "a stalled SALU that cannot finish before the first WMMA's sources are "
            "ready would delay it and must stay behind it";
+}
+
+// A fence waits for the read of each cross-agent WAR hazard it owns, filed under its signal. A
+// same-agent WAR and the read of a RAW are not reads it waits for.
+TEST_F(DAGSchedulerPassTest, GirFenceWarReadsAreTheCrossAgentWarReadsEachFenceOwns) {
+    StinkyInstruction* read = createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/0);
+    StinkyInstruction* sameAgentRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/0);
+    StinkyInstruction* signal = createMovableWorkgroupBarrier(bb, /*ldsToken=*/8).first;
+    StinkyInstruction* fill =
+        createMovableTensorLoad(bb, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/8);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/8, /*addrReg=*/308, /*ldsToken=*/8);
+
+    GirFrameHazardAnalysis::Result hazards;
+    GirPlanFenceCoverage coverage;
+    auto add = [&](GirHazardKind kind, StinkyInstruction* producer, StinkyInstruction* consumer,
+                   bool crossAgent) {
+        GirFrameHazard hazard;
+        hazard.kind = kind;
+        hazard.producer = producer;
+        hazard.consumer = consumer;
+        hazard.crossAgent = crossAgent;
+        hazards.hazards.push_back(hazard);
+        GirHazardFenceCover cover;
+        cover.hasHazardPath = true;
+        GirHazardFenceOwner owner;
+        owner.anchor = signal;
+        cover.owners.push_back(owner);
+        coverage.byHazard.push_back(cover);
+    };
+    add(GirHazardKind::WAR, read, fill, /*crossAgent=*/true);
+    add(GirHazardKind::WAR, sameAgentRead, fill, /*crossAgent=*/false);
+    add(GirHazardKind::RAW, fill, laterRead, /*crossAgent=*/true);
+
+    const dag::GirFenceWarReads reads = dag::girFenceWarReads(hazards, coverage);
+    ASSERT_EQ(reads.size(), 1u);
+    ASSERT_TRUE(reads.contains(signal));
+    EXPECT_EQ(reads.at(signal), (std::unordered_set<const StinkyInstruction*>{read}));
 }
 
 // `owner.anchor` names the fence by its signal, and the token edges all land on the wait, so

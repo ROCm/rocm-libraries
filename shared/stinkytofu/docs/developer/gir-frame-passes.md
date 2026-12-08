@@ -342,6 +342,23 @@ The map is optional. Without a frame graph it is null, every ring set is empty,
 and all pairs stay eligible — so a scaffold barrier keeps the linking it has
 without the pipeline.
 
+### A fence's reads come from its coverage
+
+The ready queue plans a barrier from the ds_loads it waits for: they set its
+WMMA threshold, the ds pacer closes their stage at it, and a before-only pair
+is taken as the loop head when a later pair waits for the loads it publishes.
+A legacy barrier names those loads by a memtoken it shares with them. A GIR WAR
+fence need not: its token is the slots its tensor_loads overwrite on the
+selected frame (see [The barrier's memory token](#the-barriers-memory-token)),
+and in a three-slot ring the fill at the end of a trip overwrites the slot the
+previous trip read, not the one this trip's reads carry.
+
+`RegionDependencies` therefore carries `girFenceWarReads`: the read of every
+cross-agent WAR hazard, under each fence the plan coverage names an owner of
+it. The queue counts a load as waited for when the token or the coverage says
+so. Without it the pacer saw no closing barrier for those loads and spread them
+to the end of the region, so each group of WMMAs waited for its own operands.
+
 ---
 
 ## GirFencePlacementPass

@@ -104,6 +104,11 @@ void addGirFrameHazardEdges(RegionDAG& dag, const GirFrameHazardAnalysis::Result
                             const GirPlanFenceCoverage& fenceCoverage,
                             const GirFenceWindowConstraints& windowConstraints);
 
+/// The ds_read of every cross-agent WAR hazard, under the signal of each fence \p fenceCoverage
+/// names an owner of it: the reads that fence waits for.
+GirFenceWarReads girFenceWarReads(const GirFrameHazardAnalysis::Result& hazards,
+                                  const GirPlanFenceCoverage& fenceCoverage);
+
 /// Print each DAG node and its successor IDs. \p hardConstraintEdges, if given, marks which
 /// edges are scheduler-policy links (not real register dependencies) merged into \p dag by
 /// the caller, so debug output can still tell the two apart even though they now share one

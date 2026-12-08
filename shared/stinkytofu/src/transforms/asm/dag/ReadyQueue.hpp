@@ -30,6 +30,7 @@
 #include <memory>
 #include <queue>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -134,6 +135,10 @@ struct DAGNode {
 // It is kept separate from the register-dependency DAG.
 using HardSchedulingConstraint = std::pair<StinkyInstruction*, StinkyInstruction*>;
 
+// The ds_reads each GIR fence waits for, keyed by the fence's signal.
+using GirFenceWarReads =
+    std::unordered_map<const StinkyInstruction*, std::unordered_set<const StinkyInstruction*>>;
+
 // The ordering a region is scheduled under: the dependency edges that already exist,
 // and the ones the queue would like added. Both members are edges of the same graph,
 // which is what makes them one parameter rather than two -- it is not a bag for
@@ -152,6 +157,12 @@ struct RegionDependencies {
     // IN: `GirFrameAnalysis::Result::storageRing` -- which ring (operand) each LDS memtoken is a
     // slot of, so a rule can ask whether two barriers name one buffer set. Null without GIR.
     const std::unordered_map<int, int>* storageRing = nullptr;
+
+    // IN: the reads of the WAR hazards each GIR fence covers (girFenceWarReads()). A GIR fence
+    // carries the memtokens of the slots its tensor_loads overwrite on the selected frame, which
+    // need not be the ones its reads carry there, so the token match that plans a legacy barrier
+    // can miss them. Null without GIR.
+    const GirFenceWarReads* girFenceWarReads = nullptr;
 };
 
 // A Layer 2 overlap is only safe to publish after every ordering requested for
