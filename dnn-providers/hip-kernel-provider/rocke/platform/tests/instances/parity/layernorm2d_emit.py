@@ -79,6 +79,11 @@ CONFIGS = [
     # --- fast_reduce + cheap_reduce (wave-prologue (sum, sum_sq) fold) ---
     (4096, 256, 4, "f16", False, False, True, True),  # 41
     (4096, 256, 4, "bf16", True, True, True, True),  # 42
+    # --- stats_dtype f32 (saved Mean/InvStd stored untruncated) ---
+    (4096, 256, 4, "f16", True, False, False, False, "f32"),  # 43
+    (2048, 128, 4, "bf16", True, False, False, False, "f32"),  # 44
+    (4096, 256, 4, "f16", True, True, False, False, "f32"),  # 45
+    (4096, 256, 4, "bf16", True, True, True, True, "f32"),  # 46
 ]
 
 
@@ -90,6 +95,7 @@ def _spec(idx: int) -> LayerNorm2DSpec:
     dynamic = cfg[5] if len(cfg) > 5 else False
     fast_reduce = cfg[6] if len(cfg) > 6 else False
     cheap_reduce = cfg[7] if len(cfg) > 7 else False
+    stats_dtype = cfg[8] if len(cfg) > 8 else "io"
     return LayerNorm2DSpec(
         n_per_block=n,
         block_size=bs,
@@ -99,6 +105,7 @@ def _spec(idx: int) -> LayerNorm2DSpec:
         dynamic=dynamic,
         fast_reduce=fast_reduce,
         cheap_reduce=cheap_reduce,
+        stats_dtype=stats_dtype,
     )
 
 

@@ -32,6 +32,7 @@ typedef struct
     const char* dtype;
     bool fast_reduce;
     int unroll;
+    const char* stats_dtype; /* NULL = the spec default ("io") */
 } lnb_cfg_t;
 
 /* MUST match CONFIGS in layernorm2d_bwd_emit.py (index for index). */
@@ -48,6 +49,11 @@ static const lnb_cfg_t CONFIGS[] = {
     {"dwdb_reduce", 64, 2, "bf16", false, 4}, /* 9 */
     {"dwdb_reduce", 256, 8, "f16", false, 1}, /* 10 */
     {"dwdb_reduce", 128, 4, "bf16", false, 8}, /* 11 */
+    {"dx", 256, 4, "f16", false, 4, "f32"}, /* 12 */
+    {"dx", 128, 2, "bf16", true, 4, "f32"}, /* 13 */
+    {"dwdb", 64, 8, "bf16", false, 1, "f32"}, /* 14 */
+    {"dwdb", 256, 4, "f16", false, 8, "f32"}, /* 15 */
+    {"dwdb_reduce", 128, 4, "bf16", false, 8, "f32"}, /* 16 */
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -63,6 +69,8 @@ static int make_spec(int idx, rocke_layernorm2d_bwd_spec_t* spec)
     spec->dtype = CONFIGS[idx].dtype;
     spec->fast_reduce = CONFIGS[idx].fast_reduce;
     spec->unroll = CONFIGS[idx].unroll;
+    if(CONFIGS[idx].stats_dtype != NULL)
+        spec->stats_dtype = CONFIGS[idx].stats_dtype;
     return 0;
 }
 

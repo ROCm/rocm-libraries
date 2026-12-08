@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "84fba410-e031-50db-93b8-fe4eca36e47c",
+  "name": "kernel dtype matches the graph's dtype",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.rocke_layernorm_fwd_training.kernel_match"
+}

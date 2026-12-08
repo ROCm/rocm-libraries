@@ -79,6 +79,7 @@ from ...helpers.tensor_view import make_global_view, make_lds_view, make_tile_wi
 
 
 DType = Literal["f16", "bf16"]
+StatsDType = Literal["io", "f32"]
 Part = Literal["dx", "dwdb", "dwdb_reduce"]
 
 PARTS: Tuple[str, ...] = ("dx", "dwdb", "dwdb_reduce")
@@ -94,6 +95,13 @@ class LayerNorm2DBwdSpec:
     (wave-XOR first, one cross-warp barrier). ``unroll`` (``dwdb`` /
     ``dwdb_reduce`` only) is the number of rows (partials) consumed per
     loop trip; ``dx`` ignores it and keeps the default.
+
+    ``stats_dtype`` is the dtype of the saved ``Mean`` / ``Rstd`` inputs the
+    ``dx`` and ``dwdb`` parts read: ``"io"`` (the default, byte-identical to
+    the pre-lever emission) takes them in the I/O dtype, ``"f32"`` as f32 --
+    the form hipDNN's training forward saves them in. ``dwdb_reduce`` reads no
+    statistic; it accepts the field so one kernel set can be described by one
+    spec value, and only its name carries it.
     """
 
     part: Part = "dx"
@@ -103,6 +111,7 @@ class LayerNorm2DBwdSpec:
     wave_size: int = 64
     fast_reduce: bool = False
     unroll: int = 4
+    stats_dtype: StatsDType = "io"
     name: str = "rocke_layernorm2d_bwd"
 
     @property
@@ -118,7 +127,7 @@ class LayerNorm2DBwdSpec:
             f"b{self.block_size}",
             f"v{self.vec}",
             f"u{self.unroll}" if self.part != "dx" else "",
-            flags={"fr": self.fast_reduce},
+            flags={"sf32": self.stats_dtype == "f32", "fr": self.fast_reduce},
         )
 
 
@@ -139,6 +148,9 @@ def is_valid_spec(spec: LayerNorm2DBwdSpec, arch: str = "gfx950") -> Tuple[bool,
 
     if spec.part not in PARTS:
         return False, f"unknown part {spec.part!r}; one of {PARTS}"
+
+    if spec.stats_dtype not in ("io", "f32"):
+        return False, f"unknown stats_dtype {spec.stats_dtype!r}; one of ('io', 'f32')"
 
     ok, why = validate_io(
         IOSpecRule(dtype=spec.dtype, block_size=spec.block_size, vec=spec.vec)
@@ -187,6 +199,18 @@ def build_layernorm2d_bwd(spec: LayerNorm2DBwdSpec) -> KernelDef:
     return _build_dwdb_reduce(spec)
 
 
+def _stats_ir_type(spec: LayerNorm2DBwdSpec, io_ty):
+    """The pointee type of the saved ``Mean`` / ``Rstd`` inputs."""
+    return F32 if spec.stats_dtype == "f32" else io_ty
+
+
+def _load_stat(b: IRBuilder, ptr, idx, spec: LayerNorm2DBwdSpec):
+    """One saved per-row statistic as f32 (an f32 statistic is loaded as is)."""
+    if spec.stats_dtype == "f32":
+        return b.global_load_f32(ptr, idx)
+    return load_scalar_as_f32(b, ptr, idx, dtype=spec.dtype)
+
+
 def _build_dx(spec: LayerNorm2DBwdSpec) -> KernelDef:
     """``(DY, X, Gamma, Mean, Rstd, DX, M, N)``; grid ``(M, 1, 1)``."""
     io_ty = io_ir_type(spec.dtype)
@@ -201,8 +225,9 @@ def _build_dx(spec: LayerNorm2DBwdSpec) -> KernelDef:
     Gamma = b.param(
         "Gamma", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16
     )
-    Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, readonly=True)
-    Rstd = b.param("Rstd", PtrType(io_ty, "global"), noalias=True, readonly=True)
+    stats_ty = _stats_ir_type(spec, io_ty)
+    Mean = b.param("Mean", PtrType(stats_ty, "global"), noalias=True, readonly=True)
+    Rstd = b.param("Rstd", PtrType(stats_ty, "global"), noalias=True, readonly=True)
     DX = b.param("DX", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     _ = b.param("M", I32)  # noqa: F841 - row count; already dynamic via grid size
     cols = b.param("N", I32)
@@ -212,8 +237,8 @@ def _build_dx(spec: LayerNorm2DBwdSpec) -> KernelDef:
 
     # Issue the per-row statistic loads first: nothing in pass 1 depends
     # on them, so their latency hides behind the sweep.
-    mean = load_scalar_as_f32(b, Mean, row, dtype=spec.dtype)
-    rstd = load_scalar_as_f32(b, Rstd, row, dtype=spec.dtype)
+    mean = _load_stat(b, Mean, row, spec)
+    rstd = _load_stat(b, Rstd, row, spec)
 
     dy_view = make_global_view(DY, shape=(1, cap), dtype=io_ty, strides=(cols, 1))
     x_view = make_global_view(X, shape=(1, cap), dtype=io_ty, strides=(cols, 1))
@@ -264,13 +289,28 @@ def _build_dx(spec: LayerNorm2DBwdSpec) -> KernelDef:
 
     if spec.fast_reduce:
         t_dyg, t_dygx = block_lds_reduce_pair_with_wave_prologue(
-            b, s_dyg, s_dygx, lds_a, lds_c, tid, block_size=BS,
-            combine_a="sum", combine_c="sum", wave_size=spec.wave_size,
+            b,
+            s_dyg,
+            s_dygx,
+            lds_a,
+            lds_c,
+            tid,
+            block_size=BS,
+            combine_a="sum",
+            combine_c="sum",
+            wave_size=spec.wave_size,
         )
     else:
         t_dyg, t_dygx = block_lds_reduce_pair(
-            b, s_dyg, s_dygx, lds_a, lds_c, tid, block_size=BS,
-            combine_a="sum", combine_c="sum",
+            b,
+            s_dyg,
+            s_dygx,
+            lds_a,
+            lds_c,
+            tid,
+            block_size=BS,
+            combine_a="sum",
+            combine_c="sum",
         )
 
     inv_n = b.fdiv(b.const_f32(1.0), b.sitofp_f32(cols))
@@ -336,8 +376,9 @@ def _build_dwdb(spec: LayerNorm2DBwdSpec) -> KernelDef:
 
     DY = b.param("DY", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
-    Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, readonly=True)
-    Rstd = b.param("Rstd", PtrType(io_ty, "global"), noalias=True, readonly=True)
+    stats_ty = _stats_ir_type(spec, io_ty)
+    Mean = b.param("Mean", PtrType(stats_ty, "global"), noalias=True, readonly=True)
+    Rstd = b.param("Rstd", PtrType(stats_ty, "global"), noalias=True, readonly=True)
     DW = b.param("DW", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     DB = b.param("DB", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     WS = b.param("WS", PtrType(F32, "global"), noalias=True, writeonly=True, align=16)
@@ -365,8 +406,8 @@ def _build_dwdb(spec: LayerNorm2DBwdSpec) -> KernelDef:
         flat = b.add(b.mul(r, cols), c_safe)
         dys = load_vec_as_f32(b, DY, flat, dtype=spec.dtype, n=VEC)
         xs = load_vec_as_f32(b, X, flat, dtype=spec.dtype, n=VEC)
-        mean = load_scalar_as_f32(b, Mean, r, dtype=spec.dtype)
-        rstd = load_scalar_as_f32(b, Rstd, r, dtype=spec.dtype)
+        mean = _load_stat(b, Mean, r, spec)
+        rstd = _load_stat(b, Rstd, r, spec)
         return dys, xs, mean, rstd
 
     iter_args = [(f"dw{i}", b.const_f32(0.0)) for i in range(VEC)] + [
@@ -461,7 +502,10 @@ def _build_dwdb_reduce(spec: LayerNorm2DBwdSpec) -> KernelDef:
                 store_vec(b, DW, e0, pack_f32_to(b, total, dtype=spec.dtype), n=VEC)
             with else_ctx:
                 store_vec(
-                    b, DB, b.sub(e0, cols), pack_f32_to(b, total, dtype=spec.dtype),
+                    b,
+                    DB,
+                    b.sub(e0, cols),
+                    pack_f32_to(b, total, dtype=spec.dtype),
                     n=VEC,
                 )
 
@@ -471,6 +515,20 @@ def _build_dwdb_reduce(spec: LayerNorm2DBwdSpec) -> KernelDef:
 # --------------------------------------------------------------------- #
 # Host-side launch geometry
 # --------------------------------------------------------------------- #
+
+
+def build_rocke_layernorm_bwd(
+    spec: LayerNorm2DBwdSpec, *, arch: str = "gfx950"
+) -> KernelDef:
+    """``(spec, *, arch)`` wrapper around :func:`build_layernorm2d_bwd` for
+    ``descriptor-packaging/python/hkp_pack/rocke_compile.py``, which requires
+    every KDP-referenced builder to take the spec positionally and the arch as
+    a keyword. ``arch`` is unused: every part is AOT-generic and has no
+    arch-specific lowering. The part is the spec's, so one builder serves the
+    ``dx``, ``dwdb`` and ``dwdb_reduce`` launches of the
+    hipkernel:RockeLayernormBwd engine.
+    """
+    return build_layernorm2d_bwd(spec)
 
 
 def layernorm2d_bwd_grid(
@@ -511,12 +569,20 @@ def default_row_splits(
 
 def layernorm2d_bwd_signature(spec: LayerNorm2DBwdSpec):
     sb = SignatureBuilder()
+    stats = "f32" if spec.stats_dtype == "f32" else spec.dtype
     if spec.part == "dx":
-        for name in ("DY", "X", "Gamma", "Mean", "Rstd", "DX"):
+        for name in ("DY", "X", "Gamma"):
             sb.ptr(name, spec.dtype)
+        for name in ("Mean", "Rstd"):
+            sb.ptr(name, stats)
+        sb.ptr("DX", spec.dtype)
         return sb.scalar("M", "i32").scalar("N", "i32").build()
     if spec.part == "dwdb":
-        for name in ("DY", "X", "Mean", "Rstd", "DW", "DB"):
+        for name in ("DY", "X"):
+            sb.ptr(name, spec.dtype)
+        for name in ("Mean", "Rstd"):
+            sb.ptr(name, stats)
+        for name in ("DW", "DB"):
             sb.ptr(name, spec.dtype)
         sb.ptr("WS", "f32")
         return sb.scalar("M", "i32").scalar("N", "i32").scalar("P", "i32").build()

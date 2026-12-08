@@ -1,0 +1,3418 @@
+{
+  "version": "1.1",
+  "id": "5fa9023c-f3bd-5ccd-b973-31b5efde6d21",
+  "name": "hipkernel:rocke_layernorm_bwd_dx_gfx950",
+  "matchers": [
+    "be83b022-04da-5db4-9b82-708757c6e0ac"
+  ],
+  "engine": "7de703ec-0dbf-5310-a2d6-d42ab6714f14",
+  "dispatch": "c3f5b6e7-ef30-5b4a-979f-8cb9a6e008b6",
+  "slot": "dx",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "7de703ec-0dbf-5310-a2d6-d42ab6714f14",
+          "kmd_id": "c2136d79-da5c-5aba-98a6-b422ef0b59fd",
+          "metadata_fields": [
+            "dtype",
+            "stats_f32",
+            "block_threads",
+            "vec",
+            "fast_reduce"
+          ],
+          "matcher_only_fields": [],
+          "bindings": {
+            "dtype": {
+              "field": "dtype"
+            },
+            "stats_f32": {
+              "field": "stats_dtype"
+            },
+            "block_threads": {
+              "field": "block_size"
+            },
+            "vec": {
+              "field": "vec"
+            },
+            "fast_reduce": {
+              "field": "fast_reduce"
+            }
+          },
+          "vocabulary": {
+            "stats_f32": {
+              "io": 0,
+              "f32": 1
+            }
+          }
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "487ec703-a863-53c9-bb80-4db89c283071",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 4
+    },
+    {
+      "version": "1.0",
+      "id": "88fa3e82-cf81-55a6-a330-de0216737066",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10004
+    },
+    {
+      "version": "1.0",
+      "id": "959a0f06-058b-508b-b6c3-4953af72ec8f",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 14
+    },
+    {
+      "version": "1.0",
+      "id": "cd4d78ff-728d-5554-9f05-4ab9db6ee951",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10014
+    },
+    {
+      "version": "1.0",
+      "id": "58670dca-2c42-553f-9045-a90661c063f8",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 24
+    },
+    {
+      "version": "1.0",
+      "id": "247fa09e-4d15-52fe-ae21-108b27f43c44",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10024
+    },
+    {
+      "version": "1.0",
+      "id": "bb341a0c-0faa-522e-8dc6-2e60c393b965",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 2
+    },
+    {
+      "version": "1.0",
+      "id": "073f23dd-ba32-551e-9fcb-656d2de719a5",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10002
+    },
+    {
+      "version": "1.0",
+      "id": "62dc10f2-8a41-59bd-8989-c5ac5ecfda99",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 12
+    },
+    {
+      "version": "1.0",
+      "id": "65aeb925-de69-5be7-9dd4-bd67b5b38f29",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10012
+    },
+    {
+      "version": "1.0",
+      "id": "9d203eb3-c439-5e2f-9f53-3c5b5fa5ef67",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 22
+    },
+    {
+      "version": "1.0",
+      "id": "c6b90b8f-e482-5c82-bc0a-048cc0b8ad25",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10022
+    },
+    {
+      "version": "1.0",
+      "id": "f17754f9-9c4a-5283-a3b9-78cc1b304204",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "75d20b57-02a4-5004-a1e4-5167e3de171a",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10000
+    },
+    {
+      "version": "1.0",
+      "id": "8271828a-cb96-5239-ab1e-2659726385fd",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 10
+    },
+    {
+      "version": "1.0",
+      "id": "bef4a13b-31dc-5b8f-8137-5b281ef48edc",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10010
+    },
+    {
+      "version": "1.0",
+      "id": "0df294f8-6de7-5340-83fe-ef085af8a35d",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 20
+    },
+    {
+      "version": "1.0",
+      "id": "2be60f87-75e9-5c2c-b2de-4083ef2c00ca",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10020
+    },
+    {
+      "version": "1.0",
+      "id": "21696c18-897e-5a3b-994e-3b8e70dc155d",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 1
+    },
+    {
+      "version": "1.0",
+      "id": "e958a85c-0878-5731-be3b-b313072b075f",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10001
+    },
+    {
+      "version": "1.0",
+      "id": "af6ee103-b248-505a-a619-eaddb6e25497",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 11
+    },
+    {
+      "version": "1.0",
+      "id": "b78e281d-69f2-5e96-88a7-c4e2540d9b56",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10011
+    },
+    {
+      "version": "1.0",
+      "id": "9f07dbdc-9647-54a2-a1b5-40a81cc1815f",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 21
+    },
+    {
+      "version": "1.0",
+      "id": "5ebe5f58-7d62-5015-9e12-238ac983a519",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10021
+    },
+    {
+      "version": "1.0",
+      "id": "778fac48-de5f-5771-ba17-1ecff215ea26",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 3
+    },
+    {
+      "version": "1.0",
+      "id": "00613e86-aad6-57a0-822a-76a2863443d7",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10003
+    },
+    {
+      "version": "1.0",
+      "id": "b3193821-8848-5b7a-baeb-74c26225fbe8",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 13
+    },
+    {
+      "version": "1.0",
+      "id": "0c1c362e-4455-549f-9a57-bbefdb1e8a0b",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10013
+    },
+    {
+      "version": "1.0",
+      "id": "fd02ec9f-7613-5007-ac0e-1688eb235556",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 23
+    },
+    {
+      "version": "1.0",
+      "id": "acfd5e92-433f-5fa8-ab1a-94874d8d9606",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10023
+    },
+    {
+      "version": "1.0",
+      "id": "4a711dbb-ac93-5cf8-bc22-3992f4d30a4c",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 4
+    },
+    {
+      "version": "1.0",
+      "id": "f628e59e-584a-5481-ba7b-c023ad3dbcb9",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10004
+    },
+    {
+      "version": "1.0",
+      "id": "5af08f0f-4984-5bc1-adbd-f254a1622b43",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 14
+    },
+    {
+      "version": "1.0",
+      "id": "f5ca176a-ca97-5bdb-8542-566d637cca0a",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10014
+    },
+    {
+      "version": "1.0",
+      "id": "9340dd91-3ba7-5ce3-9596-8d1cdf2868c2",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 24
+    },
+    {
+      "version": "1.0",
+      "id": "fec26c44-5ca1-5def-bcdc-ee2a30a0ab42",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b1024_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10024
+    },
+    {
+      "version": "1.0",
+      "id": "9933adcc-8749-5b7f-86e7-acd10552202a",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 2
+    },
+    {
+      "version": "1.0",
+      "id": "28898cf2-f1be-5dcf-886e-147dd0c8f415",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10002
+    },
+    {
+      "version": "1.0",
+      "id": "fda095ca-b402-5a57-9df5-1e1e544c29eb",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 12
+    },
+    {
+      "version": "1.0",
+      "id": "a02f5254-1d5c-50d5-bac2-2c126018c13d",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10012
+    },
+    {
+      "version": "1.0",
+      "id": "1845f865-b77e-5ee2-9030-b7604a451a3f",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 22
+    },
+    {
+      "version": "1.0",
+      "id": "79a222ac-d701-56bf-b231-0a406d7d1fa7",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b512_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10022
+    },
+    {
+      "version": "1.0",
+      "id": "183a9022-d3da-5b2d-add6-e135e2092d4c",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0f23c0f9-46a9-51b7-abf1-61c5eea1ab18",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10000
+    },
+    {
+      "version": "1.0",
+      "id": "8a38a7f1-537a-500e-9b1e-ef85e4514dfa",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 10
+    },
+    {
+      "version": "1.0",
+      "id": "c078ce92-4bd5-524c-938e-1ef85d50d6e9",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10010
+    },
+    {
+      "version": "1.0",
+      "id": "b01c6592-3586-5e5d-8b2c-f7525d09fc27",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 20
+    },
+    {
+      "version": "1.0",
+      "id": "cc284afd-246a-5016-b8f1-23e1925ffcad",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b256_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10020
+    },
+    {
+      "version": "1.0",
+      "id": "f4ddc8a6-3812-5086-ac27-25a9a5cc4972",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 1
+    },
+    {
+      "version": "1.0",
+      "id": "4b4ac5c1-7083-5a22-84a7-a292134b7a3a",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10001
+    },
+    {
+      "version": "1.0",
+      "id": "a211243d-95f2-5575-8179-a28fae94d12e",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 11
+    },
+    {
+      "version": "1.0",
+      "id": "272e58da-dee9-5fec-b4ed-0aac99715f52",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10011
+    },
+    {
+      "version": "1.0",
+      "id": "f09b6588-65ba-5d0b-919c-bc731266db51",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 21
+    },
+    {
+      "version": "1.0",
+      "id": "0c82e3cb-d64a-56d4-90d2-74eb1f0099e0",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b128_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10021
+    },
+    {
+      "version": "1.0",
+      "id": "beebad5c-928e-5dc8-9be9-d79c192c880e",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 3
+    },
+    {
+      "version": "1.0",
+      "id": "88cbca01-713b-5e9b-abe5-f8d475e156e2",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10003
+    },
+    {
+      "version": "1.0",
+      "id": "abf319ba-e771-5e6a-9875-20ede5d95922",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 13
+    },
+    {
+      "version": "1.0",
+      "id": "63c42e8a-24ae-5e51-9fab-ea249e49726f",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10013
+    },
+    {
+      "version": "1.0",
+      "id": "a0a0519a-b640-5e5f-b845-9c6369eadf15",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 23
+    },
+    {
+      "version": "1.0",
+      "id": "dbadc219-6fc5-5b1a-b8a4-d793b2f43d18",
+      "name": "rocke_layernorm2d_bwd_dx_f16_b64_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10023
+    },
+    {
+      "version": "1.0",
+      "id": "27e11d0e-8ceb-545b-9fe0-3e9a45d86210",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 4
+    },
+    {
+      "version": "1.0",
+      "id": "c896eb72-3d65-55a6-9e63-9449c6c757d8",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10004
+    },
+    {
+      "version": "1.0",
+      "id": "4a462adb-ecd6-5160-9412-2cb7f86ed7d0",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 14
+    },
+    {
+      "version": "1.0",
+      "id": "eca68407-3a7d-58ed-8aa8-661e5b6d4d7e",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10014
+    },
+    {
+      "version": "1.0",
+      "id": "f4c976f9-160d-5191-9b60-530c63e15a87",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 24
+    },
+    {
+      "version": "1.0",
+      "id": "8d419097-8645-5ab6-a531-634ec45555a6",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10024
+    },
+    {
+      "version": "1.0",
+      "id": "d642b3b7-0481-5d38-b64a-6d0d5620c929",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 2
+    },
+    {
+      "version": "1.0",
+      "id": "1dfe26c4-619b-5fc5-8e14-f8b344c56e8a",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10002
+    },
+    {
+      "version": "1.0",
+      "id": "0efed5e2-835a-5497-8ee1-d255eb2b341c",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 12
+    },
+    {
+      "version": "1.0",
+      "id": "da2d741e-b24b-514e-b5a4-032cb94818c3",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10012
+    },
+    {
+      "version": "1.0",
+      "id": "e636f25c-209e-5cb4-9e0c-8a358df1587c",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 22
+    },
+    {
+      "version": "1.0",
+      "id": "edc452f7-f30d-5237-8474-7d1b946dd11c",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10022
+    },
+    {
+      "version": "1.0",
+      "id": "08b0e17d-0254-5ae4-9edd-ecc33a320605",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "149ce156-5ea5-51e3-9835-217ab354d339",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10000
+    },
+    {
+      "version": "1.0",
+      "id": "05b0231d-5ff5-5a2e-98db-86b5bf79c699",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 10
+    },
+    {
+      "version": "1.0",
+      "id": "9f8d49d1-adc4-513f-a422-ddb13cd43a1f",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10010
+    },
+    {
+      "version": "1.0",
+      "id": "4f6e2e2e-509c-53a2-8ffe-27bbc17ba369",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 20
+    },
+    {
+      "version": "1.0",
+      "id": "9385b7cc-c41e-5b9c-9521-d7ec24d9e55b",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10020
+    },
+    {
+      "version": "1.0",
+      "id": "ea93183c-9474-57e4-9891-83b0a8b83fbe",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 1
+    },
+    {
+      "version": "1.0",
+      "id": "511ba81c-d27b-5636-a070-e7e1ba087fd6",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10001
+    },
+    {
+      "version": "1.0",
+      "id": "c095caf1-4c05-5d0d-9c92-70e67196d6f8",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 11
+    },
+    {
+      "version": "1.0",
+      "id": "6edf2dbd-d52f-5032-856d-a80e5c56277d",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10011
+    },
+    {
+      "version": "1.0",
+      "id": "bec8ee79-aeea-5155-acc5-8cf36498fdf8",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 21
+    },
+    {
+      "version": "1.0",
+      "id": "ded7f403-e479-5caa-b1cb-a57d6612aa48",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10021
+    },
+    {
+      "version": "1.0",
+      "id": "b444dc9e-88a3-5741-9981-02394028a2f4",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v8",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 3
+    },
+    {
+      "version": "1.0",
+      "id": "a1e098c2-23d1-5fbe-aeac-4b937b4b8888",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v8_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10003
+    },
+    {
+      "version": "1.0",
+      "id": "1c041e4d-a297-51bd-a2ff-aecfd7654d5c",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 13
+    },
+    {
+      "version": "1.0",
+      "id": "c242d976-61d3-5bf2-b2ec-b6e682f898ca",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v4_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10013
+    },
+    {
+      "version": "1.0",
+      "id": "6888a24b-f469-5b00-85ab-dcd56f7bec3b",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v2",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 23
+    },
+    {
+      "version": "1.0",
+      "id": "a531cc17-56af-5274-9eeb-8423b3ac8a85",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v2_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "io"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 0,
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10023
+    },
+    {
+      "version": "1.0",
+      "id": "3a07a348-23e0-582a-90b0-557e7db1c5d0",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 4
+    },
+    {
+      "version": "1.0",
+      "id": "ef1bc217-b887-545d-b7e8-09454d0d651c",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10004
+    },
+    {
+      "version": "1.0",
+      "id": "2aaa8c82-2422-56e3-a94e-7b2169512ec6",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 14
+    },
+    {
+      "version": "1.0",
+      "id": "7af17daa-cb63-5701-be99-a90f5259936a",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10014
+    },
+    {
+      "version": "1.0",
+      "id": "4c92b5fa-811e-550b-a2be-b585ab922e8e",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 24
+    },
+    {
+      "version": "1.0",
+      "id": "df2bdf91-390e-50fd-a7e1-a044409914b8",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b1024_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10024
+    },
+    {
+      "version": "1.0",
+      "id": "5b7e5dad-b6c2-5d5f-8b40-86fcba666fec",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 2
+    },
+    {
+      "version": "1.0",
+      "id": "9b3938bf-5d0c-53b3-b687-878538a1dc9c",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10002
+    },
+    {
+      "version": "1.0",
+      "id": "d0c14b42-a011-5bab-8eef-ff51d267e5af",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 12
+    },
+    {
+      "version": "1.0",
+      "id": "02cee17a-8a1c-5246-8baf-d98b5658e80a",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10012
+    },
+    {
+      "version": "1.0",
+      "id": "20bac2cb-5f6f-5727-acbd-0e09bba7f05c",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 22
+    },
+    {
+      "version": "1.0",
+      "id": "10197b17-9c59-5753-99c5-88c98adb7dc6",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b512_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10022
+    },
+    {
+      "version": "1.0",
+      "id": "f87e39fe-7545-5c06-8e21-3e9a174c9860",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f2c001ea-430f-5f17-b929-cefb25844181",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10000
+    },
+    {
+      "version": "1.0",
+      "id": "5dcb87f1-f21f-5021-a9f4-127e3fd46581",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 10
+    },
+    {
+      "version": "1.0",
+      "id": "e87f4356-5a80-5f9b-bdfa-3df5dfdca7d0",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10010
+    },
+    {
+      "version": "1.0",
+      "id": "724a59d4-69b8-553c-b832-aae18cb15ad9",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 20
+    },
+    {
+      "version": "1.0",
+      "id": "096a5bec-a2ca-5bc2-a8fc-3a53f2fe1dbe",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b256_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10020
+    },
+    {
+      "version": "1.0",
+      "id": "c9e09e18-53c7-5a35-8b53-8482b8874b9a",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 1
+    },
+    {
+      "version": "1.0",
+      "id": "539d919f-f685-57f2-b4bc-d3dd61594488",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10001
+    },
+    {
+      "version": "1.0",
+      "id": "fb159cd9-d60a-5760-97df-4623483ad128",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 11
+    },
+    {
+      "version": "1.0",
+      "id": "b84e5663-d79b-5145-aa06-ce0547ff1ce6",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10011
+    },
+    {
+      "version": "1.0",
+      "id": "bfa7477a-5599-5032-aa64-3d226fa5c375",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 21
+    },
+    {
+      "version": "1.0",
+      "id": "7c4a25c1-382d-5ecc-a606-782379e152b2",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b128_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10021
+    },
+    {
+      "version": "1.0",
+      "id": "090569ec-855d-531c-82b4-ffb7750447e5",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v8_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 0
+      },
+      "priority": 3
+    },
+    {
+      "version": "1.0",
+      "id": "f7e4c777-79ef-50f5-ba1d-de18daf6f5f5",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v8_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 1
+      },
+      "priority": 10003
+    },
+    {
+      "version": "1.0",
+      "id": "ad517b53-abb8-58d0-9692-a0a897d539c2",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v4_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 0
+      },
+      "priority": 13
+    },
+    {
+      "version": "1.0",
+      "id": "6cd806fe-6038-5e66-972c-8cfa80c7f58c",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v4_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 1
+      },
+      "priority": 10013
+    },
+    {
+      "version": "1.0",
+      "id": "c3aba7e2-7033-5981-a0f8-871af4cd5571",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v2_sf32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": false,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 0
+      },
+      "priority": 23
+    },
+    {
+      "version": "1.0",
+      "id": "87e512e0-91d7-582a-881a-1b26d255f891",
+      "name": "rocke_layernorm2d_bwd_dx_bf16_b64_v2_sf32_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d_bwd.py",
+        "builder": "build_rocke_layernorm_bwd",
+        "spec": {
+          "part": "dx",
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "fast_reduce": true,
+          "unroll": 4,
+          "stats_dtype": "f32"
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "stats_f32": 1,
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 1
+      },
+      "priority": 10023
+    }
+  ],
+  "arch": [
+    "gfx950"
+  ]
+}

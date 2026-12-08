@@ -34,6 +34,7 @@ typedef struct
     bool dynamic;
     bool fast_reduce;
     bool cheap_reduce;
+    const char* stats_dtype; /* NULL = the spec default ("io") */
 } ln_cfg_t;
 
 /* MUST match CONFIGS in layernorm2d_emit.py (index for index). */
@@ -94,6 +95,12 @@ static const ln_cfg_t CONFIGS[] = {
     /* 41..42 fast_reduce + cheap_reduce (wave-prologue (sum, sum_sq) fold) */
     {4096, 256, 4, "f16", false, false, true, true},
     {4096, 256, 4, "bf16", true, true, true, true},
+    /* 43..46 stats_dtype f32 (saved Mean/InvStd stored untruncated): static and dynamic,
+     * both dtypes, and the fast_reduce + cheap_reduce dynamic combination */
+    {4096, 256, 4, "f16", true, false, false, false, "f32"},
+    {2048, 128, 4, "bf16", true, false, false, false, "f32"},
+    {4096, 256, 4, "f16", true, true, false, false, "f32"},
+    {4096, 256, 4, "bf16", true, true, true, true, "f32"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -111,6 +118,8 @@ static int make_spec(int idx, rocke_layernorm2d_spec_t* spec)
     spec->dynamic = CONFIGS[idx].dynamic;
     spec->fast_reduce = CONFIGS[idx].fast_reduce;
     spec->cheap_reduce = CONFIGS[idx].cheap_reduce;
+    if(CONFIGS[idx].stats_dtype != NULL)
+        spec->stats_dtype = CONFIGS[idx].stats_dtype;
     return 0;
 }
 

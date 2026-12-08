@@ -138,8 +138,12 @@ extern "C" {
  *     changes its size and the offsets of its fields; rocke_mx_gemm_block_size
  *     returns long long (it returned int), which changes its signature.
  * 21: rocke_layernorm2d_spec_t gained fast_reduce and cheap_reduce at its end,
- *     which changes its size. */
-#define ROCKE_ABI_VERSION 21
+ *     which changes its size.
+ * 22: rocke_layernorm2d_spec_t gained stats_dtype (a string, "io" or "f32")
+ *     after cheap_reduce, which changes its size and the offset of name.
+ * 23: rocke_layernorm2d_bwd_spec_t gained stats_dtype (a string, "io" or
+ *     "f32") after unroll, which changes its size and the offset of name. */
+#define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
