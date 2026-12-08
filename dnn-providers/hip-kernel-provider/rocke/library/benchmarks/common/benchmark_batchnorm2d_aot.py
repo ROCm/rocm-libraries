@@ -33,6 +33,8 @@ import sys
 
 import numpy as np
 
+from rocke.numeric.references import batchnorm2d_reference
+
 from benchmarks.common.norm_bench_common import (
     VALIDATE_TOL,
     JsonlResultsWriter,
@@ -200,16 +202,13 @@ def _validate_batchnorm(
     launcher(values, config=cfg)
     synchronize_and_release()
 
-    xf = read_fp32(x, dtype).astype(np.float64)
-    gf = read_fp32(gamma, dtype).astype(np.float64)[None, :, None, None]
-    bf = read_fp32(beta, dtype).astype(np.float64)[None, :, None, None]
-    if training:
-        mean = xf.mean(axis=(0, 2, 3), keepdims=True)
-        var = xf.var(axis=(0, 2, 3), keepdims=True)  # biased, as batch_norm uses
-    else:
-        mean = rm_before[None, :, None, None]
-        var = rv_before[None, :, None, None]
-    ref = (xf - mean) / np.sqrt(var + 1e-5) * gf + bf
+    ref = batchnorm2d_reference(
+        read_fp32(x, dtype),
+        read_fp32(gamma, dtype),
+        read_fp32(beta, dtype),
+        1e-5,
+        **({} if training else {"mean": rm_before, "var": rv_before}),
+    )
     max_abs = float(np.abs(read_fp32(y, dtype) - ref).max())
     tol = VALIDATE_TOL[dtype]
     ok = max_abs <= tol

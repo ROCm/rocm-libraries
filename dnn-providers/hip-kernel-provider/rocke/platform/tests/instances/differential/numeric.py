@@ -1609,12 +1609,10 @@ def _compare_np(out, ref, tol: Tol) -> Tuple[float, float, float]:
 
 
 def _bn_reference(x_ref, gamma, beta, mean, var, eps: float):
-    """``(x - mean) / sqrt(var + eps) * gamma + beta`` per channel of an NCHW
-    ``x_ref`` (``mean``/``var``/``gamma``/``beta`` are length-C)."""
-    per_c = lambda a: np.asarray(a, dtype=np.float64)[None, :, None, None]  # noqa: E731
-    return (x_ref - per_c(mean)) / np.sqrt(per_c(var) + eps) * per_c(gamma) + per_c(
-        beta
-    )
+    """Per-channel batchnorm of an NCHW ``x_ref`` (see the shared reference)."""
+    from rocke.numeric.references import batchnorm2d_reference
+
+    return batchnorm2d_reference(x_ref, gamma, beta, eps, mean=mean, var=var)
 
 
 def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResult:
