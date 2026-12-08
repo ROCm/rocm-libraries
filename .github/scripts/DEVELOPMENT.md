@@ -81,7 +81,7 @@ from the standard library plus the packages above.
 
 | Workflow file | Script(s) invoked |
 |---|---|
-| `pr-merge-sync-patches.yml` | `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py` |
+| `pr-merge-sync-patches.yml` | `pr_merge_sync_push_range.py`, `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py` |
 | `pr-merge-sync-patches-manual.yml` | `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py` |
 | `component-ci.yml` | `component_ci.py` |
 | `hipdnn-superbuild-ci.yml` | `check_wheel_freshness.py` |
@@ -177,11 +177,13 @@ Add a lightweight job to `pre-commit.yml` or a new `scripts-unit-tests.yml`:
 
 ### Mirror Sync — push ranges, PR detection, and patch application
 
-`pr_merge_sync_push_range.py` drives the automatic `develop` workflow. It
-enumerates every first-parent commit in the pushed range, resolves each commit
-to its merged PR, and synchronizes affected auto-push subtrees oldest-first.
-`pr_detect_changed_subtrees.py` and `pr_merge_sync_patches.py` remain the
-single-PR detection and application entry points used by the manual workflow.
+`pr_merge_sync_push_range.py` drives the automatic `develop` workflow. It finds
+the nearest successful mirror checkpoint on local first-parent history, then
+resolves and synchronizes every later commit oldest-first. The automatic search
+checks at most 100 source commits and fails instead of guessing when no
+checkpoint exists or the push rewrites history. `pr_detect_changed_subtrees.py`
+and `pr_merge_sync_patches.py` remain the single-PR detection and application
+entry points used by the manual workflow.
 
 **Never test changes to these scripts by merging to `develop`** — use the
 approaches below.

@@ -59,18 +59,19 @@ jobs:
           git config user.name "assistant-librarian[bot]"
           git config user.email "assistant-librarian[bot]@users.noreply.github.com"
 
-      - name: Synchronize every merged PR in the push
+      - name: Synchronize source commits since the last mirror checkpoint
         env:
           ACTIONS_TOKEN: ${{ github.token }}
           AFTER_SHA: ${{ github.event.after }}
           BEFORE_SHA: ${{ github.event.before }}
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
-          GITHUB_WORKFLOW_FILE: pr-merge-sync-patches.yml
           REPOSITORY: ${{ github.repository }}
         run: |
           python .github/scripts/pr_merge_sync_push_range.py \
             --repo "$REPOSITORY" \
             --before "$BEFORE_SHA" \
             --after "$AFTER_SHA" \
+            --resume-workflow "pr-merge-sync-patches.yml" \
+            --branch "$GITHUB_REF_NAME" \
             --config ".github/repos-config.json" \
             --debug

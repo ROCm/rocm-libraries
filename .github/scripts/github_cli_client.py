@@ -47,7 +47,7 @@ import os
 import requests
 import time
 import logging
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
@@ -343,21 +343,30 @@ class GitHubCLIClient:
             url, f"Failed to fetch pull requests for commit {commit_sha} in {repo}"
         )
 
-    def get_successful_workflow_runs(
-        self, repo: str, workflow: str, branch: str
-    ) -> List[dict]:
-        """Return recent successful push runs for a workflow and branch."""
+    def has_successful_workflow_run(
+        self, repo: str, workflow: str, branch: str, head_sha: str
+    ) -> bool:
+        """Return whether a source SHA has a successful push run."""
         workflow_path = quote(workflow, safe="")
-        branch_name = quote(branch, safe="")
+        query = urlencode(
+            {
+                "branch": branch,
+                "event": "push",
+                "status": "success",
+                "head_sha": head_sha,
+                "per_page": 1,
+            }
+        )
         url = (
             f"{self.api_url}/repos/{repo}/actions/workflows/{workflow_path}/runs"
-            f"?branch={branch_name}&event=push&status=success&per_page=100"
+            f"?{query}"
         )
         logger.debug(f"Request URL: {url}")
         data = self._get_json(
-            url, f"Failed to fetch successful {workflow} runs for {branch} in {repo}"
+            url,
+            f"Failed to check successful {workflow} run for {head_sha} in {repo}",
         )
-        return data.get("workflow_runs", [])
+        return bool(data.get("workflow_runs"))
 
     def get_squash_merge_commit(self, repo: str, pr_number: int) -> Optional[str]:
         """Get the squash merge commit SHA of a merged pull request."""

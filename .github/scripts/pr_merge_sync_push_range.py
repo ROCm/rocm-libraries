@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize every merged pull request in one develop push, oldest first."""
+"""Synchronize source commits since the latest successful mirror checkpoint."""
 
 import argparse
 import logging
@@ -16,6 +16,7 @@ from repo_config_model import RepoEntry
 
 logger = logging.getLogger(__name__)
 _ZERO_SHA = "0" * 40
+_CHECKPOINT_SEARCH_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -30,14 +31,32 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
         description="Synchronize all merged pull requests in a pushed commit range."
     )
     parser.add_argument("--repo", required=True, help="Full repository name")
-    parser.add_argument("--before", required=True, help="Push event's before SHA")
-    parser.add_argument("--after", required=True, help="Push event's after SHA")
+    parser.add_argument("--before", required=True, help="Range or event before SHA")
+    parser.add_argument("--after", required=True, help="Range or event after SHA")
     parser.add_argument(
         "--config", default=".github/repos-config.json", help="Repository config path"
     )
+    parser.add_argument(
+        "--resume-workflow",
+        help="Workflow file whose successful runs define mirror checkpoints",
+    )
+    parser.add_argument(
+        "--branch", help="Branch used to query checkpoint workflow runs"
+    )
+    parser.add_argument(
+        "--checkpoint-search-limit",
+        type=int,
+        default=_CHECKPOINT_SEARCH_LIMIT,
+        help="Maximum first-parent commits to check for a successful run",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--debug", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if bool(args.resume_workflow) != bool(args.branch):
+        parser.error("--resume-workflow and --branch must be provided together")
+    if args.checkpoint_search_limit < 1:
+        parser.error("--checkpoint-search-limit must be positive")
+    return args
 
 
 def _run_git(args: List[str]) -> str:
@@ -47,43 +66,34 @@ def _run_git(args: List[str]) -> str:
     return result.stdout.strip()
 
 
-def _is_ancestor(ancestor_sha: str, descendant_sha: str) -> bool:
-    result = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ancestor_sha, descendant_sha],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode not in {0, 1}:
-        raise RuntimeError(
-            "Git command failed: git merge-base --is-ancestor "
-            f"{ancestor_sha} {descendant_sha}\n{result.stderr}"
-        )
-    return result.returncode == 0
-
-
-def find_last_successful_sha(
+def find_latest_mirror_checkpoint_source_sha(
     client: GitHubCLIClient,
     repo: str,
     workflow: str,
     branch: str,
-    current_run_id: int,
-    after_sha: str,
+    event_before_sha: str,
+    *,
+    search_limit: int = _CHECKPOINT_SEARCH_LIMIT,
 ) -> str:
-    """Return the newest successful workflow head ancestral to this push."""
-    runs = client.get_successful_workflow_runs(repo, workflow, branch)
-    for run in runs:
-        if run.get("id") == current_run_id:
-            continue
-        candidate = run.get("head_sha")
-        if candidate and _is_ancestor(candidate, after_sha):
-            logger.info(
-                f"Resuming after successful run {run.get('id')} at {candidate[:7]}"
-            )
+    """Find the nearest successful checkpoint on local first-parent history."""
+    output = _run_git(
+        [
+            "rev-list",
+            "--first-parent",
+            f"--max-count={search_limit}",
+            event_before_sha,
+        ]
+    )
+    candidates = output.splitlines() if output else []
+    for candidate in candidates:
+        if client.has_successful_workflow_run(repo, workflow, branch, candidate):
+            logger.info(f"Resuming after mirror checkpoint {candidate[:7]}")
             return candidate
+    oldest = candidates[-1][:7] if candidates else "none"
     raise RuntimeError(
-        f"No successful {workflow} run on {branch} is an ancestor of {after_sha}; "
-        "refusing to use the push event's incomplete range"
+        f"No successful {workflow} checkpoint found in {len(candidates)} "
+        f"first-parent commits through {oldest}; refusing to use the push "
+        "event's incomplete range"
     )
 
 
@@ -182,34 +192,48 @@ def sync_push_range(
         )
 
 
-def sync_push_event(
+def sync_from_mirror_checkpoint(
     mirror_client: GitHubCLIClient,
     actions_client: GitHubCLIClient,
     config: List[RepoEntry],
     repo: str,
     workflow: str,
     branch: str,
-    current_run_id: int,
-    event_before_sha: str,
-    after_sha: str,
+    event_before_source_sha: str,
+    event_after_source_sha: str,
     *,
+    search_limit: int = _CHECKPOINT_SEARCH_LIMIT,
     dry_run: bool = False,
 ) -> None:
-    """Resume after the last successful run, recovering replaced pending pushes."""
-    before_sha = find_last_successful_sha(
-        actions_client, repo, workflow, branch, current_run_id, after_sha
+    """Recover replaced push events from the latest mirror checkpoint."""
+    _run_git(
+        [
+            "merge-base",
+            "--is-ancestor",
+            event_before_source_sha,
+            event_after_source_sha,
+        ]
     )
-    if before_sha != event_before_sha:
+    checkpoint_source_sha = find_latest_mirror_checkpoint_source_sha(
+        actions_client,
+        repo,
+        workflow,
+        branch,
+        event_before_source_sha,
+        search_limit=search_limit,
+    )
+    if checkpoint_source_sha != event_before_source_sha:
         logger.info(
-            f"Expanding event range {event_before_sha[:7]}..{after_sha[:7]} to "
-            f"{before_sha[:7]}..{after_sha[:7]}"
+            f"Expanding event range {event_before_source_sha[:7]}.."
+            f"{event_after_source_sha[:7]} to {checkpoint_source_sha[:7]}.."
+            f"{event_after_source_sha[:7]}"
         )
     sync_push_range(
         mirror_client,
         config,
         repo,
-        before_sha,
-        after_sha,
+        checkpoint_source_sha,
+        event_after_source_sha,
         dry_run=dry_run,
     )
 
@@ -219,26 +243,22 @@ def main(argv: Optional[List[str]] = None) -> None:
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
     mirror_client = GitHubCLIClient()
     config = load_repo_config(args.config)
-    workflow = os.getenv("GITHUB_WORKFLOW_FILE")
-    if workflow:
+    if args.resume_workflow:
         actions_token = os.getenv("ACTIONS_TOKEN")
-        branch = os.getenv("GITHUB_REF_NAME")
-        run_id = os.getenv("GITHUB_RUN_ID")
-        if not actions_token or not branch or not run_id:
+        if not actions_token:
             raise RuntimeError(
-                "ACTIONS_TOKEN, GITHUB_REF_NAME, and GITHUB_RUN_ID are required "
-                "when GITHUB_WORKFLOW_FILE is set"
+                "ACTIONS_TOKEN is required when --resume-workflow is set"
             )
-        sync_push_event(
+        sync_from_mirror_checkpoint(
             mirror_client,
             GitHubCLIClient(token=actions_token),
             config,
             args.repo,
-            workflow,
-            branch,
-            int(run_id),
+            args.resume_workflow,
+            args.branch,
             args.before,
             args.after,
+            search_limit=args.checkpoint_search_limit,
             dry_run=args.dry_run,
         )
         return

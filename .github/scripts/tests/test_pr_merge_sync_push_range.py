@@ -64,92 +64,139 @@ class ListPushCommitsTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "New-branch push"):
             sut.list_push_commits("0" * 40, self.commits[-1])
 
+    def test_recovers_replaced_pending_commit_oldest_first(self):
+        event_before = self.commits[0]
+        event_after = self.commits[1]
+        actions_client = MagicMock()
+        actions_client.has_successful_workflow_run.side_effect = (
+            lambda repo, workflow, branch, sha: sha == self.before
+        )
+        mirror_client = MagicMock()
+        mirror_client.get_pull_requests_for_commit.side_effect = lambda repo, sha: [
+            {
+                "number": 101 if sha == self.commits[0] else 102,
+                "merged_at": "2026-01-01",
+                "merge_commit_sha": sha,
+            }
+        ]
+        mirror_client.get_changed_files.side_effect = lambda repo, pr: [
+            f"projects/composablekernel/include/{pr}.hpp"
+        ]
+        config = [make_entry("composablekernel")]
+        with patch.object(
+            sut, "_run_git", wraps=lambda args: git(self.repo, *args)
+        ), patch.object(sut, "sync_pull_request") as sync:
+            sut.sync_from_mirror_checkpoint(
+                mirror_client,
+                actions_client,
+                config,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                event_before,
+                event_after,
+            )
+        self.assertEqual(
+            [
+                invocation.kwargs["expected_merge_sha"]
+                for invocation in sync.call_args_list
+            ],
+            self.commits,
+        )
+
+    def test_rejects_force_push_before_checkpoint_search(self):
+        actions_client = MagicMock()
+        with patch.object(
+            sut,
+            "_run_git",
+            side_effect=RuntimeError(
+                "Git command failed: git merge-base --is-ancestor"
+            ),
+        ), patch.object(sut, "sync_push_range") as sync:
+            with self.assertRaisesRegex(RuntimeError, "merge-base --is-ancestor"):
+                sut.sync_from_mirror_checkpoint(
+                    MagicMock(),
+                    actions_client,
+                    [],
+                    "ROCm/rocm-libraries",
+                    "pr-merge-sync-patches.yml",
+                    "develop",
+                    self.commits[-1],
+                    self.before,
+                )
+        actions_client.has_successful_workflow_run.assert_not_called()
+        sync.assert_not_called()
+
 
 class SuccessfulWorkflowRunsClientTest(unittest.TestCase):
-    def test_requests_only_successful_push_runs_for_the_branch(self):
+    def test_queries_one_exact_source_sha(self):
         client = sut.GitHubCLIClient(token="token")
         with patch.object(
             client,
             "_get_json",
-            return_value={"workflow_runs": [{"id": 12, "head_sha": "a" * 40}]},
+            return_value={"workflow_runs": [{"id": 12}]},
         ) as get_json:
-            runs = client.get_successful_workflow_runs(
-                "ROCm/rocm-libraries", "pr-merge-sync-patches.yml", "develop"
+            found = client.has_successful_workflow_run(
+                "ROCm/rocm-libraries",
+                ".github/workflows/pr merge.yml",
+                "users/name/a&b",
+                "a" * 40,
             )
-        self.assertEqual(runs, [{"id": 12, "head_sha": "a" * 40}])
-        url = get_json.call_args.args[0]
-        self.assertIn("branch=develop", url)
-        self.assertIn("event=push", url)
-        self.assertIn("status=success", url)
+        self.assertTrue(found)
+        self.assertEqual(
+            get_json.call_args.args[0],
+            "https://api.github.com/repos/ROCm/rocm-libraries/actions/workflows/"
+            ".github%2Fworkflows%2Fpr%20merge.yml/runs?"
+            "branch=users%2Fname%2Fa%26b&event=push&status=success&"
+            f"head_sha={'a' * 40}&per_page=1",
+        )
 
 
-class FindLastSuccessfulShaTest(unittest.TestCase):
-    AFTER = "e" * 40
-    CHECKPOINT = "a" * 40
+class FindMirrorCheckpointTest(unittest.TestCase):
+    CANDIDATES = ["c" * 40, "b" * 40, "a" * 40]
 
-    def test_uses_newest_ancestral_success_and_excludes_current_run(self):
+    def test_selects_nearest_successful_first_parent(self):
         client = MagicMock()
-        client.get_successful_workflow_runs.return_value = [
-            {"id": 400, "head_sha": "d" * 40},
-            {"id": 399, "head_sha": "c" * 40},
-            {"id": 398, "head_sha": self.CHECKPOINT},
-        ]
-        with patch.object(sut, "_is_ancestor", side_effect=[False, True]) as check:
-            result = sut.find_last_successful_sha(
+        client.has_successful_workflow_run.side_effect = [False, True]
+        with patch.object(
+            sut, "_run_git", return_value="\n".join(self.CANDIDATES)
+        ) as run_git:
+            result = sut.find_latest_mirror_checkpoint_source_sha(
                 client,
                 "ROCm/rocm-libraries",
                 "pr-merge-sync-patches.yml",
                 "develop",
-                400,
-                self.AFTER,
+                self.CANDIDATES[0],
             )
-        self.assertEqual(result, self.CHECKPOINT)
-        self.assertEqual(
-            check.call_args_list,
-            [call("c" * 40, self.AFTER), call(self.CHECKPOINT, self.AFTER)],
+        self.assertEqual(result, self.CANDIDATES[1])
+        run_git.assert_called_once_with(
+            [
+                "rev-list",
+                "--first-parent",
+                "--max-count=100",
+                self.CANDIDATES[0],
+            ]
         )
+        self.assertEqual(client.has_successful_workflow_run.call_count, 2)
 
-    def test_fails_without_a_successful_ancestral_checkpoint(self):
+    def test_exhaustion_fails_without_synchronizing(self):
         client = MagicMock()
-        client.get_successful_workflow_runs.return_value = [
-            {"id": 399, "head_sha": "c" * 40}
-        ]
-        with patch.object(sut, "_is_ancestor", return_value=False):
-            with self.assertRaisesRegex(RuntimeError, "refusing to use"):
-                sut.find_last_successful_sha(
+        client.has_successful_workflow_run.return_value = False
+        with patch.object(
+            sut, "_run_git", return_value="\n".join(self.CANDIDATES)
+        ), patch.object(sut, "sync_push_range") as sync:
+            with self.assertRaisesRegex(RuntimeError, "No successful"):
+                sut.sync_from_mirror_checkpoint(
+                    MagicMock(),
                     client,
+                    [],
                     "ROCm/rocm-libraries",
                     "pr-merge-sync-patches.yml",
                     "develop",
-                    400,
-                    self.AFTER,
+                    self.CANDIDATES[0],
+                    "d" * 40,
                 )
-
-    def test_replaced_pending_range_resumes_from_last_success(self):
-        mirror_client = MagicMock()
-        actions_client = MagicMock()
-        with patch.object(
-            sut, "find_last_successful_sha", return_value=self.CHECKPOINT
-        ), patch.object(sut, "sync_push_range") as sync:
-            sut.sync_push_event(
-                mirror_client,
-                actions_client,
-                [],
-                "ROCm/rocm-libraries",
-                "pr-merge-sync-patches.yml",
-                "develop",
-                400,
-                "d" * 40,
-                self.AFTER,
-            )
-        sync.assert_called_once_with(
-            mirror_client,
-            [],
-            "ROCm/rocm-libraries",
-            self.CHECKPOINT,
-            self.AFTER,
-            dry_run=False,
-        )
+        sync.assert_not_called()
 
 
 class ResolvePullRequestTest(unittest.TestCase):
