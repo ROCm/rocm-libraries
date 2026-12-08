@@ -5,6 +5,7 @@
 
 #include <hip/hip_runtime.h>
 #include <hipdnn_plugin_sdk/PluginApi.h>
+#include <memory>
 
 extern "C" {
 
@@ -59,3 +60,15 @@ hipdnnPluginStatus_t
                                          uint32_t numDeviceBuffers);
 
 } // extern "C"
+
+namespace hipblaslt_plugin
+{
+class HipblasltContainer;
+
+// Builds the container that every live plugin handle shares.
+using ContainerFactory = std::shared_ptr<HipblasltContainer> (*)();
+
+// Replaces how hipdnnEnginePluginCreateImpl builds the shared container, so a test can make
+// creation fail. Pass nullptr to restore the default. Not for production use.
+void setContainerFactoryForTesting(ContainerFactory factory);
+} // namespace hipblaslt_plugin

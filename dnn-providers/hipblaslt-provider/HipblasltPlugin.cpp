@@ -33,9 +33,34 @@ using namespace hipblaslt_plugin;
 // NOLINTNEXTLINE
 thread_local char PluginLastErrorManager::s_lastError[HIPDNN_PLUGIN_ERROR_STRING_MAX_LENGTH] = "";
 
-// Shared by every live plugin handle; the mutex guards every read and write of the weak pointer.
+// Shared by every live plugin handle; the mutex guards every read and write of the weak pointer
+// and of the factory.
 static std::weak_ptr<HipblasltContainer> hipblasltContainerLifecyclePtr;
 static std::mutex hipblasltContainerMutex;
+static ContainerFactory hipblasltContainerFactory = nullptr;
+
+namespace hipblaslt_plugin
+{
+void setContainerFactoryForTesting(ContainerFactory factory)
+{
+    const std::lock_guard<std::mutex> lock(hipblasltContainerMutex);
+    hipblasltContainerFactory = factory;
+}
+} // namespace hipblaslt_plugin
+
+namespace
+{
+// Owns a handle that Create has made but not yet given to the caller. The teardown cannot
+// throw: a hipBLASLt failure is ignored because the caller never saw the handle.
+struct UnpublishedHandleDeleter
+{
+    void operator()(HipdnnEnginePluginHandle* handle) const noexcept
+    {
+        static_cast<void>(hipblasLtDestroy(handle->hipblasltHandle));
+        delete handle;
+    }
+};
+} // namespace
 
 extern "C" {
 
@@ -168,25 +193,28 @@ hipdnnPluginStatus_t hipdnnEnginePluginCreateImpl(hipdnnEnginePluginHandle_t* ha
         *handle = nullptr;
 
         // Do everything that can throw before the handle exists and publish it last, so a
-        // failure never leaves the caller (or this function) holding a live handle.
+        // failure never leaves the caller holding a live handle.
         std::shared_ptr<HipblasltContainer> hipblasltContainerPtr;
         {
             const std::lock_guard<std::mutex> lock(hipblasltContainerMutex);
             hipblasltContainerPtr = hipblasltContainerLifecyclePtr.lock();
             if(hipblasltContainerPtr == nullptr)
             {
-                hipblasltContainerPtr = std::make_shared<HipblasltContainer>();
+                hipblasltContainerPtr = hipblasltContainerFactory != nullptr
+                                            ? hipblasltContainerFactory()
+                                            : std::make_shared<HipblasltContainer>();
                 hipblasltContainerLifecyclePtr = hipblasltContainerPtr;
             }
         }
 
-        hipdnnEnginePluginHandle_t newHandle = nullptr;
+        hipdnnEnginePluginHandle_t createdHandle = nullptr;
         // Cleans up after itself when it throws.
-        hipblaslt_plugin::HipblasltHandleFactory::createHipblasltHandle(&newHandle);
-        newHandle->hipblasltContainer = std::move(hipblasltContainerPtr);
+        hipblaslt_plugin::HipblasltHandleFactory::createHipblasltHandle(&createdHandle);
+        std::unique_ptr<HipdnnEnginePluginHandle, UnpublishedHandleDeleter> owner(createdHandle);
+        owner->hipblasltContainer = std::move(hipblasltContainerPtr);
 
-        LOG_API_SUCCESS(apiName, "createdHandle=" << static_cast<void*>(newHandle));
-        *handle = newHandle;
+        LOG_API_SUCCESS(apiName, "createdHandle=" << static_cast<void*>(owner.get()));
+        *handle = owner.release();
     });
 }
 

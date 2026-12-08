@@ -13,7 +13,10 @@
 #include <hipdnn_plugin_sdk/PluginGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <memory>
+#include <stdexcept>
 
+#include "HipblasltContainer.hpp"
 #include "HipdnnEnginePluginExecutionContext.hpp"
 #include "HipdnnEnginePluginHandle.hpp"
 #include "TestWorkarounds.hpp"
@@ -452,16 +455,42 @@ public:
 
     int deallocations = 0;
 };
+
+std::shared_ptr<hipblaslt_plugin::HipblasltContainer> throwingContainerFactory()
+{
+    throw std::runtime_error("container creation failed");
+}
+
+// Restores the default container factory when a test ends, whatever the outcome.
+class ScopedContainerFactory
+{
+public:
+    explicit ScopedContainerFactory(hipblaslt_plugin::ContainerFactory factory)
+    {
+        hipblaslt_plugin::setContainerFactoryForTesting(factory);
+    }
+
+    ~ScopedContainerFactory()
+    {
+        hipblaslt_plugin::setContainerFactoryForTesting(nullptr);
+    }
+
+    ScopedContainerFactory(const ScopedContainerFactory&) = delete;
+    ScopedContainerFactory& operator=(const ScopedContainerFactory&) = delete;
+};
 } // namespace
 
-TEST(TestGpuHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFails)
+TEST(TestHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFails)
 {
-    SKIP_IF_NO_DEVICES();
-    hipdnnEnginePluginHandle_t handle = nullptr;
-    ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+    // A handle with no hipBLASLt handle makes hipBLASLt reject the destroy, so the plugin's
+    // destroy reports failure. No device is needed.
+    auto* handle = new HipdnnEnginePluginHandle();
+    CountingAllocator allocator;
+    handle->hipblasltContainer = std::make_shared<hipblaslt_plugin::HipblasltContainer>();
+    const std::weak_ptr<hipblaslt_plugin::HipblasltContainer> container
+        = handle->hipblasltContainer;
 
     // Park a buffer in the handle, as creating engine details does.
-    CountingAllocator allocator;
     {
         flatbuffers::FlatBufferBuilder builder(64, &allocator);
         builder.Finish(builder.CreateString("engine details"));
@@ -471,15 +500,20 @@ TEST(TestGpuHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFail
     }
     allocator.deallocations = 0;
 
-    // hipblasLtDestroy rejects a null handle, which makes the plugin's destroy report failure.
-    // The test releases the real library handle itself.
-    hipblasLtHandle_t libraryHandle = handle->hipblasltHandle;
-    handle->hipblasltHandle = nullptr;
-
     EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
 
-    // The plugin handle, and with it the parked buffer, is released despite the failure.
+    // The plugin handle is released despite the failure: its parked buffer is freed and it no
+    // longer holds the shared container.
     EXPECT_EQ(allocator.deallocations, 1);
+    EXPECT_TRUE(container.expired());
+}
 
-    EXPECT_EQ(hipblasLtDestroy(libraryHandle), HIPBLAS_STATUS_SUCCESS);
+TEST(TestHipblasltEnginePluginApi, CreateReturnsNullHandleWhenContainerCreationFails)
+{
+    const ScopedContainerFactory scopedFactory(&throwingContainerFactory);
+
+    // A non-null value shows that Create overwrites the output on failure.
+    auto handle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0x1234);
+    EXPECT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    EXPECT_EQ(handle, nullptr);
 }
