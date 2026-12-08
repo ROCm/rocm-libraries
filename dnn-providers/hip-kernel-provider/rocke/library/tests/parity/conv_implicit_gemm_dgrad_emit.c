@@ -139,7 +139,8 @@ static int make_cfg_split_k_cshuffle(int idx, rocke_dgrad_conv_spec_t* spec, con
 }
 
 /* The register-prefetch uniform-K loop, the patch dgrad's XCD-grouped tile
- * order and patch split-K with the cshuffle epilogue (configs 71-77). Keep in
+ * order and patch split-K with the cshuffle epilogue (configs 71-77; 74, 75,
+ * 76 and 77 are rejected by both engines). Keep in
  * lockstep with _ukd_patch_knob_spec() in conv_implicit_gemm_dgrad_emit.py. */
 static int make_cfg_ukd_patch_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {

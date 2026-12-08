@@ -1404,7 +1404,7 @@ def _split_k_cshuffle_spec(idx: int):
 #       uniform_k_decode + prefetch_global_regs
 #   73: patch (config 34) with chiplet_swizzle
 #   74: patch (config 34, C=4: even channels for the packed atomic pairs)
-#       with split_k=2
+#       with split_k=2 and the cshuffle epilogue: rejected by both engines
 #   75: prefetch_global_regs without uniform_k_decode: rejected by both engines
 #   76: patch with split_k=2 and the default epilogue: rejected by both engines
 #   77: chiplet_swizzle without patch: rejected by both engines
