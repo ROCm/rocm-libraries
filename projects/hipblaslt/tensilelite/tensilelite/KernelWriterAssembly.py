@@ -12680,8 +12680,9 @@ class KernelWriterAssembly(KernelWriter):
     tileWmmas[t] holds the WMMAs of tile t in their accumulation order. Part p of
     every tile is emitted before part p + 1 of any tile, so each accumulator still
     sees its parts in the same order while two consecutive WMMAs always write
-    different accumulators, also across mfmaIter calls (the last WMMA of a call
-    belongs to the last tile and the first one of the next call to the first).
+    different accumulators, also between consecutive groups and mfmaIter calls (the
+    last WMMA of a group belongs to its last tile and the first one of the next
+    group to that group's first tile).
     """
     assert len(tileWmmas) > 1, "part-major order needs at least two accumulators"
     numParts = len(tileWmmas[0])
@@ -13675,7 +13676,16 @@ class KernelWriterAssembly(KernelWriter):
             prevAccIdx = accIdx
 
       if f32xTileWmmas:
-        imod.add(self._emitF32XWmmaPartMajor(f32xTileWmmas))
+        # Part-major per outer index: the inner tiles of one outer index share that
+        # operand, so all parts that read it are issued together and the conversion of
+        # the next outer operand overlaps the whole group. A group needs two or more
+        # tiles to keep consecutive WMMAs on different accumulators; with a single
+        # inner tile the whole call is one group.
+        tilesPerGroup = idxInner_stop - idxInner_start
+        if tilesPerGroup < 2:
+          tilesPerGroup = len(f32xTileWmmas)
+        for groupStart in range(0, len(f32xTileWmmas), tilesPerGroup):
+          imod.add(self._emitF32XWmmaPartMajor(f32xTileWmmas[groupStart:groupStart + tilesPerGroup]))
 
       if kernel["ExpertSchedulingMode"] > 0:
         imod.add(SWaitAlu(va_vdst=0, comment="wait for the current iter's writes to complete"))
