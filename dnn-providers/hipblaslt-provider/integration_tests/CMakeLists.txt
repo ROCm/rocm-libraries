@@ -15,10 +15,13 @@ endif()
 add_executable(
     hipblaslt_plugin_integration_tests
     main.cpp
+    IntegrationGpuMatmulApplicability.cpp
+    IntegrationGpuMatmulConcurrency.cpp
     $<$<BOOL:${HIPBLASLTPROVIDER_ENABLE_MX_GEMM}>:IntegrationGpuMxMatmulUnsupported.cpp>
 )
 
 target_compile_options(hipblaslt_plugin_integration_tests PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+target_include_directories(hipblaslt_plugin_integration_tests PRIVATE ${PROJECT_SOURCE_DIR})
 
 # To use the build tree plugin, we use the path relative to the test binary instead of the installed
 # libhipdnn_backend.so HIPDNN_PLUGIN_ENGINE_SUBDIR is provided by the sdk

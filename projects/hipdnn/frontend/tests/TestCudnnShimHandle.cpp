@@ -75,6 +75,13 @@ TEST_F(TestCudnnShimHandle, DestroyForwards)
     EXPECT_EQ(cudnnDestroy(fakeHandle), CUDNN_STATUS_SUCCESS);
 }
 
+TEST_F(TestCudnnShimHandle, DestroyRejectsNullWithoutReachingBackend)
+{
+    EXPECT_CALL(*_mockBackend, destroy(_)).Times(0);
+
+    EXPECT_EQ(cudnnDestroy(nullptr), CUDNN_STATUS_BAD_PARAM);
+}
+
 TEST_F(TestCudnnShimHandle, SetStreamForwards)
 {
     auto fakeHandle = reinterpret_cast<cudnnHandle_t>(0x3456);
@@ -156,7 +163,7 @@ TEST_F(TestCudnnShimHandle, CreateCudnnHandleReturnsManagedHandleAndDestroysOnSc
     EXPECT_CALL(*_mockBackend, destroy(fakeHandle)).WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
     {
-        auto handle = create_cudnn_handle();
+        const auto handle = create_cudnn_handle();
         ASSERT_NE(handle, nullptr);
         EXPECT_EQ(*handle, fakeHandle);
     }

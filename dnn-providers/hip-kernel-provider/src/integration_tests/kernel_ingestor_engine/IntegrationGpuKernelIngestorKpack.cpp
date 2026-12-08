@@ -28,6 +28,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "IngestorIntegrationSupport.hpp"
 #include "ScopedPluginLogCapture.hpp"
 
 using namespace hipdnn_frontend;
@@ -98,12 +99,12 @@ std::shared_ptr<Graph> buildPointwiseAddGraph()
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    auto a = makeScalarTensor(1, "A");
-    auto b = makeScalarTensor(2, "B");
+    const auto a = makeScalarTensor(1, "A");
+    const auto b = makeScalarTensor(2, "B");
 
     PointwiseAttributes attrs;
     attrs.set_name("packed_pointwise").set_mode(PointwiseMode::ADD);
-    auto c = graph->pointwise(a, b, attrs);
+    const auto c = graph->pointwise(a, b, attrs);
     c->set_uid(3).set_name("C").set_output(true).set_data_type(DataType::FLOAT);
 
     return graph;
@@ -234,64 +235,6 @@ std::string recoverAbandonedBackups(const std::vector<std::filesystem::path>& ar
     return {};
 }
 
-/// Drops the provider's resident kpack modules, so the next dispatch re-reads its
-/// archive from disk.
-///
-/// The module cache is process-lifetime by design -- one hipModule_t per
-/// (archive, toc_key, arch), deliberately outliving every Container. That is correct
-/// for the product and fatal for ...SurvivesABrokenArchive: if any earlier case has
-/// already executed the packaged kernel, a resident module serves the plan, nothing
-/// reads the corrupt bytes, and the diagnostics this suite asserts on never fire.
-///
-/// Reached by dlsym rather than a direct call because this binary links only the SDKs;
-/// the provider arrives via dlopen. Same route as
-/// IntegrationGpuKernelIngestorDirectAbi.SelfRegistersAllEngineIds, except that this
-/// takes the RTLD_NOLOAD form: the harness has already loaded the plugin, and the point
-/// is to reach the statics in THAT copy. openLibrary() would refcount the same image
-/// rather than produce a second one, but asking for a load at all would misstate the
-/// intent -- if the plugin is somehow not resident, resetting a freshly loaded copy's
-/// empty caches would be a silent no-op rather than the error it should be.
-///
-/// Returns a description of the failure, or an empty string.
-std::string resetProviderModuleCaches()
-{
-    const std::filesystem::path pluginTarget(PLUGIN_PATH);
-    const auto pluginFile = hipdnn_data_sdk::utilities::LIB_PREFIX
-                            + pluginTarget.filename().string()
-                            + hipdnn_data_sdk::utilities::SHARED_LIB_EXT;
-    const auto pluginPath = std::filesystem::weakly_canonical(
-        getCurrentExecutableDirectory() / pluginTarget.parent_path() / pluginFile);
-
-    // RTLD_NOLOAD: returns null rather than throwing when the image is not already
-    // resident, unlike openLibrary().
-    auto* library = hipdnn_data_sdk::utilities::openLoadedLibrary(pluginPath);
-    if(library == nullptr)
-    {
-        return "the provider at " + pluginPath.string()
-               + " is not loaded, so there are no resident modules to reset";
-    }
-
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    auto* reset = reinterpret_cast<void (*)()>(hipdnn_data_sdk::utilities::getSymbol(
-        library, "hipdnnEnginePluginResetKpackModuleCacheForTesting"));
-    if(reset == nullptr)
-    {
-        // Balances the RTLD_NOLOAD reference taken above before bailing out.
-        hipdnn_data_sdk::utilities::closeLibrary(library);
-        return "the provider at " + pluginPath.string()
-               + " exports no hipdnnEnginePluginResetKpackModuleCacheForTesting; it was "
-                 "built without HIPDNN_ENABLE_KERNEL_INGESTOR, or the test-only reset "
-                 "hook was removed";
-    }
-
-    reset();
-
-    // Drops only the reference this call took. The harness holds its own, so the plugin
-    // stays loaded and the statics just reset are the ones the next dispatch will use.
-    hipdnn_data_sdk::utilities::closeLibrary(library);
-    return {};
-}
-
 } // namespace
 
 class IntegrationGpuKernelIngestorKpack
@@ -312,8 +255,8 @@ protected:
             GTEST_SKIP() << "packaged artifact absent -- packaging did not run. Looked for "
                             "*.kpack under "
                          << packagedDescriptorRoot()
-                         << ". Configure with -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON and a hipcc "
-                            "the packaging rule can find.";
+                         << ". Configure with -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON and a HIP "
+                            "compiler the packaging rule can find.";
         }
 
         // "Something was packed" is not "something was packed for THIS device". The
@@ -359,7 +302,7 @@ protected:
                           hipdnn_test_sdk::utilities::GraphTensorBundle& bundle,
                           unsigned int seed) override
     {
-        for(auto& tensorPair : bundle.tensors)
+        for(const auto& tensorPair : bundle.tensors)
         {
             bundle.randomizeTensor(tensorPair.first,
                                    DEFAULT_MIN,
@@ -421,7 +364,7 @@ protected:
         _stream = selectedStream;
         ASSERT_EQ(hipdnnSetStream(_handle, _stream), HIPDNN_STATUS_SUCCESS);
 
-        auto graph = buildPointwiseAddGraph();
+        const auto graph = buildPointwiseAddGraph();
         ASSERT_NO_FATAL_FAILURE(buildAndCompilePacked(*graph));
 
         GraphVerificationContext context(*graph);
@@ -531,7 +474,7 @@ protected:
             // it here means the next case in this binary loads the good archive from
             // disk rather than inheriting this suite's damage. Unconditional, so it runs
             // whether the restore above succeeded or not.
-            EXPECT_EQ(resetProviderModuleCaches(), "");
+            EXPECT_EQ(detail::resetProviderModuleCaches(), "");
             _corrupted = false;
         }
         _backup.reset();
@@ -556,14 +499,14 @@ TEST_F(IntegrationGpuKernelIngestorKpackBroken, SurvivesABrokenArchive)
     // is what forces the packaged engine to actually re-read the damaged archive --
     // without it a module left over from an earlier case serves the plan, no diagnostic
     // is emitted, and every EXPECT below fails for a reason that is not the product's.
-    ASSERT_EQ(resetProviderModuleCaches(), "");
+    ASSERT_EQ(detail::resetProviderModuleCaches(), "");
 
     // No preferred engine here, unlike ExecutesAPackagedKernelOnDevice. Both engines claim
     // this graph, and the point of this case is what happens when one of them is broken:
     // BuildPlanPolicy::ALL below attempts every ranked plan, so the packaged engine reads
     // the corrupt bytes and fails at whatever rank it holds, and the shipped engine is
     // still there to serve. A pin would decide the outcome instead of observing it.
-    auto graph = buildPointwiseAddGraph();
+    const auto graph = buildPointwiseAddGraph();
 
     auto result = graph->build_operation_graph(_handle);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -585,7 +528,7 @@ TEST_F(IntegrationGpuKernelIngestorKpackBroken, SurvivesABrokenArchive)
     // The diagnostics are the deliverable here as much as the fallback is: a failure the
     // engine swallows silently is indistinguishable from one that never happened.
     const ScopedPluginLogCapture capture(this, HIPDNN_SEV_WARN);
-    auto& recorder = capture.recorder();
+    const auto& recorder = capture.recorder();
 
     result = graph->build_plans(BuildPlanPolicy::ALL);
 

@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:RmsNormBwd": [
       {
         "cases": [
           "16_3_8_14_14_ncdhw_1e3bfa",
@@ -37,6 +37,9 @@
             "linux"
           ],
           "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
             "linux"
           ]
         }

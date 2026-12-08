@@ -10,7 +10,7 @@ libamd_comgr backend, launches it via the HIP runtime, and compares the
 output against a torch-free numpy dense-attention reference.
 
 This is the HIP-path analogue of the gfx1151 WMMA numeric tests in
-``library/tests/test_wmma_fmha_fwd_numeric.py`` (which exercise the
+``library/tests/test_wmma_fmha_fwd_v2_numeric.py`` (which exercise the
 LLVM->comgr path). It closes the HIP-path FMHA numeric gate:
 
   * gfx950 / gfx942: ``__builtin_amdgcn_mfma_*`` C++ builtins (wave64).
@@ -21,7 +21,7 @@ is judged within a tolerance (default ``2e-2``, matching the attention parity
 gate), not bit-for-bit.
 
 Must run on a device matching ``--arch`` (e.g. a SLURM cluster with
-``--gres=gpu:gfx950-mi350x:1`` or ``--gres=gpu:gfx1151:1``).
+a GPU gres of the matching gfx target).
 
     PYTHONPATH=python python3 -m builders.common.fmha_fwd_verify_hip \
         --arch gfx950 --seqlen-q 64 --seqlen-k 64 --head-size 64 --heads 4

@@ -26,7 +26,7 @@ points:
    launches it once per group. This is what CK Tile's reference
    path does when ``persistent=False``. Correct, easy to reason
    about, but pays one ``hipModuleLaunchKernel`` round-trip per
-   group (~3-5us on MI300X/MI355X). Acceptable when the per-group
+   group (a few microseconds on gfx942 / gfx950). Acceptable when the per-group
    work is large relative to the launch cost (typical for MoE).
 
    v1 optimisation note (this file): the per-group ``LaunchConfig``,
@@ -73,7 +73,7 @@ changing their input plumbing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, List, Sequence, Tuple
 
 from ...core.ir import KernelDef
@@ -128,7 +128,10 @@ class GroupedGemmSpec(WarpTileBlockSizeMixin):
         self._init_block_size()
 
     def _data_spec(self) -> DataSpec:
-        return mono_data_spec(self.dtype)
+        data = mono_data_spec(self.dtype)
+        if data.dtype_a == "fp64":
+            return replace(data, dtype_acc="fp64")
+        return data
 
     def to_universal_spec(self) -> UniversalGemmSpec:
         return UniversalGemmSpec(
@@ -177,7 +180,7 @@ def build_grouped_gemm(spec: GroupedGemmSpec, arch: str = "gfx950") -> KernelDef
 def grouped_gemm_signature(spec: GroupedGemmSpec):
     from ...helpers.spec import SignatureBuilder
 
-    ptr_dt = spec.dtype if spec.dtype in ("f16", "fp16", "bf16") else "f16"
+    ptr_dt = spec.dtype if spec.dtype in ("f16", "fp16", "bf16", "fp64") else "f16"
     return (
         SignatureBuilder()
         .ptr("A", ptr_dt)
@@ -267,8 +270,8 @@ def build_grouped_gemm_single_launch(
 
     Grid ``(N_tile_max, M_tile_max, num_groups)``: ``block_id_z`` is the group
     index. All ``num_groups`` GEMMs run in **one** ``hipModuleLaunchKernel``,
-    eliminating the per-group HIP launch tax (~3-5us / group on MI300X /
-    MI355X) that the multi-launch :class:`GroupedGemmLauncher` pays.
+    eliminating the per-group HIP launch tax (a few microseconds per group on
+    gfx942 / gfx950) that the multi-launch :class:`GroupedGemmLauncher` pays.
 
     The realised kernel is the **batched** universal-GEMM body
     (``UniversalGemmSpec(batched=True)``): the kernel reads ``block_id_z`` as
@@ -317,7 +320,7 @@ def grouped_gemm_single_launch_signature(spec: GroupedGemmSpec):
     """
     from ...helpers.spec import SignatureBuilder
 
-    ptr_dt = spec.dtype if spec.dtype in ("f16", "fp16", "bf16") else "f16"
+    ptr_dt = spec.dtype if spec.dtype in ("f16", "fp16", "bf16", "fp64") else "f16"
     return (
         SignatureBuilder()
         .ptr("A", ptr_dt)
@@ -345,9 +348,11 @@ class GroupedGemmSingleLaunchRunner:
     ``(M, N, K)``.
     """
 
-    def __init__(self, *, hsaco: bytes, spec: GroupedGemmSpec) -> None:
+    def __init__(
+        self, *, hsaco: bytes, spec: GroupedGemmSpec, arch: str = "gfx950"
+    ) -> None:
         self._spec = spec
-        kernel_name = build_grouped_gemm_single_launch(spec).name
+        kernel_name = build_grouped_gemm_single_launch(spec, arch=arch).name
         self._launcher = KernelLauncher(
             hsaco=hsaco,
             kernel_name=kernel_name,

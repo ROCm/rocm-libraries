@@ -1,0 +1,157 @@
+# The Layernorm backward engine on the kernel ingestor (ALMIOPEN-3066), one of the nine
+# engines that serve the HIP MLOps operations, one per primary operation node. Every kernel
+# is embedded source compiled at plan build, with the graph baked in as compile options, as
+# the retired hand-written HIP_MLOPS_ENGINE did. The bundle ships under
+# descriptors/HipMlops/layernorm_bwd/ with its kernel source in kernels/, and is packed with
+# the kernel ingestor.
+
+engine:
+  name: hipkernel:LayernormBwd
+  sdk_version: "1.4.0"
+  behavior_notes: [runtime_compilation, supports_graph_capture]
+  # No kernel uses atomics, and each cross-workgroup reduction is a later launch in a
+  # fixed order, so a (graph, configuration, device) gives the same bits every run:
+  # TestHipMlopsDeterminism.cpp proves it for every kernel the engine ships.
+  numerical_notes: []
+  # Each scale/bias reduction at each workgroup size is a kernel of its own, addressed by
+  # these knobs. The native scorer ranks the one the launch heuristics choose first.
+  knobs: [parallel, local_size]
+  heuristic: native
+
+# parallel and local_size default to LayernormBwdConfig's own defaults, the one-pass
+# reduction and LayernormBwdParams::MAX_LOCAL_SIZE.
+kmd_fields:
+  - name: operation
+    type: string
+  - name: parallel
+    type: int
+    default_value: 0
+  - name: local_size
+    type: int
+    default_value: 1024
+
+graph_match:
+  shape: shared_shape
+  discriminator: none
+
+kernel_source_kind: embedded_source
+workspace_policy: none
+
+authored_subpath: descriptors/HipMlops/layernorm_bwd
+
+packs:
+  # One program, two or three launches: LayernormBwd, then LayernormBwdScaleBias, or
+  # LayernormBwdScaleBiasParallel and LayernormBwdScaleBiasReduceSum. The handler launches
+  # the entry points after the first by symbol (entryPointKernelDefinition). One kernel per
+  # reduction and workgroup size: parallel 0 runs the one-pass sequence, parallel 1 the
+  # parallel one, whose partial sums need workspace; local_size, a power of two the kernels'
+  # tree reductions halve, is the workgroup of every launch (64 to 1024 threads).
+  - name: layernorm_bwd
+    kernels:
+      - name: hip_mlops.layernorm_bwd.one_pass_local64
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 0
+          local_size: 64
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.parallel_local64
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 1
+          local_size: 64
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.one_pass_local128
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 0
+          local_size: 128
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.parallel_local128
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 1
+          local_size: 128
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.one_pass_local256
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 0
+          local_size: 256
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.parallel_local256
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 1
+          local_size: 256
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.one_pass_local512
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 0
+          local_size: 512
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.parallel_local512
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 1
+          local_size: 512
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.one_pass_local1024
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 0
+          local_size: 1024
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.parallel_local1024
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 1
+          local_size: 1024
+        priority: 0
+
+# Embedded source compiled at plan build: every field is matcher-only.
+specialization:
+  metadata_fields: []
+  matcher_only_fields: [operation, parallel, local_size]
+  bindings: {}
+  vocabulary: {}

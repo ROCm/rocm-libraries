@@ -57,6 +57,8 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from ..core.ir import LAUNCH_THROUGH_FROM_ARTIFACT
+from ..runtime.contract import parameter_contract
 from .compile import KernelArtifact
 
 
@@ -74,6 +76,7 @@ __all__ = [
     "make_conv_manifest",
     "make_gemm_manifest",
     "make_simple_op_manifest",
+    "require_gemm_split_k_fields",
     "write_artifact",
 ]
 
@@ -132,7 +135,11 @@ def _cluster_fields(artifact: KernelArtifact) -> Dict[str, List[int]]:
 
 
 def gemm_args_signature(
-    *, with_bytes: bool = False, dtype: str = "fp16"
+    *,
+    with_bytes: bool = False,
+    dtype: str = "fp16",
+    c_dtype: str | None = None,
+    c_name: str = "C",
 ) -> List[Dict[str, Any]]:
     """Standard GEMM kernel args signature: A, B, C ptrs + M, N, K i32s.
 
@@ -140,19 +147,40 @@ def gemm_args_signature(
     M, N, K dimensions (this is the implicit-GEMM convolution
     signature; the universal GEMM doesn't need them since it doesn't
     use buffer_rsrc).
+
+    `dtype` types the A/B operands; `c_dtype` types C and defaults to
+    `dtype`. They differ for the 8-bit GEMMs, whose operands are fp8/bf8
+    but whose output is bf16 — an fp8 C would quantize the result to ~2
+    decimal digits for no bandwidth win worth having — and for a split-K
+    GEMM, whose output is an `fp32` workspace named by `c_name` (`Cf32`).
     """
-    _dtype_map = {"fp16": "f16", "bf16": "bf16"}
-    if dtype not in _dtype_map:
-        raise ValueError(
-            f"gemm_args_signature: unsupported dtype {dtype!r}; "
-            f"supported: {list(_dtype_map)}"
-        )
+    _dtype_map = {
+        "fp16": "f16",
+        "bf16": "bf16",
+        "fp8e4m3": "fp8e4m3",
+        "bf8e5m2": "bf8e5m2",
+    }
+    # Only an output can be f32 (the split-K workspace); no GEMM here reads
+    # f32 operands.
+    _c_dtype_map = {**_dtype_map, "fp32": "f32"}
+    if c_dtype is None:
+        c_dtype = dtype
+    for name, val, table in (
+        ("dtype", dtype, _dtype_map),
+        ("c_dtype", c_dtype, _c_dtype_map),
+    ):
+        if val not in table:
+            raise ValueError(
+                f"gemm_args_signature failed - {name}={val!r}, "
+                f"expected one of {tuple(table)}"
+            )
     ir_type = _dtype_map[dtype]
     ptr_type = f"ptr<{ir_type}, global>"
+    c_ptr_type = f"ptr<{_c_dtype_map[c_dtype]}, global>"
     sig: List[Dict[str, Any]] = [
         {"name": "A", "type": ptr_type, "size_bytes": 8},
         {"name": "B", "type": ptr_type, "size_bytes": 8},
-        {"name": "C", "type": ptr_type, "size_bytes": 8},
+        {"name": c_name, "type": c_ptr_type, "size_bytes": 8},
     ]
     if with_bytes:
         sig += [
@@ -288,6 +316,22 @@ def make_simple_op_manifest(
     return manifest
 
 
+def require_gemm_split_k_fields(split_k: int, c_accumulates: bool) -> None:
+    """Raise ``ValueError`` unless a GEMM manifest's split-K fields describe a
+    launch that can run: ``split_k`` (the K-slice count) is at least 1, and
+    with several K-slices the kernel adds into its output (``c_accumulates``),
+    the only output they can share. ``make_gemm_manifest`` checks the fields
+    it writes, and the GEMM manifest runner the fields it reads."""
+    if split_k < 1:
+        raise ValueError(f"gemm manifest failed - split_k={split_k}, expected >= 1")
+    if split_k > 1 and not c_accumulates:
+        raise ValueError(
+            f"gemm manifest failed - split_k={split_k} with c_accumulates=False, "
+            "expected c_accumulates=True: K-slices can only share an output "
+            "they add into"
+        )
+
+
 def make_gemm_manifest(
     *,
     artifact: KernelArtifact,
@@ -300,6 +344,8 @@ def make_gemm_manifest(
     timed_iters: int = 100,
     grid_order: str = "NM",
     args_signature: Optional[List[Dict[str, Any]]] = None,
+    split_k: int = 1,
+    c_accumulates: bool = False,
     atoms: Iterable[str] = (),
     notes: str = "",
     extra: Optional[Mapping[str, Any]] = None,
@@ -314,9 +360,17 @@ def make_gemm_manifest(
     The default `"NM"` (block.x->N) is the universal-GEMM / host-launcher
     convention; the gfx1151 WMMA GEMM passes `"MN"` to flip to block.x->M.
 
+    `split_k` is the launch grid's z extent (the kernel's K-slice count).
+    `c_accumulates` says the kernel adds into its output instead of
+    overwriting it, so the runner zeroes that buffer before the launch it
+    checks. For a UniversalGemm spec pass `spec.trait.split_k` and
+    `spec.output.accumulates`, with `args_signature` typing the output
+    pointer the kernel declares (an `fp32` workspace `Cf32` for split-K).
+
     `extra` lets you splice in kernel-specific fields (e.g. an MLIR
     config dump, a transform-DAG JSON, dispatcher metadata).
     """
+    require_gemm_split_k_fields(int(split_k), bool(c_accumulates))
     args = args_signature if args_signature is not None else gemm_args_signature()
     manifest: Dict[str, Any] = {
         "schema": MANIFEST_SCHEMA,
@@ -329,6 +383,8 @@ def make_gemm_manifest(
         "threads_per_block": int(threads_per_block),
         "default_shape": [int(x) for x in default_shape],
         "grid_order": grid_order,
+        "split_k": int(split_k),
+        "c_accumulates": bool(c_accumulates),
         "warmup_iters": int(warmup_iters),
         "timed_iters": int(timed_iters),
         "args_signature": args,
@@ -488,7 +544,18 @@ def write_artifact(
 
     Returns the paths written, keyed by short name (`hsaco`, `ir`,
     `ll`, `manifest`).
+
+    Refuses a kernel whose parameter contract a launch from the written
+    `.hsaco` would drop (`ParameterContract.code_object_refusal`): one that
+    states parameter facts or an exact workgroup size, or checks a
+    `gpu_checked_value`. Launch such a kernel with
+    `KernelLauncher.from_artifact`.
     """
+    refusal = parameter_contract(artifact.kernel).code_object_refusal()
+    if refusal is not None:
+        raise ValueError(
+            f"{artifact.kernel_name}: {refusal} -- {LAUNCH_THROUGH_FROM_ARTIFACT}"
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
     name = artifact.kernel_name
     paths: Dict[str, Path] = {}

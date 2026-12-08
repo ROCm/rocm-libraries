@@ -102,6 +102,7 @@ from rocke.helpers.activations import (
     _sigmoid_via_exp2,
 )
 from rocke.helpers.atoms import MfmaAtom
+from rocke.helpers.reduction import butterfly_allreduce
 from rocke.helpers.spec import SignatureBuilder, kernel_name_join
 
 _RAW_VALUE_SPLITS = (1, 2, 4, 8)
@@ -612,9 +613,9 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
 
 def _reduce16_fadd(b: IRBuilder, v):
     """Sum ``v`` across the 16-lane row subgroup (XOR butterfly)."""
-    for mask in (1, 2, 4, 8):
-        v = b.fadd(v, b.warp_shuffle_xor(v, mask))
-    return v
+    # Every stage stays inside the 16-lane DPP row, so the whole butterfly
+    # rides DPP (no LDS crossbar / no lgkmcnt(0) wait).
+    return butterfly_allreduce(b, v, b.fadd, stages=4)
 
 
 def _l2norm_scale8(b: IRBuilder, vals8):

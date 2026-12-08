@@ -1203,6 +1203,18 @@ inline void ref_spmv(rocblas_fill uplo,
 }
 
 // symv
+// BLAS overwrites y when beta == 0, but AOCL 4.2 BLIS ssymv on AVX-512 CPUs scales y by beta
+// when alpha == 0, so NaN or Inf in y survives. Zero y first so the reference is compliant.
+template <typename T>
+inline void ref_symv_zero_y_if_beta_zero(int64_t n, T beta, T* y, int64_t incy)
+{
+    if(beta != 0)
+        return;
+    const int64_t abs_incy = incy < 0 ? -incy : incy;
+    for(int64_t i = 0; i < n; i++)
+        y[i * abs_incy] = T(0);
+}
+
 template <typename T>
 void ref_symv(rocblas_fill uplo,
               int64_t      n,
@@ -1227,6 +1239,7 @@ inline void ref_symv(rocblas_fill uplo,
                      float*       y,
                      int64_t      incy)
 {
+    ref_symv_zero_y_if_beta_zero(n, beta, y, incy);
     cblas_ssymv(CblasColMajor, CBLAS_UPLO(uplo), n, alpha, A, lda, x, incx, beta, y, incy);
 }
 
@@ -1242,6 +1255,7 @@ inline void ref_symv(rocblas_fill uplo,
                      double*      y,
                      int64_t      incy)
 {
+    ref_symv_zero_y_if_beta_zero(n, beta, y, incy);
     cblas_dsymv(CblasColMajor, CBLAS_UPLO(uplo), n, alpha, A, lda, x, incx, beta, y, incy);
 }
 

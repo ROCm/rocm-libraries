@@ -12,6 +12,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_common_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/knob_value_generated.h>
+#include <string>
 #include <vector>
 
 namespace hipdnn_backend
@@ -679,7 +680,7 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorThrowsOnNullErrorPrefix)
 {
     std::shared_ptr<TensorDescriptor> descTarget;
     int64_t uidTarget = 0;
-    auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
     const auto* ptr = wrapper.get();
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -692,7 +693,7 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorThrowsOnWrongAttributeType
 {
     std::shared_ptr<TensorDescriptor> descTarget;
     int64_t uidTarget = 0;
-    auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
     const auto* ptr = wrapper.get();
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -704,7 +705,7 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorThrowsOnWrongElementCount)
 {
     std::shared_ptr<TensorDescriptor> descTarget;
     int64_t uidTarget = 0;
-    auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
     const auto* ptr = wrapper.get();
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -716,7 +717,7 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorThrowsOnUnfinalizedTensor)
 {
     std::shared_ptr<TensorDescriptor> descTarget;
     int64_t uidTarget = 0;
-    auto wrapper = test_utilities::createDescriptor<TensorDescriptor>();
+    const auto wrapper = test_utilities::createDescriptor<TensorDescriptor>();
     const auto* ptr = wrapper.get();
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -728,7 +729,7 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorSuccess)
 {
     std::shared_ptr<TensorDescriptor> descTarget;
     int64_t uidTarget = 0;
-    auto wrapper = test_utilities::createFinalizedTensor(42);
+    const auto wrapper = test_utilities::createFinalizedTensor(42);
     const auto* ptr = wrapper.get();
 
     ASSERT_NO_THROW(setTensorDescriptor(descTarget,
@@ -745,8 +746,8 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorSuccess)
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorQueryReturnsOneOnNullArray)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(1);
-    auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
     int64_t count = 0;
 
@@ -757,8 +758,8 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorQueryReturnsOneOnNullArray
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorQueryReturnsOneOnZeroRequestedCount)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(1);
-    auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
     int64_t count = 0;
     HipdnnBackendDescriptor* output = nullptr;
@@ -770,8 +771,8 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorQueryReturnsOneOnZeroReque
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorQueryThrowsWhenBothPointersNull)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(1);
-    auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -781,8 +782,8 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorQueryThrowsWhenBothPointer
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorThrowsOnNullErrorPrefix)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(1);
-    auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
     int64_t count = 0;
     HipdnnBackendDescriptor* output = nullptr;
@@ -794,8 +795,8 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorThrowsOnNullErrorPrefix)
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorThrowsOnWrongAttributeType)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(1);
-    auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
     int64_t count = 0;
     HipdnnBackendDescriptor* output = nullptr;
@@ -807,8 +808,8 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorThrowsOnWrongAttributeType
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorSuccess)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(1);
-    auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(1);
+    const auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
     int64_t count = 0;
     HipdnnBackendDescriptor* rawOutput = nullptr;
@@ -861,33 +862,75 @@ TEST(TestDescriptorAttributeUtils, SetStringSuccess)
 
 TEST(TestDescriptorAttributeUtils, GetStringReturnsSizeWhenBufferNull)
 {
-    const std::string source = "hello";
+    const std::string source{"a\0bc\0", 5};
     int64_t count = 0;
 
-    ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 0, &count, nullptr, "test"));
-    ASSERT_EQ(count, 6); // "hello" + null terminator
+    ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 1, &count, nullptr, "test"));
+    EXPECT_EQ(count, 6); // Five payload bytes plus the API terminator.
 }
 
 TEST(TestDescriptorAttributeUtils, GetStringCopiesData)
 {
-    const std::string source = "hello";
-    std::array<char, 16> buffer = {};
+    const std::string source{"a\0bc\0", 5};
+    std::array<char, 7> buffer;
+    buffer.fill('!');
     int64_t count = 0;
 
-    ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 16, &count, buffer.data(), "test"));
-    ASSERT_EQ(count, 6);
-    ASSERT_STREQ(buffer.data(), "hello");
+    ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 7, &count, buffer.data(), "test"));
+    EXPECT_EQ(count, 6);
+    EXPECT_EQ(buffer, (std::array<char, 7>{'a', '\0', 'b', 'c', '\0', '\0', '!'}));
 }
 
 TEST(TestDescriptorAttributeUtils, GetStringTruncatesWhenBufferSmall)
 {
-    const std::string source = "hello";
-    std::array<char, 4> buffer = {};
+    const std::string source{"a\0bc\0", 5};
+    std::array<char, 5> buffer;
+    buffer.fill('!');
     int64_t count = 0;
 
     ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 4, &count, buffer.data(), "test"));
-    ASSERT_EQ(count, 4);
-    ASSERT_STREQ(buffer.data(), "hel"); // 3 chars + null
+    EXPECT_EQ(count, 4);
+    EXPECT_EQ(buffer, (std::array<char, 5>{'a', '\0', 'b', '\0', '!'}));
+}
+
+TEST(TestDescriptorAttributeUtils, GetStringWritesOnlyTerminatorWhenCapacityIsOne)
+{
+    std::array<char, 2> buffer{'!', '!'};
+    int64_t count = 0;
+
+    ASSERT_NO_THROW(getString("hello", HIPDNN_TYPE_CHAR, 1, &count, buffer.data(), "test"));
+    EXPECT_EQ(count, 1);
+    EXPECT_EQ(buffer, (std::array<char, 2>{'\0', '!'}));
+}
+
+TEST(TestDescriptorAttributeUtils, GetStringReportsTerminatorForEmptyPayload)
+{
+    std::array<char, 2> buffer{'!', '!'};
+    int64_t count = 0;
+
+    ASSERT_NO_THROW(getString("", HIPDNN_TYPE_CHAR, 0, &count, nullptr, "test"));
+    EXPECT_EQ(count, 1);
+    count = 0;
+
+    ASSERT_NO_THROW(getString("", HIPDNN_TYPE_CHAR, 2, &count, buffer.data(), "test"));
+    EXPECT_EQ(count, 1);
+    EXPECT_EQ(buffer, (std::array<char, 2>{'\0', '!'}));
+}
+
+TEST(TestDescriptorAttributeUtils, GetStringQueriesSizeWithoutWritingWhenCapacityIsZero)
+{
+    char buffer = '!';
+    int64_t count = 0;
+
+    ASSERT_NO_THROW(getString("hello", HIPDNN_TYPE_CHAR, 0, &count, &buffer, "test"));
+    EXPECT_EQ(count, 6);
+    EXPECT_EQ(buffer, '!');
+}
+
+TEST(TestDescriptorAttributeUtils, GetStringSizeQueryRequiresCount)
+{
+    ASSERT_THROW_HIPDNN_STATUS(getString("hello", HIPDNN_TYPE_CHAR, 0, nullptr, nullptr, "test"),
+                               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
 TEST(TestDescriptorAttributeUtils, GetStringThrowsOnWrongAttributeType)
@@ -1472,7 +1515,7 @@ TEST(TestDescriptorAttributeUtils, SetOptionalTensorDescriptorSuccess)
 {
     std::shared_ptr<TensorDescriptor> descTarget;
     std::optional<int64_t> uidTarget;
-    auto wrapper = test_utilities::createFinalizedTensor(7);
+    const auto wrapper = test_utilities::createFinalizedTensor(7);
     const auto* ptr = wrapper.get();
 
     ASSERT_NO_THROW(setOptionalTensorDescriptor(descTarget,
@@ -1490,7 +1533,7 @@ TEST(TestDescriptorAttributeUtils, SetOptionalTensorDescriptorThrowsOnWrongType)
 {
     std::shared_ptr<TensorDescriptor> descTarget;
     std::optional<int64_t> uidTarget;
-    auto wrapper = test_utilities::createFinalizedTensor(7);
+    const auto wrapper = test_utilities::createFinalizedTensor(7);
     const auto* ptr = wrapper.get();
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -1501,8 +1544,8 @@ TEST(TestDescriptorAttributeUtils, SetOptionalTensorDescriptorThrowsOnWrongType)
 
 TEST(TestDescriptorAttributeUtils, GetOptionalTensorDescriptorSuccessWhenSet)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(5);
-    auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(5);
+    const auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
     int64_t count = 0;
     HipdnnBackendDescriptor* rawOutput = nullptr;
@@ -1526,8 +1569,8 @@ TEST(TestDescriptorAttributeUtils, GetOptionalTensorDescriptorReturnsZeroCountWh
 
 TEST(TestDescriptorAttributeUtils, GetOptionalTensorDescriptorThrowsOnWrongType)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(5);
-    auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(5);
+    const auto source = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
     int64_t count = 0;
     HipdnnBackendDescriptor* rawOutput = nullptr;
@@ -1544,8 +1587,8 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorArraySuccess)
 {
     std::vector<std::shared_ptr<TensorDescriptor>> descTarget;
     std::vector<int64_t> uidTarget;
-    auto wrapper1 = test_utilities::createFinalizedTensor(10);
-    auto wrapper2 = test_utilities::createFinalizedTensor(20);
+    const auto wrapper1 = test_utilities::createFinalizedTensor(10);
+    const auto wrapper2 = test_utilities::createFinalizedTensor(20);
     std::array<HipdnnBackendDescriptor*, 2> ptrs = {wrapper1.get(), wrapper2.get()};
 
     ASSERT_NO_THROW(setTensorDescriptorArray(descTarget,
@@ -1564,7 +1607,7 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorArrayThrowsOnWrongType)
 {
     std::vector<std::shared_ptr<TensorDescriptor>> descTarget;
     std::vector<int64_t> uidTarget;
-    auto wrapper = test_utilities::createFinalizedTensor(10);
+    const auto wrapper = test_utilities::createFinalizedTensor(10);
     std::array<HipdnnBackendDescriptor*, 1> ptrs = {wrapper.get()};
 
     ASSERT_THROW_HIPDNN_STATUS(setTensorDescriptorArray(descTarget,
@@ -1589,8 +1632,8 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorArrayThrowsOnNullArray)
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorArraySuccess)
 {
-    auto wrapper1 = test_utilities::createFinalizedTensor(10);
-    auto wrapper2 = test_utilities::createFinalizedTensor(20);
+    const auto wrapper1 = test_utilities::createFinalizedTensor(10);
+    const auto wrapper2 = test_utilities::createFinalizedTensor(20);
     std::vector<std::shared_ptr<TensorDescriptor>> source;
     source.push_back(HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper1.get(), HIPDNN_STATUS_BAD_PARAM, "unpack"));
@@ -1617,7 +1660,7 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorArraySuccess)
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorArrayThrowsOnWrongType)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(10);
+    const auto wrapper = test_utilities::createFinalizedTensor(10);
     std::vector<std::shared_ptr<TensorDescriptor>> source;
     source.push_back(HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack"));
@@ -1633,7 +1676,7 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorArrayThrowsOnWrongType)
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorArrayQueryReturnsSizeOnNullArray)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(10);
+    const auto wrapper = test_utilities::createFinalizedTensor(10);
     std::vector<std::shared_ptr<TensorDescriptor>> source;
     source.push_back(HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack"));
@@ -1854,8 +1897,8 @@ TEST(TestDescriptorAttributeUtils, GetAttentionImplementationQueryReturnsSizeOnZ
 
 TEST(TestDescriptorAttributeUtils, FindTensorInMapSuccess)
 {
-    auto wrapper = test_utilities::createFinalizedTensor(42);
-    auto tensorDesc = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
+    const auto wrapper = test_utilities::createFinalizedTensor(42);
+    const auto tensorDesc = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         wrapper.get(), HIPDNN_STATUS_BAD_PARAM, "unpack");
 
     std::unordered_map<int64_t, std::shared_ptr<TensorDescriptor>> tensorMap;

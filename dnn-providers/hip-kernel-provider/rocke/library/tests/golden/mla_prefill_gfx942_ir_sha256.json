@@ -1,0 +1,185 @@
+{
+  "aliases": {},
+  "fingerprint": "23bd094c31465453da14234188b0af20002ab1397443e0fb019b0de00b82e695",
+  "flavors": {
+    "llvm20": {
+      "cases": {
+        "mla_prefill_gfx942/dispatch_fwd_h128": {
+          "bytes": 760597,
+          "sha256": "52f4d92661c1c0206bcbe24ad8cf251824278c1095f467f5c35f99852b3c1d14"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h128_aq": {
+          "bytes": 268247,
+          "sha256": "e0f50fd0fd483afe3c7208ad69c2c248b0018aeeb8445cb992f8dadf86fee028"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h128_long": {
+          "bytes": 760597,
+          "sha256": "52f4d92661c1c0206bcbe24ad8cf251824278c1095f467f5c35f99852b3c1d14"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h64": {
+          "bytes": 760184,
+          "sha256": "5c07aa24babb87eaa2f2b7cc6a160fbb3264717914a8e74c8f08a467eda2c16b"
+        },
+        "mla_prefill_gfx942/fwd_h128": {
+          "bytes": 699346,
+          "sha256": "7288900c9f62a838b0e2fdb826ea1254060b4afe292739a7c0b014798274035b"
+        },
+        "mla_prefill_gfx942/fwd_h64": {
+          "bytes": 699002,
+          "sha256": "4a6591aa5f112a1895cf8fbe6f2e15f2267f4a91556cdbea3873f4df2ea4423a"
+        },
+        "mla_prefill_gfx942/probe_h128": {
+          "bytes": 170810,
+          "sha256": "c5ae18f8849d9aed4f35382d2eb8afb2289b0fc59ecef55acbeb1a6508141503"
+        },
+        "mla_prefill_gfx942/probe_h64": {
+          "bytes": 170782,
+          "sha256": "e3f59731617753ee11bac4e7e7245ba14c1d09b95063273bb4b18d3a520af774"
+        }
+      },
+      "expected_failures": {
+        "mla_prefill_gfx942/fwd_h128_agpr": {
+          "message": "agpr_acc needs the llvm22 or llvm23 flavor (llvm20 does not keep the backend out of the AGPR file), got llvm20",
+          "type": "NotImplementedError"
+        },
+        "mla_prefill_gfx942/fwd_h128_agpr_aq": {
+          "message": "agpr_acc needs the llvm22 or llvm23 flavor (llvm20 does not keep the backend out of the AGPR file), got llvm20",
+          "type": "NotImplementedError"
+        }
+      }
+    },
+    "llvm22": {
+      "cases": {
+        "mla_prefill_gfx942/dispatch_fwd_h128": {
+          "bytes": 760697,
+          "sha256": "a4d3176ae8c9b1bda9f596c0eb258f858e07b7ea1a55c94aee9a213a3c9842ac"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h128_aq": {
+          "bytes": 268343,
+          "sha256": "d8af722ad973d0d0396dc4d96a43d312520ad9414bbf3520d1501a1ef34f1619"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h128_long": {
+          "bytes": 1341977,
+          "sha256": "ce2a7c988751cf0147ac89f173de4882d9fcae12e18bb959d9242d9d53b6df07"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h64": {
+          "bytes": 760284,
+          "sha256": "9221ae771f3fb9ad3675b234a8022193747abfa8d4fd33618990b8e1bf7fd00f"
+        },
+        "mla_prefill_gfx942/fwd_h128": {
+          "bytes": 699446,
+          "sha256": "e45b01d8d464d10267877fe758406c4bfd9de59b817c3c8874bf71d23ee2972b"
+        },
+        "mla_prefill_gfx942/fwd_h128_agpr": {
+          "bytes": 1339863,
+          "sha256": "c8ad8a771d2554ef5a27ba3329fc1f34370a22305bb65309eb0bab40e5512324"
+        },
+        "mla_prefill_gfx942/fwd_h128_agpr_aq": {
+          "bytes": 691715,
+          "sha256": "2099553e0f8b48040f8b661749194b581faddcbd3ebd0b5a5410eb3c30eaa4a9"
+        },
+        "mla_prefill_gfx942/fwd_h64": {
+          "bytes": 699102,
+          "sha256": "dbbbb45a17f873d90cc615251f813774a99519b807a4a6d479101c404e91cbb6"
+        },
+        "mla_prefill_gfx942/probe_h128": {
+          "bytes": 170817,
+          "sha256": "f9e004110be88bf3fc72de7a758228243c6055afa08a1068ecd3d79a19d37cf9"
+        },
+        "mla_prefill_gfx942/probe_h64": {
+          "bytes": 170789,
+          "sha256": "6350dc693901a1454206c387c41b7143d30385a0eef99b879e67c0cd3d94e429"
+        }
+      }
+    },
+    "llvm23": {
+      "cases": {
+        "mla_prefill_gfx942/dispatch_fwd_h128": {
+          "bytes": 760761,
+          "sha256": "6e0e102e4ece94b38d44a57dbf57664f50de579c37ca4f86f61e2dff53044c39"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h128_aq": {
+          "bytes": 268407,
+          "sha256": "dd14cb6c07e2e0807989e588e519484372fb612f447609a40e6cda529d8531d5"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h128_long": {
+          "bytes": 1342041,
+          "sha256": "d491d774dfbd5841969930af5cd156b302fa4582a554211efaeec7dc5c7afeab"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h64": {
+          "bytes": 760348,
+          "sha256": "91a290edb6b2dc7706285eab97734c6ce48526e40e85d7f723242dde99d7aade"
+        },
+        "mla_prefill_gfx942/fwd_h128": {
+          "bytes": 699510,
+          "sha256": "0fd01006bc0953a7677eedfe1dda8a4f02699c56afc58678d511cbbcfae09b76"
+        },
+        "mla_prefill_gfx942/fwd_h128_agpr": {
+          "bytes": 1339927,
+          "sha256": "c82c12ca5656766cd303bf7b7c707dcca68e5640f06d4b40522a50526d53e82e"
+        },
+        "mla_prefill_gfx942/fwd_h128_agpr_aq": {
+          "bytes": 691779,
+          "sha256": "34bc72a678ef4842e99a27c99a790ceff05c367b5ef7ba47539b69e0a500bcb8"
+        },
+        "mla_prefill_gfx942/fwd_h64": {
+          "bytes": 699166,
+          "sha256": "14408465adcad4d18477d87e0dd1239c81c2984a3944be4dc4a6c7e663e169a8"
+        },
+        "mla_prefill_gfx942/probe_h128": {
+          "bytes": 170881,
+          "sha256": "e7ef4a89515283387f1efd4c7a5f30d4216775d695f7ea75479216f7b2bf3980"
+        },
+        "mla_prefill_gfx942/probe_h64": {
+          "bytes": 170853,
+          "sha256": "22c151e176eed42e5340908d1e78a12d88b2e188570516f1141039fb250c845f"
+        }
+      }
+    },
+    "llvm24": {
+      "cases": {
+        "mla_prefill_gfx942/dispatch_fwd_h128": {
+          "bytes": 760761,
+          "sha256": "6e0e102e4ece94b38d44a57dbf57664f50de579c37ca4f86f61e2dff53044c39"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h128_aq": {
+          "bytes": 268407,
+          "sha256": "dd14cb6c07e2e0807989e588e519484372fb612f447609a40e6cda529d8531d5"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h128_long": {
+          "bytes": 1342041,
+          "sha256": "d491d774dfbd5841969930af5cd156b302fa4582a554211efaeec7dc5c7afeab"
+        },
+        "mla_prefill_gfx942/dispatch_fwd_h64": {
+          "bytes": 760348,
+          "sha256": "91a290edb6b2dc7706285eab97734c6ce48526e40e85d7f723242dde99d7aade"
+        },
+        "mla_prefill_gfx942/fwd_h128": {
+          "bytes": 699510,
+          "sha256": "0fd01006bc0953a7677eedfe1dda8a4f02699c56afc58678d511cbbcfae09b76"
+        },
+        "mla_prefill_gfx942/fwd_h128_agpr": {
+          "bytes": 1339927,
+          "sha256": "c82c12ca5656766cd303bf7b7c707dcca68e5640f06d4b40522a50526d53e82e"
+        },
+        "mla_prefill_gfx942/fwd_h128_agpr_aq": {
+          "bytes": 691779,
+          "sha256": "34bc72a678ef4842e99a27c99a790ceff05c367b5ef7ba47539b69e0a500bcb8"
+        },
+        "mla_prefill_gfx942/fwd_h64": {
+          "bytes": 699166,
+          "sha256": "14408465adcad4d18477d87e0dd1239c81c2984a3944be4dc4a6c7e663e169a8"
+        },
+        "mla_prefill_gfx942/probe_h128": {
+          "bytes": 170881,
+          "sha256": "e7ef4a89515283387f1efd4c7a5f30d4216775d695f7ea75479216f7b2bf3980"
+        },
+        "mla_prefill_gfx942/probe_h64": {
+          "bytes": 170853,
+          "sha256": "22c151e176eed42e5340908d1e78a12d88b2e188570516f1141039fb250c845f"
+        }
+      }
+    }
+  },
+  "schema": "mla_prefill_gfx942.ir_golden_sha256/v1"
+}

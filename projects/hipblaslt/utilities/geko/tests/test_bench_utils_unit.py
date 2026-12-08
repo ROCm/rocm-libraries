@@ -18,6 +18,7 @@ N,N,1,16,16,16,f16_r,f16_r,f16_r,f16_r,c_f32_r,1.0,1.0,1.0
 --kernel name: k0
 --Solution name: s0
 --Solution index: 7
+--Solution UID:   0uR2wCMAxx2r
 """
 
 
@@ -27,6 +28,7 @@ def test_parse_benchmark_output_happy_path(tmp_path: Path) -> None:
     df = butils.parse_benchmark_output(f)
     assert len(df) == 1
     assert df.iloc[0]["kernel"] == "k0"
+    assert df.iloc[0]["solution"] == "s0"
     assert str(df.iloc[0]["solutionIdx"]) == "7"
 
 

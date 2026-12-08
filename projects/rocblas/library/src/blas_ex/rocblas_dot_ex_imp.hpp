@@ -211,16 +211,8 @@ namespace
  * ===========================================================================
  */
 
-#define INST_DOT_EX_C_API(TI_)             \
-    extern "C" {                           \
-    IMPL(ROCBLAS_API(rocblas_dot_ex),      \
-         TI_,                              \
-         false,                            \
-         ROCBLAS_API_STR(rocblas_dot_ex),  \
-         ROCBLAS_API_STR(dot_ex));         \
-    IMPL(ROCBLAS_API(rocblas_dotc_ex),     \
-         TI_,                              \
-         true,                             \
-         ROCBLAS_API_STR(rocblas_dotc_ex), \
-         ROCBLAS_API_STR(dotc_ex));        \
+#define INST_DOT_EX_C_API(TI_)                                                                  \
+    extern "C" {                                                                                \
+    IMPL(ROCBLAS_API(rocblas_dot_ex), TI_, false, ROCBLAS_API_STR(rocblas_dot_ex), "dot_ex");   \
+    IMPL(ROCBLAS_API(rocblas_dotc_ex), TI_, true, ROCBLAS_API_STR(rocblas_dotc_ex), "dotc_ex"); \
     } // extern "C"

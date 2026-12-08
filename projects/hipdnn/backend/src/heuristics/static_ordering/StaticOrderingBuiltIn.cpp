@@ -19,6 +19,7 @@
 #include "StaticOrderingBuiltIn.hpp"
 
 #include "heuristics/BuiltInLogging.hpp"
+#include "heuristics/FallbackEngineOrder.hpp"
 #include "logging/Logging.hpp"
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
@@ -32,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -61,8 +63,9 @@ constexpr const char* POLICY_NAME = "SelectionHeuristic::StaticOrdering";
 // hands in a callback that forwards to the backend logger, which is itself a
 // process-wide sink, so the identity of the "current" callback does not matter
 // as long as one is installed. Do not assume per-instance scoping here.
-hipdnnCallback_t g_loggingCallback = nullptr; // NOLINT(readability-identifier-naming)
-hipdnnSeverity_t g_logLevel = HIPDNN_SEV_INFO; // NOLINT(readability-identifier-naming)
+// Atomic because every handle creation writes them while other threads may be logging.
+std::atomic<hipdnnCallback_t> g_loggingCallback{nullptr}; // NOLINT(readability-identifier-naming)
+std::atomic<hipdnnSeverity_t> g_logLevel{HIPDNN_SEV_INFO}; // NOLINT(readability-identifier-naming)
 
 #define STATIC_ORDERING_LOG(severity, ...) \
     HIPDNN_BUILTIN_HEURISTIC_LOG(          \
@@ -72,63 +75,6 @@ int64_t policyId()
 {
     static const int64_t s_id = hipdnn_data_sdk::utilities::policyNameToId(POLICY_NAME);
     return s_id;
-}
-
-constexpr const char* FALLBACK_ORDERING_ENV = "HIPDNN_HEUR_FALLBACK_ENGINE_ORDER";
-
-/// Parse HIPDNN_HEUR_FALLBACK_ENGINE_ORDER (comma-separated engine names or IDs) into a
-/// list of engine IDs in the order the user wrote them. Empty / unset env →
-/// empty vector (caller falls back to the legacy sortEngineIds ordering).
-/// Blank tokens are skipped.
-///
-/// engineNameOrIdToId accepts every spelling hipdnn_list_engines prints: a declared
-/// name, which hashes to the engine's ID, or the hex ID an engine that declares no
-/// name displays under. An unrecognized token still hashes to a deterministic ID and
-/// the caller filters against the candidate list, so a typo'd name simply won't match
-/// anything.
-std::vector<int64_t> parseFallbackOrderingEnv()
-{
-    const std::string raw = hipdnn_data_sdk::utilities::getEnv(FALLBACK_ORDERING_ENV, "");
-    if(hipdnn_data_sdk::utilities::trim(raw).empty())
-    {
-        return {};
-    }
-
-    std::vector<int64_t> ids;
-    std::stringstream stream(raw);
-    std::string token;
-    while(std::getline(stream, token, ','))
-    {
-        const std::string name = hipdnn_data_sdk::utilities::trim(token);
-        if(name.empty())
-        {
-            continue;
-        }
-        ids.push_back(hipdnn_data_sdk::utilities::engineNameOrIdToId(name));
-    }
-    return ids;
-}
-
-/// Restrict @p candidates to engines named in @p envOrder, preserving the env
-/// order. Engines not listed in the env are dropped — when the operator sets
-/// HIPDNN_HEUR_FALLBACK_ENGINE_ORDER they are explicitly opting out of every
-/// other engine. Names in the env that are not in @p candidates are silently
-/// skipped (the policy loop only sees engines the rest of the stack already
-/// filtered down to).
-std::vector<int64_t> applyFallbackOrdering(const std::vector<int64_t>& candidates,
-                                           const std::vector<int64_t>& envOrder)
-{
-    const std::unordered_set<int64_t> candidateSet(candidates.begin(), candidates.end());
-    std::vector<int64_t> out;
-    out.reserve(envOrder.size());
-    for(const int64_t id : envOrder)
-    {
-        if(candidateSet.count(id) != 0U)
-        {
-            out.push_back(id);
-        }
-    }
-    return out;
 }
 
 // Per-handle state. StaticOrdering does not consume device properties, but the
@@ -186,13 +132,13 @@ hipdnnPluginStatus_t getType(hipdnnPluginType_t* type)
 
 hipdnnPluginStatus_t setLoggingCallback(hipdnnCallback_t callback)
 {
-    g_loggingCallback = callback;
+    g_loggingCallback.store(callback, std::memory_order_relaxed);
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
 hipdnnPluginStatus_t setLogLevel(hipdnnSeverity_t level)
 {
-    g_logLevel = level;
+    g_logLevel.store(level, std::memory_order_relaxed);
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 

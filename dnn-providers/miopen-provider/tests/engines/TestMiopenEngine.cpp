@@ -9,11 +9,13 @@
 #include <string>
 #include <vector>
 
+#include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_config_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/EngineDetailsWrapper.hpp>
 #include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
+#include <hipdnn_plugin_sdk/NumericalNote.h>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
@@ -36,7 +38,7 @@ TEST(TestMiopenEngine, ConstructorAndId)
     EXPECT_EQ(engine.id(), 42);
 }
 
-TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilders)
+TEST(TestMiopenEngine, WorkspaceSizeThrowsInternalErrorIfNoPlanBuilders)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -47,7 +49,15 @@ TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilders)
     const MockEngineConfig mockConfig;
     EXPECT_CALL(mockConfig, isValid()).WillOnce(::testing::Return(false));
 
-    EXPECT_EQ(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig), 0u);
+    try
+    {
+        static_cast<void>(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig));
+        FAIL() << "Expected HipdnnPluginException";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
 }
 
 TEST(TestMiopenEngine, WorkspaceSizeReturnsPlanBuilderWorkspace)
@@ -109,13 +119,61 @@ TEST(TestMiopenEngine, WorkspaceSizeReturnsMaxPlanBuilderWorkspace)
     EXPECT_EQ(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig), 45000u);
 }
 
-TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilderApplicable)
+TEST(TestMiopenEngine, WorkspaceSizeThrowsInternalErrorIfNoPlanBuilderApplicable)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto mockPlanBuilder1 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder2 = std::make_unique<MockPlanBuilder>();
+    EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
+        .Times(1)
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder1,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder1, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder2, isApplicable(::testing::_, ::testing::_))
+        .Times(1)
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder2,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder2, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+
+    MiopenEngine engine(1);
+    engine.addPlanBuilder(std::move(mockPlanBuilder1));
+    engine.addPlanBuilder(std::move(mockPlanBuilder2));
+
+    const HipdnnMiopenHandle dummyHandle;
+    const MockGraph mockGraph;
+    const MockEngineConfig mockConfig;
+    EXPECT_CALL(mockConfig, isValid()).WillOnce(::testing::Return(false));
+
+    try
+    {
+        static_cast<void>(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig));
+        FAIL() << "Expected HipdnnPluginException";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
+}
+
+TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroWhenApplicablePlanBuilderNeedsNoWorkspace)
 {
     SKIP_IF_NO_DEVICES();
 
     auto mockPlanBuilder = std::make_unique<MockPlanBuilder>();
     EXPECT_CALL(*mockPlanBuilder, isApplicable(::testing::_, ::testing::_))
-        .WillOnce(::testing::Return(false));
+        .WillOnce(::testing::Return(true));
+    EXPECT_CALL(*mockPlanBuilder,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(1);
+    EXPECT_CALL(*mockPlanBuilder, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(0u));
 
     MiopenEngine engine(1);
     engine.addPlanBuilder(std::move(mockPlanBuilder));
@@ -126,6 +184,51 @@ TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilderApplicable)
     EXPECT_CALL(mockConfig, isValid()).WillOnce(::testing::Return(false));
 
     EXPECT_EQ(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig), 0u);
+}
+
+TEST(TestMiopenEngine, WorkspaceSizeSkipsNonApplicablePlanBuilders)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto mockPlanBuilder1 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder2 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder3 = std::make_unique<MockPlanBuilder>();
+
+    EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder1,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder1, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+
+    EXPECT_CALL(*mockPlanBuilder2, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(true));
+    EXPECT_CALL(*mockPlanBuilder2,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(1);
+    EXPECT_CALL(*mockPlanBuilder2, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(1337u));
+
+    EXPECT_CALL(*mockPlanBuilder3, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder3,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder3, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+
+    MiopenEngine engine(1);
+    engine.addPlanBuilder(std::move(mockPlanBuilder1));
+    engine.addPlanBuilder(std::move(mockPlanBuilder2));
+    engine.addPlanBuilder(std::move(mockPlanBuilder3));
+
+    const HipdnnMiopenHandle dummyHandle;
+    const MockGraph mockGraph;
+    const MockEngineConfig mockConfig;
+    EXPECT_CALL(mockConfig, isValid()).WillOnce(::testing::Return(false));
+
+    EXPECT_EQ(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig), 1337u);
 }
 
 TEST(TestMiopenEngine, IsApplicableReturnsTrueIfAnyPlanBuilderApplicable)
@@ -141,7 +244,7 @@ TEST(TestMiopenEngine, IsApplicableReturnsTrueIfAnyPlanBuilderApplicable)
     engine.addPlanBuilder(std::move(mockPlanBuilder));
 
     const MockGraph mockGraph;
-    auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
 
     HipdnnMiopenHandle dummyHandle;
     EXPECT_TRUE(engine.isApplicable(dummyHandle, mockGraph));
@@ -163,7 +266,7 @@ TEST(TestMiopenEngine, IsApplicableReturnsAfterTheFirstApplicablePlanBuilder)
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
 
     const MockGraph mockGraph;
-    auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
 
     HipdnnMiopenHandle dummyHandle;
     EXPECT_TRUE(engine.isApplicable(dummyHandle, mockGraph));
@@ -176,7 +279,7 @@ TEST(TestMiopenEngine, IsApplicableReturnsFalseIfNoPlanBuilders)
     const MiopenEngine engine(0);
 
     const MockGraph mockGraph;
-    auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
 
     HipdnnMiopenHandle dummyHandle;
     EXPECT_FALSE(engine.isApplicable(dummyHandle, mockGraph));
@@ -194,7 +297,7 @@ TEST(TestMiopenEngine, IsApplicableReturnsFalseIfNoPlanBuilderApplicable)
     engine.addPlanBuilder(std::move(mockPlanBuilder));
 
     const MockGraph mockGraph;
-    auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
 
     HipdnnMiopenHandle dummyHandle;
     EXPECT_FALSE(engine.isApplicable(dummyHandle, mockGraph));
@@ -214,6 +317,42 @@ TEST(TestMiopenEngine, GetDetailsReturnsSerializedEngineDetails)
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper engineDetails(
         result.ptr, result.size);
     EXPECT_EQ(engineDetails.engineId(), 1);
+}
+
+TEST(TestMiopenEngine, GetDetailsDeterministicEngineReportsExplicitEmptyNumericalNotes)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const MiopenEngine engine(hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID);
+    HipdnnMiopenHandle dummyHandle;
+    const MockGraph mockGraph;
+
+    hipdnnPluginConstData_t result;
+    engine.getDetails(dummyHandle, mockGraph, result);
+
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper engineDetails(
+        result.ptr, result.size);
+    const auto notes = engineDetails.numericalNotes();
+    ASSERT_TRUE(notes.has_value());
+    EXPECT_TRUE(notes->empty());
+}
+
+TEST(TestMiopenEngine, GetDetailsDefaultEngineReportsNondeterministicNumericalNotes)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const MiopenEngine engine(hipdnn_data_sdk::utilities::MIOPEN_ENGINE_ID);
+    HipdnnMiopenHandle dummyHandle;
+    const MockGraph mockGraph;
+
+    hipdnnPluginConstData_t result;
+    engine.getDetails(dummyHandle, mockGraph, result);
+
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper engineDetails(
+        result.ptr, result.size);
+    const auto notes = engineDetails.numericalNotes();
+    ASSERT_TRUE(notes.has_value());
+    EXPECT_EQ(*notes, std::vector<int32_t>{HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC});
 }
 
 TEST(TestMiopenEngine, GetDetailsContainsBenchmarkingKnob)
@@ -324,7 +463,7 @@ TEST(TestMiopenEngine, InitializeExecutionContextInvokesFirstApplicablePlanBuild
 
     // Only the first plan builder is applicable
     EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
-        .Times(2)
+        .Times(1)
         .WillRepeatedly(::testing::Return(true));
     EXPECT_CALL(*mockPlanBuilder1,
                 initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
@@ -360,21 +499,22 @@ TEST(TestMiopenEngine, InitializeExecutionContextThrowsOnInvalidBenchmarkingKnob
     MockHipdnnMiopenContext ctx;
 
     flatbuffers::FlatBufferBuilder builder;
-    auto knobIdOffset = builder.CreateString("global.benchmarking");
-    auto stringValueOffset = builder.CreateString("invalid_value");
-    auto knobValue
+    const auto knobIdOffset = builder.CreateString("global.benchmarking");
+    const auto stringValueOffset = builder.CreateString("invalid_value");
+    const auto knobValue
         = hipdnn_flatbuffers_sdk::data_objects::CreateStringValue(builder, stringValueOffset);
     hipdnn_flatbuffers_sdk::data_objects::KnobSettingBuilder knobSettingBuilder(builder);
     knobSettingBuilder.add_knob_id(knobIdOffset);
     knobSettingBuilder.add_value_type(hipdnn_flatbuffers_sdk::data_objects::KnobValue::StringValue);
     knobSettingBuilder.add_value(knobValue.Union());
-    auto knobSetting = knobSettingBuilder.Finish();
+    const auto knobSetting = knobSettingBuilder.Finish();
 
     std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::KnobSetting>> knobsVector;
     knobsVector.push_back(knobSetting);
-    auto knobs = builder.CreateVector(knobsVector);
+    const auto knobs = builder.CreateVector(knobsVector);
 
-    auto engineConfig = hipdnn_flatbuffers_sdk::data_objects::CreateEngineConfig(builder, 1, knobs);
+    const auto engineConfig
+        = hipdnn_flatbuffers_sdk::data_objects::CreateEngineConfig(builder, 1, knobs);
     builder.Finish(engineConfig);
 
     auto buffer = builder.Release();
@@ -403,6 +543,13 @@ protected:
     {
         SKIP_IF_NO_DEVICES();
         _handle = std::make_unique<HipdnnMiopenHandle>();
+
+        // Initializing a context requires an applicable builder; this one builds nothing, so
+        // the cases below observe only the settings the engine derives from the config.
+        auto planBuilder = std::make_unique<::testing::NiceMock<MockPlanBuilder>>();
+        ON_CALL(*planBuilder, isApplicable(::testing::_, ::testing::_))
+            .WillByDefault(::testing::Return(true));
+        _engine.addPlanBuilder(std::move(planBuilder));
     }
 
     /// Valid for the whole test body; SetUp() skipped the case otherwise.
@@ -434,18 +581,18 @@ protected:
     const IEngineConfig& configWithBenchmarkingKnob(int64_t value)
     {
         auto& builder = newBuilder();
-        auto knobIdOffset = builder.CreateString(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME);
-        auto knobValue = hipdnn_flatbuffers_sdk::data_objects::CreateIntValue(builder, value);
+        const auto knobIdOffset = builder.CreateString(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME);
+        const auto knobValue = hipdnn_flatbuffers_sdk::data_objects::CreateIntValue(builder, value);
         hipdnn_flatbuffers_sdk::data_objects::KnobSettingBuilder knobSettingBuilder(builder);
         knobSettingBuilder.add_knob_id(knobIdOffset);
         knobSettingBuilder.add_value_type(
             hipdnn_flatbuffers_sdk::data_objects::KnobValue::IntValue);
         knobSettingBuilder.add_value(knobValue.Union());
-        auto knobSetting = knobSettingBuilder.Finish();
+        const auto knobSetting = knobSettingBuilder.Finish();
 
         const std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::KnobSetting>>
             knobsVector{knobSetting};
-        auto knobs = builder.CreateVector(knobsVector);
+        const auto knobs = builder.CreateVector(knobsVector);
 
         builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateEngineConfig(builder, 1, knobs));
         return storeConfig(builder);
@@ -547,13 +694,13 @@ TEST(TestMiopenEngine, InitializeExecutionContextSkipsNonApplicableBuilders)
 
     // First plan builder not applicable, second is
     EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
-        .Times(2)
+        .Times(1)
         .WillRepeatedly(::testing::Return(false));
     EXPECT_CALL(*mockPlanBuilder1,
                 buildPlan(::testing::_, ::testing::_, ::testing::_, ::testing::_))
         .Times(0);
     EXPECT_CALL(*mockPlanBuilder2, isApplicable(::testing::_, ::testing::_))
-        .Times(2)
+        .Times(1)
         .WillRepeatedly(::testing::Return(true));
     EXPECT_CALL(*mockPlanBuilder2,
                 initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
@@ -575,7 +722,7 @@ TEST(TestMiopenEngine, InitializeExecutionContextSkipsNonApplicableBuilders)
     engine.initializeExecutionContext(dummyHandle, mockGraph, mockConfig, ctx);
 }
 
-TEST(TestMiopenEngine, InitializeExecutionContextDoesNotCallBuildPlanIfNoApplicableBuilders)
+TEST(TestMiopenEngine, InitializeExecutionContextThrowsInternalErrorIfNoApplicableBuilders)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -583,13 +730,13 @@ TEST(TestMiopenEngine, InitializeExecutionContextDoesNotCallBuildPlanIfNoApplica
     auto mockPlanBuilder2 = std::make_unique<MockPlanBuilder>();
 
     EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
-        .Times(2)
+        .Times(1)
         .WillRepeatedly(::testing::Return(false));
     EXPECT_CALL(*mockPlanBuilder1,
                 buildPlan(::testing::_, ::testing::_, ::testing::_, ::testing::_))
         .Times(0);
     EXPECT_CALL(*mockPlanBuilder2, isApplicable(::testing::_, ::testing::_))
-        .Times(2)
+        .Times(1)
         .WillRepeatedly(::testing::Return(false));
     EXPECT_CALL(*mockPlanBuilder2,
                 buildPlan(::testing::_, ::testing::_, ::testing::_, ::testing::_))
@@ -605,5 +752,13 @@ TEST(TestMiopenEngine, InitializeExecutionContextDoesNotCallBuildPlanIfNoApplica
     const MockEngineConfig mockConfig;
     EXPECT_CALL(mockConfig, isValid()).WillRepeatedly(::testing::Return(false));
 
-    engine.initializeExecutionContext(dummyHandle, mockGraph, mockConfig, ctx);
+    try
+    {
+        engine.initializeExecutionContext(dummyHandle, mockGraph, mockConfig, ctx);
+        FAIL() << "Expected HipdnnPluginException";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
 }

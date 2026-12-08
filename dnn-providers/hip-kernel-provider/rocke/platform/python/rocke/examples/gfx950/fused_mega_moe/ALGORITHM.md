@@ -160,8 +160,7 @@ each fp8 `Hidden` value at the logical `(m, inter)` cell, and the down GEMM read
 its A operand from that *same* `(m, inter)` cell of the LDS buffer — the quant
 write address equals the down-MFMA A-read address. The reshape from the gate/up
 MFMA C-output layout into the down-GEMM A-input layout is therefore *implicit* in
-the addressing (BUILD_SPEC_FP8 §3.5), accomplished by the write/read addressing
-itself rather than by a separate swizzled write/read pair.
+the shared write/read address, not a separate swizzled write/read pair.
 
 ### 5.6 — Down GEMM (contract the I-slice this block owns)
 For each 128-block `c` along this threadgroup's `tile_n` slice of `I`:
@@ -204,8 +203,8 @@ launched work proportional to real tokens. At `T=1` this shrinks the grid from
 ## 8. Implementation details worth the math
 
 ### 8.1 K=128 hero atom
-The MFMA is `f32 = 16×16×128` over fp8 (`mfma_scale_f32_16x16x128_f8f6f4`, scale
-exponents pinned to 0 = unscaled). K=128 per instruction means **4× fewer K-loop
+The MFMA is `f32 = 16×16×128` over fp8 (`mfma_scale_f32_16x16x128_f8f6f4`, both
+scale operands at literal 0 = unscaled instruction). K=128 per instruction means **4× fewer K-loop
 trips** than a 16×16×32 atom, and — by §2 — one MFMA covers exactly one 128-wide
 scale block, so dequant is one f32 multiply per MFMA.
 

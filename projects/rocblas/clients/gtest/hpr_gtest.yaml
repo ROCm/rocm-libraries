@@ -103,6 +103,15 @@ Tests:
   alpha_beta: *alpha_range_small
   pointer_mode_host: false
 
+- name: hpr_n50000
+  category: stress
+  function: hpr
+  precision: *single_precision_complex
+  uplo: [ U, L ]
+  N: [ 50000 ]
+  incx: [ 1 ]
+  alpha_beta: *alpha_range_small
+
 # batched
 - name: hpr_batched_fortran
   category: quick

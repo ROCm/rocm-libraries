@@ -8,11 +8,20 @@ inside ``_initKernel``, long before ``checkResources()`` runs, so it bypassed
 the whole solution-rejection pipeline: ``ForceGenerateKernel=1`` (which exists
 precisely to keep the generated source of a rejected kernel for inspection)
 could never take effect for a VGPR overflow. The guard now only warns, and the
-overflow is reported through the normal path instead:
+overflow is reported through the rejection path instead:
 
     vgprAllocationImplClassic  warns, keeps the real totalVgprs
-      -> checkResources        sets overflowedResources = 1 ("too many vgprs")
-      -> _getKernelSource      raises, unless ForceGenerateKernel=1
+      -> _getKernelSource      right after _initKernel, _rejectStaticVgprOverflow
+                               sets overflowedResources = 1 ("too many vgprs") and
+                               raises, unless ForceGenerateKernel=1 (or force-apply
+                               register allocation, where the pool is only a proposal)
+      -> judgeRegisterBudget   at the end of codegen, reaches verdict 1 for VGPRs
+                               allocated during generation (and for a static
+                               overflow kept by ForceGenerateKernel=1), which
+                               checkResources records in overflowedResources;
+                               applyOverflowVerdict raises, unless
+                               ForceGenerateKernel=1, in which case
+                               _getKernelSource saves the source with a warning
 
 so an oversized kernel is still rejected by default and is only allowed
 through when the user explicitly asked for it.
@@ -31,7 +40,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from Tensile.KernelWriter import KernelWriter
+from tensilelite.KernelWriter import KernelWriter
 
 pytestmark = pytest.mark.unit
 
@@ -175,32 +184,39 @@ class TestBlastRadius:
 # ---------------------------------------------------------------------------
 
 class TestOverflowStillRejectsTheKernel:
-    def _checkResourcesGuard(self) -> ast.If:
-        fn = _funcDef(_KERNEL_WRITER_ASM_PY, "checkResources")
-        guards = [n for n in _ifs(fn)
-                  if _mentionsAttr(n.test, "vgprPool") and _mentionsConst(n.test, "MaxVgpr")]
-        assert len(guards) == 1, "expected exactly one VGPR check in checkResources"
+    """The budget check checkResources runs, now in its own judgeRegisterBudget."""
+
+    def _budgetGuard(self) -> ast.If:
+        fn = _funcDef(_KERNEL_WRITER_ASM_PY, "judgeRegisterBudget")
+        guards = [n for n in _ifs(fn) if _mentionsConst(n.test, "MaxVgpr")]
+        assert len(guards) == 1, "expected exactly one VGPR check in judgeRegisterBudget"
         return guards[0]
 
-    def _resourceWriter(self, vgprs, maxVgpr=256):
-        return SimpleNamespace(
-            vgprPool=SimpleNamespace(size=lambda: vgprs),
-            sgprPool=SimpleNamespace(size=lambda: 0),
-            states=SimpleNamespace(overflowedResources=0,
-                                   regCaps={"MaxVgpr": maxVgpr, "MaxSgpr": 102}),
+    def _verdict(self, vgprs, maxVgpr=256):
+        writer = SimpleNamespace(
+            # The guard now sits alongside the PLSIN fused store check; off here,
+            # as for any non-MXF4 kernel.
+            states=SimpleNamespace(postLoopStoreInNll=False,
+                                   regCaps={"MaxVgpr": maxVgpr, "MaxSgpr": 102}))
+        namespace = {"self": writer, "totalVgprs": vgprs, "totalSgprs": 0, "verdict": 0}
+        return _exec(self._budgetGuard(), namespace)["verdict"]
+
+    def test_budget_judgement_flags_the_overflow(self):
+        # The end-of-codegen rejection for VGPRs allocated during generation (a
+        # static overflow is already stopped by _rejectStaticVgprOverflow unless
+        # ForceGenerateKernel=1): error code 1 == "too many vgprs".
+        assert self._verdict(vgprs=300) == 1
+
+    def test_budget_judgement_passes_a_fitting_kernel(self):
+        assert self._verdict(vgprs=200) == 0
+
+    def test_checkResources_still_runs_the_judgement(self):
+        # The guard only rejects a kernel because checkResources is what calls it.
+        fn = _funcDef(_KERNEL_WRITER_ASM_PY, "checkResources")
+        assert any(isinstance(n, ast.Attribute) and n.attr == "judgeRegisterBudget"
+                   for n in ast.walk(fn)), (
+            "checkResources must still judge the register budget"
         )
-
-    def test_checkResources_flags_the_overflow(self):
-        # This is the rejection the removed raise used to pre-empt: error code
-        # 1 == "too many vgprs".
-        writer = self._resourceWriter(vgprs=300)
-        _exec(self._checkResourcesGuard(), {"self": writer})
-        assert writer.states.overflowedResources == 1
-
-    def test_checkResources_passes_a_fitting_kernel(self):
-        writer = self._resourceWriter(vgprs=200)
-        _exec(self._checkResourcesGuard(), {"self": writer})
-        assert writer.states.overflowedResources == 0
 
 
 class TestForceGenerateKernel:
@@ -209,18 +225,30 @@ class TestForceGenerateKernel:
     def _writer(self, error, forceGenerateKernel):
         # _getKernelSource also records the kernel's own CustomKernel metadata, so a
         # SimpleNamespace standing in for a real writer must carry what that path
-        # reads: the arg-registration hook, the kernel name and the collected arg
-        # definitions. A real KernelWriter always has all three.
-        return SimpleNamespace(
+        # reads: the arg-registration hook, the kernel name, the collected arg
+        # definitions and the arch caps. A real KernelWriter always has all four.
+        # It also runs the static VGPR check and the overflowedResources stop right after
+        # _initKernel (the real methods, bound below); the static allocation here fits and
+        # no code is set, so the overflow is only found by the end-of-codegen check, as for
+        # a kernel that overflows during generation.
+        writer = SimpleNamespace(
             _initKernel=lambda kernel, tPA, tPB: None,
             _registerKernelArgs=lambda kernel: None,
-            states=SimpleNamespace(kernelName="test_kernel"),
+            states=SimpleNamespace(kernelName="test_kernel",
+                                   archCaps={"HasVALUReadSGPRHazard": 0},
+                                   regCaps={"MaxVgpr": 256}, overflowedResources=0),
+            vgprPool=SimpleNamespace(size=lambda: 128),
             kernelArgDefs=[],
             stringIdx=0,
             kernelBody=lambda kernel, tPA, tPB: (error, "s_endpgm\n"),
             kernelBodySubtile=lambda kernel, tPA, tPB: (error, "s_endpgm\n"),
             debugConfig=SimpleNamespace(forceGenerateKernel=forceGenerateKernel),
         )
+        writer._rejectStaticVgprOverflow = lambda kernel: KernelWriter._rejectStaticVgprOverflow(
+            writer, kernel)
+        writer.stopOnOverflowedResources = lambda kernel: KernelWriter.stopOnOverflowedResources(
+            writer, kernel)
+        return writer
 
     def _kernel(self):
         # The solution keys that same metadata is built from; a real Solution always
@@ -244,7 +272,7 @@ class TestForceGenerateKernel:
     def test_force_generate_kernel_keeps_the_source(self, monkeypatch):
         # The behaviour the early raise made unreachable.
         warnings = []
-        monkeypatch.setattr("Tensile.KernelWriter.printWarning", warnings.append)
+        monkeypatch.setattr("tensilelite.KernelWriter.printWarning", warnings.append)
         source = KernelWriter._getKernelSource(self._writer(error=1, forceGenerateKernel=True),
                                                self._kernel())
         assert "s_endpgm" in source
@@ -254,7 +282,7 @@ class TestForceGenerateKernel:
 
     def test_clean_kernel_is_unaffected(self, monkeypatch):
         warnings = []
-        monkeypatch.setattr("Tensile.KernelWriter.printWarning", warnings.append)
+        monkeypatch.setattr("tensilelite.KernelWriter.printWarning", warnings.append)
         source = KernelWriter._getKernelSource(self._writer(error=0, forceGenerateKernel=False),
                                                self._kernel())
         assert "s_endpgm" in source

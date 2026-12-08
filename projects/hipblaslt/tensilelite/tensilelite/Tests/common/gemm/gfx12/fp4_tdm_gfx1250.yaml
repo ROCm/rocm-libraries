@@ -286,3 +286,79 @@ BenchmarkProblems:
           - Exact: [128, 128, 1, 512]
           - Exact: [126, 128, 1, 40] # edge/tail cases
           - Exact: [128, 126, 1, 264] # edge/tail cases
+  #######################################
+  # Tail folding (F4, no MX): K tails of 8 elements, K < DU, GSU x GSUC with StaggerU.
+  #######################################
+  - - {Activation: false, Batched: true, ComputeDataType: s, DataType: F4, DestDataType: s, HighPrecisionAccumulate: true, OperationType: GEMM, SupportUserArgs: true, TransposeA: true, TransposeB: false, UseBeta: true, UseBias: 0}
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - TDMInst: [3]
+      - LocalReadVectorWidth: [32]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - VectorWidthA: [1]
+      - VectorWidthB: [-1]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - TransposeLDS: [1]
+      - 1LDSBuffer: [0]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - UseSgprForGRO: [0]
+      - ForceDisableShadowInit: [true]
+      - StoreVectorWidth: [-1]
+      - LdsBlockSizePerPadA: [-1]
+      - LdsBlockSizePerPadB: [-1]
+      - LdsPadA: [-1]
+      - LdsPadB: [-1]
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [128, 256]
+      - PrefetchGlobalRead: [1, 2]
+      - GlobalSplitU: [1]
+      - ClusterDim:
+        - [1, 1]
+      - StaggerU: [32]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [194, 226, 1, 8]
+        - Exact: [194, 226, 1, 264]
+        - Exact: [194, 226, 3, 288]
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - TDMInst: [3]
+      - LocalReadVectorWidth: [32]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - VectorWidthA: [1]
+      - VectorWidthB: [-1]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - TransposeLDS: [1]
+      - 1LDSBuffer: [0]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - UseSgprForGRO: [0]
+      - ForceDisableShadowInit: [true]
+      - StoreVectorWidth: [-1]
+      - LdsBlockSizePerPadA: [-1]
+      - LdsBlockSizePerPadB: [-1]
+      - LdsPadA: [-1]
+      - LdsPadB: [-1]
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [256]
+      - PrefetchGlobalRead: [2]
+      - GlobalSplitU: [3, -1]
+      - GlobalSplitUCoalesced: [false, true]
+      - GlobalSplitUAlgorithm: [MultipleBuffer]
+      - ClusterDim:
+        - [1, 1]
+      - StaggerU: [32]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [194, 226, 2, 288]

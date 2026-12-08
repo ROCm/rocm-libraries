@@ -1,5 +1,6 @@
 /* Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
  * SPDX-License-Identifier: MIT */
+#include "parity_stdio.h"
 #include "rocke/instance_gfx950_block_scaled_gemm.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_hip.h"
@@ -11,6 +12,7 @@
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     int idx = argc > 1 ? atoi(argv[1]) : -1;
     if(idx < 0 || idx >= 50)
     {

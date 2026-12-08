@@ -6,9 +6,11 @@
 out of a log is enough to rebuild the binary (``reproduce_kernel.py``). Three
 things make that true, and each has a test here:
 
-* ``from_label(label(i)) == i`` over every identity the AOT grids produce,
-  and over identities with any field set to an awkward value -- including
-  fields the label format has no tag for;
+* ``from_label(label(i)) == i`` over the identities the AOT grids produce
+  (the implicit grid on a spread of geometries; the direct grid with each
+  capabilities row and knob setting at least once, and its full product in
+  an ``exhaustive`` test), and over identities with any field set to an
+  awkward value -- including fields the label format has no tag for;
 * the job rebuilt from an identity is the one ``--compile-all`` builds;
 * the tags cannot be mistaken for one another.
 
@@ -23,10 +25,23 @@ import json
 
 import pytest
 
-from benchmarks.common import direct_kernel_sweep as dks
-from benchmarks.common import kernel_label
-from benchmarks.common import kernel_sweep as ks
-from benchmarks.common.kernel_cache import KernelIdentity
+from kernels.conv import aot_jobs as ks
+from kernels.conv import direct_aot_jobs as dks
+from kernels.conv import kernel_label as kernel_label
+from kernels.conv.direct_variants import (
+    DIRECT_DGRAD_REORGANIZE,
+    DIRECT_DGRAD_TRANSPOSE,
+    DIRECT_DGRAD_PATCH_WMMA,
+    DIRECT_DGRAD_SMALLC_WMMA,
+    DIRECT_DGRAD_WMMA,
+    DIRECT_DW_FWD_WMMA,
+    DIRECT_FWD_GSTREAM_WMMA,
+    DIRECT_FWD_SMALLC_WMMA,
+    DIRECT_FWD_SMALLK_WMMA,
+    DIRECT_FWD_TAPOUTER_WMMA,
+    DIRECT_FWD_WMMA,
+)
+from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.arch import ArchTarget
 
 _ARCH = "gfx950"
@@ -40,7 +55,7 @@ def _round_trips(identity: KernelIdentity) -> None:
 
 def _implicit_jobs(direction: str, n_geometries: int):
     target = ArchTarget.from_gfx(_ARCH)
-    geos = ks._geometry_list(target, "bf16")
+    geos = ks._geometry_list(target, "bf16", direction)
     # A spread of geometries, every pipeline and epilogue among them.
     step = max(1, len(geos) // n_geometries)
     return ks._direction_jobs(
@@ -55,11 +70,29 @@ def _implicit_jobs(direction: str, n_geometries: int):
     )
 
 
+# Variants the grid builds only for wave32 (gfx1250): walked there.
+_WAVE32_ONLY = {
+    DIRECT_DGRAD_WMMA: "gfx1250",
+    DIRECT_DGRAD_PATCH_WMMA: "gfx1250",
+    DIRECT_DGRAD_SMALLC_WMMA: "gfx1250",
+    DIRECT_FWD_WMMA: "gfx1250",
+    DIRECT_FWD_SMALLC_WMMA: "gfx1250",
+    DIRECT_FWD_SMALLK_WMMA: "gfx1250",
+    DIRECT_DW_FWD_WMMA: "gfx1250",
+    DIRECT_FWD_GSTREAM_WMMA: "gfx1250",
+    DIRECT_FWD_TAPOUTER_WMMA: "gfx1250",
+}
+
+
 def _direct_cells():
-    target = ArchTarget.from_gfx(_ARCH)
     for variant, (direction, caps_list) in dks.DIRECT_CAPABILITIES.items():
+        arch = _WAVE32_ONLY.get(variant, _ARCH)
+        # The wave32-only wgrad variants have no tuning on _ARCH either.
+        if not any(True for _ in dks._knob_grid(variant, arch, "fp16")):
+            arch = "gfx1250"
+        target = ArchTarget.from_gfx(arch)
         for caps in caps_list:
-            yield (_ARCH, target.wave_size, variant, direction, caps, "fp16")
+            yield (arch, target.wave_size, variant, direction, caps, "fp16")
 
 
 @pytest.mark.parametrize("direction", ["fwd", "wgrad", "dgrad"])
@@ -76,35 +109,83 @@ def test_implicit_grid_round_trips(direction):
     assert len(names) == len({j.identity for j in _implicit_jobs(direction, 40)})
 
 
-def test_direct_grid_round_trips():
-    """Every direct identity, knobs included, before spec validation."""
-    target = ArchTarget.from_gfx(_ARCH)
+def _every_pair(caps_list: list, knob_list: list):
+    """Every capabilities row with every knob setting: the whole grid."""
+    return itertools.product(caps_list, knob_list)
+
+
+def _each_choice(caps_list: list, knob_list: list):
+    """Each capabilities row and each knob setting at least once, in
+    max(len(caps_list), len(knob_list)) pairs instead of their product."""
+    if not caps_list or not knob_list:
+        return iter(())
+    count = max(len(caps_list), len(knob_list))
+    return (
+        (caps_list[i % len(caps_list)], knob_list[i % len(knob_list)])
+        for i in range(count)
+    )
+
+
+def _assert_direct_grid_round_trips(pairing) -> None:
+    """Round-trip direct identities, knobs included, before spec validation.
+
+    ``pairing(caps_list, knob_list)`` chooses the (capabilities, knobs) cells
+    walked for each variant and dtype; every capabilities row also gets the
+    dgrad helper identities.
+    """
     n = 0
     for variant, (direction, caps_list) in dks.DIRECT_CAPABILITIES.items():
+        arch = _WAVE32_ONLY.get(variant, _ARCH)
+        if not any(True for _ in dks._knob_grid(variant, arch, "fp16")):
+            arch = "gfx1250"
+        target = ArchTarget.from_gfx(arch)
+        for dtype in dks.DIRECT_DTYPES:
+            knob_list = list(dks._knob_grid(variant, arch, dtype))
+            for caps, knobs in pairing(caps_list, knob_list):
+                ident = dks._identity(
+                    arch,
+                    target.wave_size,
+                    variant,
+                    f"direct_{direction}",
+                    caps,
+                    knobs,
+                    dtype,
+                )
+                _round_trips(ident)
+                n += 1
         for caps in caps_list:
-            for dtype in dks.DIRECT_DTYPES:
-                for knobs in dks._knob_grid(variant, _ARCH, dtype):
-                    ident = dks._identity(
-                        _ARCH,
-                        target.wave_size,
-                        variant,
-                        f"direct_{direction}",
-                        caps,
-                        knobs,
-                        dtype,
-                    )
-                    _round_trips(ident)
-                    n += 1
             for helper, knobs in (
-                (dks._TRANSPOSE, {}),
-                (dks._REORGANIZE, {"fold_k32": True}),
+                (DIRECT_DGRAD_TRANSPOSE, {}),
+                (DIRECT_DGRAD_REORGANIZE, {"fold_k32": True}),
             ):
                 _round_trips(
                     dks._helper_identity(
-                        _ARCH, target.wave_size, helper, caps, knobs, "bf16"
+                        arch, target.wave_size, helper, caps, knobs, "bf16"
                     )
                 )
     assert n > 0
+
+
+def test_direct_grid_round_trips():
+    """Every capabilities row and every knob setting of each direct variant
+    and dtype round-trips, each in at least one identity."""
+    _assert_direct_grid_round_trips(_each_choice)
+
+
+@pytest.mark.exhaustive
+def test_direct_grid_product_round_trips():
+    """Every direct identity the grid produces: each capabilities row with
+    each knob setting, about a million names."""
+    _assert_direct_grid_round_trips(_every_pair)
+
+
+def test_each_choice_covers_every_row_and_setting():
+    caps_list, knob_list = ["c0", "c1", "c2"], ["k0", "k1", "k2", "k3", "k4"]
+    pairs = list(_each_choice(caps_list, knob_list))
+    assert len(pairs) == len(knob_list)
+    assert {caps for caps, _ in pairs} == set(caps_list)
+    assert {knobs for _, knobs in pairs} == set(knob_list)
+    assert list(_each_choice(caps_list, [])) == []
 
 
 def _base_identity(direct: bool) -> KernelIdentity:
@@ -279,7 +360,7 @@ def test_direct_job_for_identity_is_the_compile_all_job():
         assert cell, variant
         for _, job in cell:
             assert dks.direct_job_for_identity(job.identity) == job
-    assert dks._TRANSPOSE in {
+    assert DIRECT_DGRAD_TRANSPOSE in {
         j.identity.algorithm
         for p in _direct_cells()
         if p[2] == "direct_grouped_dgrad_mfma"
@@ -294,7 +375,7 @@ def test_direct_helper_job_builds_with_its_pipeline_caps():
     _, rows = dks.DIRECT_CAPABILITIES["direct_grouped_dgrad_mfma"]
     row = rows[0]
     ident = dks._helper_identity(
-        _ARCH, 64, dks._REORGANIZE, row, {"fold_k32": False}, "fp16"
+        _ARCH, 64, DIRECT_DGRAD_REORGANIZE, row, {"fold_k32": False}, "fp16"
     )
     assert (ident.pad_h, ident.stride_h) == (0, 0)
     job = dks.direct_job_for_identity(ident)
@@ -307,7 +388,7 @@ def test_direct_helper_job_builds_with_its_pipeline_caps():
         dil_h=row.dil_h,
         dil_w=row.dil_w,
     )
-    assert dks.build_direct_job(job, _ARCH, "fp16")[0] is not None
+    assert dks.direct_kernel_for_job(job, _ARCH, "fp16")[0] is not None
 
 
 def test_direct_job_for_identity_rejects_what_the_grid_cannot_build():

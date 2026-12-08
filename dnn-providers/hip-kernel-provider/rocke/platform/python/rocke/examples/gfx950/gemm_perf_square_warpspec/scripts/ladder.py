@@ -81,7 +81,8 @@ def build_kernel(rt, Ad, Bd, Cd, **trait_kw):
         epilogue="default",
         pad_m=True,
         pad_n=True,
-        pad_k=True,
+        # Direct-to-LDS has no K mask; S is a multiple of tile_k.
+        pad_k=not trait_kw.get("direct_to_lds", False),
         **trait_kw,
     )
     spec = UniversalGemmSpec(name="g", tile=tile, trait=trait, data=DATA, wave_size=64)

@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier:  MIT */
 
 #include "MiopenApi.hpp"
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
@@ -20,7 +21,9 @@
 #include "tests/common/ConvolutionCommon.hpp"
 #include "tests/common/TestWorkarounds.hpp"
 
+#include <functional>
 #include <memory>
+#include <string>
 #include <unordered_map>
 
 using namespace miopen_plugin;
@@ -100,6 +103,14 @@ struct ConvolutionBiasActivationTestParam
 
     std::string label;
 
+    // Dims of the ADD operand that is not the convolution output. Empty: the per-channel bias
+    // getDerivedShape(yDims).
+    // Explicit init avoids -Wmissing-field-initializers on the Param{...} that stop at label.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::vector<int64_t> biasDimsOverride{};
+    // Pass that operand as the first input of the ADD (bias + y_conv) instead of the second.
+    bool biasFirst = false;
+
     friend std::ostream& operator<<(std::ostream& os, const ConvolutionBiasActivationTestParam& tc)
     {
         using namespace hipdnn_data_sdk::utilities;
@@ -117,6 +128,8 @@ struct ConvolutionBiasActivationTestParam
         }
         os << "], ";
         os << "Virtual tensors: " << vecToString(tc.virtualTensors);
+        os << ", Bias dims override: " << vecToString(tc.biasDimsOverride);
+        os << ", Bias first: " << tc.biasFirst;
 
         return os;
     }
@@ -135,11 +148,11 @@ protected:
         _handle = std::make_unique<HipdnnMiopenHandle>();
 
         auto param = GetParam();
-        auto& convTestCase = param.convTestCase;
+        const auto& convTestCase = param.convTestCase;
         auto& activTestCase = param.activTestCase;
-        auto& layout = param.layout;
+        const auto& layout = param.layout;
 
-        auto isVirtual = [&param](TypeKey key) {
+        const auto isVirtual = [&param](TypeKey key) {
             return std::find(param.virtualTensors.begin(), param.virtualTensors.end(), key)
                    != param.virtualTensors.end();
         };
@@ -156,7 +169,7 @@ protected:
                                    param.dataTypes[TypeKey::X],
                                    convTestCase.xDims,
                                    generateStrides(convTestCase.xDims, layout.strideOrder));
-        auto xTensorAttr = std::make_shared<TensorAttributes>(std::move(xTensorAttrObj));
+        const auto xTensorAttr = std::make_shared<TensorAttributes>(std::move(xTensorAttrObj));
         xTensorAttr->set_is_virtual(isVirtual(TypeKey::X));
 
         auto wTensorAttrObj
@@ -164,7 +177,7 @@ protected:
                                    param.dataTypes[TypeKey::W],
                                    convTestCase.wDims,
                                    generateStrides(convTestCase.wDims, param.layout.strideOrder));
-        auto wTensorAttr = std::make_shared<TensorAttributes>(std::move(wTensorAttrObj));
+        const auto wTensorAttr = std::make_shared<TensorAttributes>(std::move(wTensorAttrObj));
         wTensorAttr->set_is_virtual(isVirtual(TypeKey::W));
 
         ConvFpropAttributes convAttrs;
@@ -174,7 +187,7 @@ protected:
         convAttrs.set_dilation(convTestCase.convDilation);
         convAttrs.set_compute_data_type(param.dataTypes[TypeKey::CONV_COMPUTE]);
 
-        auto yConvTensorAttr = _graphObj.conv_fprop(xTensorAttr, wTensorAttr, convAttrs);
+        const auto yConvTensorAttr = _graphObj.conv_fprop(xTensorAttr, wTensorAttr, convAttrs);
         yConvTensorAttr->set_data_type(param.dataTypes[TypeKey::Y_CONV]);
         yConvTensorAttr->set_dim(convTestCase.yDims);
         yConvTensorAttr->set_stride(generateStrides(convTestCase.yDims, layout.strideOrder));
@@ -182,14 +195,17 @@ protected:
         std::shared_ptr<TensorAttributes> yBiasTensorAttr;
         if(param.op == FusedOp::CBA)
         {
-            const auto biasDims = getDerivedShape(convTestCase.yDims);
+            const auto biasDims = param.biasDimsOverride.empty()
+                                      ? getDerivedShape(convTestCase.yDims)
+                                      : param.biasDimsOverride;
 
             auto biasTensorAttrObj
                 = makeTensorAttributes("bias",
                                        param.dataTypes[TypeKey::BIAS],
                                        biasDims,
                                        generateStrides(biasDims, layout.strideOrder));
-            auto biasTensorAttr = std::make_shared<TensorAttributes>(std::move(biasTensorAttrObj));
+            const auto biasTensorAttr
+                = std::make_shared<TensorAttributes>(std::move(biasTensorAttrObj));
             biasTensorAttr->set_is_virtual(isVirtual(TypeKey::BIAS));
 
             PointwiseAttributes biasAttrs;
@@ -197,7 +213,9 @@ protected:
             biasAttrs.set_mode(hipdnn_frontend::PointwiseMode::ADD);
             biasAttrs.set_compute_data_type(param.dataTypes[TypeKey::BIAS_COMPUTE]);
 
-            yBiasTensorAttr = _graphObj.pointwise(yConvTensorAttr, biasTensorAttr, biasAttrs);
+            yBiasTensorAttr = param.biasFirst
+                                  ? _graphObj.pointwise(biasTensorAttr, yConvTensorAttr, biasAttrs)
+                                  : _graphObj.pointwise(yConvTensorAttr, biasTensorAttr, biasAttrs);
             yBiasTensorAttr->set_name("y_bias");
             yBiasTensorAttr->set_data_type(param.dataTypes[TypeKey::Y_BIAS]);
             yBiasTensorAttr->set_dim(convTestCase.yDims);
@@ -234,7 +252,7 @@ protected:
             activAttrs.set_softplus_beta(activTestCase.softplusBeta.value());
         }
 
-        auto yTensorAttr = _graphObj.pointwise(
+        const auto yTensorAttr = _graphObj.pointwise(
             param.op == FusedOp::CBA ? yBiasTensorAttr : yConvTensorAttr, activAttrs);
         yTensorAttr->set_data_type(param.dataTypes[TypeKey::Y]);
         yTensorAttr->set_dim(convTestCase.yDims);
@@ -242,7 +260,7 @@ protected:
         yTensorAttr->set_output(true);
         yTensorAttr->set_is_virtual(isVirtual(TypeKey::Y));
 
-        auto status = _graphObj.validate();
+        const auto status = _graphObj.validate();
         ASSERT_TRUE(status.is_good());
 
         _isApplicable = param.isApplicable;
@@ -264,6 +282,11 @@ static test_conv_common::ConvTestCase validConvTestCase5d()
 {
     return {{2, 3, 4, 4, 4}, {1, 3, 2, 2, 2}, {0, 0, 0}, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}, 0};
 };
+
+static test_conv_common::ConvTestCase validConvTestCase4dMultiChannel()
+{
+    return {{2, 3, 4, 4}, {4, 3, 2, 2}, {0, 0}, {0, 0}, {1, 1}, {1, 1}, 0};
+}
 
 static test_activation_common::ActivTestCase validActivTestCase()
 {
@@ -513,6 +536,184 @@ static std::vector<ConvolutionBiasActivationTestParam> testParams()
               {TypeKey::Y_CONV},
               false,
               "Invalid Bfloat16, y_conv intermediate tensor must be Float"},
+
+        // Bias operand: a per-channel bias [1, K, 1, 1] of the io data type is the only operand the
+        // fused solver computes correctly (ALMIOPEN-3014, ALMIOPEN-3016). The valid cases above
+        // are the controls for the shapes and types below; a negative is discriminating only on a
+        // device that has a fused solver for its graph.
+        Param{FusedOp::CBA,
+              validConvTestCase4dMultiChannel(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              true,
+              "Valid per-channel bias, K > 1"},
+        Param{FusedOp::CBA,
+              validConvTestCase4dMultiChannel(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              true,
+              "Valid per-channel bias as the first add operand",
+              {},
+              true},
+        Param{FusedOp::CBA,
+              validConvTestCase4dMultiChannel(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid, the add operand is a full-size residual",
+              {2, 4, 3, 3}},
+        Param{FusedOp::CBA,
+              validConvTestCase4dMultiChannel(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid, the add operand is a full-size residual as the first add operand",
+              {2, 4, 3, 3},
+              true},
+        Param{FusedOp::CBA,
+              validConvTestCase4dMultiChannel(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid, the add operand is a scalar while K > 1",
+              {1, 1, 1, 1}},
+        Param{FusedOp::CBA,
+              validConvTestCase4dMultiChannel(),
+              TensorLayout::NHWC,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid, the add operand is a full-size residual in NHWC",
+              {2, 4, 3, 3}},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid, the add operand is a full-size residual while K == 1",
+              {2, 1, 3, 3}},
+
+        // Bias data type: it must equal the io data type. An fp32 bias on a half or bfloat16
+        // convolution passes the intermediate data type checks because the convolution
+        // intermediate is float, so the intermediates and the bias compute type are float here.
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::HALF,
+              {{TypeKey::BIAS_COMPUTE, DataType::HALF}},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              true,
+              "Valid Half"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::HALF,
+              {{TypeKey::BIAS, DataType::FLOAT},
+               {TypeKey::BIAS_COMPUTE, DataType::FLOAT},
+               {TypeKey::Y_CONV, DataType::FLOAT},
+               {TypeKey::Y_BIAS, DataType::FLOAT}},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid Half, the bias is Float"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::HALF,
+              {{TypeKey::BIAS, DataType::FLOAT},
+               {TypeKey::BIAS_COMPUTE, DataType::FLOAT},
+               {TypeKey::Y_CONV, DataType::FLOAT},
+               {TypeKey::Y_BIAS, DataType::FLOAT}},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid Half, the bias is Float and the first add operand",
+              {},
+              true},
+        // The bias data type is compared with the input, not with the weights: with a Half input
+        // and Float weights, a Float bias (the data type of the weights) is not applicable.
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::HALF,
+              {{TypeKey::W, DataType::FLOAT},
+               {TypeKey::BIAS, DataType::FLOAT},
+               {TypeKey::BIAS_COMPUTE, DataType::FLOAT},
+               {TypeKey::Y_CONV, DataType::FLOAT},
+               {TypeKey::Y_BIAS, DataType::FLOAT}},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid Half input and Float weights, the bias is Float"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::HALF,
+              {{TypeKey::W, DataType::FLOAT},
+               {TypeKey::BIAS, DataType::FLOAT},
+               {TypeKey::BIAS_COMPUTE, DataType::FLOAT},
+               {TypeKey::Y_CONV, DataType::FLOAT},
+               {TypeKey::Y_BIAS, DataType::FLOAT}},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid Half input and Float weights, the bias is Float and the first add operand",
+              {},
+              true},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::BFLOAT16,
+              {{TypeKey::BIAS, DataType::FLOAT},
+               {TypeKey::BIAS_COMPUTE, DataType::FLOAT},
+               {TypeKey::Y_CONV, DataType::FLOAT},
+               {TypeKey::Y_BIAS, DataType::FLOAT}},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid Bfloat16, the bias is Float"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::FLOAT,
+              {{TypeKey::BIAS, DataType::HALF}, {TypeKey::BIAS_COMPUTE, DataType::HALF}},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid Float, the bias is Half"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              validActivTestCase(),
+              hipdnn_frontend::DataType::BFLOAT16,
+              {{TypeKey::BIAS, DataType::HALF},
+               {TypeKey::BIAS_COMPUTE, DataType::HALF},
+               {TypeKey::Y_CONV, DataType::FLOAT},
+               {TypeKey::Y_BIAS, DataType::FLOAT}},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Invalid Bfloat16, the bias is Half"},
         // Activation modes
         Param{FusedOp::CBA,
               validConvTestCase4d(),
@@ -547,6 +748,62 @@ static std::vector<ConvolutionBiasActivationTestParam> testParams()
               {TypeKey::Y_CONV, TypeKey::Y_BIAS},
               false,
               "Leaky RELU is NOT supported"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              test_activation_common::ActivTestCase{
+                  hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
+                  std::nullopt,
+                  std::nullopt,
+                  0.0},
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              true,
+              "RELU with zero slope is supported"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              test_activation_common::ActivTestCase{
+                  hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD, -1.0, 1.0, 0.0},
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              true,
+              "CLAMP with zero slope is supported"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              test_activation_common::ActivTestCase{
+                  hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD, 0.5, std::nullopt},
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              true,
+              "CLAMP with a lower clip only is supported"},
+        Param{FusedOp::CA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              test_activation_common::ActivTestCase{
+                  hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD, 0.5, std::nullopt},
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              true,
+              "CLAMP with a lower clip only is supported"},
+        Param{FusedOp::CBA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              test_activation_common::ActivTestCase{
+                  hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
+                  0.5,
+                  std::nullopt,
+                  0.01},
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              false,
+              "Leaky RELU with a lower clip is NOT supported"},
         Param{FusedOp::CA,
               validConvTestCase4d(),
               TensorLayout::NCHW,
@@ -580,6 +837,19 @@ static std::vector<ConvolutionBiasActivationTestParam> testParams()
               {TypeKey::Y_CONV, TypeKey::Y_BIAS},
               false,
               "Leaky RELU is NOT supported"},
+        Param{FusedOp::CA,
+              validConvTestCase4d(),
+              TensorLayout::NCHW,
+              test_activation_common::ActivTestCase{
+                  hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,
+                  std::nullopt,
+                  6.0,
+                  0.0},
+              hipdnn_frontend::DataType::FLOAT,
+              {},
+              {TypeKey::Y_CONV, TypeKey::Y_BIAS},
+              true,
+              "Clipped RELU with zero slope is supported"},
     };
 
     return params;
@@ -589,7 +859,7 @@ TEST_P(TestGpuMiopenConvFwdBiasActivPlanBuilder, IsApplicableGetWorkspaceSizeAnd
 {
     auto [graphBuffer, serErr] = _graphObj.to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
-    auto graph = GraphWrapper(graphBuffer.data(), graphBuffer.size());
+    const auto graph = GraphWrapper(graphBuffer.data(), graphBuffer.size());
     const MockEngineConfig mockEngineConfig;
 
     // Per ROCm/rocm-libraries#6979: when this case expects an applicable engine
@@ -621,7 +891,7 @@ INSTANTIATE_TEST_SUITE_P(,
 TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsupportedGraph)
 {
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -629,7 +899,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
         EXPECT_FALSE(applicable);
     }
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -637,7 +907,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
         EXPECT_FALSE(applicable);
     }
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -645,7 +915,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
         EXPECT_FALSE(applicable);
     }
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidConvBwdGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidConvBwdGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -653,7 +923,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
         EXPECT_FALSE(applicable);
     }
     {
-        auto builder = hipdnn_test_sdk::utilities::createValidConvWrwGraph();
+        const auto builder = hipdnn_test_sdk::utilities::createValidConvWrwGraph();
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
             builder.GetBufferPointer(), builder.GetSize());
 
@@ -664,7 +934,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForUnsuppo
 
 TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableReturnsFalseForOverrideShapeEnabledGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidConvFwdBiasActivGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidConvFwdBiasActivGraph(
         {4, 4, 4, 4},
         {64, 16, 4, 1},
         {4, 4, 1, 1},
@@ -729,7 +999,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, GetWorkspaceSizeThrowsForWrongNode
 
 TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, GetWorkspaceSizeThrowsForUnsupportedGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -764,7 +1034,7 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, BuildPlanThrowsForWrongNodeCountGr
 
 TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, BuildPlanThrowsForUnsupportedGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     HipdnnMiopenContext ctx;
@@ -773,4 +1043,144 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, BuildPlanThrowsForUnsupportedGraph
     EXPECT_THROW(_planBuilder.buildPlan(*_dummyHandle, graph, mockConfig, ctx),
                  hipdnn_plugin_sdk::HipdnnPluginException);
     EXPECT_FALSE(ctx.hasValidPlan());
+}
+
+// The handle-free checks of isApplicable, runnable without a device.
+namespace
+{
+
+bool isCbaGraphApplicable(const flatbuffers::FlatBufferBuilder& builder)
+{
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    return MiopenConvFwdBiasActivPlanBuilder::isGraphApplicable(graph);
+}
+
+flatbuffers::FlatBufferBuilder editCbaTensor(
+    const flatbuffers::FlatBufferBuilder& source,
+    const std::string& name,
+    const std::function<void(hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT&)>& edit)
+{
+    return mutateGraph(source, [&](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->name == name)
+            {
+                edit(*tensor);
+            }
+        }
+    });
+}
+
+flatbuffers::FlatBufferBuilder cbaGraphWithPassByValueTensor(const std::string& tensorName)
+{
+    return editCbaTensor(createValidConvFwdBiasActivGraph(),
+                         tensorName,
+                         [](hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& t) {
+                             t.is_runtime_pass_by_value = true;
+                         });
+}
+
+// x is NCHW; a channels-last final output does not match the fused descriptor.
+flatbuffers::FlatBufferBuilder cbaGraphWithFinalOutputLayoutMismatch()
+{
+    return editCbaTensor(createValidConvFwdBiasActivGraph(),
+                         "y",
+                         [](hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& t) {
+                             t.strides = {64, 1, 16, 4};
+                         });
+}
+
+struct GraphWithDeclinedTensors
+{
+    flatbuffers::FlatBufferBuilder builder;
+    const char* reason;
+};
+
+// Graphs that pass the node-level checks of isApplicable and are declined by the tensor checks,
+// with the decline reason of each.
+std::vector<GraphWithDeclinedTensors> graphsWithDeclinedTensors()
+{
+    std::vector<GraphWithDeclinedTensors> graphs;
+    graphs.push_back({test_conv_common::cbaGraphWithFloatBiasOnHalfGraph(),
+                      test_conv_common::FLOAT_BIAS_ON_HALF_GRAPH_REASON});
+    graphs.push_back({cbaGraphWithFinalOutputLayoutMismatch(),
+                      "Fused convolution output must be packed in the same layout as the input"});
+    return graphs;
+}
+
+} // namespace
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, AcceptsLegalGraphs)
+{
+    EXPECT_TRUE(isCbaGraphApplicable(createValidConvFwdBiasActivGraph()));
+    EXPECT_TRUE(isCbaGraphApplicable(createValidConvFwdActivGraph()));
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesPassByValueTensor)
+{
+    for(const char* name : {"x", "w", "bias", "y"})
+    {
+        const auto builder = cbaGraphWithPassByValueTensor(name);
+        EXPECT_FALSE(isCbaGraphApplicable(builder)) << name;
+    }
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesFinalOutputLayoutMismatch)
+{
+    const auto builder = cbaGraphWithFinalOutputLayoutMismatch();
+    EXPECT_FALSE(isCbaGraphApplicable(builder));
+}
+
+// isApplicable must apply the handle-free checks before consulting the device.
+TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableDeclinesPassByValueTensor)
+{
+    for(const char* name : {"x", "w", "bias", "y"})
+    {
+        const auto builder = cbaGraphWithPassByValueTensor(name);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph)) << name;
+    }
+}
+
+TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, IsApplicableDeclinesFinalOutputLayoutMismatch)
+{
+    const auto builder = cbaGraphWithFinalOutputLayoutMismatch();
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    EXPECT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph));
+}
+
+// getMaxWorkspaceSize and buildPlan are reachable without isApplicable, so each must refuse a graph
+// whose tensors the tensor checks decline, with their reason, before any MIOpen work.
+TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, GetWorkspaceSizeThrowsForGraphWithDeclinedTensors)
+{
+    const HipdnnMiopenSettings settings;
+
+    for(const auto& declined : graphsWithDeclinedTensors())
+    {
+        SCOPED_TRACE(declined.reason);
+        const GraphWrapper graph(declined.builder.GetBufferPointer(), declined.builder.GetSize());
+        ASSERT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph));
+
+        EXPECT_THAT([&]() { _planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings); },
+                    ::testing::ThrowsMessage<hipdnn_plugin_sdk::HipdnnPluginException>(
+                        ::testing::HasSubstr(declined.reason)));
+    }
+}
+
+TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, BuildPlanThrowsForGraphWithDeclinedTensors)
+{
+    const MockEngineConfig mockConfig;
+
+    for(const auto& declined : graphsWithDeclinedTensors())
+    {
+        SCOPED_TRACE(declined.reason);
+        const GraphWrapper graph(declined.builder.GetBufferPointer(), declined.builder.GetSize());
+        ASSERT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph));
+
+        HipdnnMiopenContext ctx;
+        EXPECT_THAT([&]() { _planBuilder.buildPlan(*_dummyHandle, graph, mockConfig, ctx); },
+                    ::testing::ThrowsMessage<hipdnn_plugin_sdk::HipdnnPluginException>(
+                        ::testing::HasSubstr(declined.reason)));
+        EXPECT_FALSE(ctx.hasValidPlan());
+    }
 }

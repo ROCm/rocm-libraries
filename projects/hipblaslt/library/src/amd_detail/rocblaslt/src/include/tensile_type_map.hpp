@@ -49,6 +49,9 @@ inline rocisa::DataType hipDataType_to_tensile_type(hipDataType type)
         return rocisa::DataType::BFloat6;
     case HIP_R_4F_E2M1:
         return rocisa::DataType::Float4;
+    // Signedness comes from HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT.
+    case HIP_R_4I:
+        return rocisa::DataType::Int4;
     default:
         assert(!"hipDataType_to_tensile_type: non-supported type");
         return rocisa::DataType::None;
@@ -73,8 +76,10 @@ inline rocisa::DataType rocComputeType_to_tensile_type(rocblaslt_compute_type ty
     case rocblaslt_compute_f32_fast_bf8:
     case rocblaslt_compute_f32_fast_f8bf8:
     case rocblaslt_compute_f32_fast_bf8f8:
+    case rocblaslt_compute_f32_emulated_fixedpoint: // native fallback path
         return rocisa::DataType::Float;
     case rocblaslt_compute_f64:
+    case rocblaslt_compute_f64_emulated_fixedpoint: // native fallback path
         return rocisa::DataType::Double;
     case rocblaslt_compute_i32:
         return rocisa::DataType::Int32;

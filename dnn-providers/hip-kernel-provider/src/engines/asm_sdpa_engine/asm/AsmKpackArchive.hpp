@@ -1,10 +1,12 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 //
-// Process-level singleton managing per-arch kpack archive handles.
+// Per-arch kpack archive handles under one archive root. The engine uses the
+// process-level instance() rooted at the plugin's arch_content/asm_sdpa; tests
+// may construct their own on another root.
 //
 // Lazily opens a .kpack archive on first request for a given arch, caches the
-// handle for the process lifetime, and closes all handles in the destructor.
+// handle for the object's lifetime, and closes all handles in the destructor.
 // Thread-safe: the mutex guards archive open; kpack_get_kernel is documented
 // as thread-safe on the same handle.
 
@@ -16,6 +18,7 @@
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <rocm_kpack/kpack.h>
 
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -29,8 +32,28 @@ class AsmKpackArchive
 public:
     static AsmKpackArchive& instance()
     {
-        static AsmKpackArchive s_singleton;
+        static AsmKpackArchive s_singleton(currentPluginDirectory() / "arch_content" / "asm_sdpa");
         return s_singleton;
+    }
+
+    /// Serves the archives under @p archiveRoot, laid out <archiveRoot>/<arch>/<name>.kpack.
+    explicit AsmKpackArchive(std::filesystem::path archiveRoot)
+        : _archiveRoot(std::move(archiveRoot))
+    {
+    }
+
+    ~AsmKpackArchive()
+    {
+        for(auto& [arch, archive] : _archives)
+        {
+            kpack_close(archive);
+        }
+    }
+
+    /// The archive file this instance opens for @p arch.
+    std::filesystem::path archivePath(const std::string& arch) const
+    {
+        return _archiveRoot / arch / ("hip_kernel_provider_sdpa_" + arch + ".kpack");
     }
 
     /// RAII wrapper for kernel bytes extracted from a kpack archive.
@@ -85,7 +108,8 @@ public:
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                "kpack_get_kernel failed for tocKey='" + tocKey + "' arch='" + arch
+                "kpack_get_kernel failed for tocKey='" + tocKey + "' arch='" + arch + "' archive='"
+                    + archivePath(arch).string()
                     + "' (error=" + std::to_string(static_cast<int>(err)) + ")");
         }
 
@@ -98,28 +122,17 @@ public:
     AsmKpackArchive& operator=(AsmKpackArchive&&) = delete;
 
 private:
-    AsmKpackArchive() = default;
-
-    ~AsmKpackArchive()
-    {
-        for(auto& [arch, archive] : _archives)
-        {
-            kpack_close(archive);
-        }
-    }
-
     kpack_archive_t getOrOpenArchive(const std::string& arch)
     {
         const std::lock_guard<std::mutex> lock(_mutex);
 
-        auto it = _archives.find(arch);
+        const auto it = _archives.find(arch);
         if(it != _archives.end())
         {
             return it->second;
         }
 
-        auto kpackPath = currentPluginDirectory() / "arch_content" / "asm_sdpa" / arch
-                         / ("hip_kernel_provider_sdpa_" + arch + ".kpack");
+        const auto kpackPath = archivePath(arch);
 
         kpack_archive_t archive = nullptr;
         const kpack_error_t err = kpack_open(kpackPath.string().c_str(), &archive);
@@ -136,6 +149,7 @@ private:
         return archive;
     }
 
+    std::filesystem::path _archiveRoot;
     std::mutex _mutex;
     std::unordered_map<std::string, kpack_archive_t> _archives;
 };

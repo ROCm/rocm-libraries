@@ -4,6 +4,7 @@
 #include "GpuConvBwdRefTestFixture.hpp"
 
 #include "ConvShapeCatalog.hpp"
+#include "QuickCases.hpp"
 
 #include <cstdint>
 #include <stdexcept>
@@ -17,7 +18,7 @@ using HalfType = hipdnn_data_sdk::types::half;
 using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
 
 // One-liner subclasses — each creates a distinct GTest-visible type so that
-// INSTANTIATE_TEST_SUITE_P can use clean tier-only prefixes (Smoke, Standard, Comprehensive, Full)
+// INSTANTIATE_TEST_SUITE_P can use clean tier-only prefixes (Quick, Standard, Comprehensive, Full)
 // while the suite name itself carries dimensionality and layout information.
 
 // Default layout (NCL / NCHW / NCDHW)
@@ -49,7 +50,8 @@ class TestGpuConvBwdRef3dBfp16 : public ConvBwdShapeSuite<BFloat16Type>
 {
 };
 
-// Channel-last layout (NLC / NHWC / NDHWC)
+// Channel-last layout (NLC / NHWC / NDHWC), fp32 only. P2: kernels are stride-indexed, so
+// channel-last Fp16/Bfp16 duplicate packed Fp16/Bfp16 (dtype) + channel-last Fp32 (layout).
 class TestGpuConvBwdRefNlc1dFp32 : public ConvBwdShapeSuite<float>
 {
 };
@@ -57,24 +59,6 @@ class TestGpuConvBwdRefNhwc2dFp32 : public ConvBwdShapeSuite<float>
 {
 };
 class TestGpuConvBwdRefNdhwc3dFp32 : public ConvBwdShapeSuite<float>
-{
-};
-class TestGpuConvBwdRefNlc1dFp16 : public ConvBwdShapeSuite<HalfType>
-{
-};
-class TestGpuConvBwdRefNhwc2dFp16 : public ConvBwdShapeSuite<HalfType>
-{
-};
-class TestGpuConvBwdRefNdhwc3dFp16 : public ConvBwdShapeSuite<HalfType>
-{
-};
-class TestGpuConvBwdRefNlc1dBfp16 : public ConvBwdShapeSuite<BFloat16Type>
-{
-};
-class TestGpuConvBwdRefNhwc2dBfp16 : public ConvBwdShapeSuite<BFloat16Type>
-{
-};
-class TestGpuConvBwdRefNdhwc3dBfp16 : public ConvBwdShapeSuite<BFloat16Type>
 {
 };
 
@@ -176,7 +160,7 @@ TEST(TestGpuConvBwdRefAlphaBeta, AlphaOnly)
 
     const auto* refData = dxRef.memory().hostData();
     const auto* scaledData = dxScaled.memory().hostData();
-    auto numElements = dxRef.elementCount();
+    const auto numElements = dxRef.elementCount();
 
     for(size_t i = 0; i < numElements; ++i)
     {
@@ -206,7 +190,7 @@ TEST(TestGpuConvBwdRefAlphaBeta, BetaAccumulate)
 
     const auto* noAccumData = dxNoAccum.memory().hostData();
     const auto* accumData = dxTensor.memory().hostData();
-    auto numElements = dxTensor.elementCount();
+    const auto numElements = dxTensor.elementCount();
 
     for(size_t i = 0; i < numElements; ++i)
     {
@@ -237,7 +221,7 @@ TEST(TestGpuConvBwdRefAlphaBeta, BetaZeroSkipsRead)
 
     const auto* defaultData = dxDefault.memory().hostData();
     const auto* betaZeroData = dxBetaZero.memory().hostData();
-    auto numElements = dxDefault.elementCount();
+    const auto numElements = dxDefault.elementCount();
 
     for(size_t i = 0; i < numElements; ++i)
     {
@@ -396,141 +380,77 @@ TEST_P(TestGpuConvBwdRefNdhwc3dFp32, MatchesCpuRef)
 {
     this->runConvBwdShapeTest();
 }
-TEST_P(TestGpuConvBwdRefNlc1dFp16, MatchesCpuRef)
-{
-    this->runConvBwdShapeTest();
-}
-TEST_P(TestGpuConvBwdRefNhwc2dFp16, MatchesCpuRef)
-{
-    this->runConvBwdShapeTest();
-}
-TEST_P(TestGpuConvBwdRefNdhwc3dFp16, MatchesCpuRef)
-{
-    this->runConvBwdShapeTest();
-}
-TEST_P(TestGpuConvBwdRefNlc1dBfp16, MatchesCpuRef)
-{
-    this->runConvBwdShapeTest();
-}
-TEST_P(TestGpuConvBwdRefNhwc2dBfp16, MatchesCpuRef)
-{
-    this->runConvBwdShapeTest();
-}
-TEST_P(TestGpuConvBwdRefNdhwc3dBfp16, MatchesCpuRef)
-{
-    this->runConvBwdShapeTest();
-}
 
 // ============================================================================
 // Default layout (NCHW/NCDHW/NCL) instantiations.
-// Smoke shapes run on every commit; Standard/Full shapes filtered via --gtest_filter.
+// Quick runs one fp32 case per dimensionality in the quick tier; the fp32 small catalogs (followed
+// by the medium catalogs, see below) and the fp16/bfp16 small shapes run in Standard;
+// Comprehensive/Full shapes are filtered via --gtest_filter.
 // ============================================================================
 
 // fp32
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          TestGpuConvBwdRef2dFp32,
-                         ::testing::ValuesIn(getSmall2dConvCases()),
+                         ::testing::ValuesIn(quickCase(getSmall2dConvCases())),
                          byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          TestGpuConvBwdRef3dFp32,
-                         ::testing::ValuesIn(getSmall3dConvCases()),
+                         ::testing::ValuesIn(quickCase(getSmall3dConvCases())),
                          byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          TestGpuConvBwdRef1dFp32,
-                         ::testing::ValuesIn(getSmall1dConvCases()),
+                         ::testing::ValuesIn(quickCase(getSmall1dConvCases())),
                          byTag());
 
 // fp16
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef2dFp16,
                          ::testing::ValuesIn(getSmall2dConvCases()),
                          byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef1dFp16,
                          ::testing::ValuesIn(getSmall1dConvCases()),
                          byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef3dFp16,
                          ::testing::ValuesIn(getSmall3dConvCases()),
                          byTag());
 
 // bfp16
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef2dBfp16,
                          ::testing::ValuesIn(getSmall2dConvCases()),
                          byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef1dBfp16,
                          ::testing::ValuesIn(getSmall1dConvCases()),
                          byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef3dBfp16,
                          ::testing::ValuesIn(getSmall3dConvCases()),
-                         byTag());
-
-// ============================================================================
-// Channel-last (NLC/NHWC/NDHWC) instantiations — small shapes.
-// ============================================================================
-
-// fp32 NLC/NHWC/NDHWC
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNlc1dFp32,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall1dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNhwc2dFp32,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNdhwc3dFp32,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall3dConvCases())),
-                         byTag());
-
-// fp16 NLC/NHWC/NDHWC
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNlc1dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall1dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNhwc2dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNdhwc3dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall3dConvCases())),
-                         byTag());
-
-// bfp16 NLC/NHWC/NDHWC
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNlc1dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall1dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNhwc2dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Smoke,
-                         TestGpuConvBwdRefNdhwc3dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getSmall3dConvCases())),
                          byTag());
 
 // ============================================================================
 // Default layout (NCL/NCHW/NCDHW) — standard/comprehensive/full shapes.
-// Filter with --gtest_filter="-Standard*:Comprehensive*:Full*" for quick runs.
+// Standard runs the small catalog followed by the medium catalog (concatCases).
+// Filter with --gtest_filter="Quick*" for quick runs.
 // ============================================================================
 
 // fp32
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef1dFp32,
-                         ::testing::ValuesIn(getMedium1dDgradCases()),
+                         ::testing::ValuesIn(concatCases(getSmall1dConvCases(),
+                                                         getMedium1dDgradCases())),
                          byTag());
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef2dFp32,
-                         ::testing::ValuesIn(getMedium2dConvCases()),
+                         ::testing::ValuesIn(concatCases(getSmall2dConvCases(),
+                                                         getMedium2dConvCases())),
                          byTag());
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRef3dFp32,
-                         ::testing::ValuesIn(getMedium3dConvCases()),
+                         ::testing::ValuesIn(concatCases(getSmall3dConvCases(),
+                                                         getMedium3dConvCases())),
                          byTag());
 INSTANTIATE_TEST_SUITE_P(Comprehensive,
                          TestGpuConvBwdRef1dFp32,
@@ -557,98 +477,28 @@ INSTANTIATE_TEST_SUITE_P(Full,
                          ::testing::ValuesIn(getLargeStress3dConvCases()),
                          byTag());
 
-// fp16
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRef1dFp16,
-                         ::testing::ValuesIn(getMedium1dDgradCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRef2dFp16,
-                         ::testing::ValuesIn(getMedium2dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRef3dFp16,
-                         ::testing::ValuesIn(getMedium3dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRef1dFp16,
-                         ::testing::ValuesIn(getLargeEdge1dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRef2dFp16,
-                         ::testing::ValuesIn(getLargeEdge2dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRef3dFp16,
-                         ::testing::ValuesIn(getLargeEdge3dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRef1dFp16,
-                         ::testing::ValuesIn(getLargeStress1dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRef2dFp16,
-                         ::testing::ValuesIn(getLargeStress2dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRef3dFp16,
-                         ::testing::ValuesIn(getLargeStress3dConvCases()),
-                         byTag());
-
-// bfp16
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRef1dBfp16,
-                         ::testing::ValuesIn(getMedium1dDgradCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRef2dBfp16,
-                         ::testing::ValuesIn(getMedium2dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRef3dBfp16,
-                         ::testing::ValuesIn(getMedium3dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRef1dBfp16,
-                         ::testing::ValuesIn(getLargeEdge1dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRef2dBfp16,
-                         ::testing::ValuesIn(getLargeEdge2dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRef3dBfp16,
-                         ::testing::ValuesIn(getLargeEdge3dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRef1dBfp16,
-                         ::testing::ValuesIn(getLargeStress1dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRef2dBfp16,
-                         ::testing::ValuesIn(getLargeStress2dConvCases()),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRef3dBfp16,
-                         ::testing::ValuesIn(getLargeStress3dConvCases()),
-                         byTag());
+// fp16/bfp16: small shapes only (Standard); no Comprehensive/Full instantiation. P1: dtype only
+// affects per-element conversion; shape/grid boundaries are covered by fp32.
 
 // ============================================================================
 // Channel-last (NLC/NHWC/NDHWC) — standard/comprehensive/full shapes.
 // ============================================================================
 
-// fp32
+// fp32 only (P2: stride-only layout; fp16/bfp16 channel-last omitted)
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRefNlc1dFp32,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium1dDgradCases())),
+                         ::testing::ValuesIn(withChannelLastLayout(
+                             concatCases(getSmall1dConvCases(), getMedium1dDgradCases()))),
                          byTag());
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRefNhwc2dFp32,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium2dConvCases())),
+                         ::testing::ValuesIn(withChannelLastLayout(
+                             concatCases(getSmall2dConvCases(), getMedium2dConvCases()))),
                          byTag());
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuConvBwdRefNdhwc3dFp32,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium3dConvCases())),
+                         ::testing::ValuesIn(withChannelLastLayout(
+                             concatCases(getSmall3dConvCases(), getMedium3dConvCases()))),
                          byTag());
 INSTANTIATE_TEST_SUITE_P(Comprehensive,
                          TestGpuConvBwdRefNlc1dFp32,
@@ -672,81 +522,5 @@ INSTANTIATE_TEST_SUITE_P(Full,
                          byTag());
 INSTANTIATE_TEST_SUITE_P(Full,
                          TestGpuConvBwdRefNdhwc3dFp32,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeStress3dConvCases())),
-                         byTag());
-
-// fp16
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRefNlc1dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium1dDgradCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRefNhwc2dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRefNdhwc3dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium3dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRefNlc1dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeEdge1dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRefNhwc2dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeEdge2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRefNdhwc3dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeEdge3dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRefNlc1dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeStress1dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRefNhwc2dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeStress2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRefNdhwc3dFp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeStress3dConvCases())),
-                         byTag());
-
-// bfp16
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRefNlc1dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium1dDgradCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRefNhwc2dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuConvBwdRefNdhwc3dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getMedium3dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRefNlc1dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeEdge1dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRefNhwc2dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeEdge2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Comprehensive,
-                         TestGpuConvBwdRefNdhwc3dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeEdge3dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRefNlc1dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeStress1dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRefNhwc2dBfp16,
-                         ::testing::ValuesIn(withChannelLastLayout(getLargeStress2dConvCases())),
-                         byTag());
-INSTANTIATE_TEST_SUITE_P(Full,
-                         TestGpuConvBwdRefNdhwc3dBfp16,
                          ::testing::ValuesIn(withChannelLastLayout(getLargeStress3dConvCases())),
                          byTag());

@@ -84,9 +84,9 @@
 
 #include <hip/hip_runtime.h>
 
+#include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/EngineConfigWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
-#include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_plugin_sdk/EngineManager.hpp>
 #include <hipdnn_plugin_sdk/EnginePluginApi.h>
 #include <hipdnn_plugin_sdk/EnginePluginTypeTraits.hpp>
@@ -129,6 +129,29 @@ hipdnnPluginStatus_t invokeContainerGetEngineName(int64_t engineId, const char**
         (void)engineId;
         (void)name;
         return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+    }
+}
+
+/// Rejects an operation graph buffer that failed FlatBuffers verification, so no engine
+/// is handed a graph it cannot read.
+void throwIfInvalid(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& opGraph)
+{
+    if(!opGraph.isValid())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Operation graph is not a valid serialized graph");
+    }
+}
+
+/// Rejects an engine config buffer that failed FlatBuffers verification.
+void throwIfInvalid(
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper& engineConfig)
+{
+    if(!engineConfig.isValid())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "Engine config is not a valid serialized engine config");
     }
 }
 } // namespace
@@ -257,7 +280,7 @@ hipdnnPluginStatus_t
         }
         hipdnn_plugin_sdk::throwIfNull(numEngines);
 
-        auto totalEngines
+        const auto totalEngines
             = HIPDNN_PLUGIN_CONTAINER_TYPE::copyEngineIds(engineIds, maxEngines, *numEngines);
 
         LOG_API_SUCCESS(apiName, "numEngines=" << *numEngines << " totalEngines=" << totalEngines);
@@ -283,8 +306,7 @@ hipdnnPluginStatus_t hipdnnEnginePluginGetEngineName(int64_t engineId, const cha
         else if(containerStatus == HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE)
         {
             // The ordinary answer for a container that supplies no name for this engine.
-            HIPDNN_PLUGIN_LOG_INFO("API not applicable: [" << apiName
-                                                           << "] engineId=" << engineId);
+            HIPDNN_PLUGIN_LOG_INFO("API not applicable: [" << apiName << "] engineId=" << engineId);
         }
         else
         {
@@ -293,8 +315,7 @@ hipdnnPluginStatus_t hipdnnEnginePluginGetEngineName(int64_t engineId, const cha
             // hipdnnPluginGetLastErrorString would serve a stale message from an unrelated
             // earlier failure.
             hipdnn_plugin_sdk::PluginLastErrorManager::setLastError(
-                containerStatus,
-                "getEngineName failed for engine ID " + std::to_string(engineId));
+                containerStatus, "getEngineName failed for engine ID " + std::to_string(engineId));
         }
     });
 
@@ -374,13 +395,15 @@ hipdnnPluginStatus_t
 
         auto* typedHandle = static_cast<HIPDNN_PLUGIN_HANDLE_TYPE*>(handle);
         auto& engineManager = typedHandle->getEngineManager();
-        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper opGraphWrapper(opGraph->ptr,
-                                                                           opGraph->size);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper opGraphWrapper(
+            opGraph->ptr, opGraph->size);
+        throwIfInvalid(opGraphWrapper);
 
-        auto applicableEngines = engineManager.getApplicableEngineIds(*typedHandle, opGraphWrapper);
+        const auto applicableEngines
+            = engineManager.getApplicableEngineIds(*typedHandle, opGraphWrapper);
 
         *numEngines = 0;
-        for(auto& engineId : applicableEngines)
+        for(const auto& engineId : applicableEngines)
         {
             if(*numEngines == maxEngines)
             {
@@ -409,18 +432,86 @@ hipdnnPluginStatus_t hipdnnEnginePluginGetEngineDetails(hipdnnEnginePluginHandle
                             << ", engineDetails=" << static_cast<void*>(engineDetails));
 
     return hipdnn_plugin_sdk::tryCatch([&, apiName = __func__]() {
+        hipdnn_plugin_sdk::throwIfNull(engineDetails);
+        *engineDetails = {nullptr, 0};
         hipdnn_plugin_sdk::throwIfNull(handle);
         hipdnn_plugin_sdk::throwIfNull(opGraph);
-        hipdnn_plugin_sdk::throwIfNull(engineDetails);
 
         auto* typedHandle = static_cast<HIPDNN_PLUGIN_HANDLE_TYPE*>(handle);
         auto& engineManager = typedHandle->getEngineManager();
-        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper opGraphWrapper(opGraph->ptr,
-                                                                           opGraph->size);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper opGraphWrapper(
+            opGraph->ptr, opGraph->size);
+        throwIfInvalid(opGraphWrapper);
 
         engineManager.getEngineDetails(*typedHandle, opGraphWrapper, engineId, *engineDetails);
 
         LOG_API_SUCCESS(apiName, "engineDetails->ptr=" << engineDetails->ptr);
+    });
+}
+
+hipdnnPluginStatus_t
+    hipdnnEnginePluginEnumerateCandidates(hipdnnEnginePluginHandle_t handle,
+                                          const hipdnnPluginConstData_t* engineConfig,
+                                          const hipdnnPluginConstData_t* opGraph,
+                                          uint64_t offset,
+                                          uint64_t limit,
+                                          hipdnnPluginConstData_t* engineDetails)
+{
+    return hipdnn_plugin_sdk::tryCatch([&] {
+        hipdnn_plugin_sdk::throwIfNull(handle);
+        hipdnn_plugin_sdk::throwIfNull(engineConfig);
+        hipdnn_plugin_sdk::throwIfNull(opGraph);
+        hipdnn_plugin_sdk::throwIfNull(engineDetails);
+        *engineDetails = {nullptr, 0};
+        auto* typedHandle = static_cast<HIPDNN_PLUGIN_HANDLE_TYPE*>(handle);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(opGraph->ptr,
+                                                                               opGraph->size);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper config(
+            engineConfig->ptr, engineConfig->size);
+        throwIfInvalid(graph);
+        throwIfInvalid(config);
+        typedHandle->getEngineManager().enumerateCandidates(
+            *typedHandle, graph, config, offset, limit, *engineDetails);
+    });
+}
+
+hipdnnPluginStatus_t hipdnnEnginePluginGetPrediction(hipdnnEnginePluginHandle_t handle,
+                                                     const hipdnnPluginConstData_t* engineConfig,
+                                                     const hipdnnPluginConstData_t* opGraph,
+                                                     hipdnnEnginePredictionKind_t kind,
+                                                     int32_t evaluate,
+                                                     hipdnnPluginConstData_t* prediction)
+{
+    return hipdnn_plugin_sdk::tryCatch([&] {
+        hipdnn_plugin_sdk::throwIfNull(prediction);
+        *prediction = {nullptr, 0};
+        hipdnn_plugin_sdk::throwIfNull(handle);
+        hipdnn_plugin_sdk::throwIfNull(engineConfig);
+        hipdnn_plugin_sdk::throwIfNull(opGraph);
+        if(evaluate != 0 && evaluate != 1)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Prediction evaluate must be zero or one");
+        }
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(opGraph->ptr,
+                                                                               opGraph->size);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper config(
+            engineConfig->ptr, engineConfig->size);
+        if(!graph.isValid() || !config.isValid())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Prediction requires a valid graph and config");
+        }
+        auto* typedHandle = static_cast<HIPDNN_PLUGIN_HANDLE_TYPE*>(handle);
+        const auto result = typedHandle->getEngineManager().getPrediction(
+            *typedHandle, graph, config, kind, evaluate != 0);
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(
+            hipdnn_flatbuffers_sdk::data_objects::EnginePrediction::Pack(builder, &result));
+        auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+        const hipdnnPluginConstData_t data{buffer->data(), buffer->size()};
+        typedHandle->storeEngineDetailsDetachedBuffer(data.ptr, std::move(buffer));
+        *prediction = data;
     });
 }
 
@@ -459,12 +550,14 @@ hipdnnPluginStatus_t hipdnnEnginePluginGetWorkspaceSize(hipdnnEnginePluginHandle
         hipdnn_plugin_sdk::throwIfNull(workspaceSize);
 
         auto* typedHandle = static_cast<HIPDNN_PLUGIN_HANDLE_TYPE*>(handle);
-        auto& engineManager = typedHandle->getEngineManager();
+        const auto& engineManager = typedHandle->getEngineManager();
 
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper engineConfigWrapper(
             engineConfig->ptr, engineConfig->size);
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper opGraphWrapper(
             opGraph->ptr, opGraph->size);
+        throwIfInvalid(engineConfigWrapper);
+        throwIfInvalid(opGraphWrapper);
         *workspaceSize
             = engineManager.getMaxWorkspaceSize(*typedHandle, opGraphWrapper, engineConfigWrapper);
 
@@ -495,8 +588,10 @@ hipdnnPluginStatus_t
             opGraph->ptr, opGraph->size);
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper engineConfigWrapper(
             engineConfig->ptr, engineConfig->size);
+        throwIfInvalid(opGraphWrapper);
+        throwIfInvalid(engineConfigWrapper);
 
-        auto& engineManager = typedHandle->getEngineManager();
+        const auto& engineManager = typedHandle->getEngineManager();
 
         auto* context = new HIPDNN_PLUGIN_CONTEXT_TYPE;
 

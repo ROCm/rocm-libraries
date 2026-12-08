@@ -50,7 +50,7 @@ void CodegenFixtureEngine::getDetails(
     // missing getEngineName — no name.
     flatbuffers::FlatBufferBuilder builder;
 
-    auto engineDetails
+    const auto engineDetails
         = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(builder, K_FIXTURE_ENGINE_ID);
     builder.Finish(engineDetails);
 
@@ -76,6 +76,21 @@ void CodegenFixtureEngine::initializeExecutionContext(
     CodegenFixtureContext& executionContext) const
 {
     executionContext.setPlan(std::make_unique<CodegenFixturePlan>());
+}
+
+hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT CodegenFixtureEngine::getPrediction(
+    CodegenFixtureHandle& handle,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IEngineConfig& config,
+    hipdnnEnginePredictionKind_t kind,
+    bool evaluate) const
+{
+    if(kind == HIPDNN_ENGINE_PREDICTION_CONFIGURATION)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "The fixture has no configurations to predict");
+    }
+    return IEngine::getPrediction(handle, opGraph, config, kind, evaluate);
 }
 
 CodegenFixtureContainer::CodegenFixtureContainer()

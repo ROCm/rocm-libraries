@@ -67,6 +67,30 @@ For more information, see :doc:`Logging and debugging <../how-to/debug-log>`.
         | 1: Check for OOBs before sub-buffer start
         | 2: Check for OOBs after sub-buffer end
 
+hipDNN forwarding
+=================
+
+These variables have an effect only when MIOpen is built with ``MIOPEN_ENABLE_HIPDNN_WRAPPER=On``.
+MIOpen reads them once per process. For more information, see
+:doc:`Use hipDNN forwarding <../how-to/use-hipdnn-forwarding>`.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 70,30
+
+    * - **Environment variable**
+      - **Value**
+
+    * - | ``MIOPEN_HIPDNN_FORWARDING``
+        | Sends the supported convolution and batch normalization functions to hipDNN. All other functions still run in MIOpen.
+      - | 0: Disable (default)
+        | 1: Enable
+
+    * - | ``MIOPEN_DISABLE_HIPDNN_FOR``
+        | Comma-separated list of functions to keep in MIOpen when forwarding is enabled.
+      - | Function names, such as ``miopenConvolutionForward``
+        | ``*``: All functions
+
 Find mode configuration
 =======================
 
@@ -114,6 +138,21 @@ and :doc:`Performance database <../conceptual/perfdb>`.
         | solvers are still used as a fallback when no non-naive solver
         | succeeds.
         |
+        | At most ``GPU_MAX_HW_QUEUES`` minus 2 skipped streams (at least
+        | 1; 2 at the HIP default of 4 queues) may be outstanding. Beyond
+        | that, the next naive evaluation waits for one to finish rather
+        | than timing a kernel that shares a hardware queue with it.
+        |
+        | A skipped kernel's scratch buffer is released as soon as the
+        | kernel finishes, by a background thread MIOpen starts for the
+        | handle on the first skip; no further MIOpen call is needed, so
+        | a workload that only replays a captured HIP graph releases it
+        | too. A deallocator installed with ``miopenSetAllocator`` is
+        | therefore called from that thread, possibly while another
+        | thread is capturing. It must not make calls HIP refuses during
+        | any capture, such as a synchronous ``hipMemcpy`` or
+        | ``hipMemset``: those invalidate every capture in the process.
+        |
         | Limitation: a skipped kernel keeps reading the caller's input
         | tensors until it finishes. Its results are discarded, so stale
         | or reused data is harmless, but unmapping those pages while it
@@ -137,6 +176,24 @@ and :doc:`Performance database <../conceptual/perfdb>`.
         | default value of 300 gives naive a budget of 3× the best
         | non-naive time.
       - | Integer percentage (default: 300)
+
+    * - | ``MIOPEN_NAIVE_BOUND_SKIP``
+        | When enabled, Find skips a naive solver without building or
+        | launching it if a lower bound on its run time already exceeds
+        | the ``MIOPEN_NAIVE_TIMEOUT_FACTOR`` budget. The bound counts
+        | the multiply-accumulates of the filter taps that read inside
+        | the input and assumes the naive kernel reaches at most 10
+        | percent of the device's fp32 FMA peak. Such a naive solver
+        | would have been abandoned by the timeout anyway, but only
+        | after it ran, and the abandoned kernel keeps the GPU busy and
+        | delays the next call. Only takes effect when
+        | ``MIOPEN_NAIVE_TIMEOUT`` is enabled and a non-naive solver has
+        | already succeeded. While enabled, Find also leaves naive
+        | solvers out of its parallel precompile when another solver is
+        | available, and builds one only when it is evaluated. Disabling
+        | it precompiles naive solvers with the others.
+      - | 1 or unset: Enable (default)
+        | 0: Disable
 
     * - | ``MIOPEN_DEBUG_DISABLE_FIND_DB``
         | Disables FindDb functionality.
@@ -212,6 +269,13 @@ For more information, see :doc:`Logging and debugging <../how-to/debug-log>`.
         | Uses only the LightGBM heuristics: bypasses TunaNet solver selection and the
         | KTN / two-tower kernel-tuning models, keeping the LightGBM solver selector and
         | perf-config picker.
+      - | 0: Disable (default)
+        | 1: Enable
+
+    * - | ``MIOPEN_DEBUG_AI_DISABLE_PRECOMPUTED_CONFIG_EMB``
+        | Disables the precomputed config-embedding table used by the gfx942/gfx950/gfx1250
+        | two-tower candidate selection, so kernel-config selection falls through to the solver's
+        | non-AI heuristic.
       - | 0: Disable (default)
         | 1: Enable
 
@@ -324,6 +388,11 @@ For more information, see :doc:`Logging and debugging <../how-to/debug-log>`.
 
     * - | ``MIOPEN_DEBUG_CONV_DIRECT_HIP_WRW53``
         | Controls ConvHipBwdWrW53 direct solution.
+      - | 0: Disable
+        | 1: Enable
+
+    * - | ``MIOPEN_DEBUG_CONV_DIRECT_DEPTHWISE_FWD_2D``
+        | Controls ConvDirectDepthwiseFwd2D direct solution.
       - | 0: Disable
         | 1: Enable
 
@@ -730,6 +799,16 @@ following table. For more information, see :doc:`Logging and debugging <../how-t
       - | 0: Disable
         | 1: Enable
 
+    * - | ``MIOPEN_DEBUG_CK_PROBLEM_CACHE``
+        | Controls the per-problem caches of the Composable Kernel grouped solvers: whether a
+          kernel supports a 2D backward-data or backward-weights problem, the untuned
+          configuration (from the AI heuristics or the default list) and the largest workspace
+          of the 2D and 3D backward-weights solvers, and whether a stored FP32 configuration
+          runs with TF32. Disabling them recomputes each on every query; the per-process lists
+          of CK kernels stay cached.
+      - | 0: Disable
+        | 1: Enable (default)
+
 3D implicit GEMM solution control
 =================================
 
@@ -747,6 +826,16 @@ following table. For more information, see :doc:`Logging and debugging <../how-t
         | Controls 3D ConvHipImplicitGemmFwdXdlops solution.
       - | 0: Disable
         | 1: Enable
+
+    * - | ``MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_HARDCODE``
+        | Opts out of the gfx942 FP16/BF16 hard-coded kernel pick for 3D
+        | ConvHipImplicitGemm3DGroupFwdXdlops, so selection uses the AI heuristic instead. The pick
+        | only covers ungrouped convolutions with 1x1 filters, no padding, at most 32 input
+        | channels and fewer than 128 output channels. Other problems, and gfx950, skip this step
+        | and go to the AI heuristic, then to the default kernel when the AI heuristic is disabled
+        | or finds no kernel.
+      - | 0: Skip the override and use the AI heuristic
+        | unset or 1: Hard-coded override active (default)
 
     * - | ``MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_BWD_XDLOPS``
         | Controls 3D ConvHipImplicitGemmBwdXdlops solution.

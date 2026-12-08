@@ -44,7 +44,9 @@ namespace stinkytofu {
 class Pass;
 
 struct RegisterAllocationOptions {
-    /// Registry name; "greedy" and "legacy" are both registered.
+    /// Registry name, such as "greedy" or "legacy". Several names joined with
+    /// '+' are tried in turn, and the pass applies the first that colours the
+    /// function; allocateRegisters() itself takes one allocator.
     std::string allocator = "greedy";
 
     /// Register classes the policy may move; see AllocationScope::classes(). The
@@ -63,6 +65,61 @@ struct RegisterAllocationOptions {
     /// s0 through s19. See AllocationScope::pinRegisters.
     std::vector<AllocationScope::HeldRange> pinRegisters;
 
+    /// What to do about operands whose encoding field cannot select a VGPR
+    /// bank, and which therefore reach one bank only.
+    ///
+    /// Allocate places them like anything else, under a ceiling, in a phase
+    /// before the free blocks. It owes the producer nothing, so it moves an
+    /// out-of-reach operand back into the bank instead of inheriting it.
+    ///
+    /// Hold keeps the register the producer chose. That register is reachable
+    /// by construction, since the producer emitted working code, so the answer
+    /// is known good before allocation starts -- but only while the producer
+    /// keeps choosing reachable ones. Asked to freeze an out-of-reach register
+    /// it refuses, having no other register to offer.
+    ///
+    /// Auto tries Allocate and, when that colouring is refused, Hold. Each
+    /// fails where the other does not: Allocate can find no room under the
+    /// ceiling once the matrix operands are pinned into the bottom bank, and
+    /// Hold has nothing to offer when the producer placed an operand out of
+    /// reach. Only the colouring that succeeds is applied.
+    enum class UnbankableOperands { Hold, Allocate, Auto };
+    UnbankableOperands unbankableOperands = UnbankableOperands::Auto;
+
+    /// Where in the register file a free block may start.
+    ///
+    /// Any takes the lowest legal base. Prefer first searches the 256-register
+    /// VGPR bank that holds the block's producer register, lowest base first,
+    /// and searches the whole file only when that bank has no room. Values that
+    /// stay in their producer's bank need no s_set_vgpr_msb switch the producer
+    /// did not already pay for, at the cost of a less compact colouring.
+    ///
+    /// Plan chooses that bank instead. Before placement, each block used in a
+    /// loop gets the bank that costs fewest predicted s_set_vgpr_msb, within what
+    /// each bank can hold, and is placed there when it fits. Only the compacting
+    /// allocators plan, and only on a target that selects banks this way;
+    /// elsewhere it is Any. A planned colouring that is refused gives way to one
+    /// made without the plan.
+    enum class Quadrant { Any, Prefer, Plan };
+    Quadrant quadrant = Quadrant::Any;
+
+    /// How matrix operands are placed, chosen among the rules the architecture
+    /// tags with a matrix role (MatrixRole), so no architecture's rule is named
+    /// here.
+    ///
+    /// Pin leaves the table as shipped: every matrix operand keeps the
+    /// producer's register, so the producer's banks are kept too. Shape ties
+    /// the values the producer put on one register tuple and lets the
+    /// allocator choose where the tuple goes, banks included. Accumulators
+    /// pins the accumulators and ties A and B by shape.
+    ///
+    /// Auto tries Shape and, when that colouring is refused, Pin, so a kernel
+    /// the pin colours is not lost. Shape alone has no fallback: a crowded
+    /// kernel it cannot colour is dropped. A table with no Shape-role rule
+    /// refuses Shape and Accumulators, and Auto there is Pin alone.
+    enum class Matrix { Pin, Accumulators, Shape, Auto };
+    Matrix matrix = Matrix::Pin;
+
     bool applyToOperands = false;  // false = shadow
     bool verify = true;
 
@@ -77,6 +134,12 @@ struct RegisterAllocationOptions {
 
     /// After apply, append per-instruction breadcrumbs when a symbolic name is stripped.
     bool emitSymbolBreadcrumbs = false;
+
+    /// When non-empty, every attempt writes the allocator's placement table --
+    /// one row per block with its width, live span, placement rank and base --
+    /// to `<blockDumpPrefix><allocator>.<unbankable>.tsv`. Only allocators built
+    /// on the greedy engine write one. A debugging aid; it changes no colouring.
+    std::string blockDumpPrefix;
 
     /// Module capabilities, which parameterize an architecture's allocation
     /// rules (see AllocationRulesRegistry). Carried here rather than as another
@@ -94,7 +157,17 @@ struct RegisterAllocationOptions {
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createRegisterAllocationPass(
     RegisterAllocationOptions options = {}, std::unique_ptr<RegisterAllocator> allocator = nullptr);
 
+/// A pass that, when it runs, reports that register allocation did not, and
+/// why: the same NotAllocated missed remark the allocation pass emits. For a
+/// pipeline that decides while it is being built not to allocate, before any
+/// PassContext exists to report through.
+STINKYTOFU_EXPORT std::unique_ptr<Pass> createRegisterAllocationNotRunPass(std::string reason);
+
 /// Driver without a PassManager, for tests.
+///
+/// Under UnbankableOperands::Auto this may colour twice, once allocating the
+/// operands that cannot name a bank and once holding them. Only the colouring
+/// returned is applied, and a refusal of both names each attempt's reason.
 ///
 /// \p report receives the per-kernel comparison when `options.report` is set. It
 /// is an out-parameter because the report reads attached SSA, which destruction

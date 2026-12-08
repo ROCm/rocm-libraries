@@ -1,0 +1,58 @@
+{
+    "format_version": 1,
+    "generator": "generate_sdpa_fwd_golden.py",
+    "generator_sha256": "5c7e2c7c30e26b642fd800bef973124690b3025f27aa13c7a735a31952c87e4e",
+    "generated_at": "2026-12-07T22:00:13Z",
+    "reference_source": "hipDNN reference executor (graph-only bundle, no golden data)",
+    "generator_version": "1.14.0",
+    "direction": "forward",
+    "seed": 42,
+    "no_cpu_reference": true,
+    "minimum_vram_mb": 20480,
+    "generation_command": "python3 ../reference-data-scripts/generate_sdpa_fwd_golden.py --base-filename full/SdpaFwdLargeStride/bhsd/bf16/hd128_nomask_kv_stride_2g_4g/Probe/Probe --graph-only --dtype bf16 --layout bhsd --seed 42 --q-dims 2 1 16 128 --v-dims 2 1 131250 128 --attn-scale 0.08838834764831843; then edited: Probe.json K and V strides = [1075200000, 1075200000, 8192, 1] (sequence stride 64 x head dim); inputs.\"1\" = free[-16,16], no_cpu_reference = true, minimum_vram_mb = 20480",
+    "notes": "ALMIOPEN-3396: K/V batch stride and per-head row byte extent both in (2^31, 2^32) bytes (2,150,400,000). Rows are padded to a sequence stride of 64 x head dim so 131,250 keys reach the window; the GPU reference loops over keys serially, so fewer keys keep the run short. GPU reference only (no_cpu_reference). K drawn from [-16, 16] so the softmax is peaked and a misread K/V row changes O. minimum_vram_mb counts K, V and the fp32 device-fill scratch. Hand-edited after generation; see generation_command.",
+    "config": {
+        "batch": 2,
+        "num_heads_q": 1,
+        "num_heads_kv": 1,
+        "seq_q": 16,
+        "seq_kv": 131250,
+        "head_dim_qk": 128,
+        "head_dim_v": 128,
+        "dtype": "bf16",
+        "causal": "none",
+        "left_bound": -1,
+        "window_right": -1,
+        "group_mode": false,
+        "seq_lens_q": null,
+        "seq_lens_kv": null,
+        "stats": false,
+        "scale": 0.08838834764831843,
+        "gqa_ratio": 1,
+        "layout": "bhsd",
+        "ragged": false,
+        "ragged_physical_lens": null,
+        "fp8_scaling": false,
+        "block_mask": false,
+        "fp8_format": null,
+        "alibi": false,
+        "row_stats": false
+    },
+    "inputs": {
+        "0": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0
+        },
+        "1": {
+            "kind": "free",
+            "lo": -16.0,
+            "hi": 16.0
+        },
+        "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0
+        }
+    }
+}

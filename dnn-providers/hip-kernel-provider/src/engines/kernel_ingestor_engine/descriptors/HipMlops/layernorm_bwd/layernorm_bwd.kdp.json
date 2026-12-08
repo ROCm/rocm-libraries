@@ -1,0 +1,192 @@
+{
+  "version": "1.0",
+  "id": "a8bbb19e-9d08-4b97-a1d2-92091cf44e7c",
+  "name": "hipkernel:layernorm_bwd",
+  "matchers": [
+    "cf034049-924a-4590-8239-3561db0c9f9d"
+  ],
+  "engine": "9b809ca2-625f-46d7-a7de-65227a8772ab",
+  "dispatch": "409dc072-0f46-4350-a7c9-cfc0ceaa4cbf",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "9b809ca2-625f-46d7-a7de-65227a8772ab",
+          "kmd_id": "429378a5-9af9-4b6b-8477-a57b99591230",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "operation",
+            "parallel",
+            "local_size"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "6a180dda-2f09-4a53-a669-e61ae68671e5",
+      "name": "hip_mlops.layernorm_bwd.one_pass_local64",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 0,
+        "local_size": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c3216665-8ddf-4715-bf68-43d9f7a7d8f4",
+      "name": "hip_mlops.layernorm_bwd.parallel_local64",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 1,
+        "local_size": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "3debc249-7539-4ca3-9276-e00afec77389",
+      "name": "hip_mlops.layernorm_bwd.one_pass_local128",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 0,
+        "local_size": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "659767f7-ed55-4caf-b17d-83801c7adb2c",
+      "name": "hip_mlops.layernorm_bwd.parallel_local128",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 1,
+        "local_size": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "329c575d-5d6f-4366-bfc6-9dec6a8567fb",
+      "name": "hip_mlops.layernorm_bwd.one_pass_local256",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 0,
+        "local_size": 256
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c2c47530-d7fe-4ef9-87be-ba8235c76a86",
+      "name": "hip_mlops.layernorm_bwd.parallel_local256",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 1,
+        "local_size": 256
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "22ec1a62-e5ab-4c3f-a86e-7387295e95f3",
+      "name": "hip_mlops.layernorm_bwd.one_pass_local512",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 0,
+        "local_size": 512
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "22b2b579-1add-4265-86c8-630f97eb8579",
+      "name": "hip_mlops.layernorm_bwd.parallel_local512",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 1,
+        "local_size": 512
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d322d7dd-b0ac-4042-a2bc-65a5a7e77383",
+      "name": "hip_mlops.layernorm_bwd.one_pass_local1024",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 0,
+        "local_size": 1024
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f3e0858f-f01e-4350-a4eb-a79057f1fc4b",
+      "name": "hip_mlops.layernorm_bwd.parallel_local1024",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormBwd.cpp",
+        "entry_point": "LayernormBwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_BWD",
+        "parallel": 1,
+        "local_size": 1024
+      },
+      "priority": 0
+    }
+  ],
+  "arch": []
+}

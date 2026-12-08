@@ -9,6 +9,7 @@ import json
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 from unittest import mock
@@ -37,6 +38,7 @@ from harvest_support_claims import (
     run_git,
     split_streams,
 )
+from support_features.feature_matrix import DEFAULT_OVERVIEW_PATH
 from support_sidecar import Claim, load, render
 
 _TS = "2026-09-28T05:47:38.5917461Z "
@@ -842,6 +844,9 @@ class TestWrite(unittest.TestCase):
         self.assertIn(f"changed {self._rel(self.sweep)} (+2)\n", err)
         self.assertIn(f"changed {self._rel(self.single)} (+1)\n", err)
         self.assertIn("2 sidecars changed, +3 claims", err)
+        # The overview is refreshed apart from claim changes, so that
+        # concurrent claim PRs do not all conflict on it.
+        self.assertFalse((self.root / DEFAULT_OVERVIEW_PATH.name).exists())
 
     def test_without_write_names_the_changes_and_writes_nothing(self) -> None:
         old = {self._claim("2_8_3_3_fp16_nchw")}
@@ -1056,6 +1061,11 @@ class FakeGh:
         if path[-2] == "runs" and int(path[-1]) in self.runs:
             return json.dumps({"status": self.runs[int(path[-1])][0]}).encode()
         if path[-1] == "jobs" and int(path[-2]) in self.runs:
+            # GitHub times out with HTTP 502 on a page of 100 jobs of a
+            # multi-arch run (run 43371512331, 343 jobs); pages of 30 load.
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(args[0]).query)
+            if int(query.get("per_page", ["30"])[0]) > 30:
+                raise FetchError(f"gh api {args[0]}: gh: Server Error (HTTP 502)")
             jobs = self.runs[int(path[-2])][1]
             return "".join(
                 json.dumps({"id": i, "name": n, "conclusion": c}) + "\n"

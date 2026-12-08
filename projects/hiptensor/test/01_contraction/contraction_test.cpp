@@ -27,6 +27,7 @@
 
 #include <algorithm>
 
+#include "ck_tensor_limits.hpp"
 #include "data_types.hpp"
 #include "hiptensor_options.hpp"
 
@@ -126,6 +127,7 @@ namespace hiptensor
     void ContractionTest::reset()
     {
         handle    = nullptr;
+        plan      = nullptr;
         workspace = nullptr;
 
         worksize = 0u;
@@ -422,6 +424,39 @@ namespace hiptensor
                 DDataType,
                 alignmentRequirement));
 
+            CHECK_HIPTENSOR_ERROR(hiptensorCreateContraction(
+                handle,
+                &desc,
+                a_ms_ks,
+                a_ms_ks_modes.data(),
+                operators[0],
+                b_ns_ks,
+                b_ns_ks_modes.data(),
+                operators[1],
+                (CDataType != NONE_TYPE) ? c_ms_ns : nullptr,
+                (CDataType != NONE_TYPE) ? cd_ms_ns_modes.data() : nullptr,
+                operators[2],
+                d_ms_ns,
+                cd_ms_ns_modes.data(),
+                computeType));
+
+            hiptensorDataType_t scalarType;
+            CHECK_HIPTENSOR_ERROR(
+                hiptensorOperationDescriptorGetAttribute(handle,
+                                                         desc,
+                                                         HIPTENSOR_OPERATION_DESCRIPTOR_SCALAR_TYPE,
+                                                         (void*)&scalarType,
+                                                         sizeof(scalarType)));
+            assert(scalarType == *hiptensor::convertToHipTensorDataType(computeType));
+
+            // With the CK backend selected, no plan is created for tensors its kernels cannot
+            // address, which the bench configurations include, so such problems are skipped
+            // before their storage is allocated. TearDown releases the rest.
+            if(test::isCkBackendSelected() && exceedsCkTensorLimits(*desc))
+            {
+                GTEST_SKIP() << "Tensor size not supported by the kernels";
+            }
+
             std::tuple<int32_t, int32_t, int32_t, int32_t> elementBytes(
                 hiptensorDataTypeSize(ADataType),
                 hiptensorDataTypeSize(BDataType),
@@ -550,31 +585,6 @@ namespace hiptensor
             }
 
             resource->copyDeviceToHostAll(elementBytes);
-
-            CHECK_HIPTENSOR_ERROR(hiptensorCreateContraction(
-                handle,
-                &desc,
-                a_ms_ks,
-                a_ms_ks_modes.data(),
-                operators[0],
-                b_ns_ks,
-                b_ns_ks_modes.data(),
-                operators[1],
-                (CDataType != NONE_TYPE) ? c_ms_ns : nullptr,
-                (CDataType != NONE_TYPE) ? cd_ms_ns_modes.data() : nullptr,
-                operators[2],
-                d_ms_ns,
-                cd_ms_ns_modes.data(),
-                computeType));
-
-            hiptensorDataType_t scalarType;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorOperationDescriptorGetAttribute(handle,
-                                                         desc,
-                                                         HIPTENSOR_OPERATION_DESCRIPTOR_SCALAR_TYPE,
-                                                         (void*)&scalarType,
-                                                         sizeof(scalarType)));
-            assert(scalarType == *hiptensor::convertToHipTensorDataType(computeType));
 
             /**************************
             * Set the algorithm to use
@@ -838,8 +848,14 @@ namespace hiptensor
              */
             ScalarData alphaBuf;
             ScalarData betaBuf;
-            writeVal(&alphaBuf, computeType, ScalarData(computeType, alpha[0], alpha[1]));
-            writeVal(&betaBuf, computeType, ScalarData(computeType, beta[0], beta[1]));
+            writeVal(&alphaBuf,
+                     computeType,
+                     ScalarData(computeType, alpha[0], alpha.size() > 1 ? alpha[1] : 0.0));
+            writeVal(&betaBuf,
+                     computeType,
+                     ScalarData(computeType,
+                                beta.empty() ? 0.0 : beta[0],
+                                beta.size() > 1 ? beta[1] : 0.0));
 
             /**************************
             * Disable Plan Cache for tests
@@ -855,7 +871,21 @@ namespace hiptensor
                                                         sizeof(hiptensorCacheMode_t)));
             }
 
-            CHECK_HIPTENSOR_ERROR(hiptensorCreatePlan(handle, &plan, desc, planPref, worksize));
+            // RunKernel may be called more than once per test (e.g. plan cache tests)
+            if(plan)
+            {
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlan(plan));
+                plan = nullptr;
+            }
+            // No plan is created for tensors the CK kernels cannot address. SetUp skips them when
+            // CK is selected; with another backend selected, they reach CK here if that backend
+            // declines them. TearDown releases the rest.
+            auto planStatus = hiptensorCreatePlan(handle, &plan, desc, planPref, worksize);
+            if(planStatus == HIPTENSOR_STATUS_NOT_SUPPORTED && exceedsCkTensorLimits(*desc))
+            {
+                GTEST_SKIP() << "Tensor size not supported by the kernels";
+            }
+            CHECK_HIPTENSOR_ERROR(planStatus);
 
             auto resource = getResource();
 
@@ -924,17 +954,17 @@ namespace hiptensor
 
             size_t sizeA = std::accumulate(a_ms_ks->mLengths.begin(),
                                            a_ms_ks->mLengths.end(),
-                                           hiptensorDataTypeSize(ADataType),
+                                           size_t(hiptensorDataTypeSize(ADataType)),
                                            std::multiplies<size_t>());
 
             size_t sizeB = std::accumulate(b_ns_ks->mLengths.begin(),
                                            b_ns_ks->mLengths.end(),
-                                           hiptensorDataTypeSize(BDataType),
+                                           size_t(hiptensorDataTypeSize(BDataType)),
                                            std::multiplies<size_t>());
 
             size_t sizeD = std::accumulate(d_ms_ns->mLengths.begin(),
                                            d_ms_ns->mLengths.end(),
-                                           hiptensorDataTypeSize(DDataType),
+                                           size_t(hiptensorDataTypeSize(DDataType)),
                                            std::multiplies<size_t>());
 
             mTotalGBytes = sizeA + sizeB + sizeD;
@@ -1145,10 +1175,23 @@ namespace hiptensor
     {
         if(mRunFlag)
         {
+            if(plan)
+            {
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlan(plan));
+                plan = nullptr;
+            }
+            // SetUp skips problems beyond the kernels' limits before it creates the preference.
+            if(planPref)
+            {
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlanPreference(planPref));
+                planPref = nullptr;
+            }
+            if(desc)
+            {
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(desc));
+                desc = nullptr;
+            }
             CHECK_HIPTENSOR_ERROR(hiptensorDestroy(handle));
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlanPreference(planPref));
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlan(plan));
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(desc));
 
             if(a_ms_ks)
             {

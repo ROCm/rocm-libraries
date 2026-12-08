@@ -57,7 +57,7 @@ def _as_src_v8i32(b: IRBuilder, v: Value) -> Value:
 # wrong (the accumulator is consumed / the source AGPRs are clobbered before the
 # MFMA retires).
 #
-# Empirically on MI355X (asm_mfma_parity.py): a bare asm MFMA returns the
+# Empirically on gfx950 (asm_mfma_parity.py): a bare asm MFMA returns the
 # unmodified accumulator (A·B contributes 0); a single trailing ``s_nop 3``
 # fixes the isolated case, and a 4-deep accumulation chain (the real K-loop
 # shape, where the next K-step's load reuses the same source AGPRs) becomes
@@ -100,7 +100,7 @@ def mfma_f8f6f4_agpr(
     The trailing assembler operand carries the implicit ``cbsz=0/blgp=0``
     (fp8 e4m3 for BOTH A and B) — no ``cbsz:``/``blgp:`` modifiers, no
     ``_scale`` suffix, so the math is identical to the scaled intrinsic
-    with all scales pinned to 0 (factor 1.0). Verified byte-identical to the
+    with both scales at literal 0 (the backend selects this instruction). Verified byte-identical to the
     ``mfma_f32_16x16x128_fp8`` atom (single MFMA and 4-deep chain) in
     ``asm_mfma_parity.py``.
 

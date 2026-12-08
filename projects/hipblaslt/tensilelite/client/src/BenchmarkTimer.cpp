@@ -25,6 +25,7 @@
  *******************************************************************************/
 
 #include "BenchmarkTimer.hpp"
+#include "ClientProblemFactory.hpp"
 #include "PerformanceReporter.hpp"
 #include "ResultReporter.hpp"
 #include "TimingInstrumentation.hpp"
@@ -33,6 +34,7 @@
 
 #include <Tensile/hip/HipUtils.hpp>
 
+#include <algorithm>
 #include <csignal>
 #include <cstddef>
 #include <thread>
@@ -125,7 +127,7 @@ namespace TensileLite
                                        Hardware const&          hardware,
                                        float                    flushTimeUs)
             : m_numWarmups(args["num-warmups"].as<int>())
-            , m_syncAfterWarmups(args["sync-after-warmups"].as<bool>())
+            , m_syncAfterWarmups(syncsAfterWarmups(args))
             , m_numBenchmarks(args["num-benchmarks"].as<int>())
             , m_numEnqueuesPerSync(args["num-enqueues-per-sync"].as<int>())
             , m_maxEnqueuesPerSync(args["max-enqueues-per-sync"].as<int>())
@@ -135,6 +137,8 @@ namespace TensileLite
             , m_numEnqueuesPerSolution(m_numEnqueuesPerSync * m_numSyncsPerBenchmark)
             , m_useGPUTimer(args["use-gpu-timer"].as<bool>())
             , m_sleepPercent(args["sleep-percent"].as<int>())
+            , m_csvExportExtraCols(args["csv-export-extra-cols"].as<bool>())
+            , m_nothingTimed(nothingIsTimed(args))
             , m_timeInSolution(0)
             , m_totalGPUTime(0)
             , m_currentBestWarmUpTime(std::numeric_limits<double>::max())
@@ -145,6 +149,29 @@ namespace TensileLite
             , m_numSolutionSkip(0)
             , m_prob_sol_map(args["prob-sol-map"].as<prob_sol_map>())
         {
+        }
+
+        bool BenchmarkTimer::nothingIsTimed(po::variables_map const& args)
+        {
+            // Mirrors numSyncs() and numEnqueuesPerSync(): the timed loop runs only when both
+            // are non-zero. Negative counts and caps cast to a huge size_t, so they time.
+            return args["num-syncs-per-benchmark"].as<int>() == 0
+                   || args["max-enqueues-per-sync"].as<int>() == 0
+                   || (args["num-enqueues-per-sync"].as<int>() == 0
+                       && args["min-flops-per-sync"].as<size_t>() == 0);
+        }
+
+        bool BenchmarkTimer::syncsAfterWarmups(po::variables_map const& args)
+        {
+            // The sync only makes sure the warmups have finished before the timed runs start.
+            // With nothing timed it protects nothing, so sync-after-warmups is ignored.
+            return args["sync-after-warmups"].as<bool>() && !nothingIsTimed(args);
+        }
+
+        bool BenchmarkTimer::readsWarmupEvents(po::variables_map const& args)
+        {
+            return !nothingIsTimed(args) || args["skip-slow-solution-ratio"].as<float>() != 0
+                   || syncsAfterWarmups(args);
         }
 
         bool BenchmarkTimer::needMoreBenchmarkRuns() const
@@ -195,6 +222,11 @@ namespace TensileLite
             }
         }
 
+        ContractionProblem* BenchmarkTimer::deviceProblem() const
+        {
+            return m_split ? m_split->sliceProblem(m_problem, 0) : m_problem;
+        }
+
         void BenchmarkTimer::preSolution(ContractionSolution* const solution)
         {
             m_numEnqueuesInSolution = 0;
@@ -207,34 +239,57 @@ namespace TensileLite
             if((m_probOnlyRunSolIdx != -1) && (m_probOnlyRunSolIdx != m_currSolutionIdx))
                 m_skiprun_from_map = true;
 
-            ContractionSolution::ProjectedPerformance pp;
+            m_solution = solution;
+            m_projectedPerformance.reset();
+
+            // The results file's extra columns read TilesPerCu and TotalGranularity when TimeUS
+            // is reported, so they are reported now. Otherwise only the log rows show these
+            // values, and whether a row is printed depends on the verdict, which is reported
+            // later (rejection after preSolution, FAILED and INVALID during or after the runs):
+            // the reporters that print the row ask for them then.
+            if(m_csvExportExtraCols)
+                reportProjectedPerformance(*m_reporter);
+            else
+                m_reporter->setRowValueProvider(
+                    [this](ResultReporter& reporter) { reportProjectedPerformance(reporter); });
+        }
+
+        ContractionSolution::ProjectedPerformance const& BenchmarkTimer::projectedPerformance()
+        {
+            if(m_projectedPerformance)
+                return *m_projectedPerformance;
 
             if(auto problem = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
             {
-                pp = solution->projectedPerformance(problem->gemms[0], m_hardware);
+                m_projectedPerformance
+                    = m_solution->projectedPerformance(problem->gemms[0], m_hardware);
             }
-            else if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
+            else if(auto problem = dynamic_cast<ContractionProblemGemm*>(deviceProblem()))
             {
-                pp = solution->projectedPerformance(*problem, m_hardware);
+                m_projectedPerformance = m_solution->projectedPerformance(*problem, m_hardware);
             }
             else
             {
                 throw std::runtime_error(
                     "[BenchmarkTimer] Failed to cast problem to any ContractionProblem.");
             }
+            return *m_projectedPerformance;
+        }
 
-            m_solution = solution;
+        void BenchmarkTimer::reportProjectedPerformance(ResultReporter& reporter)
+        {
+            auto const& pp = projectedPerformance();
 
-            m_reporter->report(ResultKey::Tile0Granularity, pp.granularities.tile0Granularity);
-            m_reporter->report(ResultKey::Tile1Granularity, pp.granularities.tile1Granularity);
-            m_reporter->report(ResultKey::CuGranularity, pp.granularities.cuGranularity);
-            m_reporter->report(ResultKey::WaveGranularity, pp.granularities.waveGranularity);
-            m_reporter->report(ResultKey::TotalGranularity, pp.granularities.totalGranularity);
+            reporter.report(ResultKey::Tile0Granularity, pp.granularities.tile0Granularity);
+            reporter.report(ResultKey::Tile1Granularity, pp.granularities.tile1Granularity);
+            reporter.report(ResultKey::CuGranularity, pp.granularities.cuGranularity);
+            reporter.report(ResultKey::WaveGranularity, pp.granularities.waveGranularity);
+            reporter.report(ResultKey::TotalGranularity, pp.granularities.totalGranularity);
 
-            m_reporter->report(ResultKey::NumCus, perf.CUs);
-            m_reporter->report(ResultKey::TilesPerCu, pp.granularities.tilesPerCu);
-            m_reporter->report(ResultKey::MemReadBytes, pp.staticModel.memReadBytes);
-            m_reporter->report(ResultKey::MemWriteBytes, pp.staticModel.memWriteBytesD);
+            reporter.report(ResultKey::NumCus, perf.CUs);
+            reporter.report(ResultKey::TilesPerCu, pp.granularities.tilesPerCu);
+            reporter.report(ResultKey::MemReadBytes, pp.staticModel.memReadBytes);
+            reporter.report(ResultKey::MemWriteBytes, pp.staticModel.memWriteBytesD);
         }
 
         void BenchmarkTimer::postSolution()
@@ -247,54 +302,69 @@ namespace TensileLite
             {
                 ScopedTimer timer("post_solution_perf_calc");
                 bool   sol_is_skipped    = (m_skiprun_from_map || m_skip_slow_solution);
-                timePerEnqueue_us = !sol_is_skipped ? double_micros(m_timeInSolution).count()
-                                                                     / m_numEnqueuesInSolution
-                                                                 - m_flushTimeUs
-                                                           : std::numeric_limits<double>::quiet_NaN();
-
-                ContractionSolution::ProjectedPerformance pp;
-                double                                    flopCount = 0;
-                if(auto problem = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
+                if(m_nothingTimed && !sol_is_skipped)
                 {
-                    pp        = m_solution->projectedPerformance(problem->gemms[0], m_hardware);
-                    flopCount = problem->gemms[0].flopCount();
-                }
-                else if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
-                {
-                    pp        = m_solution->projectedPerformance(*problem, m_hardware);
-                    flopCount = problem->flopCount();
+                    // Without timed enqueues the calculation below divides a zero time by zero
+                    // enqueues, and the resulting NaN carries through every value. That 0/0 is
+                    // the default NaN, which has the sign bit set and prints as -nan.
+                    timePerEnqueue_us = gflops = gflopsPerCu = bandwidthGbps
+                        = -std::numeric_limits<double>::quiet_NaN();
                 }
                 else
                 {
-                    throw std::runtime_error(
-                        "[BenchmarkTimer] Failed to cast problem to any ContractionProblem.");
-                }
+                    timePerEnqueue_us = !sol_is_skipped ? double_micros(m_timeInSolution).count()
+                                                                  / m_numEnqueuesInSolution
+                                                              - m_flushTimeUs
+                                                        : std::numeric_limits<double>::quiet_NaN();
 
-                gflops      = !sol_is_skipped ? flopCount / (timePerEnqueue_us) / 1000.0 : 0;
-                int    tiles       = pp.granularities.tilesPerCu * perf.CUs;
-                int    usedCus     = std::min(tiles, perf.CUs);
-                gflopsPerCu = gflops / usedCus;
-
-                if(!sol_is_skipped)
-                {
-                    double totalBytes = 0.0;
-                    if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
+                    double flopCount = 0;
+                    if(auto problem = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
                     {
-                        totalBytes = computeByteRWForGEMM(*problem);
+                        for(auto& gemm : problem->gemms)
+                            flopCount += gemm.flopCount();
                     }
-                    else if(auto problem = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
+                    else if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
                     {
-                        for (const auto &gemm : problem->gemms)
-                            totalBytes += computeByteRWForGEMM(gemm);
+                        flopCount = problem->flopCount();
                     }
                     else
                     {
                         throw std::runtime_error(
                             "[BenchmarkTimer] Failed to cast problem to any ContractionProblem.");
                     }
+                    // m_problem is the full problem under --split-devices; the projection is
+                    // for one device's slice (see projectedPerformance()).
+                    auto const& pp = projectedPerformance();
 
-                    // Calculate total GB/s bandwidth from timePerEnqueue_us and update the report.
-                    bandwidthGbps = (totalBytes / timePerEnqueue_us) / (double)1e3;
+                    // split-devices: the slices ran concurrently, so the time is the slowest
+                    // device and the work is the full problem.
+                    gflops      = !sol_is_skipped ? flopCount / (timePerEnqueue_us) / 1000.0 : 0;
+                    int tiles   = pp.granularities.tilesPerCu * perf.CUs;
+                    int usedCus = std::min(tiles, perf.CUs);
+                    gflopsPerCu = gflops / (m_split ? m_split->numSlices() : 1) / usedCus;
+
+                    if(!sol_is_skipped)
+                    {
+                        double totalBytes = 0.0;
+                        if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
+                        {
+                            totalBytes = computeByteRWForGEMM(*problem);
+                        }
+                        else if(auto problem
+                                = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
+                        {
+                            for(const auto& gemm : problem->gemms)
+                                totalBytes += computeByteRWForGEMM(gemm);
+                        }
+                        else
+                        {
+                            throw std::runtime_error("[BenchmarkTimer] Failed to cast problem to "
+                                                     "any ContractionProblem.");
+                        }
+
+                        // Calculate total GB/s bandwidth from timePerEnqueue_us and update the report.
+                        bandwidthGbps = (totalBytes / timePerEnqueue_us) / (double)1e3;
+                    }
                 }
             }
 
@@ -336,8 +406,7 @@ namespace TensileLite
         }
 
         void BenchmarkTimer::postWarmup(TimingEvents const& startEvents,
-                                        TimingEvents const& stopEvents,
-                                        hipStream_t const&  stream)
+                                        TimingEvents const& stopEvents)
         {
             // no need to do the warmup test when:
             // 1. skip_from_map (When restore-from-log) or
@@ -348,15 +417,20 @@ namespace TensileLite
             double_millis totalTime(0.0);
 
             // Skip the first warmup event (cold start) when multiple warmups are available
-            size_t warmupStartIdx = startEvents->size() == 1 ? 0 : 1;
-            float enqTime = 0.0f;
-            HIP_CHECK_EXC(hipEventSynchronize(stopEvents->back().back()));
-            for(size_t i = warmupStartIdx; i < startEvents->size(); i++)
+            size_t warmupStartIdx = startEvents.numInvocations() == 1 ? 0 : 1;
+            for(size_t d = 0; d < stopEvents.numCards(); d++)
+                HIP_CHECK_EXC(hipEventSynchronize(stopEvents.card(d).back().back()));
+            for(size_t i = warmupStartIdx; i < startEvents.numInvocations(); i++)
             {
-                HIP_CHECK_EXC(hipEventElapsedTime(
-                    &enqTime, startEvents->at(i).front(), stopEvents->at(i).back()));
-
-                totalTime += double_millis(enqTime);
+                float launchMs = 0.0f;
+                for(size_t d = 0; d < startEvents.numCards(); d++)
+                {
+                    float enqTime = 0.0f;
+                    HIP_CHECK_EXC(hipEventElapsedTime(
+                        &enqTime, startEvents.card(d)[i].front(), stopEvents.card(d)[i].back()));
+                    launchMs = std::max(launchMs, enqTime);
+                }
+                totalTime += double_millis(launchMs);
             }
             if(totalTime < m_currentBestWarmUpTime)
                 m_currentBestWarmUpTime = totalTime;
@@ -369,14 +443,16 @@ namespace TensileLite
             }
         }
 
-        void BenchmarkTimer::validateWarmups(std::shared_ptr<ProblemInputs> inputs,
-                                             TimingEvents const&            startEvents,
-                                             TimingEvents const&            stopEvents)
+        void BenchmarkTimer::validateWarmups(std::vector<size_t> const& slots,
+                                             TimingEvents const&        startEvents,
+                                             TimingEvents const&        stopEvents)
         {
-            if(m_syncAfterWarmups && (stopEvents->size() > 0) && (stopEvents->back().size() > 0))
+            if(m_syncAfterWarmups && stopEvents.numInvocations() > 0)
             {
                 ScopedTimer timer("validate_gpu_sync");
-                HIP_CHECK_EXC(hipEventSynchronize(stopEvents->back().back()));
+                for(size_t d = 0; d < stopEvents.numCards(); d++)
+                    if(!stopEvents.card(d).back().empty())
+                        HIP_CHECK_EXC(hipEventSynchronize(stopEvents.card(d).back().back()));
             }
         }
 
@@ -410,8 +486,9 @@ namespace TensileLite
                     for(int i = 0; i < problem->gemms.size(); i++)
                         flopCount += problem->gemms[i].flopCount();
                 }
-                else if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
+                else if(auto problem = dynamic_cast<ContractionProblemGemm*>(deviceProblem()))
                 {
+                    // One launch is one device's slice.
                     flopCount = problem->flopCount();
                 }
                 else
@@ -433,80 +510,113 @@ namespace TensileLite
             m_curNumEnqueuesPerSync = count;
         }
 
-        void BenchmarkTimer::preEnqueues(hipStream_t const& stream)
+        void BenchmarkTimer::preEnqueues()
         {
             if(!m_useGPUTimer)
             {
-                HIP_CHECK_EXC(hipDeviceSynchronize());
+                forEachDevice(*m_devices,
+                              [](DeviceContext&) { HIP_CHECK_EXC(hipDeviceSynchronize()); });
                 m_startTime = clock::now();
             }
             else
             {
-                HIP_CHECK_EXC(hipEventCreate(&start));
-                HIP_CHECK_EXC(hipEventCreate(&stop));
-                HIP_CHECK_EXC(hipEventRecord(start, stream));
+                // The span of a split run is host wall clock, so the devices must be idle when it
+                // starts, as on the other path; otherwise earlier queued work would be counted.
+                if(m_split != nullptr && m_split->numSlices() > 1)
+                    forEachDevice(*m_devices,
+                                  [](DeviceContext&) { HIP_CHECK_EXC(hipDeviceSynchronize()); });
+                m_start.assign(m_devices->size(), nullptr);
+                m_stop.assign(m_devices->size(), nullptr);
+                for(size_t d = 0; d < m_devices->size(); d++)
+                {
+                    ScopedDevice device((*m_devices)[d]->deviceId);
+                    HIP_CHECK_EXC(hipEventCreate(&m_start[d]));
+                    HIP_CHECK_EXC(hipEventCreate(&m_stop[d]));
+                    HIP_CHECK_EXC(hipEventRecord(m_start[d], (*m_devices)[d]->stream));
+                }
+                m_startTime = clock::now();
             }
         }
 
         void BenchmarkTimer::postEnqueues(TimingEvents const& startEvents,
-                                          TimingEvents const& stopEvents,
-                                          hipStream_t const&  stream)
+                                          TimingEvents const& stopEvents)
         {
             if(!m_useGPUTimer)
             {
-                HIP_CHECK_EXC(hipDeviceSynchronize());
+                forEachDevice(*m_devices,
+                              [](DeviceContext&) { HIP_CHECK_EXC(hipDeviceSynchronize()); });
                 m_endTime = clock::now();
             }
             else
             {
                 // Surfaces kernel faults, which would otherwise yield bogus timings.
-                HIP_CHECK_EXC(hipEventRecord(stop, stream));
-                HIP_CHECK_EXC(hipEventSynchronize(stop));
+                for(size_t d = 0; d < m_devices->size(); d++)
+                {
+                    ScopedDevice device((*m_devices)[d]->deviceId);
+                    HIP_CHECK_EXC(hipEventRecord(m_stop[d], (*m_devices)[d]->stream));
+                }
+                ScopedTimer timer("benchmark_event_sync");
+                for(auto stop : m_stop)
+                    HIP_CHECK_EXC(hipEventSynchronize(stop));
+                m_endTime = clock::now();
             }
         }
 
-        void BenchmarkTimer::validateEnqueues(std::shared_ptr<ProblemInputs> inputs,
-                                              TimingEvents const&            startEvents,
-                                              TimingEvents const&            stopEvents)
+        double BenchmarkTimer::takeBatchTimeMs()
         {
-            double_millis totalTime(0.0);
-
-            if(m_useGPUTimer)
+            // --split-devices: events of different devices cannot be compared, and the slowest
+            // device's own time leaves out the skew between the devices' launches. Use the full
+            // host-observed span, first launch to last device done, like the wall-clock timer.
+            const bool splitRun = m_split != nullptr && m_split->numSlices() > 1;
+            if(!m_useGPUTimer || splitRun)
             {
-                if((start == nullptr) && (stop == nullptr))
-                {
-                    float enqTime = 0.0f;
-                    HIP_CHECK_EXC(hipEventSynchronize(stopEvents->back().back()));
-                    for(size_t i = 0; i < startEvents->size(); i++)
+                if(m_useGPUTimer)
+                    for(size_t d = 0; d < m_devices->size(); d++)
                     {
-                        HIP_CHECK_EXC(hipEventElapsedTime(
-                            &enqTime, startEvents->at(i).front(), stopEvents->at(i).back()));
-
-                        totalTime += double_millis(enqTime);
+                        HIP_CHECK_EXC(hipEventDestroy(m_start[d]));
+                        HIP_CHECK_EXC(hipEventDestroy(m_stop[d]));
                     }
-                }
-                else
-                {
-                    float eventMs = 0.0f;
-                    HIP_CHECK_EXC(hipEventElapsedTime(&eventMs, start, stop));
-                    totalTime = double_millis(eventMs);
-                    HIP_CHECK_EXC(hipEventDestroy(start));
-                    HIP_CHECK_EXC(hipEventDestroy(stop));
-                }
+                m_start.clear();
+                m_stop.clear();
+                return double_millis(m_endTime - m_startTime).count();
             }
-            else
+
+            float maxMs = 0.0f;
+            for(size_t d = 0; d < m_devices->size(); d++)
             {
-                totalTime = double_millis(m_endTime - m_startTime);
+                float eventMs = 0.0f;
+                {
+                    ScopedTimer timer("benchmark_event_elapsed_time");
+                    HIP_CHECK_EXC(hipEventElapsedTime(&eventMs, m_start[d], m_stop[d]));
+                }
+                maxMs = std::max(maxMs, eventMs);
+                {
+                    ScopedTimer timer("benchmark_event_destroy");
+                    HIP_CHECK_EXC(hipEventDestroy(m_start[d]));
+                    HIP_CHECK_EXC(hipEventDestroy(m_stop[d]));
+                }
             }
+            m_start.clear();
+            m_stop.clear();
+            return maxMs;
+        }
+
+        void BenchmarkTimer::validateEnqueues(std::vector<size_t> const& slots,
+                                              TimingEvents const&        startEvents,
+                                              TimingEvents const&        stopEvents)
+        {
+            double_millis totalTime(takeBatchTimeMs());
 
             m_timeInSolution += totalTime;
             m_totalGPUTime += totalTime;
-            m_numEnqueuesInSolution += startEvents->size();
+            m_numEnqueuesInSolution += startEvents.numInvocations();
 
             if(m_sleepPercent > 0)
             {
                 auto sleepTime = totalTime * (m_sleepPercent / 100.0);
 
+                // Deliberate idle time (--sleep-percent / SleepPercent), not work.
+                ScopedTimer timer("benchmark_sleep");
                 std::this_thread::sleep_for(sleepTime);
             }
         }

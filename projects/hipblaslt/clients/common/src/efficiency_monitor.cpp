@@ -138,16 +138,15 @@ public:
     void setDeviceId(int deviceId)
     {
         m_smiDeviceIndex = GetAMDSMIIndex(deviceId);
-        m_XCDCount       = 1;
 
+        SysclkSource source{false, 1};
 #if AMDSMI_LIB_VERSION_MAJOR >= 25
-        auto status = amdsmi_get_gpu_xcd_counter(m_processorHandles[m_smiDeviceIndex], &m_XCDCount);
-
-        if(status != AMDSMI_STATUS_SUCCESS)
-        {
-            m_XCDCount = 1;
-        }
+        uint16_t xcdCount = 0;
+        auto status = amdsmi_get_gpu_xcd_counter(m_processorHandles[m_smiDeviceIndex], &xcdCount);
+        source      = selectSysclkSource(status, xcdCount);
 #endif
+        m_perXcdMetrics = source.perXcdMetrics;
+        m_XCDCount      = source.xcdCount;
     }
 
     void start()
@@ -367,37 +366,43 @@ private:
     void collect()
     {
         amdsmi_frequencies_t freq;
+        uint64_t             hz;
         do
         {
 #if AMDSMI_LIB_VERSION_MAJOR >= 25
-            // multi_XCD
-            amdsmi_gpu_metrics_t gpuMetrics;
-            auto                 status1
-                = amdsmi_get_gpu_metrics_info(m_processorHandles[m_smiDeviceIndex], &gpuMetrics);
-            if(status1 == AMDSMI_STATUS_SUCCESS)
+            if(m_perXcdMetrics)
             {
-                for(int i = 0; i < m_XCDCount; i++)
+                // multi_XCD
+                amdsmi_gpu_metrics_t gpuMetrics;
+                auto status1 = amdsmi_get_gpu_metrics_info(m_processorHandles[m_smiDeviceIndex],
+                                                           &gpuMetrics);
+                if(status1 == AMDSMI_STATUS_SUCCESS)
                 {
-                    m_SYSCLK_sum[i] += gpuMetrics.current_gfxclks[i] * cMhzToHz;
-                    m_SYSCLK_array[i].push_back(gpuMetrics.current_gfxclks[i] * cMhzToHz);
+                    for(int i = 0; i < m_XCDCount; i++)
+                    {
+                        m_SYSCLK_sum[i] += gpuMetrics.current_gfxclks[i] * cMhzToHz;
+                        m_SYSCLK_array[i].push_back(gpuMetrics.current_gfxclks[i] * cMhzToHz);
+                    }
                 }
             }
-#else
-            //XCD 0
-            auto status1 = amdsmi_get_clk_freq(
-                m_processorHandles[m_smiDeviceIndex], AMDSMI_CLK_TYPE_SYS, &freq);
-            if(status1 == AMDSMI_STATUS_SUCCESS)
-            {
-                m_SYSCLK_sum[0] += freq.frequency[freq.current];
-                m_SYSCLK_array[0].push_back(freq.frequency[freq.current]);
-            }
+            else
 #endif
+            {
+                //XCD 0
+                auto status1 = amdsmi_get_clk_freq(
+                    m_processorHandles[m_smiDeviceIndex], AMDSMI_CLK_TYPE_SYS, &freq);
+                if(status1 == AMDSMI_STATUS_SUCCESS && currentClockHz(freq, hz))
+                {
+                    m_SYSCLK_sum[0] += hz;
+                    m_SYSCLK_array[0].push_back(hz);
+                }
+            }
             auto status2 = amdsmi_get_clk_freq(
                 m_processorHandles[m_smiDeviceIndex], AMDSMI_CLK_TYPE_MEM, &freq);
-            if(status2 == AMDSMI_STATUS_SUCCESS)
+            if(status2 == AMDSMI_STATUS_SUCCESS && currentClockHz(freq, hz))
             {
-                m_MEMCLK_sum += freq.frequency[freq.current];
-                m_MEMCLK_array.push_back(freq.frequency[freq.current]);
+                m_MEMCLK_sum += hz;
+                m_MEMCLK_array.push_back(hz);
             }
 
             // collect freq every 50ms regardless of success
@@ -551,7 +556,8 @@ private:
     std::mutex              m_mutex;
     uint32_t                m_smiDeviceIndex;
     bool                    m_isMultiXCDSupported;
-    uint16_t                m_XCDCount;
+    bool                    m_perXcdMetrics = false;
+    uint16_t                m_XCDCount      = 1;
     uint16_t                m_CUCount;
     std::string             m_deviceString;
 

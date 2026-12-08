@@ -37,7 +37,7 @@ namespace DGen
      * Zeros, Sequential, RowIndex, ColIndex, Checkerboard, ScaledDiagonal,
      * TrigonometricFromFloat, NormalFromFloat, Twos, NegOnes, MaxVals,
      * RandInt. The remaining `DataInitMode`s (DenormMins, DenormMaxs, NaNs,
-     * Infs) need byte-pattern semantics that the device pipeline can't
+     * Infs, Maf1_0, Maf2_0) need byte-pattern semantics that the device pipeline can't
      * reproduce, so they are computed on host CPU and copied to device.
      *
      * Notes on CPU/GPU parity for the deterministic modes (Identity, Ones,
@@ -155,10 +155,10 @@ namespace DGen
          * @brief Apply `preSwizzleScalesGFX1250` to the scale buffer.
          *
          * Same buffer-replacement semantics as `preSwizzleScalesGFX950Device`
-         * (NOT in-place). `slowDim` and `fastDim` are the natural-layout
-         * scale dimensions (see the host `preSwizzleScalesGFX1250` doc for
-         * how these map to A / B and trans flags); `mxBlock` is the MX
-         * block size (16 or 32).
+         * (NOT in-place). The buffer must be `[MN][K block]`: `slowDim` is
+         * the MN extent and `fastDim` the K-block count (see the host
+         * `preSwizzleScalesGFX1250` doc); `mxBlock` is the MX block size
+         * (16 or 32).
          */
         void preSwizzleScalesGFX1250Device(size_t      slowDim,
                                            size_t      fastDim,

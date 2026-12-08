@@ -80,9 +80,10 @@ behavior for invalid parameters and whether internal infrastructure behaves as e
 API correctness tests live in `rocfft-test`. GoogleTest names use the `rocfft_UnitTest.*` filter.
 
 Internal library correctness tests use an internal CTest framework. Enable it with the CMake option
-`ROCFFT_BUILD_INTERNAL_TESTS`. The executable is `library/src/tests/rocfft-internal-test`. More
-expensive array format validation tests run in `rocfft-test` under the GoogleTest filter
-`reference_test/valid_length_stride.*`.
+`ROCFFT_BUILD_INTERNAL_TESTS`. The executable is `library/src/tests/rocfft-internal-test`, which can
+be called either directly or via `ctest` from the build directory.  Note that `rocfft-internal-test`
+is not copied to the final install directory.  More expensive array format validation tests run in
+`rocfft-test` under the GoogleTest filter `reference_test/valid_length_stride.*`.
 
 ### Integration test strategy
 
@@ -97,6 +98,21 @@ threads or on strides and padding, but it does change when elements move. The im
 libraries, or processes. Bitwise reproducibility requires the same rocFFT version, the same ROCm
 compiler, runtime, and driver, and the same GPU model.
 
+These tests are only generated when `rocfft-test` is given a database file with `--repro-db <file>`;
+the file is created if it does not exist. The input and output hashes of each transform are stored
+under a key made of the token, the rocFFT version (major.minor.patch), the HIP version the test
+client was built with (major.minor), and the GPU architecture of device 0. If the database has no
+entry for that key, the hashes are recorded and the test is reported as skipped; otherwise the test
+fails if the hashes differ from the recorded ones. A new database therefore needs two passes, for
+example:
+
+```
+rocfft-test --gtest_filter=*bitwise_repro* --repro-db bitwise_repro.db --gtest_repeat=2
+```
+
+When the two passes are separate runs with `--test_prob` below 1, give both the same `--seed`, since
+the seed determines which cases are selected.
+
 
 #### Memory canary tests
 
@@ -106,8 +122,13 @@ discontiguous.  We have a number of ad-hoc lengths which verify this behaviour i
 accuracy test suite, and manually-specified test cases can verify this with the --checkstride
 command-line option.
 
-In addition, out-of-place complex-to-complex transforms preserve the input data.  There is a testing
-gap for this in rocFFT.
+In addition, out-of-place complex-to-complex and real forward (real-to-complex) transforms preserve
+the input data; only complex-to-real transforms may overwrite it.  The accuracy test suite verifies
+this by digesting the whole input allocation before and after the transform, for both the forward
+transform and the round-trip inverse.  Since that costs two copies of the input back to the host,
+only a sampled fraction of the eligible cases is checked - use the --input_preservation_prob
+command-line option to control that fraction.  Transforms with callbacks are subject to the same
+behaviour, and are checked alongside the rest.  Multi-device (brick/field) layouts are not covered.
 
 #### Samples
 

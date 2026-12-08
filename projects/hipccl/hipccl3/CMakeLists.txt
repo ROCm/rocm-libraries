@@ -27,21 +27,19 @@
 # root project that can build all four components together, with one unified
 # version and one unified install layout (<prefix>/include/hipccl/<component>).
 #
-# STATUS: first-pass scaffold. See inline NOTE(hipccl3) comments for the
-# specific pieces that are known-incomplete placeholders rather than fully
-# validated behavior.
+# See the inline NOTE(hipccl3) comments for pieces that are not finished yet.
 
 cmake_minimum_required(VERSION 3.25.2)
 
 # --- hipCCL umbrella version ---
 # NOTE(hipccl3): this versions the hipCCL umbrella only - the CPack package
 # and find_package(hipccl) - NOT the individual components, which keep their
-# own 4.x line (see the Component versioning note below). It tracks the CCCL
-# major line this layout snapshots (3.0, matching HIPCUB_CCCL_VERSION_*), so
-# find_package(hipccl 3.0.0) lines up with find_package(CCCL 3.0.0). hipccl2
+# own version lines (see the Component versioning note below). It tracks the CCCL
+# major.minor line this layout snapshots (3.1, matching HIPCUB_CCCL_VERSION_*), so
+# find_package(hipccl 3.1.0) lines up with find_package(CCCL 3.1.0). hipccl2
 # is the CCCL 2.x snapshot and is versioned 2.8.0.
 set(HIPCCL_VERSION_MAJOR 3)
-set(HIPCCL_VERSION_MINOR 0)
+set(HIPCCL_VERSION_MINOR 1)
 set(HIPCCL_VERSION_PATCH 0)
 set(HIPCCL_VERSION "${HIPCCL_VERSION_MAJOR}.${HIPCCL_VERSION_MINOR}.${HIPCCL_VERSION_PATCH}")
 
@@ -89,14 +87,24 @@ option(HIPCCL_INSTALL_LEGACY_HEADER_SYMLINKS
 # --- Component versioning ---
 # NOTE(hipccl3): HIPCCL_VERSION above versions the hipCCL *umbrella* package
 # (the CPack package and find_package(hipccl)) only. rocprim/hipcub/rocthrust
-# keep their own independent VERSION_STRING (4.7.0) and their own
+# keep their own independent VERSION_STRING (5.1.0) and their own
 # find_package(rocprim) etc. versions - this root deliberately does NOT force
-# them to match. See ../README.md; the short version is that those components
-# have already shipped at 4.x, so pulling them down to the umbrella version
+# them to match. See ../docs/migration-notes.md ("Versioning: umbrella vs
+# components"); the short version is that those components
+# have already shipped at 4.x and 5.x, so pulling them down to the umbrella version
 # would be a backwards version move for already-released packages and would
 # break downstream find_package(rocprim 4.x) consumers. hipCUB's existing
 # HIPCUB_CCCL_VERSION_* variables are the same pattern: "my version" and "the
 # CCCL version I correspond to" are separate things.
+
+# --- Legacy API ---
+# Enables APIs/behavior from before CCCL 3.0 parity that were restored in rocPRIM and hipCUB
+# for backward compatibility (e.g. with older PyTorch releases). The value is baked into the
+# installed rocprim_version.hpp / hipcub_version.hpp as ROCPRIM_USE_LEGACY_API and
+# HIPCUB_USE_LEGACY_API. rocprim/hipcub declare the same option, so it can also be set when
+# configuring either of them directly.
+option(HIPCCL_USE_LEGACY_API
+    "Enable legacy APIs from before CCCL 3.0 parity, restored for backward compatibility" ON)
 
 # --- Component selection ---
 option(HIPCCL_BUILD_ROCPRIM "Build rocPRIM as part of the unified hipCCL build" ON)
@@ -138,6 +146,53 @@ if(HIPCCL_BUILD_ALL)
     set(HIPCCL_BUILD_ROCTHRUST ON CACHE BOOL "" FORCE)
 endif()
 
+option(HIPCCL_ENABLE_COVERAGE "Build rocPRIM, rocThrust, hipCUB with code coverage enabled" OFF)
+
+if(DEFINED BUILD_CODE_COVERAGE)
+    message(DEPRECATION "BUILD_CODE_COVERAGE is deprecated and will be removed soon; use HIPCCL_ENABLE_COVERAGE instead.")
+    set(HIPCCL_ENABLE_COVERAGE ${BUILD_CODE_COVERAGE} CACHE BOOL "" FORCE)
+    unset(BUILD_CODE_COVERAGE CACHE)
+    unset(BUILD_CODE_COVERAGE)
+endif()
+
+if(HIPCCL_ENABLE_COVERAGE)
+    set(ROCPRIM_ENABLE_COVERAGE ON CACHE BOOL "" FORCE)
+    set(ROCTHRUST_ENABLE_COVERAGE ON CACHE BOOL "" FORCE)
+    set(HIPCUB_ENABLE_COVERAGE ON CACHE BOOL "" FORCE)
+endif()
+
+if(HIPCCL_BUILD_LIBHIPCXX)
+    # NOTE(hipccl3): libhipcxx is a git submodule (see ../.gitmodules) - an
+    # uninitialized submodule leaves this directory present but empty, which
+    # would otherwise surface as a confusing failure deep inside
+    # add_subdirectory(libhipcxx) (e.g. "add_subdirectory given source
+    # ... which is not an existing directory" or a missing-CMakeLists.txt
+    # error with no obvious cause). Check for a file only present once the
+    # submodule is actually checked out, and fail with an actionable message
+    # instead.
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libhipcxx/CMakeLists.txt")
+        message(FATAL_ERROR
+            "HIPCCL_BUILD_LIBHIPCXX is ON, but the libhipcxx submodule "
+            "(projects/hipccl/hipccl3/libhipcxx) does not look initialized. "
+            "Run 'git submodule update --init projects/hipccl/hipccl3/libhipcxx' "
+            "(or 'git submodule update --init --recursive' from the "
+            "repository root) and re-configure, or configure with "
+            "-DHIPCCL_BUILD_LIBHIPCXX=OFF to use an installed libhipcxx."
+        )
+    endif()
+
+    # NOTE(hipccl3): built before rocprim/hipcub/rocthrust so that the
+    # libhipcxx::libhipcxx target already exists by the time hipcub/rocthrust
+    # run their hard libhipcxx>=3.4 check (see require_libhipcxx.cmake) -
+    # otherwise that check would incorrectly fail even though
+    # HIPCCL_BUILD_LIBHIPCXX=ON was set to satisfy it from source.
+    add_subdirectory_with_message(
+        COMPONENT libhipcxx
+        PREFIX_PATH .
+        EXPECT_TARGET libhipcxx::libhipcxx
+    )
+endif()
+
 if(HIPCCL_BUILD_ROCPRIM)
     add_subdirectory_with_message(
         COMPONENT rocprim
@@ -159,32 +214,6 @@ if(HIPCCL_BUILD_ROCTHRUST)
         COMPONENT rocthrust
         PREFIX_PATH .
         EXPECT_TARGET rocthrust
-    )
-endif()
-
-if(HIPCCL_BUILD_LIBHIPCXX)
-    # NOTE(hipccl3): libhipcxx is a git submodule (see ../.gitmodules) - an
-    # uninitialized submodule leaves this directory present but empty, which
-    # would otherwise surface as a confusing failure deep inside
-    # add_subdirectory(libhipcxx) (e.g. "add_subdirectory given source
-    # ... which is not an existing directory" or a missing-CMakeLists.txt
-    # error with no obvious cause). Check for a file only present once the
-    # submodule is actually checked out, and fail with an actionable message
-    # instead.
-    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libhipcxx/CMakeLists.txt")
-        message(FATAL_ERROR
-            "HIPCCL_BUILD_LIBHIPCXX is ON, but the libhipcxx submodule "
-            "(projects/hipccl/hipccl3/libhipcxx) does not look initialized. "
-            "Run 'git submodule update --init projects/hipccl/hipccl3/libhipcxx' "
-            "(or 'git submodule update --init --recursive' from the "
-            "repository root) and re-configure."
-        )
-    endif()
-
-    add_subdirectory_with_message(
-        COMPONENT libhipcxx
-        PREFIX_PATH .
-        EXPECT_TARGET libhipcxx::libhipcxx
     )
 endif()
 
@@ -243,10 +272,10 @@ endif()
 #
 # NOT YET DONE / needs real review before treating this as more than a
 # starting point:
-#  - License aggregation (MIT + BSD-3-Clause + Apache-2.0, see ./LICENSE) is a
-#    best-effort placeholder, not a verified legal/compliance declaration.
-#  - libhipcxx isn't part of this package yet (not wired into the build at
-#    all - see HIPCCL_BUILD_LIBHIPCXX above).
+#  - libhipcxx isn't part of this package yet. It can be built from the
+#    superbuild (see HIPCCL_BUILD_LIBHIPCXX above) but is not installed, so
+#    the installed hipcub/rocthrust configs need a separately installed
+#    libhipcxx.
 #  - Maintainer email is a placeholder, not a real assigned address/alias.
 set(HIP_RUNTIME_MINIMUM 4.5.0)
 rocm_package_add_dependencies(SHARED_DEPENDS "hip-runtime-amd >= ${HIP_RUNTIME_MINIMUM}")

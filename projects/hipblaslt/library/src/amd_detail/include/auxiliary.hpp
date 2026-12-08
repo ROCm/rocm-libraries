@@ -153,6 +153,9 @@ constexpr const char* hip_datatype_to_string(hipDataType type)
     case static_cast<hipDataType>(HIP_R_8F_E5M3_EXT):
 #pragma GCC diagnostic pop
         return "e5m3_r";
+    // Signedness comes from HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT.
+    case HIP_R_4I:
+        return "i4_r";
     default:
         return "non-supported type";
     }
@@ -186,6 +189,10 @@ constexpr const char* hipblas_computetype_to_string(hipblasComputeType_t type)
            : type == HIPBLAS_COMPUTE_32I           ? "i32_r"
            : type == HIPBLAS_COMPUTE_32F_FAST_16F  ? "f32_f16_r"
            : type == HIPBLAS_COMPUTE_32F_FAST_16BF ? "f32_bf16_r"
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+           : type == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT ? "f64_emulated_fixedpoint_r"
+           : type == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT ? "f32_emulated_fixedpoint_r"
+#endif
                                                    : "non-supported compute type";
 }
 
@@ -202,13 +209,44 @@ constexpr hipDataType string_to_hip_datatype_assert(const std::string& value)
     return datatype;
 }
 
+// Encoding names shared by hipblaslt-bench and log_bench.
+HIPBLASLT_EXPORT
+constexpr const char* hipblaslt_int4_encoding_to_string(hipblasLtInt4Encoding_t value)
+{
+    switch(value)
+    {
+    case HIPBLASLT_INT4_ENCODING_SIGNED_EXT:
+        return "signed";
+    case HIPBLASLT_INT4_ENCODING_UNSIGNED_BIAS8_EXT:
+        return "unsigned_bias8";
+    default:
+        return "invalid";
+    }
+}
+
+//! Accepted --int4_encoding spellings, for help text and error messages.
+constexpr const char* c_int4_encoding_names = "signed, unsigned_bias8";
+
+//! Return HIPBLASLT_INT4_ENCODING_END_EXT for unknown names; numerals 0/1 are also accepted.
+HIPBLASLT_EXPORT
+constexpr hipblasLtInt4Encoding_t string_to_int4_encoding(std::string_view value)
+{
+    if(value == "signed" || value == "0")
+        return HIPBLASLT_INT4_ENCODING_SIGNED_EXT;
+    if(value == "unsigned_bias8" || value == "1")
+        return HIPBLASLT_INT4_ENCODING_UNSIGNED_BIAS8_EXT;
+    return HIPBLASLT_INT4_ENCODING_END_EXT;
+}
+
 HIPBLASLT_EXPORT
 constexpr hipblasComputeType_t string_to_hipblas_computetype_assert(const std::string& value)
 {
     auto computetytpe = string_to_hipblas_computetype(value);
     if(computetytpe == HIPBLASLT_COMPUTE_TYPE_INVALID)
     {
-        std::cout << "The supported types are f32_r, xf32_r, f64_r, i32_r, f32_f16_r." << std::endl;
+        std::cout << "The supported types are f32_r, xf32_r, f64_r, i32_r, f32_f16_r, "
+                     "f64_emulated_fixedpoint_r, f32_emulated_fixedpoint_r."
+                  << std::endl;
         exit(1);
     }
     return computetytpe;
@@ -236,6 +274,8 @@ constexpr hipblasLtEpilogue_t string_to_epilogue_type(const std::string& value)
         value == "HIPBLASLT_EPILOGUE_BGRADB" ? HIPBLASLT_EPILOGUE_BGRADB :
         value == "HIPBLASLT_EPILOGUE_SWISH_EXT" ? HIPBLASLT_EPILOGUE_SWISH_EXT :
         value == "HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT" ? HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT :
+        value == "HIPBLASLT_EPILOGUE_SWISH_AUX_EXT" ? HIPBLASLT_EPILOGUE_SWISH_AUX_EXT :
+        value == "HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT" ? HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT :
         value == "HIPBLASLT_EPILOGUE_CLAMP_EXT" ? HIPBLASLT_EPILOGUE_CLAMP_EXT :
         value == "HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT" ? HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT :
         value == "HIPBLASLT_EPILOGUE_CLAMP_AUX_EXT" ? HIPBLASLT_EPILOGUE_CLAMP_AUX_EXT :

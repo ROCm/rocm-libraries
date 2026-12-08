@@ -230,10 +230,10 @@ namespace
          TI_,                                      \
          false,                                    \
          ROCBLAS_API_STR(rocblas_dot_batched_ex),  \
-         ROCBLAS_API_STR(dot_batched_ex));         \
+         "dot_batched_ex");                        \
     IMPL(ROCBLAS_API(rocblas_dotc_batched_ex),     \
          TI_,                                      \
          true,                                     \
          ROCBLAS_API_STR(rocblas_dotc_batched_ex), \
-         ROCBLAS_API_STR(dotc_batched_ex));        \
+         "dotc_batched_ex");                       \
     } // extern "C"

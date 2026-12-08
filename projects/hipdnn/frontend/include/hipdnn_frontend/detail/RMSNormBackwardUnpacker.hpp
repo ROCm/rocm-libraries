@@ -83,6 +83,7 @@ namespace hipdnn_frontend::detail
     {
         attributes.set_dbias(dbiasTensor);
     }
+    attributes.set_compute_dbias(dbiasTensor != nullptr);
 
     // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(

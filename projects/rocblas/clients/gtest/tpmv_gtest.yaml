@@ -59,7 +59,7 @@ Tests:
   category: quick
   function:
   - tpmv: *single_double_precisions
-  - tmpv_batched: *single_double_precisions
+  - tpmv_batched: *single_double_precisions
   - tpmv_strided_batched: *single_double_precisions
   uplo: L
   transA: N

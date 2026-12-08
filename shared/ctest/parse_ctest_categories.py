@@ -16,10 +16,15 @@ import os
 import re
 import yaml
 
-
 _REGEX_META = re.compile(r"[.*+?^${}()|[\]\\]")
 
 TIER_ORDER = ["quick", "standard", "comprehensive", "full"]
+
+# Exit status when the YAML or the command-line arguments are rejected: the project's
+# configuration is wrong and has to be fixed. TestCategories.cmake turns this status into a
+# configure error. Every other failure exits with 1 (missing or unreadable file, Python
+# errors) and stays a CMake warning.
+EXIT_INVALID_CONFIG = 2
 
 # Matches the test name in CTest add_test() invocations. Supports both
 # the short form `add_test(<name> <command> [args...])` and the long form
@@ -61,6 +66,42 @@ def scan_add_test_names(path):
     return names
 
 
+# The list-valued keys of a category and of a general_exclude section. Iterating a string
+# would read it one character at a time, and a number is not iterable.
+_CATEGORY_LIST_KEYS = (
+    "test_patterns",
+    "test_labels",
+    "exclude",
+    "labels",
+    "exclude_tests",
+)
+_SECTION_LIST_KEYS = ("test_patterns", "labels")
+
+
+def _list_value_errors(entries, keys, kind):
+    """Return one error per key whose value is not absent, null, an empty string or a list."""
+    errors = []
+    for name, config in entries.items():
+        for key in keys:
+            value = config.get(key)
+            if value is not None and value != "" and not isinstance(value, list):
+                errors.append(
+                    f"{kind} {name!r} {key}: must be a list, got "
+                    f"{type(value).__name__}: {value!r}"
+                )
+    return errors
+
+
+def _exit_on_errors(path, errors):
+    """Report validation errors and exit with EXIT_INVALID_CONFIG; no-op if there are none."""
+    if not errors:
+        return
+    print(f"Error: {len(errors)} validation error(s) in {path}:", file=sys.stderr)
+    for msg in errors:
+        print(f"  - {msg}", file=sys.stderr)
+    sys.exit(EXIT_INVALID_CONFIG)
+
+
 def parse_yaml(path):
     """Parse the test_categories YAML using PyYAML.
 
@@ -71,10 +112,54 @@ def parse_yaml(path):
     with open(path, "r") as f:
         data = yaml.safe_load(f)
 
-    if "test_categories" in data and isinstance(data["test_categories"], dict):
+    if not isinstance(data, dict):
+        print(
+            f"Error: {path} must contain a mapping of test categories", file=sys.stderr
+        )
+        sys.exit(EXIT_INVALID_CONFIG)
+
+    # test_categories and general_exclude are reserved keys. Falling back to the flat form
+    # for a test_categories that is not a mapping would read it as a category of that name,
+    # and ignoring a general_exclude that is not a mapping would drop its exclusions.
+    errors = []
+    for reserved in ("test_categories", "general_exclude"):
+        if reserved in data and not isinstance(data[reserved], dict):
+            errors.append(
+                f"{reserved}: must be a mapping, got "
+                f"{type(data[reserved]).__name__}: {data[reserved]!r}"
+            )
+
+    if isinstance(data.get("test_categories"), dict):
         categories = data["test_categories"]
     else:
-        categories = data
+        # Flat form: every top-level key is a category, except the reserved keys. Reading
+        # general_exclude as a category as well would make its own entries look like the
+        # list-valued keys of a category.
+        categories = {
+            key: value
+            for key, value in data.items()
+            if key not in ("test_categories", "general_exclude")
+        }
+    general_excludes = data.get("general_exclude")
+    if not isinstance(general_excludes, dict):
+        general_excludes = {}
+
+    # An entry is a mapping or, for a category, the shorthand: a list of test patterns.
+    # Reject anything else before it is normalized, so that `quick: 0` is not read as
+    # an empty list of patterns and `exclude_windows: quick` does not lose its section.
+    for name, value in categories.items():
+        if not isinstance(value, (dict, list)) and value is not None and value != "":
+            errors.append(
+                f"category {name!r}: must be a mapping or a list of test patterns, "
+                f"got {type(value).__name__}: {value!r}"
+            )
+    for name, value in general_excludes.items():
+        if not isinstance(value, dict):
+            errors.append(
+                f"general_exclude {name!r}: must be a mapping, got "
+                f"{type(value).__name__}: {value!r}"
+            )
+    _exit_on_errors(path, errors)
 
     for cat in categories:
         if not isinstance(categories[cat], dict):
@@ -90,15 +175,15 @@ def parse_yaml(path):
             categories[cat].setdefault("exclude", [])
             categories[cat].setdefault("labels", [])
 
-    general_excludes = {}
-    if "general_exclude" in data and isinstance(data["general_exclude"], dict):
-        general_excludes = data["general_exclude"]
-        for section in general_excludes:
-            if not isinstance(general_excludes[section], dict):
-                general_excludes[section] = {"test_patterns": [], "labels": []}
-            else:
-                general_excludes[section].setdefault("test_patterns", [])
-                general_excludes[section].setdefault("labels", [])
+    for section in general_excludes:
+        general_excludes[section].setdefault("test_patterns", [])
+        general_excludes[section].setdefault("labels", [])
+
+    errors = _list_value_errors(categories, _CATEGORY_LIST_KEYS, "category")
+    errors += _list_value_errors(
+        general_excludes, _SECTION_LIST_KEYS, "general_exclude"
+    )
+    _exit_on_errors(path, errors)
 
     return categories, general_excludes
 
@@ -120,7 +205,40 @@ def tier_labels(category_name):
     return TIER_ORDER[idx:]
 
 
-def _emit_label_block(lines, test_names, labels_str, comment, explicit_tests=None):
+def _is_skipped(test_name, skip_patterns):
+    """True if test_name matches an entry of a category's ``exclude_tests``.
+
+    Entries follow the rules of ``test_patterns``: a name with no regex
+    metacharacters is an exact match, anything else is a full-match regex.
+    """
+    for pattern in skip_patterns:
+        if is_regex_pattern(pattern):
+            if re.fullmatch(pattern, test_name):
+                return True
+        elif pattern == test_name:
+            return True
+    return False
+
+
+def _cmake_skip_condition(skip_patterns):
+    """Extra ``if()`` conjuncts that are false for tests named by skip_patterns.
+
+    Refers to ``_test``, the loop variable of the surrounding label block. Regex
+    entries are evaluated by CMake, so they must stay within CMake's regex dialect
+    (no lookahead), like every other regex pattern in these files.
+    """
+    condition = ""
+    for pattern in skip_patterns:
+        if is_regex_pattern(pattern):
+            condition += f' AND NOT _test MATCHES "^{pattern}$"'
+        else:
+            condition += f' AND NOT _test STREQUAL "{pattern}"'
+    return condition
+
+
+def _emit_label_block(
+    lines, test_names, labels_str, comment, explicit_tests=None, skip=None
+):
     """Append CMake code to apply labels to a list of test names/patterns.
 
     When explicit_tests is provided (a list of test names known at parse
@@ -134,8 +252,13 @@ def _emit_label_block(lines, test_names, labels_str, comment, explicit_tests=Non
     for the build tree because CMake configure time materialises
     set_property(TEST ...) into explicit set_tests_properties lines in
     the autogenerated CTestTestfile.cmake files.
+
+    Tests matching ``skip`` (a category's ``exclude_tests``) get no label.
     """
-    exact = [t for t in test_names if not is_regex_pattern(t)]
+    skip = skip or []
+    exact = [
+        t for t in test_names if not is_regex_pattern(t) and not _is_skipped(t, skip)
+    ]
     regex = [t for t in test_names if is_regex_pattern(t)]
 
     if exact:
@@ -160,7 +283,11 @@ def _emit_label_block(lines, test_names, labels_str, comment, explicit_tests=Non
             for pattern in regex:
                 pat_re = re.compile(f"^{pattern}$")
                 for t in explicit_tests:
-                    if pat_re.match(t) and t not in matched:
+                    if (
+                        pat_re.match(t)
+                        and t not in matched
+                        and not _is_skipped(t, skip)
+                    ):
                         matched.append(t)
             if matched:
                 lines.append(f"# {comment} (regex match, expanded)")
@@ -178,13 +305,14 @@ def _emit_label_block(lines, test_names, labels_str, comment, explicit_tests=Non
         else:
             # Build-tree path: rely on CMake configure-time directory
             # property + later materialisation to set_tests_properties.
+            skip_condition = _cmake_skip_condition(skip)
             lines.append(f"# {comment} (regex match)")
             lines.append(
                 "get_property(_all_tests DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY TESTS)"
             )
             lines.append("foreach(_test ${_all_tests})")
             for pattern in regex:
-                lines.append(f'    if(_test MATCHES "^{pattern}$")')
+                lines.append(f'    if(_test MATCHES "^{pattern}$"{skip_condition})')
                 lines.append(
                     f'        set_property(TEST ${{_test}} APPEND PROPERTY LABELS "{labels_str}")'
                 )
@@ -193,11 +321,12 @@ def _emit_label_block(lines, test_names, labels_str, comment, explicit_tests=Non
             lines.append("")
 
 
-def _emit_label_match_block(lines, test_labels, labels_str, comment):
+def _emit_label_match_block(lines, test_labels, labels_str, comment, skip=None):
     """Append CMake code to apply labels to tests that already carry any of
-    the given existing labels."""
+    the given existing labels. Tests matching ``skip`` get no label."""
     if not test_labels:
         return
+    skip_condition = _cmake_skip_condition(skip or [])
     lines.append(f"# {comment} (match by existing label)")
     lines.append(
         "get_property(_all_tests DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY TESTS)"
@@ -205,7 +334,7 @@ def _emit_label_match_block(lines, test_labels, labels_str, comment):
     lines.append("foreach(_test ${_all_tests})")
     lines.append("    get_property(_test_labels TEST ${_test} PROPERTY LABELS)")
     for label in test_labels:
-        lines.append(f'    if("{label}" IN_LIST _test_labels)')
+        lines.append(f'    if("{label}" IN_LIST _test_labels{skip_condition})')
         lines.append(
             f'        set_property(TEST ${{_test}} APPEND PROPERTY LABELS "{labels_str}")'
         )
@@ -245,15 +374,17 @@ def _compute_install_labels(categories, general_excludes, test_names):
         test_label_matches = config.get("test_labels") or []
         excludes = config.get("exclude") or []
         custom_labels = config.get("labels") or []
+        skip = config.get("exclude_tests") or []
         all_labels = list(dict.fromkeys(tier_labels(category) + custom_labels))
 
         for pattern in test_patterns:
             for t in match_pattern_to_tests(pattern):
-                append_labels(t, all_labels)
+                if not _is_skipped(t, skip):
+                    append_labels(t, all_labels)
 
         for existing_label in test_label_matches:
             for t in test_names:
-                if existing_label in labels[t]:
+                if existing_label in labels[t] and not _is_skipped(t, skip):
                     append_labels(t, all_labels)
 
         exclude_label = f"{category}_exclude"
@@ -318,6 +449,7 @@ def generate_cmake(categories, explicit_tests=None):
         test_labels = config.get("test_labels") or []
         excludes = config.get("exclude") or []
         custom_labels = config.get("labels") or []
+        skip = config.get("exclude_tests") or []
 
         # Combine the tier labels and custom labels, and remove duplicates
         all_labels = list(dict.fromkeys(tier_labels(category) + custom_labels))
@@ -329,11 +461,16 @@ def generate_cmake(categories, explicit_tests=None):
             labels_str,
             f"Category: {category} - test_patterns",
             explicit_tests=explicit_tests,
+            skip=skip,
         )
 
         if test_labels:
             _emit_label_match_block(
-                lines, test_labels, labels_str, f"Category: {category} - test_labels"
+                lines,
+                test_labels,
+                labels_str,
+                f"Category: {category} - test_labels",
+                skip=skip,
             )
 
         if excludes:
@@ -453,27 +590,37 @@ def main():
         print(f"Error: {input_path} not found", file=sys.stderr)
         sys.exit(1)
 
-    categories, general_excludes = parse_yaml(input_path)
+    try:
+        categories, general_excludes = parse_yaml(input_path)
+    except yaml.YAMLError as e:
+        print(f"Error: Invalid YAML syntax in {input_path}: {e}", file=sys.stderr)
+        sys.exit(EXIT_INVALID_CONFIG)
 
     if args.print_categories:
         print(";".join(categories.keys()))
         return
 
-    if install_test_file and explicit_tests:
-        # Install-tree path. Emit `set_tests_properties()` lines with the
-        # final per-test label set precomputed in Python. ctest's script
-        # interpreter does not surface labels set via
-        # `set_property(TEST ...)` to `--print-labels` / `-L`, so the
-        # ordinary build-tree emission would be a silent no-op here.
-        cmake_code = generate_cmake_install(
-            categories, general_excludes, explicit_tests
-        )
-    else:
-        cmake_code = generate_cmake(categories, explicit_tests=explicit_tests)
-        if general_excludes:
-            cmake_code += generate_cmake_general_excludes(
-                general_excludes, explicit_tests=explicit_tests
+    try:
+        if install_test_file and explicit_tests:
+            # Install-tree path. Emit `set_tests_properties()` lines with the
+            # final per-test label set precomputed in Python. ctest's script
+            # interpreter does not surface labels set via
+            # `set_property(TEST ...)` to `--print-labels` / `-L`, so the
+            # ordinary build-tree emission would be a silent no-op here.
+            cmake_code = generate_cmake_install(
+                categories, general_excludes, explicit_tests
             )
+        else:
+            cmake_code = generate_cmake(categories, explicit_tests=explicit_tests)
+            if general_excludes:
+                cmake_code += generate_cmake_general_excludes(
+                    general_excludes, explicit_tests=explicit_tests
+                )
+    except re.error as e:
+        print(
+            f"Error: invalid regular expression in {input_path}: {e}", file=sys.stderr
+        )
+        sys.exit(EXIT_INVALID_CONFIG)
 
     # Print to stdout for CMake OUTPUT_VARIABLE capture
     print(cmake_code, end="")

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_elementwise.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -98,6 +99,12 @@ static int make_spec(int idx, rocke_elementwise_spec_t* spec)
         spec->block_size = 512;
         spec->vec = 2;
         break;
+    case 13: /* f64 abs lowers through llvm.fabs.f64 */
+        spec->op = "abs";
+        spec->dtype = "f64";
+        spec->block_size = 256;
+        spec->vec = 2;
+        break;
     default:
         return -1;
     }
@@ -116,6 +123,7 @@ static const char* arch_for(int idx)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

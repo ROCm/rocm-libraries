@@ -45,11 +45,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import Tensile.ClientWriter as CW
-from Tensile.Contractions import ProblemType as ContractionsProblemType, FreeIndex, BatchIndex
-from Tensile.Common.GlobalParameters import globalParameters
-from Tensile.SolutionStructs.Problem import ProblemSizesMockDummy
-from Tensile.SolutionStructs import FactorDimArgs
+import tensilelite.ClientWriter as CW
+from tensilelite.Contractions import ProblemType as ContractionsProblemType, FreeIndex, BatchIndex
+from tensilelite.Common.GlobalParameters import globalParameters
+from tensilelite.SolutionStructs.Problem import ProblemSizesMockDummy
+from tensilelite.SolutionStructs import FactorDimArgs
 
 pytestmark = pytest.mark.unit
 
@@ -168,6 +168,7 @@ def _set_all_gp(monkeypatch):
         "ClientLogLevel": 1,
         "MaxWorkspaceSize": 32 * 1024 * 1024,
         "PrintWinnersOnly": False,
+        "PrintRejectedPredicates": False,
         "GranularityThreshold": 0.0,
         "PredictionThreshold": 100.0,
         "PristineOnGPU": True,
@@ -195,6 +196,7 @@ def _set_all_gp(monkeypatch):
         "DataInitTypeMXSA": 0,
         "DataInitTypeMXSB": 0,
         "DataInitTypeAB": 3,
+        "MXDataGenerator": None,
     }
     for k, v in keys.items():
         monkeypatch.setitem(globalParameters, k, v)
@@ -247,6 +249,15 @@ def _write_ini(tmp_path, monkeypatch, pt, pt_dict, problem_sizes=None,
 # ===========================================================================
 # 1. checkConstStride  (lines 406-412)
 # ===========================================================================
+
+@pytest.mark.parametrize("mode", [0, 1, 2, 3, 5, 6, 7])
+def test_scale_alpha_problem_type_sets_default_runtime_mode(tmp_path, monkeypatch, mode):
+    problem = dict(_PLAIN_GEMM_PT_DICT, UseScaleAlphaVec=mode)
+    pt = ContractionsProblemType.FromOriginalState(problem)
+    content = _write_ini(tmp_path, monkeypatch, pt, problem)
+    assert f"use-scaleAlphaVec={mode}\n" in content
+    assert f"device-scalar-alpha={mode in (5, 6, 7)}\n" in content
+
 
 class TestCheckConstStride:
     """checkConstStride -- lines 406-412."""
@@ -373,6 +384,46 @@ class TestDataInitParams:
         assert result["init-mx-a"] == "Zero"
         assert result["init-mx-b"] == "Zero"
 
+    def test_scale_ab_follow_maf1_0_operands(self, monkeypatch):
+        """DataInitTypeScaleA/B=-1: Maf1_0 (scale 0.5) for a Maf1_0 operand, otherwise Two."""
+        self._set_keys(monkeypatch, DataInitTypeA=28, DataInitTypeB=3,
+                       DataInitTypeScaleA=-1, DataInitTypeScaleB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Maf1_0"
+        assert result["init-scaleB"] == "Two"
+
+    def test_scale_ab_defaults_follow_maf1_0_operands(self, monkeypatch):
+        """A config that sets only DataInitTypeAB: 28 gets Maf1_0 scales from the real defaults."""
+        for k, v in {"DataInitTypeA": -1, "DataInitTypeB": -1, "DataInitTypeAB": 28}.items():
+            monkeypatch.setitem(globalParameters, k, v)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Maf1_0"
+        assert result["init-scaleB"] == "Maf1_0"
+
+    def test_scale_ab_explicit_overrides_maf1_0(self, monkeypatch):
+        """An explicit DataInitTypeScaleA/B is kept even for a Maf1_0 operand."""
+        self._set_keys(monkeypatch, DataInitTypeA=-1, DataInitTypeB=-1, DataInitTypeAB=28,
+                       DataInitTypeScaleA=2, DataInitTypeScaleB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Two"
+        assert result["init-scaleB"] == "Maf1_0"
+
+    def test_mx_scale_defaults_follow_maf_operands(self, monkeypatch):
+        """With the real defaults, an unset MX scale follows a MAF operand and is One otherwise."""
+        for k, v in {"DataInitTypeA": 29, "DataInitTypeB": 3}.items():
+            monkeypatch.setitem(globalParameters, k, v)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-mx-a"] == "Maf2_0"
+        assert result["init-mx-b"] == "One"
+
+    def test_mx_scale_explicit_overrides_maf(self, monkeypatch):
+        """An explicit DataInitTypeMXSA/B is kept even for a MAF operand."""
+        self._set_keys(monkeypatch, DataInitTypeA=-1, DataInitTypeB=-1, DataInitTypeAB=30,
+                       DataInitTypeMXSA=2, DataInitTypeMXSB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-mx-a"] == "Two"
+        assert result["init-mx-b"] == "Maf2_0UnitScale"
+
 
 # ===========================================================================
 # 4. writeClientConfigIni -- plain GEMM (lines 572-731)
@@ -387,6 +438,21 @@ class TestWriteClientConfigIniPlain:
         content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT,
                              libraryFile="/explicit/TensileLibrary.yaml")
         assert "library-file=/explicit/TensileLibrary.yaml" in content
+
+    @pytest.mark.parametrize("scalar", [False, True])
+    def test_device_scalar_alpha_written(self, tmp_path, monkeypatch, scalar):
+        pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
+        content = _write_ini(
+            tmp_path,
+            monkeypatch,
+            pt,
+            _PLAIN_GEMM_PT_DICT,
+        )
+        assert "device-scalar-alpha=False" in content
+        source = tmp_path / "scalar_mode.ini"
+        source.write_text(content)
+        selected = Path(CW._deviceScalarAlphaConfig(source, scalar, primary=True)).read_text()
+        assert f"device-scalar-alpha={scalar}" in selected
 
     def test_pointer_array_batch_mode_written_when_requested(self, tmp_path, monkeypatch):
         """BatchMode=1 reaches the standalone client as pointer-array mode."""
@@ -544,6 +610,16 @@ class TestWriteClientConfigIniPlain:
                              extra_gp={"CheckSynchronizer": enabled})
         assert f"check-synchronizer={enabled}" in content
 
+    def test_print_rejected_predicates_written_only_when_set(self, tmp_path, monkeypatch):
+        """PrintRejectedPredicates turns on the client's predicate dump; the
+        client's default is off, so the key is omitted when the parameter is off."""
+        pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
+        content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT)
+        assert "print-rejected-predicates" not in content
+        content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT,
+                             extra_gp={"PrintRejectedPredicates": True})
+        assert "print-rejected-predicates=True" in content
+
     def test_print_tensor_flags_written_when_set(self, tmp_path, monkeypatch):
         """Lines 667-686: PrintTensor* flags written to INI when enabled."""
         pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
@@ -573,6 +649,20 @@ class TestWriteClientConfigIniPlain:
         assert "print-tensor-scale-alpha-vec=1" in content
         assert "print-tensor-amaxd=1" in content
         assert "dump-tensors=1" in content
+
+    @pytest.mark.parametrize("enabled, expected", [(True, 1), (False, 0)])
+    def test_mx_data_generator_written_when_set(self, tmp_path, monkeypatch, enabled, expected):
+        """MXDataGenerator reaches the client in both explicit states."""
+        pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
+        content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT,
+                             extra_gp={"MXDataGenerator": enabled})
+        assert f"mx-data-generator={expected}" in content
+
+    def test_mx_data_generator_omitted_when_unset(self, tmp_path, monkeypatch):
+        """Keep default INI files unchanged when MXDataGenerator is unset."""
+        pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
+        content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT)
+        assert "mx-data-generator" not in content
 
     def test_rocprof_counter_written_when_set(self, tmp_path, monkeypatch):
         """Lines 729-731: rocprof-counter written for each counter."""
@@ -932,7 +1022,7 @@ class TestProblemSizeParamsUseE:
     def test_e_strides_added_when_use_e(self):
         """Lines 491-492: useE=True adds 'e-strides' equal to dstrides."""
         pt = _make_problem_type(_USE_E_PT_DICT)
-        from Tensile.SolutionStructs.Problem import Problem
+        from tensilelite.SolutionStructs.Problem import Problem
 
         # sizes=[M, N, batch, K] = 4 indices matching TotalIndices
         problem = Problem([128, 64, 1, 512])
@@ -942,7 +1032,7 @@ class TestProblemSizeParamsUseE:
     def test_no_e_strides_without_use_e(self):
         """No e-strides when useE is False."""
         pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
-        from Tensile.SolutionStructs.Problem import Problem
+        from tensilelite.SolutionStructs.Problem import Problem
 
         problem = Problem([128, 64, 1, 512])
         result = dict(CW.problemSizeParams(pt, problem, [0]))
@@ -959,7 +1049,7 @@ class TestDataInitNameEnum:
     def test_all_enum_values_have_names(self):
         """All defined enum values resolve to a string name."""
         for val in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-                    16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27]:
+                    16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30]:
             name = CW.DataInitName(val).name
             assert isinstance(name, str) and len(name) > 0
 
@@ -968,6 +1058,9 @@ class TestDataInitNameEnum:
         assert CW.DataInitName(0).name == "Zero"
         assert CW.DataInitName(3).name == "Random"
         assert CW.DataInitName(27).name == "UniformLowPrecision"
+        assert CW.DataInitName(28).name == "Maf1_0"
+        assert CW.DataInitName(29).name == "Maf2_0"
+        assert CW.DataInitName(30).name == "Maf2_0UnitScale"
 
 
 # ===========================================================================
@@ -983,3 +1076,18 @@ class TestClientLogLevelEnum:
         assert CW.ClientLogLevel(1).name == "Terse"
         assert CW.ClientLogLevel(2).name == "Verbose"
         assert CW.ClientLogLevel(3).name == "Debug"
+
+
+class TestWorldFilter:
+    def test_non_fused_ignores_filter(self, tmp_path, monkeypatch):
+        pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
+        content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT,
+                             extra_gp={"WorldFilter": [2, 4]})
+        assert "world-filter" not in content
+
+    def test_one_line_per_world(self, tmp_path, monkeypatch):
+        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedA2A="GemmA2A")
+        pt = _make_problem_type(ptDict)
+        content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
+                             extra_gp={"WorldFilter": [2, 4]})
+        assert "world-filter=2\nworld-filter=4\n" in content

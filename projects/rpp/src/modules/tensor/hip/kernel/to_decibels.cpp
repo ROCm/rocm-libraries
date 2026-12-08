@@ -51,6 +51,7 @@ __device__ __forceinline__ void to_decibels_hip_compute(d_float8* src_f8, d_floa
 // -------------------- Set 1 -  kernels for finding inverse magnitude value --------------------
 
 __global__ void inverse_magnitude_hip_tensor(float* srcPtr, int maxLength, bool computeMax,
+                                             float referenceMagnitude,
                                              float* inverseMagnitudeTensor)
 
 {
@@ -87,7 +88,7 @@ __global__ void inverse_magnitude_hip_tensor(float* srcPtr, int maxLength, bool 
         // Final store to dst
         if (hipThreadIdx_x == 0) inverseMagnitudeTensor[id_z] = 1.f / max_smem[0];
     } else {
-        inverseMagnitudeTensor[id_z] = 1.0f;
+        inverseMagnitudeTensor[id_z] = 1.0f / referenceMagnitude;
     }
 }
 
@@ -256,7 +257,7 @@ RppStatus hip_exec_to_decibels_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rp
     Rpp32f* inverseMagnitudeTensor = partialMaxArr + globalThreads_z * numBlocksPerSample;
     hipLaunchKernelGGL(inverse_magnitude_hip_tensor, dim3(1, 1, globalThreads_z),
                        dim3(blockSize, 1, 1), 0, handle.GetStream(), partialMaxArr,
-                       numBlocksPerSample, computeMax, inverseMagnitudeTensor);
+                       numBlocksPerSample, computeMax, referenceMagnitude, inverseMagnitudeTensor);
     HIP_CHECK_LAUNCH_RETURN();
     RPP_HIP_RETURN_IF_ERROR(hipStreamSynchronize(handle.GetStream()));
 

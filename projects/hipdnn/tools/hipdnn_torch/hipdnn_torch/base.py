@@ -45,9 +45,20 @@ _KNOWN_ENGINES = (
     "AOT_CATALOG_ENGINE",
     "ASM_SDPA_ENGINE",
     "HIPBLASLT_ENGINE",
+    # Retired: no current hip-kernel-provider offers it, but an older plugin build still may.
     "HIP_MLOPS_ENGINE",
     "MIOPEN_ENGINE",
     "MIOPEN_ENGINE_DETERMINISTIC",
+    # The HIP MLOps operations on the kernel ingestor, which replaced HIP_MLOPS_ENGINE.
+    "hipkernel:BatchnormBackward",
+    "hipkernel:BatchnormInference",
+    "hipkernel:BatchnormTraining",
+    "hipkernel:LayernormBwd",
+    "hipkernel:LayernormFwd",
+    "hipkernel:ResampleBwd",
+    "hipkernel:ResampleFwd",
+    "hipkernel:RmsNormBwd",
+    "hipkernel:RmsNormFwd",
 )
 _ID_TO_NAME = {_bootstrap._fnv1a64(n): n for n in _KNOWN_ENGINES}
 

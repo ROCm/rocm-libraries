@@ -24,6 +24,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <deque>
+#include <iostream>
+#include <limits>
+#include <optional>
 #include <random>
 #include <string>
 #include <unordered_map>
@@ -32,7 +37,10 @@
 #include <vector>
 
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
+#include "stinkytofu/analysis/asm/ScalarBranchFacts.hpp"
+#include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
+#include "stinkytofu/hardware/AsmTargetRegisters.hpp"
 #include "stinkytofu/ir/asm/AsmSetSymbolMap.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmDirectives.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
@@ -40,6 +48,11 @@
 #include "stinkytofu/support/OptimizationRemark.hpp"
 #include "stinkytofu/transforms/asm/EstimateAsmCyclesPass.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPassTestSupport.hpp"
+#include "stinkytofu/transforms/asm/ra/RegisterBudget.hpp"
+
+// Enable with StinkyTofuDebugPass: "InsertClusterBarrierPass" in YAML, or
+// PassManagerDebugConfig::addDebugOnly("InsertClusterBarrierPass").
+#define DEBUG_TYPE "InsertClusterBarrierPass"
 
 namespace stinkytofu {
 namespace {
@@ -68,6 +81,10 @@ constexpr const char* kTailLoopMarker = "Tail Loop";
 /// the range instead, which lands it closer than the configured Rule 3 signal
 /// lead rather than further away.
 constexpr int kRule3SignalMaxLeadCycles = 900;
+// ReduceClusterBarrierPerLoop coalesces the Rule 3 triggers of one loop into one handshake per
+// this many estimated cycles of loop body (EstimateAsmCyclesPerInstructionAnalysis), and picks
+// which triggers get one by signal lead and spacing; see selectReducedHandshakeTriggers.
+constexpr uint32_t kReducedClusterBarrierIntervalCycles = 2000;
 
 /// Segment edges one handshake may climb across when its own segment is too
 /// short to hold the configured Rule 3 signal lead. One hop reaches the
@@ -118,8 +135,11 @@ bool isWorkgroupBarrierSignal(const StinkyInstruction& inst) {
 }
 
 bool isClusterBarrierWait(const StinkyInstruction& inst) {
+    // Memory tokens select LDS dependencies; the physical barrier ID still
+    // identifies a cluster rendezvous. Explicit typed waits must remain hard
+    // stops and count toward cluster-token balance and idempotency.
     return isBarrierWithLiteralId(inst, /*wantSignal=*/false, kClusterBarrierId,
-                                  /*rejectMemToken=*/true);
+                                  /*rejectMemToken=*/false);
 }
 
 bool isClusterBarrierSignal(const StinkyInstruction& inst) {
@@ -225,6 +245,96 @@ bool isSccLiveIn(StinkyInstruction* at) {
     return false;
 }
 
+bool touchesSgpr(const StinkyRegister& reg, uint32_t index) {
+    return reg.isRegister() && !reg.isVirtualReg() && reg.reg.type == RegType::S &&
+           index >= reg.reg.idx && index < reg.reg.idx + std::max<uint16_t>(1, reg.reg.num);
+}
+
+/// Physical SGPR liveness at the insertion point. This mirrors the conservative SCC walk above:
+/// an unresolved branch or call keeps the register live, and the first write kills the old value.
+bool isSgprLiveIn(StinkyInstruction* at, uint32_t index) {
+    BasicBlock* parent = at->getParent();
+    if (parent == nullptr) return true;
+
+    std::unordered_map<std::string, StinkyInstruction*> labels;
+    bool labelsBuilt = false;
+    auto branchTarget = [&](const StinkyInstruction& branch) -> StinkyInstruction* {
+        const std::string target = getBranchTarget(branch);
+        if (target.empty()) return nullptr;
+        if (!labelsBuilt) {
+            labelsBuilt = true;
+            for (auto it = parent->begin(); it != parent->end(); ++it) {
+                auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+                if (inst == nullptr || !isLabel(*inst)) continue;
+                if (const auto* data = inst->getModifier<LabelData>())
+                    labels.emplace(data->label, inst);
+            }
+        }
+        auto found = labels.find(target);
+        return (found == labels.end()) ? nullptr : found->second;
+    };
+    auto reads = [&](const StinkyInstruction& inst) {
+        return std::any_of(inst.getSrcRegs().begin(), inst.getSrcRegs().end(),
+                           [&](const StinkyRegister& reg) { return touchesSgpr(reg, index); });
+    };
+    auto writes = [&](const StinkyInstruction& inst) {
+        return std::any_of(inst.getDestRegs().begin(), inst.getDestRegs().end(),
+                           [&](const StinkyRegister& reg) { return touchesSgpr(reg, index); });
+    };
+
+    std::vector<BasicBlock::iterator> paths{BasicBlock::iterator(at)};
+    std::unordered_set<const IRBase*> walked;
+    while (!paths.empty()) {
+        auto it = paths.back();
+        paths.pop_back();
+        for (; it != parent->end(); ++it) {
+            if (!walked.insert(it.getNodePtr()).second) break;
+            auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+            if (inst == nullptr) continue;
+            if (reads(*inst)) return true;
+            if (writes(*inst)) break;
+            if (isCall(*inst)) return true;
+            if (isEndOfFunction(*inst)) break;
+            if (!isBranch(*inst)) continue;
+            StinkyInstruction* target = branchTarget(*inst);
+            if (target == nullptr) return true;
+            paths.push_back(BasicBlock::iterator(target));
+            if (isUnconditionalBranch(*inst)) break;
+        }
+    }
+    return false;
+}
+
+StinkyRegister allocateTemporarySgpr(StinkyInstruction* anchor) {
+    BasicBlock* block = anchor == nullptr ? nullptr : anchor->getParent();
+    Function* function = block == nullptr ? nullptr : block->getParent();
+    if (function == nullptr)
+        STINKY_UNREACHABLE("cluster barrier SCC spill has no containing function");
+
+    AsmTargetRegisters target = AsmTargetRegisters::forFunction(*function);
+    const uint32_t limit = target.indexCount(RegType::S);
+    const uint32_t used = std::min(limit, highestRegisterCount(*function, RegType::S));
+    std::unordered_map<std::string, int64_t> symbols;
+    collectAsmSetSymbolValues(*function, symbols);
+    std::unordered_set<uint32_t> reserved;
+    for (const char* name : {kWaveIdxSymbol, kLoopCounterLSymbol}) {
+        auto found = symbols.find(name);
+        if (found != symbols.end() && found->second >= 0 &&
+            static_cast<uint64_t>(found->second) < limit)
+            reserved.insert(static_cast<uint32_t>(found->second));
+    }
+
+    // Prefer a hole inside the producer's declared range, so the common case changes no metadata.
+    for (uint32_t index = 0; index < used; ++index)
+        if (!reserved.count(index) && !isSgprLiveIn(anchor, index))
+            return StinkyRegister("s", index, 1);
+    // Pressure can require one additional SGPR. Signature refresh accounts for it at emission.
+    for (uint32_t index = used; index < limit; ++index)
+        if (!reserved.count(index) && !isSgprLiveIn(anchor, index))
+            return StinkyRegister("s", index, 1);
+    STINKY_UNREACHABLE("cluster barrier SCC spill has no temporary SGPR");
+}
+
 /// First spot below a live SCC range that the handshake may be planted at, or
 /// null when the range leaves none. What comes back is an anchor -- the
 /// instruction the handshake goes in *front* of -- which is the SCC clobber
@@ -286,15 +396,68 @@ StinkyInstruction* firstRealInstAfter(StinkyInstruction* anchor) {
     return nullptr;
 }
 
-void insertClusterBarrierSignalOnlyBefore(IRBase* anchor, AsmIRBuilder& irBuilder,
-                                          GfxArchID archId) {
+/// Lift a cluster-signal insertion point above the `s_wait_dscnt` run right in
+/// front of \p anchor. StinkyWaitCntInsertionPass parked those drains for the
+/// instruction at \p anchor, not for the signal, so the signal goes first and
+/// the drain stays next to its consumer. Only `s_wait_dscnt` is stepped over:
+/// it neither reads nor writes SCC, so the gate's `s_cmp` keeps the SCC state
+/// the anchor was chosen for, and stopping at anything else (a label included)
+/// keeps the signal on the same side of every branch target and barrier.
+IRBase* hoistSignalAboveLeadingDsCntWaits(IRBase* anchor) {
+    if (anchor == nullptr) return anchor;
+    auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
+    if (anchorInst == nullptr || anchorInst->getParent() == nullptr) return anchor;
+    BasicBlock* parent = anchorInst->getParent();
+    IRBase* hoisted = anchor;
+    auto it = BasicBlock::iterator(anchorInst);
+    while (it != parent->begin()) {
+        --it;
+        auto* prev = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (prev == nullptr || prev->getUnifiedOpcode() != GFX::s_wait_dscnt) break;
+        hoisted = prev;
+    }
+    return hoisted;
+}
+
+void insertSccSaveBefore(IRBase* anchor, const StinkyRegister& spill, AsmIRBuilder& irBuilder,
+                         GfxArchID archId) {
+    const HwInstDesc* cselectDesc = getMCIDByUOp(GFX::s_cselect_b32, archId);
+    assert(cselectDesc && "SCC-preservation opcode is not supported on this architecture");
+    StinkyInstruction* save = irBuilder.create(cselectDesc, anchor);
+    save->addDestReg(spill);
+    save->addSrcReg(StinkyRegister(1));
+    save->addSrcReg(StinkyRegister(0));
+    save->addSrcReg(StinkyRegister::getSCCRegister());
+    save->addModifier<CommentData>(CommentData{"preserve SCC across cluster signal"});
+}
+
+void insertSccRestoreBefore(IRBase* anchor, const StinkyRegister& spill, AsmIRBuilder& irBuilder,
+                            GfxArchID archId) {
+    const HwInstDesc* cmpDesc = getMCIDByUOp(GFX::s_cmp_eq_u32, archId);
+    assert(cmpDesc && "SCC-restoration opcode is not supported on this architecture");
+    StinkyInstruction* restore = irBuilder.create(cmpDesc, anchor);
+    restore->addDestReg(StinkyRegister::getSCCRegister());
+    restore->addSrcReg(spill);
+    restore->addSrcReg(StinkyRegister(1));
+    restore->addModifier<CommentData>(CommentData{"restore SCC after cluster signal"});
+}
+
+/// The signal goes above the `s_wait_dscnt` run in front of \p anchor.
+void insertClusterBarrierSignalOnlyBefore(IRBase* anchor, AsmIRBuilder& irBuilder, GfxArchID archId,
+                                          bool preserveLiveScc = true) {
+    anchor = hoistSignalAboveLeadingDsCntWaits(anchor);
     const std::string labelName = kSkipLabelPrefix + makeRandomHash();
+    auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
+    const bool preserveScc = preserveLiveScc && anchorInst != nullptr && isSccLiveIn(anchorInst);
 
     const HwInstDesc* cmpDesc = getMCIDByUOp(GFX::s_cmp_eq_u32, archId);
     const HwInstDesc* brDesc = getMCIDByUOp(GFX::s_cbranch_scc0, archId);
     const HwInstDesc* signalDesc = getMCIDByUOp(GFX::s_barrier_signal, archId);
     assert(cmpDesc && brDesc && signalDesc &&
            "Cluster-barrier opcodes are not supported on this architecture");
+
+    const StinkyRegister spill = preserveScc ? allocateTemporarySgpr(anchorInst) : StinkyRegister{};
+    if (preserveScc) insertSccSaveBefore(anchor, spill, irBuilder, archId);
 
     StinkyInstruction* cmpInst = irBuilder.create(cmpDesc, anchor);
     // Implicit-operand legalisation has already run, so declare the SCC write
@@ -317,20 +480,25 @@ void insertClusterBarrierSignalOnlyBefore(IRBase* anchor, AsmIRBuilder& irBuilde
         GFX::LABEL, GFX::LABEL, 0, 0, 0, 0, "LABEL", makeFlagSet({InstFlag::IF_HasSideEffect})};
     StinkyInstruction* lblInst = irBuilder.create(&labelMCID, anchor);
     lblInst->addModifier<LabelData>(LabelData{labelName, /*alignment=*/1});
+
+    if (preserveScc) insertSccRestoreBefore(anchor, spill, irBuilder, archId);
 }
 
 /// `s_barrier_signal -3` alone. Used when the wave-0 check already happened at
-/// the loop entrance, so this site must not clobber SCC again.
+/// the loop entrance, so this site must not clobber SCC again. The signal goes
+/// above the `s_wait_dscnt` run in front of \p anchor.
 void insertBareClusterBarrierSignalBefore(IRBase* anchor, AsmIRBuilder& irBuilder,
                                           GfxArchID archId) {
     const HwInstDesc* signalDesc = getMCIDByUOp(GFX::s_barrier_signal, archId);
     assert(signalDesc && "Cluster-barrier signal opcode is not supported on this architecture");
+    anchor = hoistSignalAboveLeadingDsCntWaits(anchor);
     StinkyInstruction* signalInst = irBuilder.create(signalDesc, anchor);
     signalInst->addSrcReg(StinkyRegister(kClusterBarrierId));
     signalInst->addModifier<CommentData>(CommentData{"cluster_barrier signal"});
 }
 
-void insertWorkgroupBarrierSyncBefore(IRBase* anchor, AsmIRBuilder& irBuilder, GfxArchID archId) {
+std::pair<StinkyInstruction*, StinkyInstruction*> insertWorkgroupBarrierSyncBefore(
+    IRBase* anchor, AsmIRBuilder& irBuilder, GfxArchID archId) {
     const HwInstDesc* signalDesc = getMCIDByUOp(GFX::s_barrier_signal, archId);
     const HwInstDesc* waitDesc = getMCIDByUOp(GFX::s_barrier_wait, archId);
     assert(signalDesc && waitDesc &&
@@ -342,15 +510,21 @@ void insertWorkgroupBarrierSyncBefore(IRBase* anchor, AsmIRBuilder& irBuilder, G
     StinkyInstruction* waitInst = irBuilder.create(waitDesc, anchor);
     waitInst->addSrcReg(StinkyRegister(kWorkgroupBarrierId));
     waitInst->addModifier<CommentData>(CommentData{"sync workgroup before cluster signal"});
+    return {signalInst, waitInst};
 }
 
 void insertRule1ClusterBarrierSignalBefore(IRBase* anchor, AsmIRBuilder& irBuilder,
                                            GfxArchID archId) {
     const std::string lclLabelName = std::string(kSkipLabelPrefixLCL) + makeRandomHash();
+    auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
+    const bool preserveScc = anchorInst != nullptr && isSccLiveIn(anchorInst);
 
     const HwInstDesc* cmpDesc = getMCIDByUOp(GFX::s_cmp_eq_u32, archId);
     const HwInstDesc* brDesc = getMCIDByUOp(GFX::s_cbranch_scc1, archId);
     assert(cmpDesc && brDesc && "LoopCounterL gate opcodes are not supported on this architecture");
+
+    const StinkyRegister spill = preserveScc ? allocateTemporarySgpr(anchorInst) : StinkyRegister{};
+    if (preserveScc) insertSccSaveBefore(anchor, spill, irBuilder, archId);
 
     StinkyInstruction* cmpInst = irBuilder.create(cmpDesc, anchor);
     // Implicit-operand legalisation has already run, so declare the SCC write
@@ -366,12 +540,14 @@ void insertRule1ClusterBarrierSignalBefore(IRBase* anchor, AsmIRBuilder& irBuild
     brInst->addModifier<CommentData>(CommentData{"skip cluster barrier when LoopCounterL == 0"});
 
     insertWorkgroupBarrierSyncBefore(anchor, irBuilder, archId);
-    insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId);
+    // The outer Rule 1 gate already owns SCC preservation for the complete nested handshake.
+    insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId, /*preserveLiveScc=*/false);
 
     static const HwInstDesc labelMCID{
         GFX::LABEL, GFX::LABEL, 0, 0, 0, 0, "LABEL", makeFlagSet({InstFlag::IF_HasSideEffect})};
     StinkyInstruction* lclLblInst = irBuilder.create(&labelMCID, anchor);
     lclLblInst->addModifier<LabelData>(LabelData{lclLabelName, /*alignment=*/1});
+    if (preserveScc) insertSccRestoreBefore(anchor, spill, irBuilder, archId);
 }
 
 void insertClusterBarrierWaitBefore(IRBase* anchor, const char* comment, AsmIRBuilder& irBuilder,
@@ -389,6 +565,14 @@ void insertRule3HandshakeBefore(IRBase* signalAnchor, IRBase* waitAnchor, AsmIRB
                                 GfxArchID archId) {
     insertClusterBarrierSignalOnlyBefore(signalAnchor, irBuilder, archId);
     insertClusterBarrierWaitBefore(waitAnchor, "cluster barrier wait", irBuilder, archId);
+}
+
+/// `s_wait_tensorcnt 0`: every outstanding tensor load is retired. A second run
+/// of this pass finds that wait sitting where it would insert another.
+bool isFullTensorDrain(const StinkyInstruction& inst) {
+    if (!inst.is(InstFlag::IF_WaitTensorCnt)) return false;
+    const auto* data = inst.getModifier<SWaitTensorCntData>();
+    return data != nullptr && data->tlcnt == 0;
 }
 
 /// Emit `s_wait_tensorcnt 0` immediately before \p anchor (the instruction
@@ -441,18 +625,24 @@ bool isFollowedByClusterBarrierHandshakeOrSignal(StinkyInstruction* anchor) {
     return sym == kWaveIdxSymbol || sym == kLoopCounterLSymbol;
 }
 
-/// Forward scan from ``wgSignal`` for its paired ``s_barrier_wait -1`` and
-/// return the first real instruction after that wait.
-IRBase* anchorAfterWorkgroupBarrierPair(StinkyInstruction* wgSignal, IRBase* defaultAnchor) {
+/// Scan only within the hard stop's segment and before the wait being led.
+/// A later WG pair cannot anchor an earlier signal, and labels/branches/calls
+/// end the straight-line proof even though labels are pseudo instructions.
+IRBase* anchorAfterWorkgroupBarrierPair(StinkyInstruction* wgSignal, IRBase* defaultAnchor,
+                                        const IRBase* limit) {
     BasicBlock* parent = wgSignal->getParent();
     if (parent == nullptr) return defaultAnchor;
     for (auto it = std::next(BasicBlock::iterator(wgSignal)); it != parent->end(); ++it) {
+        if (it.getNodePtr() == limit) break;
         auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst != nullptr && isSegmentBoundary(*inst)) break;
         if (inst == nullptr || isPseudoInst(inst)) continue;
         if (isWorkgroupBarrierSignal(*inst)) break;
         if (!isWorkgroupBarrierWait(*inst)) continue;
         for (auto after = std::next(it); after != parent->end(); ++after) {
+            if (after.getNodePtr() == limit) break;
             auto* next = dyn_cast<StinkyInstruction>(after.getNodePtr());
+            if (next != nullptr && isSegmentBoundary(*next)) break;
             if (next == nullptr || isPseudoInst(next)) continue;
             return next;
         }
@@ -461,17 +651,19 @@ IRBase* anchorAfterWorkgroupBarrierPair(StinkyInstruction* wgSignal, IRBase* def
     return defaultAnchor;
 }
 
-/// Forward scan from ``afterWait`` for the next workgroup barrier handshake
-/// (signal then wait).  Returns the first real instruction after that wait, or
-/// ``defaultAnchor`` when the pair is missing or incomplete.
-IRBase* anchorAfterWorkgroupBarrierFollowing(StinkyInstruction* afterWait, IRBase* defaultAnchor) {
+/// Find a complete earlier WG pair after the previous cluster wait. Missing or
+/// out-of-bounds pairs leave the signal co-located with its own wait.
+IRBase* anchorAfterWorkgroupBarrierFollowing(StinkyInstruction* afterWait, IRBase* defaultAnchor,
+                                             const IRBase* limit) {
     BasicBlock* parent = afterWait->getParent();
     if (parent == nullptr) return defaultAnchor;
     for (auto it = std::next(BasicBlock::iterator(afterWait)); it != parent->end(); ++it) {
+        if (it.getNodePtr() == limit) break;
         auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst != nullptr && isSegmentBoundary(*inst)) break;
         if (inst == nullptr || isPseudoInst(inst)) continue;
         if (!isWorkgroupBarrierSignal(*inst)) continue;
-        return anchorAfterWorkgroupBarrierPair(inst, defaultAnchor);
+        return anchorAfterWorkgroupBarrierPair(inst, defaultAnchor, limit);
     }
     return defaultAnchor;
 }
@@ -689,7 +881,7 @@ Rule3SignalAnchor findRule3SignalAnchorByCycleLead(
     StinkyInstruction* referenceAnchor, BasicBlock::iterator segBegin, IRBase* defaultAnchor,
     const std::unordered_map<const StinkyInstruction*, uint32_t>& cycleMap, int leadCycles,
     int maxLeadCycles, const std::unordered_set<StinkyInstruction*>& priorWaitAnchors, int maxHops,
-    StinkyInstruction* loopHead) {
+    StinkyInstruction* loopHead, bool girFramePipeline) {
     if (leadCycles <= 0) return {defaultAnchor, 0};
     auto refIt = cycleMap.find(referenceAnchor);
     if (refIt == cycleMap.end()) return {defaultAnchor, 0};
@@ -746,7 +938,9 @@ Rule3SignalAnchor findRule3SignalAnchorByCycleLead(
         StinkyInstruction* below = findSccDeadAnchorBelow(from, limit);
         if (below != nullptr) return static_cast<IRBase*>(below);
         if (!isSccLiveIn(referenceAnchor)) return defaultAnchor;
-        STINKY_UNREACHABLE("Rule 3 signal anchor: SCC live at the wait");
+        // No placement-only answer exists (typically a live-in or loop-carried value). Retain the
+        // cycle-selected/boundary-constrained anchor; signal emission preserves SCC there.
+        return from;
     };
 
     // A climb that ends up further than maxLeadCycles from the wait has cleared a
@@ -844,9 +1038,15 @@ Rule3SignalAnchor findRule3SignalAnchorByCycleLead(
     // which is where the group is gathered again.
     auto hardStopAnchor = [&](StinkyInstruction* inst) -> IRBase* {
         if (isClusterBarrierWait(*inst))
-            return anchorAfterWorkgroupBarrierFollowing(inst, defaultAnchor);
+            return anchorAfterWorkgroupBarrierFollowing(inst, defaultAnchor, sccLimit(inst));
+        // A Rule 3 phase may not straddle a tensor-counter drain. The drain is the physical
+        // publication point selected from FrameMap; settle after its workgroup fence so every
+        // wave has crossed that RAW before wave 0 opens the cluster phase. FrameMap only exists
+        // under the GIR frame pipeline, and without it this moves the legacy signal placement.
+        if (girFramePipeline && inst->is(InstFlag::IF_WaitTensorCnt))
+            return anchorAfterWorkgroupBarrierFollowing(inst, defaultAnchor, sccLimit(inst));
         if (isWorkgroupBarrierSignal(*inst) && priorWaitAnchors.count(inst) != 0)
-            return anchorAfterWorkgroupBarrierPair(inst, defaultAnchor);
+            return anchorAfterWorkgroupBarrierPair(inst, defaultAnchor, sccLimit(inst));
         return nullptr;
     };
 
@@ -949,7 +1149,7 @@ StinkyInstruction* findFirstTensorLoadInFunc(Function& func) {
 /// Any counter drain the wait-cnt pass may have parked ahead of an anchor.
 /// `s_wait_tensorcnt` carries IF_WaitTensorCnt, disjoint from IF_WaitCnt, so
 /// `isWaitCnt()` alone misses it -- and it is the drain that matters most here.
-/// Same idiom as WaitAwareScheduleRepairPass and StinkyRemoveWaitCntPass.
+/// Same idiom as StinkyRemoveWaitCntPass.
 bool isAnyCounterDrain(const StinkyInstruction& inst) {
     return isWaitCnt(inst) || inst.is(InstFlag::IF_WaitTensorCnt);
 }
@@ -980,7 +1180,7 @@ bool isAnyCounterDrain(const StinkyInstruction& inst) {
 ///
 /// Wait-cnt instructions never write SCC, so hoisting past them cannot move a
 /// cluster wait into or out of a live SCC range.
-IRBase* hoistAboveLeadingWaitCnts(StinkyInstruction* anchor) {
+IRBase* hoistAboveLeadingWaitCnts(StinkyInstruction* anchor, bool sameSegmentOnly = false) {
     BasicBlock* parent = anchor->getParent();
     if (parent == nullptr) return anchor;
     IRBase* hoisted = anchor;
@@ -989,6 +1189,7 @@ IRBase* hoistAboveLeadingWaitCnts(StinkyInstruction* anchor) {
         --it;
         auto* prev = dyn_cast<StinkyInstruction>(it.getNodePtr());
         if (prev == nullptr) continue;
+        if (sameSegmentOnly && isSegmentBoundary(*prev)) break;
         if (isPseudoInst(prev)) continue;
         if (!isAnyCounterDrain(*prev)) break;
         hoisted = prev;
@@ -1012,6 +1213,171 @@ bool isImmediatelyPrecededByClusterBarrierWait(StinkyInstruction* anchor) {
         return isClusterBarrierWait(*prev);
     }
     return false;
+}
+
+/// The run-up wait may already have a complete local rendezvous before its
+/// first load. Recognize only the straight-line wait/drain/barrier sequence:
+/// a wait on another CFG path, or a barrier inside a wave-election guard, does
+/// not establish an all-wave handoff on the first-load path.
+struct RunUpClusterWait {
+    StinkyInstruction* wait = nullptr;
+    bool hasWorkgroupJoin = false;
+};
+
+RunUpClusterWait findRunUpClusterWait(StinkyInstruction* firstLoad) {
+    BasicBlock* parent = firstLoad->getParent();
+    if (parent == nullptr) return {};
+    bool pendingWorkgroupWait = false;
+    bool sawWorkgroupJoin = false;
+    bool incompleteWorkgroupJoin = false;
+    auto it = BasicBlock::iterator(firstLoad);
+    while (it != parent->begin()) {
+        --it;
+        auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst == nullptr) continue;
+        // Labels are pseudo instructions too; test boundaries before skipping
+        // pseudo instructions so a different predecessor cannot supply the join.
+        if (isSegmentBoundary(*inst)) return {};
+        if (isPseudoInst(inst) || isAnyCounterDrain(*inst)) continue;
+        if (isClusterBarrierWait(*inst)) {
+            if (pendingWorkgroupWait || incompleteWorkgroupJoin)
+                STINKY_UNREACHABLE("Rule 2: incomplete workgroup rendezvous after cluster wait");
+            return {inst, sawWorkgroupJoin};
+        }
+        // MemTokenData annotates memory dependencies, not participation in
+        // the physical -1 rendezvous; token-annotated WG pairs count too.
+        if (isWorkgroupBarrierWait(*inst)) {
+            incompleteWorkgroupJoin |= pendingWorkgroupWait;
+            pendingWorkgroupWait = true;
+            continue;
+        }
+        if (isWorkgroupBarrierSignal(*inst)) {
+            incompleteWorkgroupJoin |= !pendingWorkgroupWait;
+            pendingWorkgroupWait = false;
+            sawWorkgroupJoin = true;
+            continue;
+        }
+        return {};
+    }
+    return {};
+}
+
+/// Can existing local joins order the next cluster phase without the new entry
+/// pair? Follow feasible paths, cutting each at a complete local signal/wait
+/// pair. Every local arrival in that cut is after the entry cluster wait, so
+/// the local waits order all waves before the next cluster signal. Distinct
+/// uniform paths may use different static pairs on the same physical barrier.
+/// Calls, unresolved transfers, another cluster operation, or an uncovered
+/// exit conservatively keep the pair. Only the pair just added by Rule 2 can go.
+bool hasLaterWorkgroupHandoff(StinkyInstruction* entryLocalWait) {
+    BasicBlock* parent = entryLocalWait->getParent();
+    if (parent == nullptr) return false;
+
+    std::vector<StinkyInstruction*> instructions;
+    std::unordered_map<std::string, size_t> labels;
+    size_t entry = 0;
+    for (IRBase& ir : *parent) {
+        auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        if (inst == entryLocalWait) entry = instructions.size();
+        if (isLabel(*inst)) {
+            if (const auto* label = inst->getModifier<LabelData>()) {
+                if (!labels.emplace(label->label, instructions.size()).second) return false;
+            }
+        }
+        instructions.push_back(inst);
+    }
+
+    // Seed facts from the preceding fall-through guard, without crossing a
+    // label that could admit another predecessor. Nonpersistent prefetch uses
+    // `if K == 0: skip` here, then re-tests that unchanged counter after shadow
+    // initialization. A structural walk incorrectly treats both tests as free.
+    size_t start = entry;
+    bool crossedGuard = false;
+    while (start > 0) {
+        const auto& inst = *instructions[start - 1];
+        if (isLabel(inst) || isCall(inst) || isUnconditionalBranch(inst)) break;
+        if (isBranch(inst)) {
+            const auto opcode = inst.getUnifiedOpcode();
+            if (crossedGuard || (opcode != GFX::s_cbranch_scc0 && opcode != GFX::s_cbranch_scc1))
+                break;
+            crossedGuard = true;
+        }
+        --start;
+    }
+    ScalarBranchFacts entryFacts;
+    for (size_t i = start; i <= entry; ++i) {
+        const auto& inst = *instructions[i];
+        entryFacts.transfer(inst);
+        if (isBranch(inst) && !entryFacts.assumeScc(inst.getUnifiedOpcode() == GFX::s_cbranch_scc0))
+            return false;
+    }
+
+    std::vector<std::optional<ScalarBranchFacts>> incoming(instructions.size());
+    std::deque<size_t> paths;
+    bool uncoveredExit = false;
+    auto enqueue = [&](size_t index, const ScalarBranchFacts& facts) {
+        if (index == instructions.size()) {
+            uncoveredExit = true;
+            return;
+        }
+        auto& old = incoming[index];
+        if (!old) {
+            old = facts;
+            paths.push_back(index);
+        } else if (old->merge(facts)) {
+            paths.push_back(index);
+        }
+    };
+    enqueue(entry + 1, entryFacts);
+    bool foundJoin = false;
+    while (!paths.empty()) {
+        size_t index = paths.front();
+        paths.pop_front();
+        const auto& inst = *instructions[index];
+        if (isClusterBarrierSignal(inst) || isClusterBarrierWait(inst) || isCall(inst) ||
+            isEndOfFunction(inst))
+            return false;
+
+        if (isWorkgroupBarrierSignal(inst)) {
+            // Token annotations describe LDS dependencies, not participation in
+            // the physical -1 barrier. Accept complete pairs with drains only.
+            size_t next = index + 1;
+            for (; next < instructions.size(); ++next) {
+                const auto& following = *instructions[next];
+                if (isSegmentBoundary(following)) break;
+                if (isPseudoInst(&following) || isAnyCounterDrain(following)) continue;
+                break;
+            }
+            if (next < instructions.size() && isWorkgroupBarrierWait(*instructions[next])) {
+                foundJoin = true;
+                continue;
+            }
+        }
+
+        ScalarBranchFacts facts = *incoming[index];
+        facts.transfer(inst);
+        if (!isBranch(inst)) {
+            enqueue(index + 1, facts);
+            continue;
+        }
+        const auto opcode = inst.getUnifiedOpcode();
+        const bool sccBranch = opcode == GFX::s_cbranch_scc0 || opcode == GFX::s_cbranch_scc1;
+        ScalarBranchFacts taken = facts;
+        if (!sccBranch || taken.assumeScc(opcode == GFX::s_cbranch_scc1)) {
+            const auto targets = getBranchTargets(inst);
+            if (targets.empty()) return false;
+            for (const std::string& target : targets) {
+                auto found = labels.find(target);
+                if (found == labels.end()) return false;
+                enqueue(found->second, taken);
+            }
+        }
+        if (!isUnconditionalBranch(inst) &&
+            (!sccBranch || facts.assumeScc(opcode == GFX::s_cbranch_scc0)))
+            enqueue(index + 1, facts);
+    }
+    return foundJoin && !uncoveredExit;
 }
 
 struct PreLoopSignalAnchor {
@@ -1520,16 +1886,143 @@ void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID 
     }
 }
 
+using CycleMap = std::unordered_map<const StinkyInstruction*, uint32_t>;
+
+/// One Rule 3 trigger that ReduceClusterBarrierPerLoop may or may not give a handshake to.
+/// Which ones do is decided after the whole block has been scanned, not by arrival order.
+struct ReduceCandidate {
+    StinkyInstruction* trigger = nullptr;
+    StinkyInstruction* head = nullptr;
+    BasicBlock::iterator segBegin;
+    /// Where the cluster wait would land, hoisted over the counter drains parked on the trigger.
+    IRBase* waitAnchor = nullptr;
+    StinkyInstruction* waitAnchorInst = nullptr;
+    bool alreadyHasWait = false;
+    std::optional<uint32_t> cycle;
+    /// min(signal lead the climb reaches, the configured Rule 3 lead), in estimated cycles.
+    int64_t lead = 0;
+};
+
+/// Estimated cycles of one trip through the loop that \p head opens, from the first timed
+/// instruction after the head to the last one up to its latch branch.
+std::optional<uint32_t> estimateLoopBodyCycles(StinkyInstruction* head, const CycleMap& cycleMap) {
+    StinkyInstruction* latch = findLatchBranchFor(head);
+    BasicBlock* parent = head->getParent();
+    if (latch == nullptr || parent == nullptr) return std::nullopt;
+    std::optional<uint32_t> first;
+    std::optional<uint32_t> last;
+    for (auto it = std::next(BasicBlock::iterator(head)); it != parent->end(); ++it) {
+        auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst == nullptr) continue;
+        const auto cycleIt = cycleMap.find(inst);
+        if (cycleIt != cycleMap.end()) {
+            if (!first) first = cycleIt->second;
+            last = cycleIt->second;
+        }
+        if (inst == latch) break;
+    }
+    if (!first || !last || *last < *first) return std::nullopt;
+    return *last - *first;
+}
+
+/// How far ahead of its wait the Rule 3 signal for \p cand can go, capped at \p leadCycles.
+/// This is the same climb the real placement runs, so a signal pinned near a loop head or in
+/// front of a tensor-counter drain reports the short distance it would actually get. No other
+/// handshake is assumed to exist: whichever ones get chosen are not known yet.
+int64_t measureReducedHandshakeLead(const ReduceCandidate& cand, const CycleMap& cycleMap,
+                                    int leadCycles, int maxHops, bool girFramePipeline) {
+    if (leadCycles <= 0) return 0;
+    static const std::unordered_set<StinkyInstruction*> kNoPriorWaits;
+    // The drain stop is the real placement's, so the estimate has to be asked under the same
+    // flag: measuring a lead the placement will not get is what makes the reduction overcount.
+    const Rule3SignalAnchor found = findRule3SignalAnchorByCycleLead(
+        cand.waitAnchorInst, cand.segBegin, cand.waitAnchor, cycleMap, leadCycles,
+        kRule3SignalMaxLeadCycles, kNoPriorWaits, maxHops, cand.head, girFramePipeline);
+    // A hop is only taken when the segment alone cannot hold the lead, and it lands
+    // with the lead met.
+    if (found.hops > 0) return leadCycles;
+    if (found.anchor == cand.waitAnchor) return 0;
+    auto* anchorInst = dyn_cast<StinkyInstruction>(found.anchor);
+    const auto waitCycle = cycleMap.find(cand.waitAnchorInst);
+    if (anchorInst == nullptr || waitCycle == cycleMap.end()) return 0;
+    for (auto it = BasicBlock::iterator(anchorInst);
+         it != BasicBlock::iterator(cand.waitAnchorInst); ++it) {
+        auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (inst == nullptr) continue;
+        const auto cycleIt = cycleMap.find(inst);
+        if (cycleIt == cycleMap.end()) continue;
+        const int64_t lead =
+            static_cast<int64_t>(waitCycle->second) - static_cast<int64_t>(cycleIt->second);
+        return std::clamp<int64_t>(lead, 0, leadCycles);
+    }
+    return 0;
+}
+
+/// Chooses which of one loop's triggers take a cluster handshake, in the order chosen.
+///
+/// The count is max(1, ceil(period / interval)): one handshake per \p interval cycles of loop
+/// body, wrap-around included. The first pick is the trigger with the largest lead, the
+/// earliest one on a tie. Each later pick takes, among the largest lead still unpicked, the
+/// trigger whose distance to the nearest earlier pick is closest to \p interval. The distance is
+/// measured around the loop (the shorter way), since the body repeats.
+std::vector<size_t> selectReducedHandshakeTriggers(
+    const std::vector<int64_t>& leads, const std::vector<std::optional<uint32_t>>& cycles,
+    std::optional<uint32_t> period, uint32_t interval) {
+    const size_t count = leads.size();
+    size_t target = 1;
+    if (period && *period > 0) target = std::max<size_t>(1, (*period + interval - 1) / interval);
+    target = std::min(target, count);
+
+    std::vector<size_t> picked;
+    std::vector<bool> taken(count, false);
+    constexpr int64_t kUnknown = std::numeric_limits<int64_t>::max();
+    while (picked.size() < target) {
+        int64_t bestLead = std::numeric_limits<int64_t>::min();
+        for (size_t i = 0; i < count; ++i)
+            if (!taken[i]) bestLead = std::max(bestLead, leads[i]);
+
+        size_t best = count;
+        int64_t bestKey = kUnknown;
+        for (size_t i = 0; i < count; ++i) {
+            if (taken[i] || leads[i] != bestLead) continue;
+            int64_t key = 0;  // the first pick has nothing to be spaced from: earliest wins
+            if (!picked.empty()) {
+                int64_t nearest = kUnknown;
+                for (size_t p : picked) {
+                    if (!cycles[i] || !cycles[p]) continue;
+                    int64_t d = std::llabs(static_cast<int64_t>(*cycles[i]) -
+                                           static_cast<int64_t>(*cycles[p]));
+                    if (period && static_cast<int64_t>(*period) >= d)
+                        d = std::min<int64_t>(d, static_cast<int64_t>(*period) - d);
+                    nearest = std::min(nearest, d);
+                }
+                key = nearest == kUnknown ? kUnknown
+                                          : std::llabs(nearest - static_cast<int64_t>(interval));
+            }
+            if (best == count || key < bestKey) {
+                best = i;
+                bestKey = key;
+            }
+        }
+        taken[best] = true;
+        picked.push_back(best);
+    }
+    return picked;
+}
+
 class InsertClusterBarrierPassImpl : public Pass {
    public:
     static char ID;
 
     InsertClusterBarrierPassImpl(bool streamKMulticast, int pgrValue, int rule3SignalLeadCycles,
-                                 bool splitWaveLoop)
+                                 bool splitWaveLoop, bool reduceClusterBarrierPerLoop,
+                                 bool girFramePipeline)
         : streamKMulticast_(streamKMulticast),
           pgrValue_(pgrValue),
           rule3SignalLeadCycles_(std::max(0, rule3SignalLeadCycles)),
-          splitWaveLoop_(splitWaveLoop) {}
+          splitWaveLoop_(splitWaveLoop),
+          reduceClusterBarrierPerLoop_(reduceClusterBarrierPerLoop),
+          girFramePipeline_(girFramePipeline) {}
 
     const char* getName() const override {
         return "Insert Cluster Barrier";
@@ -1545,7 +2038,7 @@ class InsertClusterBarrierPassImpl : public Pass {
 
         static const std::unordered_map<const StinkyInstruction*, uint32_t> kEmptyCycleMap;
         const std::unordered_map<const StinkyInstruction*, uint32_t>& cycleMap =
-            (rule3SignalLeadCycles_ > 0)
+            (rule3SignalLeadCycles_ > 0 || reduceClusterBarrierPerLoop_)
                 ? AM.getResult<EstimateAsmCyclesPerInstructionAnalysis>(func)
                 : kEmptyCycleMap;
 
@@ -1571,16 +2064,31 @@ class InsertClusterBarrierPassImpl : public Pass {
             }
         }
 
-        // Rule 2: one cluster wait immediately before the run-up's first tensor
-        // load, pairing Rule 1's prologue arrive. Only skip when that load is
-        // already directly preceded by a cluster wait; a wait on a different CFG
-        // path above (e.g. StreamK zero-iter skip) does not count.
+        // Rule 2: pair Rule 1's arrival with the run-up's first-load wait,
+        // then gather all local waves before any may signal the next phase.
+        // Rule 3 may hoist the first iteration's signal above its head WG join;
+        // RegionClonePass subsequently copies that placement into the init-C
+        // iteration. Establish the entry handoff here, before cloning, without
+        // shortening the steady-state signal lead. No SCC value is clobbered.
+        // Writer contract: every local wave executes the run-up's first tensor
+        // load under uniform tile/K/alpha guards. A textually first load in
+        // arbitrary divergent IR would not be a safe all-wave insertion point.
+        std::pair<StinkyInstruction*, StinkyInstruction*> entryJoin{nullptr, nullptr};
         StinkyInstruction* firstTL = findFirstTensorLoadInFunc(func);
-        if (firstTL != nullptr && !isImmediatelyPrecededByClusterBarrierWait(firstTL)) {
+        if (firstTL != nullptr) {
             BasicBlock* parent = firstTL->getParent();
             AsmIRBuilder irBuilder(*parent, archId);
-            insertClusterBarrierWaitBefore(hoistAboveLeadingWaitCnts(firstTL),
-                                           "cluster_barrier wait", irBuilder, archId);
+            const RunUpClusterWait existing = findRunUpClusterWait(firstTL);
+            if (existing.wait == nullptr) {
+                IRBase* anchor = hoistAboveLeadingWaitCnts(firstTL, /*sameSegmentOnly=*/true);
+                insertClusterBarrierWaitBefore(anchor, "cluster_barrier wait", irBuilder, archId);
+                entryJoin = insertWorkgroupBarrierSyncBefore(anchor, irBuilder, archId);
+            } else if (!existing.hasWorkgroupJoin) {
+                // Also repair the wait already emitted by the Python generator.
+                // Insert directly after it, preserving leading counter drains.
+                IRBase* anchor = std::next(BasicBlock::iterator(existing.wait)).getNodePtr();
+                entryJoin = insertWorkgroupBarrierSyncBefore(anchor, irBuilder, archId);
+            }
         }
 
         for (BasicBlock& bb : func) {
@@ -1606,6 +2114,13 @@ class InsertClusterBarrierPassImpl : public Pass {
             };
             std::vector<TriggerSite> triggers;
             std::unordered_set<StinkyInstruction*> seenTriggers;
+            // reduceClusterBarrierPerLoop_: every trigger is only recorded during the scan.
+            // Once the block has been read, each loop takes
+            // ceil(loop cycles / kReducedClusterBarrierIntervalCycles) handshakes, on the
+            // triggers with the longest signal lead, spaced about one interval apart
+            // (selectReducedHandshakeTriggers). A loop that already holds a cluster wait is
+            // left as it is, which keeps a second pass idempotent.
+            std::vector<ReduceCandidate> reduceCandidates;
             // Anchors (instruction right after each cooperative tensor_load
             // group) for the producer-side drain; see
             // insertProducerTensorDrainBefore.
@@ -1626,19 +2141,44 @@ class InsertClusterBarrierPassImpl : public Pass {
                         findPrecedingWorkgroupBarrierSignalInSegment(segBegin, inst);
                     if (trigger == nullptr) continue;
                     if (!seenTriggers.insert(trigger).second) continue;
-                    if (isImmediatelyPrecededByClusterBarrierWait(trigger)) continue;
 
                     // Rule 3 speaks for the loop body and nowhere else. Outside a loop
                     // there is no next trip to hand a token to and no exit to compensate
                     // at, and the run-up's own load is Rule 2's business.
-                    if (findEnclosingLoopHead(trigger) == nullptr) continue;
+                    StinkyInstruction* head = findEnclosingLoopHead(trigger);
+                    if (head == nullptr) continue;
 
-                    // Emit the cluster wait above the drains the wait-cnt pass
-                    // already anchored on this workgroup signal.
-                    IRBase* waitAnchor = hoistAboveLeadingWaitCnts(trigger);
-                    auto* hoistedInst = dyn_cast<StinkyInstruction>(waitAnchor);
-                    triggers.push_back({trigger, segBegin, waitAnchor,
-                                        (hoistedInst != nullptr) ? hoistedInst : trigger});
+                    bool emitHandshake = false;
+                    if (reduceClusterBarrierPerLoop_) {
+                        ReduceCandidate cand;
+                        cand.trigger = trigger;
+                        cand.head = head;
+                        cand.segBegin = segBegin;
+                        cand.alreadyHasWait = isImmediatelyPrecededByClusterBarrierWait(trigger);
+                        if (const auto cycleIt = cycleMap.find(trigger); cycleIt != cycleMap.end())
+                            cand.cycle = cycleIt->second;
+                        if (!cand.alreadyHasWait) {
+                            cand.waitAnchor = hoistAboveLeadingWaitCnts(trigger);
+                            auto* hoistedInst = dyn_cast<StinkyInstruction>(cand.waitAnchor);
+                            cand.waitAnchorInst = hoistedInst != nullptr ? hoistedInst : trigger;
+                        }
+                        reduceCandidates.push_back(cand);
+                    } else if (isImmediatelyPrecededByClusterBarrierWait(trigger)) {
+                        // A re-run skips a trigger that already has its wait, and
+                        // skips the drain recording below with it.
+                        continue;
+                    } else {
+                        emitHandshake = true;
+                    }
+
+                    if (emitHandshake) {
+                        // Emit the cluster wait above the drains the wait-cnt pass
+                        // already anchored on this workgroup signal.
+                        IRBase* waitAnchor = hoistAboveLeadingWaitCnts(trigger);
+                        auto* hoistedInst = dyn_cast<StinkyInstruction>(waitAnchor);
+                        triggers.push_back({trigger, segBegin, waitAnchor,
+                                            (hoistedInst != nullptr) ? hoistedInst : trigger});
+                    }
 
                     // Record the instruction right after this cooperative
                     // tensor_load group so a producer-side tensor drain can be
@@ -1657,9 +2197,81 @@ class InsertClusterBarrierPassImpl : public Pass {
                             }
                             break;
                         }
-                        producerDrainAnchors.push_back((postIt != bb.end()) ? postIt.getNodePtr()
-                                                                            : nullptr);
+                        // The slot after the group is already s_wait_tensorcnt 0 when
+                        // this pass has run before. Inserting again would stack
+                        // a second drain in front of that one.
+                        bool alreadyDrained = false;
+                        if (postIt != bb.end()) {
+                            if (auto* next = dyn_cast<StinkyInstruction>(postIt.getNodePtr()))
+                                alreadyDrained = isFullTensorDrain(*next);
+                        }
+                        if (!alreadyDrained) {
+                            producerDrainAnchors.push_back(
+                                (postIt != bb.end()) ? postIt.getNodePtr() : nullptr);
+                        }
                     }
+                }
+            }
+
+            if (!reduceCandidates.empty()) {
+                const int reduceMaxHops = cluster_barrier::kRule3CrossLoop ? kMaxSegmentHops : 0;
+                std::vector<StinkyInstruction*> heads;
+                std::unordered_map<StinkyInstruction*, std::vector<size_t>> byHead;
+                for (size_t i = 0; i < reduceCandidates.size(); ++i) {
+                    auto& group = byHead[reduceCandidates[i].head];
+                    if (group.empty()) heads.push_back(reduceCandidates[i].head);
+                    group.push_back(i);
+                }
+
+                std::vector<bool> chosen(reduceCandidates.size(), false);
+                for (StinkyInstruction* head : heads) {
+                    const std::vector<size_t>& group = byHead[head];
+                    const bool hasExistingWait =
+                        std::any_of(group.begin(), group.end(),
+                                    [&](size_t i) { return reduceCandidates[i].alreadyHasWait; });
+                    if (hasExistingWait) {
+                        // A handshake already in the loop is authoritative: the estimate
+                        // moves once it is in, so counting again would add more every pass.
+                        PASS_DEBUG(std::cerr << "[InsertClusterBarrier] reduce head=" << head
+                                             << " keeps its existing handshake\n");
+                        continue;
+                    }
+
+                    std::vector<int64_t> leads;
+                    std::vector<std::optional<uint32_t>> cycles;
+                    for (size_t i : group) {
+                        ReduceCandidate& cand = reduceCandidates[i];
+                        cand.lead =
+                            measureReducedHandshakeLead(cand, cycleMap, rule3SignalLeadCycles_,
+                                                        reduceMaxHops, girFramePipeline_);
+                        leads.push_back(cand.lead);
+                        cycles.push_back(cand.cycle);
+                    }
+                    const std::optional<uint32_t> period = estimateLoopBodyCycles(head, cycleMap);
+                    const std::vector<size_t> picks = selectReducedHandshakeTriggers(
+                        leads, cycles, period, kReducedClusterBarrierIntervalCycles);
+                    PASS_DEBUG(std::cerr << "[InsertClusterBarrier] reduce head=" << head
+                                         << " candidates=" << group.size() << " period="
+                                         << (period ? std::to_string(*period) : "none")
+                                         << " picks=" << picks.size() << "\n");
+                    for (size_t k = 0; k < group.size(); ++k) {
+                        PASS_DEBUG(std::cerr
+                                   << "[InsertClusterBarrier]   trigger="
+                                   << reduceCandidates[group[k]].trigger
+                                   << " cycle=" << (cycles[k] ? std::to_string(*cycles[k]) : "none")
+                                   << " lead=" << leads[k] << " picked="
+                                   << (std::find(picks.begin(), picks.end(), k) != picks.end())
+                                   << "\n");
+                    }
+                    for (size_t k : picks) chosen[group[k]] = true;
+                }
+
+                // Back in program order, as the inline decision used to leave them.
+                for (size_t i = 0; i < reduceCandidates.size(); ++i) {
+                    if (!chosen[i]) continue;
+                    const ReduceCandidate& cand = reduceCandidates[i];
+                    triggers.push_back(
+                        {cand.trigger, cand.segBegin, cand.waitAnchor, cand.waitAnchorInst});
                 }
             }
 
@@ -1695,7 +2307,7 @@ class InsertClusterBarrierPassImpl : public Pass {
                 Rule3SignalAnchor found = findRule3SignalAnchorByCycleLead(
                     site.waitAnchorInst, tSegBegin, /*defaultAnchor=*/site.waitAnchor, cycleMap,
                     rule3SignalLeadCycles_, kRule3SignalMaxLeadCycles, priorWaitAnchors,
-                    maxSegmentHops, head);
+                    maxSegmentHops, head, girFramePipeline_);
                 // Read the exit label and climb the preheader now: once the handshakes
                 // go in, the body is full of this pass's own skip branches and
                 // barriers, and neither the loop's real exit nor an unspoken-for
@@ -1819,6 +2431,17 @@ class InsertClusterBarrierPassImpl : public Pass {
                                  "ResolvedSymbolicOperands", message});
         }
 
+        // Rule 2 establishes a safe handoff before signal placement. Once all
+        // signals are fixed, reuse any later all-path workgroup joins instead
+        // of paying for a second rendezvous. In particular, O0 can retain the
+        // Python prefetch-prologue barrier that O3's LDS-token rebuild removes.
+        // Do not move an existing join or shorten the chosen loop signal lead.
+        if (entryJoin.second != nullptr && hasLaterWorkgroupHandoff(entryJoin.second)) {
+            BasicBlock* parent = entryJoin.first->getParent();
+            parent->eraseIR(BasicBlock::iterator(entryJoin.first));
+            parent->eraseIR(BasicBlock::iterator(entryJoin.second));
+        }
+
         return PreservedAnalyses::none();
     }
 
@@ -1827,6 +2450,8 @@ class InsertClusterBarrierPassImpl : public Pass {
     const int pgrValue_ = 1;
     const int rule3SignalLeadCycles_ = 100;
     const bool splitWaveLoop_ = false;
+    const bool reduceClusterBarrierPerLoop_ = false;
+    const bool girFramePipeline_ = false;
 };
 
 char InsertClusterBarrierPassImpl::ID = 0;
@@ -1834,10 +2459,12 @@ char InsertClusterBarrierPassImpl::ID = 0;
 }  // namespace
 
 std::unique_ptr<Pass> createInsertClusterBarrierPass(bool streamKMulticast, int pgrValue,
-                                                     int rule3SignalLeadCycles,
-                                                     bool splitWaveLoop) {
-    return std::make_unique<InsertClusterBarrierPassImpl>(streamKMulticast, pgrValue,
-                                                          rule3SignalLeadCycles, splitWaveLoop);
+                                                     int rule3SignalLeadCycles, bool splitWaveLoop,
+                                                     bool reduceClusterBarrierPerLoop,
+                                                     bool girFramePipeline) {
+    return std::make_unique<InsertClusterBarrierPassImpl>(
+        streamKMulticast, pgrValue, rule3SignalLeadCycles, splitWaveLoop,
+        reduceClusterBarrierPerLoop, girFramePipeline);
 }
 
 namespace cluster_barrier {
@@ -1847,10 +2474,10 @@ Rule3SignalAnchorResult findRule3SignalAnchorByCycleLeadForUnitTest(
     StinkyInstruction* referenceAnchor, BasicBlock::iterator segBegin, IRBase* defaultAnchor,
     const std::unordered_map<const StinkyInstruction*, uint32_t>& cycleMap, int leadCycles,
     int maxLeadCycles, const std::unordered_set<StinkyInstruction*>& priorWaitAnchors, int maxHops,
-    StinkyInstruction* loopHead) {
+    StinkyInstruction* loopHead, bool girFramePipeline) {
     const Rule3SignalAnchor found = findRule3SignalAnchorByCycleLead(
         referenceAnchor, segBegin, defaultAnchor, cycleMap, leadCycles, maxLeadCycles,
-        priorWaitAnchors, maxHops, loopHead);
+        priorWaitAnchors, maxHops, loopHead, girFramePipeline);
     return {found.anchor, found.hops, found.crossedLoopHead, found.outOfSegmentNomination};
 }
 
