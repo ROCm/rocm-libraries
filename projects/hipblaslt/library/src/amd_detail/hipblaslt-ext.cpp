@@ -1855,24 +1855,21 @@ namespace hipblaslt_ext
                                                       (rocblaslt_matrix_layout)matD);
                status != HIPBLAS_STATUS_SUCCESS)
                 return status;
-        if(getIndexFromAlgo(heuristicResultsArray[0].algo) != 0)
-        {
-            rocblaslt_status status = rocblaslt_matmul_is_algo_supported((rocblaslt_handle)handle,
-                                                                         (rocblaslt_matmul_desc)matmulDesc,
-                                                                         alpha,
-                                                                         (rocblaslt_matrix_layout)matA,
-                                                                         (rocblaslt_matrix_layout)matB,
-                                                                         beta,
-                                                                         (rocblaslt_matrix_layout)matC,
-                                                                         (rocblaslt_matrix_layout)matD,
-                                                                         (rocblaslt_matmul_algo*)&heuristicResultsArray[0].algo,
-                                                                         &heuristicResultsArray[0].workspaceSize);
-            if(rocblaslt_status_success == status)
-                (*returnAlgoCount)++;
-            if(workspaceSize != nullptr)
-                *workspaceSize = heuristicResultsArray[0].workspaceSize;
-            return (hipblasStatus_t)status;
-        }
-        return HIPBLAS_STATUS_SUCCESS;
+        rocblaslt_status status = rocblaslt_matmul_is_algo_supported(
+            (rocblaslt_handle)handle,
+            (rocblaslt_matmul_desc)matmulDesc,
+            alpha,
+            (rocblaslt_matrix_layout)matA,
+            (rocblaslt_matrix_layout)matB,
+            beta,
+            (rocblaslt_matrix_layout)matC,
+            (rocblaslt_matrix_layout)matD,
+            (rocblaslt_matmul_algo*)&heuristicResultsArray[0].algo,
+            &heuristicResultsArray[0].workspaceSize);
+        if(rocblaslt_status_success == status)
+            (*returnAlgoCount)++;
+        if(workspaceSize != nullptr)
+            *workspaceSize = heuristicResultsArray[0].workspaceSize;
+        return (hipblasStatus_t)status;
     }
 } // End of namespace hipblasltext
