@@ -56,7 +56,7 @@ struct Persistent
     V wave{}, lane{}, lane_m{}, lane_h{}, d_base{}, wave_s{};
     struct DMATile
     {
-        V lds{}, addr{}, rsrc{};
+        V lds{}, addr{}, rsrc{}, base_ptr{}, num_records{};
         int bytes_per_buf{}, group_bytes{};
     } kt, vt;
     V zero_soff{}, q_rsrc{}, k_lane_grp{}, k_sub_col{};
@@ -224,8 +224,12 @@ struct Persistent
             return runtime ? OP(mul, OP(mul, rt.batch, rt.seqlen_kv), OP(mul, stride_k_p, c(2)))
                            : c(int64_t(p.batch) * p.seqlen_kv * p.num_kv_heads * d * 2);
         };
-        kt.rsrc = OP(buffer_rsrc, k, kv_extent());
-        vt.rsrc = OP(buffer_rsrc, v, kv_extent());
+        kt.base_ptr = k;
+        kt.num_records = kv_extent();
+        kt.rsrc = OP(buffer_rsrc, k, kt.num_records);
+        vt.base_ptr = v;
+        vt.num_records = kv_extent();
+        vt.rsrc = OP(buffer_rsrc, v, vt.num_records);
         if(p.ragged)
             q_rsrc
                 = OP(buffer_rsrc, q, c(int64_t(p.batch) * p.seqlen_q * p.num_query_heads * d * 2));
@@ -333,7 +337,12 @@ struct Persistent
                     V dst = OP(smem_ptr_add, tile.addr, off);
                     V soff_bytes
                         = r == 0 ? soff_base : OP(add, soff_base, OP(mul, c(r), stride_bytes));
-                    OP(async_buffer_load_lds_addr, tile.rsrc, dst, voff_bytes, soff_bytes, 1, 0);
+                    V rebased_ptr
+                        = OP(global_ptr_offset, tile.base_ptr, OP(zext, soff_bytes, rocke_i64()));
+                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+                    V rem_records = OP(smax, OP(sub, tile.num_records, soff_bytes), c(0));
+                    V wave_rsrc = OP(buffer_rsrc, rebased_ptr, rem_records);
+                    OP(async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
                 }
             }
             else
@@ -388,7 +397,12 @@ struct Persistent
                     V dst = OP(smem_ptr_add, tile.addr, off);
                     V soff_bytes = it == 0 ? soff_base
                                            : OP(add, soff_base, OP(mul, c(it), grp_stride_bytes));
-                    OP(async_buffer_load_lds_addr, tile.rsrc, dst, voff_bytes, soff_bytes, 1, 0);
+                    V rebased_ptr
+                        = OP(global_ptr_offset, tile.base_ptr, OP(zext, soff_bytes, rocke_i64()));
+                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+                    V rem_records = OP(smax, OP(sub, tile.num_records, soff_bytes), c(0));
+                    V wave_rsrc = OP(buffer_rsrc, rebased_ptr, rem_records);
+                    OP(async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
                 }
             }
             else

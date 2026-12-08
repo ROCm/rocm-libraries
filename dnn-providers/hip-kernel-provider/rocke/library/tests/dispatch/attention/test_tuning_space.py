@@ -1475,5 +1475,42 @@ class TestAutoDispatchUnchanged(unittest.TestCase):
         self.assertEqual(result.candidate.name, "attention_unified_3d")
 
 
+class TestGfx950ScalarKnobGates(unittest.TestCase):
+    """Pin include/exclude sets for scalar_dma_offset and scalar_mask_key."""
+
+    def test_scalar_dma_offset_and_scalar_mask_key_scope_gates(self):
+        from types import SimpleNamespace
+
+        from dispatch.attention.dense_rules import _DENSE_ARCH
+
+        scope = _DENSE_ARCH["gfx950"].scope
+        dma_gate = scope["scalar_dma_offset"]
+        mask_gate = scope["scalar_mask_key"]
+
+        base = dict(
+            wide_lds_dma=False,
+            paged=False,
+            kv_storage_dtype="bf16",
+            varlen=False,
+            causal=False,
+            sliding_window=0,
+            ragged=False,
+        )
+        # scalar_dma_offset: admits standard + varlen; excludes wide_lds_dma, paged, fp8e4m3.
+        self.assertTrue(dma_gate(SimpleNamespace(**base)))
+        self.assertTrue(dma_gate(SimpleNamespace(**{**base, "varlen": True})))
+        self.assertFalse(dma_gate(SimpleNamespace(**{**base, "wide_lds_dma": True})))
+        self.assertFalse(dma_gate(SimpleNamespace(**{**base, "paged": True})))
+        self.assertFalse(
+            dma_gate(SimpleNamespace(**{**base, "kv_storage_dtype": "fp8e4m3"}))
+        )
+
+        # scalar_mask_key: excludes plain aligned non-causal; admits causal, SWA, ragged.
+        self.assertFalse(mask_gate(SimpleNamespace(**base)))
+        self.assertTrue(mask_gate(SimpleNamespace(**{**base, "causal": True})))
+        self.assertTrue(mask_gate(SimpleNamespace(**{**base, "sliding_window": 256})))
+        self.assertTrue(mask_gate(SimpleNamespace(**{**base, "ragged": True})))
+
+
 if __name__ == "__main__":
     unittest.main()

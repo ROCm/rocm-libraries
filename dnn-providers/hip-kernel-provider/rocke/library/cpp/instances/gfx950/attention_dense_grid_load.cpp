@@ -89,7 +89,7 @@ void Grid::prepare_loads()
     };
     // num_records counts bytes. Emit its expression afresh for each resource;
     // sharing the equivalent K/V bounds changes SSA numbering in the golden IR.
-    auto make_resource = [&](V ptr) {
+    auto make_resource = [&](V ptr, V& out_bound) {
         V bound;
         if(spec.base.paged)
             bound = c(int64_t(spec.base.num_kv_blocks) * spec.base.block_size * Hkv * D * 2);
@@ -97,14 +97,18 @@ void Grid::prepare_loads()
             bound = DENSE_OP(mul, kv_seq1, row_bytes()); // End of this packed sequence.
         else
             bound = DENSE_OP(mul, DENSE_OP(mul, batch_p, seqlen_kv_p), row_bytes());
+        out_bound = bound;
         return rocke_b_buffer_rsrc(b, ptr, bound);
     };
     if(KV_FP8)
+    {
         k_rsrc = v_rsrc = nullptr;
+        k_num_records = v_num_records = nullptr;
+    }
     else
     {
-        k_rsrc = make_resource(k);
-        v_rsrc = make_resource(v);
+        k_rsrc = make_resource(k, k_num_records);
+        v_rsrc = make_resource(v, v_num_records);
     }
     // Dead in the Python body, but its IR nodes survive lowering.
     DENSE_OP(zext, DENSE_OP(to_sgpr_u32, DENSE_OP(mul, wave, c(64 * 16))), rocke_i64());
@@ -152,7 +156,12 @@ void Grid::load_tile(V buf_val, V tile_idx)
     }
 
     const int block_size = spec.base.block_size;
-    auto async_load = [&](V rsrc, V lds_base, int bytes_per_buf, int group_bytes) {
+    auto async_load = [&](V rsrc,
+                          V lds_base,
+                          int bytes_per_buf,
+                          int group_bytes,
+                          V base_ptr,
+                          V num_records) {
         V buf_off = DENSE_OP(
             mul, DENSE_OP(zext, buf_val, rocke_i64()), rocke_b_const_i64(b, bytes_per_buf));
         V phys_base = nullptr;
@@ -194,7 +203,13 @@ void Grid::load_tile(V buf_val, V tile_idx)
                     V soff_bytes
                         = r == 0 ? soff_base
                                  : DENSE_OP(add, soff_base, DENSE_OP(mul, c(r), stride_bytes));
-                    DENSE_OP(async_buffer_load_lds_addr, rsrc, dst, voff_bytes, soff_bytes, 1, 0);
+                    V rebased_ptr = rocke_b_global_ptr_offset(
+                        b, base_ptr, DENSE_OP(zext, soff_bytes, rocke_i64()));
+                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+                    V rem_records = DENSE_OP(smax, DENSE_OP(sub, num_records, soff_bytes), c(0));
+                    V wave_rsrc = rocke_b_buffer_rsrc(b, rebased_ptr, rem_records);
+                    DENSE_OP(
+                        async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
                 }
             }
             else
@@ -220,7 +235,13 @@ void Grid::load_tile(V buf_val, V tile_idx)
                         = it == 0
                               ? soff_base
                               : DENSE_OP(add, soff_base, DENSE_OP(mul, c(it), grp_stride_bytes));
-                    DENSE_OP(async_buffer_load_lds_addr, rsrc, dst, voff_bytes, soff_bytes, 1, 0);
+                    V rebased_ptr = rocke_b_global_ptr_offset(
+                        b, base_ptr, DENSE_OP(zext, soff_bytes, rocke_i64()));
+                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+                    V rem_records = DENSE_OP(smax, DENSE_OP(sub, num_records, soff_bytes), c(0));
+                    V wave_rsrc = rocke_b_buffer_rsrc(b, rebased_ptr, rem_records);
+                    DENSE_OP(
+                        async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
                 }
             }
         }
@@ -254,7 +275,7 @@ void Grid::load_tile(V buf_val, V tile_idx)
             }
         }
     };
-    async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES);
-    async_load(v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES);
+    async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES, k, k_num_records);
+    async_load(v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES, v, v_num_records);
 }
 } // namespace rocke_dense_gfx950::grid

@@ -290,11 +290,11 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     # below 4: narrower fp16 stores change which f32->f16 conversion the backend
     # selects for some elements, moving them by one ulp, so fp16 is fixed at 4.
     o_store_width: int = field(default=4, kw_only=True)
-    # Move the wave-uniform K/V DMA row offset into soffset of
-    # raw.ptr.buffer.load.lds (via readfirstlane on wave), leaving one
-    # loop-invariant lane voffset VGPR across all DMA passes while keeping
-    # the buffer descriptor unchanged (gfx950 raw MUBUF includes soffset in
-    # hardware bounds checking). Default-off.
+    # Move the wave-uniform K/V DMA row offset into a per-wave rebased buffer
+    # descriptor (base += soff, num_records = smax(n - soff, 0), soffset 0),
+    # leaving one loop-invariant lane voffset VGPR across all DMA passes while
+    # preserving gfx950 raw MUBUF bounds checking (CDNA4 ISA 9.1.5.1 excludes
+    # soffset from the raw-buffer range test). Default-off.
     scalar_dma_offset: bool = field(default=False, kw_only=True)
     # Keep the per-element MFMA row offset on the wave-uniform key side in
     # do_mask / do_kbound_mask, folding only the per-lane half offset once
@@ -841,6 +841,20 @@ def _dense_lse_output(
                 )
 
 
+def _rebased_num_records(b, num_records, soff_bytes):
+    """Bytes left past ``soff_bytes`` in a ``num_records``-byte buffer, or 0.
+
+    The value feeds a buffer descriptor, so it must stay in SGPRs: the
+    ``select(soff < n, n - soff, 0)`` form is folded to ``usub.sat``, which
+    gfx950 has only as VALU (``v_sub_u32 clamp``). That puts the descriptor in
+    VGPRs and wraps every DMA in a readfirstlane waterfall loop. A signed max
+    lowers to ``s_max_i32`` and is exact here: ``num_records < 2**31`` (the
+    preflight bound) and ``soff_bytes`` overruns it by at most a few tiles, so
+    ``n - soff`` never wraps across the signed range.
+    """
+    return b.smax(b.sub(num_records, soff_bytes), b.const_i32(0))
+
+
 def build_attention_dense(
     spec: AttentionDenseSpec, *, arch: str = "gfx950"
 ) -> KernelDef:
@@ -1226,12 +1240,10 @@ def build_attention_dense(
         # drop valid reads for a larger one. For the baked sub-modes the product is
         # exactly the B*Skv this used to bake -- run_attention_dense_torch fills the
         # params from the same spec -- so only the emitted IR changes.
-        k_rsrc = b.buffer_rsrc(
-            k, b.mul(b.mul(batch_p, seqlen_kv_p), _kv_elem_bytes_ir())
-        )
-        v_rsrc = b.buffer_rsrc(
-            v, b.mul(b.mul(batch_p, seqlen_kv_p), _kv_elem_bytes_ir())
-        )
+        k_num_records = b.mul(b.mul(batch_p, seqlen_kv_p), _kv_elem_bytes_ir())
+        k_rsrc = b.buffer_rsrc(k, k_num_records)
+        v_num_records = b.mul(b.mul(batch_p, seqlen_kv_p), _kv_elem_bytes_ir())
+        v_rsrc = b.buffer_rsrc(v, v_num_records)
     # Unused, but the lowering keeps dead ops, so dropping it moves every golden.
     b.zext(b.to_sgpr_u32(b.mul(wave, b.const_i32(64 * 16))), I64)
     if spec.paged:
@@ -1243,7 +1255,16 @@ def build_attention_dense(
             b, bt, kv_lens, bt_stride, spec.block_size
         )
 
-    def _async_load(rsrc, lds_base, buf_val, tile_key0, bytes_per_buf, group_bytes):
+    def _async_load(
+        rsrc,
+        lds_base,
+        buf_val,
+        tile_key0,
+        bytes_per_buf,
+        group_bytes,
+        base_ptr=None,
+        num_records=None,
+    ):
         """Async DMA one K/V tile into its LDS layout.
 
         ROWS_PER_INSTR==1 (D==128): one instr per padded row -- 64 lanes x 2 bf16
@@ -1290,8 +1311,11 @@ def build_attention_dense(
                         if r == 0
                         else b.add(soff_base, b.mul(b.const_i32(r), stride_bytes))
                     )
+                    rebased_ptr = b.global_ptr_offset(base_ptr, b.zext(soff_bytes, I64))
+                    rem_records = _rebased_num_records(b, num_records, soff_bytes)
+                    wave_rsrc = b.buffer_rsrc(rebased_ptr, rem_records)
                     b.async_buffer_load_lds_addr(
-                        rsrc, row_base, voff_bytes, soff_bytes, 1
+                        wave_rsrc, row_base, voff_bytes, zero_soff, 1
                     )
             else:
                 for r in range(ROWS_PER_WAVE):
@@ -1339,8 +1363,11 @@ def build_attention_dense(
                         if it == 0
                         else b.add(soff_base, b.mul(b.const_i32(it), grp_stride_bytes))
                     )
+                    rebased_ptr = b.global_ptr_offset(base_ptr, b.zext(soff_bytes, I64))
+                    rem_records = _rebased_num_records(b, num_records, soff_bytes)
+                    wave_rsrc = b.buffer_rsrc(rebased_ptr, rem_records)
                     b.async_buffer_load_lds_addr(
-                        rsrc, row_base, voff_bytes, soff_bytes, 1
+                        wave_rsrc, row_base, voff_bytes, zero_soff, 1
                     )
             else:
                 for it in range(groups_per_wave):
@@ -1367,12 +1394,26 @@ def build_attention_dense(
 
     def async_load_k(lds_base, buf_val, tile_key0):
         _async_load(
-            k_rsrc, lds_base, buf_val, tile_key0, K_BYTES_PER_BUF, K_GROUP_BYTES
+            k_rsrc,
+            lds_base,
+            buf_val,
+            tile_key0,
+            K_BYTES_PER_BUF,
+            K_GROUP_BYTES,
+            k,
+            k_num_records if not spec.paged and not KV_FP8 else None,
         )
 
     def async_load_v(lds_base, buf_val, tile_key0):
         _async_load(
-            v_rsrc, lds_base, buf_val, tile_key0, V_BYTES_PER_BUF, V_GROUP_BYTES
+            v_rsrc,
+            lds_base,
+            buf_val,
+            tile_key0,
+            V_BYTES_PER_BUF,
+            V_GROUP_BYTES,
+            v,
+            v_num_records if not spec.paged and not KV_FP8 else None,
         )
 
     THREADS = WAVES * 64
@@ -2317,15 +2358,19 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     V_lds_addr = b.smem_addr_of(V_lds)
     if RT:
         # num_records must track THIS launch's extent: one binary serves every shape.
-        k_rsrc = b.buffer_rsrc(
-            k, b.mul(b.mul(batch_p, seqlen_kv_p), b.mul(stride_k_p, b.const_i32(2)))
+        k_num_records = b.mul(
+            b.mul(batch_p, seqlen_kv_p), b.mul(stride_k_p, b.const_i32(2))
         )
-        v_rsrc = b.buffer_rsrc(
-            v, b.mul(b.mul(batch_p, seqlen_kv_p), b.mul(stride_k_p, b.const_i32(2)))
+        k_rsrc = b.buffer_rsrc(k, k_num_records)
+        v_num_records = b.mul(
+            b.mul(batch_p, seqlen_kv_p), b.mul(stride_k_p, b.const_i32(2))
         )
+        v_rsrc = b.buffer_rsrc(v, v_num_records)
     else:
-        k_rsrc = b.buffer_rsrc(k, b.const_i32(B * Skv * Hkv * D * 2))
-        v_rsrc = b.buffer_rsrc(v, b.const_i32(B * Skv * Hkv * D * 2))
+        k_num_records = b.const_i32(B * Skv * Hkv * D * 2)
+        k_rsrc = b.buffer_rsrc(k, k_num_records)
+        v_num_records = b.const_i32(B * Skv * Hkv * D * 2)
+        v_rsrc = b.buffer_rsrc(v, v_num_records)
     # ragged: bounds-checked Q load (OOB partial-block rows -> 0 register pad).
     q_rsrc = b.buffer_rsrc(q, b.const_i32(B * Sq * Hq * D * 2)) if RAGGED else None
     # Unused, but the lowering keeps dead ops, so dropping it moves every golden.
@@ -2408,7 +2453,16 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 raw = b.global_load_vN(q, addr, dtype, 8, align=16)
             q_packs.append(raw)
 
-        def _async_load(rsrc, lds_base, buf_val, tile_key0, bytes_per_buf, group_bytes):
+        def _async_load(
+            rsrc,
+            lds_base,
+            buf_val,
+            tile_key0,
+            bytes_per_buf,
+            group_bytes,
+            base_ptr=None,
+            num_records=None,
+        ):
             """Async DMA one K/V tile (see default builder ``_async_load``).
             ROWS_PER_INSTR==1 (D==128): incremental one-instr-per-padded-row fast
             path (byte-identical), where a group IS a row.
@@ -2437,8 +2491,13 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                             if r == 0
                             else b.add(soff_base, b.mul(b.const_i32(r), stride_bytes))
                         )
+                        rebased_ptr = b.global_ptr_offset(
+                            base_ptr, b.zext(soff_bytes, I64)
+                        )
+                        rem_records = _rebased_num_records(b, num_records, soff_bytes)
+                        wave_rsrc = b.buffer_rsrc(rebased_ptr, rem_records)
                         b.async_buffer_load_lds_addr(
-                            rsrc, row_base, voff_bytes, soff_bytes, 1
+                            wave_rsrc, row_base, voff_bytes, zero_soff, 1
                         )
                 else:
                     row0 = b.mul(wave, b.const_i32(ROWS_PER_WAVE))
@@ -2526,8 +2585,13 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                                 soff_base, b.mul(b.const_i32(it), grp_stride_bytes)
                             )
                         )
+                        rebased_ptr = b.global_ptr_offset(
+                            base_ptr, b.zext(soff_bytes, I64)
+                        )
+                        rem_records = _rebased_num_records(b, num_records, soff_bytes)
+                        wave_rsrc = b.buffer_rsrc(rebased_ptr, rem_records)
                         b.async_buffer_load_lds_addr(
-                            rsrc, row_base, voff_bytes, soff_bytes, 1
+                            wave_rsrc, row_base, voff_bytes, zero_soff, 1
                         )
                 else:
                     for it in range(groups_per_wave):
@@ -2645,6 +2709,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     tile_key0,
                     K_BYTES_PER_BUF,
                     K_GROUP_BYTES,
+                    k,
+                    k_num_records,
                 )
 
         def async_load_v(lds_base, buf_val, tile_key0):
@@ -2658,6 +2724,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     tile_key0,
                     V_BYTES_PER_BUF,
                     V_GROUP_BYTES,
+                    v,
+                    v_num_records,
                 )
 
         def load_tile(buf_val, tile_idx):

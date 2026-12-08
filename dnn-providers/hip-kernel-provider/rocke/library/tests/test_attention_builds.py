@@ -3804,12 +3804,19 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                     on_ir = self._lower(on)
                     self.assertNotEqual(on_ir, off_ir)
                     self.assertIn("llvm.amdgcn.readfirstlane", on_ir)
-                    # Default-off passes constant i32 0 as soffset to every async DMA;
-                    # scalar_dma_offset moves the wave-uniform row offset into soffset.
+                    # scalar_dma_offset rebases a per-wave buffer descriptor
+                    # (base += soff, num_records clamped) and keeps soffset=0 so
+                    # gfx950 raw MUBUF bounds checking stays active.
                     self.assertIn("raw.ptr.buffer.load.lds", on_ir)
-                    off_zero = off_ir.count("i32 0, i32 0, i32 0)")
-                    on_zero = on_ir.count("i32 0, i32 0, i32 0)")
-                    self.assertGreater(off_zero, on_zero)
+                    self.assertEqual(
+                        off_ir.count("i32 0, i32 0, i32 0)"),
+                        on_ir.count("i32 0, i32 0, i32 0)"),
+                    )
+                    self.assertGreater(
+                        on_ir.count("llvm.amdgcn.make.buffer.rsrc"),
+                        off_ir.count("llvm.amdgcn.make.buffer.rsrc"),
+                    )
+                    self.assertIn("getelementptr i8, ptr addrspace(1)", on_ir)
 
         # Paged K/V stays on the voffset path even when scalar_dma_offset=True.
         paged_base = dict(self._GRID, paged=True, block_size=16, num_kv_blocks=64)
