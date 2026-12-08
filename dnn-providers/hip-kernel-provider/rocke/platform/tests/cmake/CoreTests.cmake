@@ -72,6 +72,23 @@ if(BUILD_TESTING)
       PROPERTIES
         LABELS "ckc;python;host"
         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python")
+
+    # The emission-order check scans the C/C++ sources, which the installed test
+    # tree does not carry, so CMakeLists.txt keeps its tests out of the
+    # installed pytest cohort. The pre-commit hook only runs on pull requests
+    # into develop; this runs the self-tests and the scan of the real tree in
+    # the hipDNN superbuild, whichever branch the pull request targets. Like the
+    # source-tree tests above it carries no tier label: the superbuild runs only
+    # the "full" tier and the tests with no tier label, so a "standard" label
+    # would keep it from running there.
+    add_test(
+      NAME rocke_check_emission_order
+      COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider --noconftest
+              "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_emission_order.py")
+    set_tests_properties(
+      rocke_check_emission_order
+      PROPERTIES
+        LABELS "ckc;python;host")
   else()
     message(WARNING
             "rocKE: Python3 interpreter not found; the Python-driven build-tree "

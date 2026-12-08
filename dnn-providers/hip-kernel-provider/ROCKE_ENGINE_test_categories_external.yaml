@@ -311,6 +311,10 @@ test_categories:
       - "rocke_library_gdn_pytest"
       # Its host tests are too slow for the single-shard quick tier.
       - "rocke_library_conv_fwd_aot_packaging_pytest"
+      # Attention backward tuned tables and the RDNA routing differential:
+      # host-only, but each runs about a minute, so standard tier.
+      - "rocke_library_attention_bwd_tables_pytest"
+      - "rocke_library_attention_bwd_rdna_differential_pytest"
     labels:
       - "standard"
       - "comprehensive"

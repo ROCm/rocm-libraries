@@ -115,6 +115,7 @@ from kernels.common.attention_dense_spec import (
     check_dense_spec_preflight,
     require_fp8_kv_scale,
     require_ocp_fp8_kv,
+    RuntimeShapeSpecMixin,
 )
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -129,8 +130,9 @@ from kernels.common.attention_dense_decode import (
     fastdiv_kernargs,
     make_fastdiv,
 )
-from kernels.gfx950.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
 from kernels.common._attention_kv_seq_tail import buffer_offset_in_sequence
+from kernels.common._attention_dense_shared import emit_o_store
+from kernels.common._attention_tiled_shared import mfma_32x32_c_col, mfma_32x32_c_row
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
     paged_ceil_tiles,
@@ -161,8 +163,10 @@ from kernels.common._attention_additive_bias import (
     additive_bias_launch_values,
     additive_bias_row,
     append_additive_bias_signature,
+    apply_additive_bias_x4,
     check_bias_constants,
     declare_additive_bias_params,
+    load_additive_bias_x4_at,
     make_bias_floor,
     validate_dense_additive_bias,
 )
@@ -171,7 +175,6 @@ from kernels.common._lse_store import (
     lse_store,
     validate_dense_lse,
     validate_dense_varlen_offsets,
-    zero_keyless_row,
 )
 from kernels.common._attention_dense_strides import (
     DENSE_ELEM_BYTES,
@@ -276,7 +279,7 @@ check_bias_constants(_MASK_SENTINEL, LOG2E)
 
 
 @dataclass(frozen=True)
-class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
+class Gfx950AttentionDenseSpec(RuntimeShapeSpecMixin, _AttentionDenseSpecBase):
     """gfx950 dense-attention spec and architecture-specific codegen policy."""
 
     lds_v_row_pad: int = _DEFAULT_GFX950_LAYOUT["lds_v_row_pad"]
@@ -624,29 +627,6 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
             )
         )
 
-    @property
-    def runtime_param_fields(self) -> tuple[str, ...]:
-        """The shape fields this body reads *only* from its kernel params, and so
-        the fields ``attention_dense_cache_key`` may drop.
-
-        Gated on ``runtime_shape``, not on ``_has_shape_params``: taking a field as
-        a kernarg is necessary but not sufficient: a sub-mode that also bakes the
-        field elsewhere would be a cache collision if it declared it here.
-
-        Kept in sync with the body by hand. A future per-batch specialization would
-        narrow this (bake ``batch``, keep the seqlens runtime) -- the cache key
-        follows automatically, but the symbol name would have to derive from this
-        tuple first. It does not today.
-
-        The head counts ride along: one binary serves every (num_query_heads,
-        num_kv_heads) pair by reading them as kernargs and deriving the token strides
-        and GQA ratio at launch. The grid still takes num_query_heads host-side, which
-        is fine -- that never bakes into the binary.
-        """
-        if not self.runtime_shape:
-            return ()
-        return self._runtime_shape_fields()
-
     def _layout_name_parts(self) -> tuple[str, ...]:
         if self.head_size != 128:
             return ()
@@ -658,14 +638,6 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         if self.lds_v_row_pad != _DEFAULT_GFX950_LAYOUT["lds_v_row_pad"]:
             parts.append(f"vpad{self.lds_v_row_pad}")
         return tuple(parts)
-
-    def _shape_name_parts(self) -> tuple[str, ...]:
-        return () if self.runtime_shape else super()._shape_name_parts()
-
-    def _head_name_parts(self) -> tuple[str, ...]:
-        # One runtime-shape binary serves every head count, so the symbol must not
-        # claim an hq/kv -- mirrors _shape_name_parts dropping sq/sk.
-        return () if self.runtime_shape else super()._head_name_parts()
 
     def _kv_storage_name_parts(self) -> tuple[str, ...]:
         return (f"kv{self.kv_storage_dtype}",) if self.kv_storage_dtype else ()
@@ -1252,7 +1224,7 @@ def build_attention_dense(
         # along C rows, queries along C columns), in sequence bt and head hq.
         # Loop-invariant, so it is computed once here. Varlen indexes by the
         # in-sequence position, so the bias is [B, Hq, max Sq, max Skv].
-        bias_q_row = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+        bias_q_row = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
         bias_row = additive_bias_row(
             b, additive_bias, seq_idx=bt, q_head=hq, q_row=bias_q_row
         )
@@ -1757,7 +1729,7 @@ def build_attention_dense(
         if not causal and not lower:
             return
         tile_key0 = b.mul(tile_idx, b.const_i32(BN))
-        query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+        query_tok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
         if DIAG_OFF:
             query_tok = b.add(query_tok, b.const_i32(DIAG_OFF))
         elif BR_RUNTIME:
@@ -1771,7 +1743,7 @@ def build_attention_dense(
         for nsub in range(N_SUB):
             sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
             for i in range(16):
-                ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                ktok = b.add(sub_base, mfma_32x32_c_row(b, lane, i))
                 if upper and causal:
                     s_reg[nsub][i] = b.select(
                         b.cmp_le(ktok, up_tok), s_reg[nsub][i], neg_inf
@@ -1791,12 +1763,65 @@ def build_attention_dense(
         for nsub in range(N_SUB):
             sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
             for i in range(16):
-                ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                ktok = b.add(sub_base, mfma_32x32_c_row(b, lane, i))
                 s_reg[nsub][i] = b.select(
                     b.cmp_lt(ktok, b.const_i32(Skv)), s_reg[nsub][i], neg_inf
                 )
 
-    def add_bias(s_reg, tile_idx):
+    # The x4 bias loads: the ragged body keeps masked scalar loads, and the D128 LSE
+    # kernels keep plain scalar ones (the x4 loads lift them past the 256-VGPR budget,
+    # 2 waves/SIMD, into a scratch spill).
+    BIAS_X4 = not RAGGED and not (spec.emit_lse and D == 128)
+    # Bias on, runtime-shape D128 at the 128/64 tile (the catalog's): the x4 loads
+    # are issued as a group, apart from the arithmetic that uses them (see add_bias
+    # and the loop body). runtime_shape already excludes paged K/V. The default
+    # 256/64 tile keeps the loads where the arithmetic is: its loop already waits
+    # for them once, and grouped it would leave a single VGPR of headroom on LLVM
+    # 20. An explicit iglp_opt mode owns the loop's scheduling, so it keeps the
+    # old order.
+    HOIST_BIAS_LOADS = (
+        USE_BIAS
+        and BIAS_X4
+        and spec.runtime_shape
+        and D == 128
+        and spec.block_m == 128
+        and spec.block_n == 64
+        and IGLP == _IGLP_OFF
+    )
+
+    def bias_x4_tile_ptr(tile_key0):
+        """The x4 path's one bias pointer per KV tile (``tile_key0`` is the tile's
+        first key), at the lane's first key. The x4 loads read at constant element
+        offsets from it (``bias_x4_offset``), which the backend folds into their
+        immediates instead of extending and scaling an i32 index per load."""
+        c_row_lane = mfma_32x32_c_row(b, lane, 0)
+        key0 = b.add(tile_key0, c_row_lane)
+        return additive_bias_elem_ptr(b, additive_bias, row=bias_row, col=key0)
+
+    def bias_x4_offset(nsub, i0):
+        """Element offset of the x4 load for C elements ``i0..i0+3`` of sub-tile
+        ``nsub``, from ``bias_x4_tile_ptr``. They are keys c_row(i0)..c_row(i0)+3 of
+        the lane's bias row (mfma_32x32_c_row: c_row(i) = (i//4)*8 + (lane//32)*4 +
+        i%4), so one 16-byte load per group replaces four scalar ones, at
+        nsub*32 + c_row(i0) - c_row(0) = nsub*32 + (i0//4)*8 keys past the pointer.
+        Every key is in range here, so the scalar path's per-key mask is not needed."""
+        return nsub * 32 + (i0 // 4) * 8
+
+    def load_bias_x4(tile_idx):
+        """All N_SUB * 4 bias x4 loads of KV tile ``tile_idx``, into distinct values
+        (``[nsub][i0 // 4]``). Their address does not depend on the scores, so the
+        loop body issues them before the QK step reads LDS; the prologue's tile 0,
+        whose scores come from the peeled QK, issues them after it."""
+        tile_ptr = bias_x4_tile_ptr(b.mul(tile_idx, b.const_i32(BN)))
+        return [
+            [
+                load_additive_bias_x4_at(b, tile_ptr, offset=bias_x4_offset(nsub, i0))
+                for i0 in range(0, 16, 4)
+            ]
+            for nsub in range(N_SUB)
+        ]
+
+    def add_bias(s_reg, tile_idx, vecs=None):
         """Bias on: replace each raw score in-place by its log2-domain biased score
         ``s * qk_scale + bias * log2e``, before any mask. Same lane->ktok map as
         do_mask.
@@ -1806,34 +1831,44 @@ def build_attention_dense(
         is right only while every element is ``raw * qk_scale``. A per-key bias in
         natural-log units breaks that: the max has to be over the biased scores, and
         exp2 needs the bias in log2 units. So each score is scaled and biased once,
-        here, and softmax_max and _p_exp skip the scale on this path."""
+        here, and softmax_max and _p_exp skip the scale on this path.
+
+        ``vecs`` (only with HOIST_BIAS_LOADS) are the bias loads the loop body
+        issued for this tile with ``load_bias_x4``."""
+        if HOIST_BIAS_LOADS:
+            # The bias loads come as a group, into distinct values, ahead of the
+            # arithmetic. ``vecs`` are the loop body's, issued before the QK step;
+            # without them (the prologue's tile 0, whose scores come from the
+            # peeled QK) they are issued here, with the same fence as there.
+            bias_vecs = vecs
+            if bias_vecs is None:
+                bias_vecs = load_bias_x4(tile_idx)
+                b.sched_barrier(0)
+            for nsub in range(N_SUB):
+                for i0 in range(0, 16, 4):
+                    scaled = [b.fmul(s_reg[nsub][i0 + j], qk_scale) for j in range(4)]
+                    s_reg[nsub][i0 : i0 + 4] = apply_additive_bias_x4(
+                        b,
+                        scaled,
+                        bias_vecs[nsub][i0 // 4],
+                        rcp_ln2=bias_log2e,
+                        floor=bias_floor,
+                    )
+            return
+        assert vecs is None, "bias vectors are only passed to a hoisting kernel"
         tile_key0 = b.mul(tile_idx, b.const_i32(BN))
-        # The x4 bias loads lift the D128 LSE kernels past the 256-VGPR budget
-        # (2 waves/SIMD) into a scratch spill; they keep the scalar loads.
-        x4 = not RAGGED and not (spec.emit_lse and D == 128)
+        x4 = BIAS_X4
         if x4:
-            # One bias pointer per KV tile, at the lane's first key; the x4 loads
-            # below read at constant element offsets from it, which the backend
-            # folds into their immediates instead of extending and scaling an i32
-            # index per load.
-            c_row_lane = _mfma_32x32_c_row(b, lane, 0)
-            key0 = b.add(tile_key0, c_row_lane)
-            tile_ptr = additive_bias_elem_ptr(b, additive_bias, row=bias_row, col=key0)
+            tile_ptr = bias_x4_tile_ptr(tile_key0)
         for nsub in range(N_SUB):
             if x4:
-                # C elements i0..i0+3 are keys c_row(i0)..c_row(i0)+3 of the
-                # lane's bias row (_mfma_32x32_c_row: c_row(i) = (i//4)*8 +
-                # (lane//32)*4 + i%4), so one 16-byte load per group replaces
-                # four scalar ones, at nsub*32 + c_row(i0) - c_row(0) =
-                # nsub*32 + (i0//4)*8 keys past the tile pointer. Every key is in
-                # range here, so the scalar path's per-key mask is not needed.
                 for i0 in range(0, 16, 4):
                     scaled = [b.fmul(s_reg[nsub][i0 + j], qk_scale) for j in range(4)]
                     s_reg[nsub][i0 : i0 + 4] = add_additive_bias_x4_at(
                         b,
                         scaled,
                         tile_ptr,
-                        offset=nsub * 32 + (i0 // 4) * 8,
+                        offset=bias_x4_offset(nsub, i0),
                         rcp_ln2=bias_log2e,
                         floor=bias_floor,
                     )
@@ -1842,7 +1877,7 @@ def build_attention_dense(
                 # Scalar loads: masked per key on the ragged body (the last tile
                 # and padded query rows can be out of range), plain otherwise.
                 for i in range(16):
-                    ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                    ktok = b.add(sub_base, mfma_32x32_c_row(b, lane, i))
                     in_range = None
                     if RAGGED:
                         skv_c = b.const_i32(Skv)
@@ -2153,9 +2188,21 @@ def build_attention_dense(
         # overlaps compute instead of a full vmcnt(0) serialize (bit-identical).
         b.s_waitcnt(vmcnt=LOOP_VMCNT)
         b.s_barrier_bare()
+        bias_vecs = None
+        if HOIST_BIAS_LOADS:
+            # stride_k is a runtime kernarg, so LLVM 20 and 22 serialize each of
+            # the 8 bias loads behind its own vmcnt(0). Issued here as one group,
+            # after the vmcnt/barrier above and before QK, they overlap the QK LDS
+            # reads and MFMAs, and the steady loop keeps a single vmcnt(0). The
+            # kernel was only validated with the fence. Only the kernels HOIST_BIAS_LOADS
+            # names do this: every other kernel's IR stays byte-identical. Every
+            # loop phase (masked and window ones too) comes through here;
+            # add_bias's own group (vecs=None) is only the prologue's tile 0.
+            bias_vecs = load_bias_x4(j)
+            b.sched_barrier(0)
         s = do_qk(kbuf)
         if USE_BIAS:
-            add_bias(s, j)
+            add_bias(s, j, vecs=bias_vecs)
         if mask_lower or mask_upper:
             do_mask(s, j, lower=mask_lower, upper=mask_upper)
         if mask_kbound:
@@ -2325,7 +2372,7 @@ def build_attention_dense(
     last_vbuf = b.mod(b.add(last_end, b.const_i32(NBUF - 1)), b.const_i32(NBUF))
     o_acc = do_pv(o_acc, p_prev, last_vbuf)
     if KVS > 1:
-        qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+        qtok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
         emit_segment_store(
             b,
             segment_params,
@@ -2383,7 +2430,7 @@ def build_attention_dense(
     if STRIDED:
         # O from its own slab with its own token stride; the row offset is slab
         # relative (qtok still names the row for the LSE and key predicates).
-        o_row = _mfma_32x32_c_col(b, lane, 0)
+        o_row = mfma_32x32_c_col(b, lane, 0)
         qtok = b.add(q_tok0, o_row)
         q_row_byte = _dense_row_offset(b, s_o, o_row, qb=qb, block_m=BLOCK_M, wave=wave)
         o_ptr = o_slab
@@ -2395,7 +2442,7 @@ def build_attention_dense(
                 b.mul(b.mul(bt, seqlen_q_p), _stride_q()),
                 b.mul(hq, b.const_i32(D)),
             )
-        qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+        qtok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
         q_row_byte = b.add(o_base, b.mul(qtok, _stride_q()))
     d_half = b.mul(lane_h, b.const_i32(4))
     # The exact per-row "sees at least one key" predicate. LSE always needs it. A
@@ -2456,7 +2503,7 @@ def build_attention_dense(
         # sequence's tokens.
         o_store_ctx = b.scf_if(b.cmp_lt(qtok, seqlen_q_b))
     with o_store_ctx:
-        _emit_o_store(
+        emit_o_store(
             b,
             o_ptr,
             q_row_byte,
@@ -2472,31 +2519,6 @@ def build_attention_dense(
         )
     b.ret()
     return b.kernel
-
-
-def _emit_o_store(
-    b, o, q_row_byte, d_half, o_acc, rcp_l, dtype, d_tiles, width, row_has_key=None
-):
-    """O = acc / l, ``width`` contiguous head-dim elements per global store.
-
-    ``row_has_key`` zeroes rows that see no key (LSE path and runtime_shape window
-    kernels). ``None`` emits the unchanged store sequence.
-    """
-    for dt in range(d_tiles):
-        for g in range(4):
-            for c in range(0, 4, width):
-                d0 = b.add(b.const_i32(dt * 32 + g * 8 + c), d_half)
-                addr = b.add(q_row_byte, d0)
-                vals = [
-                    b.cast_f32_to(
-                        b.fmul(b.vec_extract(o_acc[dt], g * 4 + kk), rcp_l), dtype
-                    )
-                    for kk in range(c, c + width)
-                ]
-                packed = b.vec_pack(vals, dtype)
-                if row_has_key is not None:
-                    packed = zero_keyless_row(b, packed, row_has_key, dtype, width)
-                b.global_store_vN(o, addr, packed, width, align=2 * width)
 
 
 # --------------------------------------------------------------------------- #
@@ -3461,13 +3483,13 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             if not causal and not lower:
                 return
             tile_key0 = b.mul(tile_idx, b.const_i32(BN))
-            query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            query_tok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
             win_lo = b.sub(query_tok, b.const_i32(SW)) if lower else None
             up_tok = b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):
-                    ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                    ktok = b.add(sub_base, mfma_32x32_c_row(b, lane, i))
                     if upper and causal:
                         s_reg[nsub][i] = b.select(
                             b.cmp_le(ktok, up_tok), s_reg[nsub][i], neg_inf
@@ -3485,7 +3507,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):
-                    ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                    ktok = b.add(sub_base, mfma_32x32_c_row(b, lane, i))
                     s_reg[nsub][i] = b.select(
                         b.cmp_lt(ktok, b.const_i32(Skv)), s_reg[nsub][i], neg_inf
                     )
@@ -3947,7 +3969,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             # O from its own slab (the re-decoded batch and head) with its own token
             # stride; the row offset is slab relative.
             o_ptr = emit_dense_slab_ptr(b, stride_args, o, bt_e, hq_e, "o")
-            o_row = _mfma_32x32_c_col(b, lane, 0)
+            o_row = mfma_32x32_c_col(b, lane, 0)
             qtok = b.add(q_tok0, o_row)
             q_row_byte = _dense_row_offset(
                 b, s_o, o_row, qb=qb, block_m=BLOCK_M, wave=wave
@@ -3957,7 +3979,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 b.mul(b.mul(bt_e, _sq()), _stride_q()),
                 b.mul(hq_e, b.const_i32(D)),
             )
-            qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            qtok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
             q_row_byte = b.add(o_base, b.mul(qtok, _stride_q()))
         d_half = b.mul(lane_h, b.const_i32(4))
         # The exact per-row "sees at least one key" predicate. LSE always needs it. A
@@ -4002,7 +4024,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             b.scf_if(b.cmp_lt(qtok, b.const_i32(Sq))) if RAGGED else _nullcontext()
         )
         with o_store_ctx:
-            _emit_o_store(
+            emit_o_store(
                 b,
                 o_ptr,
                 q_row_byte,

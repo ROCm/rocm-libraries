@@ -686,8 +686,8 @@ the shipped engine.
 To update a catalog, from this directory: run the gates, diff the edited selection against
 the shipped bundle (the report is the change under review), and check with
 `catalog_diff.py --subset` that the shipped catalog is a subset of the regenerated registry,
-which also lists the registry kernels the selection does not ship (none while the manifest
-is `space: slice`):
+which also lists the registry kernels the selection does not ship (none for this manifest,
+whose `hold_fields` keep the enumeration equal to the catalog it ships):
 
 ```bash
 PY="$PWD/.venv/bin/python"

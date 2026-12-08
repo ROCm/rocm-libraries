@@ -18,7 +18,9 @@ Device side: :func:`declare_additive_bias_params` adds the four kernel params,
 both); :func:`additive_bias_elem_ptr` builds one 64-bit pointer per KV tile and
 :func:`add_additive_bias_x4_at` adds four consecutive in-range keys with one
 16-byte load at a constant element offset from it (the dense kernel's non-ragged
-body). Host side: :func:`append_additive_bias_signature` adds the launcher
+body); :func:`load_additive_bias_x4_at` and :func:`apply_additive_bias_x4` are its
+two halves, for a caller that issues the loads apart from the arithmetic.
+Host side: :func:`append_additive_bias_signature` adds the launcher
 entries; :func:`additive_bias_strides` (strides derived from a tensor) or the
 unified kernels' ``_validate_additive_bias`` (strides passed by the caller)
 validates a launch, both through :func:`check_additive_bias_tensor` and
@@ -251,13 +253,43 @@ def add_additive_bias_x4_at(
 
     The load is plain and unchecked, like ``mask=None`` in the scalar form: all
     four keys must be in range. It is only element-aligned (``align=4``): the
+    host contract does not guarantee 16-byte alignment of the address.
+
+    Raises ``ValueError`` unless ``scores`` has four entries (checked by
+    :func:`apply_additive_bias_x4`, which this calls after the load)."""
+    vec = load_additive_bias_x4_at(b, ptr, offset=offset)
+    return apply_additive_bias_x4(b, scores, vec, rcp_ln2=rcp_ln2, floor=floor)
+
+
+def load_additive_bias_x4_at(b: IRBuilder, ptr: Value, *, offset: int) -> Value:
+    """The load step of :func:`add_additive_bias_x4_at`: one 16-byte load of
+    ``ptr[offset .. offset + 3]`` (``ptr`` from :func:`additive_bias_elem_ptr`),
+    returned as a 4-vector. A caller can issue several of these back to back and
+    apply them later with :func:`apply_additive_bias_x4`.
+
+    The load is plain and unchecked: all four keys must be in range, whatever
+    mask the caller applies later. It is only element-aligned (``align=4``): the
     host contract does not guarantee 16-byte alignment of the address."""
+    elem_off = b.const_i32(offset)
+    return b.global_load_vN(ptr, elem_off, F32, 4, align=4)
+
+
+def apply_additive_bias_x4(
+    b: IRBuilder,
+    scores: Sequence[Value],
+    vec: Value,
+    *,
+    rcp_ln2: Value,
+    floor: BiasFloor | None = None,
+) -> list[Value]:
+    """The apply step of :func:`add_additive_bias_x4_at`: ``scores[j] + vec[j] *
+    rcp_ln2`` (floored when ``floor`` is given) for ``vec`` from
+    :func:`load_additive_bias_x4_at`. Same arithmetic, in the same order, as the
+    fused form."""
     if len(scores) != 4:
         raise ValueError(
-            f"add_additive_bias_x4_at takes exactly 4 scores, got {len(scores)}"
+            f"apply_additive_bias_x4 takes exactly 4 scores, got {len(scores)}"
         )
-    elem_off = b.const_i32(offset)
-    vec = b.global_load_vN(ptr, elem_off, F32, 4, align=4)
     if floor is None:
         return [
             b.fadd(score, b.fmul(b.vec_extract(vec, j), rcp_ln2))
