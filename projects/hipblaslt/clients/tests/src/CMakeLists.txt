@@ -83,6 +83,15 @@ set_source_files_properties(
         "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/fp_emulation/include"
 )
 
+# gsu_mbsk_multistream_test.cpp calls gsuFlagsForProblem. Keep rocblaslt/src/include
+# on this file only; that directory's utility.hpp would shadow the clients' one.
+set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/gsu_mbsk_multistream_test.cpp
+    TARGET_DIRECTORY hipblaslt-test
+    PROPERTIES INCLUDE_DIRECTORIES
+        "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/rocroller/include"
+)
+
 if(NOT WIN32)
     target_sources(hipblaslt-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/multi_gpu_gtest.cpp

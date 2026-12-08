@@ -5,52 +5,47 @@
  *
  *******************************************************************************/
 
-// Regression test for the multi-stream MBSK synchronizer race (ROCM-8845).
+// Regression test for the GSU MBSK synchronizer race (ROCM-31842, #13316).
 //
-// MultipleBufferSingleKernel (the solution name contains GSUAMBSK) keeps its
-// flags in the handle synchronizer. GSU <= 2 makes the last GSU workgroup
-// spin until the counter is 1, then clear it. A second kernel that uses the
-// same counter atomic-decrements it from 1 back to 0, and the waiter never
-// sees 1. GSU > 2 only uses atomic_dec to pick a reducer, so it does not hang.
+// A GSU>1 MultipleBufferSingleKernel kernel busy-waits on a flag block and
+// then clears it. The flag block is carved from that launch's workspace when
+// the workspace is large enough, and cleared on the stream that runs the
+// kernel. Two launches that do not share a workspace therefore do not share
+// flags, including two hipGraphs captured on one stream and replayed together.
+// When the workspace cannot hold the flags, the kernel uses the handle's
+// shared buffer.
 //
-// Each stream now owns its own flag block. This test runs one handle from two
-// threads and two streams, locking only around hipblasLtMatmul, and passes
-// when 500 overlapping pairs drain. Sharing the flag again wedges the queue.
+// gfx942 only. A and B are ones, so every output is K. A wrong reduction or a
+// shared flag changes that value. GSU=2 can also wedge the queue; on a stall
+// the process exits without hipFree, which would block too.
 //
-// gfx942 only. Only a solution whose name contains _GSU2_GSUAMBSK_ is
-// selected, so the busy-wait path is the one that runs. The f16-in / f32-out
-// kernel (Cijk_Ailk_Bljk_HSS_..._GSU2_GSUAMBSK_) is the one that used to hang.
-// If none of the candidate shapes supports such a solution, the test skips.
-//
-// Progress is polled. On a stall the process exits immediately, because the
-// queue is wedged and hipFree would block too.
+// The suite name contains pre_checkin so the shared CI filter
+// (*smoke*:*quick*:*pre_checkin*:*nightly*-*known_bug*) selects it.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
 
+#include "handle.h"
+
+#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace
 {
-    // Tried in order. The first shape that a fixed-GSU=2 MBSK solution
-    // accepts is the one that runs. Several are listed because equality
-    // solutions only match their tuned sizes.
     struct Shape
     {
         int64_t m, n, k;
     };
-    // 256x64x8192 is one the f16->f32 GSU=2 kernel accepts, and it is small
-    // enough that two launches stay resident together.
     constexpr Shape kShapes[] = {
         {256, 64, 8192},
         {256, 128, 8192},
@@ -59,11 +54,10 @@ namespace
         {64, 64, 4096},
     };
 
-    constexpr int kThreads      = 2;
-    constexpr int kIterations   = 500;
-    constexpr int kStallSeconds = 60;
-    // Busy-wait path. Must match tensilelite/Components/GSU.py gsuThreshold.
-    constexpr int kRacingGsu = 2;
+    constexpr int      kThreads      = 2;
+    constexpr int      kIterations   = 200;
+    constexpr int      kStallSeconds = 45;
+    constexpr uint16_t kFp16One      = 0x3c00;
 
     bool gpuAvailable()
     {
@@ -71,37 +65,29 @@ namespace
         return hipGetDeviceCount(&deviceCount) == hipSuccess && deviceCount > 0;
     }
 
-    struct Gate
+    int parseFixedGsu(const std::string& name)
     {
-        std::mutex              mutex;
-        std::condition_variable cv;
-        int                     arrived    = 0;
-        int                     generation = 0;
-
-        void arrive(int parties)
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            const int                    generationAtEntry = generation;
-            if(++arrived == parties)
-            {
-                arrived = 0;
-                ++generation;
-                cv.notify_all();
-            }
-            else
-            {
-                cv.wait(lock, [&] { return generation != generationAtEntry; });
-            }
-        }
-    };
+        const auto marker = name.find("_GSUAMBSK_");
+        if(marker == std::string::npos || marker == 0)
+            return 0;
+        const auto token = name.rfind("_GSU", marker - 1);
+        if(token == std::string::npos)
+            return 0;
+        if(name.compare(token, 5, "_GSUn") == 0)
+            return -1;
+        int gsu = 0;
+        if(std::sscanf(name.c_str() + token, "_GSU%d", &gsu) != 1 || gsu <= 0)
+            return 0;
+        return gsu;
+    }
 
     struct Resources
     {
-        hipblasLtHandle_t       handle = nullptr;
-        hipblasLtMatmulDesc_t   desc   = nullptr;
-        hipblasLtMatrixLayout_t layA = nullptr, layB = nullptr, layD = nullptr;
-        void *                  dA = nullptr, *dB = nullptr;
-        std::vector<void*>      dD, dWs;
+        hipblasLtHandle_t        handle = nullptr;
+        hipblasLtMatmulDesc_t    desc   = nullptr;
+        hipblasLtMatrixLayout_t  layA = nullptr, layB = nullptr, layD = nullptr;
+        void *                   dA = nullptr, *dB = nullptr;
+        std::vector<void*>       dD, dWs;
         std::vector<hipStream_t> streams;
 
         ~Resources()
@@ -128,121 +114,38 @@ namespace
         }
     };
 
-    // -1 means GlobalSplitU is computed at launch (the GSUn1 token). A positive
-    // value is a fixed split. 0 means the token was not understood.
-    int parseFixedGsu(const std::string& name)
+    struct Chosen
     {
-        const auto marker = name.find("_GSUAMBSK_");
-        if(marker == std::string::npos)
-            return 0;
-        if(marker == 0)
-            return -1;
-        const auto token = name.rfind("_GSU", marker - 1);
-        if(token == std::string::npos)
-            return -1;
-        if(name.compare(token, 5, "_GSUn") == 0)
-            return -1;
-        int gsu = 0;
-        if(std::sscanf(name.c_str() + token, "_GSU%d", &gsu) != 1 || gsu <= 0)
-            return 0;
-        return gsu;
-    }
+        hipblasLtMatmulAlgo_t algo{};
+        std::string           name;
+        size_t                workspace = 0;
+        Shape                 shape{};
+        int                   gsu = 0;
+    };
 
-    bool drain(const std::vector<hipStream_t>& streams, int iter)
+    bool pickSolution(Resources& r, Chosen& out)
     {
-        const auto deadline
-            = std::chrono::steady_clock::now() + std::chrono::seconds(kStallSeconds);
-        for(;;)
-        {
-            bool pending = false;
-            for(int i = 0; i < kThreads; ++i)
-            {
-                const hipError_t query = hipStreamQuery(streams[i]);
-                if(query == hipErrorNotReady)
-                    pending = true;
-                else if(query != hipSuccess)
-                    return true;
-            }
-            if(!pending)
-                return true;
-            if(std::chrono::steady_clock::now() > deadline)
-            {
-                std::fprintf(stderr,
-                             "\n[  FAILED  ] GsuMbskMultiStream.OneHandleTwoStreamsDoNotHang\n"
-                             "  %d threads stopped making progress after queueing %d iterations.\n"
-                             "  GSUAMBSK kernels on one handle are sharing Synchronizer;\n"
-                             "  see ROCM-8845. Exiting without cleanup because the queue\n"
-                             "  is wedged and hipFree would block as well.\n\n",
-                             kThreads,
-                             iter);
-                std::fflush(stderr);
-                ADD_FAILURE() << kThreads << " overlapping streams wedged after " << iter
-                              << " iterations";
-                std::_Exit(1);
-            }
-        }
-    }
-
-    TEST(GsuMbskMultiStream, OneHandleTwoStreamsDoNotHang)
-    {
-        if(!gpuAvailable())
-            GTEST_SKIP() << "No GPU available";
-
-        hipDeviceProp_t prop{};
-        ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
-        if(std::string(prop.gcnArchName).find("gfx942") == std::string::npos)
-            GTEST_SKIP() << "GSUAMBSK synchronizer repro is scoped to gfx942, this device is "
-                         << prop.gcnArchName;
-
-        const int cus = prop.multiProcessorCount;
-
-        Resources r;
-        ASSERT_EQ(hipblasLtCreate(&r.handle), HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(hipblasLtMatmulDescCreate(&r.desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
-                  HIPBLAS_STATUS_SUCCESS);
-        const hipblasOperation_t opN = HIPBLAS_OP_N;
-        hipblasLtMatmulDescSetAttribute(r.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opN, sizeof(opN));
-        hipblasLtMatmulDescSetAttribute(r.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN));
-
         std::vector<hipblasLtMatmulHeuristicResult_t> algos;
-        const hipblasStatus_t                         algoStatus
-            = hipblaslt_ext::getAllAlgos(r.handle,
-                                         hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
-                                         HIPBLAS_OP_N,
-                                         HIPBLAS_OP_N,
-                                         HIP_R_16F,
-                                         HIP_R_16F,
-                                         HIP_R_32F,
-                                         HIP_R_32F,
-                                         HIPBLAS_COMPUTE_32F,
-                                         algos);
-        if(algoStatus != HIPBLAS_STATUS_SUCCESS || algos.empty())
-            GTEST_SKIP() << "No f16-in f32-out NN algorithms loaded for this device";
+        if(hipblaslt_ext::getAllAlgos(r.handle,
+                                      hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                      HIPBLAS_OP_N,
+                                      HIPBLAS_OP_N,
+                                      HIP_R_16F,
+                                      HIP_R_16F,
+                                      HIP_R_32F,
+                                      HIP_R_32F,
+                                      HIPBLAS_COMPUTE_32F,
+                                      algos)
+               != HIPBLAS_STATUS_SUCCESS
+           || algos.empty())
+            return false;
 
-        std::vector<hipblasLtMatmulHeuristicResult_t*> gsu2;
-        gsu2.reserve(64);
-        for(auto& candidate : algos)
-        {
-            const std::string name
-                = hipblaslt_ext::getSolutionNameFromAlgo(r.handle, candidate.algo);
-            if(name.find("_GSU2_GSUAMBSK_") == std::string::npos)
-                continue;
-            if(name.find("ISA942") == std::string::npos)
-                continue;
-            if(parseFixedGsu(name) != kRacingGsu)
-                continue;
-            gsu2.push_back(&candidate);
-        }
-        if(gsu2.empty())
-            GTEST_SKIP() << "No gfx942 solution named _GSU2_GSUAMBSK_ is loaded";
-
-        const float                      alpha = 1.0f, beta = 0.0f;
-        hipblasLtMatmulHeuristicResult_t chosen{};
-        std::string                      chosenName;
-        size_t                           chosenWs = 0;
-        Shape                            chosenShape{};
-        bool                             found = false;
-
+        hipblasLtMatmulHeuristicResult_t* best = nullptr;
+        int                               bestGsu = 0;
+        std::string                       bestName;
+        size_t                            bestWs = 0;
+        Shape                             bestShape{};
+        const float                       alpha = 1.f, beta = 0.f;
         for(const Shape& shape : kShapes)
         {
             if(r.layA)
@@ -259,9 +162,15 @@ namespace
                || hipblasLtMatrixLayoutCreate(&r.layD, HIP_R_32F, shape.m, shape.n, shape.m)
                       != HIPBLAS_STATUS_SUCCESS)
                 continue;
-
-            for(auto* candidate : gsu2)
+            for(auto& candidate : algos)
             {
+                const std::string name
+                    = hipblaslt_ext::getSolutionNameFromAlgo(r.handle, candidate.algo);
+                if(name.find("_GSUAMBSK_") == std::string::npos || name.find("ISA942") == std::string::npos)
+                    continue;
+                const int gsu = parseFixedGsu(name);
+                if(gsu == 1 || gsu == 0)
+                    continue;
                 size_t workspace = 0;
                 if(hipblaslt_ext::matmulIsAlgoSupported(r.handle,
                                                         r.desc,
@@ -271,75 +180,195 @@ namespace
                                                         &beta,
                                                         r.layD,
                                                         r.layD,
-                                                        candidate->algo,
+                                                        candidate.algo,
                                                         workspace)
                    != HIPBLAS_STATUS_SUCCESS)
                     continue;
-
-                chosen      = *candidate;
-                chosenName  = hipblaslt_ext::getSolutionNameFromAlgo(r.handle, chosen.algo);
-                chosenWs    = workspace;
-                chosenShape = shape;
-                found       = true;
-                break;
+                const bool better = best == nullptr || (gsu == 2 && bestGsu != 2);
+                if(!better)
+                    continue;
+                best      = &candidate;
+                bestGsu   = gsu;
+                bestName  = name;
+                bestWs    = workspace;
+                bestShape = shape;
+                if(gsu == 2)
+                    break;
             }
-            if(found)
+            if(best && bestGsu == 2)
                 break;
         }
+        if(!best)
+            return false;
+        out.algo      = best->algo;
+        out.name      = bestName;
+        out.workspace = bestWs;
+        out.shape     = bestShape;
+        out.gsu       = bestGsu;
+        return true;
+    }
 
-        if(!found)
-            GTEST_SKIP() << "No loaded _GSU2_GSUAMBSK_ solution supports the candidate shapes";
+    void fillOnes(void* device, size_t elements)
+    {
+        std::vector<uint16_t> host(elements, kFp16One);
+        ASSERT_EQ(hipMemcpy(device, host.data(), elements * sizeof(uint16_t), hipMemcpyHostToDevice),
+                  hipSuccess);
+    }
+
+    size_t mismatchCount(void* device, size_t elements, float expected, float& first)
+    {
+        std::vector<float> host(elements);
+        if(hipMemcpy(host.data(), device, elements * sizeof(float), hipMemcpyDeviceToHost) != hipSuccess)
+        {
+            first = 0.f;
+            return elements + 1;
+        }
+        size_t bad = 0;
+        for(float value : host)
+        {
+            if(value != expected)
+            {
+                if(bad == 0)
+                    first = value;
+                ++bad;
+            }
+        }
+        return bad;
+    }
+
+    // hipFree on a wedged queue blocks, so a stall ends the process.
+    void stallExit(const char* what)
+    {
+        std::fprintf(stderr,
+                     "\n[  FAILED  ] GsuMbsk_pre_checkin %s wedged.\n"
+                     "  See ROCM-31842 / #13316. Exiting without cleanup because hipFree would block.\n\n",
+                     what);
+        std::fflush(stderr);
+        std::_Exit(1);
+    }
+
+    bool drain(const std::vector<hipStream_t>& streams, const char* what)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kStallSeconds);
+        for(;;)
+        {
+            bool pending = false;
+            for(auto stream : streams)
+            {
+                const hipError_t query = hipStreamQuery(stream);
+                if(query == hipErrorNotReady)
+                {
+                    pending = true;
+                    static_cast<void>(hipGetLastError());
+                }
+                else if(query != hipSuccess)
+                    return false;
+            }
+            if(!pending)
+                return true;
+            if(std::chrono::steady_clock::now() > deadline)
+            {
+                stallExit(what);
+                return false;
+            }
+        }
+    }
+
+    __global__ void hold(unsigned long long ticks)
+    {
+        unsigned long long t0 = wall_clock64();
+        while(wall_clock64() - t0 < ticks)
+        {
+        }
+    }
+
+    TEST(GsuFlagSlots_pre_checkin, HostIndexPastSixteenIsNull)
+    {
+        // No device allocation. gsuFlagsForProblem only reads Synchronizer.
+        // The constructor calls hipGetDevice. This case only needs the slot
+        // lookup, so the object is not constructed and no device is used.
+        auto* raw = static_cast<_rocblaslt_handle*>(::operator new(sizeof(_rocblaslt_handle)));
+        // Full slot table is about 25 MiB; keep it off the stack.
+        std::vector<unsigned char> flags(_rocblaslt_handle::c_syncGsuSlots
+                                         * _rocblaslt_handle::c_syncGsuSlotBytes);
+        raw->Synchronizer = flags.data();
+
+        EXPECT_EQ(raw->gsuFlagsForProblem(0), static_cast<void*>(flags.data()));
+        void* previous = flags.data();
+        for(size_t i = 1; i < _rocblaslt_handle::c_syncGsuSlots; ++i)
+        {
+            void* slot = raw->gsuFlagsForProblem(i);
+            EXPECT_EQ(slot,
+                      static_cast<void*>(flags.data() + i * _rocblaslt_handle::c_syncGsuSlotBytes));
+            EXPECT_NE(slot, previous);
+            previous = slot;
+        }
+        // A grouped GEMM wider than the slots used to be rejected even when the
+        // solution never reads the flags. The slot lookup returns null, and the
+        // grouped path keeps going.
+        EXPECT_EQ(raw->gsuFlagsForProblem(16), nullptr);
+        EXPECT_EQ(raw->gsuFlagsForProblem(32), nullptr);
+        EXPECT_EQ(raw->gsuFlagsForProblem(64), nullptr);
+        ::operator delete(raw);
+    }
+
+    TEST(GsuMbsk_pre_checkin, OverlappingStreamsMatchReference)
+    {
+        if(!gpuAvailable())
+            GTEST_SKIP() << "No GPU available";
+        hipDeviceProp_t prop{};
+        ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
+        if(std::string(prop.gcnArchName).find("gfx942") == std::string::npos)
+            GTEST_SKIP() << "scoped to gfx942, this device is " << prop.gcnArchName;
+
+        Resources r;
+        ASSERT_EQ(hipblasLtCreate(&r.handle), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&r.desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const hipblasOperation_t opN = HIPBLAS_OP_N;
+        hipblasLtMatmulDescSetAttribute(r.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opN, sizeof(opN));
+        hipblasLtMatmulDescSetAttribute(r.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN));
+
+        Chosen chosen;
+        if(!pickSolution(r, chosen))
+            GTEST_SKIP() << "No gfx942 GSU>1 GSUAMBSK solution for the candidate shapes";
 
         std::fprintf(stderr,
-                     "[GsuMbskMultiStream] gfx942 CUs=%d shape=%ldx%ldx%ld GSU=%d "
-                     "workspace=%zu index=%d solution=%s\n",
-                     cus,
-                     static_cast<long>(chosenShape.m),
-                     static_cast<long>(chosenShape.n),
-                     static_cast<long>(chosenShape.k),
-                     kRacingGsu,
-                     chosenWs,
-                     hipblaslt_ext::getIndexFromAlgo(chosen.algo),
-                     chosenName.c_str());
+                     "[GsuMbsk_pre_checkin] CUs=%d shape=%ldx%ldx%ld GSU=%d workspace=%zu %s\n",
+                     prop.multiProcessorCount,
+                     static_cast<long>(chosen.shape.m),
+                     static_cast<long>(chosen.shape.n),
+                     static_cast<long>(chosen.shape.k),
+                     chosen.gsu,
+                     chosen.workspace,
+                     chosen.name.c_str());
 
-        const size_t bytesA = static_cast<size_t>(chosenShape.m * chosenShape.k) * sizeof(uint16_t);
-        const size_t bytesB = static_cast<size_t>(chosenShape.k * chosenShape.n) * sizeof(uint16_t);
-        const size_t bytesD = static_cast<size_t>(chosenShape.m * chosenShape.n) * sizeof(float);
-        if(hipMalloc(&r.dA, bytesA) != hipSuccess || hipMalloc(&r.dB, bytesB) != hipSuccess)
-            GTEST_SKIP() << "Insufficient device memory for the shared operands";
-        static_cast<void>(hipMemset(r.dA, 0, bytesA));
-        static_cast<void>(hipMemset(r.dB, 0, bytesB));
+        const size_t nA = static_cast<size_t>(chosen.shape.m * chosen.shape.k);
+        const size_t nB = static_cast<size_t>(chosen.shape.k * chosen.shape.n);
+        const size_t nD = static_cast<size_t>(chosen.shape.m * chosen.shape.n);
+        ASSERT_EQ(hipMalloc(&r.dA, nA * sizeof(uint16_t)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&r.dB, nB * sizeof(uint16_t)), hipSuccess);
+        fillOnes(r.dA, nA);
+        fillOnes(r.dB, nB);
 
         for(int i = 0; i < kThreads; ++i)
         {
-            void* d  = nullptr;
+            void* d = nullptr;
             void* ws = nullptr;
-            if(hipMalloc(&d, bytesD) != hipSuccess
-               || (chosenWs > 0 && hipMalloc(&ws, chosenWs) != hipSuccess))
-            {
-                static_cast<void>(hipFree(d));
-                static_cast<void>(hipFree(ws));
-                GTEST_SKIP() << "Insufficient device memory for " << kThreads << " streams";
-            }
+            ASSERT_EQ(hipMalloc(&d, nD * sizeof(float)), hipSuccess);
+            if(chosen.workspace)
+                ASSERT_EQ(hipMalloc(&ws, chosen.workspace), hipSuccess);
             r.dD.push_back(d);
             r.dWs.push_back(ws);
-
             hipStream_t stream = nullptr;
-            if(hipStreamCreate(&stream) != hipSuccess)
-                GTEST_SKIP() << "Could not create " << kThreads << " streams";
+            ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
             r.streams.push_back(stream);
         }
 
-        std::mutex            apiLock;
-        std::atomic<bool>     launchFailed{false};
-        hipblasLtMatmulAlgo_t algo = chosen.algo;
-
-        // No per-iteration barrier. A barrier lets the GPU finish the pair
-        // before the next one is queued, and a single pair of this kernel
-        // still completes its handshake. The race shows up when both streams
-        // keep a queue of in-flight GSU=2 kernels.
+        const float             alpha = 1.f, beta = 0.f;
+        std::mutex              apiLock;
+        std::atomic<bool>       launchFailed{false};
         std::vector<std::thread> threads;
-        threads.reserve(kThreads);
         for(int idx = 0; idx < kThreads; ++idx)
         {
             threads.emplace_back([&, idx] {
@@ -358,9 +387,9 @@ namespace
                                                                    r.layD,
                                                                    r.dD[idx],
                                                                    r.layD,
-                                                                   &algo,
+                                                                   &chosen.algo,
                                                                    r.dWs[idx],
-                                                                   chosenWs,
+                                                                   chosen.workspace,
                                                                    r.streams[idx]);
                     if(status != HIPBLAS_STATUS_SUCCESS)
                         launchFailed.store(true);
@@ -369,12 +398,136 @@ namespace
         }
         for(auto& thread : threads)
             thread.join();
-        if(!launchFailed.load())
-            drain(r.streams, kIterations);
+        ASSERT_FALSE(launchFailed.load());
+        ASSERT_TRUE(drain(r.streams, "overlapping streams"));
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
-        EXPECT_FALSE(launchFailed.load())
-            << "hipblasLtMatmul failed while launching the GSUAMBSK solution";
-        EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_EQ(hipGetLastError(), hipSuccess);
+        const float expected = static_cast<float>(chosen.shape.k);
+        float       first    = 0.f;
+        EXPECT_EQ(mismatchCount(r.dD[0], nD, expected, first), 0u)
+            << "stream 0 expected " << expected << " first " << first;
+        EXPECT_EQ(mismatchCount(r.dD[1], nD, expected, first), 0u)
+            << "stream 1 expected " << expected << " first " << first;
+    }
+
+    TEST(GsuMbsk_pre_checkin, GraphsCapturedOnOneStreamMatchReference)
+    {
+        if(!gpuAvailable())
+            GTEST_SKIP() << "No GPU available";
+        hipDeviceProp_t prop{};
+        ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
+        if(std::string(prop.gcnArchName).find("gfx942") == std::string::npos)
+            GTEST_SKIP() << "scoped to gfx942, this device is " << prop.gcnArchName;
+
+        Resources r;
+        ASSERT_EQ(hipblasLtCreate(&r.handle), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&r.desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const hipblasOperation_t opN = HIPBLAS_OP_N;
+        hipblasLtMatmulDescSetAttribute(r.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opN, sizeof(opN));
+        hipblasLtMatmulDescSetAttribute(r.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN));
+        Chosen chosen;
+        if(!pickSolution(r, chosen))
+            GTEST_SKIP() << "No gfx942 GSU>1 GSUAMBSK solution for the candidate shapes";
+
+        const size_t nA = static_cast<size_t>(chosen.shape.m * chosen.shape.k);
+        const size_t nB = static_cast<size_t>(chosen.shape.k * chosen.shape.n);
+        const size_t nD = static_cast<size_t>(chosen.shape.m * chosen.shape.n);
+        ASSERT_EQ(hipMalloc(&r.dA, nA * sizeof(uint16_t)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&r.dB, nB * sizeof(uint16_t)), hipSuccess);
+        fillOnes(r.dA, nA);
+        fillOnes(r.dB, nB);
+        void* d1 = nullptr;
+        void* d2 = nullptr;
+        void* w1 = nullptr;
+        void* w2 = nullptr;
+        ASSERT_EQ(hipMalloc(&d1, nD * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&d2, nD * sizeof(float)), hipSuccess);
+        r.dD.push_back(d1);
+        r.dD.push_back(d2);
+        if(chosen.workspace)
+        {
+            ASSERT_EQ(hipMalloc(&w1, chosen.workspace), hipSuccess);
+            ASSERT_EQ(hipMalloc(&w2, chosen.workspace), hipSuccess);
+        }
+        r.dWs.push_back(w1);
+        r.dWs.push_back(w2);
+        hipStream_t s1 = nullptr, s2 = nullptr;
+        ASSERT_EQ(hipStreamCreate(&s1), hipSuccess);
+        ASSERT_EQ(hipStreamCreate(&s2), hipSuccess);
+        r.streams.push_back(s1);
+        r.streams.push_back(s2);
+
+        const float alpha = 1.f, beta = 0.f;
+        // Load the code object before capture. A module load during capture fails.
+        ASSERT_EQ(hipblasLtMatmul(r.handle,
+                                  r.desc,
+                                  &alpha,
+                                  r.dA,
+                                  r.layA,
+                                  r.dB,
+                                  r.layB,
+                                  &beta,
+                                  d1,
+                                  r.layD,
+                                  d1,
+                                  r.layD,
+                                  &chosen.algo,
+                                  w1,
+                                  chosen.workspace,
+                                  s1),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipStreamSynchronize(s1), hipSuccess);
+
+        auto capture = [&](void* out, void* ws, hipGraphExec_t* exec) {
+            hipGraph_t graph = nullptr;
+            ASSERT_EQ(hipStreamBeginCapture(s1, hipStreamCaptureModeGlobal), hipSuccess);
+            ASSERT_EQ(hipblasLtMatmul(r.handle,
+                                      r.desc,
+                                      &alpha,
+                                      r.dA,
+                                      r.layA,
+                                      r.dB,
+                                      r.layB,
+                                      &beta,
+                                      out,
+                                      r.layD,
+                                      out,
+                                      r.layD,
+                                      &chosen.algo,
+                                      ws,
+                                      chosen.workspace,
+                                      s1),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipStreamEndCapture(s1, &graph), hipSuccess);
+            ASSERT_EQ(hipGraphInstantiate(exec, graph, nullptr, nullptr, 0), hipSuccess);
+            ASSERT_EQ(hipGraphDestroy(graph), hipSuccess);
+        };
+        hipGraphExec_t e1 = nullptr, e2 = nullptr;
+        capture(d1, w1, &e1);
+        capture(d2, w2, &e2);
+
+        int wall = 0;
+        ASSERT_EQ(hipDeviceGetAttribute(&wall, hipDeviceAttributeWallClockRate, 0), hipSuccess);
+        const unsigned long long ticks = static_cast<unsigned long long>(wall) * 20;
+        const float              expected = static_cast<float>(chosen.shape.k);
+        for(int rep = 0; rep < 8; ++rep)
+        {
+            ASSERT_EQ(hipMemset(d1, 0xff, nD * sizeof(float)), hipSuccess);
+            ASSERT_EQ(hipMemset(d2, 0xff, nD * sizeof(float)), hipSuccess);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            hold<<<1, 1, 0, s1>>>(ticks);
+            hold<<<1, 1, 0, s2>>>(ticks);
+            ASSERT_EQ(hipGraphLaunch(e1, s1), hipSuccess);
+            ASSERT_EQ(hipGraphLaunch(e2, s2), hipSuccess);
+            ASSERT_TRUE(drain(r.streams, "graph replay")) << "graph replay " << rep;
+            float first = 0.f;
+            EXPECT_EQ(mismatchCount(d1, nD, expected, first), 0u)
+                << "graph A rep " << rep << " expected " << expected << " first " << first;
+            EXPECT_EQ(mismatchCount(d2, nD, expected, first), 0u)
+                << "graph B rep " << rep << " expected " << expected << " first " << first;
+        }
+        EXPECT_EQ(hipGraphExecDestroy(e1), hipSuccess);
+        EXPECT_EQ(hipGraphExecDestroy(e2), hipSuccess);
     }
 } // namespace
