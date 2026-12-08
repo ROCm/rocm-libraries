@@ -4,9 +4,10 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 
+#include <string>
+
 #include <roc/hostnumerics/scalar_storage.hpp>
 #include <roc/hostnumerics/scalar_type.hpp>
-#include <string>
 
 #include "bindings.hpp"
 

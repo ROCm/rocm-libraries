@@ -12,12 +12,13 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "bindings.hpp"
 
