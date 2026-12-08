@@ -356,7 +356,8 @@ hipblasLtMatmulHeuristicResult_t findMxAlgorithm(const HipdnnEnginePluginHandle&
 // hipblasLtMatmulAlgoGetHeuristic finds an algorithm for `params`, the #14286 guard
 // accepts its kernel, and both scales can be prepared in the format that kernel
 // reads. Throws HipdnnPluginException when one fails.
-void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams& params)
+MxResolvedPlanConfig checkMxKernel(const HipdnnEnginePluginHandle& handle,
+                                   const MxMatmulParams& params)
 {
     const auto algorithm = findMxAlgorithm(handle, params);
     const auto scaleFormat = scaleFormatForKernel(handle, algorithm.algo, params.scaleFormat());
@@ -369,6 +370,7 @@ void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams&
                           params.aScale().kBlocks,
                           params.bScale().mn,
                           params.bScale().kBlocks);
+    return {scaleFormat, algorithm, params.aScale(), params.bScale()};
 }
 
 } // namespace
@@ -505,7 +507,7 @@ void MxMatmulPlan::execute(const HipdnnEnginePluginHandle& handle,
                                                handle.getStream()));
 }
 
-MxScaleFormat resolveMxPlanScaleFormat(
+MxResolvedPlanConfig resolveMxPlanScaleFormat(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrB,
@@ -517,9 +519,8 @@ MxScaleFormat resolveMxPlanScaleFormat(
 {
     try
     {
-        checkMxKernel(handle,
-                      MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat));
-        return scaleFormat;
+        return checkMxKernel(
+            handle, MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat));
     }
     catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
     {
@@ -529,10 +530,9 @@ MxScaleFormat resolveMxPlanScaleFormat(
         }
         HIPDNN_PLUGIN_LOG_INFO("MX matmul: no usable Tensile kernel (" << e.what()
                                                                        << "); using rocRoller");
-        checkMxKernel(
+        return checkMxKernel(
             handle,
             MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, MxScaleFormat::NATURAL));
-        return MxScaleFormat::NATURAL;
     }
 }
 
@@ -548,10 +548,10 @@ std::unique_ptr<MxMatmulPlan> createMxMatmulPlan(
 {
     // The plan is built outside resolveMxPlanScaleFormat()'s fallback, so a relayout
     // compile failure propagates.
-    const auto planScaleFormat
+    const auto resolved
         = resolveMxPlanScaleFormat(handle, deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat);
     return std::make_unique<MxMatmulPlan>(
-        handle, MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, planScaleFormat));
+        handle, MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, resolved.scaleFormat));
 }
 
 } // namespace hipblaslt_plugin
