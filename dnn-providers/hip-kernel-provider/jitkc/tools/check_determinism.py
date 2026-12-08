@@ -132,7 +132,7 @@ def child(build, jobs_file, out_file, reverse):
             "init_s": t_init,
             "first": order[0][0],
         },
-        open(out_file, "w"),
+        open(out_file, "w", newline="\n"),
     )
 
 
@@ -167,7 +167,7 @@ def run(build, paths, targets, nvar, first=None, tag="jitkc-det-"):
     jobs = job_list(api, ctx, paths, targets, nvar, first)
     tmp = tempfile.mkdtemp(prefix=tag)
     jf = os.path.join(tmp, "jobs.json")
-    json.dump(jobs, open(jf, "w"))
+    json.dump(jobs, open(jf, "w", newline="\n"))
     print(
         "%d jobs (%d descriptors x targets %s x default + up to %d variants)"
         % (len(jobs), len(paths), ",".join(targets), nvar)
@@ -226,7 +226,8 @@ def run(build, paths, targets, nvar, first=None, tag="jitkc-det-"):
     for t, r in (("A", r1), ("D", r4)):
         latency(t, r, targets)
     json.dump(
-        {"a": r1, "b": r2, "c": r3, "d": r4}, open(os.path.join(tmp, "all.json"), "w")
+        {"a": r1, "b": r2, "c": r3, "d": r4},
+        open(os.path.join(tmp, "all.json"), "w", newline="\n"),
     )
     return bad, api, ctx, tmp
 

@@ -113,7 +113,7 @@ def main():
                 {"aa": {"knobs": {}}}, **{n: {"knobs": v} for n, v in variants.items()}
             ),
         }
-        with open(os.path.join(OUT, "cat_%s.json" % cls), "w") as f:
+        with open(os.path.join(OUT, "cat_%s.json" % cls), "w", newline="\n") as f:
             json.dump(spec, f, indent=1)
             f.write("\n")
     for fn, rws in (("tuning.json", TUNING), ("heldout.json", HELDOUT)):
@@ -128,7 +128,7 @@ def main():
             "shapes": shapes,
             "variants": {"aa": {"knobs": {}}},
         }
-        with open(os.path.join(OUT, fn), "w") as f:
+        with open(os.path.join(OUT, fn), "w", newline="\n") as f:
             json.dump(spec, f, indent=1)
             f.write("\n")
 
@@ -150,7 +150,7 @@ def main():
             "shapes": shapes,
             "variants": {"final": {"knobs": {}}},
         }
-        with open(os.path.join(OUT, fn), "w") as f:
+        with open(os.path.join(OUT, fn), "w", newline="\n") as f:
             json.dump(spec, f, indent=1)
             f.write("\n")
 

@@ -173,8 +173,8 @@ bad = os.path.join(tmp, "badpin")
 os.makedirs(bad)
 dj = json.load(open(DESC))
 dj["std"] = "v1"
-json.dump(dj, open(os.path.join(bad, "lang.jitkcd.json"), "w"))
-open(os.path.join(bad, "lang.jitkc"), "w").write(
+json.dump(dj, open(os.path.join(bad, "lang.jitkcd.json"), "w", newline="\n"))
+open(os.path.join(bad, "lang.jitkc"), "w", newline="\n").write(
     open(os.path.join(HERE, "lang.jitkc")).read()
 )
 j, _ = jitkc(

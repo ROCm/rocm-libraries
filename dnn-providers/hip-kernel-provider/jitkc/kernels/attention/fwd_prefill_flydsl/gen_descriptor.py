@@ -421,5 +421,5 @@ if "--check" in sys.argv[1:]:
         sys.exit(1)
     print(f"{OUT.name} matches gen_descriptor.py")
 else:
-    OUT.write_text(TEXT)
+    OUT.write_text(TEXT, newline="\n")
     print(OUT, len(PARAMS), "params")

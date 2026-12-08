@@ -1077,7 +1077,11 @@ class Plan:
             "seed": self.a.seed,
             "check": self.a.check,
         }
-        json.dump(_jsonable(args), open(os.path.join(d, "args.json"), "w"), indent=1)
+        json.dump(
+            _jsonable(args),
+            open(os.path.join(d, "args.json"), "w", newline="\n"),
+            indent=1,
+        )
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         name = os.path.basename(self.a.descriptor)
         cmd = [
@@ -1098,7 +1102,9 @@ class Plan:
         ]
         if args["fusion"]:
             json.dump(
-                args["fusion"], open(os.path.join(d, "fusion.json"), "w"), indent=1
+                args["fusion"],
+                open(os.path.join(d, "fusion.json"), "w", newline="\n"),
+                indent=1,
             )
             cmd += ["--fusion", "@$HERE/fusion.json"]
         # Where this run found jitkc, as defaults the caller overrides (a later --build in "$@" wins): its build
@@ -1117,7 +1123,7 @@ class Plan:
             for k in located
             if os.environ.get(k)
         )
-        open(os.path.join(d, "repro.sh"), "w").write(
+        open(os.path.join(d, "repro.sh"), "w", newline="\n").write(
             "#!/bin/sh\n"
             "# jitkc-tools run reproducer: the Python that wrote it (JITKC_PYTHON overrides it; python3 when it is\n"
             "# gone), the build and jitkc locations this run used (each overridable; or pass --build DIR)\n"

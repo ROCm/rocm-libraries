@@ -478,12 +478,14 @@ def check_modules(build, tmp, check, expect):
     k2 = mod("ok", "gfx1151", desc=d).get("key")
     # A comment or layout edit keeps the key (the key hashes the module's token stream);
     # a code edit changes it.
-    with open(os.path.join(work, "modules", "diagmod", "good.lua"), "a") as f:
+    with open(
+        os.path.join(work, "modules", "diagmod", "good.lua"), "a", newline="\n"
+    ) as f:
         f.write("-- edited\n\n   \n--[[ a long\ncomment ]]\n")
     kc = mod("ok", "gfx1151", desc=d).get("key")
     gp = os.path.join(work, "modules", "diagmod", "good.lua")
     text = open(gp).read()
-    with open(gp, "w") as f:
+    with open(gp, "w", newline="\n") as f:
         f.write("local _edited = 1\n" + text)
     k3 = mod("ok", "gfx1151", desc=d).get("key")
     check("modules: key stable", k1 is not None and k1 == k2, "%s %s" % (k1, k2))
@@ -501,7 +503,7 @@ def check_modules(build, tmp, check, expect):
     dj = json.load(open(d))
     del dj["module_paths"]
     d2 = os.path.join(work, "mod_ctx.jitkcd.json")
-    json.dump(dj, open(d2, "w"))
+    json.dump(dj, open(d2, "w", newline="\n"))
     expect(
         "modules: no root -> not found",
         mod("ok", "gfx1151", desc=d2),
@@ -518,11 +520,11 @@ def check_modules(build, tmp, check, expect):
     shutil.copytree(os.path.join(ROOT, "std"), std2)
     j = mod("wmma", "gfx1151", "--std-dir", std2)
     k4 = j.get("key")
-    with open(os.path.join(std2, "wmma.lua"), "a") as f:
+    with open(os.path.join(std2, "wmma.lua"), "a", newline="\n") as f:
         f.write("-- edited\n")
     k4c = mod("wmma", "gfx1151", "--std-dir", std2).get("key")
     text = open(os.path.join(std2, "wmma.lua")).read()
-    with open(os.path.join(std2, "wmma.lua"), "w") as f:
+    with open(os.path.join(std2, "wmma.lua"), "w", newline="\n") as f:
         f.write("local _edited = 1\n" + text)
     k5 = mod("wmma", "gfx1151", "--std-dir", std2).get("key")
     check(
@@ -536,7 +538,7 @@ def check_modules(build, tmp, check, expect):
         "%s %s" % (k4, k5),
     )
     # The std version is part of the key and must match the descriptor's pin.
-    with open(os.path.join(std2, "VERSION"), "w") as f:
+    with open(os.path.join(std2, "VERSION"), "w", newline="\n") as f:
         f.write("1.99.0\n")
     k6 = mod("wmma", "gfx1151", "--std-dir", std2).get("key")
     check(
@@ -544,13 +546,13 @@ def check_modules(build, tmp, check, expect):
         k6 is not None and k6 != k5,
         "%s %s" % (k5, k6),
     )
-    with open(os.path.join(std2, "VERSION"), "w") as f:
+    with open(os.path.join(std2, "VERSION"), "w", newline="\n") as f:
         f.write("2.0.0\n")
     pinned = os.path.join(tmp, "pin2")
     shutil.copytree(HERE, pinned, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     pj = json.load(open(os.path.join(pinned, "mod.jitkcd.json")))
     pj["std"] = "1"
-    json.dump(pj, open(os.path.join(pinned, "mod.jitkcd.json"), "w"))
+    json.dump(pj, open(os.path.join(pinned, "mod.jitkcd.json"), "w", newline="\n"))
     expect(
         "modules: std pin mismatch declines",
         mod(
@@ -590,7 +592,7 @@ def check_hipdnn_notes(build, tmp, rms, check, expect):
         p = os.path.join(d, os.path.basename(rms))
         desc = json.load(open(p))
         desc["hipdnn"].update(notes)
-        json.dump(desc, open(p, "w"), indent=2)
+        json.dump(desc, open(p, "w", newline="\n"), indent=2)
         return jitkc(build, "hipdnn", p, "-o", os.path.join(d, "out"))[0], d
 
     j, _ = jitkc(build, "hipdnn", rms, "-o", os.path.join(tmp, "notes_none"))
@@ -694,7 +696,7 @@ def check_hipdnn_bundle(build, tmp, check):
             os.path.isfile(os.path.join(out, "jitkc_modules", "digests.json")),
         )
         if files:
-            with open(files[0], "a") as f:
+            with open(files[0], "a", newline="\n") as f:
                 f.write("-- edited bundle copy\n")
         r2, p2 = key(copy, "edited")
         check(
@@ -719,7 +721,7 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
         desc = json.loads(pristine)
         if auxiliaries is not None:
             desc["hipdnn"]["auxiliaries"] = auxiliaries
-        json.dump(desc, open(main_desc, "w"), indent=2)
+        json.dump(desc, open(main_desc, "w", newline="\n"), indent=2)
         return jitkc(build, "hipdnn", main_desc, "-o", os.path.join(base, out))[0]
 
     aux_path = "../gemm_blocks/gemm_blocks.jitkcd.json"
@@ -813,7 +815,7 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
         None,
         "this descriptor's name",
     )
-    open(main_desc, "w").write(pristine)
+    open(main_desc, "w", newline="\n").write(pristine)
 
 
 def check_language(build, tmp, check, expect):

@@ -192,7 +192,7 @@ def main():
             ).stdout.strip()
         except OSError:
             sha = ""
-        with open(a.record, "a") as f:
+        with open(a.record, "a", newline="\n") as f:
             f.write(
                 json.dumps(
                     {

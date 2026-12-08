@@ -411,7 +411,7 @@ def check_packer_schema(build, W):
     kp = os.path.join(bad, "vadd.kdp.json")
     k = load(kp)
     k.pop("arch", None)
-    json.dump(k, open(kp, "w"), indent=1)
+    json.dump(k, open(kp, "w", newline="\n"), indent=1)
     try:
         load_tree("vaddjit", bad)
         fail("the packer accepted a KDP without arch")
@@ -426,7 +426,9 @@ def check_jit_only_options(W, K, cmake_gen):
     for case, extra in (("verify", "VERIFY"), ("fields", "ARTIFACT_FIELDS OFF")):
         src = os.path.join(W, "jit_options", case)
         os.makedirs(src, exist_ok=True)
-        with open(os.path.join(src, "CMakeLists.txt"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(src, "CMakeLists.txt"), "w", encoding="utf-8", newline="\n"
+        ) as f:
             f.write(
                 "cmake_minimum_required(VERSION 3.25)\n"
                 "project(jit_options LANGUAGES NONE)\n"
@@ -521,7 +523,7 @@ def check_verify(jitkc, build, K, W):
     kdp = load(kp)
     meta = kdp["kernelDescriptors"][0]["metadata"]
     meta["block"] = 64 if meta["block"] != 64 else 128
-    with open(kp, "w", encoding="utf-8") as f:
+    with open(kp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(kdp, f, indent=2)
     expect_fail("metadata not a subset", d, m, "is not in jitkc_artifact knobs")
 
@@ -552,7 +554,7 @@ def check_verify(jitkc, build, K, W):
     copy["id"] = "00000000-0000-4000-8000-000000000001"
     copy["name"] = copy["name"] + ".copy"
     kdp["kernelDescriptors"].append(copy)
-    with open(kp, "w", encoding="utf-8") as f:
+    with open(kp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(kdp, f, indent=2)
     expect_fail("duplicate metadata tuple", d, m, "duplicates the metadata tuple")
 
@@ -645,7 +647,7 @@ def check_emit_knobs(jitkc, K, W):
         kp = os.path.join(d, "vadd.kdp.json")
         kdp = load(kp)
         edit(kdp["kernelDescriptors"][0])
-        with open(kp, "w", encoding="utf-8") as f:
+        with open(kp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(kdp, f, indent=2)
         rc, j = jitkc_json(
             jitkc, "hipdnn", desc, "-o", d, *layout, "--verify-only", "--manifest", m
@@ -699,7 +701,7 @@ def check_catalog_filter(jitkc, K, W):
     if rc != 0:
         fail("catalog filter: unfiltered hipdnn: %s" % json.dumps(full)[:400])
     d["hipdnn"]["catalog"] = entries
-    with open(desc, "w", encoding="utf-8") as f:
+    with open(desc, "w", encoding="utf-8", newline="\n") as f:
         json.dump(d, f, indent=2)
     rc, kept = jitkc_json(
         jitkc, "hipdnn", desc, "-o", os.path.join(F, "kept"), "--arch", "gfx1151"
@@ -756,10 +758,10 @@ def check_rejections(jitkc, K, W):
         p = os.path.join(d, kernel + ".jitkcd.json")
         desc = load(p)
         edit(desc)
-        with open(p, "w", encoding="utf-8") as f:
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
             json.dump(desc, f, indent=2)
         for name, content in (extra or {}).items():
-            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+            with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
                 json.dump(content, f, indent=2)
         return p
 
@@ -923,13 +925,15 @@ def setup_vaddcat(K):
     desc["hipdnn"]["engine"] = "test:vaddcat"
     desc["catalog"] = "vadd.catalog.json"
     desc["module_paths"] = ["modules"]
-    with open(p, "w", encoding="utf-8") as f:
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
         json.dump(desc, f, indent=2)
     rows = [
         {"name": "vadd.f32", "priority": 1, "knobs": {"dtype": "f32", "block": 256}},
         {"name": "vadd.f16", "priority": 2, "knobs": {"dtype": "f16", "block": 256}},
     ]
-    with open(os.path.join(d, "vadd.catalog.json"), "w", encoding="utf-8") as f:
+    with open(
+        os.path.join(d, "vadd.catalog.json"), "w", encoding="utf-8", newline="\n"
+    ) as f:
         json.dump({"archs": {"gfx1151": rows}}, f, indent=2)
     os.makedirs(os.path.join(d, "modules", "aotmod"))
     with open(os.path.join(d, "modules", "aotmod", "extra.lua"), "w", newline="") as f:
@@ -967,7 +971,7 @@ def check_depfile_coverage(ninja, build, K):
     def edit_json(path, change):
         doc = load(path)
         change(doc)
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(doc, f, indent=2)
 
     def append_comment(path):
@@ -1038,7 +1042,7 @@ def check_stale_objects(ninja, build, K):
     block = next(k for k in desc["knobs"] if k["name"] == "block")
     block["values"] = [v for v in block["values"] if v != 256]
     block["default"] = 128
-    with open(p, "w", encoding="utf-8") as f:
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
         json.dump(desc, f, indent=2)
     edit_after_build(p, build)
     out = run(ninja + [build])
@@ -1105,12 +1109,12 @@ def main():
             for s in ("graph_match", "kernel_match", "score", "dispatch")
         }
     }
-    json.dump(d, open(va, "w"), indent=2)
+    json.dump(d, open(va, "w", newline="\n"), indent=2)
     setup_vaddcat(K)
     set_mtime_tree(K, OLD)
 
     wrapper = os.path.join(W, "jitkc-wrapper.py")
-    open(wrapper, "w").write(WRAPPER.format(w=W, jitkc=jitkc))
+    open(wrapper, "w", newline="\n").write(WRAPPER.format(w=W, jitkc=jitkc))
     os.chmod(wrapper, 0o755)
     os.utime(wrapper, (OLD, OLD))  # a rule input too (the JITKC path)
     wrapper_cmd = wrapper
@@ -1118,7 +1122,9 @@ def main():
         os.name == "nt"
     ):  # a build rule runs a program: give Windows one that runs the wrapper under this Python
         wrapper_cmd = os.path.join(W, "jitkc-wrapper.cmd")
-        open(wrapper_cmd, "w").write('@"%s" "%s" %%*\r\n' % (sys.executable, wrapper))
+        open(wrapper_cmd, "w", newline="\n").write(
+            '@"%s" "%s" %%*\r\n' % (sys.executable, wrapper)
+        )
         os.utime(wrapper_cmd, (OLD, OLD))
 
     ninja = [a.ninja, "-C"]
@@ -1154,7 +1160,7 @@ def main():
     rms_k = os.path.join(K, "rownorm", "rownorm.jitkc")
     edit_after_build(rms_k, build)
     trigger = os.path.join(W, "edit-during-run")
-    open(trigger, "w").write(rms_desc + "\n" + rms_k + "\n")
+    open(trigger, "w", newline="\n").write(rms_desc + "\n" + rms_k + "\n")
     out = run(ninja + [build])
     print("\n".join(l for l in out.splitlines() if "jitkc AOT" in l))
     if "AOT: rownorm" not in out:

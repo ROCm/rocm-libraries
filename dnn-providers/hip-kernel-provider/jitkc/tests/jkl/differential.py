@@ -175,7 +175,7 @@ def compare(tmp):
                     if line.startswith("-- @@ "):
                         if name:
                             sp = os.path.join(tmp, name + ".lua")
-                            open(sp, "w").write("\n".join(body) + "\n")
+                            open(sp, "w", newline="\n").write("\n".join(body) + "\n")
                             cases.append(
                                 (
                                     "cases/" + name,
@@ -206,9 +206,9 @@ def compare(tmp):
             kname = os.path.basename(kname) or "k.jitkc"
             d = os.path.join(tmp, f[:-5])
             os.makedirs(d, exist_ok=True)
-            open(os.path.join(d, kname), "w").write(c["kernel"])
+            open(os.path.join(d, kname), "w", newline="\n").write(c["kernel"])
             desc["kernel"] = kname
-            json.dump(desc, open(os.path.join(d, "d.jitkcd.json"), "w"))
+            json.dump(desc, open(os.path.join(d, "d.jitkcd.json"), "w", newline="\n"))
             t = c["target"].split(":")[0] if c.get("target") else "gfx1151"
             cases.append(
                 (
@@ -244,7 +244,7 @@ def compare(tmp):
             out = {
                 c[0]: oo for c, _, oo in ex.map(one, cases) if c[0].startswith("cases/")
             }
-        with open(a.write_expected, "w") as fo:
+        with open(a.write_expected, "w", newline="\n") as fo:
             json.dump(out, fo, indent=0, sort_keys=True)
             fo.write("\n")
         print("wrote %d outputs to %s" % (len(out), a.write_expected))

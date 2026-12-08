@@ -1640,7 +1640,7 @@ def run_api_case(api, ctx, name):
 
             t = tempfile.mkdtemp(prefix="jitkc-robust-")
             p = os.path.join(t, "z.jitkcd.json")
-            open(p, "w").write(
+            open(p, "w", newline="\n").write(
                 json.dumps(
                     {
                         "schema": "jitkc.descriptor/v0",
@@ -2074,7 +2074,7 @@ def run_matrix(a, va, items):
     if a.matrix_json:
         json.dump(
             {"targets": MATRIX_TARGETS, "rows": table},
-            open(a.matrix_json, "w"),
+            open(a.matrix_json, "w", newline="\n"),
             indent=1,
         )
     print(
@@ -2209,7 +2209,7 @@ def main():
                 path = os.path.join(a.out, "%s-%s.json" % (cls, case["id"]))
                 c2 = dict(case)
                 c2["result"] = {"class": cls, "msg": msg, "stderr": err[-20:]}
-                json.dump(c2, open(path, "w"), indent=1)
+                json.dump(c2, open(path, "w", newline="\n"), indent=1)
                 print(
                     "[%6.0fs] %-8s case %s (%s): %s\n          %s"
                     % (

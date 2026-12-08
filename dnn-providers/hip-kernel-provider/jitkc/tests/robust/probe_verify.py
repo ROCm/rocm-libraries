@@ -34,7 +34,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="jitkc-probe-verify-")
     desc = os.path.join(tmp, "vadd.jitkcd.json")
     src = open(os.path.join(ROOT, "tests/kernels/vadd/vadd.jitkc")).read()
-    open(desc, "w").write(
+    open(desc, "w", newline="\n").write(
         open(os.path.join(ROOT, "tests/kernels/vadd/vadd.jitkcd.json")).read()
     )
     env = dict(os.environ, JITKC_EXPERIMENT_NO_INTRINSIC_TABLE="1")
@@ -45,7 +45,7 @@ def main():
             if r["class"] != ".":
                 res[name][t] = r["class"]
                 continue
-            open(os.path.join(tmp, "vadd.jitkc"), "w").write(
+            open(os.path.join(tmp, "vadd.jitkc"), "w", newline="\n").write(
                 src.replace("code:\n", "code:\n  " + probes[name] + "\n", 1)
             )
             o = os.path.join(tmp, "p")
@@ -94,7 +94,9 @@ def main():
             ),
             flush=True,
         )
-    json.dump({"targets": d["targets"], "rows": res}, open(out, "w"), indent=1)
+    json.dump(
+        {"targets": d["targets"], "rows": res}, open(out, "w", newline="\n"), indent=1
+    )
 
 
 if __name__ == "__main__":

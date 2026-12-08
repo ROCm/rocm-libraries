@@ -102,7 +102,7 @@ def main():
         )
         return 0
     for f, t in want.items():
-        open(f, "w").write(t)
+        open(f, "w", newline="\n").write(t)
     print("gen_tolerances: wrote " + ", ".join(os.path.relpath(f, B) for f in want))
     return 0
 

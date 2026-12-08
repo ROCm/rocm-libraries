@@ -217,7 +217,7 @@ def main(argv=None):
     a.derive = _json_arg(a.derive, "derive")
     code, rec = runner.run(a)
     if a.record and rec.get("time"):
-        with open(a.record, "a") as f:
+        with open(a.record, "a", newline="\n") as f:
             f.write(json.dumps(perf_record(rec)) + "\n")
     print(json.dumps(rec, indent=1 if a.pretty else None, sort_keys=False))
     if rec.get("error"):
