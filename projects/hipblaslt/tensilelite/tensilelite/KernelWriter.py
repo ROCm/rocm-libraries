@@ -8823,6 +8823,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       girFrameMode = GirFrameMode.girFrameMode(kernel)
       GirFrameMode.warnForcedLoopModel(kernel)
+      GirFrameMode.warnObservedTripleBuffer(kernel)
       # Token-based DCP requires wait-count insertion at every optimization level.
       # ULM and every other GIR-owned kernel need it too: it keeps the scaffold/tail waits and
       # inserts the tagged tensor/ds waits from the post-schedule frame graph.

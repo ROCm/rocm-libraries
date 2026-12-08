@@ -4,8 +4,9 @@
 
 Off imports no contract. Observe imports the contract, dumps it and checks its edges, then drops
 it before anything could read it, so the kernel comes out exactly as with Off; only a forced
-Observe keeps TDMPlusLdsBuf's third LDS buffer (`keepsLegacyTripleBuffer`). Own hands LDS ordering
-to GIR: its hazards order the schedule, and it places the fences and waits.
+Observe keeps TDMPlusLdsBuf's third LDS buffer (`keepsLegacyTripleBuffer`), and a kernel that keeps
+it races (`warnObservedTripleBuffer`). Own hands LDS ordering to GIR: its hazards order the
+schedule, and it places the fences and waits.
 """
 
 from ...Common.GlobalParameters import globalParameters
@@ -88,6 +89,25 @@ def keepsLegacyTripleBuffer(state):
         return forced == OBSERVE
     return Families.TDM3 in ownedFamilies() \
         and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 and ownable(state)
+
+
+_warnedObservedTripleBuffer = False
+
+
+def warnObservedTripleBuffer(kernel):
+    """Warn, once a process, when `kernel` is a tdm3 kernel written under a forced Observe. It keeps
+    TDMPlusLdsBuf's third LDS buffer (`keepsLegacyTripleBuffer`), but Observe drops the contract
+    that the fences and waits ordering that buffer are derived from, so the kernel races on
+    hardware."""
+    global _warnedObservedTripleBuffer
+    if _warnedObservedTripleBuffer or kernel.get("UseLoopModel") \
+            or girFrameMode(kernel) != OBSERVE or Families.classify(kernel) != Families.TDM3:
+        return
+    _warnedObservedTripleBuffer = True
+    printWarning("StinkyTofuGirFrameMode=observe keeps the third LDS buffer of a tdm3 kernel but "
+                 "drops the GIR frame contract that orders it: the kernel waits on no tensor fill "
+                 "and races on hardware. It serves analysis only; leave StinkyTofuGirFrameMode "
+                 "empty for a kernel that runs.")
 
 
 def girFrameMode(kernel):
