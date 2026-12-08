@@ -471,7 +471,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         return Policy::template GetPVBlockGemm<Problem>().MakeCBlockTile();
     }
 
-    // The activation's constant factor (attention_activation_out_factor) goes on O, once per query
+    // The activation's constants (attention_activation_selected_lead) go on O, once per query
     // tile, instead of on every score; P is then 2 / scale_s times larger, which a bf16 P holds
     // (fp16 would overflow at much smaller scores, so it takes the factor on P).
     static constexpr bool kActFactorOnO = std::is_same_v<typename Problem::PDataType, bf16_t>;
@@ -485,11 +485,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         return id == static_cast<int32_t>(AttentionActivationId::FAST_GELU) ||
                id == static_cast<int32_t>(AttentionActivationId::GELU_APPROX);
     }
-    // Resident K / V are scaled as they are staged, once a workgroup: K by
-    // attention_activation_prescale (the activation then takes a packed operation less a pair
-    // of scores) and V by the output factor (no pass over O at a query tile's end). Each is
-    // rounded to its type once more.
-    static constexpr bool kPrescaleKV = kResident && kActFactorOnO;
+    // Resident K / V are scaled as they are staged, once a workgroup: K by the activation's
+    // `in` and the scores' scale (the scores then come out as the activation takes them) and V
+    // by its `out` (no pass over O at a query tile's end); see
+    // attention_activation_selected_core. Each is rounded to its type once more. P is then
+    // smaller than the activation's value, so either 16-bit type holds it.
+    static constexpr bool kPrescaleKV = kResident;
 
     // A head a team: the teams' sums of this wave's rows, exchanged through LDS. Each team
     // writes its head's partial sums (kSums tensors of a value a row, every lane of a row the
@@ -1843,16 +1844,38 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         constexpr bool default_call = kDefaultCall;
         if constexpr(!default_call || kHeadTeams)
             ParkNormArgs(arena, team, norm);
+        // The norms' scalars at a query tile's end: the default copy's are in registers (the
+        // heads' count is a constant there); the general copy reads its own where it needs
+        // them, as it reads the rest (NormArgOf), and keeps no register for them over the trips.
+        const auto tile_norm = [&]() -> decltype(auto) {
+            if constexpr(default_call)
+                return (norm);
+            else
+            {
+                QrTdmGdpaRowNormArgs n;
+                n.inv_heads     = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::inv_heads);
+                n.head_counts   = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::head_counts);
+                n.clustered     = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::clustered);
+                n.rms_norm_eps  = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::rms_norm_eps);
+                n.layernorm_eps = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::layernorm_eps);
+                return n;
+            }
+        };
         constexpr bool prescaled = kPrescaleKV && !stream;
         // what O takes of the activation past a tile's trips instead of every score (0: nothing)
         // (the default copy: as it always was, known when it is compiled)
+        // (the default copy's activation is the one it is compiled for)
+        constexpr int32_t kDefaultActivationId =
+            static_cast<int32_t>(AttentionActivationId::FAST_GELU);
+        static_assert(Base::Activation == BlockAttentionActivationEnum::FAST_GELU);
         const float act_o_factor = [&]() {
             if constexpr(!kActFactorOnO || prescaled)
                 return 0.f;
             else if constexpr(default_call)
-                return attention_activation_out_factor<Base::Activation>(scale_s);
+                return attention_activation_selected_lead(kDefaultActivationId) * scale_s;
             else
-                return attention_activation_selected_out(norm.activation) * norm.out_scale;
+                return attention_activation_selected_lead(norm.activation) * scale_s *
+                       norm.out_scale;
         }();
         constexpr bool act_on_o = kActFactorOnO && !prescaled;
         // ... and whose tiles keep their Q for O's residual (kQKept)
@@ -1988,16 +2011,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // P = act(scale_s S), without its constant factor where O takes it
             auto p_compute =
                 make_static_distributed_tensor<SMPLComputeDataType>(s_acc.get_tile_distribution());
-            if constexpr(default_call)
-            {
-                if constexpr(kPrescaleKV && !stream)
-                    attention_activation_prescaled_x2<Base::Activation>(
-                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer());
-                else
-                    attention_activation_x2<Base::Activation, kActFactorOnO>(
-                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
-            }
-            else
+            if constexpr(!default_call)
             {
                 // the mask: the keys out of a query's window at a score of 0, as the keys past
                 // the end
@@ -2016,25 +2030,49 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             return d < lo || d > hi;
                         });
                 }
-                // g alone (attention_activation_selected_core); its constants are on the
-                // staged K and V (prescale_tiles), or `in` on the score and `out` on O, or on P
-                const int32_t id = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::activation);
+            }
+            // The activation's constants (attention_activation_selected_core) are on the staged K
+            // and V (prescale_tiles), or the scale on the score and the rest on O past the
+            // tile's trips, or all of it on P. The default copy's activation is a constant.
+            {
+                const int32_t id = [&]() {
+                    if constexpr(default_call)
+                        return kDefaultActivationId;
+                    else
+                        return NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::activation);
+                }();
                 if constexpr(prescaled)
-                    attention_activation_selected_core(
-                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), id, 1.f, true);
-                else
-                {
                     attention_activation_selected_core(s_acc.get_thread_buffer(),
                                                        p_compute.get_thread_buffer(),
                                                        id,
-                                                       attention_activation_selected_in(id) *
-                                                           scale_s);
-                    if constexpr(!kActFactorOnO)
-                    {
-                        const float out = attention_activation_selected_out(id) *
-                                          NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::out_scale);
-                        tile_elementwise_inout([&](auto& e) { e *= out; }, p_compute);
-                    }
+                                                       1.f,
+                                                       1.f,
+                                                       true,
+                                                       false);
+                else if constexpr(kActFactorOnO)
+                    attention_activation_selected_core(s_acc.get_thread_buffer(),
+                                                       p_compute.get_thread_buffer(),
+                                                       id,
+                                                       scale_s,
+                                                       1.f,
+                                                       false,
+                                                       false);
+                else
+                {
+                    const float out_scale = [&]() {
+                        if constexpr(default_call)
+                            return 1.f;
+                        else
+                            return NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::out_scale);
+                    }();
+                    attention_activation_selected_core(s_acc.get_thread_buffer(),
+                                                       p_compute.get_thread_buffer(),
+                                                       id,
+                                                       scale_s,
+                                                       attention_activation_selected_lead(id) *
+                                                           scale_s * out_scale,
+                                                       false,
+                                                       true);
                 }
             }
             auto p_tile = Base::template RepackPForGemm1<remove_cvref_t<decltype(gemm_1)>>(
@@ -2132,13 +2170,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     // head's activation's, and the scale past it)
                     const float k_factor = [&]() {
                         if constexpr(default_call)
-                            return attention_activation_prescale<Base::Activation>(scale_s);
+                            return attention_activation_selected_in(kDefaultActivationId) * scale_s;
                         else
                             return attention_activation_selected_in(norm.activation) * scale_s;
                     }();
                     const float v_factor = [&]() {
                         if constexpr(default_call)
-                            return attention_activation_prescaled_out_factor<Base::Activation>();
+                            return attention_activation_selected_out(kDefaultActivationId);
                         else
                             return attention_activation_selected_out(norm.activation) *
                                    norm.out_scale;
@@ -2184,7 +2222,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // (the norms take the two buffers of row sums in turn: ExchangeRowSums)
             const auto begin_tile = [&](index_t i_q) {
                 if constexpr(Policy::kLayerNorm)
-                    MegaLayerNorm(o_acc, q_lds_view, arena, team, 0, i_q * kM0, norm);
+                    MegaLayerNorm(o_acc, q_lds_view, arena, team, 0, i_q * kM0, tile_norm());
                 else
                     ignore = i_q;
                 q_tile = load_tile(q_lds_read_window);
@@ -2202,7 +2240,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             Policy::kLayerNorm ? 1 : (i_q & 1),
                             i_q * kM0,
                             o_factor,
-                            norm);
+                            tile_norm());
             };
             if constexpr(!stream)
             {
@@ -2286,7 +2324,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     issue_v(v_slot(0));
                     issue_k(k_slot(0));
                     s_wait_tensorcnt_barrier<0>();
-                    MegaBeginOverQ(o_acc, q_tile, x_region(0), arena, team, 0, o_factor, norm);
+                    MegaBeginOverQ(
+                        o_acc, q_tile, x_region(0), arena, team, 0, o_factor, tile_norm());
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
                         if constexpr(!default_call)
@@ -2333,7 +2372,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                            team,
                                            (i_q + 1) * kM0,
                                            o_factor,
-                                           norm);
+                                           tile_norm());
                         }
                     }
                     s_wait_tensorcnt<0>();
