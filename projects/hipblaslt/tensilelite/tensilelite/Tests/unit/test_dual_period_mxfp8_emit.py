@@ -1693,3 +1693,108 @@ def test_entry_scale_reads_with_no_c0_schedule_fail_the_build_by_name(monkeypatc
     raised = _emit_loop_errors(monkeypatch, "MAINLOOP_C1", forgetC0)
     assert _codegen_kernel().err != 0
     assert len(raised) == 1 and "entry scale reads with no MAINLOOP_C0 schedule" in raised[0]
+
+
+def test_a_balance_lead_too_short_for_the_read_gap_fails_the_build(monkeypatch):
+    """A balanced read takes a gap behind the opener and stays the minimum
+    read-to-wait gap ahead of its consumer's wait, so the lead the balance
+    plans with has to leave room for both. One that does not is refused
+    before the cell is split."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    from tensilelite.Components.Subtile.InstructionScheduler import (
+        _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT)
+
+    def shorten(_scheduler, _emitted_3d):
+        # After planning: the reads are placed with the real lead.
+        monkeypatch.setattr(
+            ls, "BALANCE_MIN_LEAD_MFMAS", _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT + 1)
+
+    raised = _emit_loop_errors(monkeypatch, "MAINLOOP_C0", shorten)
+    assert _codegen_kernel(mi=_MI_8X10).err != 0
+    assert raised == ["BALANCE_MIN_LEAD_MFMAS leaves no gap for a balanced read"]
+
+
+def test_a_short_balance_lead_is_no_error_without_a_balanced_read(monkeypatch):
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    raised = _emit_loop_errors(
+        monkeypatch, "MAINLOOP_C0",
+        lambda _scheduler, _emitted_3d: monkeypatch.setattr(ls, "BALANCE_MIN_LEAD_MFMAS", 0))
+    assert _codegen_kernel().err == 0
+    assert not raised
+
+
+@pytest.mark.parametrize("check, message", [
+    ("checkMainLoopLdsOverwrites", "the main-loop LDS overwrite check found no tagged load"),
+    ("checkMainLoopLdsReads", "the main-loop LDS read check found no tagged read"),
+    ("checkBarriersFollowLocalReadDrain", "the main-loop barrier check found no s_barrier"),
+    ("checkLocalReadsRetireBeforeMfmas", "the main-loop MFMA operand check found no MFMA"),
+])
+def test_a_main_loop_check_that_finds_nothing_to_check_fails_the_build(
+        monkeypatch, check, message):
+    """Each main-loop check returns how much it checked. A pass that rebuilt
+    or dropped what a check looks for would leave it with nothing to look
+    at, so a count of zero fails the build instead of passing it."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls, ScheduleChecks
+    real = getattr(ScheduleChecks, check)
+    emit = ls.LogicalScheduler.emitMainAndExitLoops
+    raised = []
+
+    def findsNothing(*args, **kwargs):
+        assert real(*args, **kwargs) > 0
+        return 0
+
+    def spy(self, *args, **kwargs):
+        try:
+            return emit(self, *args, **kwargs)
+        except RuntimeError as error:
+            raised.append(str(error))
+            raise
+
+    monkeypatch.setattr(ScheduleChecks, check, findsNothing)
+    monkeypatch.setattr(ls.LogicalScheduler, "emitMainAndExitLoops", spy)
+    assert _codegen_kernel().err != 0
+    assert raised == [message]
+
+
+def test_exit_bodies_schedule_the_two_cells_of_a_split_partition_together(monkeypatch):
+    """A partition cut at a balanced read's consumer is two cells. The
+    steady bodies (the main loop and its NGLL copies) schedule them with
+    the rest of the first half. The other exit bodies schedule each
+    partition on its own, so there the two cells go through the half
+    scheduler as a group of their own: the plain NLLs and both fused-store
+    arms."""
+    from tensilelite.Components.Subtile import InstructionScheduler, LogicalScheduler as ls
+    emitLoop = ls.LogicalScheduler._emitLoop
+    scheduleHalf = InstructionScheduler.instructionScheduleHalf
+    labels, groups = [], {}
+
+    def emit(self, writer, kernel, label, *args, **kwargs):
+        labels.append(label)
+        try:
+            return emitLoop(self, writer, kernel, label, *args, **kwargs)
+        finally:
+            labels.pop()
+
+    def half(emittedLists, *args, **kwargs):
+        balanced = [any(em.opType == "lr" and em.source.balancedCurrentCell for em in cell)
+                    for cell in emittedLists]
+        if any(balanced):
+            mfmas = [sum(len(em.instructions) for em in cell if em.opType == "mfma")
+                     for cell in emittedLists]
+            groups.setdefault(labels[-1], []).append((balanced, mfmas))
+        return scheduleHalf(emittedLists, *args, **kwargs)
+
+    monkeypatch.setattr(ls.LogicalScheduler, "_emitLoop", emit)
+    monkeypatch.setattr(InstructionScheduler, "instructionScheduleHalf", half)
+    # MIWT 12x6: a balanced kernel whose fused-store arms fit the VGPR cap.
+    res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 12, 6, 2, 2), extra={"StreamK": 3})
+    assert res.err == 0
+    steady = ["MAINLOOP_C0", "MAINLOOP_C1", "NGLL_C0", "NGLL_C1"]
+    alone = ["NLL_C0", "NLL_C1", "NGLL_C0_INIT", "NGLL_C1_INIT", "NLL_C0_FUSED", "NLL_C1_FUSED"]
+    assert sorted(groups) == sorted(steady + alone)
+    (_balanced, (head, tail, _next)), = groups["MAINLOOP_C0"]
+    assert head >= 2 and tail >= 2
+    for label in steady:
+        assert groups[label] == [([True, False, False], [head, tail, _next])], label
+    for label in alone:
+        assert groups[label] == [([True, False], [head, tail])], label
