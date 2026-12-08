@@ -45,8 +45,8 @@ def _problems(monkeypatch, runs, blessed, python_end=None):
     runs = list(runs) + [END]
     _python_ends_at(monkeypatch, len(runs) - 1 if python_end is None else python_end)
     monkeypatch.setattr(cng, "config_limit", lambda family: len(runs))
-    monkeypatch.setattr(cng, "run_config", lambda exe, idx: runs[idx])
-    return cng.check_family("fam", Path("emit"), blessed)
+    monkeypatch.setattr(cng, "run_config", lambda exe, idx, flavor: runs[idx])
+    return cng.check_family("fam", Path("emit"), blessed, "llvm20")
 
 
 def test_contract_holds(monkeypatch):
@@ -130,8 +130,8 @@ def test_an_unreachable_python_reference_fails(monkeypatch):
     runs = [(0, LL, "", False)] + [END]
     monkeypatch.setattr(cng, "reference_is_end", broken)
     monkeypatch.setattr(cng, "config_limit", lambda family: len(runs))
-    monkeypatch.setattr(cng, "run_config", lambda exe, idx: runs[idx])
-    assert cng.check_family("fam", Path("emit"), {"0": GOOD}) == [
+    monkeypatch.setattr(cng, "run_config", lambda exe, idx, flavor: runs[idx])
+    assert cng.check_family("fam", Path("emit"), {"0": GOOD}, "llvm20") == [
         "cannot ask the Python reference where the family ends: "
         "no Python reference fam_emit.py"
     ]
@@ -141,8 +141,8 @@ def _capped(monkeypatch, runs, cap, blessed):
     """check_family with config_limit = cap; index cap answers runs[cap]."""
     _python_ends_at(monkeypatch, cap)
     monkeypatch.setattr(cng, "config_limit", lambda family: cap)
-    monkeypatch.setattr(cng, "run_config", lambda exe, idx: runs[idx])
-    return cng.check_family("fam", Path("emit"), blessed)
+    monkeypatch.setattr(cng, "run_config", lambda exe, idx, flavor: runs[idx])
+    return cng.check_family("fam", Path("emit"), blessed, "llvm20")
 
 
 def test_a_family_ending_exactly_at_the_cap_passes(monkeypatch):
@@ -168,8 +168,8 @@ def _main(monkeypatch, capsys, *flags, env=None, families=FAMILIES):
     """check_native_golden.main() on emitters that do not exist (each checked
     family fails with "emitter not found"); returns (exit code, the keys it
     checked)."""
-    # main() writes ROCKE_LLVM_FLAVOR per check (the made-up flavors here), so
-    # it runs on a copy of the environment, which monkeypatch then drops.
+    # The shard variables are this run's own, on a copy of the environment that
+    # monkeypatch then drops.
     shard_variables = ("ROCKE_TEST_SHARD", "GTEST_SHARD_INDEX", "GTEST_TOTAL_SHARDS")
     environment = {k: v for k, v in os.environ.items() if k not in shard_variables}
     monkeypatch.setattr(os, "environ", {**environment, **(env or {})})
