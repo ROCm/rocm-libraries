@@ -100,9 +100,6 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   hard-coded rule in `ConvHipImplicitGemm3DGroupFwdXdlops` returned one fixed CK instance for
   these problems ahead of the AI heuristic, and Composable Kernel now accepts that instance for
   larger problems. The gfx950 rule is removed, so these problems use the AI heuristic.
-* [Pooling][BatchNorm] Fixed wrong results on gfx12 from 2D pooling (forward and backward) and
-  BatchNorm forward inference when a launch exceeds the device's Y or Z workgroup limit (65536 on
-  gfx120X, 65535 on gfx125X; [#15001](https://github.com/ROCm/rocm-libraries/issues/15001)).
 * [BatchNorm] Fixed wrong `dx`, `dscale` and `dbias` in NCHW backward training without saved
   statistics when H*W is at least 4096 and not a multiple of 4. Also fixed BF16 conversion that
   ignored `MIOPEN_USE_RNE_BFLOAT16=OFF`, unsafe NHWC forward configurations and wave-width choice.
