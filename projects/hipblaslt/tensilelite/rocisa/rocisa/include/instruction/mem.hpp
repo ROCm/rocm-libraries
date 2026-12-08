@@ -3546,14 +3546,18 @@ namespace rocisa
             kStr2 += dsCopy->toString();
             kStr  = formatWithComment(kStr);
             kStr2 = formatWithComment(kStr2);
-            // TODO: refactor this
-            auto srcCopy       = RegisterContainer(*dynamic_cast<RegisterContainer*>(src0.get()));
-            auto srcCopyPtr    = std::make_shared<RegisterContainer>(srcCopy);
-            int  regNum        = srcCopyPtr->regNum / 2;
+            // A store has no destination register: the address is source 0 and the data is
+            // source 1, as in DSStoreB128/DSStoreB192. Each half has its own data registers,
+            // so its VGPR MSB is recomputed after advancing.
+            auto srcCopyPtr = std::make_shared<RegisterContainer>(
+                *dynamic_cast<RegisterContainer*>(src0.get()));
+            int regNum         = srcCopyPtr->regNum / 2;
             srcCopyPtr->regNum = regNum;
-            setMsb(kStr, {srcCopyPtr}, dstAddr);
+            srcCopyPtr->setMsb();
+            setMsb(kStr, {dstAddr, srcCopyPtr}, nullptr);
             srcCopyPtr->advanceBy(regNum);
-            setMsb(kStr2, {srcCopyPtr}, dstAddr);
+            srcCopyPtr->setMsb();
+            setMsb(kStr2, {dstAddr, srcCopyPtr}, nullptr);
             return kStr + kStr2;
         }
     };

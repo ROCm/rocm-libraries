@@ -209,6 +209,66 @@ def test_wide_ds_numeric_output_assembles(isa, arch, use_isa, assemble):
     assert result.returncode == 0, result.stderr
 
 
+# gfx1250 addresses VGPRs 256 and up through s_set_vgpr_msb, which carries one bank per
+# operand slot: value = src0 + (src1 << 2) + (src2 << 4) + (dst << 6). A store has no
+# destination: the address is source 0 and the data is source 1.
+WIDE_STORE_BANK_CASES = [
+    # Low address, high data: only the data slot (source 1) selects the high bank.
+    ("DSStoreB192", 2, 264, ["s_set_vgpr_msb 4",
+                             "ds_store_b128 v2, v[264-256:267-256]",
+                             "ds_store_b64 v2, v[268-256:269-256] offset:16"]),
+    ("DSStoreB256", 2, 264, ["s_set_vgpr_msb 4",
+                             "ds_store_b128 v2, v[264-256:267-256]",
+                             "ds_store_b128 v2, v[268-256:271-256] offset:16"]),
+    # High address, low data: only the address slot (source 0).
+    ("DSStoreB192", 300, 8, ["s_set_vgpr_msb 1",
+                             "ds_store_b128 v[300-256], v[8:11]",
+                             "ds_store_b64 v[300-256], v[12:13] offset:16"]),
+    ("DSStoreB256", 300, 8, ["s_set_vgpr_msb 1",
+                             "ds_store_b128 v[300-256], v[8:11]",
+                             "ds_store_b128 v[300-256], v[12:15] offset:16"]),
+    # Both high.
+    ("DSStoreB256", 300, 264, ["s_set_vgpr_msb 5",
+                               "ds_store_b128 v[300-256], v[264-256:267-256]",
+                               "ds_store_b128 v[300-256], v[268-256:271-256] offset:16"]),
+    # Data straddling the bank boundary: the second half needs its own setting.
+    ("DSStoreB192", 2, 252, ["ds_store_b128 v2, v[252:255]",
+                             "s_set_vgpr_msb 4",
+                             "ds_store_b64 v2, v[256-256:257-256] offset:16"]),
+    ("DSStoreB256", 2, 252, ["ds_store_b128 v2, v[252:255]",
+                             "s_set_vgpr_msb 4",
+                             "ds_store_b128 v2, v[256-256:259-256] offset:16"]),
+]
+
+
+def _printed_from_low_bank(ti, inst):
+    """Print ``inst`` with every operand slot starting on the low VGPR bank."""
+    ti.setVgprMsb(0)
+    return [line.split("//")[0].rstrip() for line in str(inst).splitlines()]
+
+
+@pytest.mark.parametrize("cls,addr,data,expected", WIDE_STORE_BANK_CASES,
+                         ids=[f"{c}-addr{a}-data{d}" for c, a, d, _ in WIDE_STORE_BANK_CASES])
+def test_wide_ds_store_vgpr_bank_on_gfx1250(cls, addr, data, expected, use_isa, assemble):
+    ti = use_isa((12, 5, 0), 32)
+    previous_msb = ti.getVgprMsb()
+    try:
+        width = 6 if cls == "DSStoreB192" else 8
+        lines = _printed_from_low_bank(
+            ti, getattr(I, cls)(dstAddr=vgpr(addr), src=vgpr(data, width)))
+        assert lines == expected
+
+        # The first half is a plain 128-bit store, so it must select the same banks as
+        # DSStoreB128 does for the same address and data registers.
+        single = _printed_from_low_bank(ti, I.DSStoreB128(dstAddr=vgpr(addr), src=vgpr(data, 4)))
+        assert lines[:len(single)] == single
+    finally:
+        ti.setVgprMsb(previous_msb)
+
+    result = assemble("\n".join(lines) + "\n", "gfx1250")
+    assert result.returncode == 0, result.stderr
+
+
 def _mx_mfma(**scales):
     return I.MXMFMAInstruction(instType=InstType.INST_F8, accType=InstType.INST_F32,
                                variant=[16, 16, 128, 1], acc=vgpr(0, 4), a=vgpr(4, 8),
