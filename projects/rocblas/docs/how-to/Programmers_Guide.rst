@@ -1554,7 +1554,7 @@ so results with timed iterations lasting less than 5 ms report 0:
    and ``avg-MCLK`` and ``median-MCLK``, the average and median memory clock.
 *  ``ROCBLAS_BENCH_FREQ_ALL=1``: the average and median engine clocks clock of every XCD in the ``avg-freq_<i>`` and ``median-freq_<i>`` columns
    instead of the two ``lowest`` columns.
-*  ``ROCBLAS_BENCH_PERF=1``: the clock columns plus, for GEMM functions on gfx942 and gfx950, an ``efficiency`` column with the
+*  ``ROCBLAS_BENCH_PERF=1``: the clock columns plus, for GEMM functions on gfx942 and gfx950, an ``efficiency`` column that reports the
    achieved GFLOP/s as a percentage of the matrix-core peak at the lowest average engine clock.
 
 .. code-block:: bash
