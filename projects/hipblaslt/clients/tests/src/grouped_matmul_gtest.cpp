@@ -3,6 +3,8 @@
 
 // Grouped GEMM through hipblasLtMatmul (HIPBLASLT_BATCH_MODE_GROUPED layouts).
 
+#include "scoped_env.hpp"
+
 #include <gtest/gtest.h>
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
@@ -49,6 +51,8 @@ namespace
         // D/C rows and the M side of A use the scalar ROWS/COLS attribute (all groups share m),
         // and every ld array is null with the scalar LD left at 0 (packed).
         bool fixedM = false;
+        // D/C cols and the N side of B use the scalar ROWS/COLS attribute (all groups share n).
+        bool fixedN = false;
         // The K side of A and B uses the scalar ROWS/COLS attribute (all groups share k).
         bool    fixedK        = false;
         Scalars scalars       = Scalars::Host;
@@ -57,7 +61,7 @@ namespace
         // Also set the average rows and cols hints.
         bool averageHints = false;
         // Further calls, one per entry, with these shapes (each no larger than in groups);
-        // needs !fixedM.
+        // needs !fixedM and !fixedN.
         std::vector<std::vector<GroupShape>> reruns;
         // Before each further call, leave an error the caller has not read, which the call
         // must neither fail on nor clear.
@@ -563,11 +567,16 @@ namespace
                 DimN,
                 DimK
             };
-            auto fixed
-                = [&](Dim d) { return (d == DimM && tc.fixedM) || (d == DimK && tc.fixedK); };
+            auto fixed = [&](Dim d) {
+                return (d == DimM && tc.fixedM) || (d == DimN && tc.fixedN)
+                       || (d == DimK && tc.fixedK);
+            };
             auto layout = [&](const GroupedMatrix& x, Dim rowsDim, Dim colsDim) {
                 auto scalar = [&](Dim d) {
-                    return fixed(d) ? uint64_t(d == DimM ? m[0] : k[0]) : uint64_t(0);
+                    return fixed(d) ? uint64_t(d == DimM   ? m[0]
+                                               : d == DimN ? n[0]
+                                                           : k[0])
+                                    : uint64_t(0);
                 };
                 return makeLayout(tc.type,
                                   groups,
@@ -969,6 +978,8 @@ namespace
             }
             D.expectWrittenOnlyInside(out, m, n);
         }
+
+        void checkSkipsOutOfRangeSizes(int32_t width);
     };
 
     // The 1 x 1 x 1 group comes first, so a kernel that needs a minimum M would read before
@@ -1048,6 +1059,44 @@ namespace
         tc.fixedM = true;
         tc.groups = {{64, 10, 32}, {64, 0, 32}, {64, 77, 16}, {64, 3, 64}};
         run(tc);
+    }
+
+    // All groups share N: the cols arrays of B, C and D are null so the scalar COLS applies.
+    TEST_F(GroupedMatmul, smoke_Fp16TNFixedN)
+    {
+        Case tc;
+        tc.opA    = HIPBLAS_OP_T;
+        tc.fixedN = true;
+        tc.groups = {{64, 40, 32}, {0, 40, 16}, {17, 40, 64}, {96, 40, 0}, {33, 40, 8}};
+        run(tc);
+    }
+
+    // HIPBLASLT_GROUPED_NATIVE_ARGS=0 packs records for every kernel, including those the
+    // other tests run from native arguments.
+    TEST_F(GroupedMatmul, smoke_PackedRecordsWithNativeArgsOff)
+    {
+        test_env::ScopedEnv off("HIPBLASLT_GROUPED_NATIVE_ARGS", "0");
+        {
+            Case tc;
+            tc.opA    = HIPBLAS_OP_T;
+            tc.width  = HIPBLASLT_INTEGER_WIDTH_64;
+            tc.groups = {{48, 40, 32}, {16, 72, 8}, {96, 8, 64}, {8, 8, 0}};
+            run(tc);
+        }
+        {
+            Case tc;
+            tc.opA     = HIPBLAS_OP_T;
+            tc.scalars = Scalars::DevicePerGroup;
+            tc.groups  = {{32, 32, 32}, {16, 48, 8}, {40, 8, 24}};
+            run(tc);
+        }
+        {
+            Case tc;
+            tc.opA    = HIPBLAS_OP_T;
+            tc.fixedM = true;
+            tc.groups = {{64, 10, 32}, {64, 0, 32}, {64, 77, 16}};
+            run(tc);
+        }
     }
 
     // Very uneven N bounded only by the max-total-cols hint, with no per-group max.
@@ -1898,10 +1947,9 @@ namespace
     // The host cannot check the per-group arrays, so a group whose size or leading dimension
     // does not fit a kernel record gets no tiles: its D is left unwritten, and the other
     // groups still run (ROCM-35597).
-    TEST_F(GroupedMatmul, smoke_SkipsGroupsWithOutOfRangeSizes)
+    void GroupedMatmul::checkSkipsOutOfRangeSizes(int32_t width)
     {
         constexpr hipDataType      type   = HIP_R_16F;
-        constexpr int32_t          width  = HIPBLASLT_INTEGER_WIDTH_64;
         constexpr int              bad    = 1;
         constexpr int64_t          wrap   = int64_t{1} << 32;
         const std::vector<int64_t> m      = {32, 16, 48};
@@ -2025,9 +2073,11 @@ namespace
             ASSERT_EQ(
                 hipblasLtMatrixLayoutGetAttribute(layout, attr, &array, sizeof(array), &written),
                 HIPBLAS_STATUS_SUCCESS);
-            ASSERT_EQ(hipMemcpy(static_cast<int64_t*>(array) + bad,
-                                &value,
-                                sizeof(value),
+            const int32_t narrow = int32_t(value);
+            const bool    wide   = width == HIPBLASLT_INTEGER_WIDTH_64;
+            ASSERT_EQ(hipMemcpy(static_cast<char*>(array) + bad * (wide ? 8 : 4),
+                                wide ? static_cast<const void*>(&value) : &narrow,
+                                wide ? 8 : 4,
                                 hipMemcpyHostToDevice),
                       hipSuccess);
         };
@@ -2037,22 +2087,29 @@ namespace
             hipblasLtMatrixLayoutAttribute_t attr;
             int64_t                          value;
         };
+        std::vector<std::pair<const char*, std::vector<Edit>>> cases
+            = {{"M -1", {{layA, colsAttr, -1}, {layC, rowsAttr, -1}, {layD, rowsAttr, -1}}},
+               {"N -1", {{layB, colsAttr, -1}, {layC, colsAttr, -1}, {layD, colsAttr, -1}}},
+               {"K -1", {{layA, rowsAttr, -1}, {layB, rowsAttr, -1}}},
+               {"ld of A -1", {{layA, ldAttr, -1}}},
+               {"ld of D -1", {{layD, ldAttr, -1}}}};
         // A value of 2^32 or more wraps, as a 32-bit value, to the group's real size.
-        const std::pair<const char*, std::vector<Edit>> cases[]
-            = {{"M + 2^32",
-                {{layA, colsAttr, m[bad] + wrap},
-                 {layC, rowsAttr, m[bad] + wrap},
-                 {layD, rowsAttr, m[bad] + wrap}}},
-               {"N + 2^32",
-                {{layB, colsAttr, n[bad] + wrap},
-                 {layC, colsAttr, n[bad] + wrap},
-                 {layD, colsAttr, n[bad] + wrap}}},
-               {"K + 2^32", {{layA, rowsAttr, k[bad] + wrap}, {layB, rowsAttr, k[bad] + wrap}}},
-               {"ld of A + 2^32", {{layA, ldAttr, A.ld[bad] + wrap}}},
-               {"ld of B + 2^32", {{layB, ldAttr, B.ld[bad] + wrap}}},
-               {"ld of C + 2^32", {{layC, ldAttr, C.ld[bad] + wrap}}},
-               {"ld of D + 2^32", {{layD, ldAttr, D.ld[bad] + wrap}}},
-               {"M -1", {{layA, colsAttr, -1}, {layC, rowsAttr, -1}, {layD, rowsAttr, -1}}}};
+        if(width == HIPBLASLT_INTEGER_WIDTH_64)
+            cases.insert(
+                cases.end(),
+                {{"M + 2^32",
+                  {{layA, colsAttr, m[bad] + wrap},
+                   {layC, rowsAttr, m[bad] + wrap},
+                   {layD, rowsAttr, m[bad] + wrap}}},
+                 {"N + 2^32",
+                  {{layB, colsAttr, n[bad] + wrap},
+                   {layC, colsAttr, n[bad] + wrap},
+                   {layD, colsAttr, n[bad] + wrap}}},
+                 {"K + 2^32", {{layA, rowsAttr, k[bad] + wrap}, {layB, rowsAttr, k[bad] + wrap}}},
+                 {"ld of A + 2^32", {{layA, ldAttr, A.ld[bad] + wrap}}},
+                 {"ld of B + 2^32", {{layB, ldAttr, B.ld[bad] + wrap}}},
+                 {"ld of C + 2^32", {{layC, ldAttr, C.ld[bad] + wrap}}},
+                 {"ld of D + 2^32", {{layD, ldAttr, D.ld[bad] + wrap}}}});
         const std::pair<hipblasLtMatrixLayout_t, const GroupedMatrix*> matrices[]
             = {{layA, &A}, {layB, &B}, {layC, &C}, {layD, &D}};
         for(const auto& [name, edits] : cases)
@@ -2069,6 +2126,16 @@ namespace
             }
         }
         matmulAndCheck(-1);
+    }
+
+    TEST_F(GroupedMatmul, smoke_SkipsGroupsWithOutOfRangeSizes)
+    {
+        checkSkipsOutOfRangeSizes(HIPBLASLT_INTEGER_WIDTH_64);
+    }
+
+    TEST_F(GroupedMatmul, smoke_SkipsGroupsWithNegative32BitSizes)
+    {
+        checkSkipsOutOfRangeSizes(HIPBLASLT_INTEGER_WIDTH_32);
     }
 
     // No GPU work: unsupported layouts, descriptors and calls are rejected before a kernel
