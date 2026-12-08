@@ -39,7 +39,7 @@ using GPU_PerfConfig_ConvHipConv_FP16 = ::testing::TestWithParam<int>;
 // A perf-db record selects its config only under the hipconv minor version that wrote it.
 TEST_P(GPU_PerfConfig_ConvHipConv_FP16, VersionStamp)
 {
-    if(!IsTestSupportedByDevice(Gpu::gfx950 | Gpu::gfx125X))
+    if(!IsHipConvSupportedByDevice())
         GTEST_SKIP();
 
     constexpr auto type   = miopenHalf;
@@ -95,7 +95,7 @@ TEST_P(GPU_PerfConfig_ConvHipConv_FP16, VersionStamp)
 // an older version after a hipconv config bump would run the default config on every problem.
 TEST_P(GPU_PerfConfig_ConvHipConv_FP16, PickerCatalogVersion)
 {
-    if(!IsTestSupportedByDevice(Gpu::gfx950 | Gpu::gfx125X))
+    if(!IsHipConvSupportedByDevice())
         GTEST_SKIP();
 
     const auto& meta  = miopen::ai::lgbm::pcfg::LgbmPcfgMetadata::Get();
