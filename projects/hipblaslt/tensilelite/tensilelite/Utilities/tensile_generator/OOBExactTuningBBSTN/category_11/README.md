@@ -1,62 +1,74 @@
 # OOB BBS TN exact tuning, category 11: Large N and K (gfx1250, BF16 in/out, FP32 compute, TN)
 
-Fused GEMM (Bias (f32) + ScaleAlphaVec, ActivationFuncCall) with unpadded leading
-dimensions, LDA = LDB = K and LDC = LDD = M.
+Fused GEMM (bias f32 source D + ScaleAlphaVec + activation enabled with `Enum: none`)
+with every leading dimension padded up to a multiple of 256 bytes (128 bf16 elements):
+`LDA = LDB = ceil(K/128)*128` and `LDC = LDD = ceil(M/128)*128`.
 
 - `fused_gemm/logic/gfx1250_Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs.yaml`: ExactLogic for the 10 sizes below, keyed on `[M, N, 1, K]`.
-- `fused_gemm/tuning/bf16_gfx1250_<category>_<M>x<N>x1x<K>.yaml`: one Tensile config per size that builds exactly that size's winner kernel and nothing else. Each was checked with `--build-only`: it produces one kernel whose name matches the logic entry byte for byte.
+- `fused_gemm/tuning/bf16_gfx1250_<category>_<M>x<N>x1x<K>.yaml`: one Tensile config per size that builds exactly that size's winner and nothing else. All 10 were rebuilt with `Tensile --build-only` (1/1 solution each) and checked against the logic entry on macro tile, MIWaveTile/Group, DepthU, GlobalSplitU, ClusterDim, TileProcessingStrategy and TDMStoreInst.
 
-2 of the 10 sizes have a new winner from the 11/17 retune; the other 8 still hold the winner merged on 11/01.
+**6 of the 10 winners changed in the 12/07 retune.** On 12/08 `CompactLoopStore` was then turned on for all 10 -- a requested setting, not a tuned one: it was not among the forked parameters, so no size here was measured with it off *and* its current winner on.
 
-## Fused GEMM results (Tensile client, gfx1250, 256 CU; `vs MAIDAS` = MAIDAS us / measured us)
+## Fused GEMM results (hipblaslt-bench, gfx1250, 256 CU; `vs MAIDAS` = MAIDAS us / measured us)
 
-Category mean: gain vs previous **+1.16%**, vs MAIDAS **66.7% -> 67.2%**.
+Source: one `hipblaslt-bench --yaml` run over all 40 cat9-12 sizes, 12/08 01:51, against a
+device library built the same hour from the logic in this directory. Every row below was
+verified to have dispatched the kernel its logic entry names.
 
-`previous us` is the old winner measured in the same client run as the new one, so no gain mixes runs, GPUs or builds.
+One thing to read carefully: the bench drove these with a **pure-GEMM call** (no bias, no
+scale-alpha vector). The device library was built with only the fused logic, so the pure
+request matched the fused solutions and ran them with the epilogue pointers null. These
+numbers therefore measure the fused kernels doing pure-GEMM work, not a fused workload.
 
-| size (MxNxK) | MAIDAS us | previous us | new us | gain | previous vs MAIDAS | new vs MAIDAS |
-|---|---:|---:|---:|---:|---:|---:|
-| **368x8432x30048** | 64.25 | 166.03 | 155.43 | +6.82% | 38.7% | 41.3% |
-| 752x49760x35952 | 821.74 | 1236.44 | 1236.44 | +0.00% | 66.5% | 66.5% |
-| 912x13120x53472 | 439.91 | 635.89 | 635.89 | +0.00% | 69.2% | 69.2% |
-| **1040x10928x28400** | 208.05 | 387.51 | 369.78 | +4.80% | 53.7% | 56.3% |
-| 4144x40208x24656 | 2392.15 | 3455.37 | 3455.37 | +0.00% | 69.2% | 69.2% |
-| 4464x10560x62896 | 1701.90 | 2616.70 | 2616.70 | +0.00% | 65.0% | 65.0% |
-| 4528x54432x36224 | 5049.81 | 6176.39 | 6176.39 | +0.00% | 81.8% | 81.8% |
-| 4768x44400x17904 | 2216.82 | 3191.50 | 3191.50 | +0.00% | 69.5% | 69.5% |
-| 5216x25360x18784 | 1494.06 | 2089.59 | 2089.59 | +0.00% | 71.5% | 71.5% |
-| 7360x60368x64608 | 16201.29 | 19772.14 | 19772.14 | +0.00% | 81.9% | 81.9% |
+| size (MxNxK) | LDA=LDB | LDC=LDD | MAIDAS us | measured us | vs MAIDAS |
+|---|---:|---:|---:|---:|---:|
+| 368x8432x30048 | 30080 | 384 | 64.25 | 136.36 | 47.1% |
+| 5216x25360x18784 | 18816 | 5248 | 1494.01 | 1792.45 | 83.3% |
+| 912x13120x53472 | 53504 | 1024 | 439.91 | 558.19 | 78.8% |
+| 4464x10560x62896 | 62976 | 4480 | 1702.00 | 2318.17 | 73.4% |
+| 4144x40208x24656 | 24704 | 4224 | 2392.15 | 3166.31 | 75.5% |
+| 4768x44400x17904 | 17920 | 4864 | 2216.57 | 2713.39 | 81.7% |
+| 752x49760x35952 | 35968 | 768 | 821.74 | 1036.11 | 79.3% |
+| 1040x10928x28400 | 28416 | 1152 | 208.02 | 444.68 | 46.8% |
+| 4528x54432x36224 | 36224 | 4608 | 5050.10 | 6607.49 | 76.4% |
+| 7360x60368x64608 | 64640 | 7424 | 16201.39 | 19498.60 | 83.1% |
+
+Category geomean vs MAIDAS: **71.1%**.
 
 ### What changed
 
-| size | before | after |
+Configuration comparison against the 11/17 winners (from git). The 11/17 timings in
+the previous revision of this file came from the Tensile client on *unpadded* sizes
+and are not comparable to the padded bench run above, so no gain column is given.
+
+| size | 11/17 | now |
 |---|---|---|
-| 368x8432x30048 | MT128x128x128 MultipleBuffer | **MT128x112x128 MultipleBuffer** |
-| 1040x10928x28400 | MT208x256x128 MultipleBuffer | **MT208x256x128 StreamK** |
+| 368x8432x30048 | MT128x112[2x7/4x1] DU128 GSU1 CD1x1 | **MT128x128[4x4/2x2] DU128 GSU1 CD1x1** |
+| 5216x25360x18784 | MT256x320[4x20/4x1] DU128 GSU1 CD1x1 | **MT256x320[8x10/2x2] DU128 GSU1 CD2x2 TDMS** |
+| 912x13120x53472 | MT256x256[8x8/2x2] DU128 GSU1 CD1x1 | **MT256x256[8x8/2x2] DU128 GSU1 CD4x4 TDMS** |
+| 4144x40208x24656 | MT384x224[12x7/2x2] DU128 GSU1 CD1x1 | **MT384x224[12x7/2x2] DU128 GSU1 CD2x2 TDMS** |
+| 1040x10928x28400 | MT208x256[13x4/1x4] DU128 StreamK CD1x1 | **MT208x256[13x4/1x4] DU128 GSU1 CD2x2** |
+| 7360x60368x64608 | MT320x288[10x9/2x2] DU64 GSU1 CD4x4 | **MT320x288[10x9/2x2] DU128 GSU1 CD4x4** |
 
-Two levers did the work, and both only pay off under conditions worth recording:
-
-- **MultipleBufferSingleKernel** folds the separate PostGSU reduction launch into the main kernel. It wins only on short kernels: +10% at 10.8 us and +7% at 15.7 us, but -29% at 20.9 us and -27% at 21.9 us. The break-even is around 16-20 us, which is where the fixed cost of the second launch stops being a large share of the total.
-- **Finer macro tiles** raise the tile count so GlobalSplitU does not have to be large to fill 256 CUs. Both category-9 winners moved to MT16x32.
-
-What did *not* work, measured rather than assumed: removing macro-tile edge waste. Zero-waste tiles lost on every size that has any. On 80x80x49872, holding the tile count at 5 and taking the N-direction waste from 37.5% to 0% moved performance by less than 0.4%, inside run noise.
+The retune's gains came mostly from ClusterDim: the 11/17 round left it at 1x1 on most
+sizes. DepthU and TDMStoreInst account for the rest. Full before/after, including the
+sizes that kept their 11/17 winner, is in
+`tuning_zerogpuday_workloads/winner_kernel_yaml_fused_256b_align/REPORT.md`.
 
 ### Winner key parameters
 
-| size (MxNxK) | MT | MIWaveTile | GSU | GSUC | ClusterDim | WGM | HalfPLR | K splitting |
-|---|---|---|---|---|---|---|---|---|
-| 368x8432x30048 | 128x112x128 | 2_7 | 1 | 0 | 1_1 | 8 | 0 | MultipleBuffer |
-| 752x49760x35952 | 256x304x128 | 4_19 | 1 | 0 | 1_1 | 8 | 1 | MultipleBuffer |
-| 912x13120x53472 | 256x256x128 | 8_8 | 1 | 0 | 1_1 | 8 | 2 | MultipleBuffer |
-| 1040x10928x28400 | 208x256x128 | 13_4 | 0 | 0 | 1_1 | 8 | 2 | StreamK |
-| 4144x40208x24656 | 384x224x128 | 12_7 | 1 | 0 | 1_1 | 8 | 1 | MultipleBuffer |
-| 4464x10560x62896 | 256x384x64 | 8_12 | 1 | 0 | 2_2 | 1 | 3 | MultipleBuffer |
-| 4528x54432x36224 | 320x288x128 | 10_9 | 1 | 0 | 2_4 | 1 | 1 | MultipleBuffer |
-| 4768x44400x17904 | 320x288x64 | 10_9 | 1 | 0 | 2_4 | 1 | 1 | MultipleBuffer |
-| 5216x25360x18784 | 256x320x128 | 4_20 | 1 | 0 | 1_1 | 8 | 2 | MultipleBuffer |
-| 7360x60368x64608 | 320x288x64 | 10_9 | 1 | 0 | 4_4 | 1 | 1 | MultipleBuffer |
-
-<!-- pure_padded:begin -->
+| size (MxNxK) | MT | MIWaveTile | GSU | ClusterDim | WGM | HalfPLR | TDMStoreInst | CompactLoopStore | K splitting |
+|---|---|---|---|---|---|---|---|---|---|
+| 368x8432x30048 | 128x128x128 | 4_4 | 1 | 1_1 | 8 | 2 | 0 | 1 | MultipleBuffer |
+| 5216x25360x18784 | 256x320x128 | 8_10 | 1 | 2_2 | 8 | 2 | 1 | 1 | MultipleBuffer |
+| 912x13120x53472 | 256x256x128 | 8_8 | 1 | 4_4 | 8 | 2 | 1 | 1 | MultipleBuffer |
+| 4464x10560x62896 | 256x384x64 | 8_12 | 1 | 2_2 | 1 | 3 | 0 | 1 | MultipleBuffer |
+| 4144x40208x24656 | 384x224x128 | 12_7 | 1 | 2_2 | 8 | 1 | 1 | 1 | MultipleBuffer |
+| 4768x44400x17904 | 320x288x64 | 10_9 | 1 | 2_4 | 1 | 1 | 0 | 1 | MultipleBuffer |
+| 752x49760x35952 | 256x304x128 | 4_19 | 1 | 1_1 | 8 | 1 | 0 | 1 | MultipleBuffer |
+| 1040x10928x28400 | 208x256x128 | 13_4 | 1 | 2_2 | 8 | 2 | 0 | 1 | MultipleBuffer |
+| 4528x54432x36224 | 320x288x128 | 10_9 | 1 | 2_4 | 1 | 1 | 0 | 1 | MultipleBuffer |
+| 7360x60368x64608 | 320x288x128 | 10_9 | 1 | 4_4 | 1 | 1 | 0 | 1 | MultipleBuffer |
 
 ## Pure GEMM, 256B-padded leading dimensions (`pure_padded/`)
 
