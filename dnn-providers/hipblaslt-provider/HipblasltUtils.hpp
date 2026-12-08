@@ -174,7 +174,8 @@ bool isTypeMxOcp(const hipdnn_flatbuffers_sdk::data_objects::DataType& dataType)
 // declining a graph it does not serve and is logged at info. Anything else (any other
 // status, or a non-plugin std::exception such as bad_alloc) is an error that merely
 // surfaces as a decline, and is logged at error naming `planBuilder` and the graph.
-// Never throws: it runs inside the caller's catch block.
+// The graph name lookup never throws; formatting and emitting the log record can still throw
+// std::bad_alloc.
 void logApplicabilityFailure(const char* planBuilder,
                              const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
                              const std::exception& failure);

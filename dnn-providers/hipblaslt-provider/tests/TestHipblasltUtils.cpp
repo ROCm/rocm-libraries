@@ -762,3 +762,21 @@ TEST_F(TestHipblasltUtilsApplicabilityLogging, ErrorLogSurvivesAGraphThatCannotB
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "graph '<unknown>'"))
         << recorder.getRecordedLogsAsString();
 }
+
+// A graph serialized without a name is logged as '<unnamed>', not read through a null pointer.
+TEST_F(TestHipblasltUtilsApplicabilityLogging, ErrorLogNamesAGraphWithoutAName)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(builder));
+    const auto& unnamedGraph = *flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::Graph>(
+        builder.GetBufferPointer());
+    const hipdnn_test_sdk::utilities::MockGraph graph;
+    EXPECT_CALL(graph, getGraph()).WillOnce(::testing::ReturnRef(unnamedGraph));
+
+    logApplicabilityFailure("Test plan builder", graph, std::runtime_error("x"));
+
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "graph '<unnamed>'"))
+        << recorder.getRecordedLogsAsString();
+}

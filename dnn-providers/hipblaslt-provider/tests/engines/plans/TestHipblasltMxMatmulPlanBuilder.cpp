@@ -33,6 +33,7 @@ using DT = hipdnn_flatbuffers_sdk::data_objects::DataType;
 using hipblaslt_plugin_test::createMxGraphWithLayout;
 using hipblaslt_plugin_test::createMxGraphWithStrides;
 using hipblaslt_plugin_test::MxOperandLayout;
+using hipblaslt_plugin_test::withoutTensorNamed;
 
 namespace
 {
@@ -179,10 +180,7 @@ protected:
     // A decline is quiet: isApplicable() is false, with at most info records and no error.
     void expectQuietDecline(const IGraph& graph)
     {
-        const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-        EXPECT_FALSE(_builder.isApplicable(_handle, graph));
-        EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 0U)
-            << recorder.getRecordedLogsAsString();
+        hipblaslt_plugin_test::expectQuietDecline(_builder, _handle, graph);
     }
 
     HipblasltMxMatmulPlanBuilder _builder;
@@ -204,6 +202,10 @@ protected:
             GTEST_SKIP() << "MX block-scaled GEMM is not supported on " << archName;
         }
         ASSERT_EQ(hipblasLtCreate(&_handle.hipblasltHandle), HIPBLAS_STATUS_SUCCESS);
+        // Route plugin logs to the shared recorder so tests can assert decline and error causes.
+        hipdnn_plugin_sdk::logging::initializeCallbackLogging(
+            "hipblaslt_plugin_tests",
+            hipdnn_test_sdk::utilities::initializeTestLogRecordingShared());
     }
 
     void TearDown() override
@@ -321,6 +323,27 @@ TYPED_TEST(TestGpuHipblasltMxMatmulPlanBuilderMixedDtypes, IsApplicable)
     EXPECT_TRUE(this->_builder.isApplicable(this->_handle, graph))
         << "a=" << EnumNameDataType(TypeParam::A_TYPE)
         << " b=" << EnumNameDataType(TypeParam::B_TYPE);
+}
+
+// hipBLASLt answering the MX heuristic with no algorithm is how it says it cannot serve the
+// graph. That is a decline: it stays quiet (info, no error), as in the plain matmul builder.
+TEST_F(TestGpuHipblasltMxMatmulPlanBuilder,
+       IsApplicableDeclinesQuietlyWhenHipblasltFindsNoAlgorithm)
+{
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    // A zero-row A and C: the heuristic returns no algorithm for it.
+    const auto fb = createValidMxMatmulGraph(
+        {0, 128}, {128, 1}, {128, 32}, {32, 1}, {0, 32}, {32, 1}, {0, 4}, {4, 32});
+    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+
+    if(_builder.isApplicable(_handle, graph))
+    {
+        GTEST_SKIP() << "this hipBLASLt build serves the zero-row graph, so it has no decline";
+    }
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "has not found MX GEMM algorithm"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 0U)
+        << recorder.getRecordedLogsAsString();
 }
 
 // Dequant nodes emitted in B-then-A order must still be recognized: A/B are
