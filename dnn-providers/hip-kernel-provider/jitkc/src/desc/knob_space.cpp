@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <tuple>
 #include <utility>
@@ -50,7 +51,7 @@ bool knobSpaceSize(const std::vector<KnobAxis>& axes, uint64_t& out)
 
 bool knobIndexLess(const std::vector<size_t>& x, const std::vector<size_t>& y)
 {
-    return std::lexicographical_compare(x.rbegin(), x.rend(), y.rbegin(), y.rend());
+    return std::ranges::lexicographical_compare(x | std::views::reverse, y | std::views::reverse);
 }
 
 namespace
