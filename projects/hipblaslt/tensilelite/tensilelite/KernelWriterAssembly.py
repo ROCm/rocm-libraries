@@ -26455,8 +26455,6 @@ class KernelWriterAssembly(KernelWriter):
             # much shorter for the partial last k-tile to clamp where the tail
             # loop would.
             if compShift == 1:
-              # Clamp dim0 to MT before subtracting wave offset so per-wave range stays non-negative.
-              mod.add(SMinU32(dst=sgpr(dim0), src0=sgpr(dim0), src1=mt, comment="clamp dim0 to MT for M/N-split wave offset calculation"))
               mod.add(VReadfirstlaneB32(sgpr(tmpSgprWaveOffset), vgpr("Serial"), "first tId"))
               mod.add(SLShiftRightB32(sgpr(tmpSgprWaveOffset), ceil(log2(wavelen)) + 1, sgpr(tmpSgprWaveOffset), "wId=fTid // wavelen // 2"))
             else:
@@ -26471,6 +26469,7 @@ class KernelWriterAssembly(KernelWriter):
             mod.add(SLShiftRightB32(sgpr(dim0), hex(int(log2(mxTile))), sgpr(dim0), f"remain scale rows = remain M / MXBlockFree({mxTile})"))
           mod.add(comp.setTensorDim0(descSgprName(1), dim0, self, ceil(log2(mxUnit)), True))
           mod.add(comp.setTensorDim1(descSgprName(1), dim1, self, ceil(log2(duScale*mxUnit)), True))
+#        mod.add(comp.setTensorDim0(descSgprName(1), sizeRefName(ti), self, ceil(log2(mxUnit)), True))
 #        mod.add(comp.setTensorDim1(descSgprName(1), sizeRefName(3), self, ceil(log2(duScale*mxUnit)), True))
       else:
         is6bit = dtype.is6bitFloat()
