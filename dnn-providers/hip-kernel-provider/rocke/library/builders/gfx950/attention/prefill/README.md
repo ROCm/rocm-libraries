@@ -42,13 +42,19 @@ workgroup count is a formula of the shape) — keep per-shape identity. Baked gr
 still take batch and both seqlens as parameters; that ABI does not make a baked
 diagonal safe to reuse for a different sequence-length difference.
 
+Paged K/V (one sequence, several, or packed varlen) reads the cache through one
+buffer resource over the whole cache with i32 offsets. A cache past the i32 K/V buffer
+range needs `use_i64_kv_addr`, which the spec requires and dispatch sets at binding;
+the mechanism is in [ALGORITHM.md](../ALGORITHM.md) §7.2 and §8.4.
+
 Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host admits: every
 kernel takes twelve trailing `i32` arguments, a batch, head and token element stride per
 tensor (the head-dim stride is 1), after all other parameters, so BSHD, BHSD, batch slices
 and packed QKV views launch without a copy. The grid body, its KV-segment form, the
 persistent body in every order that reads the runtime shape, and the wide-DMA form read
-them. The `gqa_pair` orders, the fp8 K/V-cache bodies, ragged, varlen and paged specs, and
-the additive-bias bodies (`use_additive_bias`) take the arguments and ignore them;
+them. The `gqa_pair` orders, the fp8 K/V-cache bodies, ragged, varlen and paged specs
+(paged on every body, persistent and wide-DMA included), and the additive-bias bodies
+(`use_additive_bias`) take the arguments and ignore them;
 `run_attention_dense_torch` admits packed tensors only for those (`body_serves_strides`) and
 raises `ValueError` for any other layout; serving strides there is open work, per body
 family: additive bias, fp8 K/V-cache, ragged, varlen and paged, and `gqa_pair` orders.
@@ -260,8 +266,9 @@ never read their keys. These offset-content checks may synchronize; LSE buffer
 checks use metadata only.
 
 The same offset checks run on every packed launch, with LSE or without
-(`validate_dense_varlen_offsets`; without LSE, `validate_varlen=False` skips them,
-except for a launch with an additive bias). Two valid inputs are not implemented:
+(`validate_dense_varlen_offsets`; without LSE, `unsafe_skip_varlen_validation=True`
+skips them, except for a launch with an additive bias; the caller then guarantees
+them, since bad offsets make the kernel write outside the sequence's rows). Two valid inputs are not implemented:
 a sequence with queries and no keys (`NotImplementedError` without LSE), and,
 without LSE or an additive bias, with a sliding window, a sequence whose last query
 rows see no key (`q_len - kv_len >= window`; `NotImplementedError`), because only
@@ -422,8 +429,7 @@ routes it to the unified kernels.
 Per-sequence alignment: for the paged unified kernels `seqlen_q` / `seqlen_k` are
 the batch maxima and the diagonal is derived per sequence at runtime, so on gfx950
 `TOP_LEFT_CAUSAL` (or the top-left alignment of the band fields) selects the `_tl`
-body even when the two maxima are equal; it is never folded into bottom-right. Only
-dense, which takes uniform lengths, folds the alignments at equal length. On arches
+body even when the two maxima are equal; it is never folded into bottom-right. On arches
 without a top-left kernel (gfx942 / gfx1250) the legacy equal-length shortcut remains
 and serves top-left with the bottom-right body, which is correct only when every
 sequence has `q_len == kv_len`.

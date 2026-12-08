@@ -65,6 +65,7 @@ _GQA_32_8_FP16 = {"dtype": "fp16", "num_query_heads": 32, "num_kv_heads": 8}
 _PERSIST_950 = {"persistent": True, "num_persistent": 256}
 _PERSIST_942 = {"persistent": True, "num_persistent": 304}
 _KDB_942 = {**_PERSIST_942, "persist_decode": "bt_hkv_minor"}
+_PAGED_VARLEN = {**_PAGED, "batch": 2, "num_kv_blocks": 64, "varlen": True}
 
 # (arch, body) -> spec fields on top of _BASE: the bodies that serve strides and the
 # ones that keep packed addressing, on both architectures.
@@ -102,6 +103,18 @@ _BODIES = {
     ("gfx950", "ragged"): {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True},
     ("gfx950", "varlen"): {"varlen": True},
     ("gfx950", "paged"): _PAGED,
+    ("gfx950", "paged_varlen"): _PAGED_VARLEN,
+    ("gfx950", "paged_persistent"): {**_PAGED, **_PERSIST_950},
+    ("gfx950", "paged_wide_dma"): {
+        **_GQA_32_8_FP16,
+        "persistent": True,
+        "num_persistent": 16,
+        "persist_decode": "qb_major",
+        "wide_lds_dma": True,
+        "paged": True,
+        "block_size": 64,
+        "num_kv_blocks": 8,
+    },
     ("gfx950", "fp8_kv"): {"kv_storage_dtype": "fp8e4m3"},
     ("gfx942", "grid"): {},
     ("gfx942", "grid_d64_fp16"): {"head_size": 64, "dtype": "fp16"},
@@ -124,6 +137,8 @@ _BODIES = {
     ("gfx942", "kdb"): {**_KDB_942, "lds_num_buffers": 2},
     ("gfx942", "vpf"): {**_KDB_942, "v_reg_prefetch": True},
     ("gfx942", "paged"): _PAGED,
+    ("gfx942", "paged_varlen"): _PAGED_VARLEN,
+    ("gfx942", "paged_persistent"): {**_PAGED, **_PERSIST_942},
 }
 
 _DEF = re.compile(r"^\s+(%[-\w.]+) = (.+)$")
@@ -205,6 +220,18 @@ def test_the_matrix_has_both_kinds_of_body_on_each_arch():
             if a == arch
         }
         assert verdicts == {True, False}, arch
+
+
+@pytest.mark.parametrize(
+    ("arch", "body"),
+    [pytest.param(a, b, id=f"{a}-{b}") for a, b in _BODIES if b.startswith("paged")],
+)
+def test_paged_bodies_take_packed_tensors_only(arch, body):
+    """Paged K/V is a packed-only body on every grid, including the runtime-shape
+    persistent and wide-DMA ones that read the strides without paging."""
+    spec = _spec(arch, body)
+    assert _MODULES[arch].supports_attention_dense(spec, arch=arch)[0]
+    assert _MODULES[arch].body_serves_strides(spec) is False
 
 
 @pytest.mark.parametrize(

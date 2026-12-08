@@ -275,6 +275,27 @@ class TestRegistrySplit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contiguous"):
             attention_bindings.validate_tuning_attention_tensors(problem, tensors)
 
+    def test_explicit_binding_refuses_a_table_past_the_i32_index(self):
+        """The kernels index the table as ``seq * row_stride + page`` in i32: the
+        last row must start inside that range, with or without content checks."""
+        tensors = _paged_tensors()
+        for rows, row_stride, error in (
+            (3, 1 << 30, "last entry index .* does not fit int32"),
+            # Fits: the table passes, and the next check (cu_seqlens_q) refuses.
+            (3, (1 << 30) - 64, "cu_seqlens_q must have shape"),
+            # One row: the stride itself is an i32 kernel argument.
+            (1, 1 << 31, "row stride .* does not fit int32"),
+        ):
+            problem = replace(attention_problem(_req()), num_seqs=rows)
+            tensors["block_table"] = _Tensor(
+                (rows, 64), "torch.int32", strides=(row_stride, 1), contiguous=False
+            )
+            with self.subTest(rows=rows, row_stride=row_stride):
+                with self.assertRaisesRegex(ValueError, error):
+                    attention_bindings.validate_tuning_attention_tensors(
+                        problem, tensors, validate_contents=False
+                    )
+
     def test_explicit_binding_can_skip_only_metadata_content_sync(self):
         problem = attention_problem(_req())
         tensors = _paged_tensors()
