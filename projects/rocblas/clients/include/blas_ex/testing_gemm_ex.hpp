@@ -549,14 +549,10 @@ void testing_gemm_ex_run(const Arguments& arg)
                 {
                     // HPL data is random reals, so a sum of K products is not exact and how it
                     // rounds depends on the order of the additions, which the CPU reference and the
-                    // GPU kernel do not share. Allow about one rounding of the accumulation type
-                    // per product, scaled by alpha and beta. Half and bfloat16 outputs keep the
-                    // exact check, which accepts both rounding modes and whose own rounding is far
-                    // coarser than this accumulation error.
-                    const double tol
-                        = K
-                          * sum_error_tolerance<
-                              Tc> * (double(rocblas_abs(h_alpha_Tc)) + double(rocblas_abs(h_beta_Tc)));
+                    // GPU kernel do not share. Same tolerance as gemm (reduction_requires_near).
+                    // Half and bfloat16 outputs keep the exact check, which accepts both rounding
+                    // modes and whose own rounding is far coarser than this accumulation error.
+                    const double tol = K * sum_error_tolerance<Tc>;
                     near_check_general<To, To_hpa>(M, N, ldd, hD_gold, hD_1, tol);
                 }
                 else
@@ -594,14 +590,10 @@ void testing_gemm_ex_run(const Arguments& arg)
                 {
                     // HPL data is random reals, so a sum of K products is not exact and how it
                     // rounds depends on the order of the additions, which the CPU reference and the
-                    // GPU kernel do not share. Allow about one rounding of the accumulation type
-                    // per product, scaled by alpha and beta. Half and bfloat16 outputs keep the
-                    // exact check, which accepts both rounding modes and whose own rounding is far
-                    // coarser than this accumulation error.
-                    const double tol
-                        = K
-                          * sum_error_tolerance<
-                              Tc> * (double(rocblas_abs(h_alpha_Tc)) + double(rocblas_abs(h_beta_Tc)));
+                    // GPU kernel do not share. Same tolerance as gemm (reduction_requires_near).
+                    // Half and bfloat16 outputs keep the exact check, which accepts both rounding
+                    // modes and whose own rounding is far coarser than this accumulation error.
+                    const double tol = K * sum_error_tolerance<Tc>;
                     near_check_general<To, To_hpa>(M, N, ldd, hD_gold, hD_2, tol);
                 }
                 else
