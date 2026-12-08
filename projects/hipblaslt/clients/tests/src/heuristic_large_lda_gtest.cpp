@@ -30,7 +30,10 @@ namespace
     constexpr uint64_t kBufferLimit = uint64_t{1} << 32;
 
     // Leading dimensions at and above 2^26, where the 32-bit offset limit applies. The second
-    // value is a larger size in the same range.
+    // value is a larger size in the same range. Both stay below 2^27: there DepthU 16 fp16
+    // reaches 2^32 bytes (lda * 16 * 2) and fails the offset check too, and the library holds no
+    // smaller DepthU for this problem, so the heuristic returns success with no algorithm. That
+    // is the expected answer from 2^27 up, so this test does not cover it.
     constexpr int64_t kLdaValues[] = {int64_t{1} << 26, 114278400};
 
     // Destroys whatever was created, on every exit from a test.
@@ -80,6 +83,9 @@ namespace
             if(std::string(prop.gcnArchName).rfind("gfx950", 0) != 0)
                 GTEST_SKIP() << "Needs gfx950, found " << prop.gcnArchName;
             computeUnits = prop.multiProcessorCount;
+            // The compute-unit count picks the logic library the heuristic searches, so a passing
+            // run records which one it covered.
+            RecordProperty("compute_units", computeUnits);
             ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
         }
 
