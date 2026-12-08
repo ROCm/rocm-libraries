@@ -2,13 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Read the enums in hipBLASLt's public headers, and the list of values the bindings leave out.
 
-One parser serves two checks:
-- the `hipblaslt-python-enum-sync` pre-commit hook, which reads the raw headers and
-  csrc/enums.cpp as text, with nothing built (scripts/check_enum_sync.py);
-- the coverage tests, which read the headers after the real preprocessor has run.
-
-This module uses only the standard library and never imports hipblaslt._core, so the hook can
-load it by file path.
+The coverage tests use it on the headers the bindings were built against, after the real
+preprocessor has run. It uses only the standard library and never imports hipblaslt._core.
 """
 
 from __future__ import annotations
@@ -19,10 +14,8 @@ from typing import Callable
 
 __all__ = [
     "ALLOWED_MISSING",
-    "BoundValue",
     "EnumDef",
     "EnumValue",
-    "bound_values",
     "parse_enums",
 ]
 
@@ -45,30 +38,23 @@ class EnumDef:
         return {v.name: v for v in self.values}
 
 
-# Values the bindings deliberately don't bind, keyed by the C enum's name. Only three kinds belong
-# here: sentinels that grow whenever a value is added, values the header marks "not supported
-# yet", and values newer than the pinned TheRock nightly the bindings build against, which can't
-# be bound by name until the pin moves. hipDataType and hipblasComputeType_t also list the HIP
-# types hipBLASLt doesn't accept, because those enums belong to HIP and hipBLAS, not to hipBLASLt.
+# Values the bindings deliberately don't bind, keyed by the C enum's name. Only two kinds belong
+# here: sentinels that grow whenever a value is added, and values the header marks "not supported
+# yet". hipDataType and hipblasComputeType_t also list the HIP types hipBLASLt doesn't accept,
+# because those enums belong to HIP and hipBLAS, not to hipBLASLt.
 _SENTINEL = "a sentinel; it grows whenever a value is added"
 _NOT_YET = 'the header marks it "Not supported yet"'
-_NEWER_THAN_PIN = "not in the pinned nightly's header yet; bind it when HIPBLASLT_PY_ROCM_VERSION moves past it"
 _COMPLEX = "a complex type; hipBLASLt doesn't accept complex matrices"
 _UNSUPPORTED_TYPE = "hipBLASLt doesn't accept this type"
 _UNSUPPORTED_COMPUTE = (
     "hipBLASLt's compute-type handling (library/src/amd_detail) doesn't accept it"
 )
 ALLOWED_MISSING: dict[str, dict[str, str]] = {
-    "hipblasLtEpilogue_t": {
-        "HIPBLASLT_EPILOGUE_SWISH_AUX_EXT": _NEWER_THAN_PIN,
-        "HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT": _NEWER_THAN_PIN,
-    },
     "hipblasLtMatmulDescAttributes_t": {"HIPBLASLT_MATMUL_DESC_MAX": _SENTINEL},
     "hipblasLtMatmulPreferenceAttributes_t": {"HIPBLASLT_MATMUL_PREF_MAX": _SENTINEL},
     "hipblasLtInt4Encoding_t": {"HIPBLASLT_INT4_ENCODING_END_EXT": _SENTINEL},
     "hipblasLtMatmulMatrixScale_t": {
         "HIPBLASLT_MATMUL_MATRIX_SCALE_END": _SENTINEL,
-        "HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT": _NEWER_THAN_PIN,
         **{
             f"HIPBLASLT_MATMUL_MATRIX_SCALE_{v}": _NOT_YET
             for v in (
@@ -255,33 +241,3 @@ def parse_enums(
             nxt = value + 1
         enums[name] = enum
     return enums
-
-
-_REG = re.compile(
-    r'\breg\(\s*\w+\s*,\s*"(?P<enum>\w+)"\s*,\s*"(?P<py>\w+)"\s*,\s*(?P<c>[\w:]+)\s*\)'
-)
-
-
-@dataclass(frozen=True)
-class BoundValue:
-    py_name: str
-    guard: str | None = None
-
-
-def bound_values(enums_cpp: str) -> dict[str, dict[str, BoundValue]]:
-    """What csrc/enums.cpp binds: {C enum name: {C value name: BoundValue}}.
-
-    It reads `reg(e, "<C enum>", "<Python name>", <C value>)` calls, the one registration form
-    enums.cpp uses, and records the `#if HIPBLASLT_HAS_...` guard each sits under.
-    """
-    text = _strip_comments(enums_cpp.replace("\r\n", "\n"))
-    guards = _line_guards(text)
-    out: dict[str, dict[str, BoundValue]] = {}
-    # A call can span lines (clang-format wraps long ones); its guard is its first line's.
-    for m in _REG.finditer(text):
-        lineno = text.count("\n", 0, m.start())
-        c_name = m.group("c").split("::")[-1]
-        out.setdefault(m.group("enum"), {})[c_name] = BoundValue(
-            m.group("py"), guards[lineno]
-        )
-    return out

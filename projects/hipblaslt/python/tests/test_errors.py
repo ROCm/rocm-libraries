@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Every hipblasStatus_t value becomes a HipblasLtError that names it.
 
-In a source checkout (as in CI) the values come from the checkout's own hipblas-common.h, so a PR
-that adds a status fails here until status.hpp maps it, even when the installed ROCm predates it.
-Otherwise they come from the hipblas-common.h the bindings were built against.
+The values come from the hipblas-common.h the bindings were built against (in CI, the pinned
+nightly's), so a nightly that adds a status fails here until status.hpp maps it, on the PR that
+bumps the pin.
 """
 
 import re
@@ -15,16 +15,8 @@ import pytest
 import hipblaslt
 from hipblaslt import _build_info
 
-_RELATIVE = Path("hipblas-common") / "hipblas-common.h"
-_IN_TREE = (
-    Path(__file__).resolve().parents[4]
-    / "projects/hipblas-common/library/include"
-    / _RELATIVE
-)
 _HEADER = str(
-    _IN_TREE
-    if _IN_TREE.is_file()
-    else Path(_build_info.HIPBLAS_COMMON_INCLUDE_DIR) / _RELATIVE
+    Path(_build_info.HIPBLAS_COMMON_INCLUDE_DIR) / "hipblas-common" / "hipblas-common.h"
 )
 _ENUM = re.compile(r"typedef\s+enum\s*\{(?P<body>[^}]*)\}\s*hipblasStatus_t\s*;", re.S)
 _VALUE = re.compile(r"\b(HIPBLAS_STATUS_\w+)\s*=\s*(\d+)")

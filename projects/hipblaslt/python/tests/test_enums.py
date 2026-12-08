@@ -2,20 +2,15 @@
 # SPDX-License-Identifier: MIT
 """Every public enum value is bound, with the header's number.
 
-The headers are read after the real preprocessor has run, so the build configuration decides
-which opt-in values exist: a value inside `#if HIPBLASLT_HAS_...` counts only when the installed
-hipblaslt-opt-in-features.h turns it on. In a source checkout (as in CI) these are the checkout's
-own headers, paired with the three generated headers only an install has. Otherwise they're the
-installed headers.
-
-The pre-commit hook (scripts/check_enum_sync.py) is the first line of defense; this is the
-backstop that sees the headers exactly as the library was configured.
+The headers are the ones the bindings were built against (in CI, the pinned nightly's), read after
+the real preprocessor has run, so the build configuration decides which opt-in values exist: a
+value inside `#if HIPBLASLT_HAS_...` counts only when hipblaslt-opt-in-features.h turns it on. A
+nightly that adds a value fails here until it's bound, on the PR that bumps the pin.
 """
 
 import os
 import subprocess
 import tempfile
-from pathlib import Path
 
 import pytest
 
@@ -23,24 +18,12 @@ import hipblaslt
 from hipblaslt import _build_info
 from hipblaslt._coverage import ALLOWED_MISSING, parse_enums
 
-_REPO = Path(__file__).resolve().parents[4]
-_IN_TREE = [
-    _REPO / "projects" / "hipblaslt" / "library" / "include",
-    _REPO / "projects" / "hipblas-common" / "library" / "include",
-]
 _HEADERS = ["hipblaslt/hipblaslt.h", "hipblaslt/hipblaslt-ext.hpp"]
 
 
-def _uses_in_tree_headers() -> bool:
-    return all(
-        (d / "hipblaslt" / "hipblaslt.h").is_file() for d in _IN_TREE[:1]
-    ) and all(d.is_dir() for d in _IN_TREE)
-
-
 def _preprocess() -> str:
-    includes = [str(d) for d in _IN_TREE] if _uses_in_tree_headers() else []
     # hipblas-common can live in a different prefix from hipBLASLt (invoke build --python).
-    includes += [_build_info.INCLUDE_DIR, _build_info.HIPBLAS_COMMON_INCLUDE_DIR]
+    includes = [_build_info.INCLUDE_DIR, _build_info.HIPBLAS_COMMON_INCLUDE_DIR]
     with tempfile.TemporaryDirectory() as tmp:
         src = os.path.join(tmp, "headers.cpp")
         with open(src, "w", encoding="utf-8") as f:
@@ -74,9 +57,7 @@ REGISTRY = {
     for c_enum, values in hipblaslt._core._enum_registry().items()
 }
 _OURS = sorted(HEADER_ENUMS)
-_SOURCE = (
-    "develop's in-tree headers" if _uses_in_tree_headers() else "the installed headers"
-)
+_SOURCE = f"the headers in {_build_info.INCLUDE_DIR}"
 
 
 def test_headers_were_found_and_parsed():
