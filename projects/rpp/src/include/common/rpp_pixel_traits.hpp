@@ -26,6 +26,7 @@ SOFTWARE.
 #define RPP_PIXEL_TRAITS_HPP
 
 #include <cstddef>
+#include <type_traits>
 
 #include "rppdefs.h"  // RPP_HOST_DEVICE
 
@@ -72,6 +73,11 @@ template <typename T>
 constexpr float intensity_scale() {
     return PixelTraits<T>::kMax / 255.0f;
 }
+
+// Ops whose results are stored as they are, without the clamp to dst's value range (lut writes
+// its table entries unchanged). Specialize for the op type, HOST and HIP alike.
+template <typename Op>
+struct NoClamp : std::false_type {};
 
 // The N same-shaped source tensors of a pointwise op, offset together: one, or two for ops that
 // combine two images element by element.

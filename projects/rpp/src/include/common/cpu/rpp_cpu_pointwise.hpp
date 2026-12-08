@@ -101,7 +101,8 @@ inline vfloat8 vselect_ge(vfloat8 x, float t, vfloat8 a, vfloat8 b) {
     return {_mm256_blendv_ps(b.v, a.v, _mm256_cmp_ps(x.v, _mm256_set1_ps(t), _CMP_GE_OQ))};
 }
 // Per-dtype HOST loads and stores. Vector loads widen to f32 in the working range (I8 shifted
-// into the U8 range); vector stores narrow back with rounding and saturation.
+// into the U8 range); vector stores narrow back with rounding and saturation. Float stores clamp
+// to [0, 1] unless Clamp is false.
 //   kStep3 : elements per PKD3 <-> PLN3 step (3 channels), kStep : elements per same-layout step
 template <typename T>
 struct HostPixelIO;
@@ -115,21 +116,25 @@ struct HostPixelIO<Rpp8u> {
     static void load_pln3(Rpp8u* r, Rpp8u* g, Rpp8u* b, __m256* p) {
         rpp_load48_u8pln3_to_f32pln3_avx(r, g, b, p);
     }
+    template <bool Clamp = true>
     static void store_pkd3(Rpp8u* d, __m256* p) {
         rpp_store48_f32pln3_to_u8pkd3_avx(d, p);
     }
+    template <bool Clamp = true>
     static void store_pln3(Rpp8u* r, Rpp8u* g, Rpp8u* b, __m256* p) {
         rpp_store48_f32pln3_to_u8pln3_avx(r, g, b, p);
     }
     static void load(Rpp8u* s, __m256* p) {
         rpp_load16_u8_to_f32_avx(s, p);
     }
+    template <bool Clamp = true>
     static void store(Rpp8u* d, __m256* p) {
         rpp_store16_f32_to_u8_avx(d, p);
     }
     static float to_float(Rpp8u v) {
         return v;
     }
+    template <bool Clamp = true>
     static Rpp8u from_float(float v) {
         return static_cast<Rpp8u>(std::clamp(std::nearbyintf(v), 0.0f, 255.0f));
     }
@@ -144,21 +149,25 @@ struct HostPixelIO<Rpp8s> {
     static void load_pln3(Rpp8s* r, Rpp8s* g, Rpp8s* b, __m256* p) {
         rpp_load48_i8pln3_to_f32pln3_avx(r, g, b, p);
     }
+    template <bool Clamp = true>
     static void store_pkd3(Rpp8s* d, __m256* p) {
         rpp_store48_f32pln3_to_i8pkd3_avx(d, p);
     }
+    template <bool Clamp = true>
     static void store_pln3(Rpp8s* r, Rpp8s* g, Rpp8s* b, __m256* p) {
         rpp_store48_f32pln3_to_i8pln3_avx(r, g, b, p);
     }
     static void load(Rpp8s* s, __m256* p) {
         rpp_load16_i8_to_f32_avx(s, p);
     }
+    template <bool Clamp = true>
     static void store(Rpp8s* d, __m256* p) {
         rpp_store16_f32_to_i8_avx(d, p);
     }
     static float to_float(Rpp8s v) {
         return v + PixelTraits<Rpp8s>::kOffset;
     }
+    template <bool Clamp = true>
     static Rpp8s from_float(float v) {
         return static_cast<Rpp8s>(std::clamp(std::nearbyintf(v), 0.0f, 255.0f) -
                                   PixelTraits<Rpp8s>::kOffset);
@@ -174,26 +183,30 @@ struct HostPixelIO<Rpp32f> {
     static void load_pln3(Rpp32f* r, Rpp32f* g, Rpp32f* b, __m256* p) {
         rpp_load24_f32pln3_to_f32pln3_avx(r, g, b, p);
     }
+    template <bool Clamp = true>
     static void store_pkd3(Rpp32f* d, __m256* p) {
-        rpp_pixel_check_0to1(p, 3);
+        if constexpr (Clamp) rpp_pixel_check_0to1(p, 3);
         rpp_store24_f32pln3_to_f32pkd3_avx(d, p);
     }
+    template <bool Clamp = true>
     static void store_pln3(Rpp32f* r, Rpp32f* g, Rpp32f* b, __m256* p) {
-        rpp_pixel_check_0to1(p, 3);
+        if constexpr (Clamp) rpp_pixel_check_0to1(p, 3);
         rpp_store24_f32pln3_to_f32pln3_avx(r, g, b, p);
     }
     static void load(Rpp32f* s, __m256* p) {
         rpp_load8_f32_to_f32_avx(s, p);
     }
+    template <bool Clamp = true>
     static void store(Rpp32f* d, __m256* p) {
-        rpp_pixel_check_0to1(p, 1);
+        if constexpr (Clamp) rpp_pixel_check_0to1(p, 1);
         rpp_store8_f32_to_f32_avx(d, p);
     }
     static float to_float(Rpp32f v) {
         return v;
     }
+    template <bool Clamp = true>
     static Rpp32f from_float(float v) {
-        return std::clamp(v, 0.0f, 1.0f);
+        return Clamp ? std::clamp(v, 0.0f, 1.0f) : v;
     }
 };
 
@@ -206,26 +219,30 @@ struct HostPixelIO<Rpp16f> {
     static void load_pln3(Rpp16f* r, Rpp16f* g, Rpp16f* b, __m256* p) {
         rpp_load24_f16pln3_to_f32pln3_avx(r, g, b, p);
     }
+    template <bool Clamp = true>
     static void store_pkd3(Rpp16f* d, __m256* p) {
-        rpp_pixel_check_0to1(p, 3);
+        if constexpr (Clamp) rpp_pixel_check_0to1(p, 3);
         rpp_store24_f32pln3_to_f16pkd3_avx(d, p);
     }
+    template <bool Clamp = true>
     static void store_pln3(Rpp16f* r, Rpp16f* g, Rpp16f* b, __m256* p) {
-        rpp_pixel_check_0to1(p, 3);
+        if constexpr (Clamp) rpp_pixel_check_0to1(p, 3);
         rpp_store24_f32pln3_to_f16pln3_avx(r, g, b, p);
     }
     static void load(Rpp16f* s, __m256* p) {
         rpp_load8_f16_to_f32_avx(s, p);
     }
+    template <bool Clamp = true>
     static void store(Rpp16f* d, __m256* p) {
-        rpp_pixel_check_0to1(p, 1);
+        if constexpr (Clamp) rpp_pixel_check_0to1(p, 1);
         rpp_store8_f32_to_f16_avx(d, p);
     }
     static float to_float(Rpp16f v) {
         return static_cast<float>(v);
     }
+    template <bool Clamp = true>
     static Rpp16f from_float(float v) {
-        return static_cast<Rpp16f>(std::clamp(v, 0.0f, 1.0f));
+        return static_cast<Rpp16f>(Clamp ? std::clamp(v, 0.0f, 1.0f) : v);
     }
 };
 
@@ -263,10 +280,11 @@ struct HostByteOp<LutOp<Op>> {
     }
 };
 
-// The op the HOST driver runs for T: op itself, or op with its byte table.
-template <typename T, typename Op>
+// The op the HOST driver runs from S to D: op itself, or op with its byte table.
+template <typename S, typename D, typename Op>
 auto host_op(const Op& op) {
-    if constexpr (sizeof(T) == 1 && HostByteLut<Op>::value) {
+    using T = S;
+    if constexpr (std::is_same_v<S, D> && sizeof(T) == 1 && HostByteLut<Op>::value) {
         using IO = HostPixelIO<T>;
         LutOp<Op> lut{op, {}};
         // Indexed by the raw byte, so I8 entries 128-255 are the negative values.
@@ -278,13 +296,20 @@ auto host_op(const Op& op) {
     }
 }
 
-// One vector step of a HOST pointwise row over N sources: kStep3 elements for PKD3 <-> PLN3, kStep
-// otherwise. kSpill is how far a PKD3 step reads or writes past its nominal width.
-template <typename T, typename Op, int N, bool Bytes = HostByteOp<Op>::enabled>
+// One vector step of a HOST pointwise row over N sources of S, written as D: kStep3 elements for
+// PKD3 <-> PLN3, kStep otherwise. A step spans the wider of S's and D's IO calls. kSpill is how far
+// a PKD3 step reads or writes past its nominal width.
+template <typename S, typename D, typename Op, int N,
+          bool Bytes = std::is_same_v<S, D> && HostByteOp<Op>::enabled>
 struct HostVec {
-    using IO = HostPixelIO<T>;
-    using S = Srcs<T, N>;
-    static constexpr int kStep3 = IO::kStep3, kStep = IO::kStep, kSpill = 0;
+    using IS = HostPixelIO<S>;
+    using ID = HostPixelIO<D>;
+    using Ss = Srcs<S, N>;
+    static constexpr bool kClamp = !NoClamp<Op>::value;
+    static constexpr int kStep3 = std::max(IS::kStep3, ID::kStep3);
+    static constexpr int kStep = std::max(IS::kStep, ID::kStep), kSpill = 0;
+    // A 3-channel step is R, G and B planes of kPlaneRegs registers each.
+    static constexpr int kPlaneRegs = kStep3 / 24;
     // Leaves op's result in p[0].
     template <int R>
     static void apply(const Op& op, __m256 (&p)[N][R]) {
@@ -295,28 +320,58 @@ struct HostVec {
                 p[0][k] = op(vfloat8{p[0][k]}, vfloat8{p[1][k]}).v;
         }
     }
-    static void pkd3_to_pln3(const Op& op, S s, T* d0, T* d1, T* d2) {
-        __m256 p[N][kStep3 / 8];
-        for (int i = 0; i < N; i++) IO::load_pkd3(s.p[i], p[i]);
-        apply(op, p);
-        IO::store_pln3(d0, d1, d2, p[0]);
+    // Calls io(c, t) for each IO call c of a 3-channel step, where one call covers M registers per
+    // plane, and moves the call's registers t between its plane order and the step's.
+    template <int M, bool Load, typename Io>
+    static void planes(__m256* p, const Io& io) {
+        for (int c = 0; c < kPlaneRegs / M; c++) {
+            __m256 t[3 * M];
+            if constexpr (!Load)
+                for (int q = 0; q < 3; q++)
+                    for (int j = 0; j < M; j++) t[q * M + j] = p[q * kPlaneRegs + c * M + j];
+            io(c, t);
+            if constexpr (Load)
+                for (int q = 0; q < 3; q++)
+                    for (int j = 0; j < M; j++) p[q * kPlaneRegs + c * M + j] = t[q * M + j];
+        }
     }
-    static void pln3_to_pkd3(const Op& op, S s, Rpp32u sC, T* d) {
+    static constexpr int kSM = IS::kStep3 / 24, kDM = ID::kStep3 / 24;
+    static constexpr int kSPx = IS::kStep3 / 3, kDPx = ID::kStep3 / 3;
+    static void pkd3_to_pln3(const Op& op, Ss s, D* d0, D* d1, D* d2) {
         __m256 p[N][kStep3 / 8];
-        for (int i = 0; i < N; i++) IO::load_pln3(s.p[i], s.p[i] + sC, s.p[i] + 2 * sC, p[i]);
+        for (int i = 0; i < N; i++)
+            planes<kSM, true>(p[i],
+                              [&](int c, __m256* t) { IS::load_pkd3(s.p[i] + c * IS::kStep3, t); });
         apply(op, p);
-        IO::store_pkd3(d, p[0]);
+        planes<kDM, false>(p[0], [&](int c, __m256* t) {
+            ID::template store_pln3<kClamp>(d0 + c * kDPx, d1 + c * kDPx, d2 + c * kDPx, t);
+        });
     }
-    static void same(const Op& op, S s, T* d) {
+    static void pln3_to_pkd3(const Op& op, Ss s, Rpp32u sC, D* d) {
+        __m256 p[N][kStep3 / 8];
+        for (int i = 0; i < N; i++)
+            planes<kSM, true>(p[i], [&](int c, __m256* t) {
+                S* r = s.p[i] + c * kSPx;
+                IS::load_pln3(r, r + sC, r + 2 * sC, t);
+            });
+        apply(op, p);
+        planes<kDM, false>(p[0], [&](int c, __m256* t) {
+            ID::template store_pkd3<kClamp>(d + c * ID::kStep3, t);
+        });
+    }
+    static void same(const Op& op, Ss s, D* d) {
         __m256 p[N][kStep / 8];
-        for (int i = 0; i < N; i++) IO::load(s.p[i], p[i]);
+        for (int i = 0; i < N; i++)
+            for (int c = 0; c < kStep / IS::kStep; c++)
+                IS::load(s.p[i] + c * IS::kStep, p[i] + c * (IS::kStep / 8));
         apply(op, p);
-        IO::store(d, p[0]);
+        for (int c = 0; c < kStep / ID::kStep; c++)
+            ID::template store<kClamp>(d + c * ID::kStep, p[0] + c * (ID::kStep / 8));
     }
 };
 
 template <typename T, typename Op, int N>
-struct HostVec<T, Op, N, true> {
+struct HostVec<T, T, Op, N, true> {
     static_assert(sizeof(T) == 1, "the byte path is for U8/I8 only");
     using B = HostByteOp<Op>;
     using S = Srcs<T, N>;
@@ -360,20 +415,23 @@ struct HostVec<T, Op, N, true> {
 // stops early enough that the spill lands on pixels this row writes later, never on the next row.
 // The op, sources and lengths are taken by value so the hot loop keeps them in registers; byte
 // stores may alias anything the OpenMP region reaches through a pointer.
-template <typename T, typename Op, int N>
+template <typename S, typename D, typename Op, int N>
 struct HostRow {
-    using IO = HostPixelIO<T>;
-    using Vec = HostVec<T, Op, N>;
-    using S = Srcs<T, N>;
+    using IS = HostPixelIO<S>;
+    using ID = HostPixelIO<D>;
+    using Vec = HostVec<S, D, Op, N>;
+    using Ss = Srcs<S, N>;
     static constexpr int kPixels = Vec::kStep3 / 3;
     // op on element j of every source.
-    static T scalar(const Op& op, const S& s, std::ptrdiff_t j) {
+    static D scalar(const Op& op, const Ss& s, std::ptrdiff_t j) {
+        constexpr bool kClamp = !NoClamp<Op>::value;
         if constexpr (N == 1)
-            return IO::from_float(op(IO::to_float(s.p[0][j])));
+            return ID::template from_float<kClamp>(op(IS::to_float(s.p[0][j])));
         else
-            return IO::from_float(op(IO::to_float(s.p[0][j]), IO::to_float(s.p[1][j])));
+            return ID::template from_float<kClamp>(
+                op(IS::to_float(s.p[0][j]), IS::to_float(s.p[1][j])));
     }
-    static void pkd3_to_pln3(Op op, S s, T* d0, T* d1, T* d2, int width) {
+    static void pkd3_to_pln3(Op op, Ss s, D* d0, D* d1, D* d2, int width) {
         int x = 0;
         for (; 3 * (x + kPixels) + Vec::kSpill <= 3 * width; x += kPixels)
             Vec::pkd3_to_pln3(op, s + 3 * x, d0 + x, d1 + x, d2 + x);
@@ -383,7 +441,7 @@ struct HostRow {
             d2[x] = scalar(op, s, 3 * x + 2);
         }
     }
-    static void pln3_to_pkd3(Op op, S s, Rpp32u sC, T* d, int width) {
+    static void pln3_to_pkd3(Op op, Ss s, Rpp32u sC, D* d, int width) {
         int x = 0;
         for (; 3 * (x + kPixels) + Vec::kSpill <= 3 * width; x += kPixels)
             Vec::pln3_to_pkd3(op, s + x, sC, d + 3 * x);
@@ -393,7 +451,7 @@ struct HostRow {
             d[3 * x + 2] = scalar(op, s, x + 2 * std::ptrdiff_t{sC});
         }
     }
-    static void same(Op op, S s, T* d, int length) {
+    static void same(Op op, Ss s, D* d, int length) {
         int j = 0;
         for (; j <= length - Vec::kStep; j += Vec::kStep) Vec::same(op, s + j, d + j);
         for (; j < length; j++) d[j] = scalar(op, s, j);
@@ -431,22 +489,22 @@ RppStatus for_each_image(Handle& handle, RpptDescPtr srcDesc, RpptDescPtr dstDes
 
 // Applies op to one image's ROI; the result is written at the dst origin. One-channel images
 // take the planar path whatever their layout, since NCHW and NHWC are the same bytes.
-template <typename T, int N, typename Op>
-void pointwise_host_image(Srcs<T, N> srcImage, RpptDescPtr srcDesc, T* dstImage,
+template <typename S, typename D, int N, typename Op>
+void pointwise_host_image(Srcs<S, N> srcImage, RpptDescPtr srcDesc, D* dstImage,
                           RpptDescPtr dstDesc, const RpptROI& roi, const Op& op,
                           Rpp32u intraThreads) {
-    using Row = HostRow<T, Op, N>;
+    using Row = HostRow<S, D, Op, N>;
     const bool srcPkd3 = srcDesc->c == 3 && srcDesc->layout == RpptLayout::NHWC;
     const bool dstPkd3 = dstDesc->c == 3 && dstDesc->layout == RpptLayout::NHWC;
     const int width = roi.xywhROI.roiWidth, height = roi.xywhROI.roiHeight;
     const Rpp32u srcH = srcDesc->strides.hStride, dstH = dstDesc->strides.hStride;
     const Rpp32u srcC = srcDesc->strides.cStride, dstC = dstDesc->strides.cStride;
-    const Srcs<T, N> srcRoi =
+    const Srcs<S, N> srcRoi =
         srcImage + (roi.xywhROI.xy.y * srcH + roi.xywhROI.xy.x * (srcPkd3 ? 3 : 1));
 
     if (srcPkd3 && !dstPkd3) {
         for_each_row(height, intraThreads, [&](int i) {
-            T* d0 = dstImage + i * dstH;
+            D* d0 = dstImage + i * dstH;
             Row::pkd3_to_pln3(op, srcRoi + i * srcH, d0, d0 + dstC, d0 + 2 * dstC, width);
         });
     } else if (!srcPkd3 && dstPkd3) {
@@ -457,8 +515,8 @@ void pointwise_host_image(Srcs<T, N> srcImage, RpptDescPtr srcDesc, T* dstImage,
         const Rpp32u planes = srcPkd3 ? 1 : srcDesc->c;
         const int rowLength = width * (srcPkd3 ? 3 : 1);
         for (Rpp32u plane = 0; plane < planes; plane++) {
-            const Srcs<T, N> srcPlane = srcRoi + plane * srcC;
-            T* dstPlane = dstImage + plane * dstC;
+            const Srcs<S, N> srcPlane = srcRoi + plane * srcC;
+            D* dstPlane = dstImage + plane * dstC;
             for_each_row(height, intraThreads, [&](int i) {
                 Row::same(op, srcPlane + i * srcH, dstPlane + i * dstH, rowLength);
             });
@@ -467,34 +525,34 @@ void pointwise_host_image(Srcs<T, N> srcImage, RpptDescPtr srcDesc, T* dstImage,
 }
 
 // Applies makeOp(i) to every image i of the batch, over that image's ROI. All sources share
-// srcDesc.
-template <typename T, int N, typename MakeOp>
-RppStatus pointwise_host(Srcs<T, N> src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
+// srcDesc. Ops map S's working range to D's; S and D are the same type for most ops.
+template <typename S, typename D, int N, typename MakeOp>
+RppStatus pointwise_host(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc,
                          RpptROIPtr roiTensor, RpptRoiType roiType, Handle& handle,
                          const MakeOp& makeOp) {
     return for_each_image(handle, srcDesc, dstDesc, roiTensor, roiType,
                           [&](int b, const RpptROI& roi, Rpp32u intraThreads) {
                               pointwise_host_image(src + b * srcDesc->strides.nStride, srcDesc,
                                                    dst + b * dstDesc->strides.nStride, dstDesc, roi,
-                                                   host_op<T>(makeOp(b)), intraThreads);
+                                                   host_op<S, D>(makeOp(b)), intraThreads);
                           });
 }
 
 // dst = makeOp(i)(src) for every image i.
-template <typename T, typename MakeOp>
-RppStatus pointwise_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
+template <typename S, typename D, typename MakeOp>
+RppStatus pointwise_host(S* src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc,
                          RpptROIPtr roiTensor, RpptRoiType roiType, Handle& handle,
                          const MakeOp& makeOp) {
-    return pointwise_host(Srcs<T, 1>{{src}}, srcDesc, dst, dstDesc, roiTensor, roiType, handle,
+    return pointwise_host(Srcs<S, 1>{{src}}, srcDesc, dst, dstDesc, roiTensor, roiType, handle,
                           makeOp);
 }
 
 // dst = makeOp(i)(src1, src2) for every image i; src1 and src2 share srcDesc.
-template <typename T, typename MakeOp>
-RppStatus pointwise_host(T* src1, T* src2, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
+template <typename S, typename D, typename MakeOp>
+RppStatus pointwise_host(S* src1, S* src2, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc,
                          RpptROIPtr roiTensor, RpptRoiType roiType, Handle& handle,
                          const MakeOp& makeOp) {
-    return pointwise_host(Srcs<T, 2>{{src1, src2}}, srcDesc, dst, dstDesc, roiTensor, roiType,
+    return pointwise_host(Srcs<S, 2>{{src1, src2}}, srcDesc, dst, dstDesc, roiTensor, roiType,
                           handle, makeOp);
 }
 

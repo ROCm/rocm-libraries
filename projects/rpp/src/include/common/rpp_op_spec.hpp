@@ -231,6 +231,18 @@ RppStatus narrow(const Configs<R, N>& spec, const DescView (&d)[R], std::uint32_
     return RPP_SUCCESS;
 }
 
+// Whether some configuration of Spec takes src dtype s with dst (role 1) dtype d.
+template <typename Spec>
+constexpr bool supports_dtypes(RpptDataType s, RpptDataType d) {
+    for (const auto& cfg : Spec::supported.list) {
+        const auto& src = cfg.roles[0].dtype;
+        const auto& dst = cfg.roles[1].dtype;
+        const bool dstOk = dst.rel == Rel::SameAsSrc ? d == s : dst.set.contains(d);
+        if (src.set.contains(s) && dstOk) return true;
+    }
+    return false;
+}
+
 template <typename AlwaysVoid, typename Spec, typename... Args>
 struct has_check : std::false_type {};
 template <typename Spec, typename... Args>

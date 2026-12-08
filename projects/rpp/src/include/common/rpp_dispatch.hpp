@@ -26,6 +26,7 @@ SOFTWARE.
 #define RPP_DISPATCH_HPP
 
 #include "handle.hpp"
+#include "rpp_op_spec.hpp"
 #include "rppdefs.h"
 
 #ifdef GPU_SUPPORT
@@ -54,6 +55,31 @@ RppStatus dispatch_dtype(RpptDataType dt, Fn&& fn) {
         default:
             return RPP_ERROR_NOT_IMPLEMENTED;
     }
+}
+
+// The RpptDataType of a host element type.
+template <typename T>
+constexpr RpptDataType dtype_of() {
+    if constexpr (std::is_same_v<T, Rpp8u>) return RpptDataType::U8;
+    if constexpr (std::is_same_v<T, Rpp16f>) return RpptDataType::F16;
+    if constexpr (std::is_same_v<T, Rpp32f>) return RpptDataType::F32;
+    if constexpr (std::is_same_v<T, Rpp8s>) return RpptDataType::I8;
+}
+
+// Calls fn(type_tag<S>{}, type_tag<D>{}) with S and D the host element types of src and dst. Only
+// the pairs Spec supports are instantiated, so fn needs executors for those pairs alone.
+template <typename Spec, typename Fn>
+RppStatus dispatch_dtype_pair(RpptDataType src, RpptDataType dst, Fn&& fn) {
+    return dispatch_dtype(src, [&](auto s) {
+        return dispatch_dtype(dst, [&](auto d) -> RppStatus {
+            using S = typename decltype(s)::type;
+            using D = typename decltype(d)::type;
+            if constexpr (supports_dtypes<Spec>(dtype_of<S>(), dtype_of<D>()))
+                return fn(s, d);
+            else
+                return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
+        });
+    });
 }
 
 // Runs host() for the HOST selector. Runs hip() only when the selector and the handle are both
