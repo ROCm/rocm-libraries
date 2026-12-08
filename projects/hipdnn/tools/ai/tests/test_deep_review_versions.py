@@ -1556,6 +1556,14 @@ CASES = [
             sig("engine_api", "optional-entry-point-no-minor"),
             sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
         },
+        proofs=[
+            (
+                "engine_api",
+                "optional-entry-point-no-minor",
+                "evidence",
+                "hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.1",
+            ),
+        ],
         judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
     ),
     case(
@@ -1587,6 +1595,14 @@ CASES = [
             sig("heuristic_api", "optional-entry-point-no-minor"),
             sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
         },
+        proofs=[
+            (
+                "heuristic_api",
+                "optional-entry-point-no-minor",
+                "evidence",
+                "hipdnnHeuristicPluginSetHints with API 0.1.0 -> 0.1.1",
+            ),
+        ],
         judges=[("plugin_sdk", "macro-or-constant-changed", "heuristic_api_version.h")],
     ),
     case(
@@ -1650,6 +1666,11 @@ CASES = [
         flags=("--target", "release/therock-11.0"),
         components={"frontend": C("0.5.0", "0.6.0", "0.6.0", "minor")},
         signals={sig("frontend", "release-target-not-above-tip")},
+        proofs=[
+            ("frontend", "release-target-not-above-tip", "numbers"),
+            ("frontend", "release-target-not-above-tip", "files", "Graph.hpp"),
+            ("frontend", "release-target-not-above-tip", "taken", TAKE_FE_06),
+        ],
         headers={"Target": "release/therock-11.0 (release)"},
     ),
     case(
@@ -3272,6 +3293,79 @@ CASES = [
         head={FE_GRAPH: rep("(*cb)", "(*callback)")},
         components={"frontend": D("frontend", "none")},
     ),
+    # An unnamed `struct X` parameter keeps its tag name: retagging it changes the signature.
+    case(
+        "c-unnamed-struct-parameter-retagged",
+        common=be_add(
+            "0.5.0", "hipdnnSetConfig(hipdnnHandle_t handle, struct hipdnnConfigA)"
+        ),
+        head=merge(
+            {BE_H: rep("struct hipdnnConfigA)", "struct hipdnnConfigB)")},
+            vers(backend="0.6.0"),
+        ),
+        components={"backend": C("0.5.0", "0.5.0", "0.6.0", "breaking")},
+        signals={sig("backend", "break-no-major")},
+        proofs=[
+            ("backend", "break-no-major", "numbers"),
+            ("backend", "break-no-major", "release"),
+            ("backend", "break-no-major", "evidence", "struct hipdnnConfigB"),
+        ],
+    ),
+    # A digit separator is not a character literal: the declaration after it is still read as
+    # its own declaration, so the evidence names the removed function and not the constant.
+    *[
+        case(
+            cid,
+            common={
+                FE_UTIL: after(
+                    "constexpr int K_MAX_DIMS = 8;\n",
+                    f"inline constexpr int K_LIMIT = {literal};\nint legacyLimit(int x);\n",
+                )
+            },
+            head=merge(
+                vers(frontend="0.7.0"), {FE_UTIL: rep("int legacyLimit(int x);\n", "")}
+            ),
+            components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking")},
+            signals={sig("frontend", "break-no-major")},
+            proofs=[
+                ("frontend", "break-no-major", "numbers"),
+                ("frontend", "break-no-major", "release"),
+                ("frontend", "break-no-major", "evidence", "int legacyLimit(int x)"),
+            ],
+            absent=("K_LIMIT",),
+        )
+        for cid, literal in (
+            ("digit-separator-decimal", "1'000"),
+            ("digit-separator-hex", "0x1'ff"),
+        )
+    ],
+    # A member with two array bounds is a declaration: adding one is an addition, removing a
+    # released one a break.
+    case(
+        "struct-two-bound-array-member-added",
+        head=merge(
+            vers(frontend="0.7.0"),
+            {
+                FE_GRAPH: after(
+                    "    bool verbose = false;\n",
+                    "    // Introduced in hipdnn_frontend 0.7.0\n    int b[2][3];\n",
+                )
+            },
+        ),
+        components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "minor", surface="1")},
+    ),
+    case(
+        "struct-two-bound-array-member-removed",
+        common={FE_GRAPH: after("    bool verbose = false;\n", "    int b[2][3];\n")},
+        head=merge(vers(frontend="0.7.0"), {FE_GRAPH: rep("    int b[2][3];\n", "")}),
+        components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking")},
+        signals={sig("frontend", "break-no-major")},
+        proofs=[
+            ("frontend", "break-no-major", "numbers"),
+            ("frontend", "break-no-major", "release"),
+            ("frontend", "break-no-major", "evidence", "int b"),
+        ],
+    ),
     # A version file that is not valid JSON reads as absent; no comparison raises.
     case(
         "malformed-version-json-reads-absent",
@@ -3861,6 +3955,8 @@ def test_non_ascii_subject_reaches_a_piped_stdout(tmp_path):
         for k, v in os.environ.items()
         if k.upper() not in ("PYTHONIOENCODING", "PYTHONUTF8")
     }
+    # A legacy code page on every platform, so the subject cannot be written unconverted.
+    env["PYTHONIOENCODING"] = "cp1252"
     r = subprocess.run(
         [sys.executable, str(SCRIPT), *replay_argv(world)],
         stdout=subprocess.PIPE,
