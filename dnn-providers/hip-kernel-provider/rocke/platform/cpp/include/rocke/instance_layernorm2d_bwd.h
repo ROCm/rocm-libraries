@@ -36,7 +36,8 @@ extern "C" {
 #endif
 
 /* Mirror of Python LayerNorm2DBwdSpec. ``part`` and ``dtype`` are the Literal
- * strings (compared by strcmp like Python). */
+ * strings (compared by strcmp like Python); a NULL ``stats_dtype`` reads as
+ * the default "io". */
 typedef struct rocke_layernorm2d_bwd_spec
 {
     const char* part; /* default "dx" ("dx"|"dwdb"|"dwdb_reduce") */
@@ -46,6 +47,7 @@ typedef struct rocke_layernorm2d_bwd_spec
     int wave_size; /* default 64                                 */
     bool fast_reduce; /* default false; dx only, wave-prologue fold */
     int unroll; /* default 4; dwdb / dwdb_reduce only        */
+    const char* stats_dtype; /* default "io" ("io"|"f32"); Mean/Rstd dtype */
     const char* name; /* default "rocke_layernorm2d_bwd"            */
 } rocke_layernorm2d_bwd_spec_t;
 

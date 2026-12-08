@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "id": "c2136d79-da5c-5aba-98a6-b422ef0b59fd",
+  "name": "RockeLayernormBwd dx variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "stats_f32",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "block_threads",
+      "type": "int"
+    },
+    {
+      "name": "vec",
+      "type": "int",
+      "default_value": 4
+    },
+    {
+      "name": "fast_reduce",
+      "type": "int",
+      "default_value": 0
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "be83b022-04da-5db4-9b82-708757c6e0ac",
+  "name": "dx kernel dtype and statistics dtype match the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.rocke_layernorm_bwd.dx.kernel_match"
+}

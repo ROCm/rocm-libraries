@@ -140,8 +140,10 @@ extern "C" {
  * 21: rocke_layernorm2d_spec_t gained fast_reduce and cheap_reduce at its end,
  *     which changes its size.
  * 22: rocke_layernorm2d_spec_t gained stats_dtype (a string, "io" or "f32")
- *     after cheap_reduce, which changes its size and the offset of name. */
-#define ROCKE_ABI_VERSION 22
+ *     after cheap_reduce, which changes its size and the offset of name.
+ * 23: rocke_layernorm2d_bwd_spec_t gained stats_dtype (a string, "io" or
+ *     "f32") after unroll, which changes its size and the offset of name. */
+#define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
