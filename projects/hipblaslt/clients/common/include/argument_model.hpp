@@ -31,11 +31,48 @@
 #include "uniform_check.hpp"
 #include <fstream>
 #include <hipblaslt_benchmark/benchmark_stats.hpp>
+#include <cstdint>
 #include <string>
 
 namespace ArgumentLogging
 {
     const double NA_value = -1.0; // invalid for time, GFlop, GB
+
+    inline std::string format_solution_uid(uint64_t solution_uid)
+    {
+        static constexpr char base62_alphabet[]
+            = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        if(solution_uid == 0)
+            return "0u0";
+
+        char reversed[11];
+        int  length = 0;
+        while(solution_uid > 0 && length < static_cast<int>(sizeof(reversed)))
+        {
+            reversed[length++] = base62_alphabet[solution_uid % 62];
+            solution_uid /= 62;
+        }
+
+        std::string encoded = "0u";
+        while(length > 0)
+            encoded.push_back(reversed[--length]);
+        return encoded;
+    }
+
+    // A zero UID means the library has no UID for the solution, so no UID line is written.
+    template <typename Stream>
+    void log_solution_identity(Stream&            str,
+                               int32_t            solution_index,
+                               uint64_t           solution_uid,
+                               const std::string& solution_name,
+                               const std::string& kernel_name)
+    {
+        str << "    --Solution index: " << solution_index << "\n";
+        if(solution_uid != 0)
+            str << "    --Solution UID:   " << format_solution_uid(solution_uid) << "\n";
+        str << "    --Solution name:  " << solution_name << "\n"
+            << "    --kernel name:    " << kernel_name << std::endl;
+    }
 }
 
 void ArgumentModel_set_log_function_name(bool f);
@@ -164,6 +201,7 @@ public:
                   hipblaslt_internal_ostream& str,
                   size_t                      index,
                   int32_t                     solution_index,
+                  uint64_t                    solution_uid,
                   std::string&                solution_name,
                   std::string&                kernel_name,
                   std::string&                archName,
@@ -203,9 +241,6 @@ public:
             delim = ",";
         };
 
-#if __cplusplus >= 201703L
-        // C++17
-        //(ArgumentsHelper::apply<Args>(print, arg, T{}), ...);
         switch(Tc)
         {
         case HIP_R_32F:
@@ -231,35 +266,6 @@ public:
             (ArgumentsHelper::apply<Args>(print, arg, float{}), ...);
             break;
         }
-#else
-        // C++14. TODO: Remove when C++17 is used
-        //(void)(int[]){(ArgumentsHelper::apply<Args>{}()(print, arg, T{}), 0)...};
-        switch(Tc)
-        {
-        case HIP_R_32F:
-            (void)(int[]){(ArgumentsHelper::apply<Args>{}()(print, arg, float{}), 0)...};
-            break;
-        case HIP_R_64F:
-            (void)(int[]){(ArgumentsHelper::apply<Args>{}()(print, arg, double{}), 0)...};
-            break;
-        case HIP_C_32F:
-            (void)(int[]){(ArgumentsHelper::apply<Args>{}()(print, arg, std::complex<float>{}), 0)...};
-            break;
-        case HIP_C_64F:
-            (void)(int[]){(ArgumentsHelper::apply<Args>{}()(print, arg, std::complex<double>{}), 0)...};
-            break;
-        case HIP_R_16F:
-            (void)(int[]){(ArgumentsHelper::apply<Args>{}()(print, arg, hipblasLtHalf{}), 0)...};
-            break;
-        case HIP_R_32I:
-            (void)(int[]){(ArgumentsHelper::apply<Args>{}()(print, arg, int32_t{}), 0)...};
-            break;
-        default:
-            hipblaslt_cerr << "Error type in log_args" << std::endl;
-            (void)(int[]){(ArgumentsHelper::apply<Args>{}()(print, arg, float{}), 0)...};
-            break;
-        }
-#endif
 
         // Additional name and value list
         if(splitK > 0)
@@ -352,10 +358,7 @@ public:
         str << name_list << "\n" << value_list << std::endl;
 
         if(solution_name != "")
-        {
-            str << "    --Solution index: " << solution_index << "\n"
-                << "    --Solution name:  " << solution_name << "\n"
-                << "    --kernel name:    " << kernel_name << std::endl;
-        }
+            ArgumentLogging::log_solution_identity(
+                str, solution_index, solution_uid, solution_name, kernel_name);
     }
 };

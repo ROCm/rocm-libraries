@@ -2,7 +2,7 @@
   "version": "1.1",
   "id": "cbb5415b-5d0d-5ee0-997c-f7b13ab7898f",
   "name": "hipkernel:flydsl_sdpa_bwd_split",
-  "sdk_version": "1.4.0",
+  "sdk_version": "1.7.0",
   "graph_match": {
     "native": "hipkernel.flydsl_sdpa_bwd_split.graph_match"
   },

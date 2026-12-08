@@ -12,6 +12,8 @@
 #include "OperationsDir.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
@@ -62,17 +64,7 @@ MetadataLoad loadToy(const std::string& parameters, const std::string& members =
     return parseOperationMetadata(declaration);
 }
 
-/// The budget the shipped attention declarations' focused searches run under: 600 proposals for
-/// each combination, doubled up to 4 times, and 20 first-pass points for each.
-ExplorationRequest focusedSearchRequest(uint64_t seed)
-{
-    ExplorationRequest request;
-    request.budgetPerCombination = 600;
-    request.budgetGrowthLimit = 4;
-    request.pointsPerCombination = 20;
-    request.seed = seed;
-    return request;
-}
+using test::focusedSearchRequest;
 
 /// Multi-head by default, so the grouping facet stays fixed in the phase and context cases.
 ProblemPoint sdpaPoint(int64_t seqlenQ, int64_t seqlenK, int64_t headsKv = 32)
@@ -327,13 +319,16 @@ TEST(TestRegimeFocus, ARegimeTheEngineDoesNotServeIsNotReachedRatherThanSaturate
 TEST(TestRegimeFocus, ARegimeInACorpusWhoseEveryCombinationIsEmptyIsSaturated)
 {
     // The ragged form is declared only with bshd, so every combination of these two keeps is
-    // empty: nothing is left to search, which is a proof.
+    // empty: nothing is left to search, which is a proof. The two keeps leave 1344 combinations
+    // (seven dtypes since fp8), past the default bound of 1024, where the sample holds only
+    // combinations that can hold a problem, here none: the proof is the count of empty ones.
     const auto metadata = shippedSdpa();
     std::string error;
     const auto focus = compileRegimeFocus(metadata, "decode_long_mha", error);
     ASSERT_TRUE(focus.has_value()) << error;
     auto request = focusRequest();
-    request.maxCombinations = 1024;
+    request.maxCombinations = ExplorationRequest{}.maxCombinations;
+    ASSERT_EQ(request.maxCombinations, 1024U);
     request.keep = {{"form", "ragged"}, {"layout", "bhsd"}};
 
     const auto found = exploreRegime(metadata, *focus, request, 10, SERVES_EVERYTHING, {}, {});
@@ -344,14 +339,16 @@ TEST(TestRegimeFocus, ARegimeInACorpusWhoseEveryCombinationIsEmptyIsSaturated)
 
 TEST(TestRegimeFocus, ARegimeTheDeclaredConstraintsExcludeIsSaturatedWithoutAskingTheEngine)
 {
-    // Cross attention (more queries than keys) is admitted only under a non-causal mask, so
-    // under a causal keep every proposal in the regime breaks a constraint.
+    // Cross attention (more queries than keys) under a causal mask is admitted only anchored
+    // top-left, where every query row keeps a key, so under a causal, bottom-right keep every
+    // proposal in the regime breaks a constraint. (A causal keep alone admits the top-left
+    // half, which a search that finds its footholds then serves.)
     const auto metadata = shippedSdpa();
     std::string error;
     const auto focus = compileRegimeFocus(metadata, "cross_long_gqa", error);
     ASSERT_TRUE(focus.has_value()) << error;
     auto request = focusRequest();
-    request.keep = {{"is_causal", "true"}};
+    request.keep = {{"is_causal", "true"}, {"alignment", "bottom_right"}};
     int64_t asked = 0;
     const ProblemOracle counting = [&asked](const ProblemPoint&) {
         ++asked;
@@ -385,11 +382,46 @@ TEST(TestRegimeFocus, AnUnservedRegimeCostsOnlyTheProbe)
     EXPECT_TRUE(found.problems.empty());
     EXPECT_FALSE(found.saturated);
     // The sample is capped at maxCombinations, plus one extra combination per declared value it
-    // missed, so the cap is what the enumeration actually yields.
+    // missed, so the cap is what the enumeration actually yields: the same sample the focus
+    // takes, of the combinations that can hold a problem, under the request's seed.
     size_t total = 0;
-    const auto combinations
-        = detail::categoricalCombinations(metadata.parameters, request.maxCombinations, total);
+    const auto combinations = detail::categoricalCombinations(
+        metadata.parameters,
+        request.maxCombinations,
+        request.seed,
+        total,
+        [&metadata](const ProblemPoint& combination) {
+            return !detail::excludedByCategoricals(metadata, combination);
+        },
+        request.keep);
     EXPECT_LE(found.proposed, static_cast<int64_t>(combinations.size()) * request.probeBudget);
+}
+
+TEST(TestRegimeFocus, ASearchThatSpendsItsQueryLimitStopsAndSaysSo)
+{
+    // A NAIVE engine's focus ran past 12 hours: each lane is bounded, nothing bounded their sum.
+    // An engine that serves about one point in 47 keeps a walk asking far past the limit.
+    const auto metadata = shippedSdpa();
+    std::string error;
+    const auto focus = compileRegimeFocus(metadata, "decode_long_mha", error);
+    ASSERT_TRUE(focus.has_value()) << error;
+    int64_t calls = 0;
+    const ProblemOracle servesRarely = [&calls](const ProblemPoint& point) {
+        ++calls;
+        const auto batch = std::get<int64_t>(point.at("batch"));
+        const auto seqlenK = std::get<int64_t>(point.at("seqlen_k"));
+        return (batch * 31 + seqlenK) % 47 == 0;
+    };
+    auto request = focusRequest();
+    request.focusQueryLimit = 300;
+
+    const auto found = exploreRegime(metadata, *focus, request, 10000, servesRarely, {}, {});
+
+    EXPECT_LE(calls, 300);
+    EXPECT_EQ(found.queries, calls);
+    EXPECT_TRUE(found.queryLimitReached);
+    EXPECT_LT(found.problems.size(), 10000U);
+    EXPECT_FALSE(found.saturated);
 }
 
 TEST(TestRegimeFocus, EveryLabelTheFacetsCanSpellIsListedAndCompiles)
@@ -416,6 +448,94 @@ TEST(TestRegimeFocus, EveryLabelTheFacetsCanSpellIsListedAndCompiles)
     EXPECT_NE(std::find(labels.begin(), labels.end(), "append_long_gqa"), labels.end());
 }
 
+TEST(TestRegimeFocus, EveryShippedDeclarationLabelsItsRegimesAndEachLabelCompiles)
+{
+    // An unlabelled corpus is one regime: coverage reports it as such, sizing skips it, and a
+    // floor cannot spread over it, so a convolution corpus held no depthwise or 3-D graph that a
+    // regime floor could ask for. Every declaration labels its regimes, every label it spells
+    // compiles to a focus, and no two spell the same label.
+    size_t declarations = 0;
+    for(const auto& entry :
+        std::filesystem::directory_iterator(hipdnn_corpus_gen::test::operationsDir()))
+    {
+        if(entry.path().string().find(".opmeta.json") == std::string::npos)
+        {
+            continue;
+        }
+        const auto metadata = test::shippedOperation(entry.path().filename().string().substr(
+            0, entry.path().filename().string().find(".opmeta.json")));
+        ++declarations;
+        EXPECT_FALSE(metadata.regimeLabel.empty()) << metadata.operation << " labels no regime";
+        const auto labels = declaredRegimeLabels(metadata);
+        EXPECT_GE(labels.size(), 2U) << metadata.operation;
+        EXPECT_EQ(std::set<std::string>(labels.begin(), labels.end()).size(), labels.size())
+            << metadata.operation;
+        for(const auto& label : labels)
+        {
+            std::string error;
+            EXPECT_TRUE(compileRegimeFocus(metadata, label, error).has_value())
+                << metadata.operation << " " << label << ": " << error;
+        }
+    }
+    EXPECT_GT(declarations, 20U);
+}
+
+TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
+{
+    const auto metadata = test::shippedOperation("conv_fwd");
+    const auto conv = [&metadata](int64_t c,
+                                  int64_t k,
+                                  int64_t groups,
+                                  int64_t r,
+                                  int64_t stride,
+                                  const std::string& spatial,
+                                  int64_t depth,
+                                  int64_t t) {
+        return regimeLabel(metadata,
+                           test::withDefaultCategoricals(metadata,
+                                                         ProblemPoint{{"N", int64_t{8}},
+                                                                      {"C", c},
+                                                                      {"K", k},
+                                                                      {"groups", groups},
+                                                                      {"H", int64_t{56}},
+                                                                      {"W", int64_t{56}},
+                                                                      {"R", r},
+                                                                      {"S", r},
+                                                                      {"pad_h", r / 2},
+                                                                      {"pad_w", r / 2},
+                                                                      {"stride_h", stride},
+                                                                      {"stride_w", stride},
+                                                                      {"dilation_h", int64_t{1}},
+                                                                      {"dilation_w", int64_t{1}},
+                                                                      {"D", depth},
+                                                                      {"T", t},
+                                                                      {"pad_d", t / 2},
+                                                                      {"stride_d", int64_t{1}},
+                                                                      {"dilation_d", int64_t{1}},
+                                                                      {"spatial", spatial}}));
+    };
+    EXPECT_EQ(conv(64, 256, 1, 1, 1, "2d", 1, 1), "pointwise_dense_2d");
+    EXPECT_EQ(conv(3, 768, 1, 16, 16, "2d", 1, 1), "patch_dense_2d");
+    EXPECT_EQ(conv(64, 64, 1, 2, 2, "2d", 1, 1), "patch_dense_2d");
+    EXPECT_EQ(conv(64, 64, 1, 3, 2, "2d", 1, 1), "small_dense_2d");
+    EXPECT_EQ(conv(3, 64, 1, 7, 2, "2d", 1, 1), "large_dense_2d");
+    EXPECT_EQ(conv(96, 96, 96, 7, 1, "2d", 1, 1), "large_depthwise_2d");
+    EXPECT_EQ(conv(256, 256, 32, 3, 1, "2d", 1, 1), "small_grouped_2d");
+    EXPECT_EQ(conv(256, 256, 1, 1, 1, "3d", 16, 1), "pointwise_dense_3d");
+    EXPECT_EQ(conv(320, 320, 1, 1, 1, "3d", 16, 3), "small_dense_3d");
+    EXPECT_EQ(conv(96, 96, 96, 3, 1, "3d", 16, 3), "small_depthwise_3d");
+
+    // The depthwise label ties groups to C, so its focus searches neither apart; the 3-D rank
+    // pins the spatial facet (2-D is `otherwise`, which pins nothing).
+    std::string error;
+    const auto focus = compileRegimeFocus(metadata, "small_depthwise_3d", error);
+    ASSERT_TRUE(focus.has_value()) << error;
+    ASSERT_EQ(focus->ties.count("groups"), 1U);
+    EXPECT_EQ(focus->ties.at("groups"), "C");
+    ASSERT_EQ(focus->categoricalPins.count("spatial"), 1U);
+    EXPECT_EQ(focus->categoricalPins.at("spatial"), ParameterValue(std::string("3d")));
+}
+
 TEST(TestRegimeFocus, AFloorIsAskedOfEveryRegimeNoQuotaNames)
 {
     const auto metadata = shippedSdpa();
@@ -424,103 +544,10 @@ TEST(TestRegimeFocus, AFloorIsAskedOfEveryRegimeNoQuotaNames)
     EXPECT_EQ(floors.size(), declaredRegimeLabels(metadata).size() - 1);
     EXPECT_EQ(floors.at("decode_long_gqa").pins, (std::map<std::string, int64_t>{{"seqlen_q", 1}}));
 }
-namespace
-{
-
-/// Each shipped attention declaration (forward and backward), whose weighted facets differ.
-class TestShippedValueWeights : public ::testing::TestWithParam<std::string>
-{
-};
-
-} // namespace
-
-TEST_P(TestShippedValueWeights,
-       AFocusedSearchRealisesTheDeclaredValueWeightsAndProbesOnlyTheLanesItNeeds)
-{
-    // layout 2:1:1 and scale 2:1:1 in both, window 3:1:1:1 in sdpa_fwd, which alone declares one;
-    // the form is unweighted. The regime quota and floor path splits its need over categorical
-    // lanes, so a lane-even split would make every value 1/3 (window none 1/4) however the main
-    // search is weighted.
-    const bool forward = GetParam() == "sdpa_fwd";
-    const auto metadata = test::shippedOperation(GetParam());
-    std::string error;
-    const auto focus = compileRegimeFocus(metadata, "decode_long_mha", error);
-    ASSERT_TRUE(focus.has_value()) << error;
-    const auto request = focusedSearchRequest(5);
-
-    constexpr size_t ROWS = 2400;
-    const auto found = exploreRegime(metadata, *focus, request, ROWS, SERVES_EVERYTHING, {}, {});
-
-    ASSERT_GE(found.problems.size(), ROWS);
-    // The scale is a free facet only under the forms that state one: scale_unset and
-    // scale_tensor take inv_sqrt_d, a constraint holds it there. The declared 1/2 is realised
-    // over every point, so over every point the weighted and the unweighted share both fall
-    // within the tolerance of 0.5 (about 0.5 and 0.47 in sdpa_bwd). Among the points whose form states
-    // the scale the weight is what remains once the forced share, the rows of those two forms,
-    // is taken out, and the unweighted 1/3 is further from it than the tolerance.
-    const auto* formParameter = metadata.find("form");
-    ASSERT_NE(formParameter, nullptr);
-    EXPECT_TRUE(formParameter->weights.empty()) << "the forms are even strata, not weighted";
-    const auto forcedRows = static_cast<double>(
-        std::count_if(found.problems.begin(), found.problems.end(), [](const ProblemPoint& point) {
-            const auto& form = std::get<std::string>(point.at("form"));
-            return form == "scale_unset" || form == "scale_tensor";
-        }));
-    const auto forced = forcedRows / static_cast<double>(found.problems.size());
-    const auto statedInvSqrtD = (0.5 - forced) / (1.0 - forced);
-    const auto shareOf
-        = [&found](const std::string& parameter, const std::string& value, bool statesScale) {
-              size_t held = 0;
-              size_t counted = 0;
-              for(const auto& point : found.problems)
-              {
-                  const auto& form = std::get<std::string>(point.at("form"));
-                  if(statesScale && (form == "scale_unset" || form == "scale_tensor"))
-                  {
-                      continue;
-                  }
-                  ++counted;
-                  held += std::get<std::string>(point.at(parameter)) == value ? 1 : 0;
-              }
-              return static_cast<double>(held) / static_cast<double>(counted);
-          };
-    EXPECT_NEAR(shareOf("layout", "bshd", false), 0.5, 0.05);
-    EXPECT_NEAR(shareOf("layout", "bhsd", false), 0.25, 0.05);
-    EXPECT_NEAR(shareOf("scale", "inv_sqrt_d", false), 0.5, 0.1);
-    EXPECT_NEAR(shareOf("scale", "inv_sqrt_d", true), statedInvSqrtD, 0.03);
-    // No form is starved: each holds at least 0.4 of an even share, though the three that fewer
-    // combinations can hold (scale_unset, scale_tensor, ragged) hold less than the others.
-    for(const auto& form : formParameter->values)
-    {
-        EXPECT_GE(shareOf("form", form, false),
-                  0.4 / static_cast<double>(formParameter->values.size()))
-            << form;
-    }
-    if(forward)
-    {
-        EXPECT_NEAR(shareOf("window", "none", false), 0.5, 0.1);
-        EXPECT_NEAR(shareOf("window", "local_128", false), 1.0 / 6.0, 0.08);
-    }
-
-    // A floor of 60 needs at most 60 lanes of the declared lanes; running each of them once would
-    // cost its whole budget.
-    const auto few = exploreRegime(metadata, *focus, request, 60, SERVES_EVERYTHING, {}, {});
-    ASSERT_GE(few.problems.size(), 60u);
-    size_t total = 0;
-    const auto lanes
-        = detail::categoricalCombinations(metadata.parameters, request.maxCombinations, total)
-              .size();
-    EXPECT_LT(few.proposed, static_cast<int64_t>(lanes) * request.budgetPerCombination / 8)
-        << "proposed " << few.proposed << " over " << lanes << " lanes";
-}
-
-INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
-                         TestShippedValueWeights,
-                         ::testing::Values("sdpa_fwd", "sdpa_bwd"));
 
 TEST(TestRegimeFocus, AFocusedSearchUnderAKeepSpendsItsLanesOnTheCombinationsTheKeepAdmits)
 {
-    // The forward's 6912 combinations are past the bound of 1024, and a sample drawn before the
+    // The forward's combinations are past the bound of 1024, and a sample drawn before the
     // keep leaves a few of the 6 combinations the keep admits that can hold a problem, or none.
     const auto metadata = test::shippedOperation("sdpa_fwd");
     std::string error;
@@ -545,50 +572,6 @@ TEST(TestRegimeFocus, AFocusedSearchUnderAKeepSpendsItsLanesOnTheCombinationsThe
     // seqlen_q = 1: a causal bottom-right mask is a different problem from top-left, a
     // non-causal one has a single alignment.
     EXPECT_EQ(combinations.size(), 6U);
-}
-
-TEST(TestRegimeFocus, EveryRegimeDrawsItsOwnLanesInItsOwnOrder)
-{
-    // Lane order comes from tie keys; with only the seed in them every regime would try the same
-    // lanes first and a sparse regime would be built from the same few each time.
-    const auto metadata = shippedSdpa();
-    const auto request = focusedSearchRequest(1);
-
-    const auto firstLanes = [&](const std::string& regime) {
-        std::string error;
-        const auto focus = compileRegimeFocus(metadata, regime, error);
-        EXPECT_TRUE(focus.has_value()) << error;
-        std::vector<std::string> order;
-        const ProblemOracle record = [&order](const ProblemPoint& point) {
-            ProblemPoint lane;
-            for(const auto* name : {"is_causal",
-                                    "alignment",
-                                    "dtype",
-                                    "generate_stats",
-                                    "layout",
-                                    "scale",
-                                    "window",
-                                    "form"})
-            {
-                lane[name] = point.at(name);
-            }
-            const auto key = detail::describe(lane);
-            if(std::find(order.begin(), order.end(), key) == order.end())
-            {
-                order.push_back(key);
-            }
-            return true;
-        };
-        exploreRegime(metadata, *focus, request, 40, record, {}, {});
-        return order;
-    };
-
-    const auto a = firstLanes("decode_long_mha");
-    const auto b = firstLanes("decode_long_mqa");
-    ASSERT_GE(a.size(), 5U);
-    ASSERT_GE(b.size(), 5U);
-    EXPECT_NE(std::vector<std::string>(a.begin(), a.begin() + 5),
-              std::vector<std::string>(b.begin(), b.begin() + 5));
 }
 
 TEST(TestRegimeFocus, ARegimeOnlyOneRareLaneServesIsFoundNotReportedSaturated)
@@ -769,8 +752,9 @@ TEST_P(TestShippedForms, ALabelTheAxisDoesNotDeclareIsRefused)
 {
     const auto metadata = TestShippedForms::metadata();
     std::string error;
-    EXPECT_FALSE(compileFormFocus(metadata, "form", "paged", error).has_value());
-    EXPECT_NE(error.find("paged"), std::string::npos) << error;
+    // A schema feature no form declares.
+    EXPECT_FALSE(compileFormFocus(metadata, "form", "block_mask", error).has_value());
+    EXPECT_NE(error.find("block_mask"), std::string::npos) << error;
     error.clear();
     EXPECT_FALSE(compileFormFocus(metadata, "layout", "padded", error).has_value());
     EXPECT_NE(error.find("layout"), std::string::npos) << error;

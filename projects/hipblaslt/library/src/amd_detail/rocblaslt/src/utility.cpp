@@ -24,7 +24,6 @@
  *
  *******************************************************************************/
 #include "utility.hpp"
-#include <hipblaslt/hipblaslt-opt-in-features.h>
 #include <sys/types.h>
 #include <time.h>
 
@@ -203,6 +202,10 @@ const char* rocblaslt_compute_type_to_string(rocblaslt_compute_type type)
         return "COMPUTE_32F_8F8BF";
     case rocblaslt_compute_f32_fast_bf8f8:
         return "COMPUTE_32F_8BF8F";
+    case rocblaslt_compute_f64_emulated_fixedpoint:
+        return "COMPUTE_64F_EMULATED_FIXEDPOINT";
+    case rocblaslt_compute_f32_emulated_fixedpoint:
+        return "COMPUTE_32F_EMULATED_FIXEDPOINT";
     default:
         return "Invalid";
     }
@@ -301,12 +304,12 @@ const char* rocblaslt_matmul_desc_attributes_to_string(rocblaslt_matmul_desc_att
         return "MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT";
     case ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT:
         return "MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT";
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
         return "MATMUL_DESC_FUSED_EPILOGUE";
     case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
         return "MATMUL_DESC_FUSED_PROLOGUE";
-#endif
+    case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
+        return "MATMUL_DESC_EMULATION_DESC";
     case ROCBLASLT_MATMUL_DESC_MAX:
         return "MATMUL_DESC_MAX";
     case ROCBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE:

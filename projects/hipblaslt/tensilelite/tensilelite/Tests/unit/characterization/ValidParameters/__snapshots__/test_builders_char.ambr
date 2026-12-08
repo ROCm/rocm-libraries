@@ -1359,6 +1359,7 @@
 # name: test_valid_parameters_key_roster
   list([
     '1LDSBuffer',
+    'A2APeerGroups',
     'A2ASubRounds',
     'ActivationAlt',
     'ActivationFuncCall',
@@ -1554,7 +1555,6 @@
     'WaveSeparateGlobalReadA',
     'WaveSeparateGlobalReadB',
     'WaveSplitK',
-    'WaveTileContiguousA',
     'WavefrontSize',
     'WorkAssignment',
     'WorkGroup',
@@ -1574,6 +1574,15 @@
         1,
       ]),
       'len': 3,
+      'type': 'list',
+    }),
+    'A2APeerGroups': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 8,
       'type': 'list',
     }),
     'A2ASubRounds': dict({
@@ -2377,11 +2386,11 @@
     }),
     'NonTemporalGate': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 8,
+      'len': 9,
       'type': 'list',
     }),
     'NonTemporalMXSA': dict({
@@ -3192,14 +3201,6 @@
       'type': 'list',
     }),
     'WaveSplitK': dict({
-      'head': list([
-        False,
-        True,
-      ]),
-      'len': 2,
-      'type': 'list',
-    }),
-    'WaveTileContiguousA': dict({
       'head': list([
         False,
         True,

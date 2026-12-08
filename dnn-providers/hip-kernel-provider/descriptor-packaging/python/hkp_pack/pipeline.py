@@ -30,7 +30,7 @@ from .descriptors import (
     reachable_generic_ids,
 )
 from .errors import HkpPackError
-from .generic_targets import GenericTargets
+from .generic_targets import GenericTargets, is_generic_shaped
 from .kernel_signature import kernel_signature
 from .kpack_resolver import load_kpack
 
@@ -85,7 +85,7 @@ class LaunchEntry:
 
     Which of the fields below are set follows `origin_kind`: rocke sets `source`,
     `builder`, `spec`, `compile_target`, `observations` and optionally `role`; hip
-    sets `source`, `entry` and `build`; hsaco sets `rel_file`.
+    sets `source`, `entry`, `build` and `observations`; hsaco sets `rel_file`.
     """
 
     variant_key: str
@@ -329,16 +329,18 @@ def _compile_hip_source(
     inter_arch_dir,
     variant_co,
     variant_symbol,
+    variant_observations,
     hip_path=None,
     device_lib_path=None,
 ):
-    """Compile one hip kernel_source once per variant key.
+    """Compile one hip kernel_source once per variant key; returns its observations.
 
     The symbol is the authored `entry`: it is no part of the key, so kernels of
-    one translation unit and build share a code object.
+    one translation unit and build share a code object. The observations carry
+    the object's `code_object_identity` (`hip_compile.code_object_identity`).
     """
     if vk not in variant_co:
-        variant_co[vk] = compile_hip_variant(
+        variant_co[vk], variant_observations[vk] = compile_hip_variant(
             hip_compiler,
             source_root,
             rel_dir,
@@ -350,6 +352,9 @@ def _compile_hip_source(
             device_lib_path=device_lib_path,
         )
         variant_symbol[vk] = ks["entry"]
+    # Empty when another kind already holds the key: the pack's toc_key check
+    # names that collision, and `_packed_identity` refuses a hip kernel without one.
+    return variant_observations.get(vk) or {}
 
 
 def _resolve_hsaco_source(ks, where, source_root, rel_dir, variant_co, variant_symbol):
@@ -460,13 +465,14 @@ def _compile_sources_ukd(
         launch_vk[name] = vk
         by_variant.setdefault(vk, []).append(name)
     compiled = {}
+    hip_observations = {}
     for vk, names in by_variant.items():
         if kind == "hsaco":
             continue
         first = entries[names[0]]
         try:
             if kind == "hip":
-                _compile_hip_source(
+                hip_observations[vk] = _compile_hip_source(
                     first,
                     vk,
                     source_root,
@@ -476,6 +482,7 @@ def _compile_sources_ukd(
                     inter_arch_dir,
                     variant_co,
                     variant_symbol,
+                    variant_observations,
                     hip_path=hip_path,
                     device_lib_path=device_lib_path,
                 )
@@ -544,6 +551,7 @@ def _compile_sources_ukd(
                 source=ks["source"],
                 entry=ks["entry"],
                 build=ks["build"],
+                observations=hip_observations[vk],
             )
         else:
             launches[name] = LaunchEntry(
@@ -625,7 +633,7 @@ def _compile_ukd_variant(
         entry = ks["entry"]
         build = ks["build"]
         vk = _variant_key_for(ukd, rel_dir)
-        _compile_hip_source(
+        observations = _compile_hip_source(
             ks,
             vk,
             source_root,
@@ -635,6 +643,7 @@ def _compile_ukd_variant(
             inter_arch_dir,
             variant_co,
             variant_symbol,
+            variant_observations,
             hip_path=hip_path,
             device_lib_path=device_lib_path,
         )
@@ -646,6 +655,7 @@ def _compile_ukd_variant(
             "build": build,
             "builder": None,
             "spec": None,
+            "observations": observations,
         }
     elif kind == "rocke":
         source = ks["source"]
@@ -871,6 +881,37 @@ def offered_engines(flat):
     )
 
 
+def offered_engines_by_arch(flat):
+    """`shipped_engines` over every device `flat` can name, independent of the build's
+    arches: `{arch: [name, ...]}` for each concrete arch a KDP or UKD `arch` list names
+    (a generic expands to its members) and every member of the generic-targets table.
+
+    A shard's answer turns only on its own arch, so for each of these arches it equals
+    `shipped_engines(flat, arches)[arch]` in any build that packs that arch. A binary
+    built once for every target (a test binary TheRock packages as target-neutral) reads
+    this rather than the answer for its own build's arches. An arch named nowhere under
+    `flat` and in no generic is absent; only a wildcard KDP could ship for it.
+    """
+    table = flat.generic_targets
+    devices = set()
+    for generic in table.names():
+        devices.update(table.members(generic))
+    docs = [d.doc for d in flat.ukds()]
+    for k in flat.kdps():
+        docs.append(k.doc)
+        docs.extend(
+            e for e in k.doc.get("kernelDescriptors", []) if isinstance(e, dict)
+        )
+    for doc in docs:
+        for entry in doc.get("arch") or ():
+            if is_generic_shaped(entry):
+                if table.has(entry):
+                    devices.update(table.members(entry))
+            else:
+                devices.add(entry.split(":", 1)[0])
+    return shipped_engines(flat, sorted(devices))
+
+
 def _agreement_inputs(flat, arch):
     """Every consumer's declaration and observation request, before any compile.
 
@@ -1026,7 +1067,7 @@ def _compile_one_variant(job):
         observations = {}
         ks = job.ukd["kernel_source"]
         if job.kind == "hip":
-            co_path = compile_hip_variant(
+            co_path, observations = compile_hip_variant(
                 job.hip_compiler,
                 job.source_root,
                 job.rel_dir,
@@ -1613,9 +1654,15 @@ def prune(flat, arch):
 def _packed_identity(origin_kind, observations):
     """The packed kernel_source's `identity` entry: `{"identity": digest}` for a
     rocke compile, which digests what COMGR compiled (see
-    `rocke_compile.code_object_identity`), and `{}` for every other kind."""
-    if origin_kind != "rocke":
+    `rocke_compile.code_object_identity`), and for a hip compile, which digests its
+    options, source and user headers (see `hip_compile.code_object_identity`);
+    `{}` for an hsaco kernel, whose authored bytes are the kernel itself."""
+    if origin_kind not in ("rocke", "hip"):
         return {}
+    if "code_object_identity" not in observations:
+        raise HkpPackError(
+            f"a {origin_kind} kernel was compiled without a code object identity"
+        )
     return {"identity": observations["code_object_identity"]}
 
 
@@ -1648,11 +1695,12 @@ def _rewrite_ukd_kpack(
 
     An hsaco UKD records the authored file, its digest and its symbol.
 
-    A rocke kernel_source, and each rocke `sources` entry, also carries `identity`,
-    a digest of the IR, ISA name and options its code object was compiled from.
-    The runtime's selector revision hashes it in place of `sha256`, so a model
-    trained against these kernels survives a compiler that only changes their
-    bytes. hip and hsaco kernels carry none. A UKD carrying `identity` reads at
+    A rocke or hip kernel_source, and each such `sources` entry, also carries
+    `identity`: for rocke a digest of the IR, ISA name and options its code object
+    was compiled from, for hip one of the compile options, the source and the user
+    headers it includes. The runtime's selector revision hashes it in place of
+    `sha256`, so a model trained against these kernels survives a compiler that
+    only changes their bytes. hsaco kernels carry none. A UKD carrying `identity` reads at
     document version 1.2 or later.
     """
     if "effective_spec" in ukd.provenance:

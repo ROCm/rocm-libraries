@@ -427,8 +427,10 @@ validParameters = { # we need to make sure this matches develop
     # Applies only to gfx1250 wave-separated TDM kernels, and requires:
     #   - TDMInst=3, UnrollMajorLDS, MIWaveGroup [2,2], [4,1], [1,4]
     #   - dtype bf16 / fp16 / fp8 / fp4 (incl. MXFP8/MXFP4 and mixed narrow types such as F8xF4)
-    #   - VWA (for [2,2], [4,1]) = WaveTileA or WaveTileA/2; VWB (for [1,4]) = WaveTileB or WaveTileB/2;
-    #     the WaveTile/2 case needs TDMSplit
+    #   - Without TDMSplit: VWA (for [2,2]) divides WaveTileA.
+    #     VWA (for [4,1]) = WaveTileA; VWB (for [1,4]) = WaveTileB.
+    #   - With TDMSplit: VWA (for [2,2], [4,1]) = WaveTileA or WaveTileA/2;
+    #     VWB (for [1,4]) = WaveTileB or WaveTileB/2.
     # Not applied with 1LDSBuffer=1, LocalSplitU>1, subtile, or sparse.
     #
     # Values:
@@ -446,14 +448,6 @@ validParameters = { # we need to make sure this matches develop
     # segment at the same time. Pair 1's accumulator halves are swapped back before the epilogue.
     #   0 = off (default), 1 = on.
     "LDSSegmentBRotate": [0, 1],
-    # gfx1250 TDM, MIWaveGroup [2, 2]: each wave covers one M half.
-    # With smaller VectorWidthA, adjacent lanes read adjacent A rows.
-    # VectorWidthA and inherited VectorWidthMXSA retain their values.
-    # WTA == VWA (MIWaveTile[0] == VectorWidthA) keeps the original path.
-    # B keeps its VectorWidthB layout and iterate setting.
-    # When active with LDSSegmentInterleave, requires paired LDS buffers;
-    # persistent unpaired fallback (including PrefetchAcrossPersistent) is rejected.
-    "WaveTileContiguousA": [False, True],
     # Persistent loop: use the current tile's no-load-loop window to
     # issue the first global-read group for the next persistent tile. The
     # generated code keeps that first-PGR data durable and restores borrowed
@@ -617,6 +611,8 @@ validParameters = { # we need to make sure this matches develop
     "StoreCachelineAlign": [False, True],
     # FusedA2A=A2AGemm: K sub-rounds per peer shard, each with its own flag.
     "A2ASubRounds": [1, 2, 4],
+    # FusedA2A=A2AGemm: cap on the peer groups of a batch; 0 = ceil(count / ceil(count / (W-1))).
+    "A2APeerGroups": list(range(8)),
     # Load options:
     # (GRO = Global Read Offset)
     # BufferLoad=0:
@@ -1164,7 +1160,7 @@ validParameters = { # we need to make sure this matches develop
     # For gfx942, sets sc0/sc1/nt bits
     # 0: none, 1: sc0, 2: sc1, 3: sc0 sc1, 4: nt, 5: nt sc0, 6: nt sc1, 7: nt sc0 sc1
     "NonTemporalE": list(range(0, 8)),
-    "NonTemporalGate": list(range(0, 8)),
+    "NonTemporalGate": list(range(-1, 8)),
     "NonTemporalD": list(range(0, 8)),
     "NonTemporalC": list(range(0, 8)),
     "NonTemporalA": list(range(0, 8)),
@@ -1449,7 +1445,6 @@ validParameters = { # we need to make sure this matches develop
     # 1: Use iterate-mode for A
     # 2: Use iterate-mode for B
     # 3: Use iterate-mode for both A and B
-    # WaveTileContiguousA disables A iterate: 1 resolves to 0, 3 to 2; auto only checks B.
     "TDMIterateMode": [-1, 0, 1, 2, 3]
 }
 

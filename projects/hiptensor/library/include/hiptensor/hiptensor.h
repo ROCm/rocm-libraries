@@ -53,14 +53,21 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroy(hiptensorHandle_t handle);
 //! @brief Resizes the plan cache associated with a hipTensor handle.
 //! @param[in] handle The hipTensor handle.
 //! @param[in] numEntries Number of entries the cache will support.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise.
+//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise. With the plan cache
+//! disabled, nothing is resized and `HIPTENSOR_STATUS_SUCCESS` is returned.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if `handle` is `NULL`.
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `numEntries` is 0.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleResizePlanCache(hiptensorHandle_t handle,
                                                                   const uint32_t    numEntries);
 
 //! @brief Writes the plan cache of a hipTensor handle to a file.
 //! @param[in] handle The hipTensor handle whose plan cache will be written.
 //! @param[in] fileName The name of the file to write the cache to.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise.
+//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise. With the plan cache
+//! disabled, nothing is written and `HIPTENSOR_STATUS_SUCCESS` is returned.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if `handle` is `NULL`.
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `fileName` is `NULL`.
+//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be written.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorHandleWritePlanCacheToFile(const hiptensorHandle_t handle, const char fileName[]);
 
@@ -68,7 +75,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] handle The hipTensor handle to populate with the plan cache.
 //! @param[in] fileName The name of the file to read the cache from.
 //! @param[out] numCachelinesRead On exit, this variable will hold the number of successfully-read cachelines.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise.
+//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise. With the plan cache
+//! disabled, nothing is read, `numCachelinesRead` is set to 0 and `HIPTENSOR_STATUS_SUCCESS` is
+//! returned.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if `handle` is `NULL`.
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `fileName` or `numCachelinesRead` is `NULL`.
+//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be opened.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(
     hiptensorHandle_t handle, const char fileName[], uint32_t* numCachelinesRead);
 
@@ -209,6 +221,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] algo Controls algorithm selection. Use `HIPTENSOR_ALGO_DEFAULT` to let the heuristic choose. Returns `HIPTENSOR_STATUS_NOT_SUPPORTED` if the specified algorithm isn't available.
 //! @param[in] jitMode Controls whether hipTensor can use JIT-compiled kernels.
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When `handle` or `pref` is null.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensorHandle_t    handle,
                                                                  hiptensorPlanPreference_t* pref,
                                                                  hiptensorAlgo_t            algo,
@@ -220,6 +233,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensor
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroyPlanPreference(hiptensorPlanPreference_t pref);
 
 //! @brief Configures an attribute in a `hiptensorPlanPreference_t` object.
+//! @details Plans already created from `pref` keep their own copy of it and aren't affected.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
 //! @param[in,out] pref Opaque structure that narrows the search space for viable kernel candidates.
 //! @param[in] attr The attribute to configure.
@@ -255,11 +269,11 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPlanGetAttribute(const hiptensorHand
 //! @brief Calculates the workspace size needed for a specific operation.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
 //! @param[in] desc Opaque structure encoding the operation details.
-//! @param[in] planPref Opaque structure limiting the viable candidate space.
+//! @param[in] planPref Opaque structure limiting the viable candidate space. Required for contractions.
 //! @param[in] workspacePref Parameter that affects workspace size calculation.
 //! @param[out] workspaceSizeEstimate The estimated workspace size in bytes needed for the operation.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle`, `desc` or `workspaceSizeEstimate` is null, or `planPref` is null for a contraction.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorEstimateWorkspaceSize(const hiptensorHandle_t              handle,
@@ -305,13 +319,19 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! The resulting plan can be passed to the corresponding `hiptensor*Execute` function to perform the operation.
 //! The plan is created for the currently active HIP device.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
-//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel).
+//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel). Written only when the call succeeds: a failed call leaves it unchanged, so a plan it held stays valid.
 //! @param[in] desc Opaque structure encoding the operation details.
-//! @param[in] pref Opaque structure limiting the applicable kernels. May be `nullptr` to use defaults.
+//! @param[in] pref Opaque structure limiting the applicable kernels. The plan keeps its own copy of it, so changing or destroying `pref` after this call doesn't affect the plan.
 //! @param[in] workspaceSizeLimit Maximum workspace size in bytes that the operation may use.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When a viable kernel is found.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When no viable kernel can be found.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When no viable kernel can be found, or when a tensor,
+//! including the intermediate `A * B` of a trinary contraction, is too large for the Composable
+//! Kernel backend (the default; see `HIPTENSOR_BACKEND`) to address: its elements, from the lowest
+//! to the highest addressed by its lengths and strides, span 2^31 bytes or more (for complex
+//! types, per real or imaginary part), or, for an `HIPTENSOR_R_64F` permutation, elementwise
+//! binary or trinary operation, or reduction whose output keeps the rank of `A`, with an input
+//! laid out differently from the output, 2^29 bytes or more.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle`, `plan`, `desc` or `pref` is null.
 //! @retval `HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE` When the provided workspace is too small.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handle,

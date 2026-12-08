@@ -112,14 +112,19 @@ TEST(TestWorkloadSampling, EveryShippedSdpaArchetypeDrawsWhateverOrderItsKeysPar
     {
         const auto metadata = test::shippedOperation(operation);
         ASSERT_FALSE(metadata.archetypes.empty()) << operation;
-        auto categorical
+        const auto defaults
             = test::withDefaultCategoricals(metadata, ProblemPoint{{"dtype", std::string{"bf16"}}});
-        // The archetypes say whether their mask is causal.
-        categorical.erase("is_causal");
 
         std::mt19937_64 rng(4);
         for(const auto& archetype : metadata.archetypes)
         {
+            // The archetypes say whether their mask is causal, and the MLA ones their value
+            // width.
+            auto categorical = defaults;
+            for(const auto& [name, values] : archetype.values)
+            {
+                categorical.erase(name);
+            }
             for(int i = 0; i < 20; ++i)
             {
                 const auto drawn = detail::drawFromArchetype(metadata, archetype, categorical, rng);
@@ -459,7 +464,9 @@ TEST(TestWorkloadSampling, AMalformedDeclarationIsRefusedRatherThanQuietlyWeaken
 TEST(TestWorkloadSampling, AShippedAnchorsHeadDimMovesAmongTheWidthsModelsUse)
 {
     // head_dim has no scale neighbourhood: an interpolated 100 or 144 is not a shipped model.
-    const std::set<int64_t> widths{32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256};
+    // Both directions reach the shared-KV 512 and absorbed MLA's 576: without them an anchor's
+    // neighbours never land on a pair the backward declares.
+    const std::set<int64_t> widths{32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256, 512, 576};
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
         const auto metadata = test::shippedOperation(operation);
@@ -479,6 +486,9 @@ TEST(TestWorkloadSampling, AShippedAnchorsHeadDimMovesAmongTheWidthsModelsUse)
             seen.insert(width);
         }
         EXPECT_GE(seen.size(), 8U) << operation << " barely moves head_dim";
+        EXPECT_EQ(seen.count(576), 1U)
+            << operation << " never moves head_dim to absorbed MLA's 576";
+        EXPECT_EQ(seen.count(512), 1U) << operation << " never moves head_dim to the shared-KV 512";
     }
 }
 

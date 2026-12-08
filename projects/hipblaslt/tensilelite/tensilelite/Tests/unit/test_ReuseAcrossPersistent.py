@@ -430,29 +430,30 @@ def test_rap_k_predicates_admit_every_k_up_to_the_resident_block(
     [
         pytest.param(1, 32, True, True, id="rap_with_a_remainder"),
         pytest.param(1, 256, False, True, id="rap_without_a_remainder"),
-        pytest.param(0, 32, False, False, id="no_rap_with_a_remainder"),
+        pytest.param(0, 32, True, True, id="no_rap_with_a_remainder"),
         pytest.param(0, 256, False, True, id="no_rap_without_a_remainder"),
     ],
 )
 def test_tail_folding_is_rap_meeting_a_k_remainder(
     _gp_gfx1250, gfx1250_iim, assembler, capsys, rap, asem, folds, noTailLoop
 ):
-    """Tail folding is how RAP takes a K remainder, and nothing else folds.
+    """Tail folding is how RAP takes a K remainder; a persistent kernel without RAP folds it too.
 
     NoTailLoop and _TailFolding are derived apart -- NoTailLoop inside
     depthUIteration, _TailFolding after the ASEM overrides that follow it -- so
     this pins that they agree: a RAP kernel never has a tail loop, and folds
     exactly when its ASEM leaves a remainder. NoTailLoop then means only that no
     tail is emitted: the partial last k-tile takes a resident slot of its own.
+    Without RAP the persistent kernel folds the remainder into its unroll loop
+    (tailFoldable), so it has no tail loop either.
     """
     sol, out = _derive(gfx1250_iim, assembler, capsys,
                        ReuseAcrossPersistent=rap, AssertSummationElementMultiple=asem)
     assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
     assert sol.get("_TailFolding", False) is folds
     assert sol["NoTailLoop"] is noTailLoop
-    # Only RAP folds, so only RAP solutions carry the key: every other solution
-    # keeps the shape the Solution characterization snapshots pin.
-    assert ("_TailFolding" in sol) is bool(rap)
+    # RAP solutions always carry the key; any other solution only when it folds.
+    assert ("_TailFolding" in sol) is (bool(rap) or folds)
 
 
 def test_a_rap_kernel_never_reaches_the_tail_loop_emitter(
@@ -993,8 +994,11 @@ _STORE_GUARD_WITHHELD = 204  # 3 k-tiles x (64 ValuA + 4 MXSA)
 
 
 def _runStoreGuard(numVgprAvailable, beta=True, edge=False, withheld=_STORE_GUARD_WITHHELD):
+    states = SimpleNamespace(overflowedResources=0, rapStoreNeutralityMsg="")
     writer = SimpleNamespace(
-        states=SimpleNamespace(overflowedResources=0, rapStoreNeutralityMsg=""),
+        states=states,
+        # Record the code only; stopping on it is tested in test_overflowed_resources_fail_fast.
+        setOverflowedResources=lambda kernel, code: setattr(states, "overflowedResources", code),
         rapStoreWithheldVgprs=lambda kernel: withheld,
         rapResidentKTiles=lambda kernel: 3,
     )
