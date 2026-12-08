@@ -14,20 +14,12 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   elements per output when the compute type is wider than the input type (for example FP16 `AVG`
   with FP32 compute). The workspace size now follows the compute type: allocate the workspace with the
   size that `miopenGetReductionWorkspaceSize` returns.
-* [Reduce] Fixed multiblock `miopenReduceTensor` returning stale values or indices when compiled
-  without AMD buffer addressing. The first pass now writes partial results to writable workspace.
 * [Reduce] `miopenReduceTensor` now applies `alpha` and `beta` in the compute type in every
   reduction; they were converted to the input and output type first (a fractional INT8 `alpha` or
   `beta` became 0). The blend with the prior output is made in the compute type and rounded once.
 * [Reduce] Fixed an out-of-bounds shared-memory read in warp-wise reductions that return indices,
   when the compute type has no built-in shuffle support (compute types other than FP32 and FP64, for
   example FP16). The results were not affected.
-* [Reduce] `miopenReduceTensor` accepts unaligned device workspace slices, including for
-  multiblock reductions that return indices. `miopenGetReductionWorkspaceSize` includes 63 bytes
-  of alignment slack, so callers do not need to add padding or align the slice themselves.
-* [Reduce] BF16 input or output uses FP32 compute. The final BF16 output conversion now honors
-  the `MIOPEN_USE_RNE_BFLOAT16` build option: round-to-nearest, ties-to-even when ON, and
-  truncate the low mantissa bits when OFF.
 * [Conv] Fixed deterministic convolutions that reused the find-db record and the cached invokers
   of a non-deterministic call with the same problem. The deterministic call could return a stale
   time and, in one handle, run a non-deterministic split-K kernel. The find-db key now contains
@@ -123,12 +115,6 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   C++ standard library.
 
 ### Added
-* [RNN] Added BF16 support for ReLU, tanh, LSTM, and GRU with `miopenRNNdefault` on the
-  rocBLAS backend. Both the legacy and sequence-descriptor APIs support inference, training
-  forward, backward data, and backward weights.
-  BF16 RNN bias gradients accumulate in FP32, including recurrent bias with a null initial hidden
-  state. Query workspace and reserve sizes before execution; RNN workspace byte counts remain
-  multiples of the tensor element size. Use `rnnbfp16` or `rnn_seqbfp16` for MIOpenDriver replay.
 * [Conv] Added a gfx1250 system find-db and perf-db (`gfx1250100`), generated from exhaustive
   tuning results and checked with DBSync on gfx1250 hardware. The databases are installed with the
   other system databases, and `StaticFDBSync` checks them on gfx1250. A device that reports a
