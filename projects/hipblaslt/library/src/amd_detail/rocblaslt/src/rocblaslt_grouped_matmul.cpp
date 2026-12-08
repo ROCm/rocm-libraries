@@ -623,6 +623,13 @@ namespace
         return v >= 0 && v <= kMaxRecordDim;
     }
 
+    // Unsigned, because two values below 2^32 can multiply past INT64_MAX and the columns of
+    // A, B and C are not checked. The record keeps the low 32 bits.
+    __device__ uint32_t batchStride(int64_t ld, int64_t cols)
+    {
+        return static_cast<uint32_t>(static_cast<uint64_t>(ld) * static_cast<uint64_t>(cols));
+    }
+
     // Packed strides of an MX scale tensor, which has the sizes of its data tensor with K
     // replaced by padded K blocks and the free dimension padded.
     __device__ void mxScaleStrides(
@@ -648,10 +655,14 @@ namespace
         groupShape(args.d, g, m, n, ldD);
         int64_t k = args.transA ? aRows : aCols;
         // The host cannot check per-group values. A group with a size or leading dimension
-        // that the record cannot hold gets no tiles, so its D is not written.
+        // that the record cannot hold gets the record of a 0 x 0 group with K = 0, so it has
+        // no tiles and its D is not written. None of its values reach the strides below.
         if(!fitsRecord(m) || !fitsRecord(n) || !fitsRecord(k) || !fitsRecord(ldA)
            || !fitsRecord(ldB) || !fitsRecord(ldC) || !fitsRecord(ldD))
-            m = n = k = 0;
+        {
+            m = n = k = aCols = bCols = cCols = 0;
+            ldA = ldB = ldC = ldD = 1;
+        }
 
         float alpha = loadScalar(args.alphaMode, args.alphaValue, args.alphaPtr, g);
         float beta  = loadScalar(args.betaMode, args.betaValue, args.betaPtr, g);
@@ -669,13 +680,13 @@ namespace
         r.c             = const_cast<void*>(args.cPtrs[g]);
         r.d             = args.dPtrs[g];
         r.strideD1      = static_cast<uint32_t>(ldD);
-        r.strideD2      = static_cast<uint32_t>(ldD * n);
+        r.strideD2      = batchStride(ldD, n);
         r.strideC1      = static_cast<uint32_t>(ldC);
-        r.strideC2      = static_cast<uint32_t>(ldC * cCols);
+        r.strideC2      = batchStride(ldC, cCols);
         r.strideA1      = static_cast<uint32_t>(ldA);
-        r.strideA2      = static_cast<uint32_t>(ldA * aCols);
+        r.strideA2      = batchStride(ldA, aCols);
         r.strideB1      = static_cast<uint32_t>(ldB);
-        r.strideB2      = static_cast<uint32_t>(ldB * bCols);
+        r.strideB2      = batchStride(ldB, bCols);
         memset(r.alpha, 0, sizeof(r.alpha));
         memset(r.beta, 0, sizeof(r.beta));
         memcpy(r.alpha, &alpha, sizeof(alpha));

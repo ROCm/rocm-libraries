@@ -922,10 +922,12 @@ hipblasStatus_t hipblasLtMatrixLayoutCreate(
  *  When an array is NULL, the ``HIPBLASLT_MATRIX_LAYOUT_ROWS``, ``_COLS``, or ``_LD`` value
  *  used in its place is checked on the host: if one of A, B, C, or D has such a value of 2^32
  *  or more, or a negative ``_LD`` value, ``hipblasLtMatmulAlgoGetHeuristic`` and
- *  ``hipblasLtMatmul`` return ``HIPBLAS_STATUS_INVALID_VALUE``. For the same values in a
- *  non-grouped problem, the heuristic instead returns ``HIPBLAS_STATUS_SUCCESS`` with no
- *  algorithms, and ``hipblasLtMatmul`` returns ``HIPBLAS_STATUS_INTERNAL_ERROR``; see
- *  \ref hipblasLtMatrixLayoutAttribute_t.
+ *  ``hipblasLtMatmul`` return ``HIPBLAS_STATUS_INVALID_VALUE``. A non-grouped problem reports
+ *  these values differently, and the heuristic returns ``HIPBLAS_STATUS_SUCCESS`` with no
+ *  algorithms for both. For a value of 2^32 or more, non-grouped ``hipblasLtMatmul`` returns
+ *  ``HIPBLAS_STATUS_INTERNAL_ERROR``; see \ref hipblasLtMatrixLayoutAttribute_t. For a
+ *  negative leading dimension it returns ``HIPBLAS_STATUS_INVALID_VALUE``, as grouped
+ *  ``hipblasLtMatmul`` does; see ``HIPBLASLT_MATRIX_LAYOUT_LD``.
  *
  *  The arrays are read on the device, so their values cannot be refused. Instead,
  *  ``hipblasLtMatmul`` skips a group whose M or N (the rows and columns of D), K, or leading
