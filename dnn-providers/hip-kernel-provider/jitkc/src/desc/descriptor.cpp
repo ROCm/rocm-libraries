@@ -1188,8 +1188,10 @@ namespace
 
 // One row per supported target. Wave size is the compiler default (RDNA and gfx1250 run wave32).
 // LDS is the per-workgroup allocation limit. Sources: LLVM AMDGPUUsage processor table; the gfx1250
-// row (wave32 WMMA, 320 KB LDS, classed with CDNA as datacenter) is derived from rocKE
-// platform/python/rocke/core/arch/data/arch_specs.json.
+// row (wave32 WMMA, 320 KB LDS) is derived from rocKE platform/python/rocke/core/arch/data/arch_specs.json.
+// gfx1250 is neither is_rdna nor is_cdna: it is a datacenter part, but every CDNA rule means wave64 / MFMA
+// (buffer -> LDS DMA, dx10_clamp, MFMA packing), none of which it has; a rule about gfx1250 keys on its own facts
+// (wmma_layout "gfx1250", wave_size, lds_bytes, std.target facts).
 // Generic targets carry the facts every member of the family shares. gfx is the ISA major
 // generation (gfx9 / gfx10 / gfx11 / gfx12). wmma layout is the WMMA operand/result lane layout family:
 // gfx11 (RDNA3/3.5: A/B lanes 16-31 replicate lanes 0-15, result row 2r + lane/16), gfx12 (RDNA4:
@@ -1234,7 +1236,7 @@ constexpr auto TARGETS = std::to_array<TargetInfo>({
     {.name="gfx1153",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx1200",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx1201",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
-    {.name="gfx1250",         .waveSize=32,  .ldsBytes=327680,  .hasWmma=true,  .hasMfma=false, .isRdna=false, .isCdna=true,  .gfxMajor=12, .bufferRsrcWord3=0x00000000, .wmmaLayout="gfx1250",   .minLlvm=22, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106}, // LLVM 20 lacks it
+    {.name="gfx1250",         .waveSize=32,  .ldsBytes=327680,  .hasWmma=true,  .hasMfma=false, .isRdna=false, .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x00000000, .wmmaLayout="gfx1250",   .minLlvm=22, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106}, // LLVM 20 lacks it
     {.name="gfx11-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx12-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
 });

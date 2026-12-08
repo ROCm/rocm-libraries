@@ -61,7 +61,7 @@ xnack "any".
 | gfx1030-gfx1036 | 32 | 65536 | **no** | no | yes | no | 10 | `""` |
 | gfx1100-gfx1103, gfx1150-gfx1153, gfx11-generic | 32 | 65536 | yes | no | yes | no | 11 | `"gfx11"` |
 | gfx1200, gfx1201, gfx12-generic | 32 | 65536 | yes | no | yes | no | 12 | `"gfx12"` |
-| gfx1250 | 32 | 327680 | yes | no | **no** | **yes** (datacenter) | 12 | `"gfx1250"` |
+| gfx1250 | 32 | 327680 | yes | no | **no** | **no** (datacenter, but no MFMA, wave32; key gfx1250 rules on `wmma_layout`) | 12 | `"gfx1250"` |
 
 Register-file facts, for occupancy as a constraint (LLVM's occupancy model, measured with clang 23; gfx1250 is
 the model only). Waves per SIMD at `v` registers per lane are `min(max_waves, vgpr_file / align_up(v,
