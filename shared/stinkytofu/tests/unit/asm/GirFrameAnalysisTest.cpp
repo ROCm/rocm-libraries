@@ -87,14 +87,33 @@ TEST(GirFrameAnalysisTest, ReconstructsRingOnStCfgAndFindsSameTripRaw) {
     ASSERT_EQ(frames.frames(loop).size(), 2u);
     EXPECT_TRUE(frames.isBackEdge(loop, loop));
     ASSERT_EQ(frames.occurrences.size(), 4u);
+    for (size_t i = 0; i < frames.occurrences.size(); ++i)
+        EXPECT_EQ(frames.occurrences[i].occurrenceOrder, i);
 
     const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    EXPECT_TRUE(
+        std::is_sorted(hazards.hazards.begin(), hazards.hazards.end(), GirFrameHazardLess{}));
     auto raw = std::find_if(
         hazards.hazards.begin(), hazards.hazards.end(), [&](const GirFrameHazard& hazard) {
             return hazard.kind == GirHazardKind::RAW && hazard.producer == copy &&
                    hazard.consumer == read && hazard.gap == 0;
         });
     EXPECT_NE(raw, hazards.hazards.end());
+}
+
+TEST(GirFrameAnalysisTest, HazardSetsIgnoreAllocationAddress) {
+    GirFrameHazard first;
+    GirFrameHazard second;
+    GirFrameHazard* lower = std::less<GirFrameHazard*>{}(&first, &second) ? &first : &second;
+    GirFrameHazard* higher = lower == &first ? &second : &first;
+    higher->producerAction = 1;
+    higher->producerOrder = 1;
+    lower->producerAction = 2;
+    lower->producerOrder = 2;
+
+    GirFrameHazards hazards{lower, higher};
+    ASSERT_EQ(hazards.size(), 2u);
+    EXPECT_EQ(*hazards.begin(), higher);
 }
 
 TEST(GirFrameAnalysisTest, FrameDerivedRawPlacementUsesCrossAgentHazard) {

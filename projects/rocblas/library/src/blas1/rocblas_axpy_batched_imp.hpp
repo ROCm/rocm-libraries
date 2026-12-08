@@ -88,7 +88,7 @@ namespace
                              incx,
                              "--incy",
                              incy,
-                             "--batch",
+                             "--batch_count",
                              batch_count,
                              "--alpha_stride",
                              handle->get_stride_alpha());

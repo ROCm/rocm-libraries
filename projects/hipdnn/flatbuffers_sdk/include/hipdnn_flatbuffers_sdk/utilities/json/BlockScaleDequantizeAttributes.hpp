@@ -50,7 +50,7 @@ inline auto
 {
     namespace keys = hipdnn_flatbuffers_sdk::block_scale_dequantize_json_keys;
 
-    auto& inputs = entry[keys::INPUTS];
+    auto& inputs = entry.at(keys::INPUTS);
 
     std::vector<int32_t> blockSize;
     if(entry.contains(keys::BLOCK_SIZE))

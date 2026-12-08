@@ -24,7 +24,7 @@ from rocke.helpers.mfma_attention import (
     MFMA_ATTN_BLOCK_M,
     mfma_attention_fwd_inner_body,
 )
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 
 
@@ -69,6 +69,10 @@ class FmhaFwdFp8Spec:
     waves_per_eu: Optional[int] = 4
     name: str = "rocke_fmha_fwd_fp8"
 
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
+
     def kernel_name(self) -> str:
         s = self.common.shape
         return kernel_name_join(
@@ -85,8 +89,8 @@ class FmhaFwdFp8Spec:
 
 # CDNA generations whose ``cvt.f32.fp8`` / ``cvt.f32.bf8`` intrinsics
 # decode the fp8 byte as the **fnuz** variant (e4m3fnuz / e5m2fnuz, the
-# MI200/MI300 native format) rather than the OCP ``e4m3fn`` / ``e5m2``
-# format that gfx950 (MI350) and gfx11 use. ``ArchTarget.target_family``
+# gfx90a / gfx942 native format) rather than the OCP ``e4m3fn`` / ``e5m2``
+# format that gfx950 and gfx11 use. ``ArchTarget.target_family``
 # is the SSOT discriminator: gfx942/gfx940/gfx941 all share the
 # ``gfx9_mfma`` family, gfx950 has its own ``gfx950`` family.
 _FNUZ_FP8_TARGET_FAMILIES = frozenset({"gfx9_mfma"})

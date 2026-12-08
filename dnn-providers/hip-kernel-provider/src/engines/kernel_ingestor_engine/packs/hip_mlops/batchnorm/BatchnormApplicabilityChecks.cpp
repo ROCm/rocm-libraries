@@ -958,7 +958,7 @@ bool isNodeActivFwd(const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttribu
     // Batchnorm training fusion supports:
     // - Standard ReLU (no parameters)
     // - Clipped ReLU (relu_upper_clip only)
-    // - CLAMP (relu_lower_clip + relu_upper_clip)
+    // - CLAMP (relu_lower_clip, with an optional relu_upper_clip)
     // But does NOT support Leaky ReLU (relu_lower_clip_slope)
     return !attr.relu_lower_clip_slope();
 }

@@ -19,6 +19,22 @@ results; `init` derives it itself). `$TARGET` is the PR's base branch (a stacked
 `develop`), `develop` for `branch:<name>` unless told otherwise (`--target`), or the left side
 of a range.
 
+For a PR with an existing ledger (including one copied from `prior:`), import previously
+posted inline comments for this PR before `init`. Use `posted:<file>` if supplied; otherwise,
+use each existing `$EVIDENCE/r*/comments/*/posted.tsv` (skip when there are no matches).
+For each file, run:
+
+```bash
+ledger.py link "$EVIDENCE" <N> --from <posted.tsv>
+```
+
+`<N>` is the round importing the links. Confirm the file is for this PR; for a single
+manually posted comment use `ledger.py link "$EVIDENCE" <N> <comment URL> <ID>[,<ID>...]`
+(see [report.md](report.md) *posted.tsv*). Stop on an import error and correct the input
+before continuing. Linking records URLs and final IDs only, requires no GitHub call and
+is safe to repeat. It does not refresh thread state or change findings. With no mappings
+and on branch or range reviews, skip this step.
+
 ```bash
 python3 <skill dir>/scripts/pin.py init --evidence <evidence dir> --scratch <scratch dir> \
   --round <N> --owner-repo <owner>/<repo> [--clone <dir>] \
@@ -347,18 +363,43 @@ List each human decision under **Decisions needed**. Set `Closure:` from `ledger
 "$EVIDENCE" <N>`, which implements [SKILL.md](SKILL.md) *Completion*: it prints per-tier counts
 and `Closure: OPEN; waiting: ...` or `Closure: CLOSED`. Every Open questions row and every
 Decisions row with an empty Decision cell keeps `Closure: OPEN`; move an answered question
-from Open questions into Decisions. Run `comments.py draft "$EVIDENCE" <N>` for `COMMENTS.md`
+from Open questions into Decisions.
+
+**Local draft (default).** Run `comments.py draft "$EVIDENCE" <N>` for `COMMENTS.md`
 (needs `ID-MAP.md`): an `OPEN` or `UNVERIFIED` `BLOCKING` or `IMPORTANT` finding whose first
 `Where` is `path:line` inside a changed hunk becomes an inline entry, every other one a
 `## General` item; an `UNVERIFIED` one is marked `(UNVERIFIED: <verifier's Reason>)`. An `OPEN`
 `SUGGESTION` or `FUTURE WORK` finding is its own `## General` item, below a `**<tier>: <kind>**`
-line. Review and edit the
-drafts. Re-dispatch `LEAK` for
-its output sweep ([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the user sees either file; redact each hit it reports in the output and in the published `$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again. Evidence subdirectories are local-only and not swept.
+line. Review and edit the local draft. Re-dispatch `LEAK` for its output sweep
+([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the
+user sees the report or draft. Redact each hit it reports in the output and in the published
+`$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again.
+Evidence subdirectories are local-only and not swept.
 `comments.py check-sweep "$EVIDENCE" <N>` exits 0 only when the sweep says `Sweep: clean` and is newer than every file it read; a later edit makes it stale.
 
 **Gate:** every statement in `REPORT.md` traces to a ledger row or a lane report, its
 `Closure:` line equals the `ledger.py counts` line, and `comments.py check-sweep` exits 0.
+
+### Optional PR comment handoff
+
+After this gate, if the user wants separate curation and fact-checking, hand off to
+[miopen-deep-review-comments](../miopen-deep-review-comments/SKILL.md) with
+`<PR URL> findings:ledger:<evidence dir>:<N>`. Pass the same `terms:` file if set and
+optionally `checkout:<dir>` holding the pinned SHAs. If the PR head has moved since this
+round, start a new round before handing it off. Use the latest round number: the sibling
+reads the current ledger with `comments.py universe`, which rejects older rounds.
+It does not use the local `COMMENTS.md` as posting text.
+Let the sibling handle presentation and posting instead of posting the local draft.
+The handoff is not approval to post: the user must approve the exact final inline
+bodies and any review body in the sibling workflow. There is no handoff for branch or
+range reviews.
+
+Once the sibling posts, its `posted.tsv` is the input for the next intake, or the user
+can ask to link it immediately with `ledger.py link`. If `out:` places it outside the
+default `$EVIDENCE/r<N>/comments/c<k>/`, use `posted:<file>` at intake. Linking does not
+close, reopen or otherwise change a finding.
+An immediate link that rewrites `LEDGER.md` makes the previous LEAK sweep stale.
+Re-run the output sweep and `comments.py check-sweep` before treating the round as clean.
 
 ## Iterate
 
@@ -386,7 +427,7 @@ Re-verify every affected `OPEN` or `UNVERIFIED` finding. A lane not re-run carri
 **Continuing a published review.** Earlier rounds may exist only as a published record that
 someone else ran (`prior:<dir>`): a review folder holding `LEDGER.md` and `r<k>/` rounds,
 without `PIN.md` or `files.txt`. Before *Pin and intake*, copy its `LEDGER*.md` and every
-`r<k>/` into an empty `$EVIDENCE`, and leave the copies unchanged. `round:` then defaults to
+`r<k>/` into an empty `$EVIDENCE` and leave the source unchanged. `round:` then defaults to
 the next round. Take the previous head and base from the record's round table or the newest
 `REPORT.md` header. Run `ledger.py counts "$EVIDENCE" <k>` on the newest round. For each
 Open questions row the PR has since answered, ask the user and move the answer into Decisions,
@@ -396,6 +437,8 @@ redactions; the scripts accept them.
 On the same head, after a decision, approval, new evidence or to re-run a `FAILED` lane, reopen the round at *Merge and
 verify*: record the decision, run the follow-ups, re-verify what it affects and repeat
 *Synthesize*, updating the round's files in place.
+For a PR, apply *Pin and intake*'s posted URL import to any new mappings before reopening
+the round, without re-running `init`.
 
 Close a finding only when its proof ([findings.md](findings.md) *Proof per kind*) no longer
 holds at the new head; author rationale alone closes it only as a human `ACCEPTED-RISK`. Record
