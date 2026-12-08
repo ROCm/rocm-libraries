@@ -193,6 +193,7 @@ The forward sink follows the sink rule above: FLOAT, or BFLOAT16 or HALF equal t
 - `deserialize` ignores `enforce_precompiled`.
 - A built or deserialized plan executes only on handles whose stream is on the device it was built or deserialized for; `execute` with a handle on another device fails, even when the devices have the same properties. cuDNN allows the same finalized plan on another GPU. To use a plan on another device, `serialize` it and `deserialize` it with a handle on that device. See [backend architecture](./user-guides/conceptual/backend-architecture.rst).
 - `validate()` and `build_operation_graph()` reject a tensor, or its attached ragged-offset tensor, with a negative stride on any axis with `INVALID_VALUE`; cuDNN frontend v1.24.0 accepts one.
+- Buffers bound to output tensors (for example SDPA `O`, `stats`, `rng_dump`) must not overlap buffers bound to any input, auxiliary tensor (`seq_len_*`, `ragged_offset`, scale, bias, mask), or other output, even under distinct tensor UIDs. Engines do not check pointer overlap at `execute()`; aliased or in-place execution is undefined behavior (matching cuDNN).
 
 ## Graph validation
 

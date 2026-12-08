@@ -1273,9 +1273,22 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     const std::vector<int64_t> vDims{spec.batch, valueHeads, spec.seqLenKv, valueHeadDim};
     const std::vector<int64_t> oDims{spec.batch, spec.heads, spec.seqLenQ, valueHeadDim};
 
-    auto qStrides = spec.packedQkv
-                        ? sdpaPackedQkvStrides(spec)
-                        : sdpaStrides(spec.layout, spec.heads, spec.seqLenQ, spec.headDim);
+    const auto headMajorSeqExtent = [&](const std::vector<int32_t>& origins,
+                                        const std::vector<int32_t>& seqLens,
+                                        int64_t seqExtent) {
+        if(!spec.packed() || spec.layout != SdpaLayout::BHSD)
+        {
+            return seqExtent;
+        }
+        return std::max(sdpaPackedTokens(sdpaPackedTable(origins, seqLens), seqLens), seqExtent);
+    };
+    const int64_t qStrideSeq
+        = headMajorSeqExtent(spec.packedOriginsQ, spec.packedSeqLensQ, spec.seqLenQ);
+    const int64_t kvStrideSeq
+        = headMajorSeqExtent(spec.packedOriginsKv, spec.packedSeqLensKv, spec.seqLenKv);
+
+    auto qStrides = spec.packedQkv ? sdpaPackedQkvStrides(spec)
+                                   : sdpaStrides(spec.layout, spec.heads, qStrideSeq, spec.headDim);
     if(spec.queryBatchStride.has_value())
     {
         qStrides[0] = *spec.queryBatchStride;
@@ -1294,7 +1307,7 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     }
     auto kStrides = spec.packedQkv
                         ? sdpaPackedQkvStrides(spec)
-                        : sdpaStrides(spec.layout, spec.kvHeads, spec.seqLenKv, spec.headDim);
+                        : sdpaStrides(spec.layout, spec.kvHeads, kvStrideSeq, spec.headDim);
     if(spec.keySequenceStride.has_value())
     {
         kStrides[2] = *spec.keySequenceStride;
@@ -1303,11 +1316,11 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     {
         kStrides[0] = *spec.keyBatchStride;
     }
-    auto vStrides = spec.packedQkv ? sdpaPackedQkvStrides(spec)
-                                   : sdpaStrides(spec.valueLayout.value_or(spec.layout),
-                                                 valueHeads,
-                                                 spec.seqLenKv,
-                                                 valueHeadDim);
+    auto vStrides
+        = spec.packedQkv
+              ? sdpaPackedQkvStrides(spec)
+              : sdpaStrides(
+                    spec.valueLayout.value_or(spec.layout), valueHeads, kvStrideSeq, valueHeadDim);
     if(spec.valueSequenceStride.has_value())
     {
         vStrides[2] = *spec.valueSequenceStride;
@@ -1316,7 +1329,7 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     {
         vStrides[0] = *spec.valueBatchStride;
     }
-    auto oStrides = sdpaStrides(spec.layout, spec.heads, spec.seqLenQ, valueHeadDim);
+    auto oStrides = sdpaStrides(spec.layout, spec.heads, qStrideSeq, valueHeadDim);
     if(spec.outputBatchStride.has_value())
     {
         oStrides[0] = *spec.outputBatchStride;
@@ -2084,7 +2097,10 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
         s.raggedOffsetOf[FLYDSL_SDPA_RDNA_K_UID] = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_UID;
         s.raggedOffsetOf[FLYDSL_SDPA_RDNA_V_UID] = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_UID;
     });
-    add("HeadMajorPacking", [](SdpaGraphSpec& s) { s.layout = SdpaLayout::BHSD; });
+    add("OverlappingQuerySequenceStride", [](SdpaGraphSpec& s) {
+        s.querySequenceStride = 8;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
+    });
     // The LSE: dense beside packed operands, or packed other than Q is.
     add("DenseLse", [](SdpaGraphSpec& s) { s.packedStats = false; });
     add("LseThroughTheKeyTable",
@@ -2147,9 +2163,10 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
         padThePackedSlots(s);
         s.raggedOffsetBatchStride = 2;
     });
-    add("HeadMajorPackingWithLengths", [](SdpaGraphSpec& s) {
+    add("OverlappingQuerySequenceStrideWithLengths", [](SdpaGraphSpec& s) {
         padThePackedSlots(s);
-        s.layout = SdpaLayout::BHSD;
+        s.querySequenceStride = 8;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
     });
     add("LseHeadSeqOverlapWithLengths", [](SdpaGraphSpec& s) {
         padThePackedSlots(s);
