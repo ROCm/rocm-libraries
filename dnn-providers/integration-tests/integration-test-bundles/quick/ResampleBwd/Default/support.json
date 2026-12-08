@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:ResampleBwd": [
       {
         "cases": [
           "1_2_4_5_3_bfp16_ncdhw_padding_modeneg_inf_pad_postpad1x0x1_prepad1x0x1",
@@ -44,10 +44,20 @@
           "2_3_7_5_fp32_nhwc_padding_modezero_pad_postpad1x1_prepad1x1"
         ],
         "support": {
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
           "gfx1201": [
             "linux"
           ],
           "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
             "linux"
           ]
         }

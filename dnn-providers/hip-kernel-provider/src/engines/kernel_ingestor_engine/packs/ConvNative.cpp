@@ -25,12 +25,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorLaunchRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -97,7 +97,7 @@ constexpr size_t SUPPORTED_SPATIAL_RANK = 2;
 const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
 {
     const auto& tensors = context.graph.getTensorMap();
-    auto it = tensors.find(uid);
+    const auto it = tensors.find(uid);
     return it == tensors.end() ? nullptr : it->second;
 }
 
@@ -459,7 +459,7 @@ std::string elementTypeFor(const KernelDefinition& kernel)
 const data_objects::TensorAttributes& requireTensor(const MatchContext& context, int64_t uid)
 {
     const auto& tensors = context.graph.getTensorMap();
-    auto it = tensors.find(uid);
+    const auto it = tensors.find(uid);
     if(it == tensors.end() || it->second == nullptr)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -736,7 +736,7 @@ namespace
 /// it (and the compiler and loader it holds) must outlive every Container.
 const ConvFwdDispatchHandler& convFwdDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(convFwdKpackModuleCache());
     static const ConvFwdDispatchHandler s_dispatchHandler(s_kernelCompiler, s_kpackLoader);
     return s_dispatchHandler;
