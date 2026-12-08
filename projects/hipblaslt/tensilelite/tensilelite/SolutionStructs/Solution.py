@@ -592,6 +592,38 @@ def _supportOccupancyProbe(state):
       and not isCustomKernelConfig(state)
 
 
+def _supportPureGemmArgBit(state):
+  """Whether the host may set the pure-gemm bit (kernarg dword 0 bit 29) for this solution.
+
+  A state-level superset of KernelWriterAssembly.pureGemmArgBitEnabled: non-persistent
+  CompactLoopStore kernels whose only epilogue features are bias, scaleAlphaVec and a
+  runtime activation. A kernel without the codegen ignores the bit: it sits in the gemm
+  count, which only grouped gemm reads, and the host sets it only for single calls.
+  """
+  pt = state["ProblemType"]
+  if state["KernelLanguage"] != "Assembly" or isCustomKernelConfig(state):
+    return False
+  if not state["CompactLoopStore"] or isPersistent(state) or state["GlobalSplitU"] == 0:
+    return False
+  if not state["InternalSupportParams"].get("UseUniversalArgs", True):
+    return False
+  if state.get("UseSubtileImpl") or state.get("PostLoopStoreInNll") or state["StoreRemapVectorWidth"]:
+    return False
+  if state["AdaptiveGemmGSUA"] or state.get("_GlobalAccumulation") == "MultipleBufferSingleKernel":
+    return False
+  if any(pt[k] for k in ("Gradient", "UseE", "UseScaleAB", "UseScaleCD", "OutputAmaxD", "Sparse")) \
+      or pt.get("UseGateResidual") or pt.get("OutputPeerD"):
+    return False
+  activation = pt["ActivationType"].value
+  if activation not in ("none", "all", "hipblaslt_all"):
+    return False
+  if pt["UseScaleAlphaVec"] and scaleAlphaSupportsDeviceScalar(pt["UseScaleAlphaVec"]):
+    return False
+  if pt["UseBias"] == 3 or (pt["UseScaleAlphaVec"] and scaleAlphaVectorMode(pt["UseScaleAlphaVec"]) == 3):
+    return False
+  return bool(pt["UseBias"] or pt["UseScaleAlphaVec"] or (activation != "none" and state["ActivationFused"]))
+
+
 def _validateStreamKForceDPOnly(state, printRejectionReason):
   """Legacy validation entry point retained for downstream callers."""
   try:
@@ -4777,6 +4809,9 @@ class Solution(collections.abc.Mapping):
       if tailFoldable(state):
         state["_TailFolding"] = True
         state["NoTailLoop"] = True
+
+    # Capability, fully derived like SupportOccupancyProbe (overrides the solution YAML).
+    state["InternalSupportParams"]["SupportPureGemmArgBit"] = _supportPureGemmArgBit(state)
 
   @staticmethod
   def rapMaxResidentKTiles(state, problemType, isa, isaInfoMap, packedC0, packedC1):

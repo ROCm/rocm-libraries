@@ -3693,6 +3693,9 @@ public:
      *
      * Requires a valid backend descriptor (call build_operation_graph() first).
      *
+     * JSON cannot represent NaN or infinity. A graph holding such a value fails with
+     * an error and leaves @p jsonData unspecified; use the binary serialization for it.
+     *
      * @param[out] jsonData The serialized JSON string.
      * @return Error indicating success or failure.
      */
