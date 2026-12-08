@@ -236,11 +236,19 @@ def _compile(task: tuple):
 def _llvm_options(instance: Instance, arch: str) -> dict:
     """Extra LLVM options for @p instance on @p arch, added to the kernel's own."""
     opts = dict(LLVM_OPTIONS.get(arch, {}))
-    knobs = instance.knobs
-    if arch == "gfx11-generic" and (
-        knobs["head_dim"] == 128 or knobs["head_dim_max"] == 128
-    ):
-        opts["amdgpu-sched-strategy"] = "iterative-ilp"
+    if arch == "gfx11-generic":
+        knobs = instance.knobs
+        if knobs["head_dim"] == 128 and knobs["causal"] == 0 and knobs["block_m"] == 64:
+            opts["amdgpu-sched-strategy"] = "iterative-ilp"
+        elif (
+            instance.dtype == "bf16"
+            and knobs["head_dim"] is None
+            and knobs["head_dim_max"] == 128
+            and knobs["has_bias"]
+        ):
+            pass
+        else:
+            opts["amdgpu-use-amdgpu-trackers"] = True
     return opts
 
 

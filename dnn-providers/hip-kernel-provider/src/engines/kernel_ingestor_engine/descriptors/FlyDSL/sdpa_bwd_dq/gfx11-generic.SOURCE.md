@@ -7,7 +7,7 @@
 `flydsl/kernels_src/` in the hip-kernel-provider tree. Regenerate with:
 
 ```
-python -m generators.gen_sdpa_bwd_dq --arch gfx11-generic --out-dir <content root> --reference-dir <S1 reference dir>
+python -m generators.gen_sdpa_bwd_dq --arch gfx11-generic
 ```
 
 run from `flydsl/`; see `flydsl/REGEN.md` for the environment.
@@ -27,7 +27,7 @@ instance list is untouched.
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | rocm_version | `10.3.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `a39a090056fc43c3303eb8b03af000990bae4ef49756ef4524d9c6ecf91dabf0` |
+| inputs_sha256 | `babf0975790a70798f329932624770c4d4e41d5b6df2fc6a591f5f8df03df53b` |
 
 ## Instances
 
@@ -278,18 +278,3 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 | `sdpa_bwd_dq_fp32_d96_causal1_dropout1_pad1_flg1_dfbk` | 121 | 256 | 14720 | `93f44ad87d47e470` |
 | `sdpa_bwd_dq_fp32_d96_causal0_pad1_flg1_dfbk` | 121 | 256 | 14720 | `27735dd17f73ca2d` |
 | `sdpa_bwd_dq_fp32_d96_causal0_dropout1_pad1_flg1_dfbk` | 121 | 256 | 14720 | `9755bd0639f09251` |
-
-## Companion objects
-
-Objects the instances launch beside their own, named by Spec hash.
-
-| Object | Symbol | SHA256 |
-| --- | --- | --- |
-| `aa5ed4007ca3.hsaco` (`dbias_reduce,bf16,32,plain,bk,0,0,tail,0,1;arch=gfx11-generic`) | `fmha_bwd_dbias_reduce_gfx11_kernel_0` | `f0d6d9b78c5568b6` |
-| `193b68c75fe0.hsaco` (`dbias_reduce,f16,32,plain,bk,0,0,tail,0,1;arch=gfx11-generic`) | `fmha_bwd_dbias_reduce_gfx11_kernel_0` | `0e70472c5171b556` |
-| `f5f59e54fb48.hsaco` (`dbias_reduce,fp32,32,plain,bk,0,0,tail,0,1;arch=gfx11-generic`) | `fmha_bwd_dbias_reduce_f32_gfx11_kernel_0` | `30fa4cdeb1a78932` |
-| `5944e40456db.hsaco` (`tailzero,f16;arch=gfx11-generic`) | `fmha_bwd_tailzero_gfx11_kernel_0` | `6efa65c40029ae83` |
-| `858f41b82be2.hsaco` (`tailzero,bf16;arch=gfx11-generic`) | `fmha_bwd_tailzero_gfx11_kernel_0` | `6efa65c40029ae83` |
-| `a3287842cb25.hsaco` (`tailzero,fp32;arch=gfx11-generic`) | `fmha_bwd_tailzero_gfx11_kernel_0` | `bd81688d5603390a` |
-| `d67ff5cddf5b.hsaco` (`tailzero_hv,f16;arch=gfx11-generic`) | `fmha_bwd_tailzero_hv_gfx11_kernel_0` | `f37f28628d0cb0c3` |
-| `623ea7ea652a.hsaco` (`tailzero_hv,bf16;arch=gfx11-generic`) | `fmha_bwd_tailzero_hv_gfx11_kernel_0` | `f37f28628d0cb0c3` |

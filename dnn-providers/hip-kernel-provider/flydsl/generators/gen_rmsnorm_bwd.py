@@ -143,9 +143,17 @@ def _assert_geometry_mirror(kernel_module) -> None:
             )
 
 
-def _build_one(kernel_module, torch, instance: Instance) -> bytes:
+def _llvm_options(instance: Instance, arch: str) -> dict:
+    """Extra LLVM options for @p instance on @p arch."""
+    if arch == "gfx12-generic" and instance.dtype == "f32":
+        return {"enable-post-misched": False}
+    return {}
+
+
+def _build_one(kernel_module, torch, instance: Instance, llvm_options: dict) -> bytes:
     """Compile one instance and return its code object."""
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
+    from flydsl.compiler.kernel_function import CompilationContext  # noqa: PLC0415
 
     import_n = instance.knobs["N"]
     trace_n = _GENERIC_TRACE_N if import_n is None else import_n
@@ -173,9 +181,24 @@ def _build_one(kernel_module, torch, instance: Instance) -> bytes:
     dx = torch.zeros((_TRACE_M, trace_n), dtype=torch_dtype)
     dgamma = torch.zeros((trace_n,), dtype=weight_torch)
     partial = torch.zeros((_TRACE_PROGRAMS, trace_n), dtype=torch.float32)
-    cf = flyc.compile(
-        launch, x, gamma, dy, rstd, dx, dgamma, partial, _TRACE_M, compile_only=True
-    )
+    if llvm_options:
+        with CompilationContext.compile_hints({"llvm_options": llvm_options}):
+            cf = flyc.compile(
+                launch,
+                x,
+                gamma,
+                dy,
+                rstd,
+                dx,
+                dgamma,
+                partial,
+                _TRACE_M,
+                compile_only=True,
+            )
+    else:
+        cf = flyc.compile(
+            launch, x, gamma, dy, rstd, dx, dgamma, partial, _TRACE_M, compile_only=True
+        )
     return hsaco_from_compiled(cf, instance.name)
 
 
@@ -185,9 +208,9 @@ def _compile(task: tuple) -> bytes:
 
     from kernels.norm import rmsnorm_bwd_kernel  # noqa: PLC0415
 
-    (instance,) = task
+    instance, llvm_options = task
     try:
-        return _build_one(rmsnorm_bwd_kernel, torch, instance)
+        return _build_one(rmsnorm_bwd_kernel, torch, instance, llvm_options)
     except Exception as exc:
         raise GeneratorError(f"{instance.name}: {exc}") from exc
 
@@ -208,7 +231,7 @@ def generate(arch: str, out_root: Path) -> Path:
 
     blobs = compile_all(
         _compile,
-        [(instance,) for instance in instances],
+        [(instance, _llvm_options(instance, arch)) for instance in instances],
         arch,
         lambda t: t[0].name,
     )

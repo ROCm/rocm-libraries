@@ -26,9 +26,9 @@ instance list is untouched.
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
-| rocm_version | `10.3.0` |
+| rocm_version | `10.2.0` |
 | generic_target_shim | `chipset=gfx1200 flydsl_gpu_arch=gfx1200` |
-| inputs_sha256 | `49ce1645cd12f94485faf1154c06926748049ebf4661f5c8e7e87fae109fb524` |
+| inputs_sha256 | `aa7d4ba9f4559764fa8ea93e2966331030657cccb3e18665ce3732340cc4b509` |
 
 ## Instances
 
@@ -43,9 +43,9 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `rmsnorm_bwd_f16_ngeneric_nmax1024` | 30 | 20 | 64 | `715caaad39b2cb6e` |
 | `rmsnorm_bwd_f16_ngeneric_nmax8192` | 20 | 106 | 64 | `7033eb8aeb254552` |
 | `rmsnorm_bwd_f16_ngeneric_nmax16384` | 10 | 202 | 64 | `39f706f3384cd159` |
-| `rmsnorm_bwd_f32_ngeneric_nmax1024` | 30 | 20 | 64 | `e714bc8f23793404` |
-| `rmsnorm_bwd_f32_ngeneric_nmax8192` | 20 | 106 | 64 | `c7a4f45d0112f8f2` |
-| `rmsnorm_bwd_f32_ngeneric_nmax16384` | 10 | 202 | 64 | `6851d73b469f539d` |
+| `rmsnorm_bwd_f32_ngeneric_nmax1024` | 30 | 20 | 64 | `8fadee3ede99b296` |
+| `rmsnorm_bwd_f32_ngeneric_nmax8192` | 20 | 106 | 64 | `c37d74e977c4892a` |
+| `rmsnorm_bwd_f32_ngeneric_nmax16384` | 10 | 202 | 64 | `b5f1396ddfa3a166` |
 | `rmsnorm_bwd_bf16_n1536` | 100 | 22 | 64 | `0fd53e4a77e530ad` |
 | `rmsnorm_bwd_bf16_n2048` | 100 | 27 | 64 | `afda5fe6a9737e7a` |
 | `rmsnorm_bwd_bf16_n2560` | 100 | 32 | 64 | `abeb930b919c80a8` |
