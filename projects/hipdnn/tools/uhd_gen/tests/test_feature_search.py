@@ -437,9 +437,9 @@ def test_the_gate_keeps_the_baseline_unless_the_candidate_wins_by_two_standard_e
     "gains, chosen, decision",
     [
         # The average clears two standard errors, but one refit loses: a fit's luck.
-        ([0.05, -0.001], "baseline", "a refit's gain is within 1 of its own"),
+        ([0.05, -0.001], "baseline", "a refit's gain does not clear 1 standard error"),
         # The average clears two, but one refit carries it all: the other gains half an error.
-        ([0.05, 0.005], "baseline", "a refit's gain is within 1 of its own"),
+        ([0.05, 0.005], "baseline", "a refit's gain does not clear 1 standard error"),
         # Both refits gain, but their average falls short of two standard errors.
         ([0.015, 0.015], "baseline", "the gate gain is within 2 standard errors"),
         # One refit alone falls short of two standard errors; their average clears it, and
@@ -462,6 +462,7 @@ def test_the_gate_averages_the_refits_and_needs_every_one_to_show_the_gain(
     assert gate["gain_se"] == pytest.approx(0.01)
     assert report["chosen"] == chosen
     assert decision in report["decision"]
+    assert gate["refit_veto"] == ("refit" in decision)
 
 
 def test_no_gate_is_run_when_cross_validation_finds_no_gain(monkeypatch):
@@ -632,9 +633,13 @@ def test_the_gate_fits_the_mlp_ensemble_the_run_asked_for_on_whole_graphs(monkey
     np.testing.assert_array_equal(seen["groups"], groups[train])
 
 
-def test_the_gate_refits_lightgbm_with_each_refits_seed_rounds_and_patience(
+def test_a_lightgbm_fit_reads_only_its_rows_and_holds_out_whole_graphs_by_its_seed(
     monkeypatch,
 ):
+    """A search fit trains on its own rows and stops on a slice of them: the rows of a
+    seeded share of their graphs, whole, chosen by each refit's seed, and the patience
+    reaches the stop. A fit that read rows outside its own (a cross-validation fold, the
+    gate fold) or split a graph across the slice would score rows it saw."""
     import lightgbm
 
     calls = []
@@ -642,7 +647,14 @@ def test_the_gate_refits_lightgbm_with_each_refits_seed_rounds_and_patience(
 
     def train(params, data, num_boost_round, valid_sets, callbacks):
         calls.append(
-            (params["seed"], num_boost_round, len(data.label), len(valid_sets[0].label))
+            {
+                "seed": params["seed"],
+                "rounds": num_boost_round,
+                # Column 0 of the matrix is each row's index.
+                "fit": data.data[:, 0].astype(int),
+                "held": valid_sets[0].data[:, 0].astype(int),
+                "patience": [c.stopping_rounds for c in callbacks],
+            }
         )
         return real(
             params,
@@ -654,13 +666,25 @@ def test_the_gate_refits_lightgbm_with_each_refits_seed_rounds_and_patience(
 
     monkeypatch.setattr(lightgbm, "train", train)
     trainer = feature_search._Trainer(3, 2, None, seed=7)
-    matrix = np.random.default_rng(0).random((40, 2))
-    label, groups = matrix.sum(axis=1), np.arange(40)
-    rows = np.arange(40)
-    trainer.predict("tree_data", matrix, label, groups, rows, rows, seed=1007)
-    trainer.predict("tree_data", matrix, label, groups, rows, rows)
-    # 15% of the 40 graphs are held out for the early stop.
-    assert calls == [(1007, 3, 34, 6), (7, 3, 34, 6)]
+    groups = np.repeat(np.arange(20), 4)
+    matrix = np.column_stack(
+        [np.arange(len(groups)), np.random.default_rng(0).random(len(groups))]
+    )
+    label = matrix[:, 1].copy()
+    # Graphs 2 to 17: the rows outside them stand for the other folds.
+    rows, test = np.arange(8, 72), np.arange(8)
+    trainer.predict("tree_data", matrix, label, groups, rows, test, seed=1007)
+    trainer.predict("tree_data", matrix, label, groups, rows, test)
+    assert [(c["seed"], c["rounds"], c["patience"]) for c in calls] == [
+        (1007, 3, [2]),
+        (7, 3, [2]),
+    ]
+    for call in calls:
+        assert sorted([*call["fit"], *call["held"]]) == rows.tolist()
+        assert not set(groups[call["fit"]]) & set(groups[call["held"]])
+        # 15% of the 16 graphs, each with all its rows.
+        assert len(set(groups[call["held"]])) == 2 and len(call["held"]) == 8
+    assert set(groups[calls[0]["held"]]) != set(groups[calls[1]["held"]])
 
 
 def test_a_lightgbm_fit_stops_once_its_held_out_graphs_stop_improving(monkeypatch):
@@ -688,17 +712,26 @@ def test_a_lightgbm_fit_stops_once_its_held_out_graphs_stop_improving(monkeypatc
     assert booster.current_iteration() == booster.best_iteration
 
 
-def test_a_search_without_early_stopping_is_refused():
-    frame = _rows(count=40)
-    with pytest.raises(ValueError, match="early_stopping_rounds"):
-        search_features(
-            frame,
-            columns=["g.q.dims[2]"],
-            target="tflops",
-            objective="max",
-            groups=frame["benchmark"],
-            early_stopping_rounds=0,
-        )
+@pytest.mark.parametrize("patience", [0, -1])
+def test_a_patience_below_one_keeps_every_round_on_every_row(monkeypatch, patience):
+    """As `train --early-stopping 0`: no early stop, so a fit reads all its rows for every
+    round and holds none out."""
+    import lightgbm
+
+    calls = []
+    real = lightgbm.train
+
+    def train(params, data, num_boost_round, **options):
+        calls.append((len(data.label), num_boost_round, options))
+        return real(params, data, num_boost_round=num_boost_round, **options)
+
+    monkeypatch.setattr(lightgbm, "train", train)
+    rng = np.random.default_rng(0)
+    matrix, label = rng.random((80, 2)), rng.standard_normal(80)
+    trainer = feature_search._Trainer(30, patience, None, seed=0)
+    booster = trainer.tree(matrix, label, np.repeat(np.arange(20), 4), np.arange(8, 72))
+    assert calls == [(64, 30, {})]
+    assert trainer.trees == [booster.current_iteration()] == [30]
 
 
 def test_a_search_for_another_adapter_is_refused():
@@ -1187,6 +1220,9 @@ def test_the_target_objective_columns_and_seed_options_reach_the_report(tmp_path
     assert (report["target"], report["objective"]) == ("score", "min")
     assert report["seed"] == 5
     assert report["model"]["early_stopping_rounds"] == 7
+    trees = report["model"]["trees"]
+    assert trees["fits"] > 0
+    assert 1 <= trees["min"] <= trees["median"] <= trees["max"] <= ROUNDS
     # Only the named columns are read; the other published ones are not searched.
     assert report["recipe"][: report["baseline"]["features"]] == [
         "$g.noise",

@@ -944,19 +944,22 @@ and the same rows and seed give the same recipe. Folds hold whole graphs: by def
 its `benchmark`; `feature-search --group-by` names the columns that together identify one.
 
 Every LightGBM fit (the ranking, cross-validation and a `tree_data` gate) runs at most
-`--num-boost-round` rounds and stops early as the MLP does: a seeded 15% of its training graphs
-is held out whole, the fit stops once its RMSE there has not fallen for `--early-stopping`
-rounds (50 by default, as `train`), and it predicts with its best round, so a search's cost
-follows the rounds a fit needs, not `--num-boost-round`.
+`--num-boost-round` rounds and stops early. It holds out a seeded 15% of its training graphs,
+whole, as the MLP holds out its own; it stops once its RMSE there has not fallen for
+`--early-stopping` rounds (50 by default, as `train`; 0 or less keeps every round and fits every
+row, as `train` does), and it predicts with its best round. A search's cost therefore follows
+the rounds a fit needs, not `--num-boost-round`. Under `generate --feature-search` both options
+bound the search's LightGBM fits whatever the `--adapter`.
 
 The output directory (`feature_search/` beside the model for `generate`, whose
 `generation_manifest.json` records a summary under `feature_search`: the report's `schema`
 (`uhd_gen.feature_search/2`), the decision, the selected prefix, the gate and the features
 added) holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
 candidate counts per template, the exclusions, the gain ranking, every ladder step's
-cross-validated loss, gain and standard error, the gate's losses, gain and standard error, the
-best round of the LightGBM fits (`model.trees`), and the decision, which says whether a refit's
-veto or the averaged gain kept the baseline; and a Markdown summary.
+cross-validated loss, gain and standard error, the gate's losses, gain and standard error and
+whether a refit's own gain vetoed an averaged gain that passed (`gate.refit_veto`), a summary of
+the LightGBM fits' best rounds (`model.trees`: how many fits, and the least, median and most),
+and the decision; and a Markdown summary.
 
 **Overriding.** `--features` or `--feature-signature` is taken as written and skips the
 search. To choose a subset of what the search found, edit `recipe.json` and pass it back as

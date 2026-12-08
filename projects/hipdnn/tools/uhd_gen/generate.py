@@ -275,8 +275,21 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         "same graphs score every model trained from it however its collections grow",
     )
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--num-boost-round", type=int, default=500)
-    parser.add_argument("--early-stopping", type=int, default=50)
+    parser.add_argument(
+        "--num-boost-round",
+        type=int,
+        default=500,
+        help="The most boosting rounds of train's LightGBM fits and, with "
+        "--feature-search, of the search's for any --adapter (default: 500)",
+    )
+    parser.add_argument(
+        "--early-stopping",
+        type=int,
+        default=50,
+        help="Early stopping patience of train's LightGBM fits and, with "
+        "--feature-search, of the search's for any --adapter; 0 or less keeps every "
+        "round (default: 50)",
+    )
     add_model_encoding_arguments(parser)
     add_adapter_arguments(parser)
     parser.add_argument("--name", default="Generated UHD")
