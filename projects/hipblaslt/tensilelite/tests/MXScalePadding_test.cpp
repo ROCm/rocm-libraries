@@ -6,7 +6,10 @@
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/Utils.hpp>
 
+#include "MXScale2DTestUtils.hpp"
+
 #include <algorithm>
+#include <tuple>
 
 using namespace TensileLite;
 
@@ -336,4 +339,117 @@ TEST(MXScaleFreeTile, TileDivideHappensBeforeFreeDimensionPadding)
     // ceil(256/128) = 2 -> 32, ceil(512/128) = 4 -> 32
     EXPECT_EQ(problem.mxsa().sizes()[1], 32u);
     EXPECT_EQ(problem.mxsb().sizes()[1], 32u);
+}
+
+// Only the 32x32 A scale loses the free-dimension padding: B with the same
+// tile is padded like a 1D scale, after the tile divide.
+TEST(MXScaleFreeTile, BTileOf32x32IsPaddedLikeA1DScale)
+{
+    ContractionProblemGemm problem = makeMXProblem(96, 48, 224, 32, 1, true, false,
+                                 /*padScaleTensorFreeDim=*/true, /*mxBlockFree=*/32);
+
+    // ceil(48/32) = 2 -> 32, and 7 K blocks -> 8.
+    EXPECT_EQ(problem.mxsb().sizes()[0], 8u);
+    EXPECT_EQ(problem.mxsb().sizes()[1], 32u);
+    // The 32x32 A is exact: ceil(96/32) = 3 rows.
+    EXPECT_EQ(problem.mxsa().sizes()[1], 3u);
+}
+
+TEST(MXScaleFreeTile, ATileOf32xKBlock128IsPadded)
+{
+    ContractionProblemGemm problem = makeMXProblem(96, 48, 512, 128, 1, true, false,
+                                 /*padScaleTensorFreeDim=*/true, /*mxBlockFree=*/32);
+
+    // ceil(96/32) = 3 -> 32.
+    EXPECT_EQ(problem.mxsa().sizes()[1], 32u);
+}
+
+TEST(MXScaleFreeTile, ATileOf64x32IsPadded)
+{
+    ContractionProblemGemm problem = makeMXProblem(192, 96, 256, 32, 1, true, false,
+                                 /*padScaleTensorFreeDim=*/true, /*mxBlockFree=*/64);
+
+    // ceil(192/64) = 3 -> 32.
+    EXPECT_EQ(problem.mxsa().sizes()[1], 32u);
+}
+
+// ============================================================================
+// gfx950 2D A scale (A=[32,32], B=[1,32]): the canonical A scale is the dense
+// layout S[ceil(M/32)][Kbp] with Kbp = roundUp(ceil(K/32), 8), no free padding.
+// B keeps the 1D padding (free to 32, K blocks to 8).
+// ============================================================================
+
+class MX2DAScaleSizingTest : public ::testing::TestWithParam<std::tuple<size_t, size_t>>
+{
+};
+
+TEST_P(MX2DAScaleSizingTest, DenseLayoutHasNoFreePadding)
+{
+    auto [M, K] = GetParam();
+    const size_t N       = 48;
+    const size_t batch   = 3;
+    const size_t rows    = CeilDivide(M, (size_t)32);
+    const size_t kbp     = RoundUpToMultiple(CeilDivide(K, (size_t)32), (size_t)8);
+    ContractionProblemGemm problem = makeMX2DAProblem(
+        M, N, K, batch, rocisa::DataType::BFloat16, /*pad=*/true, /*mxBlockFreeA=*/32);
+
+    EXPECT_EQ(problem.mxBlockA(), 32u);
+    EXPECT_EQ(problem.mxBlockFreeA(), 32u);
+
+    TensorDescriptor const& sa = problem.mxsa();
+    ASSERT_EQ(sa.sizes().size(), 3u);
+    EXPECT_EQ(sa.sizes()[0], kbp);
+    EXPECT_EQ(sa.sizes()[1], rows);
+    EXPECT_EQ(sa.sizes()[2], batch);
+    EXPECT_EQ(sa.strides()[0], 1u);
+    EXPECT_EQ(sa.strides()[1], kbp);
+    EXPECT_EQ(sa.strides()[2], kbp * rows);
+    EXPECT_EQ(sa.totalAllocatedBytes(), rows * kbp * batch);
+
+    // B is the unchanged 1D layout: free padded to 32, K blocks to 8.
+    TensorDescriptor const& sb = problem.mxsb();
+    EXPECT_EQ(sb.sizes()[0], kbp);
+    EXPECT_EQ(sb.sizes()[1], RoundUpToMultiple(N, (size_t)32));
+    EXPECT_EQ(sb.sizes()[2], batch);
+}
+
+// M that is not a multiple of 32 leaves a partial last row group, which still gets
+// exactly one scale row.
+INSTANTIATE_TEST_SUITE_P(
+    Dense2D,
+    MX2DAScaleSizingTest,
+    ::testing::Combine(::testing::Values(1u, 16u, 32u, 33u, 40u, 64u, 96u, 100u, 160u, 1000u),
+                       ::testing::Values(32u, 224u, 256u, 288u, 1024u)));
+
+class MX1DAPartialMTest : public ::testing::TestWithParam<std::tuple<size_t, size_t>>
+{
+};
+
+// Regression guard: the 1D A scale keeps padding the free dimension to 32.
+TEST_P(MX1DAPartialMTest, OneDimensionalAPadsPartialFreeDimension)
+{
+    auto [M, K]          = GetParam();
+    const size_t kbp     = RoundUpToMultiple(CeilDivide(K, (size_t)32), (size_t)8);
+    ContractionProblemGemm problem
+        = makeMX2DAProblem(
+            M, 48, K, 3, rocisa::DataType::BFloat16, /*pad=*/true, /*mxBlockFreeA=*/1);
+
+    TensorDescriptor const& sa = problem.mxsa();
+    EXPECT_EQ(sa.sizes()[0], kbp);
+    EXPECT_EQ(sa.sizes()[1], RoundUpToMultiple(M, (size_t)32));
+    EXPECT_EQ(sa.sizes()[2], 3u);
+}
+
+INSTANTIATE_TEST_SUITE_P(PartialM1D,
+                         MX1DAPartialMTest,
+                         ::testing::Combine(::testing::Values(1u, 16u, 33u, 40u, 100u, 1000u),
+                                            ::testing::Values(224u, 256u, 288u)));
+
+TEST(MX2DAScaleSizing, Gfx1250LayoutIsUnchanged)
+{
+    // No free padding and K blocks tile the 128-element K step (dimk = 4).
+    ContractionProblemGemm problem = makeMX2DAProblem(
+        96, 48, 224, 1, rocisa::DataType::BFloat16, /*pad=*/false, /*mxBlockFreeA=*/32);
+    EXPECT_EQ(problem.mxsa().sizes()[0], 8u); // 7 blocks -> multiple of 4
+    EXPECT_EQ(problem.mxsa().sizes()[1], 3u);
 }

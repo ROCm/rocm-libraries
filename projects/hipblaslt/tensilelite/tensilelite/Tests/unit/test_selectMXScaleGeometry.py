@@ -35,6 +35,7 @@ from tensilelite.Components.Subtile.Kernel import (
     MXSB_B4,
     MXSA_B8,
     MXSB_B8,
+    MXSA_B8_2D,
 )
 
 
@@ -245,3 +246,35 @@ class TestSelectMXScaleGeometryAandBindependent:
         )
         assert selectMXScaleGeometry(kernel, "MXSA") is MXSA_B8
         assert selectMXScaleGeometry(kernel, "MXSB") is MXSB_B4
+
+
+# ---------------------------------------------------------------------------
+# 2D A scale (MXBlockA [32, 32]) on the gfx950 subtile path
+# ---------------------------------------------------------------------------
+def _kernel_2d(*, free_a=32, subtile=True, isa=(9, 5, 0)):
+    kernel = _build_kernel(dtype_a=DataType(DataTypeEnum.Float8))
+    kernel["ProblemType"]["MXBlockFreeA"] = free_a
+    kernel["ProblemType"]["MXBlockFreeB"] = 1
+    kernel["UseSubtileImpl"] = subtile
+    kernel["ISA"] = isa
+    return kernel
+
+
+class TestMXSA2D:
+    def test_free_32_selects_the_2d_pair_for_A_only(self):
+        kernel = _kernel_2d()
+        assert selectMXScaleGeometry(kernel, "MXSA") is MXSA_B8_2D
+        assert selectMXScaleGeometry(kernel, "MXSB") is MXSB_B8
+
+    @pytest.mark.parametrize("free_a", [1, 64, 128])
+    def test_other_free_extents_keep_the_1d_pair(self, free_a):
+        assert selectMXScaleGeometry(_kernel_2d(free_a=free_a), "MXSA") is MXSA_B8
+
+    def test_needs_subtile_and_gfx950(self):
+        assert selectMXScaleGeometry(_kernel_2d(subtile=False), "MXSA") is MXSA_B8
+        assert selectMXScaleGeometry(_kernel_2d(isa=(9, 4, 2)), "MXSA") is MXSA_B8
+
+    def test_fp4_ignores_the_2d_scale(self):
+        kernel = _kernel_2d()
+        kernel["ProblemType"]["DataTypeA"] = DataType(DataTypeEnum.Float4)
+        assert selectMXScaleGeometry(kernel, "MXSA") is MXSA_B4

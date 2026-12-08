@@ -37,6 +37,8 @@ inline std::string groupedCApiUnsupportedReason(const Arguments& arg)
     // Grouped GEMM takes MX blocks of 16 or 32 K elements only (the library's mxBlockSize).
     if(isBlockScaling(arg.scaleA) && blockSize(arg.scaleA) != 16 && blockSize(arg.scaleA) != 32)
         return "supports only MX blocks of 16 or 32 elements along K";
+    if(arg.scaleA == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+        return "does not support the 32x32 A scale";
     if(arg.scaleC || arg.scaleD || arg.scaleE || arg.scaleAlpha_vector || arg.amaxD)
         return "supports no scaling other than MX";
     if(arg.swizzle_a || arg.swizzle_b)

@@ -17,18 +17,18 @@ from .SubtileLREmit import (
     emitSingleDsRead, localReadLDSBufferSwap,
 )
 from .SubtileScaleEmit import (
-    globalReadDoScaleSubtile, globalReadScalePtrUpdates,
-    SCALE_SUBTILES_PER_GROUP,
+    emitScaleDsRead, globalReadDoScaleSubtile, globalReadScalePtrUpdates, scaleLdsReadBytes, scaleOpSel,
+    scalePhaseShiftBits, SCALE_SUBTILES_PER_GROUP,
 )
 from rocisa.code import Module
 from rocisa.instruction import (
-    SWaitCnt, SBarrier, DSLoadB32, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
+    SWaitCnt, SBarrier, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
     SCBranchSCC0, SCBranchSCC1, SMovB32, SNop, VAddU32, VAndB32, VCmpGEI32, VCmpGTI32, VCmpLeI32,
     VCmpLtI32, VCndMaskB32, VLShiftLeftB32, VLShiftRightB32, VMovB32, VPermB32, VSubI32,
     LocalReadInstruction,
 )
 from rocisa.instruction import SWaitTensorcnt
-from rocisa.container import vgpr, sgpr, DSModifiers, ContinuousRegister
+from rocisa.container import vgpr, sgpr, ContinuousRegister
 from rocisa.code import Label
 
 
@@ -277,19 +277,11 @@ class InstructionEmitter:
                 scaleBTile = self.vgprTilesSB[tile_maps['SB'][scaleGroupB]]
                 scaleAVgpr = next(iter(scaleATile))
                 scaleBVgpr = next(iter(scaleBTile))
-                mShapeA = self.tileInfoMap['SA'].lrSubtileShape[0]
-                mShapeB = self.tileInfoMap['SB'].lrSubtileShape[0]
-                kShapeA = self.tileInfoMap['SA'].lrSubtileShape[1]
-                kShapeB = self.tileInfoMap['SB'].lrSubtileShape[1]
-                mSelA = a % mShapeA
-                mSelB = b % mShapeB
-                # ... and is in the even-tile byte order after the fix-up
-                if 'SA' in self._scaleGroupReadTensors:
-                    mSelA = a % SCALE_SUBTILES_PER_GROUP
-                if 'SB' in self._scaleGroupReadTensors:
-                    mSelB = b % SCALE_SUBTILES_PER_GROUP
-                sAsel = mSelA + mShapeA * (scalePhase % kShapeA)
-                sBsel = mSelB + mShapeB * (scalePhase % kShapeB)
+                # A group-read scale is in the even-tile byte order after the fix-up.
+                selTileA = a % SCALE_SUBTILES_PER_GROUP if 'SA' in self._scaleGroupReadTensors else a
+                selTileB = b % SCALE_SUBTILES_PER_GROUP if 'SB' in self._scaleGroupReadTensors else b
+                sAsel = scaleOpSel(self.tileInfoMap['SA'], selTileA, scalePhase)
+                sBsel = scaleOpSel(self.tileInfoMap['SB'], selTileB, scalePhase)
             else:
                 scaleAVgpr = scaleBVgpr = -1
                 sAsel = sBsel = 0
@@ -409,18 +401,14 @@ class InstructionEmitter:
                 dsOffset = int(ti.lrSubtileSize) * (scaleGroupIdx * numKGroups + kGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[groupKey]]))
                 if mt is None:
-                    comment = "scale%s[%s,K=%u]: load 4B from LDS" % (
+                    comment = "scale%s[%s,K=%u]: load %uB from LDS" % (
                         'MXSA' if tensor == 'SA' else 'MXSB', what,
-                        placement.tiles.subIterK_start)
+                        placement.tiles.subIterK_start, scaleLdsReadBytes(ti))
                 else:
                     comment = "%s MT=%s tile=%u K=%u" % (
                         tensor, "n" if mt == 0 else "n+%d" % mt,
                         tileId, placement.tiles.subIterK_start)
-                read = DSLoadB32(
-                    dst=vgpr(vdst),
-                    src=vgpr(srcReg),
-                    ds=DSModifiers(offset=dsOffset),
-                    comment=comment)
+                read = emitScaleDsRead(ti, vdst, srcReg, dsOffset, comment)
                 instruction_metadata.extend(
                     self._local_read_group_metadata(
                         [read], placement, tileId))
@@ -438,18 +426,16 @@ class InstructionEmitter:
                 dsOffset = int(ti.lrSubtileSize) * (nextGroupIdx * numKGroups + kGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[pieceEnd - 1]]))
                 if mt is None:
-                    comment = "scale%s[group%u,K=%u]: load 4B from LDS" % (
+                    comment = "scale%s[group%u,K=%u]: load %uB from LDS" % (
                         'MXSA' if tensor == 'SA' else 'MXSB', nextGroupIdx,
-                        placement.tiles.subIterK_start)
+                        placement.tiles.subIterK_start, scaleLdsReadBytes(ti))
                 else:
                     comment = "%s MT=%s tile=%u K=%u" % (
                         tensor, "n" if mt == 0 else "n+%d" % mt,
                         pieceEnd - 1, placement.tiles.subIterK_start)
-                read = DSLoadB32(
-                    dst=vgpr(vdst),
-                    src=vgpr(ti.sharedVgprLROffset[0]),
-                    ds=DSModifiers(offset=dsOffset),
-                    comment=comment + " (the group behind this piece, for a start mid-group)")
+                read = emitScaleDsRead(
+                    ti, vdst, ti.sharedVgprLROffset[0], dsOffset,
+                    comment + " (the group behind this piece, for a start mid-group)")
                 instruction_metadata.extend(
                     self._local_read_group_metadata(
                         [read], placement, pieceEnd - 1))
@@ -994,6 +980,7 @@ class InstructionEmitter:
                 scaleVgprs = []
                 for tensor, tilesList in (('SA', self.vgprTilesSA),
                                           ('SB', self.vgprTilesSB)):
+                    phaseShift = scalePhaseShiftBits(self.tileInfoMap[tensor])
                     tileIds = source.vgpr_tile_map.get(tensor, [{}])[0]
                     if tensor in self._scaleGroupReadTensors:
                         # only the even tiles' registers hold a scale dword
@@ -1002,7 +989,7 @@ class InstructionEmitter:
                     liveIds = sorted(set(tileIds.values()))
                     for tid in liveIds:
                         for v in list(tilesList[tid]):
-                            scaleVgprs.append(v)
+                            scaleVgprs.append((v, phaseShift))
                             module.add(VAndB32(
                                 dst=vgpr(v), src0=vgpr(v),
                                 src1=vgpr(maskVgprs[0]),
@@ -1012,9 +999,10 @@ class InstructionEmitter:
                 # scale byte 0 of the shared dword. That is the live K-phase
                 # only when the tail starts a fresh scale epoch; after an odd
                 # number of DepthU iterations the tail continues the epoch and
-                # owns byte 2. op_sel is encoded in the instruction, so shift
-                # the dword down by one phase instead -- byte 2 lands in byte 0
-                # for both subtiles the group packs.
+                # owns the next phase's byte (byte 2 of a 1D dword, byte 1 of a 2D
+                # A dword). op_sel is encoded in the instruction, so shift the
+                # dword down by one phase instead -- that byte lands in byte 0
+                # for both subtiles a 1D group packs.
                 # Unlike the mask above, this rewrites the dword itself, so it
                 # belongs to the step that loaded it and must not repeat.
                 if scaleVgprs and (subIterK % scaleStride == 0) \
@@ -1028,9 +1016,9 @@ class InstructionEmitter:
                     module.add(SCBranchSCC0(
                         labelName=aligned.getLabelName(),
                         comment="even completed DepthU count: tail owns phase 0"))
-                    for v in scaleVgprs:
+                    for v, shiftBits in scaleVgprs:
                         module.add(VLShiftRightB32(
-                            dst=vgpr(v), shiftHex=8 * SCALE_SUBTILES_PER_GROUP,
+                            dst=vgpr(v), shiftHex=shiftBits,
                             src=vgpr(v),
                             comment="odd count: advance scale dword to phase 1"))
                     module.add(aligned)

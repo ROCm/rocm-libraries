@@ -17,6 +17,12 @@ from typing import Mapping
 from rocisa.code import Module
 from rocisa.instruction import SAddU32, SLShiftRightB32, SMulI32
 
+# Data rows that share one gfx950 subtile scale group (two 16-row MMA tiles).
+MX_SCALE_GROUP_ROWS = 32
+
+# Bytes one lane loads of the 2D A scale (a dword); the 1D scale loads 16.
+MX_SCALE_2D_DTL_BYTES = 4
+
 # 2D MXS buffers are a few e8s. MacDataType F8's ldsAlign is 256 B
 # (64 / 0.25 regs), which would round a 2-byte buffer back to the 1D size.
 MXS_LDS_ALIGN_2D = 64
@@ -39,6 +45,43 @@ def mxFreeTile(kernel: Mapping, tc: str) -> int:
     if not isinstance(pt, Mapping):
         return 1
     return max(1, int(pt.get(f"MXBlockFree{tc[-1]}", 1) or 1))
+
+
+def isMx2DSubtileScale(kernel: Mapping, tc: str) -> bool:
+  """True for the gfx950 subtile A scale with one e8m0 per 32 rows x 32 K.
+
+  Only MXSA has it. The host stores one scale row per 32-row group instead of
+  32, so the group span, the LDS layout and the local read all shrink. Safe on
+  a not-yet-finalized Solution state: every key is read with a default.
+  """
+  if tc != "MXSA" or not kernel.get("UseSubtileImpl"):
+    return False
+  isa = kernel.get("ISA")
+  if not isa or tuple(isa)[:2] != (9, 5):
+    return False
+  return mxFreeTile(kernel, tc) == MX_SCALE_GROUP_ROWS
+
+
+def mxHostScaleRowsPerGroup(kernel: Mapping, tc: str) -> int:
+  """Scale rows the host stores per 32-row group of the free dimension.
+
+  The 1D layout keeps one scale row per data row (32 per group); the 2D layout
+  keeps one.
+  """
+  return 1 if isMx2DSubtileScale(kernel, tc) else MX_SCALE_GROUP_ROWS
+
+
+def isMxScaleLimitTracked(kernel: Mapping, tc: str) -> bool:
+  """True when Srd+2 of the scale tensor tracks the end of the tile's scale rows.
+
+  The base then moves with the K loop and Srd+2 shrinks by the same amount, so
+  base + Srd+2 stays at the end of the tile's last scale row. Dual-period MXFP8
+  needs it to clamp a phantom prefetch; the 2D A scale has no padding after its
+  last row, so it needs it always.
+  """
+  if tc not in ("MXSA", "MXSB"):
+    return False
+  return bool(kernel.get("_DualPeriodMXFP8")) or isMx2DSubtileScale(kernel, tc)
 
 
 def mxTdmTileM(mt: int, mxTile: int) -> int:
