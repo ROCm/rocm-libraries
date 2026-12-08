@@ -291,16 +291,36 @@ def isSubtileSwizzledTensor(kernel) -> bool:
     blocks have their own swizzle (HasMXScaleSwizzle, graTileAssignmentScaleSwizzled)
     on a separate layout and a separate read, and nothing here applies to it.
 
-    Distinct from isMxf4SubtilePath even though it currently answers the same
-    question. Nothing about reading a pre-swizzled operand is tied to MXF4 or to
-    a bf16 output -- the layout and the K step are functions of the element size
-    and the matrix instruction, so MXFP8 and BF16 would work the same way. They
-    are simply untuned and untested here, and out of scope for this change, so
-    the narrower gate stands in. Widening is then one edit in one place rather
-    than three, and it will not disturb the store and schedule work, which is
-    genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
+    Distinct from isMxf4SubtilePath because the pre-shuffled operand layout and
+    the K step are functions of the element size and the matrix instruction, not
+    of the data type, so MXF4 and MX fp8 share the read. The store and schedule
+    work is genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
+
+    Two arms, both TN subtile with a bf16 output. fp4 on both operands answers
+    exactly as isMxf4SubtilePath. fp8 (OCP E4M3 or E5M2, in any pairing) needs
+    block scales on both operands, because MX fp8 is the only fp8 subtile
+    configuration that ships. Mixed fp4 and fp8 is out of scope. fnuz fp8 is
+    gfx942-only and never reaches the subtile path.
+
+    Tolerant of partially-built state like its neighbours, and "not in scope" is
+    the answer for anything it cannot classify.
     """
-    return isMxf4SubtilePath(kernel)
+    if isMxf4SubtilePath(kernel):
+        return True
+
+    def _ocpFp8(dt):
+        return dt.isFloat8() or dt.isBFloat8()
+
+    try:
+        pt = kernel["ProblemType"]
+        tn = bool(pt["TransposeA"]) and not bool(pt["TransposeB"])
+        if not (bool(kernel.get("UseSubtileImpl")) and tn
+                and pt["DestDataType"].isBFloat16()):
+            return False
+        return _ocpFp8(pt["DataTypeA"]) and _ocpFp8(pt["DataTypeB"]) \
+            and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB"))
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 def plsinStoreScope(kernel) -> bool:
