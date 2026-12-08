@@ -1390,6 +1390,7 @@ def _run_train(args: argparse.Namespace) -> int:
         check_signature_evaluates,
         feature_semantics_note,
         recorded_feature_semantics,
+        unrecorded_note,
         validate_signature,
     )
 
@@ -1524,6 +1525,9 @@ def _run_train(args: argparse.Namespace) -> int:
         )
         if note:
             logger.warning("%s", note)
+        unrecorded = unrecorded_note(rows_semantics, str(input_path))
+        if unrecorded:
+            logger.info("%s", unrecorded)
         names = [feature_name(entry, index) for index, entry in enumerate(signature)]
         signature, names, matrix, categorical_encoding, pruned_hash, dropped = (
             _drop_constant_features(

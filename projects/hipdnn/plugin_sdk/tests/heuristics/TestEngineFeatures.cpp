@@ -1499,7 +1499,8 @@ TEST(TestEngineFeatures, AttentionCountsKAndVWithTheirOwnHeadCounts)
 // - SDPA backward weighs each product by its own head dimension: MLA's 192/128 counts
 //   2 * pairs * (3 * 192 + 2 * 128), not 2.5x the forward's 2 * pairs * (192 + 128).
 // - Max-pool backward routes each dy element once; average pooling spreads it over the window.
-// - A paged KV cache's bytes are the keys the graph declares, not the cache's spare blocks.
+// - A paged KV cache's bytes are the keys the graph declares, not the cache's spare blocks,
+//   and never more than the cache holds.
 TEST(TestEngineFeatures, BackwardConventionsOfRevisionTwo)
 {
     SdpaBackwardAttributesT sdpa;
@@ -1558,6 +1559,14 @@ TEST(TestEngineFeatures, BackwardConventionsOfRevisionTwo)
     // 1536 rather than 2560, O (1536), the tables (6 each) and the mask (48), in half precision.
     EXPECT_DOUBLE_EQ(published.at("graph.logical_bytes").get<double>(),
                      (768.0 + 768.0 + 1536.0 + 1536.0 + 6.0 + 6.0 + 48.0) * 2.0);
+
+    // The 2 sequences share a pool of 3 blocks (prefix sharing): the 24 keys they declare
+    // exceed what each cache holds, so each counts once, at its own size: K 3 x 2 x 4 x 16
+    // (384), V 768.
+    const auto shared
+        = features(pagedGraph(paged, {3, 2, 4, 16}, {3, 2, 4, 32}, {2, 1, 3, 1}, {2, 1, 3, 1}));
+    EXPECT_DOUBLE_EQ(shared.at("graph.logical_bytes").get<double>(),
+                     (768.0 + 384.0 + 768.0 + 1536.0 + 6.0 + 6.0 + 48.0) * 2.0);
 }
 
 /// The key a reference keeps for query row @p row, as CpuFpReferenceSdpa masks (SEM-001).

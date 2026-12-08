@@ -843,9 +843,11 @@ inline std::optional<double> elementBits(hipdnn_flatbuffers_sdk::data_objects::D
 }
 
 /// Elements of each paged K or V cache [blocks, heads, block size, D] at the declared problem:
-/// batch x heads x keys x D, the keys being the ones keyExtent infers. The cache's spare blocks
-/// belong to no sequence of the graph, as a ragged tensor's padding belongs to none of its
-/// rows. A cache whose keys cannot be inferred is left out and counts in full.
+/// batch x heads x keys x D, the keys being the ones keyExtent infers, capped at the cache's
+/// own size, since each tensor counts once and a problem cannot hold more than its cache. The
+/// cache's spare blocks belong to no sequence of the graph, as a ragged tensor's padding
+/// belongs to none of its rows. A cache whose keys cannot be inferred is left out and counts
+/// in full.
 inline std::vector<std::pair<int64_t, double>> pagedCacheElements(const Graph& graph)
 {
     std::vector<std::pair<int64_t, double>> declared;
@@ -880,11 +882,11 @@ inline std::vector<std::pair<int64_t, double>> pagedCacheElements(const Graph& g
             {
                 continue;
             }
-            declared.emplace_back(uid,
-                                  static_cast<double>(q->dims()->Get(0))
+            const auto declaredKeys = static_cast<double>(q->dims()->Get(0))
                                       * static_cast<double>(cache->dims()->Get(1))
                                       * static_cast<double>(extent->keys)
-                                      * static_cast<double>(cache->dims()->Get(3)));
+                                      * static_cast<double>(cache->dims()->Get(3));
+            declared.emplace_back(uid, std::min(declaredKeys, elements(*cache)));
         }
     }
     return declared;

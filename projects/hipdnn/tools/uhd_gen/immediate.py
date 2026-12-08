@@ -159,44 +159,82 @@ def validate_binding(value) -> dict:
     return binding
 
 
+def _row_revision(value) -> int | None:
+    """The revision one recorded value names: a binding (object or JSON text) or the catalog
+    row's own column. None when it names none."""
+    if isinstance(value, str):
+        value = json.loads(value)
+    if isinstance(value, dict):
+        value = value.get(FEATURE_SEMANTICS_REVISION)
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    return int(value)
+
+
 def recorded_feature_semantics(frame: pd.DataFrame) -> dict[str, int]:
-    """How many rows of `frame` were collected at each feature semantics revision, as their
-    binding records it; `unrecorded` counts rows whose binding records none (a build before
-    revision 2 records none, so those rows are revision 1) or that carry no binding.
+    """How many rows of `frame` were collected at each feature semantics revision, as the
+    plugin that computed their features reported it: an engine-estimate row's binding, a
+    catalog row's `feature_semantics_revision` column (from its candidate page).
+    `unrecorded` counts rows that record none: collected by a build before revision 2, or
+    imported from a source that records no revision.
 
     Recorded, never refused: a consumer decides what rows of another revision mean for it.
     """
-    if "binding" not in frame.columns:
-        return {"unrecorded": len(frame)} if len(frame) else {}
+    # A plain list: pandas would turn a missing revision into NaN.
+    revisions = (
+        [_row_revision(value) for value in frame[FEATURE_SEMANTICS_REVISION]]
+        if FEATURE_SEMANTICS_REVISION in frame.columns
+        else [None] * len(frame)
+    )
+    if "binding" in frame.columns:
+        # Rows share a handful of bindings: parse each distinct one once.
+        parsed: dict = {}
+        for position, value in enumerate(frame["binding"]):
+            if not isinstance(value, str):
+                revision = _row_revision(value)
+            elif value in parsed:
+                revision = parsed[value]
+            else:
+                revision = parsed[value] = _row_revision(value)
+            if revision is not None:
+                revisions[position] = revision
     counts: dict[str, int] = {}
-    for value, count in frame["binding"].value_counts(dropna=False).items():
-        binding = json.loads(value) if isinstance(value, str) else value
-        revision = (
-            binding.get(FEATURE_SEMANTICS_REVISION)
-            if isinstance(binding, dict)
-            else None
-        )
+    for revision in revisions:
         key = "unrecorded" if revision is None else str(revision)
-        counts[key] = counts.get(key, 0) + int(count)
+        counts[key] = counts.get(key, 0) + 1
     return dict(sorted(counts.items()))
 
 
 def feature_semantics_note(
     counts: dict[str, int], current: int, what: str
 ) -> str | None:
-    """A warning when rows `counts` (`recorded_feature_semantics`) were not all collected at
-    `current`, or None. Unrecorded rows are taken as revision 1."""
+    """A warning when rows `counts` (`recorded_feature_semantics`) record a revision other
+    than `current`, or None. Rows that record none are not judged: their revision is
+    unknown, and `unrecorded_note` reports them."""
     other = {
         key: count
         for key, count in counts.items()
-        if key != str(current) and not (key == "unrecorded" and current == 1)
+        if key not in (str(current), "unrecorded")
     }
     if not other:
         return None
-    seen = ", ".join(f"{count} at {key}" for key, count in other.items())
+    seen = ", ".join(f"{count} at revision {key}" for key, count in other.items())
     return (
-        f"{what}: {seen} of {sum(counts.values())} row(s) were not collected at feature "
-        f"semantics revision {current}; features those revisions changed may differ"
+        f"{what}: {seen} of {sum(counts.values())} row(s) were collected at another "
+        f"feature semantics revision than {current}; features those revisions changed "
+        "may differ"
+    )
+
+
+def unrecorded_note(counts: dict[str, int], what: str) -> str | None:
+    """An informational line when rows `counts` (`recorded_feature_semantics`) include rows
+    that record no feature semantics revision, or None."""
+    unrecorded = counts.get("unrecorded", 0)
+    if not unrecorded:
+        return None
+    return (
+        f"{what}: {unrecorded} of {sum(counts.values())} row(s) record no feature semantics "
+        "revision (collected before revision 2, or imported without one)"
     )
 
 

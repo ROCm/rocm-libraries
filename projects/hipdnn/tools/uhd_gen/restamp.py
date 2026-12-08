@@ -12,7 +12,7 @@ at runtime would hide the edits that do matter. This tool is the middle road, of
 auditable: it compares the selector document the model was trained under with the one this
 build produces and rewrites the recorded revision only when a rule proves every change
 irrelevant. Anything else is refused, with each change explained and what to do instead, in
-order: retrain, teach this tool a rule, stop hashing the input, or restamp by hand. The
+order: retrain, teach this tool a rule, stop hashing the input, or `--force --reason`. The
 runtime rule stays exact. The feature semantics axis (restamp_semantics.py) is judged in the
 same run, and the model is written once, only when every axis that moved passes.
 
@@ -53,12 +53,17 @@ import statistics
 from dataclasses import dataclass
 from pathlib import Path
 
-from .features import compute_features_hash, resolve_feature_evaluator
+from .features import (
+    compute_features_hash,
+    evaluator_feature_semantics_revision,
+    resolve_feature_evaluator,
+)
 from .immediate import read_corpus, validate_binding, validate_model
 from .provenance import (
     FEATURE_SEMANTICS_REVISION,
     ProvenanceError,
     compare_provenance,
+    require_feature_semantics,
     validate_provenance,
 )
 from .ranking_metrics import is_valid_metric_value, ranking_metric
@@ -918,6 +923,38 @@ def measure_parity(
 # --------------------------------------------------------------------------------------
 
 
+def _retrain(kind: str | None) -> str:
+    """How to retrain the model, for an engine of `kind` (None: no selector axis judged)."""
+    retrain = (
+        "Measure the engine at the new revision and train a new L1 with the UHD pipeline "
+        "or locally with `python -m uhd_gen generate ... --role predict_engine` (uhd_gen README, "
+        f'"Regenerating a shipped model"); procedure: {UHD_PROCEDURE}. Install it with '
+        "`uhd_gen promote` or the model's packet."
+    )
+    if kind == NATIVE_KIND:
+        retrain += (
+            " Train with the id the engine compiles in (`--uhd-id`; ASM SDPA: "
+            "AsmSdpaEngine::L1_MODEL_IDS)."
+        )
+    elif kind is not None:
+        retrain += " A changed L2 ranker is trained first, then the L1."
+    return retrain
+
+
+def _force_command(report: dict) -> str:
+    """The `--force --reason` command line that re-runs this judgment and writes it."""
+    selectors = (
+        ""
+        if report["selector_before"] is None
+        else f" --selector-before {report['selector_before']} "
+        f"--selector-after {report['selector_after']}"
+    )
+    return (
+        f"python -m uhd_gen restamp {report['model']}{selectors} ... "
+        '--force --reason "<why the measurements still hold>" --write'
+    )
+
+
 def advice(report: dict, kind: str, parity_failed: bool) -> list[dict]:
     """The remedies for a refused restamp, in the order to consider them."""
     refused = sorted(
@@ -930,19 +967,7 @@ def advice(report: dict, kind: str, parity_failed: bool) -> list[dict]:
     if parity_failed:
         refused.append("measured parity failed")
     native = kind == NATIVE_KIND
-    retrain = (
-        "Measure the engine at the new revision and train a new L1 with the UHD pipeline "
-        "or locally with `python -m uhd_gen generate ... --role predict_engine` (uhd_gen README, "
-        f'"Regenerating a shipped model"); procedure: {UHD_PROCEDURE}. Install it with '
-        "`uhd_gen promote` or the model's packet."
-    )
-    if native:
-        retrain += (
-            " Train with the id the engine compiles in (`--uhd-id`; ASM SDPA: "
-            "AsmSdpaEngine::L1_MODEL_IDS)."
-        )
-    else:
-        retrain += " A changed L2 ranker is trained first, then the L1."
+    retrain = _retrain(kind)
     rule_site = (
         "_NATIVE_HARD or _native_changes"
         if native
@@ -983,15 +1008,30 @@ def advice(report: dict, kind: str, parity_failed: bool) -> list[dict]:
             "how": hashing,
         },
         {
-            "action": "edit the revision by hand",
+            "action": "force",
             "when": "The judgment rests on something neither document shows (for example, "
             "the changed kernels serve only graphs the model cannot tell apart), and you "
             "will own it in review.",
-            "how": f"In {report['model']}, set trained_against.selector_revision from "
-            f'"{report["from"]}" to "{report["to"]}". In the pull request, say for each '
-            "refused change why the measurements still hold, and attach both selector "
-            f"documents ({report['selector_before']}, {report['selector_after']}) so a "
-            "reviewer can diff them.",
+            "how": f"Run `{_force_command(report)}` (the same arguments as this run). It "
+            'records proof "forced", the reason and what was not proven in '
+            f"trained_against.{RECORD_MEMBER}, and still refuses a model the loader would "
+            "reject. In the pull request, say for each refused change why the measurements "
+            f"still hold, and attach both selector documents ({report['selector_before']}, "
+            f"{report['selector_after']}) so a reviewer can diff them.",
+        },
+    ]
+
+
+def break_advice(report: dict) -> list[dict]:
+    """The remedies when `--force` itself is refused: the model cannot be re-stamped."""
+    return [
+        {
+            "action": "retrain",
+            "when": "The re-stamped model would not load, or its engine withdrew a knob: "
+            "no re-stamp can keep it.",
+            "how": _retrain(report["kind"])
+            + " Or, if the break is the engine's mistake, fix it there: correct the "
+            "descriptor revision or restore the withdrawn knob.",
         },
     ]
 
@@ -1210,6 +1250,7 @@ def _restamp(
         report["breaks"] = _breaks(model, forced, feature_evaluator)
         if report["breaks"]:
             report["problems"] += report["breaks"]
+            report["advice"] = break_advice(report)
             return
         report["advice"] = []
         for axis in forced:
@@ -1456,6 +1497,16 @@ def _breaks(model: dict, forced: list[_Axis], feature_evaluator) -> list[str]:
                 "--force must check that the model's features still resolve under this "
                 f"build, but no feature evaluator was found; pass --feature-evaluator: {error}"
             ) from error
+        for axis in forced:
+            if axis.member != FEATURE_SEMANTICS_REVISION:
+                continue
+            stamped = {**model["trained_against"], axis.member: axis.entry["to"]}
+            try:
+                require_feature_semantics(
+                    stamped, evaluator_feature_semantics_revision(evaluator)
+                )
+            except (ProvenanceError, ValueError, OSError) as error:
+                breaks.append(f"the loader would still disable the model: {error}")
         try:
             computed = compute_features_hash(
                 signature, model.get("categorical_encoding"), evaluator

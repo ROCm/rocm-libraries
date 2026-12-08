@@ -348,7 +348,7 @@ def test_identity_records_the_revision_each_corpus_was_collected_at(tmp_path, ca
         "before": {"unrecorded": 30},
         "after": {"1": 30},
     }
-    assert "--rows-after: 30 at 1 of 30 row(s)" in caplog.text
+    assert "--rows-after: 30 at revision 1 of 30 row(s)" in caplog.text
     assert "--rows-before" not in caplog.text
 
 
@@ -455,6 +455,71 @@ def test_force_never_stamps_a_model_whose_features_hash_broke(tmp_path, evaluato
     [problem] = report["breaks"]
     assert f"not its recorded features_hash {stale}" in problem
     assert path.read_bytes() == original
+
+
+def test_force_never_stamps_a_model_whose_signature_does_not_resolve(
+    tmp_path, evaluator
+):
+    path = _model(
+        tmp_path,
+        ["$graph.flops", {"no_such_operation": 1}],
+        features_hash="0" * 16,
+    )
+    original = path.read_bytes()
+
+    report = restamp(
+        path,
+        rows_before=_rows(tmp_path, "before", _forward),
+        rows_after=_rows(tmp_path, "after", _moved),
+        feature_evaluator=evaluator,
+        force=True,
+        reason="try",
+        write=True,
+    )
+
+    assert not report["passed"] and not report["written"]
+    assert any("does not resolve under this build" in b for b in report["breaks"])
+    assert path.read_bytes() == original
+
+
+def test_force_never_stamps_a_revision_the_build_does_not_compute(
+    tmp_path, evaluator, evaluator_reporting
+):
+    # An undescribed step is forceable only when the build is at that revision.
+    signature = ["$rmsnorm.rows"]
+    path = _model(
+        tmp_path,
+        signature,
+        revision=LATEST_REVISION,
+        features_hash=compute_features_hash(signature, None, evaluator),
+    )
+    original = path.read_bytes()
+
+    report = restamp(
+        path,
+        semantics_to=LATEST_REVISION + 1,
+        feature_evaluator=evaluator_reporting(LATEST_REVISION),
+        force=True,
+        reason="try",
+        write=True,
+    )
+
+    assert not report["passed"] and not report["written"]
+    [problem] = report["breaks"]
+    assert f"revision {LATEST_REVISION + 1}" in problem
+    assert f"computes revision {LATEST_REVISION}" in problem
+    assert path.read_bytes() == original
+
+
+def test_identity_rows_may_name_graphs_by_graph_key(tmp_path):
+    path = _model(tmp_path, ["$graph.flops"])
+    rows = [{"graph_key": f"g{i}", "features": _forward(i)} for i in range(30)]
+    corpus = _write(tmp_path / "rows.json", rows)
+
+    report = restamp(path, rows_before=corpus, rows_after=corpus, write=True)
+
+    assert report["passed"] and report["written"]
+    assert report["semantics"]["proof"] == "measured-identity"
 
 
 def test_the_command_writes_its_report_and_exit_code(tmp_path, capsys):

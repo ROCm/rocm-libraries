@@ -1750,8 +1750,9 @@ the trainer, and the runtime compute the same number.
      excluded, since keeping them out of memory is what fusion is for. A ragged tensor counts its
      declared (padded) dims, as its work does, and a paged KV cache `[blocks, heads, block size, D]`
      counts `B × heads × keys × D` for the keys the graph declares (the work's keys), not its spare
-     blocks, which no sequence of the graph uses (revision 2; a cache whose keys cannot be inferred
-     counts in full). Absent when any non-virtual tensor's footprint is
+     blocks, which no sequence of the graph uses, and never more than the cache holds, since each
+     tensor counts once (revision 2; a cache whose keys cannot be inferred counts in full). Absent
+     when any non-virtual tensor's footprint is
      unknown — missing or negative dims, or an unset data type. A zero-extent tensor contributes 0.
    - **Allocation size** — strides, alignment, rounding, and workspace, in whole bytes. What corpus
      generation's memory-safety accounting budgets; not a feature, and not derived from the footprint.
@@ -1815,21 +1816,23 @@ feature-semantics revision covers that half of the contract.
 
 - **The constant.** `FEATURE_SEMANTICS_REVISION`
   (`hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp`) is an integer, 2 in this build, compiled into
-  everything built against the plugin SDK, with or without the kernel ingestor. Not yet built: the
-  `hipdnn_uhd_features` evaluator. It reports the revision with every response, so the trainer takes
-  the value from the build that computed its features rather than from a copy.
+  everything built against the plugin SDK, with or without the kernel ingestor. The
+  `hipdnn_uhd_features` evaluator reports it with every response, so the trainer takes the value
+  from the build that computed its features rather than from a copy.
 - **The record.** Training stamps it into the UHD as `trained_against.feature_semantics_revision`, an
   integer ≥ 1, beside either provenance form ([Section 8.1](#81-descriptor-versions-and-uhd-coupling)).
   It never satisfies `trained_against` on its own. **Absent means 1**, the revision the field was
   introduced at, so a model trained before the field existed reads as revision 1.
-- **The rows record it too.** An engine's prediction binding carries the revision its published
-  features were computed at (`feature_semantics_revision`, outside `trained_against`), so every
-  collected row records it. It is recorded, never a compatibility key: tools report rows of another
-  revision (training counts them in its manifest and warns) and leave the decision to the caller,
-  since rows collected before a bump remain valid for every feature the bump did not change.
+- **The rows record it too.** The plugin that computes the published features reports their revision:
+  an engine's prediction binding carries it (`feature_semantics_revision`, outside `trained_against`)
+  for engine-estimate rows, and a candidate page carries it for catalog sweep rows, which record it
+  as a column. It is recorded, never a compatibility key: tools report rows of another revision
+  (training counts them in its manifest and warns) and leave the decision to the caller, since rows
+  collected before a bump remain valid for every feature the bump did not change. Rows that record
+  none (collected by a build before revision 2, or imported without a binding) are counted apart.
 - **The revisions.** 1: the work model as first published. 2: the SDPA backward counts each product
   on its own head dimension, max-pool backward counts `dy.numel`, and `$graph.logical_bytes` counts a
-  paged KV cache at its declared keys (rules 5 and 6).
+  paged KV cache at its declared keys, capped at the cache's size (rules 5 and 6).
 - **The check is exact equality.** There is no additive component: a feature either means what the
   model was trained on or it does not, and a model newer than the build is as wrong as one older. A
   model that declares a `features_signature` and whose recorded revision differs from the build's is
@@ -1852,15 +1855,19 @@ feature-semantics revision covers that half of the contract.
   refusing.
 - **A test enforces it.** The golden FLOP and feature values sit beside an assertion on the revision, so
   changing a golden value fails until the revision and the assertion move together.
-- **A re-stamp is offline and proven.** `uhd_gen restamp` moves a model's recorded revision
-  forward without retraining only when the features it reads, through its signature or its label (a
-  `tflops` label reads `$graph.flops`), cannot have moved: it reads none of the features the
-  revisions in between changed, or two corpora of its graphs collected at the two revisions publish
-  every one of them identically. The proof is kept in the ignored `trained_against["x-restamps"]`;
-  the runtime check stays exact equality. As a last resort before retraining, `--force --reason`
-  re-stamps a model the proof does not cover, but only one that still loads (its descriptor
-  provenance holds and its signature still hashes to its `features_hash`), and records
-  `proof: "forced"` with the reason and what was not proven.
+- **A re-stamp is offline.** `uhd_gen restamp` moves a model's recorded revision forward without
+  retraining when the features it reads, through its signature or its label (a `tflops` label reads
+  `$graph.flops`), cannot have moved: it reads none of the features the revisions in between changed
+  (`unread`), or the operator attests, with two corpora of its graphs collected at the two revisions,
+  that they publish every one of them identically (`measured-identity`). The tool records each
+  corpus's row revisions but not the corpora, and does not check that they cover the model's training
+  graphs. The record is kept in the ignored `trained_against["x-restamps"]`; the runtime check stays
+  exact equality. `--force --reason` re-stamps a model neither covers, but only one that still loads
+  (its descriptor provenance holds, no knob was withdrawn and its signature still hashes to its
+  `features_hash` under the build's revision), and records `proof: "forced"` with the reason and what
+  was not proven. Every model shipped at revision 2 was re-stamped this way, by decision rather than
+  retrained; the ten whose engines serve graphs revision 2 changed (SDPA backward with unequal head
+  sizes) record that their estimates may be off until retrained.
 
 ---
 

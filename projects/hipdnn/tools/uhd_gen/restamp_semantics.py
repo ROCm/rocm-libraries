@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 #: key is the build's revision (test_restamp_semantics checks it).
 REVISION_CHANGES: dict[int, tuple[str, ...]] = {
     # SDPA backward counts each product on its own head dimension, max-pool backward counts
-    # dy.numel, and a paged KV cache's bytes are its declared keys.
+    # dy.numel, and a paged KV cache's bytes are its declared keys, capped at its size.
     2: (
         r"graph\.flops",
         r"graph\.nodes\[\d+\]\.flops",

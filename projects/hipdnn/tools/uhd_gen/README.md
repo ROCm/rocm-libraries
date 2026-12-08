@@ -211,13 +211,18 @@ fitted on it models the wrong engine behaviour without any number looking wrong.
 `(benchmark, device)` identity) the model was fitted on — for every role whose corpus has a
 `benchmark` column, so a later standalone `evaluate` proves its holdout from content.
 
-Each row's binding records `feature_semantics_revision`, the revision of the build that
-published its features (a build before revision 2 records none). `train` never refuses rows
-on it: the model records the evaluator's revision, `train_manifest.json` counts the rows per
-revision under `rows_feature_semantics_revisions` (`unrecorded` for a binding that records
-none), and a warning names the rows not at the evaluator's revision. Whether such rows are
-fit to train on is the caller's decision: they are when the features the model reads did not
-change between the revisions (`restamp_semantics.py`'s `REVISION_CHANGES`).
+Each row records `feature_semantics_revision`, the revision of the plugin build that published
+its features: an engine-estimate row in its binding, a catalog sweep row in a column of that
+name, taken from the candidate page. Rows from a build before revision 2, or imported without
+a binding or that column, record none. `train` does not refuse rows for their revision: the
+model records the evaluator's revision, `train_manifest.json` counts the rows per revision
+under `rows_feature_semantics_revisions` (`unrecorded` for rows that record none), a warning
+names rows recorded at another revision than the evaluator's, and rows that record none are
+noted, not judged. Whether such rows are fit to train on is the caller's decision: they are
+when the features the model reads did not change between the revisions
+(`restamp_semantics.py`'s `REVISION_CHANGES`). One graph's rows must still publish one work
+count, so a corpus mixing rows of one graph from two revisions whose count differs is refused
+like any other work disagreement.
 
 ### `promote` arguments
 
@@ -866,9 +871,12 @@ examples, then what to do instead, in this order:
    launched or how fast, stop hashing it (engineSelectorDocument() in the plugin SDK's
    `MakeEngine.hpp`, or the native engine's input list); every engine of that kind then
    moves once.
-4. **Edit the revision by hand**: when the judgment rests on something neither document
-   shows; the printed step names both revisions and both documents to attach to the pull
-   request.
+4. **Force**: when the judgment rests on something neither document shows and you will own
+   it in review, re-stamp with
+   `python -m uhd_gen restamp <model> ... --force --reason "<why>" --write` (see below); the
+   printed step names the full command and both documents to attach to the pull request.
+   When force itself is refused (`breaks`), the only remedies are retraining or fixing the
+   engine (its descriptor revision, or the withdrawn knob).
 
 #### The feature semantics axis
 
@@ -880,7 +888,10 @@ such a feature through its `features_signature` or its label: a `tflops` label i
 `graph.flops` over time.
 
 The proof is `unread` when the model reads none of them; it needs no rows. Otherwise it is
-`measured-identity`: a published feature is a function of the graph alone, so two corpora of
+`measured-identity`: an operator's attestation over the corpora they supply, not a proof
+over the model's training graphs (the tool records each corpus's row revisions, not the
+corpora themselves, and does not check that they cover what the model was trained on). A
+published feature is a function of the graph alone, so two corpora of
 the model's graphs (any collection or dataset rows, each with a `features` map, as an object
 or JSON text, or flattened columns), collected by a build at each revision, must publish
 every changed feature the model reads identically (relative 1e-12, absent on both sides
@@ -897,10 +908,12 @@ them.
 
 #### `--force --reason`
 
-The last resort before retraining: it re-stamps what is not proven harmless (a change no rule
-covers, failed or missing parity, a moved feature value, too few graphs, missing rows, an
-undescribed revision step) when the model still loads, so it runs again until it is
-retrained; its estimates may not hold for this build. `--reason` is required. It never
+The last resort before retraining, for a refusal the operator judges harmless for the model:
+`python -m uhd_gen restamp <model> ... --force --reason "<why>" --write` re-stamps what is not
+proven harmless (a change no rule covers, failed or missing parity, a moved feature value, too
+few graphs, missing rows, an undescribed revision step) when the model still loads, recording
+`proof: "forced"`, the reason and what was not proven in `x-restamps`, so it runs again until
+it is retrained; its estimates may not hold for this build. `--reason` is required. It never
 overrides an input error (a model that is not L1 for the selector axis, no recorded selector
 revision, documents of another engine or UED, a `--selector-before` at another revision, a
 backwards semantics target, unreadable files), and it refuses, writing nothing, when the
@@ -914,7 +927,9 @@ stamped model would still not load or its engine withdrew a dial:
   revision was bumped); an added knob is additive and does not block;
 - the model's `features_signature` (and `categorical_encoding`) does not hash to its
   `features_hash` under the build's evaluator (`--feature-evaluator`, found as for `train`
-  otherwise; force is refused when none is found).
+  otherwise; force is refused when none is found);
+- a forced feature semantics target is not the revision that evaluator computes (the check
+  `promote` and the loader make).
 
 The text report then says first that the model was re-stamped without proof, the reason,
 what was not proven, and to retrain.
