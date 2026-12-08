@@ -858,6 +858,35 @@ int CountOffsetOverflows(const std::array<index_t, NDim + 3>& strides,
     return overflows;
 }
 
+// Number of overflows of the 32-bit offset computation (CountOffsetOverflows) of the lower index
+// that the custom transform gives for the rows `rows` of its (m, k) GEMM, each with every k, with
+// the GEMM padded to m_padded x k_padded. The transform alone is used, because the overflow of an
+// invalid (padding) position is not seen by comparing the descriptors with the generic chain: only
+// the validity of those positions is compared, not their offsets.
+template <index_t NDim>
+int64_t CountLowerIndexOverflows(const ConvParam& cfg,
+                                 index_t m_padded,
+                                 index_t k_padded,
+                                 const std::vector<index_t>& rows)
+{
+    const auto transform = MakeCustomTransform<NDim>(cfg, m_padded, k_padded);
+    const auto strides   = InputStrides<NDim>(cfg);
+    int64_t overflows    = 0;
+    for(const index_t m : rows)
+    {
+        for(index_t k = 0; k < k_padded; ++k)
+        {
+            MultiIndex<NDim + 2> low;
+            transform.CalculateLowerIndex(low, make_tuple(m, k));
+            std::array<int64_t, NDim> low_spatial{};
+            static_for<0, NDim, 1>{}([&](auto d) { low_spatial[d] = low[Number<d + 1>{}]; });
+            overflows += CountOffsetOverflows<NDim>(
+                strides, low[Number<0>{}], low_spatial, low[Number<NDim + 1>{}]);
+        }
+    }
+    return overflows;
+}
+
 // A padded GEMM with more positions than this (rows x columns) is compared on a sample of rows
 // instead of every position
 constexpr int64_t kMaxEnumeratedPositions = int64_t{1} << 22;
@@ -957,23 +986,8 @@ void CompareCustomAWithGeneric(const ConvParam& cfg, index_t m_per_block, index_
     };
     (compare(GenericIndex{}), ...);
 
-    // the transform alone gives the lower index, to emulate the 32-bit offset computation
-    const auto transform = MakeCustomTransform<NDim>(cfg, m_padded, k_padded);
-    const auto strides   = InputStrides<NDim>(cfg);
-    int64_t overflows    = 0;
-    for(const index_t m : rows)
-    {
-        for(index_t k = 0; k < k_padded; ++k)
-        {
-            MultiIndex<NDim + 2> low;
-            transform.CalculateLowerIndex(low, make_tuple(m, k));
-            std::array<int64_t, NDim> low_spatial{};
-            static_for<0, NDim, 1>{}([&](auto d) { low_spatial[d] = low[Number<d + 1>{}]; });
-            overflows += CountOffsetOverflows<NDim>(
-                strides, low[Number<0>{}], low_spatial, low[Number<NDim + 1>{}]);
-        }
-    }
-    EXPECT_EQ(overflows, 0) << "the offset computation overflows";
+    EXPECT_EQ(CountLowerIndexOverflows<NDim>(cfg, m_padded, k_padded, rows), 0)
+        << "the offset computation overflows";
     EXPECT_EQ(CountCoordinateMoveMismatches(custom, 3000, 25), 0);
 }
 
@@ -1694,8 +1708,9 @@ auto MakeBwdWeightBDescriptor(const ConvParam& c, index_t batch_k)
 // every position (long_index_t is the chain the device ops use for tensors above 2GB, index_t the
 // one for small tensors, only valid for problems where 32-bit offsets fit), and checks the moves.
 // If the problem is big, a sample of the rows (k0, k1) is compared, each with every GemmN column
-// (see RowsToCompare). `require_valid` asserts that the problem has valid elements (small problems
-// may not have any).
+// (see RowsToCompare). Also checks that no offset term or sum of the 32-bit lower index leaves the
+// range of int32 on those rows. `require_valid` asserts that the problem has valid elements (small
+// problems may not have any).
 template <index_t NDim, typename... GenericIndex>
 void CompareBwdWeightB(const ConvParam& c, index_t batch_k, bool require_valid)
 {
@@ -1730,6 +1745,19 @@ void CompareBwdWeightB(const ConvParam& c, index_t batch_k, bool require_valid)
         }
     };
     (compare(GenericIndex{}), ...);
+
+    // the (k0, k1) rows are the rows of the (GemmK, GemmN) GEMM of the transform: no 32-bit offset
+    // term or sum may leave the range of int32, also in the padding
+    std::vector<index_t> rows;
+    for(const index_t i0 : positions0)
+    {
+        for(const index_t i2 : positions2)
+        {
+            rows.push_back(i0 * k1 + i2);
+        }
+    }
+    EXPECT_EQ(CountLowerIndexOverflows<NDim>(c, k0 * k1, n, rows), 0)
+        << "the offset computation overflows";
     EXPECT_EQ(CountCoordinateMoveMismatches(custom, 3000, 22), 0);
 }
 
