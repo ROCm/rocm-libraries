@@ -2510,11 +2510,17 @@ def test_pap_bank_restore_moves_every_local_read_address(_gp_gfx1250, gfx1250_ii
         assert all(op == ("vgpr" + name, "vgpr" + name, bank) for op in shifts), (name, shifts)
 
 
-def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                             monkeypatch):
     """The tail loop's move to the TDM write bank covers every base of B, all by one bank SGPR.
 
     K % DepthU != 0 at RAP 0 gives a separate tail loop, and its local reads go through B+1 too.
+    This kernel would tail-fold; a persistent PAP kernel that cannot fold (sparse, swizzled TDM, ...)
+    keeps the tail loop, so folding is turned off here to reach it.
     """
+    import importlib
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
     sol, asm = _emit_asm(gfx1250_iim, assembler, ReuseAcrossPersistent=0,
                          AssertSummationElementMultiple=128, **_WIDE_B_TILE)
     assert sol.get("Valid") and asm, capsys.readouterr().out

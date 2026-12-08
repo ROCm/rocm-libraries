@@ -1765,6 +1765,7 @@ namespace TensileLite
             rv.arrivalFixup              = isp.truthy("SupportStreamKArrivalFixup", false);
             rv.dynamicUnevenParts        = isp.truthy("SupportStreamKDynamicUnevenParts", false);
             rv.occupancyProbe            = isp.truthy("SupportOccupancyProbe", false);
+            rv.pureGemmArgBit            = isp.truthy("SupportPureGemmArgBit", false);
             rv.useUniversalArgs          = isp.truthy("UseUniversalArgs");
             rv.useSFC                    = useSFC;
             return rv;
