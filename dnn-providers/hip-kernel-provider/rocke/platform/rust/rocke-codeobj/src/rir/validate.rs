@@ -74,6 +74,17 @@ fn check_type(ty: &Type) -> Result<(), String> {
     Ok(())
 }
 
+/// What a region is, for the yields that end it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Body {
+    /// Any other region.
+    Plain,
+    /// A loop body: its trailing yield gives the next iteration's values.
+    Loop,
+    /// A branch of an `scf.if_else` with results: its trailing yield gives the results.
+    Value,
+}
+
 /// The kernel-level and per-op checks; see the module documentation.
 pub fn kernel(kernel: &Kernel) -> Result<(), CompileError> {
     if !plain_symbol(&kernel.name) {
@@ -86,22 +97,22 @@ pub fn kernel(kernel: &Kernel) -> Result<(), CompileError> {
         )));
     }
     let checker = Checker { kernel };
-    // Regions to check, in any order: the ops, whether it is a loop body,
+    // Regions to check, in any order: the ops, what kind of region it is,
     // the number of loops around it, and its nesting depth.
-    let mut stack: Vec<(&[Op], bool, usize, usize)> = vec![(&kernel.body.ops, false, 0, 1)];
-    while let Some((ops, loop_body, loops, depth)) = stack.pop() {
+    let mut stack: Vec<(&[Op], Body, usize, usize)> = vec![(&kernel.body.ops, Body::Plain, 0, 1)];
+    while let Some((ops, body, loops, depth)) = stack.pop() {
         for (i, op) in ops.iter().enumerate() {
             let context = |e: CompileError| {
                 let name = op.results.first().map_or("", |&v| kernel.values.get(v.0 as usize).map_or("", |d| d.name(&kernel.names)));
                 CompileError::new(e.kind, format!("{:?} {name}: {}", op.kind, e.message))
             };
             checker.op(op).map_err(context)?;
-            // A loop body's trailing yield was checked with its loop; any
-            // other yields nothing, inside some loop (as the LLVM lowering
-            // requires).
-            let terminates_body = loop_body && i + 1 == ops.len();
-            if op.kind == OpKind::Yield && !terminates_body && !(op.operands.is_empty() && loops > 0) {
-                return Err(context(malformed("scf.yield that does not end a loop body")));
+            // A loop body's or an if_else value branch's trailing yield was checked with its op; any other
+            // yield yields nothing, inside some loop (as the LLVM lowering requires), and carries no values.
+            let terminates_body = body != Body::Plain && i + 1 == ops.len();
+            let nothing = op.operands.is_empty() && loops > 0 && body != Body::Value;
+            if op.kind == OpKind::Yield && !terminates_body && !nothing {
+                return Err(context(malformed("scf.yield that does not end a loop body or an scf.if_else branch")));
             }
             if op.regions.is_empty() {
                 continue;
@@ -110,8 +121,15 @@ pub fn kernel(kernel: &Kernel) -> Result<(), CompileError> {
                 return Err(unsupported(format!("regions nest deeper than {MAX_NESTING} levels")));
             }
             let is_loop = op.kind == OpKind::For;
+            let inner = if is_loop {
+                Body::Loop
+            } else if op.kind == OpKind::IfElse && !op.results.is_empty() {
+                Body::Value
+            } else {
+                Body::Plain
+            };
             let regions: &[Region] = &op.regions;
-            stack.extend(regions.iter().map(|r| (&r.ops[..], is_loop, loops + is_loop as usize, depth + 1)));
+            stack.extend(regions.iter().map(|r| (&r.ops[..], inner, loops + is_loop as usize, depth + 1)));
         }
     }
     Ok(())
@@ -366,9 +384,30 @@ impl Checker<'_> {
                 }
             }
             If | IfElse => {
-                arity(0, 1)?;
+                if o != 1 || (op.kind == If && r != 0) {
+                    return Err(malformed(format!(
+                        "{:?} with {r} result(s) and {o} operand(s); an scf.if takes no results, an scf.if_else takes 1 operand",
+                        op.kind
+                    )));
+                }
                 if *types[0] != Type::Scalar(Scalar::I1) {
                     return Err(malformed("scf.if condition must be i1"));
+                }
+                // Each branch of an scf.if_else with results ends in a yield of one value per result, of its type.
+                for region in &op.regions {
+                    let yields = match region.ops.last() {
+                        Some(last) if last.kind == Yield && r > 0 => &last.operands[..],
+                        _ if r == 0 => &[][..],
+                        _ => return Err(malformed("scf.if_else with results has a branch that does not end in scf.yield")),
+                    };
+                    if yields.len() != r {
+                        return Err(malformed(format!("scf.if_else with {r} result(s) yields {}", yields.len())));
+                    }
+                    for (i, &v) in yields.iter().enumerate() {
+                        if self.ty(v)? != self.ty(op.results[i])? {
+                            return Err(malformed(format!("scf.if_else result {i} and its yield have different types")));
+                        }
+                    }
                 }
             }
             Yield => {

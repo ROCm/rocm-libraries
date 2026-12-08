@@ -5622,24 +5622,39 @@ impl<'a> Isel<'a> {
         let cond = op.operands[0];
         let has_else = op.kind == OpKind::IfElse;
         if self.uni(cond) {
+            let results = self.if_results(op, true);
             self.scc(cond)?;
             self.emit(MInst::new(Opc::SCbranchScc0, [], []));
             let first = (self.cur, self.f.blocks[self.cur].insts.len() - 1);
             self.new_block();
-            self.region(&op.regions[0])?;
+            self.if_branch(&op.regions[0], &results)?;
             if has_else {
                 self.emit(MInst::new(Opc::SBranch, [], []));
                 let to_end = (self.cur, self.f.blocks[self.cur].insts.len() - 1);
                 let else_block = self.new_block();
                 self.f.blocks[first.0].insts[first.1].imm = else_block as i64;
-                self.region(&op.regions[1])?;
+                self.if_branch(&op.regions[1], &results)?;
                 let end = self.new_block();
                 self.f.blocks[to_end.0].insts[to_end.1].imm = end as i64;
             } else {
                 let end = self.new_block();
                 self.f.blocks[first.0].insts[first.1].imm = end as i64;
             }
+            self.set_results(op, &results);
             return Ok(());
+        }
+        // A divergent condition gives each result a VGPR: the branches write their lanes under EXEC, and a lane mask
+        // cannot be merged that way.
+        if op.results.iter().any(|&r| *self.k.ty(r) == Type::Scalar(Scalar::I1)) {
+            return Err(unsupported("an i1 result of an scf.if_else with a divergent condition"));
+        }
+        let results = self.if_results(op, false);
+        // With both arms skipped (no lane takes either), the static path to the join never writes a result: zero
+        // them first, as a loop's initial values are set before its header.
+        for &(reg, _) in &results {
+            for k in 0..reg.n {
+                self.copy(sub(reg, k, 1), Opnd::Imm(0));
+            }
         }
         let mask = self.mask(cond)?;
         let saved = self.mreg();
@@ -5649,7 +5664,7 @@ impl<'a> Isel<'a> {
         let first = (self.cur, self.f.blocks[self.cur].insts.len() - 1);
         self.new_block();
         self.divergent_depth += 1;
-        self.region(&op.regions[0])?;
+        self.if_branch(&op.regions[0], &results)?;
         if has_else {
             let else_block = self.new_block();
             self.f.blocks[first.0].insts[first.1].imm = else_block as i64;
@@ -5658,7 +5673,7 @@ impl<'a> Isel<'a> {
             self.emit(MInst::new(Opc::SCbranchExecz, [], []));
             let second = (self.cur, self.f.blocks[self.cur].insts.len() - 1);
             self.new_block();
-            self.region(&op.regions[1])?;
+            self.if_branch(&op.regions[1], &results)?;
             let end = self.new_block();
             self.f.blocks[second.0].insts[second.1].imm = end as i64;
             self.emit(MInst::new(self.lm(Opc::SMovB32), [exec], [r(saved)]));
@@ -5669,6 +5684,37 @@ impl<'a> Isel<'a> {
         }
         self.divergent_depth -= 1;
         self.rejoin();
+        self.set_results(op, &results);
+        Ok(())
+    }
+
+    /// Registers for the results of the `scf.if_else` `op`, carried as `scf.for` iteration arguments are: an SGPR
+    /// for each uniform result when `uniform` (the condition is uniform), a VGPR otherwise.
+    fn if_results(&mut self, op: &Op, uniform: bool) -> Vec<(VRef, Val)> {
+        let mut out = Vec::with_capacity(op.results.len());
+        for &res in op.results.iter() {
+            let ty = self.k.ty(res).clone();
+            let uni = uniform && self.uni(res);
+            out.push(self.carried(&ty, uni));
+        }
+        out
+    }
+
+    /// Binds the results of `op` to their registers once the join is reached.
+    fn set_results(&mut self, op: &Op, results: &[(VRef, Val)]) {
+        for (&res, &(_, view)) in op.results.iter().zip(results) {
+            self.set(res, view);
+        }
+    }
+
+    /// One branch of an `scf.if_else`: its ops, then a copy of each value its trailing `scf.yield` gives into the
+    /// result registers. The copies come last, so under a divergent condition they write the branch's lanes only.
+    fn if_branch(&mut self, region: &Region, results: &[(VRef, Val)]) -> Result<(), CompileError> {
+        self.region(region)?;
+        let yields = region.ops.last().filter(|y| y.kind == OpKind::Yield).map_or(&[][..], |y| &y.operands[..]);
+        for (&(reg, _), &y) in results.iter().zip(yields) {
+            self.copy_into(reg, y)?;
+        }
         Ok(())
     }
 
@@ -8369,5 +8415,181 @@ mod f16_single_rounding_tests {
     fn gfx1151_keeps_the_conversion() {
         let l = listing(&kernel(FMA, TRUNC, ""), Target::Gfx1151);
         assert_eq!(count(&l, "v_fma_mixlo_f16"), 0, "{l}");
+    }
+}
+
+/// `scf.if_else` with results: each branch yields one value per result, which the join reads.
+#[cfg(test)]
+mod if_results_tests {
+    use crate::target::Target;
+
+    /// A one-wave kernel storing the f32 `%r` that `body` defines at `tid`. `%n` and `%ub` are kernel arguments,
+    /// `%two` is 2.0, `%c0`/`%c1` are 0 and 1.
+    fn storing(body: &str) -> String {
+        format!(
+            "ckdsl.ir v1\nkernel @ifres {{\n  attrs {{ max_workgroup_size = i:64 }}\n  params {{\n    %Y : ptr<f32,global>\n    \
+             %n : i32\n    %ub : i32\n  }}\n  region @entry {{\n    \
+             %tid : i32 = gpu.thread_id (  ) {{ axis = s:\"x\" }}\n    \
+             %c0 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:0 }}\n    \
+             %c1 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:1 }}\n    \
+             %two : f32 = arith.constant (  ) {{ ity = s:\"f32\", value = f:2.0 }}\n{body}    \
+             memref.global_store_typed ( %Y, %tid, %r ) {{ align = i:4, elem_type = s:\"f32\" }}\n    cf.return (  )\n  }}\n}}\n"
+        )
+    }
+
+    fn listing(body: &str) -> String {
+        super::super::compile_any_target(&storing(body), Target::Gfx950).unwrap_or_else(|e| panic!("{e}\n{body}")).listing()
+    }
+
+    fn rejected(body: &str) -> (&'static str, String) {
+        match super::super::compile_any_target(&storing(body), Target::Gfx950) {
+            Ok(_) => panic!("accepted:\n{body}"),
+            Err(e) => (e.kind, e.message),
+        }
+    }
+
+    fn count(listing: &str, mnemonic: &str) -> usize {
+        listing.lines().filter(|l| l.trim_start().starts_with(mnemonic)).count()
+    }
+
+    /// Both arms of a uniform condition: one branch on SCC, no lane mask, and the value the taken arm yields.
+    #[test]
+    fn uniform_f32_if_else_branches_on_scc() {
+        let body = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                    %r : f32 = scf.if_else ( %c )\n      region @then {\n        %a : f32 = arith.fmul ( %two, %two )\n        scf.yield ( %a )\n      }\n      \
+                    region @else {\n        scf.yield ( %two )\n      }\n";
+        let l = listing(body);
+        assert!(count(&l, "s_cbranch_scc") >= 1, "{l}");
+        assert_eq!(count(&l, "s_and_saveexec"), 0, "{l}");
+    }
+
+    /// An `scf.if_else` with an i32 result, a vector result and an f32 result: the join reads each of them.
+    #[test]
+    fn uniform_if_else_with_vector_and_i32_results() {
+        let body = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                    %v : vec<f32x4>, %k : i32 = scf.if_else ( %c )\n      region @then {\n        \
+                    %vt : vec<f32x4> = arith.constant_vec (  ) { elem = s:\"f32\", fill = f:1.0, vec = i:4 }\n        \
+                    scf.yield ( %vt, %c1 )\n      }\n      region @else {\n        \
+                    %ve : vec<f32x4> = arith.constant_vec (  ) { elem = s:\"f32\", fill = f:0.0, vec = i:4 }\n        \
+                    scf.yield ( %ve, %c0 )\n      }\n    \
+                    %e : f32 = vector.extract ( %v ) { index = i:2 }\n    \
+                    %kf : f32 = arith.sitofp_f32 ( %k )\n    %r : f32 = arith.fadd ( %e, %kf )\n";
+        let l = listing(body);
+        assert!(count(&l, "s_cbranch_scc") >= 1, "{l}");
+        assert_eq!(count(&l, "s_and_saveexec"), 0, "{l}");
+    }
+
+    /// A divergent condition: each result is a VGPR written under EXEC by each arm, and the else arm runs on the
+    /// lanes the then arm left (`s_and_not1`/`s_andn2`). A uniform value yielded into it is copied as well.
+    #[test]
+    fn divergent_if_else_results_are_vgprs_written_per_arm() {
+        let body = "    %c : i1 = arith.cmp ( %tid, %n ) { pred = s:\"lt\" }\n    \
+                    %r : f32 = scf.if_else ( %c )\n      region @then {\n        %a : f32 = arith.fadd ( %two, %two )\n        \
+                    scf.yield ( %a )\n      }\n      region @else {\n        %t : f32 = arith.sitofp_f32 ( %tid )\n        \
+                    scf.yield ( %t )\n      }\n";
+        let l = listing(body);
+        assert!(count(&l, "s_and_saveexec") >= 1, "{l}");
+        assert!(count(&l, "s_and_not1") + count(&l, "s_andn2") >= 1, "{l}");
+        // Both arms write the result's VGPR (the then arm's constant add and the else arm's conversion).
+        let dst = |mnemonic: &str| l.lines().find(|x| x.trim_start().starts_with(mnemonic)).and_then(|x| x.split_whitespace().nth(1).map(str::to_owned));
+        assert!(dst("v_add_f32").is_some() && dst("v_add_f32") == dst("v_cvt_f32_i32"), "{l}");
+    }
+
+    /// Nested if/else: the inner result is yielded by the outer then arm (a uniform outer condition around a
+    /// divergent inner one), and the outer result is the join of both.
+    #[test]
+    fn nested_if_else_results() {
+        let body = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    %d : i1 = arith.cmp ( %tid, %n ) { pred = s:\"lt\" }\n    \
+                    %r : f32 = scf.if_else ( %c )\n      region @then {\n        \
+                    %in : f32 = scf.if_else ( %d )\n          region @then {\n            scf.yield ( %two )\n          }\n          \
+                    region @else {\n            %t : f32 = arith.sitofp_f32 ( %tid )\n            scf.yield ( %t )\n          }\n        \
+                    scf.yield ( %in )\n      }\n      region @else {\n        scf.yield ( %two )\n      }\n";
+        let l = listing(body);
+        assert!(count(&l, "s_cbranch_scc") >= 1, "{l}");
+        assert!(count(&l, "s_and_saveexec") >= 1, "{l}");
+    }
+
+    /// Results of an `scf.if_else` in a loop feed the iteration arguments of the next trip.
+    #[test]
+    fn if_else_results_feed_scf_for_iter_args() {
+        let body = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                    %r : f32 = scf.for ( %c0, %ub, %c1, %two ) { iter_args = l:[ { name = s:\"%acc\", type = s:\"f32\" } ], \
+                    iv = s:\"%i\", iv_type = s:\"i32\", num_iter_args = i:1 }\n      region @body {\n        \
+                    %q : f32 = scf.if_else ( %c )\n          region @then {\n            %s : f32 = arith.fadd ( %acc, %two )\n            \
+                    scf.yield ( %s )\n          }\n          region @else {\n            scf.yield ( %acc )\n          }\n        \
+                    scf.yield ( %q )\n      }\n";
+        let l = listing(body);
+        assert!(count(&l, "s_cbranch_scc") >= 2, "{l}");
+    }
+
+    /// A pure op that reads an `scf.if_else` result stays in the loop body, after the join: hoisting it above the
+    /// branch would read the result before it is selected.
+    #[test]
+    fn loop_invariant_code_does_not_hoist_past_an_if_else_join() {
+        let body = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                    %r : f32 = scf.for ( %c0, %ub, %c1, %two ) { iter_args = l:[ { name = s:\"%acc\", type = s:\"f32\" } ], \
+                    iv = s:\"%i\", iv_type = s:\"i32\", num_iter_args = i:1 }\n      region @body {\n        \
+                    %q : f32 = scf.if_else ( %c )\n          region @then {\n            scf.yield ( %two )\n          }\n          \
+                    region @else {\n            %z : f32 = arith.fmul ( %two, %two )\n            scf.yield ( %z )\n          }\n        \
+                    %u : f32 = arith.fadd ( %q, %two )\n        %s : f32 = arith.fadd ( %acc, %u )\n        scf.yield ( %s )\n      }\n";
+        listing(body);
+    }
+
+    /// A constant condition takes its branch at compile time: the results are the taken yields, no branch remains.
+    #[test]
+    fn constant_condition_folds_to_the_taken_yields() {
+        let body = "    %c : i1 = arith.cmp ( %c1, %c1 ) { pred = s:\"eq\" }\n    \
+                    %r : f32 = scf.if_else ( %c )\n      region @then {\n        %a : f32 = arith.fadd ( %two, %two )\n        \
+                    scf.yield ( %a )\n      }\n      region @else {\n        scf.yield ( %two )\n      }\n";
+        let l = listing(body);
+        assert_eq!(count(&l, "s_cbranch"), 0, "{l}");
+        assert_eq!(count(&l, "s_and_saveexec"), 0, "{l}");
+    }
+
+    /// `scf.if` takes no results: a result needs the else arm that yields it.
+    #[test]
+    fn scf_if_with_a_result_is_refused() {
+        let body = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                    %r : f32 = scf.if ( %c )\n      region @then {\n        scf.yield ( %two )\n      }\n";
+        let (kind, message) = rejected(body);
+        assert_eq!(kind, "ROCKE_DIRECT_MALFORMED", "{message}");
+    }
+
+    /// Each branch yields the results' types and count: a mismatch in either is refused.
+    #[test]
+    fn if_else_yields_must_match_the_results() {
+        let wrong_type = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                          %r : f32 = scf.if_else ( %c )\n      region @then {\n        scf.yield ( %c1 )\n      }\n      \
+                          region @else {\n        scf.yield ( %two )\n      }\n";
+        let wrong_count = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                           %r : f32 = scf.if_else ( %c )\n      region @then {\n        scf.yield ( %two, %two )\n      }\n      \
+                           region @else {\n        scf.yield ( %two )\n      }\n";
+        let missing = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                       %r : f32 = scf.if_else ( %c )\n      region @then {\n        %a : f32 = arith.fadd ( %two, %two )\n      }\n      \
+                       region @else {\n        scf.yield ( %two )\n      }\n";
+        for body in [wrong_type, wrong_count, missing] {
+            let (kind, message) = rejected(body);
+            assert_eq!(kind, "ROCKE_DIRECT_MALFORMED", "{message}");
+        }
+    }
+
+    /// An i1 result under a divergent condition would need a per-lane merge of masks, which is not selected.
+    #[test]
+    fn divergent_i1_result_is_unsupported() {
+        let body = "    %c : i1 = arith.cmp ( %tid, %n ) { pred = s:\"lt\" }\n    %d : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                    %m : i1 = scf.if_else ( %c )\n      region @then {\n        scf.yield ( %d )\n      }\n      \
+                    region @else {\n        scf.yield ( %c )\n      }\n    \
+                    %t : f32 = arith.sitofp_f32 ( %tid )\n    %r : f32 = arith.select ( %m, %two, %t )\n";
+        let (kind, message) = rejected(body);
+        assert_eq!(kind, "ROCKE_DIRECT_UNSUPPORTED", "{message}");
+    }
+
+    /// A value yielded by an `scf.if_else` without results, or outside a branch, is refused.
+    #[test]
+    fn yield_with_values_outside_a_result_branch_is_refused() {
+        let body = "    %c : i1 = arith.cmp ( %n, %ub ) { pred = s:\"lt\" }\n    \
+                    scf.if ( %c )\n      region @then {\n        scf.yield ( %two )\n      }\n    %r : f32 = arith.fadd ( %two, %two )\n";
+        let (kind, message) = rejected(body);
+        assert_eq!(kind, "ROCKE_DIRECT_MALFORMED", "{message}");
     }
 }
