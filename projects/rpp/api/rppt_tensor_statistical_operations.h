@@ -211,45 +211,51 @@ RppStatus rppt_tensor_stddev(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t t
                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                              RppBackend executionBackend);
 
-/*! \brief Threshold augmentation on HIP/HOST backend for a NCHW/NHWC layout tensor
- * \details The Threshold augmentation outputs a black/white binary mask image, based on whether or
- not each pixel is within the user-specified pixel-range bounds, for a batch of RGB(3 channel) /
- greyscale(1 channel) images with an NHWC/NCHW tensor layout.<br>
- * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.<br>
- * Note: Returns a black image for below 2 cases:
- *       1. If the minimum cutoff value greater than the maximum cutoff value for the given input in
- a batch.<br>
- *       2. Values provided for minimum cutoff value, maximum cutoff value are beyond the below
- specified min and max values.<br> Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128
- to 127).
- * \image html img150x150.png Sample Input
- * \image html statistical_operations_threshold_img150x150.png Sample Output
- * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST
- backend)
- * \param [in] srcDescPtr source tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
- dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = 1/3)
- * \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST
- backend)
- * \param [in] dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes
- >= 0, dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr)
- * \param [in] minTensor minimum cutoff value (1D tensor in pinned / HIP memory (for HIP backend) or
- HOST memory (for HOST backend), of size batchSize * channels) - minTensor ranges - Rpp8u (0 to
- 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * \param [in] maxTensor maximum cutoff value (1D tensor in pinned / HIP memory (for HIP backend) or
- HOST memory (for HOST backend), of size batchSize * channels) - maxTensor ranges - Rpp8u (0 to
- 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * \param [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST
- backend), for each image in source tensor (2D tensor of size batchSize * 4, in either format -
- XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y))
- * \param [in] roiType ROI type used (RpptRoiType::XYWH or RpptRoiType::LTRB)
- * \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref rppCreateWithBatchSize()</tt>
- * \param [in] executionBackend execution backend to run the augmentation on
- (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND)
- * \return A <tt> \ref RppStatus</tt> enumeration.
- * \retval RPP_SUCCESS Successful completion.
- * \retval RPP_ERROR* Unsuccessful completion.
+// clang-format off
+/*! @brief Threshold: turns a batch of 1- or 3-channel images into a black/white mask.
+ *
+ * @f[ \mathrm{dst}(x, y, \cdot) = \begin{cases} \mathrm{white} & \text{if } \mathrm{min}_c \le \mathrm{src}(x, y, c) \le \mathrm{max}_c \text{ for every channel } c \\ \mathrm{black} & \text{otherwise} \end{cases} @f]
+ *
+ * @details The test is per pixel, so every channel of a dst pixel gets the same value. The cutoffs
+ * are in the dtype's own units; white/black are 255/0 for U8, 127/-128 for I8 and 1/0 for F16/F32.
+ * A pixel is never white when a cutoff pair has min > max.
+ *
+ * @image html img150x150.png Sample Input
+ * @image html statistical_operations_threshold_img150x150.png Sample Output
+ *
+ * @par Supported configurations
+ * | Property | Values                 | src vs dst                          |
+ * |----------|------------------------|-------------------------------------|
+ * | dtypes   | U8, F16, F32, I8       | equal                               |
+ * | layouts  | NCHW, NHWC             | may differ if c = 3 (PKD3 <-> PLN3) |
+ * | channels | 1, 3                   | equal                               |
+ * | batch    | 1 <= n <= handle batch | equal                               |
+ *
+ * @post The caller's ROI buffer is not modified.
+ *
+ * @param[in] srcPtr source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
+ * @param[in] minTensor per-image, per-channel lower cutoff, size n * c, in src units (U8 0 to 255, F16/F32 0 to 1, I8 -128 to 127); pinned or HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] maxTensor per-image, per-channel upper cutoff, size n * c, in src units; pinned or HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiTensorPtrSrc per-image source ROI, n x 4, in the format given by @p roiType; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiType RpptRoiType::XYWH (x, y, width, height) or RpptRoiType::LTRB (left, top, right, bottom)
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
+ * @retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 1 or 3.
+ * @retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
+ * @retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_threshold(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                          RpptDescPtr dstDescPtr, Rpp32f* minTensor, Rpp32f* maxTensor,
                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,

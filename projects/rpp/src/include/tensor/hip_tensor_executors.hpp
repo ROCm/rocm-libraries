@@ -328,6 +328,7 @@ RppStatus hip_exec_color_to_greyscale_tensor(T* srcPtr, RpptDescPtr srcDescPtr, 
 
 // -------------------- copy --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_copy_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
                                rpp::Handle& handle);
@@ -894,6 +895,7 @@ RppStatus hip_exec_tensor_sum<Rpp8s, Rpp64s>(Rpp8s* srcPtr, RpptDescPtr srcDescP
 
 // -------------------- threshold --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_threshold_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                     RpptDescPtr dstDescPtr, Rpp32f* minTensor, Rpp32f* maxTensor,
