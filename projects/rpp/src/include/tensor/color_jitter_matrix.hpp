@@ -22,20 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#ifndef RPP_COLOR_JITTER_OP_HPP
-#define RPP_COLOR_JITTER_OP_HPP
+#ifndef RPP_COLOR_JITTER_MATRIX_HPP
+#define RPP_COLOR_JITTER_MATRIX_HPP
 
 #include <cmath>
 
-#include "rpp_op_spec.hpp"
+#include "rppdefs.h"
 
 namespace rpp {
-
-struct ColorJitterSpec {
-    static constexpr auto supported =
-        configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
-                       dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
-};
 
 // Row-major 3x3 color matrix, row c producing output channel c:
 //   (contrast + 1) * (L + s*cos(h) * (I - L) + s*sin(h) * R)
@@ -57,4 +51,4 @@ inline RPP_HOST_DEVICE void color_jitter_matrix(float contrast, float hueDegrees
 
 }  // namespace rpp
 
-#endif  // RPP_COLOR_JITTER_OP_HPP
+#endif  // RPP_COLOR_JITTER_MATRIX_HPP

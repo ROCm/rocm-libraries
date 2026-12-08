@@ -24,7 +24,6 @@ SOFTWARE.
 
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_pointwise.hpp"
-#include "solarize_op.hpp"
 
 namespace {
 

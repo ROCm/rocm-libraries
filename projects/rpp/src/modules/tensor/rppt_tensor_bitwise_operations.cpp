@@ -24,11 +24,11 @@ SOFTWARE.
 
 #include "rppt_tensor_bitwise_operations.h"
 
-#include "bitwise_binary_op.hpp"
 #include "host_tensor_executors.hpp"
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
+#include "spec/bitwise_binary_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"

@@ -25,7 +25,6 @@ SOFTWARE.
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_pixelwise.hpp"
 #include "rpp_hip_rgb_hsv_conversion.hpp"
-#include "saturation_op.hpp"
 
 namespace {
 

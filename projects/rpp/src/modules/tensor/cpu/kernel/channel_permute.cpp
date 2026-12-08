@@ -24,7 +24,6 @@ SOFTWARE.
 
 #include <algorithm>
 
-#include "channel_permute_op.hpp"
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_pixelwise.hpp"
 

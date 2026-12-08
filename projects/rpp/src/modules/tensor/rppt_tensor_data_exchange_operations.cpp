@@ -24,11 +24,11 @@ SOFTWARE.
 
 #include "rppt_tensor_data_exchange_operations.h"
 
-#include "channel_permute_op.hpp"
 #include "host_tensor_executors.hpp"
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
+#include "spec/channel_permute_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"

@@ -22,19 +22,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#ifndef RPP_BLEND_OP_HPP
-#define RPP_BLEND_OP_HPP
+#ifndef RPP_CHANNEL_PERMUTE_SPEC_HPP
+#define RPP_CHANNEL_PERMUTE_SPEC_HPP
 
 #include "rpp_op_spec.hpp"
 
 namespace rpp {
 
-struct BlendSpec {
+struct ChannelPermuteSpec {
     static constexpr auto supported =
-        configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
+        configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
 };
 
 }  // namespace rpp
 
-#endif  // RPP_BLEND_OP_HPP
+#endif  // RPP_CHANNEL_PERMUTE_SPEC_HPP

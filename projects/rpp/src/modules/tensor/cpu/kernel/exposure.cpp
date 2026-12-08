@@ -24,7 +24,6 @@ SOFTWARE.
 
 #include <cmath>
 
-#include "exposure_op.hpp"
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_pointwise.hpp"
 

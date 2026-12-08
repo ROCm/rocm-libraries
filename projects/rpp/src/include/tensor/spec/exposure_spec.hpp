@@ -22,19 +22,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#ifndef RPP_COLOR_TEMPERATURE_OP_HPP
-#define RPP_COLOR_TEMPERATURE_OP_HPP
+#ifndef RPP_EXPOSURE_SPEC_HPP
+#define RPP_EXPOSURE_SPEC_HPP
 
 #include "rpp_op_spec.hpp"
 
 namespace rpp {
 
-struct ColorTemperatureSpec {
+struct ExposureSpec {
     static constexpr auto supported =
-        configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{3}),
+        configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
 };
 
 }  // namespace rpp
 
-#endif  // RPP_COLOR_TEMPERATURE_OP_HPP
+#endif  // RPP_EXPOSURE_SPEC_HPP

@@ -30,12 +30,12 @@ SOFTWARE.
 #include "fog_mask.hpp"
 #include "host_tensor_executors.hpp"
 #include "kernel_dims.hpp"
-#include "posterize_op.hpp"
 #include "rpp_cpu_random.hpp"
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
-#include "solarize_op.hpp"
+#include "spec/posterize_spec.hpp"
+#include "spec/solarize_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"

@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#ifndef RPP_COLOR_CAST_OP_HPP
-#define RPP_COLOR_CAST_OP_HPP
+#ifndef RPP_COLOR_CAST_SPEC_HPP
+#define RPP_COLOR_CAST_SPEC_HPP
 
 #include "rpp_op_spec.hpp"
 
@@ -37,4 +37,4 @@ struct ColorCastSpec {
 
 }  // namespace rpp
 
-#endif  // RPP_COLOR_CAST_OP_HPP
+#endif  // RPP_COLOR_CAST_SPEC_HPP

@@ -25,10 +25,10 @@ SOFTWARE.
 #include "rppt_tensor_geometric_augmentations.h"
 
 #include "host_tensor_executors.hpp"
-#include "phase_op.hpp"
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
+#include "spec/phase_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"

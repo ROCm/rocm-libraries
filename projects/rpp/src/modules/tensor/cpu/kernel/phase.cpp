@@ -23,7 +23,6 @@ SOFTWARE.
 */
 
 #include "host_tensor_executors.hpp"
-#include "phase_op.hpp"
 #include "rpp_cpu_pointwise.hpp"
 #include "rpp_cpu_simd_math.hpp"
 

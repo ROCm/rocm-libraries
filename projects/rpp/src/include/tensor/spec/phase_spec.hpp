@@ -22,25 +22,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#ifndef RPP_SOLARIZE_OP_HPP
-#define RPP_SOLARIZE_OP_HPP
+#ifndef RPP_PHASE_SPEC_HPP
+#define RPP_PHASE_SPEC_HPP
 
 #include "rpp_op_spec.hpp"
 
 namespace rpp {
 
-struct SolarizeSpec {
+struct PhaseSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
-
-    static RppStatus check(const DescView* d, const Rpp32f* threshold) {
-        for (Rpp32u i = 0; i < d[0].n; i++)
-            if (!(threshold[i] >= 0.0f && threshold[i] <= 1.0f)) return RPP_ERROR_INVALID_ARGUMENTS;
-        return RPP_SUCCESS;
-    }
 };
 
 }  // namespace rpp
 
-#endif  // RPP_SOLARIZE_OP_HPP
+#endif  // RPP_PHASE_SPEC_HPP

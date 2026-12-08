@@ -22,7 +22,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#include "color_cast_op.hpp"
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_pixelwise.hpp"
 

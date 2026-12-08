@@ -22,14 +22,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#ifndef RPP_BRIGHTNESS_OP_HPP
-#define RPP_BRIGHTNESS_OP_HPP
+#ifndef RPP_MAGNITUDE_SPEC_HPP
+#define RPP_MAGNITUDE_SPEC_HPP
 
 #include "rpp_op_spec.hpp"
 
 namespace rpp {
 
-struct BrightnessSpec {
+struct MagnitudeSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
@@ -37,4 +37,4 @@ struct BrightnessSpec {
 
 }  // namespace rpp
 
-#endif  // RPP_BRIGHTNESS_OP_HPP
+#endif  // RPP_MAGNITUDE_SPEC_HPP

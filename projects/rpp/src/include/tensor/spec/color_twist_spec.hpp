@@ -22,25 +22,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#ifndef RPP_POSTERIZE_OP_HPP
-#define RPP_POSTERIZE_OP_HPP
+#ifndef RPP_COLOR_TWIST_SPEC_HPP
+#define RPP_COLOR_TWIST_SPEC_HPP
 
 #include "rpp_op_spec.hpp"
 
 namespace rpp {
 
-struct PosterizeSpec {
+struct ColorTwistSpec {
     static constexpr auto supported =
-        configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
+        configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
-
-    static RppStatus check(const DescView* d, const Rpp8u* levelBits) {
-        for (Rpp32u i = 0; i < d[0].n; i++)
-            if (levelBits[i] > 8) return RPP_ERROR_INVALID_ARGUMENTS;
-        return RPP_SUCCESS;
-    }
 };
 
 }  // namespace rpp
 
-#endif  // RPP_POSTERIZE_OP_HPP
+#endif  // RPP_COLOR_TWIST_SPEC_HPP

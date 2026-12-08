@@ -23,7 +23,6 @@ SOFTWARE.
 */
 
 #include "host_tensor_executors.hpp"
-#include "magnitude_op.hpp"
 #include "rpp_cpu_pointwise.hpp"
 
 namespace {

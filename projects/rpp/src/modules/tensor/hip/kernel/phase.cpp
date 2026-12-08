@@ -23,7 +23,6 @@ SOFTWARE.
 */
 
 #include "hip_tensor_executors.hpp"
-#include "phase_op.hpp"
 #include "rpp_hip_pointwise.hpp"
 
 namespace {

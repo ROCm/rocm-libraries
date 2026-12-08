@@ -23,7 +23,6 @@ SOFTWARE.
 */
 
 #include "host_tensor_executors.hpp"
-#include "hue_op.hpp"
 #include "rpp_cpu_pixelwise.hpp"
 #include "rpp_cpu_rgb_hsv_conversion.hpp"
 

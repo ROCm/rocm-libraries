@@ -24,7 +24,6 @@ SOFTWARE.
 
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_pointwise.hpp"
-#include "solarize_op.hpp"
 
 namespace {
 

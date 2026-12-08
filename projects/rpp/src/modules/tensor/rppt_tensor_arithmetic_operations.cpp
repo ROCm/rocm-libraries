@@ -25,10 +25,10 @@ SOFTWARE.
 #include "rppt_tensor_arithmetic_operations.h"
 
 #include "host_tensor_executors.hpp"
-#include "magnitude_op.hpp"
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
+#include "spec/magnitude_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"
