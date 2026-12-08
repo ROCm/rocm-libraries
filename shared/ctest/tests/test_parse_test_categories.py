@@ -212,9 +212,14 @@ class TestHelperFunctions(unittest.TestCase):
         self.assertEqual(ptc._format_extra_args(None), "")
 
     def test_format_extra_args_quotes_spaces(self):
+        # CMake does not treat single quotes as quoting, so a shell-quoted
+        # 'value with spaces' would reach the test as three arguments.
         out = ptc._format_extra_args(["--flag", "value with spaces"])
-        self.assertIn("'value with spaces'", out)
-        self.assertTrue(out.startswith(" "))
+        self.assertEqual(out, " --flag [[value with spaces]]")
+
+    def test_format_extra_args_leaves_simple_args_bare(self):
+        out = ptc._format_extra_args(["--test_prob", "0.02", "--gtest_repeat=2"])
+        self.assertEqual(out, " --test_prob 0.02 --gtest_repeat=2")
 
     def test_rtest_script_basename(self):
         self.assertEqual(ptc._rtest_script_basename("rocblas-test"), "rocblas_rtest.py")
