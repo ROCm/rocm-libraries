@@ -44,6 +44,8 @@ def _request(arch, **overrides):
         ({"sliding_window": 1024}, "attention_gfx950_dense_persist"),
         ({"use_sinks": True}, "attention_gfx950_dense_persist"),
         ({"hdim_q": 64, "hdim_v": 64}, "attention_gfx950_dense_persist"),
+        # The persistent bodies take no bias: the request falls through to grid.
+        ({"use_attn_bias": True}, "attention_gfx950_dense_grid"),
         # Too few work items for 256 persistent CTAs: plain causal D128 still
         # takes wide DMA (at the half-height tile); anything else takes grid.
         ({"seqlen_q": 512, "seqlen_k": 512}, "attention_gfx950_dense_persist_widedma"),

@@ -181,6 +181,30 @@ def test_slopes_param_iff_alibi(arch):
     assert sig == on_params
 
 
+class _Slopes:
+    def __init__(self, shape):
+        self.shape, self.dtype, self.is_cuda = shape, "torch.float32", True
+
+    def stride(self, dim):
+        return 1
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_runner_refuses_fewer_slopes_than_query_heads(arch):
+    # The kernel reads one slope per query head; refused before any tensor is read.
+    with pytest.raises(ValueError, match=r"alibi_slopes must have shape \(12,\)"):
+        _ARCHES[arch][0].run_attention_dense_torch(
+            spec=_spec(arch, use_alibi=True, causal=True),
+            q=None,
+            k=None,
+            v=None,
+            out=None,
+            scale=0.125,
+            arch=arch,
+            alibi_slopes=_Slopes((4,)),
+        )
+
+
 _DEF = re.compile(r"^\s*(%[\w.]+) = (.*)$", re.M)
 _REF = re.compile(r"%[\w.]+")
 _MFMA_SEED = re.compile(
