@@ -2,6 +2,16 @@
 
 Full documentation for hipTensor is available at [rocm.docs.amd.com/projects/hiptensor](https://rocm.docs.amd.com/projects/hipTensor/en/latest/index.html).
 
+## hipTensor 2.7.0 for ROCm 10.4
+
+### Added
+
+### Changed
+
+### Optimized
+
+### Resolved issues
+
 ## hipTensor 2.6.0 for ROCm 10.3
 
 ### Added

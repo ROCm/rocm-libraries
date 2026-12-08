@@ -22,6 +22,8 @@
 #
 ################################################################################
 
+import itertools
+import math
 import os
 import re
 from copy import deepcopy
@@ -138,6 +140,112 @@ def test_validate_uniform_summation_order_must_be_bool(tmp_path, value, ok):
     assert valid is ok, msg
     if not ok:
         assert "CustomKernel.uniformSummationOrder" in msg
+
+
+def _rocroller_mx_kernel(unroll_line="unroll: 2", workspace_lines=""):
+    return f"""\
+          Source:
+            Origin: rocroller
+          Version: 1.0.0
+          Features: {{}}
+          InternalSupportParams:
+            KernArgsVersion: 0
+          ProblemType:
+            MXBlockA: 32
+            MXBlockB: 32
+          MatrixInstruction: [16, 16, 128, 1]
+          CustomKernel:
+            args: []
+            macrotile: [16, 16, 128]
+            threads: [64, 1, 1]
+            grid: [TilesX, TilesY, Batch]
+            {unroll_line}
+            {workspace_lines}
+        """
+
+
+@pytest.mark.parametrize("unroll_line,ok", [
+    ("unroll: 2", True),
+    ("unroll: 4", True),
+    ("", False),
+    ("unroll: 0", False),
+    ("unroll: true", False),
+    ("unroll: two", False),
+])
+def test_validate_rocroller_mx_kernel_declares_its_unroll(tmp_path, unroll_line, ok):
+    """hipBLASLt's rocRoller-off selector matches a rocRoller MX kernel to
+    rocRoller's pick on CustomKernel.unroll and never picks one without it."""
+    write_kernel(tmp_path / "rr.s", _rocroller_mx_kernel(unroll_line))
+
+    valid, msg = validateCustomKernelMetadata("rr", str(tmp_path))
+
+    assert valid is ok, msg
+    if not ok:
+        assert "CustomKernel.unroll" in msg
+
+
+@pytest.mark.parametrize("occupancy_line,ok", [("occupancy: 2", True), ("", False), ("occupancy: 0", False)])
+def test_validate_rocroller_streamk_kernel_declares_its_occupancy(tmp_path, occupancy_line, ok):
+    """A rocRoller Stream-K launch reproduces rocRoller's grid only from the
+    kernel's declared occupancy."""
+    write_kernel(tmp_path / "rr.s", _rocroller_mx_kernel(
+        workspace_lines=f"workspaceType: RocRollerStreamK\n            {occupancy_line}"))
+
+    valid, msg = validateCustomKernelMetadata("rr", str(tmp_path))
+
+    assert valid is ok, msg
+    if not ok:
+        assert "CustomKernel.occupancy" in msg
+
+
+def test_validate_only_rocroller_mx_kernels_need_an_unroll(tmp_path):
+    """Other external kernels, and a rocRoller kernel without MX scales, are
+    not served by the rocRoller-off selector."""
+    write_kernel(tmp_path / "other.s", _rocroller_mx_kernel("").replace("Origin: rocroller", "Origin: test"))
+    write_kernel(tmp_path / "plain.s", _rocroller_mx_kernel("").replace(
+        "MXBlockA: 32\n            MXBlockB: 32", "MXBlockA: 0"))
+
+    for name in ("other", "plain"):
+        valid, msg = validateCustomKernelMetadata(name, str(tmp_path))
+        assert valid, msg
+
+
+def _kernel_declaring_unroll(origin_line):
+    return f"""\
+          {origin_line}
+          InternalSupportParams:
+            KernArgsVersion: 0
+          MXScaleFormat: NoSwizzle
+          ProblemType: {{MXBlockA: 32, MXBlockB: 32}}
+          MatrixInstruction: [16, 16, 128, 1]
+          CustomKernel:
+            args: []
+            macrotile: [16, 16, 128]
+            threads: [64, 1, 1]
+            grid: [TilesX, TilesY, Batch]
+            unroll: 2
+        """
+
+
+@pytest.mark.parametrize("origin_line", ["Source: {Origin: aiter}", "Source: {Origin: RocRoller}", ""])
+def test_only_a_rocroller_kernel_may_declare_an_unroll(tmp_path, origin_line):
+    """hipBLASLt's rocRoller-off selector serves any custom kernel that declares
+    an unroll as a rocRoller kernel, so no other origin may declare one."""
+    write_kernel(tmp_path / "k.s", _kernel_declaring_unroll(origin_line))
+
+    with pytest.raises(RuntimeError, match="CustomKernel.unroll"):
+        getCustomKernelConfig("k", {}, str(tmp_path))
+    valid, msg = validateCustomKernelMetadata("k", str(tmp_path))
+    assert not valid
+    assert "CustomKernel.unroll (rocRoller kernels only" in msg
+
+
+def test_a_rocroller_kernel_keeps_its_unroll(tmp_path):
+    write_kernel(tmp_path / "k.s", _kernel_declaring_unroll("Source: {Origin: rocroller}"))
+
+    assert getCustomKernelConfig("k", {}, str(tmp_path))["CustomKernel"]["unroll"] == 2
+    valid, msg = validateCustomKernelMetadata("k", str(tmp_path))
+    assert "CustomKernel.unroll (rocRoller" not in msg
 
 
 def test_validate_tensile_kernel_only_needs_kern_args_version(tmp_path):
@@ -997,7 +1105,7 @@ def test_validate_at_build_counts_issues_and_dedups(tmp_path):
 def test_handle_custom_kernel_uses_mapping_name(monkeypatch):
     monkeypatch.setattr(
         hck_mod, "getCustomKernelConfig",
-        lambda name, isp, directory=None: {"MatrixInstruction": [16, 16, 16, 1]},
+        lambda name, isp, directory=None, *, problemType=None: {"MatrixInstruction": [16, 16, 16, 1]},
     )
     sol = {"CustomKernel": {"name": "k0"}}
 
@@ -1008,7 +1116,7 @@ def test_handle_custom_kernel_uses_mapping_name(monkeypatch):
 
 
 def test_handle_custom_kernel_skips_on_config_error(monkeypatch, capsys):
-    def _raise(name, isp, directory):
+    def _raise(name, isp, directory=None, *, problemType=None):
         raise RuntimeError("missing custom.config")
 
     monkeypatch.setattr(hck_mod, "getCustomKernelConfig", _raise)
@@ -1199,6 +1307,15 @@ def test_build_from_metadata_macrotile_name_fallback():
     # MTxxx token parsed out of the kernel name.
     ck = _buildCustomKernelFromMetadata("foo_MT128x256x64_bar", _kernel_yaml([_D_ARG]), {})
     assert ck["macrotile"] == [128, 256, 64]
+
+
+def test_build_from_metadata_does_not_read_a_rocroller_tile_name():
+    # A rocRoller capture declares its tile in custom.config; the WGT_ token in
+    # its name is not a source for it.
+    ck = _buildCustomKernelFromMetadata(
+        "RR_GEMM_TN_FP8_FP8_Float_Float_Float_WGT_128x256x64_UR_2", _kernel_yaml([_D_ARG]), {}
+    )
+    assert ck["macrotile"] == [0, 0, 0]
 
 
 # --------------------------------------------------------------------------- #
@@ -1600,6 +1717,24 @@ _VLLM_WVSPLITK = [
 ]
 _VLLM_WVSPLITK_NAMES = [f"wvSplitK_vllm_{dt}_tn_n{n}_{tile}" for dt, n, tile in _VLLM_WVSPLITK]
 
+# The ones that also add hipBLASLt's bias vector: the tiles the bias library
+# logic picks. A null bias address adds nothing, so plain GEMMs run them too.
+_VLLM_WVSPLITK_BIAS = [
+    *[("bf16", n, tile) for n in (1, 2, 3) for tile in ("y1u4", "y1u2")],
+    *[("bf16", 4, tile) for tile in ("y1u4", "y1u2", "y3u2")],
+    ("bf16", 5, "y1u2"),
+    *[("f16", n, tile) for n in (1, 2, 3) for tile in ("y1u4", "y1u2")],
+    *[("f16", n, tile) for n in (4, 5) for tile in ("y1u4", "y1u2", "y3u2")],
+]
+_VLLM_WVSPLITK_BIAS_NAMES = [f"wvSplitK_vllm_{dt}_tn_n{n}_{tile}" for dt, n, tile in _VLLM_WVSPLITK_BIAS]
+
+# The vLLM wvSplitKQ FP8 kernels, (type of C and D, n, tile).
+_VLLM_WVSPLITKQ = [
+    *[(dt, n, "y2u2") for dt in ("bf16", "f16") for n in (1, 2)],
+    *[(dt, n, "y2u1") for dt in ("bf16", "f16") for n in (3, 4)],
+]
+_VLLM_WVSPLITKQ_NAMES = [f"wvSplitKQ_vllm_f8_{dt}_tn_n{n}_{tile}" for dt, n, tile in _VLLM_WVSPLITKQ]
+
 _SKINNY_TN_ARGS = [
     "SizeSum",
     "SizeFree0",
@@ -1621,7 +1756,7 @@ _SKINNY_TN_ARGS = [
 _WVSPLTK_NAMES = ["wvSpltK_bf16_tn_m1", "wvSpltK_bf16_tn_m2", "wvSpltK_bf16_tn_m4"]
 
 
-@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES])
+@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES, *_VLLM_WVSPLITKQ_NAMES])
 def test_wvspltk_code_object_version_matches_library_build(name):
     """Library logic references these kernels, so TensileCreateLibrary links each
     into one code object with Tensile's kernels, which hipBLASLt assembles at its
@@ -1629,6 +1764,29 @@ def test_wvspltk_code_object_version_matches_library_build(name):
     in the .s overrides the assembler's -mcode-object-version."""
     text = custom_kernel_text(name)
     assert re.search(r"^\s*\.amdhsa_code_object_version\s+4\s*$", text, re.M)
+
+
+_ARG_BYTES = {"int32": 4, "float32": 4, "address": 8}
+
+
+@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES, *_VLLM_WVSPLITKQ_NAMES])
+def test_skinny_tn_args_match_kernarg_layout(name):
+    """hipBLASLt packs these kernels' arguments from custom.config alone, back to
+    back, so the list must match the kernel's own argument metadata: an argument
+    missing from custom.config would leave the kernel reading past the buffer."""
+    ck_root = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
+    args = getCustomKernelConfig(name, {}, ck_root)["CustomKernel"]["args"]
+    lines = custom_kernel_text(name).splitlines()
+    start = lines.index("---") + 1
+    kernel = yaml.safe_load("\n".join(lines[start : lines.index("...", start)]))["amdhsa.kernels"][0]
+    assert len(args) == len(kernel[".args"])
+    offset = 0
+    for arg, meta in zip(args, kernel[".args"]):
+        size = _ARG_BYTES[arg["type"]]
+        assert (meta[".offset"], meta[".size"]) == (offset, size), (arg["semantic"], meta)
+        assert (meta[".value_kind"] == "global_buffer") == (arg["type"] == "address"), (arg["semantic"], meta)
+        offset += size
+    assert kernel[".kernarg_segment_size"] == offset
 
 
 _UNIT_STRIDE_KEYS = (
@@ -1639,7 +1797,7 @@ _UNIT_STRIDE_KEYS = (
 )
 
 
-def _check_skinny_tn_config(name, dataType, sizeEqual, sizeLessThan=None, sizeGreaterThan=None):
+def _check_skinny_tn_config(name, dataType, sizeEqual, sizeLessThan=None, sizeGreaterThan=None, bias=False):
     ck_root = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
     valid, msg = validateCustomKernelMetadata(name, ck_root)
     assert valid, msg
@@ -1648,6 +1806,13 @@ def _check_skinny_tn_config(name, dataType, sizeEqual, sizeLessThan=None, sizeGr
     pt = config["ProblemType"]
     assert (pt["DataType"], pt["DestDataType"], pt["ComputeDataType"]) == (dataType, dataType, "s")
     assert (pt["TransposeA"], pt["TransposeB"]) == (True, False)
+    assert not pt.get("Activation") and not pt.get("UseScaleAlphaVec")
+    if bias:
+        # hipBLASLt's bias epilogue: a bias of D's type on each row of D.
+        assert (pt["UseBias"], pt["BiasSrc"], pt["BiasDataTypeList"]) == (1, "D", [dataType])
+    else:
+        assert not pt.get("UseBias")
+    assert readCustomKernelConfig(name, ck_root)["Features"]["SupportsBias"] is bias
     assert config["AssertSizeEqual"] == sizeEqual
     if sizeLessThan is None:
         assert "AssertSizeLessThan" not in config
@@ -1662,7 +1827,7 @@ def _check_skinny_tn_config(name, dataType, sizeEqual, sizeLessThan=None, sizeGr
     ck = config["CustomKernel"]
     assert ck["grid"] == ["ComputeUnits", "One", "One"]
     assert ck["threads"] == [64, 16, 1]
-    assert [a["semantic"] for a in ck["args"]] == _SKINNY_TN_ARGS
+    assert [a["semantic"] for a in ck["args"]] == _SKINNY_TN_ARGS + (["AddressBias"] if bias else [])
     # Each wave reduces whole rows, every row with the same lanes, loop and
     # reduction, so hipBLASLt can run these under uniform summation order.
     assert ck["uniformSummationOrder"] is True
@@ -1687,23 +1852,70 @@ def test_wvspltk_bf16_tn_shipped_config(name, sizeEqual, sizeLessThan, sizeGreat
 @pytest.mark.parametrize("dt,n,tile", _VLLM_WVSPLITK)
 def test_vllm_wvsplitk_shipped_config(dt, n, tile):
     """Same layout and arguments as wvSpltK, with n fixed per kernel. Tokens that
-    fit LDS are staged once, otherwise K is staged in chunks, so K has no bound."""
-    _check_skinny_tn_config(f"wvSplitK_vllm_{dt}_tn_n{n}_{tile}", {"bf16": "b", "f16": "h"}[dt], {1: n, 2: 1})
+    fit LDS are staged once, otherwise K is staged in chunks, so K has no bound.
+    The kernels with a bias epilogue also add a bias of D's type to each row of
+    D, its address appended to the args; they accept no activation or scale
+    vector."""
+    _check_skinny_tn_config(
+        f"wvSplitK_vllm_{dt}_tn_n{n}_{tile}",
+        {"bf16": "b", "f16": "h"}[dt],
+        {1: n, 2: 1},
+        bias=(dt, n, tile) in _VLLM_WVSPLITK_BIAS,
+    )
+
+
+@pytest.mark.parametrize("dt,n,tile", _VLLM_WVSPLITKQ)
+def test_vllm_wvsplitkq_shipped_config(dt, n, tile):
+    """FP8 A and B with scalar scales, C and D in BF16 or FP16, and a bias of
+    D's type on each row of D: the wvSplitK layout and arguments, then the two
+    scale addresses and the bias address. A null bias address adds nothing, so
+    the kernels also serve GEMMs without a bias. Rows past m read the last row
+    and are not written, so m has no bound, and each lane loads 16 bytes of K
+    at a time."""
+    name = f"wvSplitKQ_vllm_f8_{dt}_tn_n{n}_{tile}"
+    ck_root = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
+    valid, msg = validateCustomKernelMetadata(name, ck_root)
+    assert valid, msg
+
+    config = getCustomKernelConfig(name, {}, ck_root)
+    pt = config["ProblemType"]
+    d = {"bf16": "b", "f16": "h"}[dt]
+    assert (pt["DataType"], pt["DestDataType"], pt["ComputeDataType"]) == ("F8", d, "s")
+    assert pt["UseScaleAB"] == "Scalar"
+    assert (pt["TransposeA"], pt["TransposeB"]) == (True, False)
+    assert not pt.get("Activation") and not pt.get("UseScaleAlphaVec")
+    assert (pt["UseBias"], pt["BiasSrc"], pt["BiasDataTypeList"]) == (1, "D", [d])
+    assert readCustomKernelConfig(name, ck_root)["Features"]["SupportsBias"] is True
+    assert config["AssertSizeEqual"] == {1: n, 2: 1}
+    assert "AssertSizeGreaterThan" not in config
+    assert "AssertSizeLessThan" not in config
+    assert config["AssertSummationElementMultiple"] == 16
+    assert config["StaggerU"] == 0
+    for key in _UNIT_STRIDE_KEYS:
+        assert config[key] == {0: 1}, key
+    ck = config["CustomKernel"]
+    assert ck["grid"] == ["ComputeUnits", "One", "One"]
+    assert ck["threads"] == [64, 16, 1]
+    assert [a["semantic"] for a in ck["args"]] == [
+        *_SKINNY_TN_ARGS, "AddressScaleA", "AddressScaleB", "AddressBias"]
+    assert ck["uniformSummationOrder"] is True
 
 
 _HALF = 4
+_FLOAT8 = 15
+_BFLOAT16 = 7
 _GFX950_HEADER = {
     "ScheduleName": "gfx950",
     "ArchitectureName": "gfx950",
 }
 
 
-def _plain_tn_problem_type(dataType):
+def _plain_tn_problem_type(dataType, destDataType=None, useScaleAB=None):
     """Plain TN GEMM, with every unlisted field at its TensileLite default."""
-    return {
+    problemType = {
         "OperationType": "GEMM",
         "DataType": dataType,
-        "DestDataType": dataType,
+        "DestDataType": dataType if destDataType is None else destDataType,
         "ComputeDataType": 0,
         "HighPrecisionAccumulate": True,
         "TransposeA": True,
@@ -1712,6 +1924,9 @@ def _plain_tn_problem_type(dataType):
         "Batched": True,
         "SupportUserArgs": True,
     }
+    if useScaleAB is not None:
+        problemType["UseScaleAB"] = useScaleAB
+    return problemType
 
 
 def _boxes_overlap(a, b):
@@ -1723,31 +1938,102 @@ def _boxes_overlap(a, b):
     return True
 
 
+def _box_covered(box, boxes):
+    """Whether every problem in Range key box lies in one of boxes. Checks one
+    problem per cell of the grid that all their bounds cut each dimension into."""
+    span = lambda b, dim: (b[2 * dim], math.inf if b[2 * dim + 1] == -1 else b[2 * dim + 1] + 1)
+    corners = []
+    for dim in range(4):
+        lo, hi = span(box, dim)
+        cuts = {x for b in (box, *boxes) for x in span(b, dim)}
+        corners.append(sorted(x for x in cuts if lo <= x < hi))
+    inside = lambda p, b: all(span(b, dim)[0] <= p[dim] < span(b, dim)[1] for dim in range(4))
+    return all(any(inside(p, b) for b in boxes) for p in itertools.product(*corners))
+
+
+def _with_bias(problemType):
+    """The same problem type with a bias of D's type on each row of D."""
+    return {**problemType, "UseBias": 1, "BiasSrc": "D", "BiasDataTypeList": [problemType["DestDataType"]]}
+
+
+_PLAIN_RANGE = {
+    7: "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml",
+    _HALF: "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_HHS_BH_UserArgs.yaml",
+}
+_F8_RANGE = "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_{}_UserArgs.yaml"
+
+
 @needs_logic_corpus
 @pytest.mark.parametrize(
-    "rel,dataType,kernels",
+    "rel,problemType,kernels,plainRel",
     [
         (
-            "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml",
-            7,
+            _PLAIN_RANGE[7],
+            _plain_tn_problem_type(_BFLOAT16),
             set(_WVSPLTK_NAMES) | {name for name in _VLLM_WVSPLITK_NAMES if "_bf16_" in name},
+            None,
         ),
         (
-            "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_HHS_BH_UserArgs.yaml",
-            _HALF,
+            _PLAIN_RANGE[_HALF],
+            _plain_tn_problem_type(_HALF),
             {name for name in _VLLM_WVSPLITK_NAMES if "_f16_" in name},
+            None,
+        ),
+        (
+            "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_BBS_BH_Bias_B_UserArgs.yaml",
+            _with_bias(_plain_tn_problem_type(_BFLOAT16)),
+            {name for name in _VLLM_WVSPLITK_BIAS_NAMES if "_bf16_" in name},
+            _PLAIN_RANGE[7],
+        ),
+        (
+            "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_HHS_BH_Bias_H_UserArgs.yaml",
+            _with_bias(_plain_tn_problem_type(_HALF)),
+            {name for name in _VLLM_WVSPLITK_BIAS_NAMES if "_f16_" in name},
+            _PLAIN_RANGE[_HALF],
+        ),
+        (
+            _F8_RANGE.format("F8BS_BH_SAB"),
+            _plain_tn_problem_type(_FLOAT8, _BFLOAT16, "Scalar"),
+            {name for name in _VLLM_WVSPLITKQ_NAMES if "_bf16_" in name},
+            None,
+        ),
+        (
+            _F8_RANGE.format("F8HS_BH_SAB"),
+            _plain_tn_problem_type(_FLOAT8, _HALF, "Scalar"),
+            {name for name in _VLLM_WVSPLITKQ_NAMES if "_f16_" in name},
+            None,
+        ),
+        (
+            _F8_RANGE.format("F8BS_BH_Bias_B_SAB"),
+            _with_bias(_plain_tn_problem_type(_FLOAT8, _BFLOAT16, "Scalar")),
+            {name for name in _VLLM_WVSPLITKQ_NAMES if "_bf16_" in name},
+            _F8_RANGE.format("F8BS_BH_SAB"),
+        ),
+        (
+            _F8_RANGE.format("F8HS_BH_Bias_H_SAB"),
+            _with_bias(_plain_tn_problem_type(_FLOAT8, _HALF, "Scalar")),
+            {name for name in _VLLM_WVSPLITKQ_NAMES if "_f16_" in name},
+            _F8_RANGE.format("F8HS_BH_SAB"),
         ),
     ],
 )
-def test_skinny_tn_range_logic(rel, dataType, kernels):
+def test_skinny_tn_range_logic(rel, problemType, kernels, plainRel):
     """hipBLASLt reaches the skinny TN kernels through these Range files. A custom
-    kernel takes the logic file's problem type, and these kernels support no bias,
-    activation or scale vector, so the type must be plain GEMM in the kernels'
-    data type. Types are compared after TensileLite fills in defaults, since a
+    kernel takes the logic file's problem type. The kernels support no
+    activation or scale vector, so the plain files' type must be plain GEMM in
+    the kernels' data types, with scalar A and B scales for the FP8 kernels, and
+    the bias files' type adds only a bias of D's type. The kernels with a bias
+    epilogue serve both: a plain GEMM passes a null bias address, which adds
+    nothing. Types are compared after TensileLite fills in defaults, since a
     logic file may write a default out or leave it implicit. Keys are [m_min,
     m_max, n_min, n_max, batch_min, batch_max, K_min, K_max], -1 unbounded.
     hipBLASLt takes the first row containing the problem, so the rows must not
-    overlap, and each must sit inside its kernel's predicates.
+    overlap, and each must sit inside its kernel's predicates. Each solution
+    lists its kernel's arguments, the bias address included, and refuses a user
+    split-K or WGM override: the kernels take neither, and hipBLASLt would run a
+    split-K by passing the workspace as C and D. A bias file names the same
+    devices and CU count as its plain file, so that hipBLASLt searches both for
+    the same devices.
 
     The BF16 file must also share the placeholder of the shipped plain-GEMM
     Equality file beside it. That is a fact about two corpus files, so
@@ -1758,7 +2044,7 @@ def test_skinny_tn_range_logic(rel, dataType, kernels):
     assert doc["LibraryType"] == "Range"
     assert {k: doc[k] for k in _GFX950_HEADER} == _GFX950_HEADER
     actualType = ProblemType(deepcopy(doc["ProblemType"]), False).state
-    expectedType = ProblemType(_plain_tn_problem_type(dataType), False).state
+    expectedType = ProblemType(deepcopy(problemType), False).state
     assert actualType == expectedType
 
     names = {s["SolutionIndex"]: s["CustomKernel"]["name"] for s in doc["Solutions"]}
@@ -1768,7 +2054,24 @@ def test_skinny_tn_range_logic(rel, dataType, kernels):
         for b, nameB in rows[i + 1 :]:
             assert not _boxes_overlap(a, b), (a, nameA, b, nameB)
 
+    if plainRel:
+        # A problem without a bias also matches the bias type. hipBLASLt searches
+        # the plain-GEMM file first, so rows inside its rows keep those problems
+        # on the plain-GEMM rows.
+        with open(require_logic_file(plainRel)) as f:
+            plain = yaml.safe_load(f)
+        plainRows = [key for key, _ in plain["ExactLogic"]]
+        for key, name in rows:
+            assert _box_covered(key, plainRows), (key, name)
+        assert (doc["CUCount"], doc["DeviceNames"]) == (plain["CUCount"], plain["DeviceNames"])
+
     ck_root = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
+    semantics = lambda ck: [a["semantic"] for a in ck["args"]]
+    for s in doc["Solutions"]:
+        config = getCustomKernelConfig(s["CustomKernel"]["name"], {}, ck_root)
+        assert semantics(s["CustomKernel"]) == semantics(config["CustomKernel"]), s["CustomKernel"]["name"]
+        params = s["InternalSupportParams"]
+        assert (params["SupportUserGSU"], params["SupportCustomWGM"]) == (False, False), s["CustomKernel"]["name"]
     for key, name in rows:
         config = getCustomKernelConfig(name, {}, ck_root)
         for dim in range(4):
@@ -1780,6 +2083,7 @@ def test_skinny_tn_range_logic(rel, dataType, kernels):
             if dim in config.get("AssertSizeLessThan", {}):
                 assert -1 < hi < config["AssertSizeLessThan"][dim], (name, dim)
         assert key[6] >= config["AssertSummationElementMultiple"], name
+
 
 
 # ---------------------------------------------------------------------------
