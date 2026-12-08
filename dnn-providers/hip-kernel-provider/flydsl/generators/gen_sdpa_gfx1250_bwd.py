@@ -56,6 +56,7 @@ from ._instances import (
     GFX1250_BWD_BF16_D256_MQA_DQ_POLICY,
     GFX1250_BWD_FP16_D256_MQA_MERGES,
     GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
+    GFX1250_BWD_FP16_D128_RING_DONORS,
     GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY,
     GFX1250_BWD_FP16_D64_RELAY_POLICY,
     GFX1250_BWD_FP32_HEAD_MERGES,
@@ -173,6 +174,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     rows = []
     for instance in instances_for(op, env.TARGET):
         policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
+        policy = GFX1250_BWD_FP16_D128_RING_DONORS.get(policy, policy)
         fp32_wmma = policy in FP32_WMMA_POLICIES
         guarded = fp32_wmma or policy in (
             1,
@@ -583,6 +585,7 @@ def _launcher(
     split_kv=False,
     policy=0,
     late_kv_load=False,
+    fp16_ring=False,
 ):
     if kind in ("tailzero", "tailzero_hv"):
         from kernels.attention_bwd_rdna import fmha_bwd_tailzero_gfx11 as mod
@@ -842,7 +845,7 @@ def _launcher(
         launch = builder(
             meta, knobs, runtime_axes=(), native_k32=True, single_shard=True
         )
-    elif ring_tdm:
+    elif ring_tdm or fp16_ring:
         if kind == "dkdv":
             launch = builder(
                 meta,
@@ -1017,6 +1020,7 @@ def uses_pinned_codegen(kind: str, knobs: dict) -> bool:
     if kind not in ("dkdv", "dq"):
         return False
     policy = knobs.get("gfx1250_long_causal_bshd")
+    policy = GFX1250_BWD_FP16_D128_RING_DONORS.get(policy, policy)
     if policy in (
         GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
         GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
@@ -1112,6 +1116,8 @@ def _compile(
     from flydsl.compiler.kernel_function import CompilationContext
 
     policy = instance.knobs.get("gfx1250_long_causal_bshd", 0) if instance else 0
+    fp16_ring = policy in GFX1250_BWD_FP16_D128_RING_DONORS
+    policy = GFX1250_BWD_FP16_D128_RING_DONORS.get(policy, policy)
     split_kv = policy in SPLIT_PRODUCER_POLICIES
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
     try:
@@ -1150,6 +1156,7 @@ def _compile(
             split_kv=split_kv,
             policy=policy,
             late_kv_load=external and kind == "dq",
+            fp16_ring=fp16_ring,
         )
         jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)
         if tuning is not None:

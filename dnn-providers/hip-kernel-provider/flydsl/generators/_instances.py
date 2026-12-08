@@ -7399,6 +7399,10 @@ GFX1250_BWD_DIRECT_SCHEDULES = {
 }
 GFX1250_BWD_D128_TDM_RING_POLICY = 56
 GFX1250_BWD_D192_MIXED_DQ_POLICY = 57
+GFX1250_BWD_FP16_D128_RING_DONORS = {
+    58: GFX1250_BWD_FP16_TRANSPOSE_POLICY,
+    59: GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
+}
 
 GFX1250_BWD_FP32_WMMA = {1102: 32, 1100: 64, 1101: 128, 1103: 256}
 GFX1250_BWD_FP32_HEAD_MERGES = {1103: "c5_d203_fp32_merge"}
@@ -8287,6 +8291,22 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                     priority=priority,
                     knobs=row.knobs
                     | {"gfx1250_long_causal_bshd": GFX1250_BWD_D128_TDM_RING_POLICY},
+                )
+            )
+    if kind == "dkdv":
+        priority = max(row.priority for row in instances) + 1
+        for policy, donor in GFX1250_BWD_FP16_D128_RING_DONORS.items():
+            row = next(
+                r
+                for r in instances
+                if r.knobs.get("gfx1250_long_causal_bshd") == donor
+                and r.knobs["causal"]
+            )
+            instances.append(
+                replace(
+                    row,
+                    priority=priority,
+                    knobs=row.knobs | {"gfx1250_long_causal_bshd": policy},
                 )
             )
     if kind == "dq":

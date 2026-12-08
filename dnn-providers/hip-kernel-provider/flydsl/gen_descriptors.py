@@ -1646,8 +1646,10 @@ def _require_disjoint_ids(slots: dict[str, list[dict[str, Any]]]) -> None:
 class SplitEngine:
     """The split engine's descriptor-only content: its UED 1.1.
 
-    Each slot names its own KMD and carries only the tuning fields of its own schema as
-    knobs. The engine has no ranker (the loader falls back to priority, then id), no
+    Each slot names its own KMD. The gradient slots also enroll the gfx1250
+    policy field: co-applicable implementations can share their launch
+    geometry, so enumeration needs that field to distinguish them.
+    The engine has no ranker (the loader falls back to priority, then id), no
     top-level ``metadata``, ``sort_kernel_catalog``, ``knobs`` or
     ``predict_applicable_kernels``, and does not author the serialization note: a slotted
     engine's plans cannot be saved.
@@ -1672,7 +1674,12 @@ class SplitEngine:
                 {
                     "name": slot.slot,
                     "metadata": slot.kmd_id,
-                    "knobs": knob_fields(slot.op, slot.fields),
+                    "knobs": knob_fields(slot.op, slot.fields)
+                    + (
+                        ["gfx1250_long_causal_bshd"]
+                        if "gfx1250_long_causal_bshd" in slot.fields
+                        else []
+                    ),
                 }
                 for slot in self.slot_ops.values()
             ],

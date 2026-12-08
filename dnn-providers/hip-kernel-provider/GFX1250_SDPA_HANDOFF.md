@@ -794,7 +794,299 @@ projection would reach roughly **1.5157×**. This identifies a recovery
 panel, not a measured result or a prediction that all three cohorts
 will recover under the standard toolchain.
 
+### Phase 6: clean AOTriton-OFF qualification
+
+| Phase | Local checkpoint |
+|---|---|
+| 0 — source recovery and serialization | `3d0191189f8` |
+| 1 — MQA occupancy and odd sequence lengths | `44f4cae1298` |
+| 2 — tight-pitch training and odd-width decode | `a50a757024d` |
+| 3 — full-precision WMMA backward | `c4788f1310` |
+| 4 — backward tile transport | `50e00c9bac` |
+| 5 — forward transport and dispatch crossovers | `bf1d7e6845` |
+| 6 — strict-build helper payload pins | `2fa8dd3e95` |
+
+The strict build used the relocated November ROCm 10.3.0 SDK.
+`phase6-clean-qualification.Nx5Hr4/release.kXNBra/runtime-sha256.txt`
+pins the backend, provider and installed gfx1250 kpack. The initial
+changed-file pre-commit gate passed. The full host and GPU gates did not:
+the per-object backward tests supplied short, generic graphs to 131
+guarded dK/dV and dQ objects and never reached those launches. The shared
+forward decode tests also ask the two concrete objects for generic RDNA
+features they do not advertise. Neither failure demonstrates a numerical
+comparison failure for those objects.
+
+Both corrected decode tests passed on GPU0 (`gpu0-focused-clean.log`):
+the two forward BF16 D128/D256 objects matched the reference, and
+padded backward selected the native zero-workspace plan and overwrote
+the gradients in eager execution and graph replay. The test sources
+are pinned in `decode-test-sources.sha256`; neither change modifies
+the installed backend, plugin or kpack.
+
+The pinned-backend conformance retry on GPU0 passed 12 selected forward
+cases and 15 selected backward cases. The alternate-engine and pair
+passes also exited successfully (`conformance-gpu0-clean-{forward,backward}.log`).
+This is selected conformance, not the full host/GPU suite gate.
+
+#### Final GPU3 paired censuses
+
+The strict OFF install used external stock AOTriton only as the
+comparator. Times are summed replay medians, not test-run wall time.
+
+| Corpus and seed | Comparable / attempted | Geomean | Aggregate | Stock / provider (s) | Below stock | >5% slower |
+|---|---:|---:|---:|---:|---:|---:|
+| BWD 2 | 518 / 518 | 1.653× | 3.602× | 43.866 / 12.179 | 36 | 30 |
+| BWD 3 | 518 / 518 | 1.651× | 3.602× | 43.830 / 12.169 | 38 | 29 |
+| FWD 2 | 399 / 586 | 2.851× | 13.152× | 20.123 / 1.530 | 36 | 30 |
+| FWD 3 | 399 / 586 | 2.857× | 13.154× | 20.119 / 1.530 | 35 | 32 |
+
+Backward saved 1.373 s per seed against the matching Phase 0 source
+census and cleared the frozen 191/191 replacement gate on both seeds.
+It missed the 1.75× geomean and 4× aggregate targets. Forward met the
+2.3× geomean target on the unchanged 399-graph comparable set. The
+other 187 were not counted as passes: 120 padded-output mismatches
+and 67 unsupported stock mappings on each seed.
+An independent GPU1 audit covered all 120 exclusions on both seeds.
+Active outputs and the other compared fields passed; external stock
+left all padded O elements at the NaN poison, and FlyDSL wrote zero
+(`padded-contract-gpu1.5befs7eh/`). The frozen paired score still
+excludes these 120 rows.
+Against the pre-Phase-5 OFF baseline, forward saved 1.26/1.83 ms in
+summed replay medians (seeds 2/3). The receipt also lists 34/30 paired
+provider timings more than 5% slower; those are measured differences,
+not individually confirmed regressions.
+
+The final receipts are `combined-census-score.json`,
+`backward-loss-slots.json` and `archive-dispositions.json` beside
+`resume-forward.sh` in the relocated forward results directory.
+
+`phase6-clean-qualification.Nx5Hr4/archive-delta-final.json` accounts for
+all 87 historical backward objects: 17 exact, 55 differing only in the
+ELF linker comment and 15 different executables. None of the 15 matched
+the current loadable sections. The final GPU3 audit attributed every
+use of all 15 to stock-parity standard-package stages on both seeds.
+These are performance replacements, not regenerated archive digests.
+
+The donor-plan audit and four offline November-clang prep rebuilds are
+in `archive-donor-provenance.json` and `archived-prep-source-rebuild.json`.
+The four prep rebuilds match the archived launch signatures and resource
+metadata, but not the file digests; they are not replacements.
+
+#### Mixed-width backward after the census
+
+The matcher now also admits the existing policy-57 dQ objects for
+packed BF16 B2 MHA D192/D128 at causal H64 S32768 and plain H128
+S16384. Only dQ changes. The causal object uses cooperative loads,
+and the plain object uses two-slot TDM. No code objects or DVC
+pointers changed.
+
+| Witness | Census replay (ms, seeds 2 / 3) | Updated installed replay (ms, seeds 2 / 3) |
+|---|---:|---:|
+| `f6ab39b2ee1f58d4` | 1205.47 / 1205.94 | 1092.01 / 1093.87 |
+| `a197cc97591298e9` | 1140.82 / 1141.67 | 961.94 / 962.16 |
+
+Both GPU3 seeds passed unforced and exact-cap selection, rejection at
+33,554,431 bytes, paired-stock gradients, sampled FP64, and two dirty
+replays. Workspace remained 33,554,432 bytes. The host matcher keeps
+unqualified neighboring shapes on the incumbent. Substituting these
+two latencies into each completed census saves 292.34/291.58 ms and
+projects 3.690× aggregate on either seed. This is not a new 518-graph
+census and does not pass the 4× gate. See `mixed-width-holdout.lktyzcx6/`
+and `mixed-width-installed-receipts/` beside `resume-forward.sh`.
+
+Kernel traces in `stage-profile.nQ0b0S/` attributed 72–88% of
+backward time on the four largest mixed-width witnesses to dK/dV.
+The same two added contracts now also admit the existing policy-5
+native K32 producer. The producer and dQ routes use already-shipped
+objects; no DVC change is needed. All four installed GPU3 comparisons
+passed the same gradient, replay, selection, and cap checks as above.
+The causal witness measured 634.72/637.28 ms and the plain witness
+574.16/573.45 ms. Substituting these two results into the completed
+censuses saves about 1.137 s per seed and projects 3.973× aggregate.
+The fresh census is separate from this projection. See
+`producer-installed-receipts/` beside `resume-forward.sh`.
+Selected forward and backward conformance also passed on GPU1 with
+the updated producer install (`producer-conformance-gpu1.2a4jtY/`).
+
+The eight-wave Q32/KV128 producer passed numerical checks on two
+GPU0 witnesses but was 18–26% slower on both seeds. The four-wave
+incumbents retain their selection (`producer-tile-gpu0.6xt4e_u4/`).
+
+#### Ring transport after the census
+
+The same installed ring objects now cover the measured packed BF16
+D128 regimes below. Prep, workspace, launch ABI, objects, and DVC
+pointers are unchanged. Focused host matcher checks passed.
+
+| Scope | New slots | Installed qualification |
+|---|---|---|
+| B2 H64/Hkv8 S16384, plain and top-left causal | dK/dV and dQ | GPU0, both seeds: 87.20–87.24 ms plain and 46.70–46.83 ms causal |
+| Dense square top-left causal interval GQA, S2048/4096/8192 | dK/dV and dQ | GPU1, 22 graphs on each seed: 1.924× / 1.928× geomean vs stock |
+| Packed plain B16 H64/Hkv8 S8192 | dK/dV and dQ | GPU0, both seeds: 173.62–173.92 ms |
+| Packed plain B1 H40 MHA S48360 | dQ only | GPU0, both seeds: 243.40–243.47 ms; the producer retains its tail path |
+| Existing packed causal D128 recovered relay regime | dK/dV only | GPU1, 14 graphs on each seed; dQ unchanged |
+
+Each installed panel checked unforced slot IDs, paired-stock and
+sampled FP64 gradients, dirty replay, exact fit, and rejection one
+byte below. The square interval expansion excludes rectangular and
+split-KV cases. See `ring-16k-installed-receipts-gpu0/`,
+`interval-ring-installed-receipts/`, `plain-ring-installed-receipts/`
+and `relay-ring-installed-receipts/` beside `resume-forward.sh`.
+
+Substituting the qualified mixed-width timings and scaling the GPU3
+baseline by same-device ring speedups for the first 28 changed graphs
+projects 4.103× aggregate and 1.696–1.698× geomean. This projection
+does not include the 14 producer-only routes and is not a measured
+census or release-gate pass.
+
+#### Relay-ring install: complete backward census
+
+Both seeds exercised the same pinned installed catalog, backend,
+provider, stock release, and 518 graph digests. Each graph was paired
+with stock on its own GPU.
+
+| GPU / seed | Comparable | Geomean | Aggregate | Stock / provider (s) | Below stock | >5% slower |
+|---|---:|---:|---:|---:|---:|---:|
+| GPU0 / 2 | 518 / 518 | 1.706× | 4.118× | 44.198 / 10.733 | 35 | 32 |
+| GPU3 / 3 | 518 / 518 | 1.699× | 4.080× | 43.753 / 10.725 | 36 | 29 |
+
+All paired gradients passed. Each seed selected 42 different stage
+triplets versus the first strict OFF census, kept 191/191 replacement
+graphs at stock parity, and retained parity for all 15 archived-object
+replacements. The 4× aggregate target passed on both devices; the
+1.75× geomean target did not. See `relay-ring-complete-backward.json`
+beside `resume-forward.sh`.
+
+The same relay-ring install ran both complete forward seeds on GPU1
+(`relay-forward-gpu1.IK9Kos/`). Across the unchanged 399 comparable
+graphs, seed 2 reached 2.859× geomean and 13.166× aggregate; seed 3
+reached 2.861× and 13.161×. Neither run added an exclusion.
+
+#### Expanded D128 ring candidate
+
+The next install reused the same ring objects for 24 more aligned
+causal MHA, GQA, and one prefix graph, four aligned plain MHA
+squares, and three plain prefixes (dQ only). Split-KV producers and
+unqualified layouts retain their incumbents. All 62 installed
+comparisons across these 31 graphs and two seeds passed unforced
+selection, paired gradients, sampled FP64, poisoned eager and dirty
+replay, exact-cap selection, and cap-minus-one rejection.
+
+Substituting these measured latencies into the corresponding device's
+completed backward census projects 4.237–4.272× aggregate and
+1.743–1.751× geomean. The separate pre-FP16 censuses each completed
+all 518 graphs: GPU0 seed 2 measured 1.7485× geomean and 4.270×
+aggregate; GPU3 seed 3 measured 1.741× and 4.235×. Both retained
+191/191 replacement parity and selected 31 changed triplets versus
+the relay-ring install. See `release-bwd-gpu0-seed2.fsspTa/` and
+`release-bwd-gpu3-seed3.nsWwcu/`, and the targeted panels in
+`causal-ring-expanded-receipts/` and `plain-seven-ring-installed-receipts/`.
+The native gfx1250 SDPA integration lane passed 21 tests with two
+expected zero-workspace serialization skips on GPU1
+(`latest-native-integration-gpu1.log`); the full suite remains open.
+
+#### FP16 D128 producer ring candidate
+
+Policies 58 and 59 change only dK/dV on the existing packed FP16
+D128 causal GQA transpose regimes. They preserve the incumbent MHA,
+padded, rectangular, and nonmatching layout paths. The two source
+builds reproduce the successful producer objects byte-for-byte.
+
+The private, same-device races changed only the producer: 21 policy-20
+graphs on GPU0 improved 1.145× geomean over their controls; 12 policy-29
+graphs on GPU1 improved 1.103×. Every graph passed both seeds, paired
+gradients, sampled FP64, and poisoned eager and dirty replay.
+
+The strict package in `f16-release.nxrEK3/` adds exactly two descriptor
+rows and preserves all incumbents. `check_shards.py` passed. Its GPU1
+installed panel passed 33 graphs × two seeds, including unforced
+selection of the two new IDs, unchanged prep/dQ and workspace,
+independent FP64, replay, and cap-minus-one rejection.
+
+On the exact FP16 package, both GPU1 forward seeds attempted all 586
+graphs. On the same 399 comparable graphs, seeds 2/3 measured
+2.862× / 2.863× geomean and 13.177× / 13.153× aggregate. No graph
+became newly non-comparable. See `f16-release-forward-gpu1.DS7UVD/`
+and `final-f16-forward-scores.json`.
+
+On that same package, both backward censuses completed all 518
+matched graphs. Each graph was paired with stock on its own GPU.
+
+| GPU / seed | Comparable | Geomean | Aggregate | Stock / provider (s) | Below stock | >5% slower |
+|---|---:|---:|---:|---:|---:|---:|
+| GPU0 / 2 | 518 / 518 | 1.7630× | 4.281× | 44.197 / 10.323 | 33 | 31 |
+| GPU3 / 3 | 518 / 518 | 1.7535× | 4.243× | 43.793 / 10.320 | 38 | 30 |
+
+Both censuses passed the 1.75× geomean and 4× aggregate goals,
+all paired gradients, the frozen 191/191 replacement check, and
+15/15 archived executable replacement parity. The 33 changed
+selections match the FP16 qualification scope. See
+`release-bwd-gpu0-seed2.h516Y4/`, `release-bwd-gpu3-seed3.VICmFw/`,
+and `final-f16-backward-scores.json`.
+
+Selected final-package conformance passed on GPU3
+(`final-f16-conformance-gpu3.iMjfgl/`). Final native SDPA integration
+on GPU1 passed 21 tests with two expected zero-workspace serialization
+skips (`final-f16-native-integration-gpu1.log`).
+
+The exact final packed catalog's full provider unit run passed 3,777
+tests, skipped 551 and failed six backward per-object tests
+(`final-f16-provider-unit-gpu3.log`). The failures share a fixture
+construction gap: 118 distinct objects rejected the generated
+graphs before reference execution. The final 518-graph census
+selected and gradient-checked 78 of those objects; it did not select
+the other 40. See `final-f16-backward-fixture-gap.json` for that
+distinction. The full per-object gate remains open.
+
+#### Per-object failure tracker
+
+| Fixture batch | Host admission on the final catalog | GPU status |
+|---|---|---|
+| Runtime FP32 width buckets and causal masks | 14 objects repaired; 104 distinct rejections remained | Repaired objects executed without recorded numerical failures |
+| Fixed and alternate-length packed FP32 WMMA | 17 further objects admit valid fixtures | Repaired fixtures ran without reported FP32 failures after the knob fix |
+| Tight-pitch FP32 D203 | Both objects now admit the exact D203 fixture; 85 distinct rejections remain | Both objects executed; all 90 remaining assertions were fixture rejections |
+| Length-masked D64/D128/D256 | 28 further objects admit valid fixtures; 57 distinct rejections remain | 501 dK/dV and 507 dQ launches completed; all 61 remaining assertions were fixture rejections |
+| Packed dense MHA/GQA | 25 further objects admit valid fixtures; 32 distinct rejections remain | 518 dK/dV and 515 dQ launches completed; all 36 remaining assertions were fixture rejections |
+
+The fixed-shape witnesses keep the real GPU batch, head and sequence
+sizes. They bound the CPU oracle by repeating independent batches
+and complete KV groups, while comparing every gradient element.
+`fixed-fp32-fixture-host.log` and `fixed-fp32-fixture-gpu3.log` record
+the results beside `resume-forward.sh`.
+The length-masked witnesses keep the qualified storage geometry and
+vary the active lengths. They compare active gradients and require
+exact zeros in the padded tails. See `length-object-fixtures-host.log`
+and `length-object-fixtures-gpu3.log`.
+The dense witnesses preserve query-head grouping in the compact
+reference, including the reduction over all query heads in a KV
+group. See `dense-object-fixtures-host.log` and
+`dense-object-fixtures-gpu3.log`.
+
+The GPU exception names the D128 FP32 S512 producer rows for policies
+1001 and 1101. Both admit the same graph and have identical enrolled
+knob tuples; their policy metadata differs. Enrolling the policy
+field in both backward slots in a disposable catalog removed the
+exception. The resulting GPU run completed 481 dK/dV and 496 dQ
+launches; its 94 assertions were all remaining fixture rejections.
+See `policy-knob-probe-gpu3.log`. The generator now enrolls the
+existing policy field in the composite gradient slots; both tracked
+UEDs match the regenerated documents. The corrected catalog ran
+without the collision and passed 21 native integration tests,
+including the nonzero-workspace saved-plan paths
+(`policy-schema-verification.EhoOR4/`). The package used for the
+performance census was not modified.
+
 ### Build and publication gate
+
+The strict AOTriton-OFF checkout at `2fa8dd3e95` built and installed
+from committed pointers and 65 checksum-verified local FlyDSL payloads.
+The first clean build exposed missing head-pad and dropout-mask pointers;
+the fix tracks the existing helpers without changing either executable.
+`gen_descriptors.py --arch gfx1250 --check` validated 996 descriptors,
+and `flydsl_shard_check` passed. The installed shard contains no AOTriton
+descriptors. See `phase6-clean-qualification.Nx5Hr4/release.kXNBra/`
+for the build, local DVC inventory and runtime hashes. This verifies
+local hydration, not remote DVC availability.
 
 Release builds used the normal descriptor source tree, concrete `gfx1250`, and ingestor, FlyDSL, SDPA and native gfx1250 algorithms enabled explicitly; AOTriton was built both ON and OFF. `phase6-final-census.uOWJHd/combined-build-{ON,OFF}.log` records descriptor validation (842) and verified FlyDSL shards. The pinned FlatBuffers 25.9.23 regenerated the committed serializer header byte-for-byte. The builds used locally provisioned payloads with strict DVC checks OFF; they do not establish clean-clone artifact availability.
 
@@ -821,19 +1113,23 @@ Before an approved push or PR:
    ledgers. Keep `HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS` at its
    current default unless the clean-clone and performance gates pass.
 
-| DVC target relative to the descriptor root | HSACOs / payload files |
-|---|---:|
-| `FlyDSL/sdpa_bwd_prep/gfx1250.dvc` | 36 / 39 |
-| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 331 / 339 |
-| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 295 / 301 |
-| `FlyDSL/sdpa_bwd_decode/gfx1250.dvc` | 86 / 88 |
-| `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 244 / 246 |
-| `FlyDSL/sdpa_gfx1250_prefill/gfx1250.dvc` | 76 / 78 |
-| `FlyDSL/sdpa_gfx1250_dropout_mask/gfx1250.dvc` | 1 / 3 |
-| `FlyDSL/sdpa_gfx1250_head_pad/gfx1250.dvc` | 1 / 3 |
-| `AOTriton/sdpa_gfx1250/gfx1250.dvc` | 251 / 253 |
-| `AOTriton/sdpa_gfx1250/direct_tail/gfx1250.dvc` | 20 / 22 |
-| `AOTriton/sdpa_bwd_gfx1250/gfx1250.dvc` | 167 / 169 |
+The following eight pointers are the checked-in strict OFF baseline
+before the FP16 producer additions. The complete 65-payload hydration
+receipt is `release.kXNBra/dvc-local.tsv`.
+
+| DVC target relative to the descriptor root | DVC directory MD5 | HSACOs / payload files |
+|---|---|---:|
+| `FlyDSL/sdpa_bwd_prep/gfx1250.dvc` | `95779fae39109be17d64841986cccaa4.dir` | 36 / 39 |
+| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | `9c443ab1bc18e8bc1c51460fb83c32c4.dir` | 331 / 339 |
+| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | `da6782fbe51a857bfc0c1f9000cbb028.dir` | 295 / 301 |
+| `FlyDSL/sdpa_bwd_decode/gfx1250.dvc` | `2855314710d77108ac4aa7308350a217.dir` | 86 / 88 |
+| `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | `fb4c117a718e2e7554204b911df367b4.dir` | 244 / 246 |
+| `FlyDSL/sdpa_gfx1250_prefill/gfx1250.dvc` | `035774c7f7c1b4e80fd9c3daa89ab01d.dir` | 76 / 78 |
+| `FlyDSL/sdpa_gfx1250_dropout_mask/gfx1250.dvc` | `951a1b74aeb6323884d6a147972933b5.dir` | 1 / 3 |
+| `FlyDSL/sdpa_gfx1250_head_pad/gfx1250.dvc` | `fe2da85ef2fef5cae0ca39c5e6df5eb5.dir` | 1 / 3 |
+
+The separate ON catalog's three AOTriton pointers are unchanged by these
+phases and are not part of the OFF publication list.
 
 The four backward pointers and both forward pointers match the verified
 local DVC cache and recovery mirror
@@ -843,6 +1139,20 @@ general forward, and `phase3-forward-deps.65NDdQ/dvc-local.tsv` for prefill).
 The FP32 TDM dependency rebuild preserved all 239 general forward
 objects byte-for-byte. Of the 76 prefill objects, two are byte-identical
 and 74 differ only in the ELF linker comment.
+
+The final FP16 candidate's pending backward pointers are staged in
+`f16-dvc-final.WZ41LJ/`. The staging check preserved the measured
+package's executable hashes and KDP documents, then regenerated and
+validated the formatted-source manifests. The four forward pointers
+above are unchanged.
+
+| Pending FlyDSL backward `gfx1250.dvc` | DVC directory MD5 | HSACOs / payload files |
+|---|---|---:|
+| `sdpa_bwd_prep` | `1eb779a0c3e7de6567db7329ed6adc14.dir` | 36 / 39 |
+| `sdpa_bwd_dkdv` | `830c92288714e630997bbdfbe7375464.dir` | 333 / 341 |
+| `sdpa_bwd_dq` | `38390bb54e0a365baa824432fda34beb.dir` | 295 / 301 |
+| `sdpa_bwd_decode` | `d4164add73837e1de48ca597d8a1b7ef.dir` | 86 / 88 |
+
 No DVC objects have been published and no CMake default changed.
 
 ## GPU3 landing receipts

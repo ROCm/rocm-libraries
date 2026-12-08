@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -259,6 +260,11 @@ struct BwdCase
     /// The value of a RUNTIME_TENSOR scale.
     float runtimeScale = 0.07F;
     BwdLayout layout = BwdLayout::HEAD_MAJOR;
+    bool headMajorStats = false;
+    bool tightPitch = false;
+    // Bound the CPU reference by repeating at most two independent batches
+    // and two complete KV groups. The GPU still checks every output row.
+    bool repeatReferenceHeads = false;
     /// Also require dQ to be exactly zero (not merely within the tolerance of the reference) in every row no key
     /// reaches, and the case to have such a row.
     bool keylessDqExactlyZero = false;
@@ -461,8 +467,8 @@ struct BwdViews
 
 inline BwdViews viewsOf(const BwdCase& c)
 {
-    const auto pitchQk = ceilToVectorOf(c.dtype, c.headDim);
-    const auto pitchV = ceilToVectorOf(c.dtype, c.valueDim());
+    const auto pitchQk = c.tightPitch ? c.headDim : ceilToVectorOf(c.dtype, c.headDim);
+    const auto pitchV = c.tightPitch ? c.valueDim() : ceilToVectorOf(c.dtype, c.valueDim());
     const auto headMajor = [&](int64_t heads, int64_t seq, int64_t width, int64_t pitch) {
         TensorView view;
         view.dims = {c.batch, heads, seq, width};
@@ -494,8 +500,9 @@ inline BwdViews viewsOf(const BwdCase& c)
     views.dv = views.v;
 
     views.stats.dims = {c.batch, c.heads, c.seqQ, 1};
-    views.stats.strides = valueSeqMajor ? std::array<int64_t, 4>{c.seqQ * c.heads, 1, c.heads, 1}
-                                        : std::array<int64_t, 4>{c.heads * c.seqQ, c.seqQ, 1, 1};
+    views.stats.strides = valueSeqMajor && !c.headMajorStats
+                              ? std::array<int64_t, 4>{c.seqQ * c.heads, 1, c.heads, 1}
+                              : std::array<int64_t, 4>{c.heads * c.seqQ, c.seqQ, 1, 1};
 
     if(c.packed)
     {
@@ -1705,14 +1712,50 @@ void expectPlanMatchesReference(const BwdCase& c,
         << "the query heads are not a multiple of K's or of V's";
     ASSERT_GE(c.repeatLaunches, 1);
 
+    std::optional<BwdCase> compact;
+    if(c.repeatReferenceHeads)
+    {
+        ASSERT_TRUE(c.kvHeads == c.valueHeadCount() && !c.bias && !c.padded() && !c.packed
+                    && c.dropout == 0 && c.poison == BwdPoison::NONE);
+        compact = c;
+        compact->batch = std::min<int64_t>(c.batch, 2);
+        compact->kvHeads = std::min<int64_t>(c.kvHeads, 2);
+        compact->heads = compact->kvHeads * (c.heads / c.kvHeads);
+        compact->valueHeads = 0;
+    }
+    const auto& reference = compact ? *compact : c;
+    const auto expand = [&](auto& values, int64_t heads, int64_t referenceHeads) {
+        if(reference.batch == c.batch && referenceHeads == heads)
+        {
+            return;
+        }
+        using Vector = std::decay_t<decltype(values)>;
+        const auto headElements
+            = values.size() / static_cast<size_t>(reference.batch * referenceHeads);
+        Vector expanded(static_cast<size_t>(c.batch * heads) * headElements);
+        for(int64_t b = 0; b < c.batch; ++b)
+        {
+            for(int64_t h = 0; h < heads; ++h)
+            {
+                const auto source = static_cast<size_t>((b % reference.batch) * referenceHeads
+                                                        + h % referenceHeads)
+                                    * headElements;
+                const auto target = static_cast<size_t>(b * heads + h) * headElements;
+                std::copy_n(values.data() + source, headElements, expanded.data() + target);
+            }
+        }
+        values = std::move(expanded);
+    };
+
     // Inputs, and the forward results the backward consumes, rounded to the graph's dtype.
     const int64_t dqk = c.headDim;
     const int64_t dv = c.valueDim();
     Inputs in;
-    const auto qCount = static_cast<size_t>(c.batch * c.heads * c.seqQ * dqk);
-    const auto kCount = static_cast<size_t>(c.batch * c.kvHeads * c.seqKv * dqk);
-    const auto vCount = static_cast<size_t>(c.batch * c.valueHeadCount() * c.seqKv * dv);
-    const auto oCount = static_cast<size_t>(c.batch * c.heads * c.seqQ * dv);
+    const auto qCount = static_cast<size_t>(reference.batch * reference.heads * c.seqQ * dqk);
+    const auto kCount = static_cast<size_t>(reference.batch * reference.kvHeads * c.seqKv * dqk);
+    const auto vCount
+        = static_cast<size_t>(reference.batch * reference.valueHeadCount() * c.seqKv * dv);
+    const auto oCount = static_cast<size_t>(reference.batch * reference.heads * c.seqQ * dv);
     in.q = widened(roundedTo<T>(fillValues(qCount, 1U)));
     in.k = widened(roundedTo<T>(fillValues(kCount, 2U)));
     in.v = widened(roundedTo<T>(fillValues(vCount, 3U)));
@@ -1738,8 +1781,8 @@ void expectPlanMatchesReference(const BwdCase& c,
             in.dO[i] = scope[i] ? in.dO[i] : 0.0;
         }
     }
-    const auto forward = forwardOf(c, in);
-    const auto oRounded = widened(roundedTo<T>(forward.o));
+    auto forward = forwardOf(reference, in);
+    auto oRounded = widened(roundedTo<T>(forward.o));
     if(c.nanBiasAt.has_value())
     {
         ASSERT_TRUE(c.bias) << "a NaN bias element needs a bias";
@@ -1753,12 +1796,21 @@ void expectPlanMatchesReference(const BwdCase& c,
             }
         }
     }
-    const auto expected
-        = backwardOf(c,
+    auto expected
+        = backwardOf(reference,
                      in,
                      oRounded,
                      forward.lse,
                      usesFlushAwareReference(packedArchDeviceProperties().gcnArchName, c.dtype));
+    expand(in.q, c.heads, reference.heads);
+    expand(in.k, c.kvHeads, reference.kvHeads);
+    expand(in.v, c.valueHeadCount(), reference.valueHeadCount());
+    expand(in.dO, c.heads, reference.heads);
+    expand(oRounded, c.heads, reference.heads);
+    expand(forward.lse, c.heads, reference.heads);
+    expand(expected.dq, c.heads, reference.heads);
+    expand(expected.dk, c.kvHeads, reference.kvHeads);
+    expand(expected.dv, c.valueHeadCount(), reference.valueHeadCount());
     // The device's K and V hold the poison at the keys no row sees; the reference above read the
     // clean values.
     std::vector<bool> removedK(in.k.size(), false);

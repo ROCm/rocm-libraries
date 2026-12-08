@@ -412,6 +412,13 @@ std::vector<ShapeAlternatives>
             spec.kvHeads = 2;
             spec.seqLenQ = traits.bias ? 4 : 5;
             spec.seqLenKv = 2085;
+            if(kernel.arch.size() == 1 && kernel.arch.front() == "gfx1250")
+            {
+                // The concrete gfx1250 family serves dense single-query decode without Stats.
+                spec.seqLenQ = 1;
+                spec.seqLenKv = 2048;
+                spec.stats = SdpaStats::NONE;
+            }
             break;
         case ObjectKind::CDNA:
             spec.batch = 2;

@@ -241,10 +241,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         and relay_tile == (32, 64, 8, 1)
         and knobs.rne
     )
-    fp16_relay = (
-        paired_score_relay
-        and relay_shape == ("f16", 256, 256, 256)
-        and relay_tile == (32, 16, 4, 2)
+    fp16_relay = paired_score_relay and (
+        (relay_shape == ("f16", 256, 256, 256) and relay_tile == (32, 16, 4, 2))
+        or (relay_shape == ("f16", 128, 128, 128) and relay_tile == (32, 64, 8, 1))
     )
     fp16_d64_relay = relay_shape == ("f16", 64, 64, 64) and relay_tile == (32, 64, 8, 1)
     if score_relay and (
@@ -382,7 +381,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         raise ValueError("unsupported native K32 dK/dV geometry")
     if ring_tdm and not (
         paired_score_relay
-        and dtype_str == "bf16"
+        and dtype_str in ("bf16", "f16")
         and meta.tile == meta.hdim_qk == meta.hdim_vo == 128
         and tdm_geometry == (32, 64, 8)
         and meta.cls in ("plain", "causal")

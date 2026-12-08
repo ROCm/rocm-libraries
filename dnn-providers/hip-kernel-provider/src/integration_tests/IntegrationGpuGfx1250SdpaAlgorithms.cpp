@@ -1416,11 +1416,17 @@ TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwrite
     }
     dk->set_uid(DK_UID);
     dv->set_uid(DV_UID);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, GROUPED_BACKWARD_ENGINE_NAME, 0));
-    std::vector<int64_t> ranked;
-    ASSERT_EQ(graph.get_ranked_engine_ids(ranked).code, ErrorCode::OK);
-    ASSERT_FALSE(ranked.empty());
-    EXPECT_EQ(ranked.front(), engineNameToId(GROUPED_BACKWARD_ENGINE_NAME));
+    ASSERT_TRUE(graph.validate().is_good());
+    ASSERT_TRUE(graph.build_operation_graph(_handle).is_good());
+    // The preferred FlyDSL decode plan needs dQ partials. At zero workspace
+    // ordinary plan selection must still reach the native implementation.
+    graph.deselect_workspace_greater_than(0);
+    ASSERT_TRUE(graph.create_execution_plans({HeuristicMode::FALLBACK}).is_good());
+    ASSERT_TRUE(graph.check_support().is_good());
+    ASSERT_TRUE(graph.build_plans().is_good());
+    int64_t selected = 0;
+    ASSERT_TRUE(graph.get_execution_plan_engine_id(selected).is_good());
+    ASSERT_EQ(selected, engineNameToId(GROUPED_BACKWARD_ENGINE_NAME));
     int64_t scratch = -1;
     ASSERT_EQ(graph.get_workspace_size(scratch).code, ErrorCode::OK);
     ASSERT_EQ(scratch, 0);

@@ -6,6 +6,12 @@ D64 and mixed D192/D128 transport rows, the aligned D256 crossover,
 short D59/D64 ranking, and paired O/Stats verification. The six
 carry-zero holdouts did not justify expanding its default scope.
 
+The [Phase 6 clean OFF qualification](GFX1250_SDPA_HANDOFF.md#phase-6-clean-aotriton-off-qualification)
+records the final FP16 package's passing forward and backward performance
+targets separately from the remaining backward per-object fixture failures.
+The [publication checklist](GFX1250_SDPA_HANDOFF.md#build-and-publication-gate)
+lists the pending local DVC inventory. Nothing has been published.
+
 See [GPU3 landing receipts](GFX1250_SDPA_HANDOFF.md#gpu3-landing-receipts) for standard-build verification. In the matched GPU3 replay, combined V-transpose/K-TDM passed eager and poisoned replay on all five BF16 fixtures and ran 1.05–1.36× as fast as the rebuilt incumbent (`landing-transport-gpu3.log`). The added FP16, broadcast FP32 bias, packed ragged, and nonfinite padded-K/V controls each selected its replaced code object and passed on seeds 2 and 4, at 1.29–1.30×, 1.15×, 1.17–1.18×, and 1.11× respectively (`landing-transport-controls-gpu3.log`, `transport-controls/{rebuild,combined}-{2,4}.json`).
 The initial product row was narrower than that control panel: BF16 causal D256, B1 H16/Hkv4, packed BSHD with Stats, baked scale 0.0625, and exact Q/K pairs (2048,3072) and (8192,8192). `wide_transport=1` opts in. K-TDM requires an aligned slab, a representable stride, and a full physical tile; it waits for the LDS transfer and otherwise uses the cooperative K loader. V still loads from global memory cooperatively; only the PV operand load from LDS changes.
 

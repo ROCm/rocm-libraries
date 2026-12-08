@@ -1409,6 +1409,8 @@ constexpr int64_t BF16_D256_MQA_DKDV_POLICY = 51;
 constexpr int64_t BF16_D256_MQA_DQ_POLICY = 52;
 constexpr int64_t D128_TDM_RING_POLICY = 56;
 constexpr int64_t D192_MIXED_DQ_POLICY = 57;
+constexpr int64_t FP16_D128_RING_POLICY = 58;
+constexpr int64_t FP16_D128_LOW_VGPR_RING_POLICY = 59;
 
 bool isFp16D256MqaSplitPolicy(int64_t policy)
 {
@@ -1642,15 +1644,18 @@ bool matchesRelayBshd(const MatchContext& context, const GraphFacts& facts, bool
            && (batch == 1 || stats->strides()->Get(0) == qHeads * seq);
 }
 
-bool matchesNativeMixedWidth(const MatchContext& context, const GraphFacts& facts)
+bool matchesNativeMixedWidth(const MatchContext& context, const GraphFacts& facts, Slot slot)
 {
     const auto heads = facts.numHeads;
     const auto seq = facts.seqLenQ;
     const bool causal = facts.graphClass == CLASS_CAUSAL;
+    const bool newHoldout = causal ? heads == 64 && seq == 32768 : heads == 128 && seq == 16384;
     const bool measured
-        = (heads == 64 && (seq == 8192 || seq == 16384 || (!causal && seq == 32768)))
-          || (heads == 128 && causal && (seq == 16384 || seq == 32768));
-    if(!measured
+        = slot == Slot::DQ
+              ? heads == (causal ? 128 : 64) && (seq == 16384 || seq == 32768)
+              : ((heads == 64 && (seq == 8192 || seq == 16384 || (!causal && seq == 32768)))
+                 || (heads == 128 && causal && (seq == 16384 || seq == 32768)));
+    if(!(measured || newHoldout)
        || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
        || facts.dtype != "bf16" || (!causal && facts.graphClass != CLASS_PLAIN) || facts.batch != 2
        || facts.numKvHeads != heads || facts.numVHeads != heads || facts.seqLenKv != seq
@@ -2250,28 +2255,21 @@ bool matchesRecoveredD128(const MatchContext& context,
            && matchesPackedBshdBackward(context, facts, a, data_objects::DataType::BFLOAT16);
 }
 
-bool matchesD128CausalIntervals(const MatchContext& context, const GraphFacts& facts)
+bool matchesD128CausalPacked(const MatchContext& context, const GraphFacts& facts)
 {
-    // Keep the existing long-sequence producer: the interval schedule lost at S32768.
     if(context.graph.nodeCount() != 1 || facts.dtype != "bf16" || facts.graphClass != CLASS_CAUSAL
        || facts.headDimQk != 128 || facts.headDimV != 128 || facts.dropout || facts.dbias
-       || facts.numKvHeads != facts.numVHeads || facts.numHeads <= facts.numKvHeads
-       || facts.seqLenQ < 512 || facts.seqLenQ > 8192 || facts.seqLenQ > facts.seqLenKv
-       || facts.seqLenKv > 32768
+       || facts.numKvHeads != facts.numVHeads
        || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
     {
         return false;
     }
-    // The interval producer loses to the measured split-KV and paired-relay producers.
-    // Leave their match regions and workspace fallback order unchanged.
-    if(matchesLongCausalBshd(context, facts, true)
-       || matchesRecoveredD128(context, facts, true, Slot::DKDV))
+    const auto& node = context.graph.getNodeWrapper(0);
+    if(node.attributesType() != data_objects::NodeAttributes::SdpaBackwardAttributes)
     {
         return false;
     }
-
-    const auto& a
-        = context.graph.getNodeWrapper(0).attributesAs<data_objects::SdpaBackwardAttributes>();
+    const auto& a = node.attributesAs<data_objects::SdpaBackwardAttributes>();
     return !a.padding_mask() && !a.seq_len_q_tensor_uid().has_value()
            && !a.seq_len_kv_tensor_uid().has_value() && !a.alibi_mask()
            && !a.attn_mask_tensor_uid().has_value() && !a.scale_tensor_uid().has_value()
@@ -2281,6 +2279,39 @@ bool matchesD128CausalIntervals(const MatchContext& context, const GraphFacts& f
            && a.right_bound().value_or(0) == 0
            && a.attn_scale_value().value_or(1.0F) == 0.08838834764831843F
            && matchesPackedBshdBackward(context, facts, a, data_objects::DataType::BFLOAT16);
+}
+
+bool matchesD128CausalIntervals(const MatchContext& context, const GraphFacts& facts)
+{
+    // Preserve the long and workspace-dependent producer selections.
+    return facts.numHeads > facts.numKvHeads && facts.seqLenQ >= 512 && facts.seqLenQ <= 8192
+           && facts.seqLenQ <= facts.seqLenKv && facts.seqLenKv <= 32768
+           && matchesD128CausalPacked(context, facts)
+           && !matchesLongCausalBshd(context, facts, true)
+           && !matchesRecoveredD128(context, facts, true, Slot::DKDV);
+}
+
+bool matchesAdditionalD128CausalRing(const MatchContext& context, const GraphFacts& facts)
+{
+    const auto b = facts.batch;
+    const auto h = facts.numHeads;
+    const auto hk = facts.numKvHeads;
+    const auto q = facts.seqLenQ;
+    const auto k = facts.seqLenKv;
+    const bool longGqa
+        = b == 1 && q == 32768 && q == k && (h == 32 || h == 64) && (hk == 4 || hk == 8);
+    const bool prefix = b == 1 && h == 32 && hk == 8 && q == 2048 && k == 32768;
+    const bool mha = h == hk && q == k
+                     && ((b == 1
+                          && (((h == 32 || h == 40)
+                               && (q == 512 || q == 1024 || q == 2048 || q == 4096 || q == 8192))
+                              || (h == 16 && q == 2048)))
+                         || (b == 2 && ((h == 16 && q == 4096) || (h == 32 && q == 512))));
+    const bool wideGqa = (h == 64 && hk == 4) || (h == 128 && hk == 8);
+    const bool shortGqa = b == 1 && q == k
+                          && ((wideGqa && (q == 512 || q == 1024))
+                              || (hk == 8 && ((h == 64 && q == 512) || (h == 40 && q == 1024))));
+    return (longGqa || prefix || mha || shortGqa) && matchesD128CausalPacked(context, facts);
 }
 
 bool matchesD64Tdm(const MatchContext& context, const GraphFacts& facts, int64_t policy)
@@ -2641,14 +2672,39 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case D128_TDM_RING_POLICY:
         {
             const bool causal = row->causal != 0;
-            const bool alignedGqa = facts->batch == 2 && facts->numHeads == 64
-                                    && facts->numKvHeads == 8 && facts->seqLenQ == 32768;
+            const auto seq = facts->seqLenQ;
+            const bool alignedGqa = facts->numHeads == 64 && facts->numKvHeads == 8
+                                    && ((facts->batch == 2 && (seq == 16384 || seq == 32768))
+                                        || (!causal && facts->batch == 16 && seq == 8192));
             // An unaligned Q tail disables the producer ring, not dQ's K/V interior.
             const bool plainTail = SLOT == Slot::DQ && !causal && facts->batch == 1
                                    && facts->numHeads == 40 && facts->numKvHeads == 40
-                                   && facts->seqLenQ == 75600;
+                                   && (seq == 48360 || seq == 75600);
+            const bool plainMha
+                = !causal && facts->batch == 1 && facts->numHeads == facts->numKvHeads
+                  && ((facts->numHeads == 32 && (seq == 6144 || seq == 13376 || seq == 37632))
+                      || (facts->numHeads == 9 && seq == 62208));
+            // The rectangle benefits from the dQ transport, not a producer switch.
+            const bool plainPrefix
+                = SLOT == Slot::DQ && !causal && (seq == 1024 || seq == 2048 || seq == 8192)
+                  && facts->numHeads == 9 && matchesRecoveredD128(context, *facts, false, SLOT);
+            // The shorter square GQA cohort uses the same packed, top-left contract
+            // as the interval producer. Keep rectangular and split-KV routes separate.
+            const bool intervalRing
+                = causal && facts->batch <= 4 && facts->numHeads >= 16 && facts->numHeads <= 128
+                  && facts->numKvHeads >= 2 && facts->numKvHeads <= 8
+                  && facts->numHeads >= 4 * facts->numKvHeads
+                  && facts->numHeads <= 16 * facts->numKvHeads && seq == facts->seqLenKv
+                  && (seq == 2048 || seq == 4096 || seq == 8192)
+                  && matchesD128CausalIntervals(context, *facts);
+            // On the short recovered relay shapes, keep the incumbent dQ.
+            const bool recoveredRing
+                = SLOT == Slot::DKDV && causal && matchesRecoveredD128(context, *facts, true, SLOT);
             if(SLOT == Slot::PREP || row->tile != 128 || row->padded != 0
-               || !(alignedGqa || plainTail) || !matchesRelayBshd(context, *facts, causal)
+               || !(intervalRing || recoveredRing || plainPrefix
+                    || (causal && matchesAdditionalD128CausalRing(context, *facts))
+                    || ((alignedGqa || plainTail || plainMha)
+                        && matchesRelayBshd(context, *facts, causal)))
                || (SLOT == Slot::DKDV
                        ? row->blockQ != 32 || row->blockKv != 64
                              || blockThreadsOf(SLOT, *row) != 256
@@ -2688,21 +2744,18 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case 5:
             if(SLOT != Slot::DKDV || row->tile != 192 || row->padded != 1
                || flydsl_sdpa::integerMetadata(kernel, "head_dim_v").value_or(0) != 128
-               || !matchesNativeMixedWidth(context, *facts))
+               || !matchesNativeMixedWidth(context, *facts, SLOT))
             {
                 return false;
             }
             break;
         case D192_MIXED_DQ_POLICY:
         {
-            const bool measured
-                = (row->causal != 0 ? facts->numHeads == 128 : facts->numHeads == 64)
-                  && (facts->seqLenQ == 16384 || facts->seqLenQ == 32768);
-            if(SLOT != Slot::DQ || !measured || row->tile != 192 || row->padded != 1
-               || row->blockM != 64 || blockThreadsOf(SLOT, *row) != 128
+            if(SLOT != Slot::DQ || row->tile != 192 || row->padded != 1 || row->blockM != 64
+               || blockThreadsOf(SLOT, *row) != 128
                || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32
                || flydsl_sdpa::integerMetadata(kernel, "head_dim_v") != 128
-               || !matchesNativeMixedWidth(context, *facts))
+               || !matchesNativeMixedWidth(context, *facts, SLOT))
             {
                 return false;
             }
@@ -2848,6 +2901,20 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                 return false;
             }
             break;
+        case FP16_D128_RING_POLICY:
+        case FP16_D128_LOW_VGPR_RING_POLICY:
+        {
+            const bool lowVgpr = *policy == FP16_D128_LOW_VGPR_RING_POLICY;
+            if(SLOT != Slot::DKDV || row->tile != 128 || row->padded != 0 || row->causal != 1
+               || facts->graphClass != CLASS_CAUSAL || facts->numHeads <= facts->numKvHeads
+               || row->blockQ != 32 || row->blockKv != 64 || blockThreadsOf(SLOT, *row) != 256
+               || !matchesFp16Transpose(context, *facts, lowVgpr)
+               || (!lowVgpr && matchesFp16Transpose(context, *facts, true)))
+            {
+                return false;
+            }
+            break;
+        }
         case D64_DQ_TDM_POLICY:
             if(SLOT != Slot::DQ || row->tile != 64 || row->padded != 0
                || blockThreadsOf(SLOT, *row) != 128 || row->blockM != 64
