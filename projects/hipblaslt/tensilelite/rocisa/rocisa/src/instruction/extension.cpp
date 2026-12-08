@@ -152,6 +152,11 @@ void ext_inst(nb::module_ m)
           nb::arg("hiByte"),
           nb::arg("byteSelSyntax"),
           nb::arg("comment") = "");
+    m.def("EPackHiHalfB32",
+          &rocisa::EPackHiHalfB32,
+          nb::arg("dst"),
+          nb::arg("srcHalf"),
+          nb::arg("comment") = "pack two half Vgpr to one Vgpr");
     m.def("VCvtBF16toFP32",
           &rocisa::VCvtBF16toFP32,
           nb::arg("dst"),
