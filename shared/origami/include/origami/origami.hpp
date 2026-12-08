@@ -65,19 +65,20 @@ ORIGAMI_EXPORT workgroup_mapping_t select_workgroup_mapping(const problem_t& pro
                                              size_t skGrid);
 
 /**
- * @brief Rank the candidate ClusterDims [Cm, Cn] for the given tile size (gfx1250 only).
+ * @brief Select best ClusterDim [Cm, Cn] for the given tile size (gfx1250 only).
  *
  * The candidates are the ClusterDims with sides in heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES.
- * Each is scored as the time of its launch in rounds (@see origami::cluster_dim_score_t).  The
- * launch is the one Origami computes for @p config with that ClusterDim (@see gemm::context_t,
- * gemm::compute_cluster_schedule), so @p config must carry what the launch reads: the kernel's
- * stream_k (3: static StreamK, 0: non-persistent), occupancy, and the launch's workspace_size and
- * workspace_size_per_elem_c (the bytes of a partial-tile element).  The ranking values of these
- * two (SIZE_MAX) and the config_t defaults (0) take K splits from the 1x1 candidate and change
- * picks on small grids.  PrefetchGL2 is read from config.tensile(); a config without TensileLite
- * params counts as PrefetchGL2 0.  The config's own cluster_dim is not read.
+ * Each is scored as the time of its launch, and the lowest score wins; ties go to the smaller
+ * [Cm, Cn].  The launch is the one Origami computes for @p config with that ClusterDim
+ * (@see gemm::context_t), so @p config must carry what the launch
+ * reads: the kernel's stream_k (3: static StreamK, 0: non-persistent), occupancy, and the
+ * launch's workspace_size and workspace_size_per_elem_c (the bytes of a partial-tile element).
+ * The ranking values of these two (SIZE_MAX) and the config_t defaults (0) take K splits from the
+ * 1x1 candidate and change picks on small grids.  PrefetchGL2 is read from config.tensile(); a
+ * config without TensileLite params counts as PrefetchGL2 0.  The config's own cluster_dim is not
+ * read.
  * The leading dimensions of A and B are taken as the default, so K is their stride: when it is
- * not a multiple of 8 B (K not a multiple of 4 for BF16) only 1x1 is ranked.
+ * not a multiple of 8 B (K not a multiple of 4 for BF16) the result is 1x1.
  * Measured for BF16 TN only; other data types and transposes are still to be verified.
  * Not covered: a problem.num_cus cap (or a hardware) that leaves fewer WGPs per shader engine
  * than a candidate cluster has workgroups; such a cluster is scored with one worker per wave.
@@ -85,22 +86,8 @@ ORIGAMI_EXPORT workgroup_mapping_t select_workgroup_mapping(const problem_t& pro
  * @param problem Problem description (M, N, K, etc.)
  * @param hardware Hardware characteristics (@see origami::hardware_t)
  * @param config Kernel configuration.
- * @return std::vector<cluster_dim_score_t> Candidates with their scores, best first; ties go to
- * the smaller [Cm, Cn].  Empty off gfx1250, for invalid sizes and for kernels without a cluster
- * schedule (stream_k other than 0 and 3).
- */
-ORIGAMI_EXPORT std::vector<cluster_dim_score_t> rank_cluster_dims(const problem_t& problem,
-                                                                  const hardware_t& hardware,
-                                                                  const config_t& config);
-
-/**
- * @brief Select best ClusterDim for the given tile size.
- *
- * @param problem Problem description (M, N, K, etc.)
- * @param hardware Hardware characteristics (@see origami::hardware_t)
- * @param config Kernel configuration.
- * @return dim3_t ClusterDim {Cm, Cn, 1}: the first entry of rank_cluster_dims(), {1, 1, 1} when
- * it is empty.
+ * @return dim3_t ClusterDim {Cm, Cn, 1}; {1, 1, 1} off gfx1250, for invalid sizes and for kernels
+ * without a cluster schedule (stream_k other than 0 and 3).
  */
 ORIGAMI_EXPORT dim3_t select_cluster_dim(const problem_t& problem,
                                          const hardware_t& hardware,

@@ -647,35 +647,6 @@ std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_launch_parameter
       reduction_strategy, num_wgs, num_active_cus, num_timesteps, splitting_factor);
 }
 
-// Compute the cluster schedule of the launch held by the context.
-cluster_schedule_t compute_cluster_schedule(const problem_t& problem,
-                                            const hardware_t& hardware,
-                                            const config_t& config,
-                                            const context_t& context) {
-  const size_t c = cluster_size(hardware, config);
-
-  cluster_schedule_t schedule;
-  schedule.blocks           = cluster_blocks(problem, config);
-  schedule.workers_per_wave = clusters_per_wave(hardware, context.n_cu, c);
-  // A StreamK grid is cut into whole clusters; a non-persistent kernel has no grid of its own
-  // (context.num_wgs is its tile count) and runs one cluster per block.
-  const size_t workers = (config.stream_k > 0)
-                             ? context.num_wgs / c
-                             : std::min(schedule.blocks, schedule.workers_per_wave);
-  schedule.workers     = std::max<size_t>(workers, 1);
-
-  // Further waves wait for a free slot: a K chunk or a block of every worker lasts all waves,
-  // and the workers with one block more than the others fill waves of their own.
-  const size_t waves = math::safe_ceil_div(schedule.workers, schedule.workers_per_wave);
-  const size_t turns =
-      (context.splitting_factor > 1)
-          ? waves
-          : (schedule.blocks / schedule.workers) * waves +
-                math::safe_ceil_div(schedule.blocks % schedule.workers, schedule.workers_per_wave);
-  schedule.longest_k_iters = context.k_iters * turns;
-  return schedule;
-}
-
 // Check if MT fits in LDS
 bool check_lds_capacity(const hardware_t& hardware,
                         const dim3_t& mt,

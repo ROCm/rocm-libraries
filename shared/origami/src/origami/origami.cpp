@@ -455,151 +455,143 @@ workgroup_mapping_t select_workgroup_mapping(const problem_t& problem,
   return workgroup_mapping_t{out_wgmxccsplitk, out_wgmxccchunk, out_wgmxcc, out_wgm};
 }
 
-// gfx1250 scores a ClusterDim [Cm, Cn] as the time of its launch in rounds; one round is every
-// usable WGP running all K-iterations of a tile once:
-//   score = rounds + split + phantoms + REQUEST_SHARE * loads
-//   rounds    L / I: the launch ends with its longest worker, and a cluster runs in lockstep.
-//   split     cost of the K split / I: partial tiles are stored and summed afterwards.  The
-//             parallel reduction costs SPLIT_COST per launch; the tree reduction costs
-//             SPLIT_COST_PER_CHUNK for every K chunk of a tile after the first.
-//   phantoms  (padded - real tiles) / WGPs: a tile past the grid edge runs with its cluster and
-//             holds a WGP.
-//   loads     unshared tile loads / WGPs: multicast loads A once per Cn peers and B once per Cm
-//             peers; a tile that shares nothing loads MT_M + MT_N rows, which is the unit, and
-//             PrefetchGL2 issues about as many requests again.
-// I is the K-iterations of a tile and L those of the longest worker.  The launch is Origami's:
-// the context gives the tile grid, the real tiles, the K split and the usable WGPs, and
-// gemm::compute_cluster_schedule the blocks and the longest worker.  Counted here: I, the phantom
-// share and the unshared loads (with the blocks per axis).  The two weights are fitted on measured
-// kernel times (heuristic_defaults_t::GFX1250_CLUSTER_DIM_*); the score ranks the ClusterDims of
-// one problem and tile and predicts no wall time.
-// Measured range: BF16 TN, batch 1 to 256, multicast, ClusterDim sides 1, 2, 4, tile sides 64 to
-// 384, DepthU 64 to 256, CUOccupancy 1 to 3, 256 WGPs.
-// TODO: verify for other data types and transposes.  It should work: the launch terms come from
-// Origami's launch of the given problem and config, and the sharing of A and B among the peers
-// is a property of the cluster.  To check:
-//   - REQUEST_SHARE and the two split costs, fitted on BF16 TN kernel times;
-//   - the unit of loads (MT_M + MT_N rows), which counts the requests of a TN tile;
-//   - the stride rule in rank_cluster_dims, which takes K as the stride of A and B (TN) and its
-//     8 B limit from 2 B elements.
-static cluster_dim_score_t score_cluster_dim_gfx1250(const problem_t& problem,
-                                                     const hardware_t& hardware,
-                                                     const config_t& config,
-                                                     const dim3_t& cluster_dim) {
-  // The context gets a fixed workgroup mapping, as in select_workgroup_mapping_gfx1250: the launch
-  // does not read it, and an auto mapping would run that selector for the 1x1 candidate.
-  config_t candidate          = config;
-  candidate.cluster_dim       = cluster_dim;
-  candidate.workgroup_mapping = 1;
-  if (!candidate.has_tensile_params()) candidate.tensile();
-  // TensileLite asks for the grid of a spatial-cluster kernel with an unlimited workspace
-  // (ContractionSolution.cpp, usesStreamKSpatialCluster): the schedule re-cuts the grid and checks
-  // its own workspace need.
-  const size_t cluster = cluster_dim.m * cluster_dim.n;
-  if (cluster > 1 && candidate.stream_k == 3)
-    candidate.workspace_size = std::numeric_limits<size_t>::max();
+/**
+ * @brief Selects the best ClusterDim [Cm, Cn] of a gfx1250 kernel given fixed macro tile sizes.
+ *
+ * A ClusterDim is scored as the time of its launch in rounds; one round is every usable WGP
+ * running all K-iterations of a tile once:
+ *   score = rounds + split + phantoms + REQUEST_SHARE * loads
+ *   rounds    L / I: the launch ends with its longest worker, and a cluster runs in lockstep.
+ *   split     cost of the K split / I: partial tiles are stored and summed afterwards.  The
+ *             parallel reduction costs SPLIT_COST per launch; the tree reduction costs
+ *             SPLIT_COST_PER_CHUNK for every K chunk of a tile after the first.
+ *   phantoms  (padded - real tiles) / WGPs: a tile past the grid edge runs with its cluster and
+ *             holds a WGP.
+ *   loads     unshared tile loads / WGPs: multicast loads A once per Cn peers and B once per Cm
+ *             peers; a tile that shares nothing loads MT_M + MT_N rows, which is the unit, and
+ *             PrefetchGL2 issues about as many requests again.
+ * I is the K-iterations of a tile and L those of the longest worker.  The launch is Origami's
+ * (gemm::context_t): the tile grid, the real tiles, the K split and the usable WGPs.  The weights
+ * are fitted on measured kernel times (heuristic_defaults_t::GFX1250_CLUSTER_DIM_*); the score
+ * compares the ClusterDims of one problem and tile and predicts no wall time.
+ * Measured range: BF16 TN, batch 1 to 256, multicast, ClusterDim sides 1, 2, 4, tile sides 64 to
+ * 384, DepthU 64 to 256, CUOccupancy 1 to 3, 256 WGPs.
+ * TODO: verify for other data types and transposes.  It should work: the launch comes from
+ * Origami for the given problem and config, and the sharing of A and B among the peers is a
+ * property of the cluster.  To check:
+ *   - REQUEST_SHARE and the two split costs, fitted on BF16 TN kernel times;
+ *   - the unit of loads (MT_M + MT_N rows), which counts the requests of a TN tile;
+ *   - the stride rule, which takes K as the stride of A and B (TN) and its 8 B limit from 2 B
+ *     elements.
+ *
+ * @param problem Problem description (M, N, K, etc.)
+ * @param hardware Hardware characteristics
+ * @param config Kernel configuration.
+ * @return A dim3_t: best predicted {Cm, Cn, 1}; {1, 1, 1} when there is nothing to select.
+ */
+dim3_t select_cluster_dim(const problem_t& problem,
+                          const hardware_t& hardware,
+                          const config_t& config) {
+  dim3_t best{1, 1, 1};
 
-  const gemm::context_t context(problem, hardware, candidate);
-  const gemm::cluster_schedule_t schedule =
-      gemm::compute_cluster_schedule(problem, hardware, candidate, context);
+  // Early Exit: only gfx1250 has clusters
+  if (hardware.arch != hardware_t::architecture_t::gfx1250) return best;
 
-  // A is loaded once per block along N and B once per block along M.
-  const size_t blocks_m = math::safe_ceil_div(context.grid_m, cluster_dim.m);
-  const size_t blocks_n = math::safe_ceil_div(context.grid_n, cluster_dim.n);
-  const size_t rows =
-      (blocks_n * context.grid_m * config.mt.m + blocks_m * context.grid_n * config.mt.n) *
-      problem.batch;
-  const size_t padded = schedule.blocks * cluster;
+  // Early Exit: problem or tile sizes are invalid
+  if (problem.size.m < 1 || problem.size.n < 1 || problem.size.k < 1 || problem.batch < 1 ||
+      config.mt.m < 1 || config.mt.n < 1 || config.mt.k < 1)
+    return best;
+
+  // Early Exit: only static StreamK and non-persistent kernels are covered
+  if (config.stream_k != 0 && config.stream_k != 3) return best;
+
+  // Early Exit: the leading dimensions of A and B are taken as the default (K for TN), so K is
+  // their stride.  On a stride that is not a multiple of 8 B a multicast cluster is far slower
+  // than 1x1 (measured: 2 to 5 times at 4 B, 3 to 20 times at an odd stride).  Strides from 8 B
+  // to 128 B are scored as aligned ones (256 B): there a cluster loses less, and less the smaller
+  // DepthU is (measured regret of the pick 1.07, against 1.01).
+  const size_t stride_bits =
+      problem.size.k * static_cast<size_t>(datatype_to_bits(problem.a_dtype));
+  if (stride_bits % (8 * heuristic_defaults_t::GFX1250_CLUSTER_DIM_MIN_STRIDE) != 0) return best;
+
+  const size_t grid_m = math::safe_ceil_div(problem.size.m, config.mt.m);
+  const size_t grid_n = math::safe_ceil_div(problem.size.n, config.mt.n);
+  const double iters  = static_cast<double>(math::safe_ceil_div(problem.size.k, config.mt.k));
   const double unit   = static_cast<double>(config.mt.m + config.mt.n);
-  const double wgps   = static_cast<double>(context.n_cu);
-  const double iters =
-      static_cast<double>(std::max<size_t>(math::safe_ceil_div(problem.size.k, config.mt.k), 1));
   // A config without TensileLite params has no PrefetchGL2.
   const double requests = (config.has_tensile_params() && config.tensile().prefetch_gl2 > 0)
                               ? heuristic_defaults_t::GFX1250_CLUSTER_DIM_PREFETCH_REQUESTS
                               : 1.0;
 
-  // K-iterations a K split costs: the parallel reduction sums all chunks at once, the tree
-  // reduction one chunk after the other.
-  const double split_cost = (context.splitting_factor <= 1) ? 0.0
-                            : (context.reduction_strategy == reduction_t::parallel)
-                                ? heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST
-                                : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST_PER_CHUNK *
-                                      static_cast<double>(context.splitting_factor - 1);
+  // Lowest score wins; ties go to the smaller [Cm, Cn], which comes first.
+  double best_score = std::numeric_limits<double>::max();
+  for (size_t cm : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES) {
+    for (size_t cn : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES) {
+      const size_t cluster = cm * cn;
 
-  cluster_dim_score_t result;
-  result.cluster_dim = cluster_dim;
-  result.rounds      = static_cast<double>(schedule.longest_k_iters) / iters;
-  result.split       = split_cost / iters;
-  result.phantoms    = static_cast<double>(padded - context.num_output_tiles) / wgps;
-  result.loads       = static_cast<double>(rows) / unit * requests / wgps;
-  result.score       = result.rounds + result.split + result.phantoms +
-                 heuristic_defaults_t::GFX1250_CLUSTER_DIM_REQUEST_SHARE * result.loads;
-  return result;
-}
+      // The launch of the candidate.  The context gets a fixed workgroup mapping, as in
+      // select_workgroup_mapping_gfx1250: the launch does not read it, and an auto mapping would
+      // run that selector for the 1x1 candidate.
+      config_t candidate          = config;
+      candidate.cluster_dim       = {cm, cn, 1};
+      candidate.workgroup_mapping = 1;
+      if (!candidate.has_tensile_params()) candidate.tensile();
+      // TensileLite asks for the grid of a spatial-cluster kernel with an unlimited workspace
+      // (ContractionSolution.cpp, usesStreamKSpatialCluster): the schedule re-cuts the grid and
+      // checks its own workspace need.
+      if (cluster > 1 && candidate.stream_k == 3)
+        candidate.workspace_size = std::numeric_limits<size_t>::max();
+      const gemm::context_t context(problem, hardware, candidate);
 
-/**
- * @brief Ranks the candidate ClusterDims [Cm, Cn] of a gfx1250 kernel given fixed macro tile
- * sizes.
- *
- * @param problem Problem description (M, N, K, etc.)
- * @param hardware Hardware characteristics
- * @param config Kernel configuration.
- * @return Candidates with their scores, best first; empty when there is nothing to rank.
- */
-std::vector<cluster_dim_score_t> rank_cluster_dims(const problem_t& problem,
-                                                   const hardware_t& hardware,
-                                                   const config_t& config) {
-  std::vector<cluster_dim_score_t> ranked;
+      // Blocks of Cm x Cn tiles cover the grid; boundary blocks are padded.
+      const size_t blocks_m = math::safe_ceil_div(grid_m, cm);
+      const size_t blocks_n = math::safe_ceil_div(grid_n, cn);
+      const size_t blocks   = blocks_m * blocks_n * problem.batch;
+      // A worker is one cluster.  Each is placed whole inside one shader engine (two per XCD),
+      // so that many run at once.  A StreamK grid is cut into whole clusters; a non-persistent
+      // kernel runs one cluster per block.
+      const size_t num_se     = std::max<size_t>(hardware.NUM_XCD * 2, 1);
+      const size_t wgp_per_se = std::max<size_t>(context.n_cu / num_se, 1);
+      const size_t per_wave   = std::max<size_t>(num_se * (wgp_per_se / cluster), 1);
+      const size_t workers    = std::max<size_t>(
+          (config.stream_k > 0) ? context.num_wgs / cluster : std::min(blocks, per_wave), 1);
+      // Further waves wait for a free slot: a K chunk or a block of every worker lasts all waves,
+      // and the workers with one block more than the others fill waves of their own.
+      const size_t waves = math::safe_ceil_div(workers, per_wave);
+      const size_t turns =
+          (context.splitting_factor > 1)
+              ? waves
+              : (blocks / workers) * waves + math::safe_ceil_div(blocks % workers, per_wave);
+      const double rounds = static_cast<double>(context.k_iters * turns) / iters;
 
-  // Early Exit: only gfx1250 has clusters
-  if (hardware.arch != hardware_t::architecture_t::gfx1250) return ranked;
+      // K-iterations a K split costs: the parallel reduction sums all chunks at once, the tree
+      // reduction one chunk after the other.
+      const double split_cost =
+          (context.splitting_factor <= 1) ? 0.0
+          : (context.reduction_strategy == reduction_t::parallel)
+              ? heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST
+              : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST_PER_CHUNK *
+                    static_cast<double>(context.splitting_factor - 1);
+      const double split = split_cost / iters;
 
-  // Early Exit: problem or tile sizes are invalid
-  if (problem.size.m < 1 || problem.size.n < 1 || problem.size.k < 1 || problem.batch < 1 ||
-      config.mt.m < 1 || config.mt.n < 1 || config.mt.k < 1)
-    return ranked;
+      const double wgps = static_cast<double>(context.n_cu);
+      const double phantoms =
+          static_cast<double>(blocks * cluster - context.num_output_tiles) / wgps;
 
-  // Early Exit: only static StreamK and non-persistent kernels have a cluster schedule
-  if (config.stream_k != 0 && config.stream_k != 3) return ranked;
+      // A is loaded once per block along N and B once per block along M.
+      const size_t rows =
+          (blocks_n * grid_m * config.mt.m + blocks_m * grid_n * config.mt.n) * problem.batch;
+      const double loads = static_cast<double>(rows) / unit * requests / wgps;
 
-  // The leading dimensions of A and B are taken as the default (K for TN), so K is their stride.
-  // On a stride that is not a multiple of 8 B a multicast cluster is far slower than 1x1
-  // (measured: 2 to 5 times at 4 B, 3 to 20 times at an odd stride), and 1x1 is the only
-  // candidate.  Strides from 8 B to 128 B are ranked as aligned ones (256 B): there a cluster
-  // loses less, and less the smaller DepthU is (measured regret of the pick 1.07, against 1.01).
-  const size_t stride_bits =
-      problem.size.k * static_cast<size_t>(datatype_to_bits(problem.a_dtype));
-  const bool misaligned =
-      stride_bits % (8 * heuristic_defaults_t::GFX1250_CLUSTER_DIM_MIN_STRIDE) != 0;
-
-  for (size_t cm : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES)
-    for (size_t cn : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES)
-      if (!misaligned || cm * cn == 1)
-        ranked.push_back(score_cluster_dim_gfx1250(problem, hardware, config, {cm, cn, 1}));
-
-  // Lowest score first; ties go to the smaller [Cm, Cn].
-  std::sort(
-      ranked.begin(), ranked.end(), [](const cluster_dim_score_t& a, const cluster_dim_score_t& b) {
-        return std::make_tuple(a.score, a.cluster_dim.m, a.cluster_dim.n) <
-               std::make_tuple(b.score, b.cluster_dim.m, b.cluster_dim.n);
-      });
-  return ranked;
-}
-
-/**
- * @brief Selects the best ClusterDim given fixed macro tile sizes.
- *
- * @param problem Problem description (M, N, K, etc.)
- * @param hardware Hardware characteristics
- * @param config Kernel configuration.
- * @return A dim3_t: best predicted {Cm, Cn, 1}; {1, 1, 1} when there is nothing to rank.
- */
-dim3_t select_cluster_dim(const problem_t& problem,
-                          const hardware_t& hardware,
-                          const config_t& config) {
-  const auto ranked = rank_cluster_dims(problem, hardware, config);
-  return ranked.empty() ? dim3_t{1, 1, 1} : ranked.front().cluster_dim;
+      const double score = rounds + split + phantoms +
+                           heuristic_defaults_t::GFX1250_CLUSTER_DIM_REQUEST_SHARE * loads;
+      if (score < best_score) {
+        best_score = score;
+        best       = candidate.cluster_dim;
+      }
+    }
+  }
+  return best;
 }
 
 /**

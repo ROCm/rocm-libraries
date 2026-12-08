@@ -174,50 +174,6 @@ ORIGAMI_EXPORT std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_l
     grid_selection_t grid_selection);
 
 /**
- * @brief Cluster schedule of a launch: how its workers take the blocks of output tiles.
- *
- * A worker is a cluster of Cm x Cn workgroups, Cm along M by Cn along N (config.cluster_dim); a
- * single workgroup for ClusterDim 1x1.
- */
-struct cluster_schedule_t {
-  /// Blocks of Cm x Cn output tiles covering the grid, one worker's share at a time; boundary
-  /// blocks are padded.
-  size_t blocks = 0;
-  /// Workers launched.
-  size_t workers = 0;
-  /// Workers of one wave: one workgroup per WGP, each cluster whole inside one shader engine.
-  size_t workers_per_wave = 0;
-  /// K-iterations until the last worker ends.
-  size_t longest_k_iters = 0;
-};
-
-/**
- * @brief Computes the cluster schedule of the launch held by @p context.
- *
- * Rule: a StreamK kernel launches context.num_wgs / (Cm x Cn) workers; a non-persistent kernel
- * launches one worker per block, at most one wave of them.  The workers start in
- * ceil(workers / workers_per_wave) waves, and further waves wait.  With a K split a worker runs
- * one K chunk (context.k_iters) per wave.  Otherwise it runs its blocks one after the other:
- * blocks div workers of them, each lasting all waves, and one more for as many waves as the
- * blocks mod workers workers with an extra block fill.
- * Defined for static StreamK (stream_k 3) and non-persistent kernels (stream_k 0) on gfx1250;
- * other kernels and architectures have no cluster schedule.
- * Source: TensileLite's spatial schedule (resolveClusteredStreamKSettings) for the workers, and
- * the gfx1250 ClusterDim timings for the waves: with two workgroups resident per WGP the measured
- * time follows the longest worker, which context.num_timesteps undercounts.
- *
- * @param problem Problem description (M, N, K, etc.)
- * @param hardware Hardware characteristics (@see origami::hardware_t)
- * @param config Kernel configuration.
- * @param context GEMM context of the same problem, hardware and config.
- * @return cluster_schedule_t Blocks, workers, workers per wave and the longest worker.
- */
-ORIGAMI_EXPORT cluster_schedule_t compute_cluster_schedule(const problem_t& problem,
-                                                           const hardware_t& hardware,
-                                                           const config_t& config,
-                                                           const context_t& context);
-
-/**
  * @brief Data type operand A has in LDS
  *
  * The type of A in global memory, unless the kernel converts A before writing it to LDS (a

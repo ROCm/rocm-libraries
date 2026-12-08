@@ -221,15 +221,6 @@ NB_MODULE(_pyorigami, m) {
       .def_rw("wgmxcc", &origami::workgroup_mapping_t::wgmxcc)
       .def_rw("wgm", &origami::workgroup_mapping_t::wgm);
 
-  nanobind::class_<origami::cluster_dim_score_t>(m, "cluster_dim_score_t")
-      .def(nanobind::init<>())
-      .def_rw("cluster_dim", &origami::cluster_dim_score_t::cluster_dim)
-      .def_rw("rounds", &origami::cluster_dim_score_t::rounds)
-      .def_rw("split", &origami::cluster_dim_score_t::split)
-      .def_rw("phantoms", &origami::cluster_dim_score_t::phantoms)
-      .def_rw("loads", &origami::cluster_dim_score_t::loads)
-      .def_rw("score", &origami::cluster_dim_score_t::score);
-
   nanobind::class_<origami::prediction_result_t>(m, "prediction_result_t")
       .def(nanobind::init<>())
       .def_rw("latency", &origami::prediction_result_t::latency)
@@ -368,9 +359,6 @@ NB_MODULE(_pyorigami, m) {
   m.def("select_workgroup_mapping",
         &origami::select_workgroup_mapping,
         "Select best workgroup mapping");
-  m.def("rank_cluster_dims",
-        &origami::rank_cluster_dims,
-        "Rank the candidate ClusterDims (gfx1250), best first");
   m.def("select_cluster_dim", &origami::select_cluster_dim, "Select best ClusterDim (gfx1250)");
   m.def("select_staggerU", &origami::select_staggerU, "Select best staggerU parameters");
   m.def("rank_configs",

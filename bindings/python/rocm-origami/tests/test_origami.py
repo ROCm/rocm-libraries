@@ -322,20 +322,17 @@ def test_select_cluster_dim():
         return (cluster_dim.m, cluster_dim.n, cluster_dim.k)
 
     # An aligned 16 x 16 tile grid picks 4x4.
-    ranked = origami.rank_cluster_dims(problem, HARDWARE["gfx1250"], config)
-    assert len(ranked) == 9
-    assert all(isinstance(entry, origami.cluster_dim_score_t) for entry in ranked)
-    assert [entry.score for entry in ranked] == sorted(entry.score for entry in ranked)
-    assert sides(ranked[0].cluster_dim) == (4, 4, 1)
-    assert ranked[0].score == pytest.approx(1.1)
     selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
-    assert sides(selected) == sides(ranked[0].cluster_dim)
+    assert sides(selected) == (4, 4, 1)
+
+    # A padded 17 x 17 tile grid picks 2x2.
+    problem.size = origami.dim3_t(4352, 4352, 4096)
+    selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
+    assert sides(selected) == (2, 2, 1)
 
     # Other architectures have no clusters.
-    assert origami.rank_cluster_dims(problem, HARDWARE["gfx942"], config) == []
     selected = origami.select_cluster_dim(problem, HARDWARE["gfx942"], config)
     assert sides(selected) == (1, 1, 1)
-
 
 @pytest.mark.integration
 def test_gfx950_bfloat16_recommended_matrix_instruction():
