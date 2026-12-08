@@ -6398,12 +6398,18 @@ class LogicalScheduler:
         first otherwise. Balanced reads are planned in partition 0 only
         (planHalfDisjointBalance), so the rank is an index into its cell.
 
+        The first cell's MFMAs wait on nothing the cell issues, so no other
+        read may sit ahead of the balanced one in its path: whole, the cell's
+        MFMA wait retires it; split, it could issue behind an MFMA it feeds.
+        Today the path is the opener's waits and barrier, then the balanced
+        read.
+
         A cell is left whole when it has no balanced read, when the split
-        would leave a cell with fewer than two MFMAs, or when the cell's MFMA
-        wait does not sit directly on the balanced read. With mustSplit (the
-        main loop) a cell that has a balanced read and is left whole raises:
-        kept ahead of the cell's first MFMA, the read is slower than no
-        balance.
+        would leave a cell with fewer than two MFMAs, when the cell's MFMA
+        wait does not sit directly on the balanced read, or when another read
+        is ahead of the balanced one in its path. With mustSplit (the main
+        loop) a cell that has a balanced read and is left whole raises: kept
+        ahead of the cell's first MFMA, the read is slower than no balance.
         """
         cells_3d = []
         for partition in emitted_3d:
@@ -6416,9 +6422,28 @@ class LogicalScheduler:
                 wait = byId.get(mfma.before) if mfma is not None else None
                 rank = balanced[0].source.consumerMfmaRank if balanced else None
                 balancedIds = {em.moduleId for em in balanced}
+
+                def readAheadOfBalanced():
+                    for em in balanced:
+                        seen = set()
+                        em = byId.get(em.before)
+                        while em is not None and em.moduleId not in seen:
+                            if em.opType == "lr" and em.moduleId not in balancedIds:
+                                return True
+                            seen.add(em.moduleId)
+                            em = byId.get(em.before)
+                    return False
+
+                readAhead = readAheadOfBalanced()
                 if (rank is None or wait is None or wait.opType != "wait_lr"
                         or wait.before not in balancedIds
-                        or not 2 <= rank <= len(mfma.instructions) - 2):
+                        or not 2 <= rank <= len(mfma.instructions) - 2
+                        or readAhead):
+                    if readAhead and mustSplit:
+                        raise RuntimeError(
+                            "a read sits ahead of a balanced current-cell read in its "
+                            "path: split at the consumer, it could issue behind an "
+                            "MFMA it feeds")
                     if balanced and mustSplit:
                         raise RuntimeError(
                             "a balanced current-cell read's cell cannot be split at "
