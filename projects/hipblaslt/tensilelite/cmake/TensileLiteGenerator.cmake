@@ -61,6 +61,18 @@ function(tensilelite_prepare_generator)
         # Installed by the native producer. All its paths are relative to the
         # installation prefix; no source or producer build directory is needed.
         include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tensilelite-generator-support.cmake")
+        # A restaged shared backend can keep its old mtime. Run the fingerprint
+        # check before codegen, but invalidate it only when the byproduct changes.
+        set(_fingerprint "${CMAKE_CURRENT_BINARY_DIR}/${arg_TARGET}/stinkytofu-$<CONFIG>.fingerprint")
+        set(_fingerprint_target "${arg_TARGET}-stinkytofu-fingerprint")
+        add_custom_target(${_fingerprint_target}
+            COMMAND "${CMAKE_COMMAND}" "-DPATTERNS=${_stinkytofu_patterns}"
+                "-DOUTPUT=${_fingerprint}"
+                -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/fingerprint_staged_stinkytofu.cmake"
+            BYPRODUCTS "${_fingerprint}"
+            COMMENT "Checking the staged StinkyTofu backend"
+            VERBATIM)
+        list(APPEND _native_dependencies ${_fingerprint_target} "${_fingerprint}")
         if(NOT arg_METADATA)
             set(arg_METADATA "${_native_metadata}")
         endif()

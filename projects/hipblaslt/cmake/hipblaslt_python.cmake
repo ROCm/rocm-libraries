@@ -139,6 +139,7 @@ function(hipblaslt_install_generator_support)
     install(FILES
         "${_support_source}/cmake/TensileLiteGenerator.cmake"
         "${_support_source}/cmake/hipblaslt_codegen.cmake"
+        "${_support_source}/cmake/fingerprint_staged_stinkytofu.cmake"
         DESTINATION "${_config_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
     install(FILES
         "${_support_source}/scripts/prepare_generator.py"

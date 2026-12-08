@@ -21,7 +21,7 @@ file(GLOB_RECURSE _native_dependencies CONFIGURE_DEPENDS LIST_DIRECTORIES false
 list(APPEND _native_dependencies "${_rocisa_file}")
 
 # A shared StinkyTofu can be staged or replaced independently of _rocisa.
-# Track the runtime files (including versioned names); static builds need none.
+# The staged generator fingerprints these paths at build time.
 if(WIN32)
     set(_stinkytofu_patterns "@PACKAGE_CMAKE_INSTALL_BINDIR@/*stinkytofu.dll")
 else()
@@ -29,5 +29,3 @@ else()
         "@PACKAGE_CMAKE_INSTALL_LIBDIR@/libstinkytofu.so*"
         "@PACKAGE_CMAKE_INSTALL_LIBDIR@/libstinkytofu*.dylib")
 endif()
-file(GLOB _stinkytofu_runtime CONFIGURE_DEPENDS LIST_DIRECTORIES false ${_stinkytofu_patterns})
-list(APPEND _native_dependencies ${_stinkytofu_runtime})

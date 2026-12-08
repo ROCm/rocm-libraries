@@ -187,6 +187,10 @@ def test_staged_sparse_generation_tracks_a_backend_only_update(tmp_path, produce
     shutil.copytree(old_prefix, prefix, symlinks=True)
     extension = next((prefix / "lib/hipblaslt/rocisa").glob("_rocisa.*"))
     original_timestamp = extension.stat().st_mtime_ns
+    runtime_dir = prefix / ("bin" if os.name == "nt" else "lib")
+    (backend,) = {path.resolve() for path in runtime_dir.glob("*stinkytofu*") if path.is_file()}
+    backend_timestamp = backend.stat().st_mtime_ns
+    backend_bytes = backend.read_bytes()
     wheel = tmp_path / _wheel(producer).name
     runs = tmp_path / "runs"
     driver = (
@@ -203,16 +207,18 @@ def test_staged_sparse_generation_tracks_a_backend_only_update(tmp_path, produce
 
     time.sleep(1.05)
     _run("cmake", "--install", str(native_build), "--prefix", str(prefix), "--component", "backend")
-    # The replacement was built before the sparse stamp, as can happen with a
-    # staged artifact. Give the changed runtime file the deployment timestamp.
-    bin_dir = prefix / ("bin" if os.name == "nt" else "lib")
-    for backend in bin_dir.glob("*stinkytofu*"):
-        if backend.is_file():
-            backend.touch()
+    # Restaging can replace the bytes without changing the name or timestamp.
+    os.utime(backend, ns=(backend.stat().st_atime_ns, backend_timestamp))
+    assert backend.read_bytes() != backend_bytes
+    assert backend.stat().st_mtime_ns < (build / "sparse-TensileLogic.stamp").stat().st_mtime_ns
     assert extension.stat().st_mtime_ns == original_timestamp
     _build(build, "sparse")
     expected += ["logic:2", "create-library:2"]
     assert runs.read_text().splitlines() == expected
+    _build(build, "sparse")
+    assert runs.read_text().splitlines() == expected
+    # A timestamp-only update must not regenerate kernels.
+    backend.touch()
     _build(build, "sparse")
     assert runs.read_text().splitlines() == expected
 

@@ -69,7 +69,9 @@ package/build tests exercise the packaged commands. Consumers do not maintain a
 required-module inventory.
 
 The generator's dependencies cover wheel extraction and native inputs, including
-a separately staged shared StinkyTofu backend when present.
+a separately staged shared StinkyTofu backend when present. The staged generator
+checks the library filenames and contents at build time, so replacing a library
+without changing its timestamp still triggers regeneration.
 `create_device_library` additionally tracks logic edits and membership changes.
 `create_device_library` requires `GENERATOR`; generating directly from a source
 tree (`CODEGEN_ROOT`, `HIPBLASLT_CODEGEN_ROOT`) is no longer supported. The
