@@ -4616,7 +4616,9 @@ TEST_P(SplitKVDynQ, DataTypeConfig)
     const std::string out = testing::internal::GetCapturedStdout();
     ASSERT_EQ(result, fwd_result::success) << out;
     // the dynamic Q instance ran, through the split-kv api even with one split
-    EXPECT_NE(out.find("_b16x64x128x128x64x128_"), std::string::npos) << out;
+    EXPECT_NE(out.find(c.vectorized ? "_b16x64x128x128x64x128_" : "_b16x128x128x128x128x128_"),
+              std::string::npos)
+        << out;
     const std::string kernel_tail = c.vectorized ? "_nsink_dynq_vectorized, " : "_nsink_dynq, ";
     EXPECT_NE(out.find(kernel_tail), std::string::npos) << out;
     if(0 <= c.cluster_splits && HasFullCluster())

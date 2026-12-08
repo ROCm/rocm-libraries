@@ -1230,10 +1230,10 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
         elif dtype == "fp8bf16":
             # per-tensor q/k/v descales; squant is the combine's fp8 output quantization
             if hdim == 128:
+                # the padded seqlen_k entry alone: it serves every length as fast as an unpadded one
                 for mask in get_mask_map(mask_impl).keys():
-                    pipelines.append(Pipeline("qr_tdm_pingpong", "row", "t", "f", "f", "f", "f", "no", "t", "f", "f", "f", mask, "pertensor"))  # fmt: skip
                     pipelines.append(Pipeline("qr_tdm_pingpong", "row", "t", "t", "f", "f", "f", "no", "t", "f", "f", "f", mask, "pertensor"))  # fmt: skip
-                # the vectorized paged KV, page 64 = bn0 of the first tile (get_fwd_splitkv_blobs);
+                # the vectorized paged KV, page 64 = bn0 of its tile (get_fwd_splitkv_blobs);
                 # lengths come from seqlen_k_ptr, so only the padded seqlen_k entry
                 for mask in (
                     ["s_no", "s_mask"]
@@ -1282,13 +1282,12 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
                 "128": FmhaFwdTileSize( 64,  64,  64, 128,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1),
             }  # fmt: skip
         elif dtype in ["fp8bf16"]:
-            # Dispatch takes the first tile that fits: 64 keys per tile (PV on 16x16x64) unless the
-            # 128-key tile is the only one generated, e.g. through the instance filter.
+            # Linear K/V: 128 keys per tile, which halves the barriers of the cooperative loop
+            # against 64. Vectorized pages: a 64-key page per tile.
             return {
                 #                      bm0, bn0, bk0, bn1, bk1,
-                "128": [FmhaFwdTileSize(16,  64, 128, 128,  64,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_pingpong"),
-                        FmhaFwdTileSize(16,  64, 128, 128,  64,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_decode_pagedkv"),
-                        FmhaFwdTileSize(16, 128, 128, 128, 128,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16, 128,  -1, CppConstraint(), "qr_tdm_pingpong")],
+                "128": [FmhaFwdTileSize(16, 128, 128, 128, 128,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16, 128,  -1, CppConstraint(), "qr_tdm_pingpong"),
+                        FmhaFwdTileSize(16,  64, 128, 128,  64,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_decode_pagedkv")],
             }  # fmt: skip
         else:
             return None
@@ -1344,9 +1343,6 @@ def get_fwd_splitkv_blobs(
                         continue
                     # one 64-token page per tile
                     if pipeline.vectorized and tile.F_bn0 != 64:
-                        continue
-                    # dynamic Q: the 64-key tile only
-                    if pipeline.F_qscale == "dynq" and tile.F_bn0 != 64:
                         continue
                 # Use qr_nwarp_sshuffle with multiple N warps and qr otherwise
                 elif (tile.F_rn0 != 1) != (pipeline.tag == "qr_nwarp_sshuffle"):

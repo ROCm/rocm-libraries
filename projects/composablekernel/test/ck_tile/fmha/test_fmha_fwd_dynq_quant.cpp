@@ -30,11 +30,11 @@ using ck_tile::fp8_t;
 using ck_tile::index_t;
 
 // tile A of the fp8bf16 dynamic-Q split-kv instances (codegen/ops/fmha_fwd_splitkv.py)
-using Shape  = ck_tile::TileFmhaShape<ck_tile::sequence<16, 64, 128, 128, 64, 128>,
+using Shape  = ck_tile::TileFmhaShape<ck_tile::sequence<16, 128, 128, 128, 128, 128>,
                                       ck_tile::sequence<1, 4, 1>,
                                       ck_tile::sequence<16, 16, 128>,
                                       ck_tile::sequence<1, 4, 1>,
-                                      ck_tile::sequence<16, 16, 64>,
+                                      ck_tile::sequence<16, 16, 128>,
                                       true>;
 using Traits = ck_tile::TileFmhaFwdSplitKVTraits<true,
                                                  true,
