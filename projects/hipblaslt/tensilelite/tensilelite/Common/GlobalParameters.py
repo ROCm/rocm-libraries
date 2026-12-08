@@ -514,9 +514,10 @@ globalParameters["StinkyTofuMemTokenDumpDir"] = ""
 # GIR frame mode (Components/GirFrame/Mode.py). Empty: GIR owns LDS ordering for UseLoopModel kernels
 # and for the legacy families StinkyTofuGirFrameOwnFamilies lists, and is off for the rest. "off" or
 # "observe" forces that mode on every kernel; Observe imports, dumps and checks the contract without
-# letting it change the code. A forced mode leaves a UseLoopModel kernel without the LDS barriers
-# its writer leaves to GIR, so it races on hardware: compare its code, do not run it
-# (Mode.warnForcedLoopModel).
+# letting it change the code, except that a tdm3 kernel keeps its third LDS buffer, which nothing
+# then orders: it races on hardware and serves analysis only (Mode.warnObservedTripleBuffer). A
+# forced mode leaves a UseLoopModel kernel without the LDS barriers its writer leaves to GIR, so it
+# races on hardware: compare its code, do not run it (Mode.warnForcedLoopModel).
 globalParameters["StinkyTofuGirFrameMode"] = ""
 
 # Legacy families GIR owns while StinkyTofuGirFrameMode is empty (Components/GirFrame/Families.py
