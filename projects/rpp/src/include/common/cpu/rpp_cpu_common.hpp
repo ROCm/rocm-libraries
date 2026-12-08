@@ -68,10 +68,6 @@ SOFTWARE.
 #define INTERP_BILINEAR_NUM_COEFFS 4  // Number of coefficents needed for Bilinear Interpolation
 #define NEWTON_METHOD_INITIAL_GUESS \
     0x5f3759df  // Initial guess for Newton Raphson Inverse Square Root
-#define RPP_255_OVER_1PT57 \
-    162.3380757272f  // (255 / 1.570796) - multiplier used in phase computation
-#define ONE_OVER_1PT57 \
-    0.6366199048f  // (1 / 1.570796) i.e. 2/pi - multiplier used in phase computation
 
 #if __AVX2__
 #define SIMD_FLOAT_VECTOR_LENGTH 8

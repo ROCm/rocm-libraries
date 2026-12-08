@@ -180,7 +180,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Geometric/LensCorrectionTest.Correctness/*_Barrel",
     "Image_Geometric/LensCorrectionTest.Correctness/*_FullRoi_*_NoDistortion",
     "Image_Geometric/LensCorrectionTest.Correctness/*_I8toI8_*_PartialRoi_*_NoDistortion",
-    "Image_Geometric/PhaseTest.Correctness/HOST_I8toI8_PLN3toPKD3_FullRoi_*",
     "Image_Geometric/RemapTest.Correctness/*_PartialRoi_*",
     "Image_Geometric/RemapTest.Correctness/*_halfshift_BILINEAR",
     "Image_Geometric/RemapTest.Correctness/HOST_*_FullRoi_*_identity_BILINEAR",

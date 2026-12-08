@@ -139,32 +139,50 @@ RppStatus rppt_gamma_correction(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_
                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                 rppHandle_t rppHandle, RppBackend executionBackend);
 
-/*! \brief Blend augmentation on HIP/HOST backend for a NCHW/NHWC layout tensor
- * \details The blend augmentation performs an alpha-blending operation for a batch of RGB(3
- * channel) / greyscale(1 channel) images with an NHWC/NCHW tensor layout.<br>
- * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.
- * \image html img150x150.png Sample Input1
- * \image html img150x150_2.png Sample Input2
- * \image html color_augmentations_blend_img150x150.png Sample Output
- * \param [in] srcPtr1 source1 tensor in HIP memory (for HIP backend) or HOST memory (for HOST
- * backend) \param [in] srcPtr2 source2 tensor in HIP memory (for HIP backend) or HOST memory (for
- * HOST backend) \param [in] srcDescPtr source tensor descriptor (Restrictions - numDims = 4,
- * offsetInBytes >= 0, dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = 1/3) \param [out] dstPtr
- * destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
- * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in]
- * alphaTensor alpha values for alpha-blending (1D tensor in pinned / HIP memory (for HIP backend)
- * or HOST memory (for HOST backend), of size batchSize with the transparency factor transparency
- * factor 0 <= alpha <= 1 for each image in batch) \param [in] roiTensorPtrSrc ROI data in HIP
- * memory (for HIP backend) or HOST memory (for HOST backend), for each image in source tensor (2D
- * tensor of size batchSize * 4, in either format - XYWH(xy.x, xy.y, roiWidth, roiHeight) or
- * LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI type used (RpptRoiType::XYWH or
- * RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref
- * rppCreate()</tt> \param [in] executionBackend backend for execution (RppBackend::RPP_HOST_BACKEND
- * or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt> enumeration. \retval
- * RPP_SUCCESS Successful completion. \retval RPP_ERROR* Unsuccessful completion.
+// clang-format off
+/*! @brief Blend: per-image alpha blend of two batches of 1- or 3-channel images.
+ *
+ * @f[ \mathrm{dst} = \mathrm{clamp}(\alpha \cdot \mathrm{src_1} + (1 - \alpha) \cdot \mathrm{src_2}) @f]
+ *
+ * @details Value ranges: U8 0 to 255, F16/F32 0 to 1, I8 -128 to 127; dst has the same range as src.
+ *
+ * @image html img150x150.png Sample Input1
+ * @image html img150x150_2.png Sample Input2
+ * @image html color_augmentations_blend_img150x150.png Sample Output
+ *
+ * @par Supported configurations
+ * | Property | Values                 | src vs dst                          |
+ * |----------|------------------------|-------------------------------------|
+ * | dtypes   | U8, F16, F32, I8       | equal                               |
+ * | layouts  | NCHW, NHWC             | may differ if c = 3 (PKD3 <-> PLN3) |
+ * | channels | 1, 3                   | equal                               |
+ * | batch    | 1 <= n <= handle batch | equal                               |
+ *
+ * @post The caller's ROI buffer is not modified.
+ *
+ * @param[in] srcPtr1 first source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcPtr2 second source tensor, same shape as @p srcPtr1; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcDescPtr descriptor of both source tensors (offsetInBytes >= 0)
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
+ * @param[in] alphaTensor per-image alpha, size n, @f$0 \le \alpha \le 1@f$; pinned or HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiTensorPtrSrc per-image source ROI, n x 4, in the format given by @p roiType; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiType RpptRoiType::XYWH (x, y, width, height) or RpptRoiType::LTRB (left, top, right, bottom)
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
+ * @retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 1 or 3.
+ * @retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
+ * @retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_blend(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                      RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, RpptROIPtr roiTensorPtrSrc,
                      RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend);

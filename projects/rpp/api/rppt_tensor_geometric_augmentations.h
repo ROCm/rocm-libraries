@@ -296,30 +296,49 @@ RppStatus rppt_rotate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
                       RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend);
 
-/*! \brief Phase augmentation on HIP/HOST backend for a NCHW/NHWC layout tensor
- * \details The phase augmentation computes phase of corresponding pixels for a batch of RGB(3
- * channel) / greyscale(1 channel) images with an NHWC/NCHW tensor layout.<br>
- * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.
- * \image html img150x150.png Sample Input1
- * \image html img150x150_2.png Sample Input2
- * \image html geometric_augmentations_phase_img150x150.png Sample Output
- * \param [in] srcPtr1 source1 tensor in HIP memory (for HIP backend) or HOST memory (for HOST
- * backend) \param [in] srcPtr2 source2 tensor in HIP memory (for HIP backend) or HOST memory (for
- * HOST backend) \param [in] srcDescPtr source tensor descriptor (Restrictions - numDims = 4,
- * offsetInBytes >= 0, dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = 1/3) \param [out] dstPtr
- * destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
- * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in]
- * roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST backend), for
- * each image in source tensor (2D tensor of size batchSize * 4, in either format - XYWH(xy.x, xy.y,
- * roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI type used
- * (RpptRoiType::XYWH or RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle created with
- * <tt>\ref rppCreate()</tt> \param [in] executionBackend execution backend to run the augmentation
- * on (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref
- * RppStatus</tt> enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR*
- * Unsuccessful completion.
+// clang-format off
+/*! @brief Phase: element-wise phase angle of two batches of 1- or 3-channel images.
+ *
+ * @f[ \mathrm{dst} = \mathrm{clamp}\left(\tfrac{2}{\pi} \operatorname{atan2}(\mathrm{src_1}, \mathrm{src_2}) \cdot \mathrm{max}\right) @f]
+ *
+ * @details max is 255 for U8 and I8 and 1 for F16/F32, so angles 0 to pi/2 fill the output range. I8 values are offset by +128 first. Value ranges: U8 0 to 255, F16/F32 0 to 1, I8 -128 to 127; dst has the same range as src.
+ *
+ * @image html img150x150.png Sample Input1
+ * @image html img150x150_2.png Sample Input2
+ * @image html geometric_augmentations_phase_img150x150.png Sample Output
+ *
+ * @par Supported configurations
+ * | Property | Values                 | src vs dst                          |
+ * |----------|------------------------|-------------------------------------|
+ * | dtypes   | U8, F16, F32, I8       | equal                               |
+ * | layouts  | NCHW, NHWC             | may differ if c = 3 (PKD3 <-> PLN3) |
+ * | channels | 1, 3                   | equal                               |
+ * | batch    | 1 <= n <= handle batch | equal                               |
+ *
+ * @post The caller's ROI buffer is not modified.
+ *
+ * @param[in] srcPtr1 first source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcPtr2 second source tensor, same shape as @p srcPtr1; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcDescPtr descriptor of both source tensors (offsetInBytes >= 0)
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
+ * @param[in] roiTensorPtrSrc per-image source ROI, n x 4, in the format given by @p roiType; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiType RpptRoiType::XYWH (x, y, width, height) or RpptRoiType::LTRB (left, top, right, bottom)
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
+ * @retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 1 or 3.
+ * @retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
+ * @retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_phase(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                      RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                      rppHandle_t rppHandle, RppBackend executionBackend);

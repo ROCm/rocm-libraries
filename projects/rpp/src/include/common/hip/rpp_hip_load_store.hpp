@@ -243,10 +243,6 @@ struct RoundToNearest {};
 #define RGB_TO_GREY_WEIGHT_BLUE 0.114f
 #define NEWTON_METHOD_INITIAL_GUESS \
     0x5f3759df  // Initial guess for Newton Raphson Inverse Square Root
-#define RPP_255_OVER_1PT57 \
-    162.3380757272f  // (255 / 1.570796) - multiplier used in phase computation
-#define ONE_OVER_1PT57 \
-    0.6366199048f  // (1 / 1.570796) i.e. 2/pi - multiplier used in phase computation
 #define SMEM_LENGTH_X \
     128  // Shared memory length of 128 cols to efficiently utilize all 16 LOCAL_THREADS_X as 16 *
          // 8-byte vectorized global read/writes per thread = 128 bytes, fitting in 32 banks 4 byte

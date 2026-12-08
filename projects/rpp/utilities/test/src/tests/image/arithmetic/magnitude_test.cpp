@@ -40,9 +40,6 @@ using namespace rpptest;
 
 namespace {
 
-// I8 is kept sub-LSB because the HIP I8 kernel truncates instead of rounding (HOST rounds).
-constexpr Tolerance kMagnitudeTolerance = kRoundingTolerance.with_i8(0.5);
-
 template <typename T>
 void run_magnitude(const TestConfig& cfg) {
     RpptDesc srcDesc = make_src_descriptor(cfg);  // RPP takes a non-const ptr
@@ -77,7 +74,7 @@ void run_magnitude(const TestConfig& cfg) {
     dst.read(actual.data(), bytes);
 
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH,
-                               kMagnitudeTolerance(cfg.dtype)));
+                               kRoundingTolerance(cfg.dtype)));
 }
 
 }  // namespace
@@ -92,12 +89,12 @@ TEST_P(MagnitudeTest, Correctness) {
 }
 
 // Same-layout cases plus both directions of the fused output-layout conversion.
-INSTANTIATE_TEST_SUITE_P(
-    Image_Arithmetic, MagnitudeTest,
-    ::testing::ValuesIn(concat_configs({
-        make_configs({DType::U8, DType::F16, DType::F32}, presets::kLayoutsFullConv,
-                     {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
-        make_configs({DType::U8, DType::F16, DType::F32}, presets::kLayoutsFull,
-                     {Roi::Full, Roi::Partial}, {presets::kDefaultSize, presets::kSubVectorSize}),
-    })),
-    config_param_name);
+INSTANTIATE_TEST_SUITE_P(Image_Arithmetic, MagnitudeTest,
+                         ::testing::ValuesIn(concat_configs({
+                             make_configs(presets::kDefaultDTypes, presets::kLayoutsFullConv,
+                                          {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
+                             make_configs(presets::kDefaultDTypes, presets::kLayoutsFull,
+                                          {Roi::Full, Roi::Partial},
+                                          {presets::kDefaultSize, presets::kSubVectorSize}),
+                         })),
+                         config_param_name);

@@ -24,7 +24,9 @@ SOFTWARE.
 
 #include "rppt_tensor_bitwise_operations.h"
 
+#include "bitwise_binary_op.hpp"
 #include "host_tensor_executors.hpp"
+#include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
 
@@ -32,50 +34,41 @@ SOFTWARE.
 #include "hip_tensor_executors.hpp"
 #endif  // GPU_SUPPORT
 
+namespace {
+
+// rppt_bitwise_and, rppt_bitwise_or and rppt_bitwise_xor.
+RppStatus bitwise_binary(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDescPtr,
+                         RppPtr_t dstPtr, RpptDescPtr dstDescPtr, RpptBitwiseOp op,
+                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
+                         RppBackend executionBackend) {
+    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::BitwiseBinarySpec>(
+        {rpp::view(srcDescPtr), rpp::view(dstDescPtr)}, handle.GetBatchSize()));
+    Rpp8u* src1 = rpp::tensor_ptr<Rpp8u>(srcPtr1, srcDescPtr);
+    Rpp8u* src2 = rpp::tensor_ptr<Rpp8u>(srcPtr2, srcDescPtr);
+    Rpp8u* dst = rpp::tensor_ptr<Rpp8u>(dstPtr, dstDescPtr);
+    return rpp::dispatch_backend(
+        handle, executionBackend,
+        [&] {
+            return bitwise_binary_host_tensor(src1, src2, srcDescPtr, dst, dstDescPtr, op,
+                                              roiTensorPtrSrc, roiType, handle);
+        },
+        [&] {
+            return RPP_HIP_CALL(hip_exec_bitwise_binary_tensor(
+                src1, src2, srcDescPtr, dst, dstDescPtr, op, roiTensorPtrSrc, roiType, handle));
+        });
+}
+
+}  // namespace
+
 /******************** bitwise AND ********************/
 
 RppStatus rppt_bitwise_and(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDescPtr,
                            RppPtr_t dstPtr, RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                            RpptRoiType roiType, rppHandle_t rppHandle,
                            RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if (srcDescPtr->dataType != RpptDataType::U8) return RPP_ERROR_INVALID_SRC_DATATYPE;
-    if (dstDescPtr->dataType != RpptDataType::U8) return RPP_ERROR_INVALID_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-
-    rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return bitwise_and_u8_u8_host_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                roiTensorPtrSrc, roiType, layoutParams, handle);
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return hip_exec_bitwise_and_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                roiTensorPtrSrc, roiType, handle);
-        }
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    return bitwise_binary(srcPtr1, srcPtr2, srcDescPtr, dstPtr, dstDescPtr, RPP_TENSOR_OP_AND,
+                          roiTensorPtrSrc, roiType, rppHandle, executionBackend);
 }
 
 /******************** bitwise XOR ********************/
@@ -84,44 +77,8 @@ RppStatus rppt_bitwise_xor(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDe
                            RppPtr_t dstPtr, RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                            RpptRoiType roiType, rppHandle_t rppHandle,
                            RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if (srcDescPtr->dataType != RpptDataType::U8) return RPP_ERROR_INVALID_SRC_DATATYPE;
-    if (dstDescPtr->dataType != RpptDataType::U8) return RPP_ERROR_INVALID_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-
-    rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return bitwise_xor_u8_u8_host_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                roiTensorPtrSrc, roiType, layoutParams, handle);
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return hip_exec_bitwise_xor_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                roiTensorPtrSrc, roiType, handle);
-        }
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    return bitwise_binary(srcPtr1, srcPtr2, srcDescPtr, dstPtr, dstDescPtr, RPP_TENSOR_OP_XOR,
+                          roiTensorPtrSrc, roiType, rppHandle, executionBackend);
 }
 
 /******************** bitwise OR ********************/
@@ -129,44 +86,8 @@ RppStatus rppt_bitwise_xor(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDe
 RppStatus rppt_bitwise_or(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDescPtr,
                           RppPtr_t dstPtr, RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                           RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if (srcDescPtr->dataType != RpptDataType::U8) return RPP_ERROR_INVALID_SRC_DATATYPE;
-    if (dstDescPtr->dataType != RpptDataType::U8) return RPP_ERROR_INVALID_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-
-    rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return bitwise_or_u8_u8_host_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                roiTensorPtrSrc, roiType, layoutParams, handle);
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return hip_exec_bitwise_or_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                roiTensorPtrSrc, roiType, handle);
-        }
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    return bitwise_binary(srcPtr1, srcPtr2, srcDescPtr, dstPtr, dstDescPtr, RPP_TENSOR_OP_OR,
+                          roiTensorPtrSrc, roiType, rppHandle, executionBackend);
 }
 
 /******************** bitwise NOT ********************/

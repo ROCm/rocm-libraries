@@ -64,6 +64,7 @@ RppStatus hip_exec_log1p_i16_f32_tensor(Rpp16s* srcPtr, RpptGenericDescPtr srcGe
 
 // -------------------- magnitude --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_magnitude_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,
                                     RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
@@ -177,32 +178,18 @@ RppStatus hip_exec_audio_tensor_mul_scalar(Rpp32f* srcPtr, Rpp32f scalarValue,
 /**************************************** BITWISE OPERATIONS
  * ****************************************/
 
-// -------------------- bitwise_and --------------------
+// -------------------- bitwise_and, bitwise_or, bitwise_xor --------------------
 
-RppStatus hip_exec_bitwise_and_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptDescPtr srcDescPtr,
-                                      Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      rpp::Handle& handle);
+RppStatus hip_exec_bitwise_binary_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptDescPtr srcDescPtr,
+                                         Rpp8u* dstPtr, RpptDescPtr dstDescPtr, RpptBitwiseOp op,
+                                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                         rpp::Handle& handle);
 
 // -------------------- bitwise_not --------------------
 
 RppStatus hip_exec_bitwise_not_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
                                       RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                                       RpptRoiType roiType, rpp::Handle& handle);
-
-// -------------------- bitwise_or --------------------
-
-RppStatus hip_exec_bitwise_or_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptDescPtr srcDescPtr,
-                                     Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     rpp::Handle& handle);
-
-// -------------------- bitwise_xor --------------------
-
-RppStatus hip_exec_bitwise_xor_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptDescPtr srcDescPtr,
-                                      Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      rpp::Handle& handle);
 
 // -------------------- tensor_bitwise_operations --------------------
 
@@ -227,17 +214,12 @@ RppStatus hip_exec_brightness_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
 
 // -------------------- blend --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_blend_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,
                                 RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                 rpp::Handle& handle);
-
-template <typename T>
-RppStatus hip_exec_blend_single_image(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,
-                                      RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      rpp::Handle& handle);
 
 // -------------------- color_cast --------------------
 
@@ -755,6 +737,7 @@ RppStatus hip_exec_lens_correction_tensor(RpptDescPtr dstDescPtr, Rpp32f* rowRem
 
 // -------------------- phase --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_phase_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,
                                 RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
