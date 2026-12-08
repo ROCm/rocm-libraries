@@ -254,6 +254,12 @@ struct MoeMxPersistentKernel
         const index_t row_tiles = integer_divide_ceil(kargs.gate_up.M, MPerBlock);
         const index_t tasks     = row_tiles * (kargs.gate_up.N / GateUpNPerBlock +
                                            kargs.max_slices * (kargs.down.N / DownNPerBlock));
+        // TUNE (experimental): env MOE_PERSISTENT_GRID=1 launches no more workgroups than
+        // gate_up tasks, so none starts on a down task and polls while the gate_up GEMMs run
+        // (the polls slow them); down tasks then go to workgroups as their gate_up ends.
+        if(const char* env = std::getenv("MOE_PERSISTENT_GRID"); env && std::atoi(env) == 1)
+            return dim3(min(MaxResidentWorkgroups<K>(),
+                            max(row_tiles * (kargs.gate_up.N / GateUpNPerBlock), 1)));
         return dim3(min(MaxResidentWorkgroups<K>(), max(tasks, 1)));
     }
 
