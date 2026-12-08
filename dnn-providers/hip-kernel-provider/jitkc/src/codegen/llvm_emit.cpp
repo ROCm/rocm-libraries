@@ -112,8 +112,8 @@ public:
         : _k(k)
         , _ctx(ctx)
         , _mod(mod)
-#if LLVM_VERSION_MAJOR >= 24
-        , _b(LLVMCreateBuilderForModule(mod)) // LLVM 24 deprecates LLVMCreateBuilderInContext
+#if defined(JITKC_HAVE_LLVM_CREATE_BUILDER_FOR_MODULE)
+        , _b(LLVMCreateBuilderForModule(mod)) // LLVM 24+ deprecates LLVMCreateBuilderInContext
 #else
         , _b(LLVMCreateBuilderInContext(ctx))
 #endif

@@ -268,9 +268,9 @@ void injectLlvmFatal()
     LLVMValueRef kernel = LLVMAddFunction(mod, "jitkc_test_fault", fnTy);
     LLVMSetFunctionCallConv(kernel, LLVMAMDGPUKERNELCallConv);
     LLVMValueRef x86 = LLVMAddFunction(mod, "llvm.x86.sse2.pause", fnTy);
-#if LLVM_VERSION_MAJOR >= 24
+#if defined(JITKC_HAVE_LLVM_CREATE_BUILDER_FOR_MODULE)
     LLVMBuilderRef b
-        = LLVMCreateBuilderForModule(mod); // LLVM 24 deprecates LLVMCreateBuilderInContext
+        = LLVMCreateBuilderForModule(mod); // LLVM 24+ deprecates LLVMCreateBuilderInContext
 #else
     LLVMBuilderRef b = LLVMCreateBuilderInContext(ctx);
 #endif
