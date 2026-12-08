@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -151,6 +152,56 @@ inline float fromBits(uint16_t b, const std::string& dt)
     return f;
 }
 
+// Device memory for tests: hipMalloc / hipFree, except under emuCases(), where freed blocks are kept and reused
+// (best fit; never returned). The rocjitsu emulator can leave part of a new allocation without a host page after
+// many hipMalloc / hipFree cycles of MB-sized buffers (a host-to-device copy into it then faults; repro and notes:
+// the jitkc conv rocjitsu lane); reusing blocks keeps a test's device memory at its peak working set instead.
+inline std::multimap<size_t, void*>& emuFreeBlocks()
+{
+    static std::multimap<size_t, void*> blocks;
+    return blocks;
+}
+inline std::map<void*, size_t>& emuBlockSizes()
+{
+    static std::map<void*, size_t> sizes;
+    return sizes;
+}
+inline hipError_t devAlloc(void** p, size_t bytes)
+{
+    if(!emuCases())
+    {
+        return hipMalloc(p, bytes);
+    }
+    auto& pool = emuFreeBlocks();
+    const auto it = pool.lower_bound(bytes);
+    if(it != pool.end())
+    {
+        *p = it->second;
+        pool.erase(it);
+        return hipSuccess;
+    }
+    const hipError_t e = hipMalloc(p, bytes);
+    if(e == hipSuccess)
+    {
+        emuBlockSizes()[*p] = bytes;
+    }
+    return e;
+}
+inline hipError_t devFree(void* p)
+{
+    if(p == nullptr)
+    {
+        return hipSuccess;
+    }
+    const auto it = emuBlockSizes().find(p);
+    if(!emuCases() || it == emuBlockSizes().end())
+    {
+        return hipFree(p);
+    }
+    emuFreeBlocks().emplace(it->second, p);
+    return hipSuccess;
+}
+
 struct Buf
 {
     std::string dt;
@@ -166,11 +217,11 @@ struct Buf
         , n(count)
         , host(count * (d == "f32" ? 4 : 2))
     {
-        HIP_OK(hipMalloc(&dev, host.size()));
+        HIP_OK(devAlloc(&dev, host.size()));
     }
     ~Buf()
     {
-        (void)hipFree(dev);
+        (void)devFree(dev);
     }
     void set(size_t i, float v)
     {
