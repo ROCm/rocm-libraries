@@ -216,19 +216,6 @@ def _elevate(c, cmd: str):
 # Helpers – package installation
 # ---------------------------------------------------------------------------
 
-def _rocm_has_hipblas_common() -> bool:
-    """True when the ROCm prefix already ships hipblas-common.
-
-    Ubuntu packages that library as libhipblas-common-dev, and a BKC tarball
-    install is not registered with dpkg, so apt's hipblas-common-dev name is
-    absent even though find_package(hipblas-common) succeeds.
-    """
-    rocm = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
-    header = rocm / "include" / "hipblas-common" / "hipblas-common.h"
-    config = rocm / "lib" / "cmake" / "hipblas-common" / "hipblas-common-config.cmake"
-    return header.is_file() and config.is_file()
-
-
 def _apt_install(c, packages: list[str]):
     for pkg in packages:
         result = subprocess.run(
@@ -895,15 +882,9 @@ def _install_system_deps(
         lib_centos8 += ["rocm-llvm-devel", "zstd"]
         lib_sles += ["rocm-llvm-devel", "zstd"]
 
-    if not legacy_hipblas_direct and not _rocm_has_hipblas_common():
+    if not legacy_hipblas_direct:
         lib_ubuntu.append("hipblas-common-dev")
         lib_centos8.append("hipblas-common-devel")
-    elif not legacy_hipblas_direct:
-        print(
-            "hipblas-common already present under "
-            f"{os.environ.get('ROCM_PATH', '/opt/rocm')}; "
-            "skipping apt package hipblas-common-dev"
-        )
 
     if distro in ("centos", "rhel", "almalinux"):
         lib_centos.append("numactl" if version_major < 7 else "numactl-libs")
@@ -914,8 +895,7 @@ def _install_system_deps(
         _apt_install(c, lib_ubuntu)
         if build_clients:
             _apt_install(c, cli_ubuntu)
-        # python3-yaml is a system package; a venv does not see it.
-        c.run("pip3 install wheel pyyaml")
+        c.run("pip3 install wheel")
 
     elif distro in ("centos", "rhel", "almalinux"):
         if version_major >= 8:
