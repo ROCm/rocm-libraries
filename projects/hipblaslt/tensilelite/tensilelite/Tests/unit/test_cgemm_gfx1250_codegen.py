@@ -9,7 +9,9 @@
 # [r0,r1]/[i0,i1] before the WMMA. This test compiles the kernels with
 # --build-only (ISA pinned to gfx1250 in the yaml, so no GPU is needed) and
 # asserts every emitted kernel contains that de-interleaved 4-WMMA pattern,
-# with the accumulator-negate pair its conjugation calls for.
+# with the accumulator-negate pair its conjugation calls for. The first WMMA of
+# every pair writes a second accumulator and the WMMA right after it adds onto
+# it into the same Cr or Ci; the test follows the sum through it.
 ################################################################################
 
 import re
@@ -47,15 +49,19 @@ def _gfx1250_asm_supported() -> bool:
 _NEG_ACC = "neg_lo:[0,0,1]"
 # Kernel file name: Cijk_A<indices>[_C]_B<indices>[_C]_C_B..., "_C" behind an operand marks its conjugation.
 _NAME_RE = re.compile(r"Cijk_A[il]{2}k(_C)?_B[jl]{2}k(_C)?_C_B")
-_WMMA_RE = re.compile(r"^v_wmma_f32_16x16x4_f32 v\[([^\]]+)\], [^/]*// (.*?)(?: <This is \d+-cycle>)?$")
+_WMMA_RE = re.compile(r"^v_wmma_f32_16x16x4_f32 v\[([^\]]+)\], v\[[^\]]+\], v\[[^\]]+\], v\[([^\]]+)\][^/]*"
+                      r"// (.*?)(?: <This is \d+-cycle>)?$")
+_INTO_SECOND = ", into the second accumulator"
+_FROM_SECOND = ", from the second accumulator"
 
 
 def _expected_products(conj_a: bool, conj_b: bool) -> tuple[list[str], list[str]]:
     """Comments of the two matrix instructions on a real and on an imaginary accumulator, in program
     order.
 
-    A product is subtracted through the accumulator, C = X - C ; C = Y - C, the subtracted product
-    first: on the real part when both or neither operand is conjugated, else on the imaginary part.
+    A product is subtracted through the accumulator, C = X - C ; C = Y - C (R = X - C ; C = Y - R
+    through the second accumulator R), the subtracted product first: on the real part when both or
+    neither operand is conjugated, else on the imaginary part.
     With both conjugated the imaginary part adds two products of negated operand copies.
     """
     if conj_a == conj_b:
@@ -84,15 +90,29 @@ def _check_kernel(asm_file: Path) -> tuple[bool, bool]:
 
     # 4-multiply complex emulation with the WMMA f32 matrix op: every accumulator takes its two
     # products in order, and exactly the instructions of a pair negate the accumulator input.
+    # The first WMMA of a pair reads Cr (or Ci) and writes the second accumulator; the next WMMA
+    # reads the second accumulator and writes the same Cr (or Ci). Both count as products into it.
     by_acc = defaultdict(list)
+    pending = None  # (second accumulator, Cr / Ci) between the two WMMAs of a pair
     for line in lines:
         if not line.startswith("v_wmma"):
+            assert pending is None or not line.startswith("label_"), (asm_file.name, "label inside a pair", line)
             continue
         wmma = _WMMA_RE.match(line)
         assert wmma, (asm_file.name, line)
-        by_acc[wmma[1]].append(wmma[2])
-        assert (_NEG_ACC in line) == wmma[2].endswith((" - Cr", " - Ci")), (asm_file.name, line)
+        dst, acc_in, comment = wmma[1], wmma[2], wmma[3]
+        if pending is None:
+            assert comment.endswith(_INTO_SECOND), (asm_file.name, line)
+            assert acc_in.startswith("vgprValuC") and not dst.startswith("vgprValuC"), (asm_file.name, line)
+            pending, acc, comment = (dst, acc_in), acc_in, comment[:-len(_INTO_SECOND)]
+        else:
+            assert comment.endswith(_FROM_SECOND), (asm_file.name, line)
+            assert (acc_in, dst) == pending, (asm_file.name, "does not add onto the second accumulator", line)
+            pending, acc, comment = None, dst, comment[:-len(_FROM_SECOND)]
+        by_acc[acc].append(comment)
+        assert (_NEG_ACC in line) == comment.endswith((" - Cr", " - Ci")), (asm_file.name, line)
         assert line.count("neg_lo") == line.count(_NEG_ACC), (asm_file.name, line)
+    assert pending is None, (asm_file.name, "a pair is left open")
     assert by_acc, asm_file.name
     parts = defaultdict(int)
     for acc, comments in by_acc.items():
