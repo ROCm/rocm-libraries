@@ -21645,7 +21645,7 @@ class KernelWriterAssembly(KernelWriter):
 
         for d in range(len(factorDims)):
           # Calculate max vgpr for bias read
-          vectorDataTypes.bias(d).dataType = kernel["ProblemType"]["BiasDataTypeList"][0]
+          vectorDataTypes.bias(factorDims[d]).dataType = kernel["ProblemType"]["BiasDataTypeList"][0]
           totalTmpVgpr = self.getNumOfTempVgprs(vectorDataTypes, kernel, 1, factorDims[d])
           tmpVgpr      = self.vgprPool.checkOutAligned(totalTmpVgpr, 2, "store tmps")
           tmpVgprRes   = ContinuousRegister(idx=tmpVgpr, size=4)
@@ -21659,7 +21659,7 @@ class KernelWriterAssembly(KernelWriter):
           multiBiasTypeLabel.append(loadBiasEndLabel)
           offsetVgpr  = self.vgprPool.checkOut(1, tag="globalWriteElements_offsetVgpr")
           if len(kernel["ProblemType"]["BiasDataTypeList"]) == 1:
-            vectorDataTypes.bias(d).dataType = kernel["ProblemType"]["BiasDataTypeList"][0]
+            vectorDataTypes.bias(factorDims[d]).dataType = kernel["ProblemType"]["BiasDataTypeList"][0]
             module.add(self.readVectorToLDS(vectorDataTypes, kernel, 1, offsetVgpr, tmpVgprRes, factorDims[d]))
             if len(factorDims) == 2:
               if d == 0:
@@ -21673,7 +21673,7 @@ class KernelWriterAssembly(KernelWriter):
               #module.add(SCmpKLGU32(sgpr("BiasType"), typeValue, "BiasType != %u"%typeValue))
               module.add(self.getSCMPKInstruction("LGU32", "BiasType", typeValue, comment="BiasType != %u"%typeValue))
               module.add(SCBranchSCC1(label.getLabelName(), "Branch if true"))
-              vectorDataTypes.bias(d).dataType = kernel["ProblemType"]["BiasDataTypeList"][i]
+              vectorDataTypes.bias(factorDims[d]).dataType = kernel["ProblemType"]["BiasDataTypeList"][i]
               module.add(self.readVectorToLDS(vectorDataTypes, kernel, 1, offsetVgpr, tmpVgprRes, factorDims[d]))
               module.add(SBranch(labelName=loadBiasEndLabel.getLabelName(), comment="Branch to load bias end"))
             if d == len(factorDims) -1:
