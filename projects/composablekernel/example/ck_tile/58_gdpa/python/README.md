@@ -39,7 +39,7 @@ out = gdpa_infer(q, k, v, cu_seqlens_q=None, cu_seqlens_k=None, max_seqlen_q=Non
                  max_seqlen_k=None, scale=1.0, activation="fast_gelu", out=None)
 ```
 
-Every function also takes the fused norms (up to twelve query heads; see the example's README):
+Every function also takes the fused norms (up to 48 query heads; see the example's README):
 
 ```python
 # q' = layer_norm(q) * layernorm_weight + layernorm_bias                  (fused_layernorm)

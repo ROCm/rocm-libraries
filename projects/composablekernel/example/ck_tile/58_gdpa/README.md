@@ -26,7 +26,12 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
 
 - gfx1250 (gfx125x targets only; on other targets the directory builds nothing);
 - fp16 and bf16, head dim 128 for Q, K and V;
-- no mask, bias, dropout or LSE;
+- a mask given by window bounds (`gdpa_fwd_args::window_left` / `window_right` /
+  `window_bottom_right`: causal, sliding windows) and a scale past the activation
+  (`out_scale`); no bias, dropout or LSE;
+- group mode: several batches on one set of keys (`kv_batch_ptr`), one batch of queries for
+  every batch of keys (`broadcast_q`), the output's batches where `seqstart_o_ptr` says,
+  (start, end) offsets (`seqstart_pairs`); a batch's queries past `max_seqlen_q` are left out;
 - batch mode (equal lengths) and group mode (per-batch lengths, packed rows);
 - MHA, and GQA/MQA (`nhead_q` a multiple of `nhead_k`);
 - layout `[rows, nhead, 128]` with rows of a head `stride` elements apart. O has to suit the
@@ -67,7 +72,7 @@ head, and between two tiles the teams exchange their heads' row sums through LDS
 heads than teams, a team without one runs the workgroup's first head once more and its sums
 are left out of the norms.
 
-More than three query heads (up to twelve) take a workgroup per three heads, launched as a
+More than three query heads (up to 48) take a workgroup per three heads, launched as a
 cluster: past its teams' exchange each workgroup writes its rows' sums to
 `gdpa_fwd_args::norm_scratch_ptr`, the cluster meets at its barrier, and every workgroup reads
 the others'. The caller provides that scratch, `gdpa_fwd_norm_scratch_floats()` floats whose

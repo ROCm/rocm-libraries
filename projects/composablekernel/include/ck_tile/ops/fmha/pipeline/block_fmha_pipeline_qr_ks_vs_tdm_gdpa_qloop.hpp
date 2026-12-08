@@ -239,7 +239,16 @@ struct QrTdmGdpaRowNormArgs
     // group: this workgroup; heads_share: its heads over the row's; inv_row_heads: 1 / the
     // row's heads.
     // this wave's head's activation, an AttentionActivationId (3: fast_gelu)
-    int32_t activation            = 3;
+    int32_t activation = 3;
+    // P = act(scale_s S) * out_scale
+    float out_scale = 1.f;
+    // A mask: query i of a batch takes its keys j with
+    //   i + window_shift - window_left <= j <= i + window_shift + window_right,
+    // a bound below 0 being none (both: every key). window_shift 0 aligns the windows at the
+    // batch's first query and key, seqlen_k - seqlen_q at its last (causal: right 0, no left).
+    int32_t window_left           = -1;
+    int32_t window_right          = -1;
+    int32_t window_shift          = 0;
     bool clustered                = false;
     float* exchange               = nullptr;
     index_t exchange_stride       = 0;
@@ -670,8 +679,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     {
         return i_group + 1 < c.groups ? static_cast<float>(kTeams) : c.last_group_heads;
     }
-    // the most workgroups a cluster has (FmhaFwdKernel::kHeadGroupsMax): every wave reads that
-    // many slots at once
+    // the workgroups whose slots a wave reads at once: a cluster's first ones, then the rest
+    // as many at a time (a cluster has up to FmhaFwdKernel::kHeadGroupsMax)
     static constexpr index_t kClusterGroupsMax = 4;
     // `mean` and `css` of this workgroup's heads of the rows (ExchangeRowMoments) become the
     // row's over the cluster's every head, as ExchangeRowMoments combines the teams': the
@@ -716,6 +725,34 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 means[i_group],
                 csss[i_group]);
         });
+        // (the workgroups past the first ones)
+        for(index_t g0 = kClusterGroupsMax; g0 < c.groups; g0 += kClusterGroupsMax)
+        {
+            static_for<0, kClusterGroupsMax, 1>{}([&](auto i) {
+                auto mean_slot = ClusterSlot(c, g0 + i, 0, mean);
+                auto css_slot  = ClusterSlot(c, g0 + i, 1, css);
+                means[i]       = load_tile(mean_slot);
+                csss[i]        = load_tile(css_slot);
+            });
+            static_for<0, kClusterGroupsMax, 1>{}([&](auto i) {
+                const bool counts = g0 + i < c.groups;
+                const float heads = counts ? ClusterGroupHeads(c, g0 + i) : 0.f;
+                const float one   = counts ? 1.f : 0.f;
+                tile_elementwise_inout(
+                    [&](auto& a, auto& b, auto& cs, const auto& m, const auto& mg, const auto& cg) {
+                        const auto d = (mg - m) * heads;
+                        a += d;
+                        b += d * (mg - m);
+                        cs += cg * one;
+                    },
+                    sum_d,
+                    sum_d2,
+                    css,
+                    mean,
+                    means[i],
+                    csss[i]);
+            });
+        }
         tile_elementwise_inout(
             [&](auto& m, auto& cs, const auto& a, const auto& b) {
                 m += a * c.inv_row_heads;
@@ -745,6 +782,18 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             tile_elementwise_inout(
                 [&](auto& a, const auto& b) { a += b * one; }, sum, sums[i_group]);
         });
+        // (the workgroups past the first ones)
+        for(index_t g0 = kClusterGroupsMax; g0 < c.groups; g0 += kClusterGroupsMax)
+        {
+            static_for<0, kClusterGroupsMax, 1>{}([&](auto i) {
+                auto slot = ClusterSlot(c, g0 + i, 2, sum);
+                sums[i]   = load_tile(slot);
+            });
+            static_for<0, kClusterGroupsMax, 1>{}([&](auto i) {
+                const float one = g0 + i < c.groups ? 1.f : 0.f;
+                tile_elementwise_inout([&](auto& a, const auto& b) { a += b * one; }, sum, sums[i]);
+            });
+        }
         tile_elementwise_inout([&](auto& a) { a *= c.heads_share; }, sum);
     }
 
@@ -1746,8 +1795,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 return attention_activation_out_factor<Base::Activation>(scale_s);
             else
                 return attention_activation_selected_factor(norm.activation, scale_s);
-        }();
+        }() * norm.out_scale;
         const bool act_on_o = act_o_factor != 0.f;
+        // (out_scale where O takes no factor: on P)
+        const bool out_scale_on_p = !act_on_o && norm.out_scale != 1.f;
         // ... and whose tiles keep their Q for O's residual (kQKept)
         constexpr bool kept = detail::qr_tdm_gdpa_q_kept<Policy>::value;
         // query tile i_q of this team, of the workgroup's
@@ -1847,7 +1898,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // (prefetch: the trip reads the next trip's first K slice under its PV gemm. A head a
         // team keeps no K slice across a tile's end, where the registers are short: it reads
         // a tile's first one before the tile's trips.)
-        const auto trip = [&](bool prefetch = true) {
+        // (the mask: the query tile of the trip, of this team's)
+        index_t window_q = 0;
+        const auto trip  = [&](bool prefetch = true) {
             // S = Q K^T: the first slice already in registers
             clear_tile(s_acc);
             static_for<0, k0_loops, 1>{}([&](auto i_k0) {
@@ -1863,9 +1916,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                        k_tiles[i_k0]);
             });
             PingPong::template SchedReadsAheadOfWmma<Gemm0T::MIterPerWarp,
-                                                     Gemm0T::MIterPerWarp * Gemm0T::NIterPerWarp *
-                                                         k0_loops,
-                                                     kQkReadAheadWmma>();
+                                                      Gemm0T::MIterPerWarp * Gemm0T::NIterPerWarp *
+                                                          k0_loops,
+                                                      kQkReadAheadWmma>();
             move_tile_window(k_lds_read_window, {0, -kK0 * (k0_loops - 1)});
 
             const index_t k_start = i_k * kN0;
@@ -1875,6 +1928,20 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     s_acc, type_convert<SaccDataType>(Base::kMaskedScore), [&](auto tile_idx) {
                         return mask.IsOutOfBound(q_origin.at(I0) + tile_idx.at(I0),
                                                  k_start + tile_idx.at(I1));
+                    });
+            }
+
+            // the mask: the keys out of a query's window at a score of 0, as the keys past the end
+            if(norm.window_left >= 0 || norm.window_right >= 0)
+            {
+                const index_t row0 =
+                    q_origin.at(I0) + (first_q_tile + window_q) * kM0 + norm.window_shift;
+                const index_t lo = norm.window_left >= 0 ? -norm.window_left : -0x40000000;
+                const index_t hi = norm.window_right >= 0 ? norm.window_right : 0x40000000;
+                set_tile_if(
+                    s_acc, type_convert<SaccDataType>(Base::kMaskedScore), [&](auto tile_idx) {
+                        const index_t d = k_start + tile_idx.at(I1) - (row0 + tile_idx.at(I0));
+                        return d < lo || d > hi;
                     });
             }
 
@@ -1893,6 +1960,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             else
                 attention_activation_x2<Base::Activation, kActFactorOnO>(
                     s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
+            if(out_scale_on_p)
+                tile_elementwise_inout([&](auto& p) { p *= norm.out_scale; }, p_compute);
             auto p_tile = Base::template RepackPForGemm1<remove_cvref_t<decltype(gemm_1)>>(
                 cast_tile<typename Base::PDataType>(p_compute));
 
@@ -1918,9 +1987,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             });
             move_tile_window(v_lds_read_window, PingPong::VSeqOffset(-kK1 * (k1_loops - 1)));
             PingPong::template SchedReadsAheadOfWmma<Gemm1T::MIterPerWarp,
-                                                     Gemm1T::MIterPerWarp * Gemm1T::NIterPerWarp *
-                                                         k1_loops,
-                                                     kPvReadAheadWmma>();
+                                                      Gemm1T::MIterPerWarp * Gemm1T::NIterPerWarp *
+                                                          k1_loops,
+                                                      kPvReadAheadWmma>();
             if constexpr(kResident)
             {
                 // (streaming: the caller rotates its buffers)
@@ -2068,6 +2137,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
+                    window_q        = i_q;
                     const bool next = i_q + 1 < num_q_tiles;
                     // (the tile's first K slice)
                     if(nk > 0)
@@ -2135,6 +2205,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     MegaBeginOverQ(o_acc, q_tile, x_region(0), arena, team, 0, o_factor, norm);
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
+                        window_q        = i_q;
                         const bool next = i_q + 1 < num_q_tiles;
                         // (a pass even without keys: the next Q's issue)
                         i_k = 0;
@@ -2214,6 +2285,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
+                    window_q        = i_q;
                     const bool next = i_q + 1 < num_q_tiles;
                     // (the tile's first K slice: its tile landed by the last head)
                     if(nk > 0)
@@ -2310,7 +2382,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             prefetch_k(k_buf0);
                             for(index_t t = 0; t < tiles; ++t)
                             {
-                                i_k = t0 + t;
+                                i_k      = t0 + t;
+                                window_q = i_q;
                                 trip();
                             }
                         }
@@ -2398,6 +2471,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     issue_q();
             }
 
+            window_q = i_q;
             trip();
 
             if(i_k + 1 == nk)

@@ -101,8 +101,11 @@ def _gdpa_varlen_fwd(
     activation,
     out,
     norms=_NO_NORMS,
+    maps=(),
 ):
-    """The GDPA binding call; out: None, or the output tensor the kernel writes."""
+    """The GDPA binding call; out: None, or the output tensor the kernel writes. maps: the
+    batches' rows (ad_to_request_offset, output_offset, broadcast_q, use_start_end_offsets,
+    total_num_objects), or none of them."""
     q, k, v = [maybe_contiguous(x) for x in (q, k, v)]
     return gdpa_gpu.varlen_fwd(
         q,
@@ -116,6 +119,7 @@ def _gdpa_varlen_fwd(
         activation,
         out,
         *norms,
+        *maps,
     )
 
 
@@ -237,6 +241,23 @@ def _gdpa_activation(activation, ensemble_activation_list, nheads):
     return ",".join(names + [activation] * (nheads - len(names)))
 
 
+def _gdpa_window(window_size, causal):
+    """(window_left, window_right, window_bottom_right) of the binding: bounds below 0 are none."""
+    if causal:
+        if window_size is None:
+            window_size = (None, 0)
+        elif isinstance(window_size, int):
+            raise ValueError("causal takes a (left, right) window_size, or none")
+        else:
+            window_size = (window_size[0], 0)
+    if window_size is None:
+        return (-1, -1, False)
+    if isinstance(window_size, int):
+        return (window_size, window_size, False)
+    left, right = window_size
+    return (-1 if left is None else int(left), -1 if right is None else int(right), True)
+
+
 def _gdpa_check(name, q, k, v, activation, norm_tensors=()):
     if activation == "softmax":
         raise ValueError(
@@ -266,6 +287,14 @@ def gdpa_varlen_func(
     rms_norm_eps=1e-5,
     layernorm_eps=1e-5,
     ensemble_activation_list=None,
+    ad_to_request_offset=None,
+    output_offset=None,
+    broadcast_q=False,
+    use_start_end_offsets=False,
+    total_num_objects=None,
+    out_scale=1.0,
+    window_size=None,
+    causal=False,
 ):
     """Generalized dot-product attention over jagged batches (group mode), forward only
     (gfx1250); the GDPA counterpart of ck_tile_fmha's
@@ -277,12 +306,15 @@ def gdpa_varlen_func(
     heads an activation each (ids into GDPA_ACTIVATIONS, or names). P is rounded to q's
     dtype before the second gemm.
 
+    Fused inputs: with k and v None, q is [total, nheads, 3 d], a row's q, k and v one after
+    another; with v None, k is [total_k, nheads_k, 2 d], k then v.
+
     q: [total_q, nheads, d], k/v: [total_k, nheads_k, d] (nheads % nheads_k == 0),
     cu_seqlens_q/k: GPU int32 [batch + 1]. FP16/BF16, d 128 (the only head dim with
     kernels). No gradient: inputs that need one raise. Arguments no kernel of this build
     serves raise NotImplementedError.
 
-    Fused norms (up to twelve query heads): with ``fused_rms_norm`` the kernel also normalizes each
+    Fused norms (up to 48 query heads): with ``fused_rms_norm`` the kernel also normalizes each
     query row over all its heads (nheads * d values),
 
         q' = layer_norm(q) * layernorm_weight + layernorm_bias    (fused_layernorm)
@@ -293,8 +325,33 @@ def gdpa_varlen_func(
     all of q's dtype; None leaves them out.
 
     max_seqlen_k bounds the batches' keys. The fused norms on up to 128 keys keep to it: of a
-    batch with more keys than it says, the keys past them are left out.
+    batch with more keys than it says, the keys past them are left out. A batch's queries past
+    max_seqlen_q are left out.
+
+    out_scale: a scale past the activation, P = act(scale * q k^T) * out_scale (eager only).
+    window_size, causal: a mask (eager only). An int w: query i of a batch takes its keys j
+    with |i - j| <= w. A pair (left, right), None being no bound: the keys
+    i + s - left <= j <= i + s + right, s = len_k - len_q (the windows aligned at the batch's
+    last query and key). causal: (None, 0).
+
+    Which rows a batch takes (int32 tensors on the device; eager only):
+    ad_to_request_offset [batch]: batch b's keys are key batch ad_to_request_offset[b]'s
+    (cu_seqlens_k then has the key batches), so several batches share one set of keys.
+    broadcast_q: the queries are one batch, taken by every batch of keys; the output is
+    [batch * len_q, nheads, d], batch b's rows from output_offset[b] (default b * len_q).
+    output_offset [batch]: batch b's first row of the output.
+    use_start_end_offsets: cu_seqlens_q/k hold a (start, end) pair a batch, so the batches'
+    rows may overlap; the output then has total_num_objects rows.
     """
+    # fused inputs: k (and v) None, q's last dim holding them one after another
+    if k is None:
+        if v is not None:
+            raise ValueError("gdpa_varlen_func: v comes with k")
+        d = q.shape[-1] // 3
+        q, k, v = q[..., :d], q[..., d : 2 * d], q[..., 2 * d : 3 * d]
+    elif v is None:
+        d = k.shape[-1] // 2
+        k, v = k[..., :d], k[..., d : 2 * d]
     activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[1])
     _gdpa_check(
         "gdpa_varlen_func",
@@ -304,6 +361,47 @@ def gdpa_varlen_func(
         activation,
         (rms_norm_weight, layernorm_weight, layernorm_bias, residual),
     )
+    if (
+        ad_to_request_offset is not None
+        or output_offset is not None
+        or broadcast_q
+        or use_start_end_offsets
+        or out_scale != 1.0
+        or window_size is not None
+        or causal
+    ):
+        return _gdpa_varlen_fwd(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            float(scale),
+            activation,
+            None,
+            (
+                fused_rms_norm,
+                fused_q_residual_add,
+                fused_layernorm,
+                rms_norm_weight,
+                layernorm_weight,
+                layernorm_bias,
+                residual,
+                float(rms_norm_eps),
+                float(layernorm_eps),
+            ),
+            (
+                ad_to_request_offset,
+                output_offset,
+                bool(broadcast_q),
+                bool(use_start_end_offsets),
+                -1 if total_num_objects is None else int(total_num_objects),
+                float(out_scale),
+                *_gdpa_window(window_size, causal),
+            ),
+        )
     return _wrapped_gdpa_varlen_forward(
         q,
         k,

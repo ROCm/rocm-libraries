@@ -40,6 +40,18 @@ at::Tensor varlen_fwd(const at::Tensor& q,            // total_q x num_heads x h
                       std::optional<at::Tensor> layernorm_bias,
                       std::optional<at::Tensor> residual,
                       float rms_norm_eps,
-                      float layernorm_eps);
+                      float layernorm_eps,
+                      // which rows a batch's queries, keys and output are (gdpa_fwd_args)
+                      std::optional<at::Tensor> ad_to_request_offset = std::nullopt,
+                      std::optional<at::Tensor> output_offset        = std::nullopt,
+                      bool broadcast_q                               = false,
+                      bool use_start_end_offsets                     = false,
+                      int total_num_objects                          = -1,
+                      // P = act(scale * S) * out_scale
+                      float out_scale = 1.f,
+                      // the mask (gdpa_fwd_args): bounds below 0 are none
+                      int window_left          = -1,
+                      int window_right         = -1,
+                      bool window_bottom_right = false);
 
 } // namespace ck_tile::gdpa::torch_api

@@ -30,6 +30,10 @@ int main(int argc, char* argv[])
                 "activation, P = act(S): fast_gelu, raw, gelu, gelu_approx, leaky_relu, relu, "
                 "fast_gelu_bf16, silu, fast_silu, hardswish, relu_square")
         .insert("act_heads", "", "an activation a query head: \"-act_heads=relu,silu,...\"")
+        .insert("out_scale", "1", "P = act(S) * out_scale")
+        .insert("window_left", "-1", "mask: the keys from i + shift - window_left (-1: no bound)")
+        .insert("window_right", "-1", "mask: the keys to i + shift + window_right (-1: no bound)")
+        .insert("window_br", "0", "mask: 1: shift = seqlen_k - seqlen_q (0: shift 0)")
         .insert("rms_norm", "0", "1: O = RMSNorm(O) over a query row's every head (mega kernel)")
         .insert("q_residual", "0", "1: O + Q before the RMS norm (with -rms_norm=1)")
         .insert("layernorm", "0", "1: Q = LayerNorm(Q) over a row's heads (with -rms_norm=1)")
@@ -66,12 +70,16 @@ int main(int argc, char* argv[])
             at = comma + 1;
         }
     }
-    problem.rms_norm      = arg_parser.get_bool("rms_norm");
-    problem.q_residual    = arg_parser.get_bool("q_residual");
-    problem.layernorm     = arg_parser.get_bool("layernorm");
-    problem.norm_weights  = arg_parser.get_bool("norm_weights");
-    problem.norm_residual = arg_parser.get_int("norm_residual");
-    problem.norm_eps      = arg_parser.get_float("norm_eps");
+    problem.out_scale           = arg_parser.get_float("out_scale");
+    problem.window_left         = arg_parser.get_int("window_left");
+    problem.window_right        = arg_parser.get_int("window_right");
+    problem.window_bottom_right = arg_parser.get_bool("window_br");
+    problem.rms_norm            = arg_parser.get_bool("rms_norm");
+    problem.q_residual          = arg_parser.get_bool("q_residual");
+    problem.layernorm           = arg_parser.get_bool("layernorm");
+    problem.norm_weights        = arg_parser.get_bool("norm_weights");
+    problem.norm_residual       = arg_parser.get_int("norm_residual");
+    problem.norm_eps            = arg_parser.get_float("norm_eps");
 
     gdpa_fwd_run_config config;
     config.verify      = arg_parser.get_int("v");

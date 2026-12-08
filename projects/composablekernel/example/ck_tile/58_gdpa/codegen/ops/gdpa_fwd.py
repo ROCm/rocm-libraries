@@ -58,9 +58,9 @@ GFX125_GDPA_O_LAYOUT = (
 # instances stream longer batches' keys through the same LDS. The kAffine instances take the
 # norms' arguments: weights, bias and the residual past the RMS norm.
 GFX125_GDPA_MEGA_OCCUPANCY = 1
-# (three heads a workgroup; more are a cluster of up to four workgroups, which exchange their
+# (three heads a workgroup; more are a cluster of up to sixteen workgroups, which exchange their
 # rows' sums through norm_scratch_ptr)
-GFX125_GDPA_MEGA_HEADS = 12
+GFX125_GDPA_MEGA_HEADS = 48
 GFX125_GDPA_MEGA_GROUP_HEADS = 3
 GFX125_GDPA_MEGA_STAGED_KEYS = 128
 GFX125_GDPA_MEGA = (

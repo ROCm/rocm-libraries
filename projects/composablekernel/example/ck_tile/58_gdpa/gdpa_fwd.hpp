@@ -133,6 +133,30 @@ struct gdpa_fwd_args
     // device array of nhead_q int32), which takes its place.
     int32_t activation_id              = 3;
     const int32_t* head_activation_ptr = nullptr;
+    // P = act(scale_s * S) * out_scale: a scale past the activation
+    float out_scale = 1.f;
+    // A mask: query i of a batch takes its keys j with
+    //   i + shift - window_left <= j <= i + shift + window_right,
+    // a bound below 0 being none (both: every key); shift 0, or with window_bottom_right the
+    // batch's seqlen_k - seqlen_q (the windows aligned at the batch's last query and key).
+    // Causal attention is window_right 0 with no left bound.
+    int32_t window_left      = -1;
+    int32_t window_right     = -1;
+    bool window_bottom_right = false;
+
+    // Group mode, which rows a batch's queries, keys and output are (device arrays of int32):
+    // - seqstart_pairs: seqstart_q_ptr / seqstart_k_ptr hold a (start, end) pair a batch
+    //   (2 * batch values) instead of batch + 1 starts: the batches' rows may overlap;
+    // - kv_batch_ptr [batch]: batch b's keys are key batch kv_batch_ptr[b]'s, so several
+    //   batches share one set of keys (seqstart_k_ptr then has the key batches);
+    // - broadcast_q: every batch's queries are batch 0's (seqstart_q_ptr has that one batch);
+    // - seqstart_o_ptr [batch]: batch b's first row of O (null: its queries' first row; needed
+    //   with broadcast_q).
+    // A batch's queries past max_seqlen_q are left out.
+    const int32_t* kv_batch_ptr   = nullptr;
+    const int32_t* seqstart_o_ptr = nullptr;
+    bool seqstart_pairs           = false;
+    bool broadcast_q              = false;
 
     // The fused norms on more than three query heads: scratch memory of
     // gdpa_fwd_norm_scratch_floats() floats, whatever its contents (the workgroups of a row's
@@ -286,6 +310,18 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
     {
         kargs.activation          = args.activation_id;
         kargs.head_activation_ptr = args.head_activation_ptr;
+        kargs.out_scale           = args.out_scale;
+        kargs.window_left         = args.window_left;
+        kargs.window_right        = args.window_right;
+        kargs.window_bottom_right = args.window_bottom_right;
+        if constexpr(Kernel::kIsGroupMode)
+        {
+            kargs.kv_batch_ptr   = args.kv_batch_ptr;
+            kargs.seqstart_o_ptr = args.seqstart_o_ptr;
+            kargs.seqstart_pairs = args.seqstart_pairs;
+            kargs.broadcast_q    = args.broadcast_q;
+            kargs.max_seqlen_q   = args.max_seqlen_q;
+        }
     }
     if constexpr(Kernel::kHasRowNormKargs)
     {

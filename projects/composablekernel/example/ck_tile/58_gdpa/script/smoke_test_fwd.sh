@@ -58,6 +58,15 @@ for prec in $PRECS; do
         done
         run -prec=$prec -mode=$mode -b=40 -h=8 -h_k=2 -s=300 -s_k=300 -rms_norm=1 -layernorm=1 \
             -norm_weights=1 -norm_residual=2
+        # the other activations (one a head too), a scale past them, and masks: causal and a
+        # window, on the plain kernel and under the fused norms
+        for act in "-act=relu" "-act=silu -out_scale=0.5" "-act_heads=gelu,hardswish,fast_gelu"; do
+            for mask in "" "-window_right=0 -window_br=1" "-window_left=20 -window_right=5"; do
+                run -prec=$prec -mode=$mode -b=3 -h=3 -s=300 -s_k=200 -scale=0.0625 $act $mask
+                run -prec=$prec -mode=$mode -b=3 -h=3 -s=300 -s_k=200 -scale=0.0625 $act $mask \
+                    -rms_norm=1 -q_residual=1 -layernorm=1
+            done
+        done
     done
 done
 # jagged batches (group mode), a batch without keys and one without queries

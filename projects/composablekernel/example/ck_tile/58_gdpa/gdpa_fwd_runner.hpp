@@ -34,6 +34,11 @@ struct gdpa_fwd_problem
     std::string activation = "fast_gelu";
     // an activation a query head (names; empty: `activation` for every head)
     std::vector<std::string> head_activations;
+    // P = act(scale S) * out_scale, and the mask (gdpa_fwd_args)
+    float out_scale          = 1.f;
+    int window_left          = -1;
+    int window_right         = -1;
+    bool window_bottom_right = false;
     // the fused norms (gdpa_fwd_traits), with weights (and a bias) or not, and a residual
     // past the RMS norm
     bool rms_norm     = false;
@@ -246,9 +251,13 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                                 : p.norm_residual == 1 ? residual_buf.GetDeviceBuffer()
                                                        : nullptr;
     // (the layer norm's eps twice the RMS norm's: one taken for the other shows)
-    args.rms_norm_eps  = p.norm_eps;
-    args.layernorm_eps = 2 * p.norm_eps;
-    args.activation_id = act_id;
+    args.rms_norm_eps        = p.norm_eps;
+    args.layernorm_eps       = 2 * p.norm_eps;
+    args.out_scale           = p.out_scale;
+    args.window_left         = p.window_left;
+    args.window_right        = p.window_right;
+    args.window_bottom_right = p.window_bottom_right;
+    args.activation_id       = act_id;
     args.head_activation_ptr =
         head_acts.empty() ? nullptr : static_cast<const int32_t*>(head_acts_buf.GetDeviceBuffer());
     // (the fused norms on more than three heads: the kernel's scratch)
@@ -323,7 +332,11 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                             d,
                             p.scale,
                             act_id,
-                            head_acts);
+                            head_acts,
+                            p.out_scale,
+                            p.window_left,
+                            p.window_right,
+                            p.window_bottom_right);
     if(p.rms_norm)
         ck_tile::reference_gdpa_rms_norm(ref.data(),
                                          p.q_residual ? q.data() : nullptr,

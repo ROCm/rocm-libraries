@@ -5,6 +5,7 @@
 #include "gdpa_fwd.hpp"
 
 #include <algorithm>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -39,11 +40,19 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                       std::optional<at::Tensor> layernorm_bias,
                       std::optional<at::Tensor> residual,
                       float rms_norm_eps,
-                      float layernorm_eps)
+                      float layernorm_eps,
+                      std::optional<at::Tensor> ad_to_request_offset,
+                      std::optional<at::Tensor> output_offset,
+                      bool broadcast_q,
+                      bool use_start_end_offsets,
+                      int total_num_objects,
+                      float out_scale,
+                      int window_left,
+                      int window_right,
+                      bool window_bottom_right)
 {
     // a name, or one a query head, comma-separated (ck_tile::AttentionActivationId's)
     std::vector<int32_t> activation_ids;
-    for(std::size_t at = 0; at <= activation.size();)
     {
         static const char* const names[] = {"raw",
                                             "gelu",
@@ -56,15 +65,18 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                                             "fast_silu",
                                             "hardswish",
                                             "relu_square"};
-        const std::size_t comma          = std::min(activation.find(',', at), activation.size());
-        const std::string name           = activation.substr(at, comma - at);
-        int32_t id                       = -1;
-        for(int32_t i = 0; i < ck_tile::kAttentionActivationIds; ++i)
-            if(name == names[i])
-                id = i;
-        TORCH_CHECK(id >= 0, "activation must be a GDPA activation, got ", name);
-        activation_ids.push_back(id);
-        at = comma + 1;
+        std::istringstream list(activation);
+        std::string name;
+        while(std::getline(list, name, ','))
+        {
+            int32_t id = -1;
+            for(int32_t i = 0; i < ck_tile::kAttentionActivationIds; ++i)
+                if(name == names[i])
+                    id = i;
+            TORCH_CHECK(id >= 0, "activation must be a GDPA activation, got ", name);
+            activation_ids.push_back(id);
+        }
+        TORCH_CHECK(!activation_ids.empty(), "activation must be a GDPA activation");
     }
     const auto q_dtype = q.scalar_type();
     TORCH_CHECK_NOT_IMPLEMENTED(q_dtype == at::ScalarType::Half ||
@@ -92,7 +104,20 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     TORCH_CHECK(cu_seqlens_q.is_contiguous() && cu_seqlens_k.is_contiguous(),
                 "cu_seqlens must be contiguous");
 
-    const int batch_size  = static_cast<int>(cu_seqlens_q.numel()) - 1;
+    // (the offsets: batch + 1 starts, or with use_start_end_offsets a (start, end) pair a batch;
+    // with broadcast_q the queries are one batch, taken by every key batch; with
+    // ad_to_request_offset the keys are batches of their own)
+    const auto batches_of = [&](const at::Tensor& offsets) {
+        const int n = static_cast<int>(offsets.numel());
+        return use_start_end_offsets ? n / 2 : n - 1;
+    };
+    TORCH_CHECK(!use_start_end_offsets ||
+                    (cu_seqlens_q.numel() % 2 == 0 && cu_seqlens_k.numel() % 2 == 0),
+                "use_start_end_offsets: a (start, end) pair a batch");
+    const int batch_size =
+        batches_of(broadcast_q && !ad_to_request_offset.has_value() ? cu_seqlens_k : cu_seqlens_q);
+    const bool mapped = ad_to_request_offset.has_value() || output_offset.has_value() ||
+                        broadcast_q || use_start_end_offsets;
     const int total_q     = static_cast<int>(q.size(0));
     const int total_k     = static_cast<int>(k.size(0));
     const int num_heads   = static_cast<int>(q.size(1));
@@ -103,8 +128,48 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                 "Number of heads in key/value must divide number of heads in query");
     CK_TILE_GDPA_CHECK_SHAPE(k, total_k, num_heads_k, head_size);
     CK_TILE_GDPA_CHECK_SHAPE(v, total_k, num_heads_k, head_size);
-    CK_TILE_GDPA_CHECK_SHAPE(cu_seqlens_q, batch_size + 1);
-    CK_TILE_GDPA_CHECK_SHAPE(cu_seqlens_k, batch_size + 1);
+    if(!mapped)
+    {
+        CK_TILE_GDPA_CHECK_SHAPE(cu_seqlens_q, batch_size + 1);
+        CK_TILE_GDPA_CHECK_SHAPE(cu_seqlens_k, batch_size + 1);
+    }
+    const auto check_batch_ints = [&](const std::optional<at::Tensor>& t, const char* name) {
+        if(!t.has_value())
+            return;
+        TORCH_CHECK(t->is_cuda() && t->device() == q.device() &&
+                        t->scalar_type() == at::ScalarType::Int && t->is_contiguous() &&
+                        t->numel() >= batch_size,
+                    name,
+                    " must be a contiguous int32 tensor of a value a batch on query's device");
+    };
+    check_batch_ints(ad_to_request_offset, "ad_to_request_offset");
+    check_batch_ints(output_offset, "output_offset");
+    TORCH_CHECK(ad_to_request_offset.has_value() || batches_of(cu_seqlens_k) == batch_size,
+                "key_offset must have the batches' keys");
+    TORCH_CHECK(!broadcast_q || batch_size <= 1 || output_offset.has_value() ||
+                    !ad_to_request_offset.has_value(),
+                "broadcast_q with ad_to_request_offset takes output_offset");
+    // the output's rows: the queries', or with broadcast_q the one batch's for every batch, or
+    // with use_start_end_offsets total_num_objects
+    int64_t out_rows = total_q;
+    at::Tensor broadcast_offsets;
+    if(broadcast_q)
+    {
+        const int len_q = cu_seqlens_q[1].item<int>() - cu_seqlens_q[0].item<int>();
+        out_rows        = int64_t{batch_size} * len_q;
+        if(!output_offset.has_value())
+        {
+            broadcast_offsets = at::arange(0, batch_size, at::TensorOptions().dtype(at::kInt))
+                                    .mul_(len_q)
+                                    .to(q.device());
+            output_offset = broadcast_offsets;
+        }
+    }
+    if(use_start_end_offsets)
+    {
+        TORCH_CHECK(total_num_objects >= 0, "use_start_end_offsets takes total_num_objects");
+        out_rows = total_num_objects;
+    }
 
     at::Tensor out;
     if(out_.has_value())
@@ -113,11 +178,11 @@ at::Tensor varlen_fwd(const at::Tensor& q,
         TORCH_CHECK(out.scalar_type() == q_dtype, "Output has an incorrect dtype");
         TORCH_CHECK(out.device() == q.device(), "Output must be on the same device as query");
         TORCH_CHECK(out.stride(-1) == 1, "Output tensor must have contiguous last dimension");
-        CK_TILE_GDPA_CHECK_SHAPE(out, total_q, num_heads, head_size);
+        CK_TILE_GDPA_CHECK_SHAPE(out, out_rows, num_heads, head_size);
     }
     else
     {
-        out = torch::empty({total_q, num_heads, head_size}, q.options());
+        out = torch::empty({out_rows, num_heads, head_size}, q.options());
     }
 
     // the fused norms' arguments: a value a column of a row (num_heads * head_size), the
@@ -206,6 +271,16 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     args.norm_residual_ptr    = data_ptr(residual);
     args.rms_norm_eps         = rms_norm_eps;
     args.layernorm_eps        = layernorm_eps;
+    if(ad_to_request_offset.has_value())
+        args.kv_batch_ptr = static_cast<const int32_t*>(ad_to_request_offset->data_ptr());
+    if(output_offset.has_value())
+        args.seqstart_o_ptr = static_cast<const int32_t*>(output_offset->data_ptr());
+    args.out_scale           = out_scale;
+    args.window_left         = window_left;
+    args.window_right        = window_right;
+    args.window_bottom_right = window_bottom_right;
+    args.seqstart_pairs      = use_start_end_offsets;
+    args.broadcast_q         = broadcast_q;
     // (an activation a head: the kernel reads them from the device)
     at::Tensor head_activations;
     args.activation_id = activation_ids[0];
@@ -219,7 +294,8 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     at::Tensor norm_scratch;
     if(fused_rms_norm)
     {
-        const auto floats = gdpa_fwd_norm_scratch_floats(num_heads, total_q);
+        const auto floats =
+            gdpa_fwd_norm_scratch_floats(num_heads, static_cast<std::size_t>(out_rows));
         if(floats > 0)
         {
             norm_scratch =

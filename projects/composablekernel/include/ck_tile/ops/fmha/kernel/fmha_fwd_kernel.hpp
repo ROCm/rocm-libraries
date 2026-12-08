@@ -673,10 +673,31 @@ struct FmhaFwdKernel
     // GDPA with its activation picked at run time (a pipeline's kSelectableActivation): an
     // AttentionActivationId, and optionally one a query head (num_head_q of them), which then
     // takes its place.
+    // ... and, in group mode, which rows a batch's queries, keys and output are:
+    // - seqstart_pairs: seqstart_q_ptr / seqstart_k_ptr hold a (start, end) pair a batch
+    //   instead of batch + 1 starts, so the batches' rows may overlap or leave gaps;
+    // - kv_batch_ptr: batch b's keys are those of key batch kv_batch_ptr[b] (several batches
+    //   on one set of keys);
+    // - broadcast_q: every batch's queries are batch 0's;
+    // - seqstart_o_ptr: batch b's first row of O (null: its queries' first row);
+    // - max_seqlen_q: a batch's queries past it are left out (0: none are).
     struct FmhaFwdActivationKargs
     {
         int32_t activation                 = 3;
         const int32_t* head_activation_ptr = nullptr;
+        const int32_t* kv_batch_ptr        = nullptr;
+        const int32_t* seqstart_o_ptr      = nullptr;
+        bool seqstart_pairs                = false;
+        bool broadcast_q                   = false;
+        int32_t max_seqlen_q               = 0;
+        // P = act(scale_s S) * out_scale
+        float out_scale = 1.f;
+        // a mask: query i of a batch takes its keys j with
+        // i + shift - window_left <= j <= i + shift + window_right, a bound below 0 being none;
+        // shift 0, or with window_bottom_right the batch's seqlen_k - seqlen_q
+        int32_t window_left      = -1;
+        int32_t window_right     = -1;
+        bool window_bottom_right = false;
     };
     static constexpr bool kHasActivationKargs = detail::selectable_activation_v<FmhaPipeline>;
 
@@ -2095,6 +2116,13 @@ struct FmhaFwdKernel
     {
         typename FmhaPipeline::NormArgs norm{};
         if constexpr(kHasActivationKargs)
+        {
+            norm.out_scale    = kargs.out_scale;
+            norm.window_left  = kargs.window_left;
+            norm.window_right = kargs.window_right;
+            norm.window_shift = kargs.window_bottom_right ? kargs.seqlen_k - kargs.seqlen_q : 0;
+        }
+        if constexpr(kHasActivationKargs)
             norm.activation = kargs.head_activation_ptr != nullptr
                                   ? kargs.head_activation_ptr[i_nhead]
                                   : kargs.activation;
@@ -2156,7 +2184,7 @@ struct FmhaFwdKernel
     // A head a team (is_head_teams_v): the workgroups a query tile's nhead heads take, kTeams
     // heads each. More than one are launched as a cluster along grid x (the caller's part:
     // make_kernel_in_clusters with HeadGroups workgroups a cluster), kHeadGroupsMax at most.
-    static constexpr ck_tile::index_t kHeadGroupsMax   = 4;
+    static constexpr ck_tile::index_t kHeadGroupsMax   = 16;
     static constexpr ck_tile::index_t kHeadGroupFloats = 3;
     CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t HeadGroups(ck_tile::index_t nhead)
     {
@@ -3562,6 +3590,8 @@ struct FmhaFwdKernel
             long_index_t batch_offset_bias = 0;
             long_index_t batch_offset_lse  = 0;
             long_index_t batch_offset_o    = 0;
+            // (the batch's first row among O's rows: the GDPA norms' scratch)
+            [[maybe_unused]] long_index_t row_base = 0;
             // (qr_tdm_pingpong's dropout)
             [[maybe_unused]] long_index_t batch_offset_randval = 0;
             // index_t kv_l2p_offset =
@@ -3572,8 +3602,28 @@ struct FmhaFwdKernel
             {
                 // get starting offset for each batch - use seqstart_q_ptr/seqstart_k_ptr for
                 // physical starts
-                const long_index_t query_start = kargs.seqstart_q_ptr[i_batch];
-                const long_index_t key_start   = kargs.seqstart_k_ptr[i_batch];
+                // (GDPA: the batch's rows as FmhaFwdActivationKargs maps them)
+                long_index_t query_start                 = kargs.seqstart_q_ptr[i_batch];
+                long_index_t key_start                   = kargs.seqstart_k_ptr[i_batch];
+                long_index_t out_start                   = query_start;
+                [[maybe_unused]] index_t mapped_seqlen_q = 0;
+                [[maybe_unused]] index_t mapped_seqlen_k = 0;
+                if constexpr(kHasActivationKargs)
+                {
+                    const index_t step    = kargs.seqstart_pairs ? 2 : 1;
+                    const index_t q_batch = kargs.broadcast_q ? 0 : i_batch;
+                    const index_t k_batch =
+                        kargs.kv_batch_ptr != nullptr ? kargs.kv_batch_ptr[i_batch] : i_batch;
+                    query_start     = kargs.seqstart_q_ptr[q_batch * step];
+                    key_start       = kargs.seqstart_k_ptr[k_batch * step];
+                    mapped_seqlen_q = kargs.seqstart_q_ptr[q_batch * step + 1] - query_start;
+                    mapped_seqlen_k = kargs.seqstart_k_ptr[k_batch * step + 1] - key_start;
+                    if(kargs.max_seqlen_q > 0)
+                        mapped_seqlen_q = ck_tile::min(mapped_seqlen_q, kargs.max_seqlen_q);
+                    out_start = kargs.seqstart_o_ptr != nullptr ? kargs.seqstart_o_ptr[i_batch]
+                                                                : query_start;
+                }
+                row_base = out_start;
 
                 batch_offset_q = query_start * kargs.stride_q;
                 batch_offset_k = key_start * kargs.stride_k;
@@ -3593,12 +3643,14 @@ struct FmhaFwdKernel
 
                 // LSE layout is [nhead, total_seqlen] following the physical layout for Q/O
                 batch_offset_lse = query_start;
-                batch_offset_o   = query_start * kargs.stride_o;
+                batch_offset_o   = out_start * kargs.stride_o;
                 if constexpr(kHasDropout && kPipelineName == "qr_tdm_pingpong")
                     batch_offset_randval = query_start * kargs.stride_randval;
 
                 // get real # queries & # keys under group mode
-                if(kargs.seqlen_q_ptr != nullptr)
+                if constexpr(kHasActivationKargs)
+                    kargs.seqlen_q = mapped_seqlen_q;
+                else if(kargs.seqlen_q_ptr != nullptr)
                 {
                     kargs.seqlen_q = kargs.seqlen_q_ptr[i_batch];
                 }
@@ -3626,7 +3678,9 @@ struct FmhaFwdKernel
                     return;
                 }
 
-                if(kargs.seqlen_k_ptr != nullptr)
+                if constexpr(kHasActivationKargs)
+                    kargs.seqlen_k = mapped_seqlen_k;
+                else if(kargs.seqlen_k_ptr != nullptr)
                 {
                     kargs.seqlen_k = kargs.seqlen_k_ptr[i_batch];
                 }
@@ -4684,15 +4738,14 @@ struct FmhaFwdKernel
                             {0, i_n1});
                         FmhaPipeline::StoreOTile(o_dram_window, o_acc, o_lds, staged);
                     },
-                    RowNormArgs(kargs, i_nhead, o_ptr, i_m0, [&]() -> long_index_t {
-                        // (the batch's first row among O's rows: norm_scratch_ptr)
-                        if constexpr(!kHasRowNormKargs)
-                            return 0;
-                        else if constexpr(kIsGroupMode)
-                            return kargs.seqstart_q_ptr[i_batch];
-                        else
-                            return static_cast<long_index_t>(i_batch) * kargs.seqlen_q;
-                    }()));
+                    // (row_base: the batch's first row among O's rows, for norm_scratch_ptr)
+                    RowNormArgs(kargs,
+                                i_nhead,
+                                o_ptr,
+                                i_m0,
+                                kIsGroupMode
+                                    ? row_base
+                                    : static_cast<long_index_t>(i_batch) * kargs.seqlen_q));
                 return;
             }
 
