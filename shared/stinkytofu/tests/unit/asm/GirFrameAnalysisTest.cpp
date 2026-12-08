@@ -1759,6 +1759,149 @@ TEST(GirFrameAnalysisTest, PredecessorPromotionRerunsDownstreamCounterflow) {
 
 namespace {
 
+constexpr const char* kRingThreeLoopContract =
+    "gir-frame-contract\n"
+    "gen 0  ring=3 entry=0\n"
+    "incoming  dst=2 src=2 gen=0 value=1 relative=1\n";
+
+struct TripleBufferLoop {
+    BasicBlock* entry = nullptr;
+    BasicBlock* loop = nullptr;
+    StinkyInstruction* read = nullptr;
+    StinkyInstruction* topFence = nullptr;
+    StinkyInstruction* midFence = nullptr;
+};
+
+/// `s_cmp_eq_u32 s<sgpr>, <value>` and `s_cbranch_scc1 <target>`, closing `block`.
+void branchIfEqual(BasicBlock* block, int sgpr, int value, const char* target) {
+    AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
+    StinkyInstruction* compare =
+        builder.create(getMCIDByUOp(GFX::s_cmp_eq_u32, GfxArchID::Gfx1250));
+    compare->addSrcReg(StinkyRegister("s", sgpr, 1));
+    compare->addSrcReg(StinkyRegister(value));
+    compare->addDestReg(StinkyRegister::getSCCRegister());
+    StinkyInstruction* branch =
+        builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, GfxArchID::Gfx1250));
+    branch->addSrcReg(StinkyRegister(std::string(target)));
+    branch->addModifier<LabelData>(LabelData{target});
+}
+
+/// A PrefetchGlobalRead=2 prologue filling two of three buffers, then a loop that reads each
+/// buffer two trips after filling it. The prologue skips the second fill when the loop counter s9
+/// is 1; its two paths meet in `entry`, which sends a one-trip kernel past the loop when
+/// `entryTests` is 1. As in a kernel, an `entryTests` of s9 keeps the short trip out of the loop;
+/// a register of its own leaves that path open. With `twoWaves`, the buffers are shared by two
+/// waves and the loop has the legacy tdm3 shape: a fence, the first reads of the buffer, a fence,
+/// the fill, the rest of the reads of the same buffer.
+TripleBufferLoop buildTripleBufferLoop(Function& function, int entryTests, bool twoWaves = false) {
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    if (twoWaves) setFunctionNumWaves(function, 2);
+    BasicBlock* prologue = function.createBasicBlock("prologue");
+    BasicBlock* second = function.createBasicBlock("second");
+    BasicBlock* skip = function.createBasicBlock("skip");
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(prologue, second);
+    function.addEdge(prologue, skip);
+    function.addEdge(second, entry);
+    function.addEdge(skip, entry);
+    function.addEdge(entry, loop);
+    function.addEdge(entry, exit);
+    function.addEdge(loop, loop);
+    function.addEdge(loop, exit);
+
+    const auto slot = [twoWaves](bool isWrite, int gdelta) {
+        return GirAccessData{isWrite, 0, 3, 0, gdelta, -1, twoWaves};
+    };
+    createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 0, 8)
+        ->addModifier<GirActionData>(GirActionData{0, 0, GirActionKind::Tensor, {slot(true, 0)}});
+    branchIfEqual(prologue, 9, 1, "skip");
+    createTensorLoadInBlock(second, GfxArchID::Gfx1250, 16, 24)
+        ->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Tensor, {slot(true, 1)}});
+    branchIfEqual(entry, entryTests, 1, "exit");
+    AsmIRBuilder builder(*loop, GfxArchID::Gfx1250);
+    StinkyInstruction* topFence = twoWaves ? builder.createFence() : nullptr;
+    StinkyInstruction* read = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    read->addModifier<GirActionData>(GirActionData{2, 2, GirActionKind::Ds, {slot(false, 0)}});
+    StinkyInstruction* midFence = twoWaves ? builder.createFence() : nullptr;
+    createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 32, 40)
+        ->addModifier<GirActionData>(GirActionData{3, 2, GirActionKind::Tensor, {slot(true, 2)}});
+    if (twoWaves)
+        createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4, 24)
+            ->addModifier<GirActionData>(GirActionData{4, 2, GirActionKind::Ds, {slot(false, 0)}});
+    function.setStringMetaData(kGirFrameContractKey, kRingThreeLoopContract);
+    return {entry, loop, read, topFence, midFence};
+}
+
+/// The s_wait_tensorcnt counts in `block`, up to `before`.
+std::vector<int> tensorWaitsIn(BasicBlock* block, const StinkyInstruction* before = nullptr) {
+    std::vector<int> waits;
+    for (IRBase& node : *block) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst) continue;
+        if (inst == before) break;
+        if (const auto* wait = inst->getModifier<SWaitTensorCntData>())
+            waits.push_back(wait->tlcnt);
+    }
+    return waits;
+}
+
+}  // namespace
+
+/// A short trip skips the second fill, and the loop's guard repeats the test unchanged, so the
+/// short trip never reaches the loop: every path into it has both fills in flight, and the header
+/// waits only for the fill two trips back, as the back edge does.
+TEST(GirFrameAnalysisTest, LoopHeaderWaitsForOneFillWhenTheShortTripSkipsTheLoop) {
+    Function function("short_trip_skips_loop");
+    const TripleBufferLoop kernel = buildTripleBufferLoop(function, /*entryTests=*/9);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    EXPECT_EQ(tensorWaitsIn(kernel.entry), std::vector<int>{});
+    EXPECT_EQ(tensorWaitsIn(kernel.loop, kernel.read), (std::vector<int>{1}));
+}
+
+/// With two waves the reads wait at the fence before them, and the reads after the fill have a
+/// fence of their own in the middle of the trip. The header's 1 already retired the fill both
+/// halves read, so the middle fence keeps no tensor wait.
+TEST(GirFrameAnalysisTest, LoopHeaderWaitCoversTheFenceLaterInTheTrip) {
+    Function function("short_trip_skips_loop_two_fences");
+    const TripleBufferLoop kernel = buildTripleBufferLoop(function, /*entryTests=*/9, true);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    EXPECT_EQ(tensorWaitsIn(kernel.entry), std::vector<int>{});
+    EXPECT_EQ(tensorWaitsIn(kernel.loop, kernel.topFence), (std::vector<int>{1}));
+    EXPECT_EQ(tensorWaitsIn(kernel.loop, kernel.midFence), (std::vector<int>{1}));
+}
+
+/// A guard on a register of its own proves nothing about the prologue's test, so the short trip
+/// may enter the loop with the first fill alone in flight, and the header drains it.
+TEST(GirFrameAnalysisTest, LoopHeaderDrainsWhenTheShortTripMayEnterTheLoop) {
+    Function function("short_trip_may_enter_loop");
+    const TripleBufferLoop kernel = buildTripleBufferLoop(function, /*entryTests=*/5);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    EXPECT_EQ(tensorWaitsIn(kernel.entry), std::vector<int>{});
+    EXPECT_EQ(tensorWaitsIn(kernel.loop, kernel.read), (std::vector<int>{0}));
+}
+
+namespace {
+
 /// The hazards between two instructions, as kinds.  A WAW survives only when no read orders the
 /// write pair, so these four tests read the kind set directly rather than the fences it produces.
 std::multiset<GirHazardKind> hazardKindsBetween(AnalysisManager& analyses, Function& function,
