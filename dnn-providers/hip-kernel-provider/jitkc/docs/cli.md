@@ -132,7 +132,7 @@ never changes the code object, its key or a cache entry, and it is never assembl
 listing (block names, loop headers, `; Occupancy:`) from a second codegen run that starts from the same input as
 the code object's (the emitted module read again from the same bitcode, then the same pipeline), checked against
 the code object instruction for instruction (its first line says so). Should they ever differ, the `.s` is the
-code object disassembled, with its resource counts, kernel descriptor fields and metadata, and a first
+code object disassembled, with its resource counts, occupancy, kernel descriptor fields and metadata, and a first
 line naming the first difference. `JITKC_ISA_DISASSEMBLE=1` always gives the disassembly (every instruction with
 its address).
 

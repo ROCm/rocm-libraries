@@ -35,17 +35,27 @@ std::string disassemble(const std::vector<uint8_t>& codeObject,
 // resolved to instruction indices). Functions are the listing's "name:" ... ".Lfunc_end" bodies.
 std::vector<Function> listingFunctions(const std::string& listing);
 
+// What LLVM's occupancy reads from the compile that the code object does not record: the minimum of the
+// kernel's amdgpu-flat-work-group-size (0: its maximum) and the maximum of its amdgpu-waves-per-eu (0: none).
+struct LaunchBounds
+{
+    uint32_t flatWorkgroupMin = 0;
+    uint32_t wavesPerEu = 0;
+};
+
 // The ISA side output for a compile: `listing` (LLVM's assembly listing of a second codegen run, made from
-// the same input as the object's) is kept, with a first line
-// saying so, when its instructions are the code object's instruction for instruction; otherwise the text
-// is the code object's disassembly, with its resource metadata (metadataJson: amdhsa.kernels) and kernel
-// descriptor fields, and a first line naming the first difference. Either way it describes the code that
-// ships. JITKC_ISA_DISASSEMBLE=1 (a debug aid) always gives the disassembly. Empty string on success; on failure
+// the same input as the object's) is kept, with a first line saying so, when its instructions are the code
+// object's instruction for instruction; otherwise the text is the code object's disassembly, with its
+// resource metadata (metadataJson: amdhsa.kernels), its occupancy (computed from the metadata, the kernel
+// descriptor, jitkc's target table and `bounds`, as LLVM's listing reports it) and kernel descriptor fields,
+// and a first line naming the first difference. Either way it describes the code that ships.
+// JITKC_ISA_DISASSEMBLE=1 (a debug aid) always gives the disassembly. Empty string on success; on failure
 // `text` is unchanged.
 std::string sideOutput(const std::vector<uint8_t>& codeObject,
                        const std::string& triple,
                        const std::string& cpu,
                        const std::string& metadataJson,
+                       const LaunchBounds& bounds,
                        std::string& text);
 
 } // namespace jitkc::codegen::isa

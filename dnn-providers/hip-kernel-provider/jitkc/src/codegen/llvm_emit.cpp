@@ -2018,6 +2018,32 @@ std::string takeError(LLVMErrorRef err)
     return s;
 }
 
+// The kernel's amdgpu-flat-work-group-size minimum and amdgpu-waves-per-eu maximum, as Emitter sets them
+// (a jitkc.fn_attr of the same name last): occupancy facts the code object does not record.
+isa::LaunchBounds launchBounds(const Kernel& k)
+{
+    isa::LaunchBounds b;
+    const uint32_t wg = k.workgroupSize[0] * k.workgroupSize[1] * k.workgroupSize[2];
+    b.flatWorkgroupMin = (k.flatWorkgroupMin != 0u) ? std::min(k.flatWorkgroupMin, wg) : wg;
+    b.wavesPerEu = k.wavesPerEu;
+    const auto first = [](const std::string& v) -> uint32_t {
+        return static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+    };
+    for(const auto& [key, val] : k.fnAttrs)
+    {
+        const size_t comma = val.find(',');
+        if(key == "amdgpu-flat-work-group-size")
+        {
+            b.flatWorkgroupMin = first(val);
+        }
+        else if(key == "amdgpu-waves-per-eu")
+        {
+            b.wavesPerEu = (comma == std::string::npos) ? 0 : first(val.substr(comma + 1));
+        }
+    }
+    return b;
+}
+
 LLVMTargetMachineRef createTargetMachine(LLVMTargetRef target,
                                          const std::string& triple,
                                          const std::string& cpu,
@@ -2191,8 +2217,12 @@ std::string compile(const ir::Kernel& k, const Options& opts, Output& out)
         if(e = desc::parseTargetFeatures(opts.target, &cpu, nullptr); e.empty())
         {
             setPhase("ISA text");
-            e = isa::sideOutput(
-                out.codeObject, backend::targetTriple(cpu), cpu, out.metadataJson, out.isa);
+            e = isa::sideOutput(out.codeObject,
+                                backend::targetTriple(cpu),
+                                cpu,
+                                out.metadataJson,
+                                launchBounds(k),
+                                out.isa);
         }
     }
     return e;
