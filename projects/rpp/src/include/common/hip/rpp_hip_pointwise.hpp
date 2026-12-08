@@ -74,6 +74,9 @@ __device__ __forceinline__ float4 from_working(float4 x) {
     constexpr float kOffset = PixelTraits<T>::kOffset, kMax = PixelTraits<T>::kMax;
     x = make_float4(fminf(fmaxf(x.x, 0.0f), kMax), fminf(fmaxf(x.y, 0.0f), kMax),
                     fminf(fmaxf(x.z, 0.0f), kMax), fminf(fmaxf(x.w, 0.0f), kMax));
+    // The I8 store truncates toward zero; round here so I8 matches U8 and HOST.
+    if constexpr (std::is_same_v<T, schar>)
+        x = make_float4(rintf(x.x), rintf(x.y), rintf(x.z), rintf(x.w));
     return x - kOffset;
 }
 
