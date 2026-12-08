@@ -59,9 +59,12 @@ def _callees(src: str, emitters=frozenset()) -> list[str]:
         ("x = rocke_b_zext(b, rocke_b_io_ir_type(b, d), rocke_b_get_param(b, n));", []),
         # Any callee counts, not just builder ops.
         ("helper(ctx, rocke_b_mul(b, p, q), rocke_b_const_i32(b, 1));", ["helper"]),
-        # An undefined helper (e.g. one returning a type) does not emit.
+        # A helper that returns a type and emits nothing does not emit.
         (
-            "x = rocke_b_bitcast(b, rocke_b_mul(b, p, q), rocke_vector_type(b, t, 4));",
+            (
+                "T* rocke_vector_type(rocke_ir_builder_t* b, int t, int n) { return 0; }\n"
+                "x = rocke_b_bitcast(b, rocke_b_mul(b, p, q), rocke_vector_type(b, t, 4));"
+            ),
             [],
         ),
         # Nested sites are each reported.
@@ -112,6 +115,7 @@ def _callees(src: str, emitters=frozenset()) -> list[str]:
         ),
         (
             (
+                "T* rocke_vector_type(rocke_ir_builder_t* b, int t, int n) { return 0; }\n"
                 "auto ty = [&](int n) { return rocke_vector_type(b, t, n); };\n"
                 "x = rocke_b_bitcast(b, rocke_b_mul(b, p, q), ty(4));"
             ),
@@ -124,9 +128,190 @@ def test_find_sites(src, expected):
 
 
 def test_a_wrapper_passed_in_emits():
-    src = "x = rocke_b_mul(b, fh_lane_rg(ctx), rocke_b_const_i32(b, 4));"
+    # Not given the builder or a build context, so nothing says it emits until
+    # the tree's derivation does.
+    src = "x = rocke_b_mul(b, fh_lane_rg(c), rocke_b_const_i32(b, 4));"
     assert _callees(src) == []
     assert _callees(src, {"fh_lane_rg"}) == ["rocke_b_mul"]
+
+
+# A callback is a callee the scan cannot see into, so a call to it is assumed to
+# emit: a parameter of the enclosing function or lambda, whatever it is declared
+# as, and a name nothing defines that is handed the builder or a build context.
+_ADD = "x = rocke_b_add(b, {call}, rocke_b_const_i32(b, 1));"
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        # A function pointer.
+        (
+            "void f(rocke_ir_builder_t* b, "
+            "rocke_value_t* (*addr_fn)(rocke_ir_builder_t*, int)) {\n"
+            + _ADD.format(call="addr_fn(b, 1)")
+            + "\n}"
+        ),
+        # A std::function, whose template arguments hold commas.
+        (
+            "void f(rocke_ir_builder_t* b, const "
+            "std::function<rocke_value_t*(rocke_ir_builder_t*, int)>& addr_fn) {\n"
+            + _ADD.format(call="addr_fn(b, 1)")
+            + "\n}"
+        ),
+        # A template callable.
+        (
+            "template <class F> void f(rocke_ir_builder_t* b, F&& addr_fn) {\n"
+            + _ADD.format(call="addr_fn(b, 1)")
+            + "\n}"
+        ),
+        # A lambda's parameter.
+        "auto g = [&](auto&& addr_fn) {\n" + _ADD.format(call="addr_fn(b, 1)") + "\n};",
+        # Called without the builder: a parameter emits whatever it is given.
+        "void f(rocke_ir_builder_t* b, F&& addr_fn) {\n"
+        + _ADD.format(call="addr_fn(1)")
+        + "\n}",
+        # A named lambda that calls a parameter of the function around it.
+        (
+            "void f(rocke_ir_builder_t* b, F&& addr_fn) {\n"
+            "auto g = [&](int i) { return addr_fn(b, i); };\n"
+            "x = rocke_b_add(b, g(1), rocke_b_const_i32(b, 1));\n}"
+        ),
+    ],
+)
+def test_a_call_through_a_parameter_emits(src):
+    assert _callees(src) == ["rocke_b_add"]
+
+
+def test_a_parameter_of_another_function_does_not_leak():
+    src = (
+        "void g(F&& op) { op(1); }\n"
+        "void h(rocke_ir_builder_t* b) {\n" + _ADD.format(call="op(1)") + "\n}"
+    )
+    assert _callees(src) == []
+
+
+def test_a_parameter_shadows_a_function_of_the_same_name():
+    src = (
+        "int op(int v) { return v; }\n"
+        "void f(rocke_ir_builder_t* b, F&& op) {\n"
+        + _ADD.format(call="op(b, 1)")
+        + "\n}"
+    )
+    assert _callees(src) == ["rocke_b_add"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "cfg.k_row_base_fn(b, i)",
+        "cfg->extra_score_transform(ctx, s)",
+        "spec->hook(ctx->b, s)",
+        "spec.hook(e.b, s)",
+        "hook(b)",
+    ],
+)
+def test_an_undefined_callee_given_the_builder_emits(call):
+    assert _callees(_ADD.format(call=call)) == ["rocke_b_add"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        # Not handed the builder or a build context.
+        "hook(s, b)",
+        "hook(i)",
+        # A macro, a cast, the error boundary and a std:: function.
+        "LD_ROW(b, i)",
+        "static_cast<int>(b)",
+        "guard_builder(b, fn)",
+        "memset(ctx, 0, 8)",
+        "std::move(b)",
+    ],
+)
+def test_other_calls_the_scan_cannot_see_into_do_not_emit(call):
+    assert _callees(_ADD.format(call=call)) == []
+
+
+def test_a_defined_function_is_not_assumed_to_emit():
+    src = "int make(rocke_ir_builder_t* b, int n) { return n; }\n" + _ADD.format(
+        call="make(b, 1)"
+    )
+    assert _callees(src) == []
+
+
+def test_a_named_lambda_is_judged_by_its_body():
+    src = "auto f = [&](int n) { return n; };\n" + _ADD.format(call="f(b, 1)")
+    assert _callees(src) == []
+
+
+def test_a_by_value_b_is_not_the_builder():
+    number = "void f(rocke_ir_builder_t* ir, long long b) {\n{add}\n}"
+    builder = "void f(rocke_ir_builder_t* b) {\n{add}\n}"
+    add = "x = rocke_b_add(ir, to_text(b), rocke_b_const_i32(ir, 1));"
+    assert _callees(number.replace("{add}", add)) == []
+    assert _callees(builder.replace("{add}", add.replace("ir", "b"))) == ["rocke_b_add"]
+
+
+def test_a_function_that_passes_its_callback_the_builder_emits():
+    src = "V apply(rocke_ir_builder_t* b, F&& op) { return op(b, 1); }"
+    assert "apply" in ceo.emitting_functions([ceo.strip_source(src)])
+    assert _callees(src + "\n" + _ADD.format(call="apply(b, f)")) == ["rocke_b_add"]
+
+
+def test_an_error_boundary_that_just_runs_its_callback_does_not_emit():
+    src = (
+        "template <class Fn> int boundary(int* err, Fn&& fn) { fn(); return 0; }\n"
+        "int caps(int* err) { return boundary(err, [&] { check(); }); }"
+    )
+    emitting = ceo.emitting_functions([ceo.strip_source(src)])
+    assert "boundary" not in emitting and "caps" not in emitting
+
+
+# A call may spell out template arguments, which can nest.
+@pytest.mark.parametrize(
+    "call",
+    [
+        "lane<4>(x)",
+        "lane < 4 > (x)",
+        "lane<2 * N>(x)",
+        "lane<std::array<int, 2>, 4>(x)",
+    ],
+)
+def test_a_call_with_template_arguments_is_a_call(call):
+    assert _callees(_ADD.format(call=call), {"lane"}) == ["rocke_b_add"]
+
+
+def test_a_template_function_defined_in_the_source_emits():
+    src = (
+        "template <int N> V lane(rocke_ir_builder_t* b) { return rocke_b_const_i32(b, N); }\n"
+        + _ADD.format(call="lane<4>(b)")
+    )
+    assert "lane" in ceo.emitting_functions([ceo.strip_source(src)])
+    assert _callees(src) == ["rocke_b_add"]
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "i < n && j > (k)",
+        "(i < n) ? (j) : k",
+        "i < n; j > (k)",
+    ],
+)
+def test_a_comparison_is_not_a_call_with_template_arguments(arg):
+    src = "y = rocke_b_add(b, " + arg + ", rocke_b_const_i32(b, 1));"
+    assert _callees(src, {"i", "j", "n", "k"}) == []
+
+
+# Pinned so a change to what the scan can see is deliberate: a call through a
+# pointer expression is not matched, because no name stands before the "(".
+def test_a_call_through_a_pointer_expression_is_a_documented_blind_spot():
+    src = (
+        "void f(rocke_ir_builder_t* b, F* addr_fn) {\n"
+        + _ADD.format(call="(*addr_fn)(b, 1)")
+        + "\n}"
+    )
+    assert _callees(src) == []
 
 
 def test_emitting_functions_are_derived_transitively():

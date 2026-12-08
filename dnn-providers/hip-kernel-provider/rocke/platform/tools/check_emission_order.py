@@ -31,10 +31,25 @@
 # the arguments are evaluated, unless the argument calls it on the spot
 # ([&] { ... }()).
 #
+# A callee the scan cannot see into is assumed to emit, because it may:
+#   - a call to a parameter of the enclosing function or lambda (a function
+#     pointer, a std::function or a template callable). A function that calls a
+#     parameter and passes it the builder or a build context first emits too; one
+#     that just runs fn(), such as an error boundary, does not;
+#   - a call to a name that nothing in the scanned trees defines and that
+#     receives the builder or a build context (b, ctx, x->b or x.b) as its
+#     first argument, such as a callback held in a struct member. A macro
+#     (an all-capitals name) and a cast are not such a call.
+# A call may name explicit template arguments (f<N>(...)).
+#
 # This is a lexical scan, not a C++ parser: comments, string literals and
 # preprocessor lines are ignored, a call is matched to a function by name only
 # (a member call x.f(...) to the file's own f, if it defines one, whatever the
-# type of x), and an emitting call hidden behind a macro is not seen.
+# type of x), and these are not seen: an emitting call hidden behind a macro,
+# a callback called through a pointer expression ((*fn)(...)), a callback that
+# does not receive the builder or a build context first and is not a parameter
+# of the enclosing function, and a template argument list nested more than
+# three deep.
 #
 # It scans platform/cpp/, platform/tests/instances/parity/, library/cpp/ and
 # library/tests/parity/ (plus any --also directories) and fails on any site not
@@ -78,10 +93,58 @@ NON_OP = frozenset(
 # Paths are relative to platform/, or to rocke/ for files outside it.
 KNOWN_SITES: dict[tuple[str, str], int] = {}
 
-_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+# Explicit template arguments after a callee's name: <4>, <A, 2 * N>, up to three
+# levels deep. The class leaves out '&', ';', '=' and parentheses so that a
+# comparison such as "i < n && ok > (x)" is not read as a template call.
+_TARGS = r"[\w:\s,+\-*]*"
+_TARGS_2 = rf"<{_TARGS}>"
+_TARGS_3 = rf"<{_TARGS}(?:{_TARGS_2}{_TARGS})*>"
+_TEMPLATE_ARGS = rf"<{_TARGS}(?:{_TARGS_3}{_TARGS})*>"
+_CALL = re.compile(rf"\b([A-Za-z_]\w*)\s*(?:{_TEMPLATE_ARGS})?\s*\(")
+# Template arguments that belong to a call: they are followed by its "(".
+_TEMPLATE_CALL = re.compile(rf"{_TEMPLATE_ARGS}(?=\s*\()")
 _NOT_CALLS = frozenset({"if", "for", "while", "switch", "return", "sizeof", "defined"})
 # Names that can stand before "(...) {" without being a function definition.
 _NOT_DEFINITIONS = _NOT_CALLS | {"catch"}
+# Names called like functions that are never an emitter the scan cannot see into,
+# though they can receive the builder or a context: the casts and the
+# unevaluated operators, the error boundary guard_builder (the ops it wraps are
+# in the lambda at its call, which is part of the calling function), and the
+# library functions that only reset, free or fill the object they are given.
+_NOT_OPAQUE = _NOT_CALLS | {
+    "static_cast",
+    "reinterpret_cast",
+    "const_cast",
+    "dynamic_cast",
+    "decltype",
+    "alignof",
+    "assert",
+    "static_assert",
+    "guard_builder",
+    "memset",
+    "memcpy",
+    "memmove",
+    "free",
+    "calloc",
+    "malloc",
+    "strlen",
+    "snprintf",
+    "fprintf",
+    "push_back",
+}
+# A call's "(" followed by the builder or a build context as the first argument;
+# group 1 is the name when it is a bare b or ctx.
+_BUILDER_FIRST = re.compile(r"\(\s*(?:(b|ctx)|[A-Za-z_]\w*\s*(?:->|\.)\s*b)\s*[,)]")
+# Stands in a function's callees for a call to one of its parameters, or to a
+# name the scan cannot see into, that receives the builder first. It is not an
+# identifier, so no function can have this name.
+_CALLBACK = "(callback)"
+# Words that end a parameter declaration without naming the parameter.
+_TYPE_WORDS = frozenset(
+    {"void", "int", "unsigned", "long", "short", "char", "float", "double", "bool"}
+)
+_FUNCTION_POINTER = re.compile(r"\(\s*[*&]+\s*([A-Za-z_]\w*)\s*\)")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 # What may sit between a parameter list's ')' and the body's '{'.
 _QUALIFIERS = re.compile(r"\)\s*(?:(?:const|noexcept|override|final|mutable)\s*)*$")
 _NAME_BEFORE = re.compile(r"([A-Za-z_]\w*)\s*$")
@@ -164,21 +227,121 @@ def _open(text: str, end: int) -> int:
     return -1
 
 
-def _header_name(text: str, brace: int) -> str | None:
-    """For the '{' at brace: the name before its "(...)" header, if any."""
+def _header(text: str, brace: int) -> tuple[str | None, str] | None:
+    """For the '{' at brace: (name, parameter list text) of the function or
+    lambda whose body it opens, or None if it opens something else. The name is
+    None for a lambda: [captures](params) { ... }."""
     head = _QUALIFIERS.search(text, max(0, brace - 200), brace)
     if head is None:
         return None
     paren = _open(text, head.start())
     if paren < 0:
         return None
+    params = text[paren + 1 : head.start()]
     before = text[max(0, paren - 200) : paren]
     if before.rstrip().endswith("]"):
-        return None  # a lambda: [captures](params) { ... }
+        return None, params
     name = _NAME_BEFORE.search(before)
     if name is None or name.group(1) in _NOT_DEFINITIONS:
         return None
-    return name.group(1)
+    return name.group(1), params
+
+
+def _split_top(text: str) -> list[str]:
+    """text split at the commas outside any bracket or template argument list."""
+    parts, depth, start = [], 0, 0
+    for i, c in enumerate(text):
+        if c in "([{<":
+            depth += 1
+        elif c in ")]}" or (c == ">" and text[i - 1 : i] != "-"):
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _parameters(params: str) -> dict[str, bool]:
+    """{name: passed by value} of the parameters declared by a parameter list's
+    text.
+
+    A function pointer's name stands inside "(*name)"; any other declaration
+    ends with its name. A declaration with no name (just a type) has none. A
+    parameter is passed by value when its declaration has no '*', '&' or '<'."""
+    names: dict[str, bool] = {}
+    for decl in _split_top(params):
+        decl = decl.split("=")[0]
+        pointer = _FUNCTION_POINTER.search(decl)
+        if pointer is not None:
+            names[pointer.group(1)] = False
+            continue
+        words = list(_IDENTIFIER.finditer(re.sub(r"\[[^\]]*\]", "", decl)))
+        if len(words) < 2 or words[-1].group(0) in _TYPE_WORDS:
+            continue
+        if decl[: words[-1].start()].rstrip().endswith("::"):
+            continue  # a qualified type with no parameter name
+        names[words[-1].group(0)] = re.search(r"[*&<]", decl) is None
+    return names
+
+
+@dataclass(frozen=True)
+class _Scope:
+    start: int  # index of the body's '{'
+    end: int  # index after its '}'
+    name: str | None  # None for a lambda
+    params: frozenset[str]
+    values: frozenset[str]  # the parameters passed by value
+
+
+def _scopes(text: str) -> list[_Scope]:
+    """Every function and lambda body in text (stripped), in order of position."""
+    scopes = []
+    for brace in (m.start() for m in re.finditer(r"\{", text)):
+        header = _header(text, brace)
+        if header is not None:
+            name, params = header
+            declared = _parameters(params)
+            scopes.append(
+                _Scope(
+                    brace,
+                    _close(text, brace) + 1,
+                    name,
+                    frozenset(declared),
+                    frozenset(n for n, by_value in declared.items() if by_value),
+                )
+            )
+    return scopes
+
+
+def _params_at(scopes: list[_Scope], pos: int) -> frozenset[str]:
+    """Parameters of every function and lambda whose body contains pos."""
+    return frozenset().union(*(s.params for s in scopes if s.start <= pos < s.end))
+
+
+def _values_at(scopes: list[_Scope], pos: int) -> frozenset[str]:
+    """The parameters passed by value, of the scopes that contain pos."""
+    return frozenset().union(*(s.values for s in scopes if s.start <= pos < s.end))
+
+
+def _calls(text: str, scopes: list[_Scope]) -> Iterable[tuple[re.Match, list[_Scope]]]:
+    """Every call in text, in order of position, with the scopes that contain it."""
+    active: list[_Scope] = []
+    following = 0
+    for m in _CALL.finditer(text):
+        while following < len(scopes) and scopes[following].start <= m.start():
+            active.append(scopes[following])
+            following += 1
+        active = [s for s in active if s.end > m.start()]
+        yield m, active
+
+
+def _builder_first(text: str, open_paren: int, values: frozenset[str]) -> bool:
+    """Whether the call whose '(' is at open_paren receives the builder or a build
+    context first. A bare b or ctx that is one of values (a number, a flag) does
+    not."""
+    m = _BUILDER_FIRST.match(text, open_paren)
+    return m is not None and m.group(1) not in values
 
 
 def _is_lambda_body(text: str, brace: int) -> bool:
@@ -208,8 +371,9 @@ def _without_lambda_bodies(arg: str) -> str:
         i += 1
 
 
-def _lambda_body(text: str, capture: int) -> str | None:
-    """Body of the lambda whose capture list opens at capture, if it is one."""
+def _lambda_body(text: str, capture: int) -> tuple[int, str] | None:
+    """(index of '{', body) of the lambda whose capture list opens at capture,
+    if it is one."""
     end = _close(text, capture)
     rest = end + 1
     while rest < len(text) and text[rest].isspace():
@@ -219,39 +383,118 @@ def _lambda_body(text: str, capture: int) -> str | None:
     brace = text.find("{", rest)
     if brace < 0 or ";" in text[rest:brace] or not _is_lambda_body(text, brace):
         return None
-    return text[brace : _close(text, brace) + 1]
+    return brace, text[brace : _close(text, brace) + 1]
+
+
+def _named_lambdas(text: str) -> dict[str, list[tuple[int, str]]]:
+    """{name: [(index of '{', body), ...]} of every lambda bound to a name."""
+    found: dict[str, list[tuple[int, str]]] = {}
+    for m in _LAMBDA_BINDING.finditer(text):
+        lambda_ = _lambda_body(text, m.end() - 1)
+        if lambda_ is not None:
+            found.setdefault(m.group(1), []).append(lambda_)
+    return found
 
 
 def named_lambdas(text: str) -> dict[str, str]:
     """{name: body} of every lambda bound to a name in text (stripped)."""
-    found: dict[str, str] = {}
-    for m in _LAMBDA_BINDING.finditer(text):
-        body = _lambda_body(text, m.end() - 1)
-        if body is not None:
-            found[m.group(1)] = found.get(m.group(1), "") + body
-    return found
-
-
-def function_bodies(text: str) -> Iterable[tuple[str, str]]:
-    """(name, body) of every function and member function defined in text.
-
-    text must already be stripped (see strip_source)."""
-    for brace in (m.start() for m in re.finditer(r"\{", text)):
-        name = _header_name(text, brace)
-        if name is not None:
-            yield name, text[brace : _close(text, brace) + 1]
+    return {
+        name: "".join(body for _, body in bodies)
+        for name, bodies in _named_lambdas(text).items()
+    }
 
 
 def _calls_an_op(names: Iterable[str]) -> bool:
-    return any(n.startswith("rocke_b_") and n not in NON_OP for n in names)
+    return any(
+        n == _CALLBACK or (n.startswith("rocke_b_") and n not in NON_OP) for n in names
+    )
 
 
-def _definitions(text: str) -> dict[str, set[str]]:
-    """{name: names called} of every function defined in text (stripped)."""
+def _call_names(body: str, params: frozenset[str], values: frozenset[str]) -> set[str]:
+    """Names body calls, with each call to one of params replaced.
+
+    A parameter shadows a function of the same name. A call to it that passes the
+    builder or a build context first may emit, so it becomes _CALLBACK; any other
+    call to it (an error boundary running fn()) is dropped. values are the
+    parameters passed by value (see _builder_first)."""
+    calls: set[str] = set()
+    for m in _CALL.finditer(body):
+        name = m.group(1)
+        if name not in params:
+            calls.add(name)
+        elif _builder_first(body, m.end() - 1, values):
+            calls.add(_CALLBACK)
+    return calls
+
+
+def _definitions(text: str, scopes: list[_Scope] | None = None) -> dict[str, set[str]]:
+    """{name: names called} of every function defined in text (stripped).
+
+    A call to a parameter of the function, or of a lambda inside it, is a call
+    to _CALLBACK if it receives the builder first (see _call_names)."""
+    scopes = _scopes(text) if scopes is None else scopes
     defs: dict[str, set[str]] = {}
-    for name, body in function_bodies(text):
-        defs.setdefault(name, set()).update(_CALL.findall(body))
+    for scope in scopes:
+        if scope.name is None:
+            continue
+        inside = [s for s in scopes if scope.start <= s.start < scope.end]
+        calls = _call_names(
+            text[scope.start : scope.end],
+            frozenset().union(*(s.params for s in inside)),
+            frozenset().union(*(s.values for s in inside)),
+        )
+        defs.setdefault(scope.name, set()).update(calls)
     return defs
+
+
+def _opaque_callees(
+    text: str, known: frozenset[str], scopes: list[_Scope]
+) -> frozenset[str]:
+    """Names text calls with the builder or a build context as the first
+    argument that the scan cannot see into.
+
+    Nothing in the scanned trees defines such a name (known holds every name
+    that is defined) and text binds no lambda to it, so it is a callback held in
+    a struct member, a function pointer or an emitter declared elsewhere. A
+    macro, a cast and a std:: function are not such a name."""
+    lambdas = _named_lambdas(text).keys()
+    found: set[str] = set()
+    for m, active in _calls(text, scopes):
+        name = m.group(1)
+        if (
+            name in known
+            or name in found
+            or name in lambdas
+            or name in _NOT_OPAQUE
+            or name.startswith("rocke_b_")
+            or name.isupper()
+            or text[max(0, m.start() - 5) : m.start()] == "std::"
+        ):
+            continue
+        values = frozenset().union(*(s.values for s in active))
+        if _builder_first(text, m.end() - 1, values):
+            found.add(name)
+    return frozenset(found)
+
+
+def _facts(
+    texts: list[str],
+    scopes: list[list[_Scope]],
+    known: frozenset[str] = frozenset(),
+) -> tuple[list[dict[str, set[str]]], list[frozenset[str]]]:
+    """(each text's _definitions, each text's _opaque_callees).
+
+    A function that calls one of its text's opaque callees calls _CALLBACK
+    instead. known adds names that count as defined."""
+    defs = [_definitions(t, sc) for t, sc in zip(texts, scopes)]
+    known = known.union(*(d.keys() for d in defs))
+    opaque = [_opaque_callees(t, known, sc) for t, sc in zip(texts, scopes)]
+    for file_defs, names in zip(defs, opaque):
+        for calls in file_defs.values():
+            if calls & names:
+                calls.difference_update(names)
+                calls.add(_CALLBACK)
+    return defs, opaque
 
 
 def _resolve(
@@ -293,15 +536,23 @@ def _seen_from(
 
 def emitting_functions(texts: Iterable[str]) -> frozenset[str]:
     """Names of the functions in texts (stripped sources) whose bodies emit."""
-    return _resolve([_definitions(t) for t in texts])[0]
+    texts = list(texts)
+    defs, _ = _facts(texts, [_scopes(t) for t in texts])
+    return _resolve(defs)[0]
 
 
-def _with_local_lambdas(text: str, emitters: frozenset[str]) -> frozenset[str]:
+def _with_local_lambdas(
+    text: str, emitters: frozenset[str], scopes: list[_Scope]
+) -> frozenset[str]:
     """emitters as text sees them: its named lambdas replace any function of the
     same name, and count when their bodies emit."""
-    callees = {
-        name: set(_CALL.findall(body)) for name, body in named_lambdas(text).items()
-    }
+    callees: dict[str, set[str]] = {}
+    for name, bodies in _named_lambdas(text).items():
+        calls = callees.setdefault(name, set())
+        for brace, body in bodies:
+            calls |= _call_names(
+                body, _params_at(scopes, brace), _values_at(scopes, brace)
+            )
     if not callees:
         return emitters
     anywhere, (emitting,) = _resolve([callees], emitters)
@@ -311,8 +562,14 @@ def _with_local_lambdas(text: str, emitters: frozenset[str]) -> frozenset[str]:
 def _arguments(src: str, open_paren: int) -> list[str]:
     """Top-level argument texts of the call whose '(' is at open_paren."""
     depth, start, args = 0, open_paren + 1, []
-    for i in range(open_paren, len(src)):
+    i = open_paren
+    while i < len(src):
         c = src[i]
+        if c == "<" and src[:i].rstrip()[-1:] not in ("", "(", ","):
+            template = _TEMPLATE_CALL.match(src, i)
+            if template is not None:  # its commas do not separate arguments
+                i = template.end()
+                continue
         if c in "([{":
             depth += 1
         elif c in ")]}":
@@ -323,22 +580,29 @@ def _arguments(src: str, open_paren: int) -> list[str]:
         elif c == "," and depth == 1:
             args.append(src[start:i])
             start = i + 1
+        i += 1
     return args
 
 
-def _emits(arg: str, emitters: frozenset[str]) -> bool:
+def _emits(arg: str, emitters: frozenset[str], params: frozenset[str]) -> bool:
     names = _CALL.findall(_without_lambda_bodies(arg))
-    return _calls_an_op(names) or any(name in emitters for name in names)
+    return _calls_an_op(names) or any(
+        name in emitters or name in params for name in names
+    )
 
 
-def _sites(text: str, emitters: frozenset[str]) -> list[Site]:
-    emitters = _with_local_lambdas(text, emitters)
-    sites = []
-    for m in _CALL.finditer(text):
+def _sites(
+    text: str, emitters: frozenset[str], scopes: list[_Scope] | None = None
+) -> list[Site]:
+    scopes = _scopes(text) if scopes is None else scopes
+    emitters = _with_local_lambdas(text, emitters, scopes)
+    sites: list[Site] = []
+    for m, active in _calls(text, scopes):
         if m.group(1) in _NOT_CALLS:
             continue
+        params = frozenset().union(*(s.params for s in active))
         args = _arguments(text, m.end() - 1)
-        if sum(_emits(a, emitters) for a in args) >= 2:
+        if sum(_emits(a, emitters, params) for a in args) >= 2:
             sites.append(Site(text.count("\n", 0, m.start()) + 1, m.group(1)))
     return sites
 
@@ -347,11 +611,13 @@ def find_sites(src: str, emitters: frozenset[str] = frozenset()) -> list[Site]:
     """Calls in src with two or more op-emitting arguments.
 
     emitters adds functions to count as emitting; by default only rocke_b_*
-    calls (and functions defined in src) do."""
+    calls, functions defined in src and the callees the scan cannot see into
+    (see the top of this file) do."""
     text = strip_source(src)
-    defs = _definitions(text)
+    scopes = _scopes(text)
+    (defs,), (opaque,) = _facts([text], [scopes], frozenset(emitters))
     anywhere, (emitting,) = _resolve([defs], frozenset(emitters))
-    return _sites(text, _seen_from(defs, emitting, anywhere))
+    return _sites(text, _seen_from(defs, emitting, anywhere) | opaque, scopes)
 
 
 def _display(path: Path) -> str:
@@ -374,11 +640,15 @@ def scan(roots: Iterable[Path]) -> dict[str, list[Site]]:
     texts = {
         p: strip_source(p.read_text(encoding="utf-8", errors="replace")) for p in paths
     }
-    defs = {path: _definitions(text) for path, text in texts.items()}
-    anywhere, emitting = _resolve(list(defs.values()))
+    scopes = [_scopes(text) for text in texts.values()]
+    defs, opaque = _facts(list(texts.values()), scopes)
+    anywhere, emitting = _resolve(defs)
     found = {}
-    for (path, text), file_emitting in zip(texts.items(), emitting):
-        sites = _sites(text, _seen_from(defs[path], file_emitting, anywhere))
+    for (path, text), file_defs, file_opaque, file_scopes, file_emitting in zip(
+        texts.items(), defs, opaque, scopes, emitting
+    ):
+        seen = _seen_from(file_defs, file_emitting, anywhere) | file_opaque
+        sites = _sites(text, seen, file_scopes)
         if sites:
             found[_display(path)] = sites
     return found
