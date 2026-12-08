@@ -28,6 +28,7 @@
 #include "check_numerics_matrix.hpp"
 #include "definitions.h"
 #include "logging.h"
+#include "rocblaslt_refused_frees.hpp"
 #include "rocblaslt_secure_env.hpp"
 #include "rocroller_host.hpp"
 
@@ -61,6 +62,31 @@ namespace
         catch(...)
         {
             // A failed diagnostic write must not interrupt handle construction.
+        }
+    }
+
+    // Frees a buffer the constructor allocated but won't use. No handle will own
+    // it, so a free HIP refuses during a stream capture goes to the library's retry
+    // table, as hipblasLtCreate's rollback frees do, and any other failure leaks
+    // it. Either way the failure is logged, best-effort.
+    void releaseSetupBuffer(void* buffer, bool host) noexcept
+    {
+        const hipError_t e = host ? hipHostFree(buffer) : hipFree(buffer);
+        if(e == hipSuccess)
+            return;
+        const bool kept
+            = e == hipErrorStreamCaptureUnsupported && hipblaslt_keep_refused_free(buffer, host);
+        try
+        {
+            log_error("hipblasLtCreate",
+                      kept ? "free during handle setup (kept for a later retry)"
+                           : "free during handle setup (buffer leaked)",
+                      hipGetErrorString(e),
+                      "hipError",
+                      int(e));
+        }
+        catch(...)
+        {
         }
     }
 } // namespace
@@ -184,7 +210,7 @@ _rocblaslt_handle::_rocblaslt_handle()
         {
             if(check_numerics_flag)
             {
-                static_cast<void>(hipFree(check_numerics_flag));
+                releaseSetupBuffer(check_numerics_flag, false);
                 check_numerics_flag = nullptr;
             }
             check_numerics = hipblaslt_check_numerics_mode_no_check;
@@ -217,7 +243,7 @@ _rocblaslt_handle::_rocblaslt_handle()
             {
                 if(check_numerics_flag_host)
                 {
-                    static_cast<void>(hipHostFree(check_numerics_flag_host));
+                    releaseSetupBuffer(check_numerics_flag_host, true);
                     check_numerics_flag_host = nullptr;
                 }
                 check_numerics_flag_host_dev = nullptr;
@@ -298,6 +324,22 @@ hipError_t _rocblaslt_handle::releaseAuxiliaryBuffers()
         {
         }
         check_numerics_drained = read == hipSuccess;
+        // If no free below is refused, the handle is destroyed and its teardown
+        // report is lost, so the failed read is logged.
+        if(!check_numerics_drained)
+        {
+            try
+            {
+                log_error("hipblasLtDestroy",
+                          "hipMemcpy(check-numerics drain)",
+                          hipGetErrorString(read),
+                          "hipError",
+                          int(read));
+            }
+            catch(...)
+            {
+            }
+        }
     }
 
     // A capture refusal keeps the handle and the buffers whose frees failed.

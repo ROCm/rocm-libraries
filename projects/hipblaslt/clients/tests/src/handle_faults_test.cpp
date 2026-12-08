@@ -589,6 +589,166 @@ namespace
         releaseLive();
     }
 
+    // A NULL argument returns INVALID_VALUE and makes no HIP call. Destroying NULL
+    // doesn't retry kept rollback frees either; the next create does.
+    TEST(HandleFaults_Arguments, NullHandleReturnsInvalidValue)
+    {
+        state = State{};
+        arm();
+        state.active = true;
+        EXPECT_EQ(hipblasLtCreate(nullptr), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_TRUE(state.calls.empty()) << "create(NULL) made a HIP call";
+        void* const kept = refuseRollbackFree();
+        if(kept == nullptr)
+            return;
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(nullptr), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_TRUE(state.freed.empty()) << "destroy(NULL) retried a kept rollback free";
+        hipblasLtHandle_t handle = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.freed, std::vector<void*>{kept});
+        if(handle != nullptr)
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // A failed create sets *handle to NULL, whatever it held before.
+    TEST(HandleFaults_Arguments, FailedCreateClearsHandle)
+    {
+        state = State{};
+        arm({"hipMalloc", 1, hipErrorMemoryAllocation});
+        state.active             = true;
+        int               stale  = 0;
+        hipblasLtHandle_t handle = reinterpret_cast<hipblasLtHandle_t>(&stale);
+        EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_ALLOC_FAILED);
+        EXPECT_EQ(handle, nullptr);
+        releaseLive();
+    }
+
+    // A rollback free that fails for a reason other than a capture leaks the
+    // buffer, logged, and the next create doesn't retry it.
+    TEST(HandleFaults_CreateRollback, OtherFreeErrorLeaksBuffer)
+    {
+        state = State{};
+        arm({"hipMalloc", 2, hipErrorMemoryAllocation}, {"hipFree", 1, hipErrorInvalidValue});
+        state.active                   = true;
+        hipblasLtHandle_t failedHandle = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&failedHandle), HIPBLAS_STATUS_ALLOC_FAILED);
+        EXPECT_EQ(state.injected, 2);
+        ASSERT_EQ(state.live.size(), 1u) << "the Synchronizer should be left allocated";
+        void* const leaked = state.live[0];
+        arm();
+        hipblasLtHandle_t handle = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::count(state.freed.begin(), state.freed.end(), leaked), 0)
+            << "a buffer whose free failed for another reason was kept for a retry";
+        if(handle != nullptr)
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        releaseLive();
+    }
+
+    // A retry whose free fails for a reason other than a capture drops the buffer,
+    // logged, so the next call doesn't retry it again.
+    TEST(HandleFaults_CreateRollback, RetryOtherErrorDropsEntry)
+    {
+        state            = State{};
+        void* const kept = refuseRollbackFree();
+        if(kept == nullptr)
+            return;
+        arm({"hipFree", 1, hipErrorInvalidValue});
+        hipblasLtHandle_t first = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&first), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.injected, 1) << "the retry's free was never made";
+        arm();
+        hipblasLtHandle_t second = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&second), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::count(state.freed.begin(), state.freed.end(), kept), 0)
+            << "the dropped buffer was retried again";
+        for(hipblasLtHandle_t h : {first, second})
+            if(h != nullptr)
+                EXPECT_EQ(hipblasLtDestroy(h), HIPBLAS_STATUS_SUCCESS);
+        releaseLive();
+    }
+
+    // A failed check-numerics flag allocation turns scanning off and still
+    // creates the handle.
+    TEST(HandleFaults_CreateOptional, FailedFlagAllocationStillCreatesHandle)
+    {
+        state = State{};
+        arm({"hipMalloc", 3, hipErrorMemoryAllocation});
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        const auto        status = hipblasLtCreate(&handle);
+        EXPECT_EQ(state.injected, 1);
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.live.size(), kHandleBuffers - 1);
+        if(status == HIPBLAS_STATUS_SUCCESS)
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // The constructor frees the check-numerics flag when clearing it fails. If HIP
+    // refuses that free, no handle owns the flag, so the library keeps it and the
+    // next create frees it.
+    TEST(HandleFaults_CreateOptional, RefusedFlagSetupFreeRetriedByNextCreate)
+    {
+        state = State{};
+        arm({"hipMemset", 3, hipErrorInvalidValue},
+            {"hipFree", 1, hipErrorStreamCaptureUnsupported});
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        const auto        status = hipblasLtCreate(&handle);
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS) << "the handle should work without scanning";
+        EXPECT_EQ(state.injected, 2);
+        void* const flag
+            = state.allocated.size() == kHandleBuffers ? state.allocated.back() : nullptr;
+        EXPECT_NE(flag, nullptr) << "expected the flag to be allocated third";
+        EXPECT_EQ(std::count(state.live.begin(), state.live.end(), flag), 1)
+            << "the refused flag should still be allocated";
+        arm();
+        hipblasLtHandle_t next = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&next), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::count(state.freed.begin(), state.freed.end(), flag), 1)
+            << "the next create should free the refused flag";
+        for(hipblasLtHandle_t h : {handle, next})
+            if(h != nullptr)
+                EXPECT_EQ(hipblasLtDestroy(h), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
+    // The same for the STOP_ON_FIRST host mirror, which the next create frees
+    // with hipHostFree.
+    TEST(HandleFaults_CreateOptional, RefusedMirrorSetupFreeRetriedByNextCreate)
+    {
+        ASSERT_EQ(setenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1), 0);
+        state = State{};
+        arm({"hipHostGetDevicePointer", 1, hipErrorInvalidValue},
+            {"hipHostFree", 1, hipErrorStreamCaptureUnsupported});
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        const auto        status = hipblasLtCreate(&handle);
+        EXPECT_EQ(unsetenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST"), 0);
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS) << "the handle should work without the mirror";
+        EXPECT_EQ(state.injected, 2);
+        void* const mirror = state.host.size() == 1 ? state.host[0] : nullptr;
+        EXPECT_NE(mirror, nullptr) << "expected one pinned host buffer, the mirror";
+        EXPECT_EQ(std::count(state.live.begin(), state.live.end(), mirror), 1)
+            << "the refused mirror should still be allocated";
+        arm();
+        hipblasLtHandle_t next = nullptr;
+        EXPECT_EQ(hipblasLtCreate(&next), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::count(state.hostFreed.begin(), state.hostFreed.end(), mirror), 1)
+            << "the next create should free the refused mirror with hipHostFree";
+        for(hipblasLtHandle_t h : {handle, next})
+            if(h != nullptr)
+                EXPECT_EQ(hipblasLtDestroy(h), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_TRUE(state.live.empty()) << state.live.size() << " buffer(s) leaked";
+        releaseLive();
+    }
+
     TEST(HandleFaults_Destroy, NoFaultFreesEverything)
     {
         hipblasLtHandle_t handle = createTracked();

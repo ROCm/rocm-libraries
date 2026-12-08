@@ -738,10 +738,11 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  * to hipFree() before it returns. If HIP refuses that hipFree() because another
  * thread started a stream capture, the library keeps the memory and retries the
  * free at the start of the next hipblasLtCreate() call, or hipblasLtDestroy()
- * call with a handle that is not NULL. The same applies to the pinned probe
- * buffer that \p HIPBLASLT_ADAPTIVE_SM_COUNT adds, when setting up its
- * controller fails and HIP refuses its hipHostFree(). The library keeps up to 32
- * such buffers at a time. If all 32 slots are occupied or temporarily claimed
+ * call with a handle that is not NULL. The same applies to an optional buffer
+ * the handle frees during its own setup, when setting that feature up fails and
+ * HIP refuses the free: the check-numerics flag, its pinned host mirror, or the
+ * probe buffer that \p HIPBLASLT_ADAPTIVE_SM_COUNT adds. The library keeps up
+ * to 32 such buffers at a time. If all 32 slots are occupied or temporarily claimed
  * by concurrent retries, the library can't record another buffer; it attempts
  * to log the failure, and the buffer leaks.
  */
