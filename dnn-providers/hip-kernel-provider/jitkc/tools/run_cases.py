@@ -13,10 +13,13 @@ BUILD is a jitkc build directory or an install prefix. Each CASES is a cases fil
 every per-kernel cases file (<name>.cases.json, beside <name>.jitkcd.json) under it, in path order. A cases file is a
 list of
   {"what": "<label>", "desc": "<descriptor, relative to the cases file>", "args": ["--knobs", "{...}", ...],
-   "wmma_layout": ["gfx11", ...]}
+   "wmma_layout": ["gfx11", ...], "target": {"<fact>": <value or [values]>, ...}}
 where a per-kernel file may leave out "desc" (its own descriptor). Each case must pass (`jitkc-tools run` exit 0 and
 "ok"). A case with "wmma_layout" (an RDNA WMMA kernel) runs only on a target with WMMA in one of those layouts
-(target.wmma_layout) and is SKIP elsewhere. `jitkc-tools run` takes the GPU lock itself, after validation and compile.
+(target.wmma_layout) and is SKIP elsewhere. A case with "target" runs only on a target whose facts (the descriptor's
+target.* names, e.g. has_mfma, wave_size) equal each given value (or one of a list), and is SKIP elsewhere: a knob
+vector the descriptor's constraints allow only on some targets. `jitkc-tools run` takes the GPU lock itself, after
+validation and compile.
 """
 import argparse
 import json
@@ -101,6 +104,25 @@ def gpu(build, cases_args, target):
                 print(
                     "SKIP %s: RDNA WMMA kernel (wmma_layout %s); target %s"
                     % (c["what"], " or ".join(c["wmma_layout"]), target)
+                )
+                continue
+        if "target" in c:
+            if facts is None:
+                facts = target_facts(build, target)
+            miss = [
+                "%s=%s" % (k, facts.get(k))
+                for k, v in sorted(c["target"].items())
+                if facts.get(k) not in (v if isinstance(v, list) else [v])
+            ]
+            if miss:
+                print(
+                    "SKIP %s: needs %s; target %s has %s"
+                    % (
+                        c["what"],
+                        json.dumps(c["target"], sort_keys=True),
+                        target,
+                        ", ".join(miss),
+                    )
                 )
                 continue
         code, rec, dt = jitkc_tools_run(
