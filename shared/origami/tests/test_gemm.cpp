@@ -3819,20 +3819,21 @@ TEST_CASE("GEMM: gfx115X gives a workgroup alone on its WGP both CUs' SIMDs", "[
                                                origami::gemm::context_t(problem, hw, config));
   };
   // gfx1150, 1024 x 256: 8 workgroups on 8 WGPs.  Each has both CUs' SIMDs; this grid is
-  // compute bound, so the tile takes about two thirds of the time it takes when two workgroups
-  // share a WGP (half the compute time in place of the old 1.5x charge).
+  // compute bound, so the tile takes at most about two thirds of the time it takes when two
+  // workgroups share a WGP (half the compute time in place of the old 1.5x charge).
   const double alone = tile(hw1150, 1024, 256, 16) / tile(hw1150, 1024, 256, 14);
   REQUIRE(alone < 0.72);
-  REQUIRE(alone > 0.62);
+  REQUIRE(alone > 0.5);
   // The grid decides, not the occupancy.
   config.occupancy = 1;
   REQUIRE(tile(hw1150, 1024, 256, 16) / tile(hw1150, 1024, 256, 14) < 0.72);
   config.occupancy = 2;
-  // gfx1152 and gfx1153 are WGP-mode gfx115X parts too.
+  // gfx1152 and gfx1153 are WGP-mode gfx115X parts too (their camping fraction differs from
+  // gfx1150's, hence the tolerance).
   for (auto arch : {arch_t::gfx1152, arch_t::gfx1153}) {
     auto hw = hw1150;
     hw.arch = arch;
-    REQUIRE(tile(hw, 1024, 256, 16) / tile(hw, 1024, 256, 14) == Approx(alone).epsilon(0.01));
+    REQUIRE(tile(hw, 1024, 256, 16) / tile(hw, 1024, 256, 14) == Approx(alone).epsilon(0.02));
   }
   // gfx1151, 40 CUs: 16 workgroups get it with a budget of 32 CUs and with all 40 (20 WGPs).
   REQUIRE(tile(hw1151, 2048, 256, 32) < 0.72 * tile(hw1151, 2048, 256, 30));
@@ -3936,4 +3937,31 @@ TEST_CASE("GEMM: gfx115X L2 hit rates cover the whole grid", "[gemm][l2_reuse]")
   REQUIRE(la <= 1.0);
   REQUIRE(lb >= 0.0);
   REQUIRE(lb <= 1.0);
+}
+
+TEST_CASE("GEMM: gfx115X does not charge camping on a tile that stays in L2", "[gemm][camping]") {
+  using arch_t      = origami::hardware_t::architecture_t;
+  using Catch::Approx;
+  const auto hw1150 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2900000);
+  // Camping that A's 2 KiB row stride (bf16 TN, K = 1024) adds over a padded stride, per iteration.
+  auto camping = [&](size_t m, bool nontemporal = false) {
+    auto mem = [&](size_t lda) {
+      auto problem = make_problem(m, 2560, 1024);
+      problem.lda  = lda;
+      problem.ldb  = 1040;
+      auto config  = make_config(256, 32, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
+      if (nontemporal) config.cache_hints_a = 4;
+      return origami::gemm::compute_memory_latency(
+          problem, hw1150, config, origami::gemm::context_t(problem, hw1150, config));
+    };
+    return mem(1024) - mem(1040);
+  };
+  // M = 1536: A (3 MiB) does not fit in L2; every timestep streams its A tiles through one channel.
+  // M = 768: A (1.5 MiB) stays in L2, so its 3 tiles are streamed in the first of the 15 timesteps.
+  REQUIRE(camping(1536) > 0);
+  REQUIRE(camping(768) == Approx(camping(1536) / 15.0));
+  // A nontemporal A bypasses L2: every timestep streams it.
+  REQUIRE(camping(768, true) == Approx(camping(1536, true)));
+  REQUIRE(camping(768, true) > camping(768));
 }

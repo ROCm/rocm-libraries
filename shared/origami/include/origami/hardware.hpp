@@ -389,11 +389,13 @@ class ORIGAMI_EXPORT hardware_t {
         // AMD Navi 32
         return {4.86133, 1.21875121875121875122 * 1.28305, 0.420583, 2, std::make_tuple(0, 0.13169, 0), 1.5, 2, 32 * 1024};
       case architecture_t::gfx1150:
-        // AMD Strix Point iGPU.  DRAM: 60 GB/s, the rate global loads reach in the shipped TN
-        // kernels (fitted to their load-only time per main-loop iteration); stored as on gfx1250,
-        // mem3 = DRAM TB/s * memory/engine clock and mem_clock_ratio = engine/memory clock, with
-        // the 2.9 / 2.8 GHz clocks HIP reports, so both hardware paths model the same rate.
-        return {1.497, NO_MALL_AVAILABLE, 0.060 * 2.8 / 2.9, 2, std::make_tuple(0, 0.18, 0), 2.9 / 2.8, 2, 32 * 1024};
+        // AMD Strix Point iGPU.  DRAM: 80 GB/s, the rate global loads reach in the shipped TN
+        // kernels (fitted, with the channel camping term, to the memory-only times of kernels
+        // whose memory-only variant reads the same DRAM bytes as the full kernel);
+        // stored as on gfx1250, mem3 = DRAM TB/s * memory/engine clock and mem_clock_ratio =
+        // engine/memory clock, with the 2.9 / 2.8 GHz clocks HIP reports, so both hardware paths
+        // model the same rate.
+        return {1.497, NO_MALL_AVAILABLE, 0.080 * 2.8 / 2.9, 2, std::make_tuple(0, 0.18, 0), 2.9 / 2.8, 2, 32 * 1024};
       case architecture_t::gfx1151:
         // AMD Strix Halo iGPU: HIP reports 2900 / 1000 MHz.  DRAM streams 0.215 TB/s; the
         // constant is scaled by memory / compute clock.

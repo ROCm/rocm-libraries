@@ -317,8 +317,8 @@ struct w4a16_params_t {
   static constexpr double GFX1151_FIT_MALL_RATE_SCALE = 2.9 / 1.5;
   static constexpr double GFX1151_FIT_DRAM_RATE_SCALE = 2.9;
   // gfx1150: the device-path DRAM rate the W4A16 terms were fitted with (0.0300383 TB/s over
-  // HIP's 2.8 GHz memory clock), over the 60 GB/s hardware_t now models.
-  static constexpr double GFX1150_FIT_DRAM_RATE_SCALE = (1e3 * 0.0300383 / 2.8) / (1e3 * 0.060 / 2.9);
+  // HIP's 2.8 GHz memory clock), over the 80 GB/s hardware_t now models.
+  static constexpr double GFX1150_FIT_DRAM_RATE_SCALE = (1e3 * 0.0300383 / 2.8) / (1e3 * 0.080 / 2.9);
 };
 
 /// Whether the W4A16 model applies to @p problem on @p hardware. The latency model and the
@@ -339,7 +339,7 @@ inline bool is_w4a16(const problem_t& problem, const hardware_t& hardware) {
 /// nullopt where the device has no decode model.
 // TODO(AIESW-51613): these values should come from hardware_t (mem3_perf_ratio is the DRAM
 // bandwidth), not from here.  hardware_t gives the rates GEMMs stream at (215 GB/s on gfx1151,
-// 60 GB/s on gfx1150, against the 247 and 84.1 GB/s peaks measured here), but the W4A16 tile
+// 74 GB/s on gfx1150, against the 247 and 84.1 GB/s peaks measured here), but the W4A16 tile
 // models keep the earlier rates they were fitted with (GFX1151_FIT_DRAM_RATE_SCALE on gfx1151,
 // dram_rate() in gemm.cpp on gfx1150).  Until both are refitted, the decode model keeps the peak
 // bandwidths measured here.

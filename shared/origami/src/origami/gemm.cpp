@@ -2193,9 +2193,10 @@ double compute_memory_latency(const problem_t& problem,
   // the channels for an odd multiple of half that, and so on), so the workgroup that misses
   // the tile streams it through that fraction of the DRAM bandwidth while the workgroups
   // sharing it wait.  Only that part of the serialization that the rest of the iteration
-  // does not hide is added; the fraction is fitted to load-only main-loop times on gfx1150 and
-  // kept on gfx1151: 2560x1024x4096 bf16 runs 20%/7% slower at 8 KiB/4 KiB strides than padded,
-  // and the term charges an MT128x96 tile 1.33x/1.07x there.
+  // does not hide is added.  On gfx1150 the fraction and the DRAM rate are fitted together to
+  // memory-only kernel times (DebugDisableInstrMask) at recorded and at padded weight strides; on
+  // gfx1151 0.6 matches: 2560x1024x4096 bf16 runs 20%/7% slower at 8 KiB/4 KiB strides than
+  // padded, and the term charges an MT128x96 tile 1.33x/1.07x there.
   double L_camp = 0.0;
   const size_t dram_channels = hardware.dram_channels();
   const size_t interleave    = hardware.dram_interleave_bytes();
@@ -2242,13 +2243,21 @@ double compute_memory_latency(const problem_t& problem,
     const size_t n_tile = std::min(config.mt.n, problem.size.n);
     const bool   a_t    = problem.a_transpose == transpose_t::T;
     const bool   b_n    = problem.b_transpose == transpose_t::N;
+    // Workgroups that share a tile within a timestep all wait for its camped stream, but a tile
+    // that stays in L2 from an earlier timestep is not streamed again.
+    const auto   reuse  = gfx115x_l2_reuse(problem, hardware, config, context);
+    const double a_cold = reuse ? reuse->streamed_a : 1.0;
+    const double b_cold = reuse ? reuse->streamed_b : 1.0;
     L_camp = std::max(camped(problem.lda, a_bits, a_t ? k_tile : m_tile, a_t ? problem.size.m : k_tile,
-                             traffic.a_iter_bytes, Ld_A_dram),
+                             traffic.a_iter_bytes * a_cold, Ld_A_dram),
                       camped(problem.ldb, b_bits, b_n ? k_tile : n_tile, b_n ? problem.size.n : k_tile,
-                             traffic.b_iter_bytes, Ld_B_dram));
+                             traffic.b_iter_bytes * b_cold, Ld_B_dram));
   }
-  constexpr double CAMPING_EXPOSED_FRACTION = 0.6;
-  L_mem += CAMPING_EXPOSED_FRACTION * L_camp;
+  constexpr double GFX1150_CAMPING_EXPOSED_FRACTION = 1.0;
+  constexpr double CAMPING_EXPOSED_FRACTION         = 0.6;
+  L_mem += (hardware.arch == hardware_t::architecture_t::gfx1150 ? GFX1150_CAMPING_EXPOSED_FRACTION
+                                                                   : CAMPING_EXPOSED_FRACTION) *
+           L_camp;
 
   if (debug) {
     OLOG_DEBUG("L_camp: " << L_camp);
