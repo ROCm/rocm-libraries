@@ -32,12 +32,23 @@ def test_gir_owns_loop_model_kernels_and_nothing_else_by_default(auto):
     assert Mode.girFrameMode({}) == Mode.OFF
 
 
-def test_gir_owns_tdm3_by_default(monkeypatch):
+@pytest.mark.parametrize("archName, mode", [("", Mode.OWN), ("gfx1250-strict", Mode.OFF)])
+def test_gir_owns_tdm3_by_default_except_in_a_gfx1250_strict_build(monkeypatch, archName, mode):
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "")
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies",
                         defaultGlobalParameters["StinkyTofuGirFrameOwnFamilies"])
-    assert Mode.girFrameMode(TDM3) == Mode.OWN
+    monkeypatch.setitem(globalParameters, "StinkyTofuArchName", archName)
+    assert Mode.girFrameMode(TDM3) == mode
+    assert Mode.keepsLegacyTripleBuffer(TDM3) == (mode == Mode.OWN)
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OFF
+    assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
+
+
+def test_a_listed_family_is_owned_in_a_gfx1250_strict_build_too(auto, monkeypatch):
+    monkeypatch.setitem(globalParameters, "StinkyTofuArchName", "gfx1250-strict")
+    auto(["tdm3"])
+    assert Mode.girFrameMode(TDM3) == Mode.OWN
+    assert Mode.keepsLegacyTripleBuffer(TDM3)
 
 
 @pytest.mark.parametrize("families", [["tdm3"], ["TDM3 "], "tdm3", "tdm3,"])

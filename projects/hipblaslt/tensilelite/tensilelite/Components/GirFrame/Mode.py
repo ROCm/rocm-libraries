@@ -19,10 +19,21 @@ _FORCED = {"off": OFF, "observe": OBSERVE}
 #: `StinkyTofuGirFrameOwnFamilies` may list only these.
 OWNABLE_FAMILIES = frozenset({Families.TDM3})
 
+#: The families GIR owns while `StinkyTofuGirFrameOwnFamilies` is unset, but not in a build for an
+#: architecture of `DEFAULT_UNOWNED_ARCHS` (`StinkyTofuArchName`), which leaves them to the memory
+#: tokens: no tdm3 kernel built for gfx1250-strict has run under GIR on hardware yet.
+DEFAULT_OWNED_FAMILIES = frozenset({Families.TDM3})
+DEFAULT_UNOWNED_ARCHS = frozenset({"gfx1250-strict"})
+
 
 def ownedFamilies():
-    """The legacy families `StinkyTofuGirFrameOwnFamilies` hands to GIR."""
-    value = globalParameters.get("StinkyTofuGirFrameOwnFamilies") or []
+    """The legacy families GIR owns: those `StinkyTofuGirFrameOwnFamilies` lists, in every build,
+    or while it is unset, `DEFAULT_OWNED_FAMILIES` unless the build is for one of
+    `DEFAULT_UNOWNED_ARCHS`."""
+    value = globalParameters.get("StinkyTofuGirFrameOwnFamilies")
+    if value is None:
+        archName = globalParameters.get("StinkyTofuArchName") or ""
+        return frozenset() if archName in DEFAULT_UNOWNED_ARCHS else DEFAULT_OWNED_FAMILIES
     names = value.split(",") if isinstance(value, str) else value
     families = {str(name).strip().lower() for name in names} - {""}
     unknown = sorted(families - OWNABLE_FAMILIES)
@@ -43,7 +54,7 @@ def keepsLegacyTripleBuffer(state):
     """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
     LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
     no tensor fill, and a wave reads a buffer before the fill lands. GIR's waits can, so the buffer
-    stays when `StinkyTofuGirFrameOwnFamilies` owns tdm3 and `state` would be a tdm3 kernel, and
+    stays when GIR owns tdm3 (`ownedFamilies`) and `state` would be a tdm3 kernel, and
     under a forced Observe, so that the recorder can describe a tdm3 kernel; that kernel serves
     analysis only."""
     forced = str(globalParameters.get("StinkyTofuGirFrameMode") or "").strip().lower()
@@ -55,8 +66,8 @@ def keepsLegacyTripleBuffer(state):
 
 def girFrameMode(kernel):
     """The mode of `kernel`. `StinkyTofuGirFrameMode` forces "off" or "observe"; left empty, GIR owns
-    a UseLoopModel kernel and a legacy kernel of a family in `StinkyTofuGirFrameOwnFamilies`, and
-    every other kernel is off."""
+    a UseLoopModel kernel and a legacy kernel of a family `ownedFamilies` names, and every other
+    kernel is off."""
     forced = str(globalParameters.get("StinkyTofuGirFrameMode") or "").strip().lower()
     if not forced:
         if kernel.get("UseLoopModel"):

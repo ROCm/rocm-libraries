@@ -513,8 +513,10 @@ globalParameters["StinkyTofuGirFrameMode"] = ""
 # Legacy families GIR owns while StinkyTofuGirFrameMode is empty (Components/GirFrame/Families.py
 # names them): their kernels hand LDS ordering to GIR, which places the fences and storage waits.
 # Only a family Mode.OWNABLE_FAMILIES names may be listed; dropping one hands its kernels back to
-# the memory tokens, and a tdm3 kernel then falls back to two LDS buffers. Changes code.
-globalParameters["StinkyTofuGirFrameOwnFamilies"] = ["tdm3"]
+# the memory tokens, and a tdm3 kernel then falls back to two LDS buffers. A list holds in every
+# build. Unset (None), GIR owns tdm3 except in a build for gfx1250-strict, whose tdm3 kernels have
+# not run under GIR on hardware yet (Mode.ownedFamilies). Changes code.
+globalParameters["StinkyTofuGirFrameOwnFamilies"] = None
 
 # Storage check of the GIR frame recorder (Components/GirFrame/Recorder.py): every memory token is
 # checked against the LDS storage its call site names, and a mismatch raises. Off in production;
@@ -955,6 +957,7 @@ globalParameterTypeOverrides = {
     "CmakeCxxCompiler":        {type(None), str},   # path, populated at startup
     "RocProfCounter":          {type(None), str},   # counter spec or None
     "MXDataGenerator":         {type(None), bool},  # unset keeps the per-problem default
+    "StinkyTofuGirFrameOwnFamilies": {type(None), list},  # unset: Mode.ownedFamilies picks
 }
 
 
