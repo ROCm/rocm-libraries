@@ -452,7 +452,10 @@ namespace TensileLite
                     : !m_problemDependentData;
 
                 bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
-                                              && inputsUnchanged;
+                                              && inputsUnchanged
+                                              && !(m_verifyUploadSkip && swizzled)
+                                              && !(m_rotatingMode == 1
+                                                   && m_rotatingBuffer > 0);
 
                 if(m_gpuInit && fastPathEligible)
                 {
@@ -480,6 +483,10 @@ namespace TensileLite
                         ScopedTimer slowPathMarker(gpuInputCategory("gpu_input_reset_slow_path",
                                                                     "gpu_input_prep_slow_path"));
                     }
+                    // Invalidate the cache before modifying buffers so a mid-restage
+                    // exception leaves the state as "not ready" rather than pointing
+                    // at half-updated data.
+                    m_gpuSwizzledReadyForProblem = false;
                     // Update CPU Inputs if prepareGPUInputs is not called.
                     if(m_cpuPtrs.empty() && m_problemDependentData && !m_cpuInputsReadyForProblem)
                     {
@@ -536,10 +543,6 @@ namespace TensileLite
                                 }
                             }
                     }
-                    m_gpuInit                    = true;
-                    m_gpuSwizzledReadyForProblem = true;
-                    m_gpuMxScaleFormat           = currentMxScaleFormat;
-                    m_gpuSwizzlePadTo64          = currentSwizzlePadTo64;
                 }
                 {
                     ScopedTimer timer(gpuInputCategory("gpu_input_reset_batched_inputs",
@@ -559,6 +562,16 @@ namespace TensileLite
                                                        "gpu_input_prep_convert_to_inputs"));
                     m_cachedGPUInputs = ConvertToProblemInputs(problem, true);
                 }
+
+                // Publish the cache state only after all buffers, batched pointers,
+                // and m_cachedGPUInputs are fully prepared. This ensures a mid-
+                // restage exception (e.g. HIP_CHECK_EXC) leaves the cache as
+                // "not ready" so the next call retries the slow path.
+                m_gpuInit                    = true;
+                m_gpuSwizzledReadyForProblem = true;
+                m_gpuMxScaleFormat           = currentMxScaleFormat;
+                m_gpuSwizzlePadTo64          = currentSwizzlePadTo64;
+
                 return m_cachedGPUInputs;
             }
 

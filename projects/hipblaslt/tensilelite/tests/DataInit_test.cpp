@@ -1029,6 +1029,10 @@ namespace
                                          problem.transB(),
                                          false);
         }
+        const void* cpuSource(int tensor) const
+        {
+            return m_vdata[tensor].pristine.begin()->second.cpuInput.valid.get();
+        }
     };
 
     bool deviceIsGfx950()
@@ -1036,6 +1040,13 @@ namespace
         hipDeviceProp_t prop{};
         return hipGetDeviceProperties(&prop, 0) == hipSuccess
                && std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
+    }
+
+    std::vector<uint8_t> readDevice(const void* ptr, size_t bytes)
+    {
+        std::vector<uint8_t> out(bytes);
+        HIP_CHECK_EXC(hipMemcpy(out.data(), ptr, bytes, hipMemcpyDeviceToHost));
+        return out;
     }
 
     // RAII guard: enables timing instrumentation for the test scope and
@@ -1427,19 +1438,27 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
     auto scales1 = deviceMXScaleA(inputs1, gemm1);
     dataInit.postSolution();
 
-    // Problem 1, second eval: fast path.
+    // Problem 1, second eval (fast path): scales must still match the slow-path upload.
     dataInit.preSolution(&solution);
     TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem1);
+    auto inputs1Cached = dataInit.prepareGPUInputs(problem1);
     EXPECT_FALSE(hasSlowPath())
         << "second eval of problem 1 should take the fast path";
+    auto scales1Cached = deviceMXScaleA(inputs1Cached, gemm1);
+    EXPECT_EQ(scales1, scales1Cached)
+        << "fast-path cache hit must return the same scale bytes as the slow path";
     dataInit.postSolution();
     dataInit.postProblem();
 
     // The two problems have different geometry, so their scales must differ.
-    EXPECT_NE(scales0, scales1)
-        << "MX scales for different problem geometries must differ; "
-           "stale reuse across problems would be a correctness bug";
+    // Compare on the overlapping prefix so the check doesn't trivially pass
+    // on length alone (problem 1 has 2x the M dimension, hence more bytes).
+    auto minLen = std::min(scales0.size(), scales1.size());
+    ASSERT_GT(minLen, 0u);
+    EXPECT_NE(std::vector<uint8_t>(scales0.begin(), scales0.begin() + minLen),
+              std::vector<uint8_t>(scales1.begin(), scales1.begin() + minLen))
+        << "MX scales for different problem geometries must differ in content, "
+           "not just in length; stale reuse across problems would be a correctness bug";
 }
 
 // When a solution changes mxScaleFormat (e.g. 1→0), the fast path must be
@@ -1558,23 +1577,40 @@ TEST(DataInitializationMXFastPath, Gfx950MXStaysOnSlowPath)
 // Float4 tensor layout changes (32 B vs 64 B).  The fast path must be
 // skipped so copySwizzledToGPUBuffer restages with the correct padding.
 // This applies to non-MX tensor-swizzle on every architecture.
+//
+// Uses Float4 operands (the only type where the padding differs) and a K
+// value where the two paddings produce different byte layouts, then
+// compares the uploaded GPU bytes to prove the restage produces different
+// data.  The shape is chosen to avoid colliding with
+// UploadsTheStagedLayoutForAAndB's cache keys in g_swizzleCache.
 TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPath)
 {
+    using TensileLite::Client::detail::stageSwizzledTensor;
+    using TensileLite::Client::detail::swizzleStageGeometry;
+    using TensileLite::Client::detail::swizzledKPadsTo64Bytes;
+
     int deviceCount = 0;
     if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
         GTEST_SKIP() << "No HIP device";
 
-    // Non-MX config with tensor swizzle enabled (K-fastest: TN layout).
-    auto args = makeMXLaunchArgs({{48, 40, 1, 100}});
+    // Non-MX Float4 config with tensor swizzle enabled (K-fastest: TN layout).
+    // K=64 → non-subtile pads to 128 F4 elements (64 B), subtile keeps 64 (32 B).
+    auto args = makeMXLaunchArgs({{32, 32, 1, 64}});
     setOption(args, "mx-a-block", 0);
     setOption(args, "mx-b-block", 0);
     setOption(args, "mx-scale-format", 0);
+    setOption(args, "type", rocisa::DataType::Float4);
+    setOption(args, "a-type", rocisa::DataType::Float4);
+    setOption(args, "b-type", rocisa::DataType::Float4);
+    setOption(args, "c-type", rocisa::DataType::BFloat16);
+    setOption(args, "d-type", rocisa::DataType::BFloat16);
     setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
     setOption(args, "swizzle-tensor-a", true);
     setOption(args, "swizzle-tensor-b", true);
     TensileLite::Client::ClientProblemFactory factory(args);
     MXReuseProbe                              dataInit(args, factory);
     auto* problem = factory.problems()[0].get();
+    auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*problem);
 
     TimingCapture capture(true);
 
@@ -1585,6 +1621,19 @@ TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPath
         return false;
     };
 
+    // Helper: read back GPU tensor A bytes and compute the expected staging.
+    auto readTensorA = [&](std::shared_ptr<TensileLite::ProblemInputs> const& inputs,
+                           bool padTo64) -> std::pair<std::vector<uint8_t>, std::vector<uint8_t>>
+    {
+        auto const* gi = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        auto const  geom     = swizzleStageGeometry(gemm.a(), padTo64);
+        auto        expected = stageSwizzledTensor(gemm.a(), dataInit.cpuSource(0), geom);
+        auto        got      = readDevice(gi->a, expected.getNumBytes());
+        return {std::move(got),
+                {static_cast<uint8_t const*>(expected.as<void>()),
+                 static_cast<uint8_t const*>(expected.as<void>()) + expected.getNumBytes()}};
+    };
+
     // Solution without subtile (padTo64Bytes = true for Float4).
     ContractionSolution noSubtile;
     noSubtile.sizeMapping.useSubtileImpl = false;
@@ -1593,12 +1642,18 @@ TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPath
     ContractionSolution withSubtile;
     withSubtile.sizeMapping.useSubtileImpl = true;
 
-    // First eval: always slow path (m_gpuInit is false).
+    // Confirm the two paddings are indeed different for Float4.
+    ASSERT_TRUE(swizzledKPadsTo64Bytes(rocisa::DataType::Float4, false));
+    ASSERT_FALSE(swizzledKPadsTo64Bytes(rocisa::DataType::Float4, true));
+
+    // First eval (noSubtile): always slow path (m_gpuInit is false).
     dataInit.preProblem(problem);
     dataInit.preSolution(&noSubtile);
     TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem);
+    auto inputs0 = dataInit.prepareGPUInputs(problem);
     EXPECT_TRUE(hasSlowPath()) << "first eval should take the slow path";
+    auto [gpu0, expected0] = readTensorA(inputs0, /*padTo64=*/true);
+    EXPECT_EQ(gpu0, expected0) << "noSubtile: GPU bytes must match 64B-padded staging";
     dataInit.postSolution();
 
     // Second eval, same subtile setting: fast path.
@@ -1609,13 +1664,19 @@ TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPath
         << "same useSubtileImpl should take the fast path";
     dataInit.postSolution();
 
-    // Third eval, subtile changed: must take slow path.
+    // Third eval, subtile changed: must take slow path with different layout.
     dataInit.preSolution(&withSubtile);
     TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem);
+    auto inputs1 = dataInit.prepareGPUInputs(problem);
     EXPECT_TRUE(hasSlowPath())
         << "useSubtileImpl change should force the slow path";
+    auto [gpu1, expected1] = readTensorA(inputs1, /*padTo64=*/false);
+    EXPECT_EQ(gpu1, expected1) << "withSubtile: GPU bytes must match 32B-padded staging";
     dataInit.postSolution();
+
+    // The two layouts must be genuinely different.
+    EXPECT_NE(gpu0, gpu1)
+        << "64B-padded and 32B-padded layouts must differ for Float4 with K=64";
 
     // Fourth eval, same subtile: fast path again.
     dataInit.preSolution(&withSubtile);
@@ -1649,13 +1710,6 @@ namespace
             return m_vdata[tensor].pristine.begin()->second.cpuInput.valid.get();
         }
     };
-
-    std::vector<uint8_t> readDevice(const void* ptr, size_t bytes)
-    {
-        std::vector<uint8_t> out(bytes);
-        HIP_CHECK_EXC(hipMemcpy(out.data(), ptr, bytes, hipMemcpyDeviceToHost));
-        return out;
-    }
 } // namespace
 
 // SwizzleTensorA/B: prepareGPUInputs allocates the padded buffer, stages the source into the
