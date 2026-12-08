@@ -33,8 +33,10 @@
  * POLY_ZERO_LANE_CH, and gfx1250's wave size, threads per block and LDS capacity.
  *
  * Unchecked agreements (restated by hand, pinned only by the golden vectors):
- * - The spec defaults: waves_k 2, waves_p 4, tiles_k 4, tiles_p 4, tile_w 16, tile_n 1,
- *   ck 32, stages 2, wave_size 32, pack_groups 1, pp_group 1, every flag off, sched None.
+ * - The spec defaults (DirectFwdWmmaSpec field names): waves_k 2, waves_p 4, tiles_k 4,
+ *   tiles_p 4, tile_w 16, tile_n 1, ck 32, stages 2, wave_size 32, pack_groups 1,
+ *   pp_group 1, every flag off, sched None. The adapter writes the spec's tile_n as the KMD
+ *   field tile_n_out (the KMD's tile_n is implicit GEMM's), so parse() reads tile_n_out.
  * - conv_fwd_wmma_gate: the halo extent
  *   `stride * (tile - 1) + (k - 1) * dil + 1`, the phase-split halo columns and lead columns,
  *   problem_dims_reason (N, H, W, groups, cpg, kpg, KH, KW >= 1), pad_w_reason
