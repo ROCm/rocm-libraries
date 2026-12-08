@@ -33,7 +33,7 @@ _CONFIG = os.path.join(os.path.dirname(os.path.dirname(__file__)), "common", "gr
                        "grouped_gemm.yaml")
 _ARCH = "gfx942"
 
-_EXIT_AFTER_WAVE_SEARCH = re.compile(r"^(label_GG_WaveSearch_Last\d+):[^\n]*\n\s*(\S+)", re.M)
+_EXIT_AFTER_WAVE_SEARCH = re.compile(r"^(label_GG_(?:Wave|Native)Search_Last\d+):[^\n]*\n\s*(\S+)", re.M)
 _EXIT_AFTER_LINEAR_SEARCH = re.compile(
     r"s_cbranch_scc1 (label_GG_HasTile\w*)[^\n]*\n\s*s_endpgm\b[^\n]*\n\s*\1:", re.M)
 
@@ -128,12 +128,16 @@ def test_linear_search_ends_surplus_workgroups(monkeypatch):
     the policy allows it."""
     monkeypatch.setattr(KernelWriterAssembly, "groupedGemmWaveSearchSupported",
                         lambda self, kernel: False)
+    # Native grouped arguments are found with the wave search only.
+    monkeypatch.setattr(KernelWriterAssembly, "groupedNativeArgsEnabled",
+                        lambda self, kernel: False)
     results = _emit_grouped_kernels()
     assert results and all(err == 0 for _k, _s, err in results)
     seen = set()
     for kernel, src, _err in results:
         expected = KernelWriterAssembly.groupedSurplusEarlyExit(None, kernel)
         assert "label_GG_WaveSearch_Loop" not in src
+        assert "label_GG_NativeSearch_Loop" not in src
         assert bool(_EXIT_AFTER_LINEAR_SEARCH.search(src)) is expected, kernel["GlobalSplitUAlgorithm"]
         seen.add(expected)
     assert seen == {True, False}, "the config no longer covers kernels with and without the exit"

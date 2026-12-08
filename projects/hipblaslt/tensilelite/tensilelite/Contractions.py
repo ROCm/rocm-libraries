@@ -1227,6 +1227,7 @@ class InternalArgsSupport:
                    dynamicParallel = isp.get('SupportStreamKDynamicParallel', False),
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
                    pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
+                   groupedNativeArgs = isp.get('SupportGroupedNativeArgs', False),
                    useUniversalArgs = isp['UseUniversalArgs'],
                    useSFC = useSFC)
 
@@ -1244,6 +1245,8 @@ class InternalArgsSupport:
             rv['pureGemmArgBit'] = True
         if getattr(self, 'dynamicParallel', False):
             rv['dynamicParallel'] = True
+        if getattr(self, 'groupedNativeArgs', False):
+            rv['groupedNativeArgs'] = True
         return rv
 
     def __init__(self, **kwargs):

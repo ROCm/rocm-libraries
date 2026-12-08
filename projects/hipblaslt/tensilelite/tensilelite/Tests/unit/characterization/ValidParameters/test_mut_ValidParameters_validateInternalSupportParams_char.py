@@ -27,7 +27,8 @@ def test_validate_internal_support_params_unknown_key_reports_roster():
     assert str(excinfo.value) == (
         "InternalSupportParams.NoSuchKey: unknown key. "
         "Valid keys are ['KernArgsVersion', 'PersistentLoopArgsVersion', 'SupportCustomStaggerU', "
-        "'SupportCustomWGM', 'SupportOccupancyProbe', 'SupportPureGemmArgBit', 'SupportStreamKArrivalFixup', "
+        "'SupportCustomWGM', 'SupportGroupedNativeArgs', 'SupportOccupancyProbe', "
+        "'SupportPureGemmArgBit', 'SupportStreamKArrivalFixup', "
         "'SupportStreamKDynamicParallel', 'SupportStreamKDynamicUnevenParts', "
         "'SupportStreamKPerTileExtraIters', "
         "'SupportUserGSU', 'UseSFC', 'UseUniversalArgs']."

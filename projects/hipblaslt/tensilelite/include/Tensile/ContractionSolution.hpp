@@ -1057,6 +1057,8 @@ namespace TensileLite
             bool occupancyProbe     = false;
             // Kernel reads bit 29 of the gemm_count arg (PureGemmArgBit) as "pure gemm call".
             bool pureGemmArgBit     = false;
+            // Grouped kernel can read the native argument block instead of packed records.
+            bool groupedNativeArgs  = false;
             bool useUniversalArgs   = true;
             bool useSFC             = false;
         };
