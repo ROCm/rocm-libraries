@@ -302,11 +302,8 @@ struct PageBlockNavigator
     }
 
     private:
-    // Read one entry of the block table. All lanes of a wave read the same entry, but a value
-    // loaded from memory sits in a vector register, and a buffer resource derived from it makes
-    // the compiler wrap every K/V load in a loop over the distinct lane values. On targets that
-    // do not complete such loads in order (gfx12) each load in that loop also waits for the one
-    // before it. Reading the first lane keeps the index, and the block pointer, scalar.
+    // All lanes of a wave read the same block table entry. Reading the first lane keeps the
+    // index, and the block pointer built from it, in scalar registers.
     CK_TILE_HOST_DEVICE int32_t get_physical_block_index(index_t block_index) const
     {
         return amd_wave_read_first_lane(physical_block_indices[block_index]);
