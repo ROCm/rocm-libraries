@@ -1921,7 +1921,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, DeclaresItsNumericalNotes)
     EXPECT_TRUE(set.engine.numericalNotes->empty());
 }
 
-TEST_F(TestFlydslSdpaBwdSplitPacks, ServesFp32UnequalHeadDimsOnPaddedRows)
+TEST_F(TestFlydslSdpaBwdSplitPacks, ServesFloatUnequalHeadDimsOnPaddedRows)
 {
     if(arch() != "gfx942" && arch() != "gfx950")
     {
