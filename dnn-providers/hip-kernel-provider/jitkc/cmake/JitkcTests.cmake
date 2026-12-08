@@ -54,6 +54,10 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_input_limits PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_determinism COMMAND ${_py} ${_B}/tests/robust/determinism.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_determinism PROPERTIES LABELS "nogpu;slow" TIMEOUT 3600)
+  # --emit isa is the shipped code: the same object with and without it, LLVM's listing checked against the
+  # object for every test kernel and target, and the disassembly's occupancy equal to the listing's.
+  add_test(NAME jitkc_isa_listing COMMAND ${_py} ${_B}/tools/check_isa_listing.py ${CMAKE_BINARY_DIR} ${_K})
+  set_tests_properties(jitkc_isa_listing PROPERTIES LABELS "nogpu;slow" TIMEOUT 1800)
 
   # The boundary rules of docs/design.md section 3, with no allowed violations.
   add_test(NAME jitkc_check_boundaries COMMAND ${_py} ${_B}/tools/check_boundaries.py ${_B})

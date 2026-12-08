@@ -10,6 +10,7 @@
 #   jitkc_kernels_tree         layout, operations stated once, test files and NOTES.md (check_kernel_tree.py)
 #   jitkc_kernels_budgets      resource budgets and the codegen change report for every kernel (golden.py)
 #   jitkc_kernels_determinism  every kernel compiles byte-identically across processes (check_determinism.py)
+#   jitkc_kernels_isa_listing  every kernel's --emit isa is LLVM's listing of the shipped code (check_isa_listing.py)
 #   jitkc_kernels_run_dry      every kernel naming an operation validates, compiles and binds (run_cases.py --dry-run)
 #   jitkc_kernels_flydsl_sdpa_cdna_{descriptor,catalog}  the generated descriptor and catalog are up to date
 #   jitkc_kernels_flydsl_sdpa_cdna_binding  its sdpa_fwd binding packs the provider engine's kernel arguments
@@ -37,6 +38,8 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_kernels_budgets PROPERTIES LABELS "nogpu;kernels" TIMEOUT 900)
   add_test(NAME jitkc_kernels_determinism COMMAND ${_py} ${_t}/check_determinism.py ${JITKC_ROOT} ${_k})
   set_tests_properties(jitkc_kernels_determinism PROPERTIES LABELS "nogpu;slow;kernels" TIMEOUT 3600)
+  add_test(NAME jitkc_kernels_isa_listing COMMAND ${_py} ${_t}/check_isa_listing.py ${JITKC_ROOT} ${_k})
+  set_tests_properties(jitkc_kernels_isa_listing PROPERTIES LABELS "nogpu;slow;kernels" TIMEOUT 1800)
   add_test(NAME jitkc_kernels_run_dry COMMAND ${_py} ${_t}/run_cases.py ${JITKC_ROOT} --dry-run ${_k})
   set_tests_properties(jitkc_kernels_run_dry PROPERTIES LABELS "nogpu;kernels" TIMEOUT 900)
   # flydsl_sdpa_cdna's descriptor and catalog are generated: from its generator, and from FlyDSL's instance lists,
