@@ -1904,8 +1904,6 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableLogsHipblasltFailureAsError)
 // internal errors above.
 TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableDeclinesQuietlyWhenHipblasltFindsNoAlgorithm)
 {
-    const auto recorder
-        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     // A zero-row A and C: the heuristic returns no algorithm for it.
     const auto builder = createValidMatmulGraph({0, 8}, {8, 1}, {8, 5}, {5, 1}, {0, 5}, {5, 1});
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
@@ -1914,8 +1912,5 @@ TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableDeclinesQuietlyWhenHipblasltF
     {
         GTEST_SKIP() << "this hipBLASLt build serves the zero-row graph, so it has no decline";
     }
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "has not found algorithm"))
-        << recorder.getRecordedLogsAsString();
-    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 0U)
-        << recorder.getRecordedLogsAsString();
+    expectQuietDecline(_planBuilder, _handle, graph, {"has not found algorithm"});
 }

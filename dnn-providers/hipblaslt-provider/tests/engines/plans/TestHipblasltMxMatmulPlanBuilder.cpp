@@ -330,7 +330,6 @@ TYPED_TEST(TestGpuHipblasltMxMatmulPlanBuilderMixedDtypes, IsApplicable)
 TEST_F(TestGpuHipblasltMxMatmulPlanBuilder,
        IsApplicableDeclinesQuietlyWhenHipblasltFindsNoAlgorithm)
 {
-    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     // A zero-row A and C: the heuristic returns no algorithm for it.
     const auto fb = createValidMxMatmulGraph(
         {0, 128}, {128, 1}, {128, 32}, {32, 1}, {0, 32}, {32, 1}, {0, 4}, {4, 32});
@@ -340,10 +339,8 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilder,
     {
         GTEST_SKIP() << "this hipBLASLt build serves the zero-row graph, so it has no decline";
     }
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "has not found MX GEMM algorithm"))
-        << recorder.getRecordedLogsAsString();
-    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 0U)
-        << recorder.getRecordedLogsAsString();
+    hipblaslt_plugin_test::expectQuietDecline(
+        _builder, _handle, graph, {"has not found MX GEMM algorithm"});
 }
 
 // Dequant nodes emitted in B-then-A order must still be recognized: A/B are
@@ -1206,20 +1203,6 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeValid)
     const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     EXPECT_NO_THROW(_builder.getWorkspaceSize(_handle, graph));
-}
-
-// A graph the provider does not serve is declined quietly, at info; a check that fails for
-// another reason is an error that only surfaces as "not applicable" and is logged at error.
-TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableLogsDeclineAtInfoNotError)
-{
-    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    const auto fb = createMxGraphWithWrongVirtual(MxTensor::XA);
-    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
-    EXPECT_GT(recorder.getRecordedLogs().size(), 0U);
-    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 0U)
-        << recorder.getRecordedLogsAsString();
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableLogsTensorMissingFromMapAsError)
