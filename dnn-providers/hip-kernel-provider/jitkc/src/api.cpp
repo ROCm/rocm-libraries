@@ -835,6 +835,7 @@ const char* jitkcContextWorkerStatsJson(jitkcContext_t* ctx)
     {
         jitkc::worker::Stats s = ctx->pool->stats();
         const json j = {{"local", ctx->pool->config().local != nullptr},
+                        {"pool_size", ctx->pool->config().poolSize},
                         {"spawns", s.spawns},
                         {"spawn_failures", s.spawnFailures},
                         {"requests", s.requests},
