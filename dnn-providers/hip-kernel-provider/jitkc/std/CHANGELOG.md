@@ -5,6 +5,11 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] buffer (4), target (3): `Resource:load_partial(off, t)` for a vector load that may straddle the end of the
+  resource with its in-range dwords needed: dword by dword on targets whose range check covers the whole vector
+  (new std.target fact `buffer_whole_vector_range`: gfx1250, SOURCED from the hip kernel provider's gfx1250 code),
+  one load elsewhere. The header states the per-dword (gfx9-gfx12) and whole-vector (gfx1250) semantics. Code
+  objects that do not call it are unchanged.
 - [patch] shuffle, reduce: the DPP row_xmask / permlanex16 paths (std.shuffle.reduce, std.reduce "auto" / "dpp") run
   on gfx1250 too (gfx12 ISA heritage; std.target's has_dpp_row_xmask / has_permlanex16); it took the ds_swizzle /
   bpermute fallback, keyed on is_rdna. Code objects of other targets are unchanged.

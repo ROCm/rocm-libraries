@@ -15,6 +15,10 @@
 -- The constructor's spelling depends on LLVM: up to LLVM 20 llvm.amdgcn.make.buffer.rsrc.p1 with
 -- an i32 record count, from LLVM 21 .p8.p1 with i64 (LLVM PR #126828).
 -- Offsets are bytes, i32. Values are loaded/stored as any 1..16-byte scalar or vector type.
+-- Partly out of range: gfx9-gfx12 range-check each dword of a vector load (the in-range dwords load); gfx1250 checks
+-- the whole vector, so a load straddling the end of the resource reads all zeros there (kb/gpu/gfx1250.md, SOURCED;
+-- std.target fact buffer_whole_vector_range). A load that may straddle the end and whose in-range part matters uses
+-- r:load_partial (dword by dword where the check is whole-vector, one load elsewhere).
 --
 -- Options of buffer.resource(base, nbytes, opts) (each a choice a shipped kernel made; the bytes of
 -- the code object depend on them):
@@ -30,7 +34,7 @@
 -- makes LLVM emit a waterfall loop).
 
 local M = {}
-M.VERSION = 3
+M.VERSION = 4
 
 -- A byte offset >= 2^31: outside every resource (reads 0, writes dropped).
 M.OOB = -0x80000000
@@ -95,6 +99,23 @@ end
 function Resource:load(off, t, soff)
   t = t or "vec<i32,4>"
   return jitkc.intrinsic("llvm.amdgcn.raw.ptr.buffer.load." .. mangle(t), t, self.rsrc, off, soff or 0, 0)
+end
+
+-- As :load, for a vector of whole dwords that may straddle the end of the resource with its in-range dwords
+-- needed: on targets whose range check covers the whole vector (gfx1250) it loads dword by dword, each checked
+-- alone, so the in-range dwords read as on gfx9-gfx12; elsewhere it is one :load. Costs n dword loads there: use it
+-- only where a straddle is possible (or branch to it for the straddling case, as the conv ports do).
+function Resource:load_partial(off, t, soff)
+  t = t or "vec<i32,4>"
+  local e, n = vec_parts(t)
+  if not jitkc.import("std.target").facts().buffer_whole_vector_range or not n then return self:load(off, t, soff) end
+  local eb = ({i8 = 1, i16 = 2, f16 = 2, bf16 = 2, i32 = 4, f32 = 4, i64 = 8, f64 = 8})[e]
+  jitkc.require(eb ~= nil and (eb * n) % 4 == 0, "std.buffer: load_partial takes whole dwords, not " .. t)
+  local nd = eb * n // 4
+  if nd == 1 then return self:load(off, t, soff) end
+  local d = {}
+  for i = 0, nd - 1 do d[i + 1] = self:load(off + 4 * i, "i32", soff) end
+  return jitkc.vec(table.unpack(d)):bitcast(t)
 end
 
 -- One element of scalar type `t` at byte offset `off`. 16-bit floats (f16 / bf16) travel as i16
