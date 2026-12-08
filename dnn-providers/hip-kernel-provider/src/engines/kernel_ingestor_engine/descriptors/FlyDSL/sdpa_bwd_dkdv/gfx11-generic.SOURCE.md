@@ -27,7 +27,7 @@ instance list is untouched.
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | rocm_version | `10.3.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `b6a657b0409bf8809cfc3fd0be3e75911be4dd9c572d72241367ef2678d633df` |
+| inputs_sha256 | `2edbb7b73660f64c56bd299cae4b7b087fa912f4aa25b5fea2d628004d1cf43d` |
 
 ## Instances
 
@@ -88,13 +88,13 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 | `sdpa_bwd_dkdv_bf16_d256_causal1_dropout1_pad1_flg1_dfbk` | 101 | 206 | 53632 | `478500afaea8febd` |
 | `sdpa_bwd_dkdv_bf16_d256_causal0_pad1_flg1_dfbk` | 101 | 255 | 53632 | `168d88c3b246f657` |
 | `sdpa_bwd_dkdv_bf16_d256_causal0_dropout1_pad1_flg1_dfbk` | 101 | 256 | 53632 | `35937fa05da8668a` |
-| `sdpa_bwd_dkdv_bf16_d32_causal0_bias1_pad1_flg1_dfbk` | 129 | 183 | 9472 | `a08b229ea7d06f66` |
+| `sdpa_bwd_dkdv_bf16_d32_causal0_bias1_pad1_flg1_dfbk` | 129 | 157 | 9472 | `ba5e2f21a2bb74db` |
 | `sdpa_bwd_dkdv_bf16_d32_causal0_bias1_dropout1_pad1_flg1_dfbk` | 129 | 208 | 9472 | `652f3d17d7442c2f` |
 | `sdpa_bwd_dkdv_bf16_d32_causal1_pad1_flg1_dfbk` | 129 | 195 | 9472 | `aa03b782ac02f55d` |
 | `sdpa_bwd_dkdv_bf16_d32_causal1_dropout1_pad1_flg1_dfbk` | 129 | 227 | 9472 | `6ef83d9076de6322` |
 | `sdpa_bwd_dkdv_bf16_d32_causal0_pad1_flg1_dfbk` | 129 | 171 | 9472 | `8d080cc1e8cbabab` |
 | `sdpa_bwd_dkdv_bf16_d32_causal0_dropout1_pad1_flg1_dfbk` | 129 | 209 | 9472 | `615a87929c05bb9b` |
-| `sdpa_bwd_dkdv_bf16_d48_causal0_bias1_pad1_flg1_dfbk` | 127 | 174 | 7296 | `f2aab826f6c1e92b` |
+| `sdpa_bwd_dkdv_bf16_d48_causal0_bias1_pad1_flg1_dfbk` | 127 | 173 | 7296 | `ba4bc472288c296e` |
 | `sdpa_bwd_dkdv_bf16_d48_causal0_bias1_dropout1_pad1_flg1_dfbk` | 127 | 184 | 7296 | `c13ee38e47fb604a` |
 | `sdpa_bwd_dkdv_bf16_d48_causal1_pad1_flg1_dfbk` | 127 | 198 | 7296 | `4171cef4364d249b` |
 | `sdpa_bwd_dkdv_bf16_d48_causal1_dropout1_pad1_flg1_dfbk` | 127 | 192 | 7296 | `bd5d186b0979447f` |
@@ -180,13 +180,13 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 | `sdpa_bwd_dkdv_f16_d256_causal1_dropout1_pad1_flg1_dfbk` | 101 | 206 | 53632 | `75d31e488c1b6c98` |
 | `sdpa_bwd_dkdv_f16_d256_causal0_pad1_flg1_dfbk` | 101 | 254 | 53632 | `6cd527873ab3c5f0` |
 | `sdpa_bwd_dkdv_f16_d256_causal0_dropout1_pad1_flg1_dfbk` | 101 | 256 | 53632 | `b34a11efe5780513` |
-| `sdpa_bwd_dkdv_f16_d32_causal0_bias1_pad1_flg1_dfbk` | 129 | 180 | 9472 | `a8d7ba9123760e4a` |
+| `sdpa_bwd_dkdv_f16_d32_causal0_bias1_pad1_flg1_dfbk` | 129 | 158 | 9472 | `4b3ccc5d1211288f` |
 | `sdpa_bwd_dkdv_f16_d32_causal0_bias1_dropout1_pad1_flg1_dfbk` | 129 | 197 | 9472 | `455876e05b4537fa` |
 | `sdpa_bwd_dkdv_f16_d32_causal1_pad1_flg1_dfbk` | 129 | 197 | 9472 | `a6b668e39d4f5e7a` |
 | `sdpa_bwd_dkdv_f16_d32_causal1_dropout1_pad1_flg1_dfbk` | 129 | 198 | 9472 | `60a64b743ac7367d` |
 | `sdpa_bwd_dkdv_f16_d32_causal0_pad1_flg1_dfbk` | 129 | 170 | 9472 | `8553507c0f3a8823` |
 | `sdpa_bwd_dkdv_f16_d32_causal0_dropout1_pad1_flg1_dfbk` | 129 | 206 | 9472 | `9e67407eb76d00fc` |
-| `sdpa_bwd_dkdv_f16_d48_causal0_bias1_pad1_flg1_dfbk` | 127 | 173 | 7296 | `c273650c5f4db952` |
+| `sdpa_bwd_dkdv_f16_d48_causal0_bias1_pad1_flg1_dfbk` | 127 | 178 | 7296 | `c2d1086836216ead` |
 | `sdpa_bwd_dkdv_f16_d48_causal0_bias1_dropout1_pad1_flg1_dfbk` | 127 | 191 | 7296 | `278deffd8f2ff4a4` |
 | `sdpa_bwd_dkdv_f16_d48_causal1_pad1_flg1_dfbk` | 127 | 195 | 7296 | `cd5ce7d7e4a31223` |
 | `sdpa_bwd_dkdv_f16_d48_causal1_dropout1_pad1_flg1_dfbk` | 127 | 187 | 7296 | `5463b9a82b323de1` |

@@ -271,8 +271,8 @@ def _tuning(spec: Spec, kernel: str):
     return tuning
 
 
-# Per-Spec-hash LLVM option overrides for the 16 CDNA9 `dkdv` rows that hit
-# LLVM `InlineSpiller::rmRedundantSpills` under default `amdgpu-use-amdgpu-trackers=True`.
+# Per-Spec-hash LLVM option overrides for `dkdv` rows that hit LLVM
+# `InlineSpiller::rmRedundantSpills` under default `amdgpu-use-amdgpu-trackers=True`.
 _RMIR_LLVM_OPTION_OVERRIDES: dict[str, dict[str, object]] = {
     # gfx942 (7 hashes)
     "7bc331ec1fa6": {"amdgpu-use-amdgpu-trackers": False},
@@ -292,6 +292,14 @@ _RMIR_LLVM_OPTION_OVERRIDES: dict[str, dict[str, object]] = {
     "4128d6e79adf": {"amdgpu-use-amdgpu-trackers": False},
     "a0ab47d7ba33": {"amdgpu-use-amdgpu-trackers": False},
     "40ac0cf4408c": {"amdgpu-use-amdgpu-trackers": False, "disable-machine-sink": True},
+    # gfx12-generic (2 hashes — eliminates live gfx1201 memory fault on f017e7f0070d)
+    "0e75280cf56f": {"amdgpu-use-amdgpu-trackers": False},
+    "f017e7f0070d": {"amdgpu-use-amdgpu-trackers": False},
+    # gfx11-generic (4 d32/d48 bias hashes)
+    "3cc936ae2ce2": {"amdgpu-use-amdgpu-trackers": False},
+    "973637b759cb": {"amdgpu-use-amdgpu-trackers": False},
+    "b5d566b60d80": {"amdgpu-use-amdgpu-trackers": False},
+    "e25b7eef2ab1": {"amdgpu-use-amdgpu-trackers": False},
 }
 
 

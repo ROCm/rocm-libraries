@@ -27,7 +27,7 @@ instance list is untouched.
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | rocm_version | `10.3.0` |
 | generic_target_shim | `chipset=gfx1200 flydsl_gpu_arch=gfx1200` |
-| inputs_sha256 | `9436b09d53298c7c1439e0fe44ec1489ae72bfe5c68c160252278d60553d8bc1` |
+| inputs_sha256 | `d0c781d421182d4a24f448da430066ea459c9906275f6a704b06ad0cb4daeff3` |
 
 ## Instances
 
@@ -235,7 +235,7 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dkdv_f16_d384_causal0_pad1_flg1_dfbk` | 69 | 256 | 41344 | `36f466d354a38d4c` |
 | `sdpa_bwd_dkdv_f16_d384_causal0_dropout1_pad1_flg1_dfbk` | 69 | 256 | 41344 | `417b3abc3907570c` |
 | `sdpa_bwd_dkdv_f16_d448_causal0_bias1_pad1_flg1_dfbk_wpe3` | 53 | 240 | 53632 | `b22dbcc4e4e0a212` |
-| `sdpa_bwd_dkdv_f16_d448_causal0_bias1_dropout1_pad1_flg1_dfbk_wpe3` | 53 | 239 | 53632 | `9caf5173b8a2af26` |
+| `sdpa_bwd_dkdv_f16_d448_causal0_bias1_dropout1_pad1_flg1_dfbk_wpe3` | 53 | 235 | 53632 | `06b7b34e3e29e8da` |
 | `sdpa_bwd_dkdv_f16_d448_causal1_pad1_flg1_dfbk_wpe3` | 53 | 240 | 53632 | `d236fb10e14313f8` |
 | `sdpa_bwd_dkdv_f16_d448_causal1_dropout1_pad1_flg1_dfbk_wpe3` | 53 | 232 | 53632 | `6ef7e4e7aa98cde4` |
 | `sdpa_bwd_dkdv_f16_d448_causal0_pad1_flg1_dfbk_wpe3` | 53 | 218 | 53632 | `2f7b247ecf91c813` |
@@ -250,7 +250,7 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dkdv_f16_d48_causal0_pad1_flg1_dfbk` | 153 | 142 | 7296 | `bdf64ca4c029f008` |
 | `sdpa_bwd_dkdv_f16_d48_causal0_dropout1_pad1_flg1_dfbk` | 153 | 131 | 7296 | `e2608f9a1dd4c1ef` |
 | `sdpa_bwd_dkdv_f16_d512_causal0_bias1_pad1_flg1_dfbk` | 37 | 256 | 41344 | `9423009b914cdb32` |
-| `sdpa_bwd_dkdv_f16_d512_causal0_bias1_dropout1_pad1_flg1_dfbk` | 37 | 256 | 41344 | `8e9016eef2a63bd6` |
+| `sdpa_bwd_dkdv_f16_d512_causal0_bias1_dropout1_pad1_flg1_dfbk` | 37 | 255 | 41344 | `0708572d3558443d` |
 | `sdpa_bwd_dkdv_f16_d512_causal1_pad1_flg1_dfbk` | 37 | 256 | 41344 | `7c6615ce58716940` |
 | `sdpa_bwd_dkdv_f16_d512_causal1_dropout1_pad1_flg1_dfbk` | 37 | 256 | 41344 | `14ca25aab6a9824f` |
 | `sdpa_bwd_dkdv_f16_d512_causal0_pad1_flg1_dfbk` | 37 | 256 | 41344 | `03d907fa95c468dd` |

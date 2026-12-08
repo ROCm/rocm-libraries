@@ -543,7 +543,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/495c6f93130195f8ae09a83783b7c3ff5308dc225d5bdb0cffe9972156d2777e",
+    "selector_revision": "generic-untuned-v1/d7cfb0e0ab5de25770cae3e4491a5a2759457675315133bb55c49145ec3b7e92",
     "feature_semantics_revision": 1
   },
   "objective": "max",
