@@ -745,6 +745,16 @@ are unchanged. Policy `gfx1250_long_causal_bshd=1` retains the original
 packed BF16 D128 causal GQA crossover at S32704/S32768 and also serves
 measured packed MHA, GQA, prefix, and finite-window regimes. Each stage
 has its own geometry predicate; an unsupported stage keeps its incumbent.
+Policy 56 adds three-slot native TDM lookahead for BF16 D128 B2
+H64/Hkv8 S32768 plain and causal. The plain B1 H40 S75600 route uses
+only the ring dQ. The producer requires full query tiles; dQ uses the
+ring only on full, aligned, unmasked K/V tiles. The slots keep the
+incumbent ABI and workspace.
+Policy 57 selects four-wave M64/N32 dQ for packed BF16 D192 Q/K and
+D128 V/O in the qualified batch-two MHA cohort. It stages only the
+physical V width and removes the cross-shard score exchange. Plain
+H64 uses two TDM slots; top-left causal H128 uses cooperative loads.
+The split plan retains its existing prep, producer and workspace.
 Policy 2 is the two-launch C2 row, restricted to B1, Hkv=Hv=4,
 Hq=24–40 in multiples of four, and square S2048–4096, subject to the
 33 MiB total cap. Policy 3 emits the scoped unsplit fallback and dQ.

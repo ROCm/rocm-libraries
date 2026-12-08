@@ -99,6 +99,7 @@ from generators._flydsl_env import CONTENT_DIR  # noqa: E402
 from generators._manifest import inputs_digest  # noqa: E402
 from generators._gfx1250_codeobject import verify_launch, verify_target  # noqa: E402
 from generators._instances import GFX1250_BWD_D128_DQ_TDM_POLICY  # noqa: E402
+from generators._instances import GFX1250_BWD_D128_TDM_RING_POLICY  # noqa: E402
 from generators._instances import GFX1250_BWD_D64_MQA_MERGES  # noqa: E402
 from generators._instances import GFX1250_BWD_DIRECT_SCHEDULES  # noqa: E402
 from generators._instances import GFX1250_BWD_FP16_D256_MQA_MERGES  # noqa: E402
@@ -933,9 +934,11 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                         f"{path}: missing concrete C{count} merge object"
                     )
                 row_companions["merge"] = merge
-            role = GFX1250_BWD_FP16_D256_MQA_MERGES.get(
-                split_policy
-            ) or GFX1250_BWD_D64_MQA_MERGES.get(split_policy) or GFX1250_BWD_FP32_HEAD_MERGES.get(split_policy)
+            role = (
+                GFX1250_BWD_FP16_D256_MQA_MERGES.get(split_policy)
+                or GFX1250_BWD_D64_MQA_MERGES.get(split_policy)
+                or GFX1250_BWD_FP32_HEAD_MERGES.get(split_policy)
+            )
             if op == "sdpa_bwd_dkdv" and role is not None:
                 merge = by_key.get((role, record["dtype"]))
                 if merge is None or not backward:
@@ -1720,8 +1723,14 @@ def _selective_backward_documents(folders, slot_packs, arch):
                         # The H32 prefix takes the priority just above the ordinary
                         # unsplit fallback; preserve the order of every full split.
                         row["priority"] += 1
-                elif (policy == 13 and slot in ("dkdv", "dq")) or (
-                    policy == 17 and slot == "dkdv"
+                elif (
+                    (policy == 13 and slot in ("dkdv", "dq"))
+                    or (policy == 17 and slot == "dkdv")
+                    or (
+                        policy == GFX1250_BWD_D128_TDM_RING_POLICY
+                        and slot in ("dkdv", "dq")
+                        and not meta["causal"]
+                    )
                 ):
                     selected.append((pack, row, policy))
                 else:
@@ -1739,16 +1748,23 @@ def _selective_backward_documents(folders, slot_packs, arch):
                         meta["floor"],
                     ) == ("bf16", 128, "96"):
                         selected.append((pack, row, None))
-                if policy in (9, 13, 17):
+                if policy in (9, 13, 17) or (
+                    policy == GFX1250_BWD_D128_TDM_RING_POLICY and not meta["causal"]
+                ):
                     rows.remove(row)
-        if len(selected) != {"dkdv": 6, "dq": 3, "prep": 1}[slot]:
+        if len(selected) != {"dkdv": 7, "dq": 4, "prep": 1}[slot]:
             raise HkpPackError(
                 f"{arch}: missing or ambiguous selective backward {slot} rows"
             )
         groups = {}
         for template, row, policy in selected:
             # dK/dV's ordinary dispatcher is distinct from the producer/merge ABI.
-            suffix = "unmasked-dkdv" if slot == "dkdv" and policy in (13, 17) else slot
+            suffix = (
+                "unmasked-dkdv"
+                if slot == "dkdv"
+                and policy in (13, 17, GFX1250_BWD_D128_TDM_RING_POLICY)
+                else slot
+            )
             first, clones = groups.setdefault(suffix, (template, []))
             if first is not template:
                 raise HkpPackError(
@@ -1819,12 +1835,16 @@ def _direct_backward_documents(folders, slot_packs, arch):
             in GFX1250_BWD_DIRECT_SCHEDULES
         ]
         if len(matches) != len(GFX1250_BWD_DIRECT_SCHEDULES):
-            raise HkpPackError(f"{arch}: missing or ambiguous direct backward {slot} rows")
+            raise HkpPackError(
+                f"{arch}: missing or ambiguous direct backward {slot} rows"
+            )
         template = matches[0][0]
         rows = []
         for pack, row in matches:
             if pack is not template:
-                raise HkpPackError(f"{arch}: direct backward {slot} has different source packs")
+                raise HkpPackError(
+                    f"{arch}: direct backward {slot} has different source packs"
+                )
             pack["kernelDescriptors"].remove(row)
             rows.append(row)
         dispatch_id = _uuid(f"udd/{engine}/{slot}")

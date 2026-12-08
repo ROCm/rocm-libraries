@@ -202,6 +202,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
     write_full_partials=False,
     query_heads_per_token=0,
     direct_width=0,
+    ring_tdm=False,
 ):
     """Build the concrete gfx1250 dK/dV kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
@@ -379,6 +380,16 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         raise ValueError("TDM dK/dV requires a qualified exact tile with unsplit roles")
     if native_k32 and not (mixed_width or tdm_transport):
         raise ValueError("unsupported native K32 dK/dV geometry")
+    if ring_tdm and not (
+        paired_score_relay
+        and dtype_str == "bf16"
+        and meta.tile == meta.hdim_qk == meta.hdim_vo == 128
+        and tdm_geometry == (32, 64, 8)
+        and meta.cls in ("plain", "causal")
+        and not (meta.padded or meta.dropout or split_kv or causal_intervals)
+        and knobs.transpose_load
+    ):
+        raise ValueError("the producer ring requires an exact D128 paired score relay")
 
     BLOCK_DMODEL = knobs.block_dmodel
     BLOCK_DMODEL_V = knobs.block_dmodel_v
@@ -518,7 +529,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
 
     @fx.struct
     class SharedStorage:
-        qdo: fx.Array[elem_numeric_cls, LDS_TOTAL, 16]
+        qdo: fx.Array[elem_numeric_cls, LDS_TOTAL * (3 if ring_tdm else 1), 16]
 
     def _body(
         Q,
@@ -635,8 +646,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         seqlen_k_v = fx.Index(seqlen_k_i32)
 
         lds = fx.SharedAllocator().allocate(SharedStorage).peek()
-        lds_qdo = lds.qdo.ptr
-        _lds_byte_base = fx.as_ir_value(fx.ptrtoint(lds_qdo))
+        lds_root = lds.qdo.ptr
 
         tid, wave_id, lane, lane16, klane = fmha.wave_lanes(WARP_SIZE)
         klane_is_zero = fx.Int32(klane) == fx.Int32(0)
@@ -811,16 +821,23 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 + fx.Int64(row) * stride_do_seq
             )
             for j, carried in range(
-                fx.Index(0), fx.Index(direct_width), 1, init=[fx.as_ir_value(fx.Float32(0.0))]
+                fx.Index(0),
+                fx.Index(direct_width),
+                1,
+                init=[fx.as_ir_value(fx.Float32(0.0))],
             ):
                 o = elem_dtype(
-                    _pointer_load(elem_type, fmha.split_ptr(delta_ptr, addr, j, elem_type))
+                    _pointer_load(
+                        elem_type, fmha.split_ptr(delta_ptr, addr, j, elem_type)
+                    )
                 )
                 do = elem_dtype(
                     _pointer_load(elem_type, fmha.split_ptr(do_ptr, addr, j, elem_type))
                 )
                 res = yield [
-                    fx.as_ir_value(fx.Float32(carried[0]) + o.to(fx.Float32) * do.to(fx.Float32))
+                    fx.as_ir_value(
+                        fx.Float32(carried[0]) + o.to(fx.Float32) * do.to(fx.Float32)
+                    )
                 ]
             return valid.select(fx.Float32(res), fx.Float32(0.0))
 
@@ -1024,7 +1041,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         do_row_in_batch = tid // DORM_TPR
         do_col_base = (tid % DORM_TPR) * VEC_WIDTH
 
-        def _stage(ap, fetch, row, col, rm_base, rm_stride, tr_base, tr_stride):
+        def _stage(
+            lds_qdo, ap, fetch, row, col, rm_base, rm_stride, tr_base, tr_stride
+        ):
             """One thread's 8 elements at (row, col) of the Q (dO) block into LDS: row-major, and transposed when the tile exists. Columns
             past the aperture's runtime extent are zeroed (a padded head)."""
             vec = ap.read_vec(fetch, row, col)
@@ -1037,7 +1056,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         + fx.Int32(tr_base + (col + fx.Index(j)) * tr_stride + row),
                     )
 
-        def _lds_vec(idx, n):
+        def _lds_vec(lds_qdo, idx, n):
             """`n` contiguous 16-bit elements from LDS element index `idx`, in 8-byte pieces (rows are 8-byte aligned only)."""
             return _cat(
                 [
@@ -1048,11 +1067,12 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 ]
             )
 
-        def _tr_operand(rm_base, rm_stride, tr_base, tr_stride, d_col, q0):
+        def _tr_operand(lds_qdo, rm_base, rm_stride, tr_base, tr_stride, d_col, q0):
             """A operand contracted over q: Q^T / dO^T row `d_col` (head dim), K values q0 ... from the transposed tile or, derived,
             strided out of the row-major tile."""
             if const_expr(KEEP_TR_TILES):
                 return _lds_vec(
+                    lds_qdo,
                     lay.lds_rowmajor_operand(tr_base, tr_stride, d_col, q0, klane, ABI),
                     OPW,
                 )
@@ -1068,7 +1088,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     + (fx.Int32(lane16) // fx.Int32(8)) * fx.Int32(8)
                 )
                 addr = _arith.AddIOp(
-                    _lds_byte_base,
+                    fx.as_ir_value(fx.ptrtoint(lds_qdo)),
                     fx.as_ir_value(
                         (fx.Int32(rm_base) + row * fx.Int32(rm_stride) + col)
                         * fx.Int32(2)
@@ -1198,7 +1218,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             packs,
             k_packs,
             v_packs,
+            slot=None,
+            prefetched=False,
         ):
+            lds_qdo = lds_root
+            if const_expr(slot is not None):
+                lds_qdo = lds_root + slot * fx.Int32(LDS_TOTAL)
+            _lds_byte_base = fx.as_ir_value(fx.ptrtoint(lds_qdo))
             accs = [_iter_args[i] for i in range_constexpr(N_ACC)]
             if const_expr(DROPOUT):
                 _ph_plane = fx.Int32(z_i32) * fx.Int32(num_head_q) + fx.Int32(head_q)
@@ -1207,32 +1233,51 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 )
             _q_row_start_i32 = _bi_i32 * fx.Int32(Q_TOKENS)
             if const_expr(pack_query_heads):
+
                 def _fetch_q(row, col):
-                    token = fx.Index(fmha.common_utils.smin(
-                        _q_row_start_i32 + fx.Int32(row) // fx.Int32(HEADS_PER_TOKEN), _q_last_i32
-                    ))
-                    offset = (head_q + row % fx.Index(HEADS_PER_TOKEN)) * q_st[1] + token * q_st[2]
+                    token = fx.Index(
+                        fmha.common_utils.smin(
+                            _q_row_start_i32
+                            + fx.Int32(row) // fx.Int32(HEADS_PER_TOKEN),
+                            _q_last_i32,
+                        )
+                    )
+                    offset = (head_q + row % fx.Index(HEADS_PER_TOKEN)) * q_st[
+                        1
+                    ] + token * q_st[2]
                     return load_global_f16xN(q_ptr, _q_origin + offset, col)
 
                 def _fetch_do(row, col):
-                    token = fx.Index(fmha.common_utils.smin(
-                        _q_row_start_i32 + fx.Int32(row) // fx.Int32(HEADS_PER_TOKEN), _q_last_i32
-                    ))
-                    offset = (head_q + row % fx.Index(HEADS_PER_TOKEN)) * do_st[1] + token * do_st[2]
+                    token = fx.Index(
+                        fmha.common_utils.smin(
+                            _q_row_start_i32
+                            + fx.Int32(row) // fx.Int32(HEADS_PER_TOKEN),
+                            _q_last_i32,
+                        )
+                    )
+                    offset = (head_q + row % fx.Index(HEADS_PER_TOKEN)) * do_st[
+                        1
+                    ] + token * do_st[2]
                     return load_global_f16xN(do_ptr, _do_origin + offset, col)
+
             else:
                 _q_row_start = fx.Index(_q_row_start_i32)
                 if const_expr(not causal_intervals):
                     addr_kw = dict(
-                        seqlen_k=seqlen_q_v, seq_last=q_seq_last, hoist=False, clamp=True
+                        seqlen_k=seqlen_q_v,
+                        seq_last=q_seq_last,
+                        hoist=False,
+                        clamp=True,
                     )
-                    _, _, q_addr = fmha.make_addr_pair(q_st, head_q, _q_origin, **addr_kw)
+                    _, _, q_addr = fmha.make_addr_pair(
+                        q_st, head_q, _q_origin, **addr_kw
+                    )
                     _, _, do_addr = fmha.make_addr_pair(
                         do_st, head_q, _do_origin, **addr_kw
                     )
-                _fetch_q = fmha.reader(q_addr, lambda b, o: load_global_f16xN(q_ptr, b, o))(
-                    _q_row_start
-                )
+                _fetch_q = fmha.reader(
+                    q_addr, lambda b, o: load_global_f16xN(q_ptr, b, o)
+                )(_q_row_start)
                 _fetch_do = fmha.reader(
                     do_addr, lambda b, o: load_global_f16xN(do_ptr, b, o)
                 )(_q_row_start)
@@ -1246,6 +1291,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         _when(
                             _qrow < fx.Index(BLOCK_M),
                             lambda: _stage(
+                                lds_qdo,
                                 q_ap,
                                 _fetch_q,
                                 _qrow,
@@ -1258,6 +1304,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         )
                     else:
                         _stage(
+                            lds_qdo,
                             q_ap,
                             _fetch_q,
                             _qrow,
@@ -1273,6 +1320,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         _when(
                             _dorow < fx.Index(BLOCK_M),
                             lambda: _stage(
+                                lds_qdo,
                                 do_ap,
                                 _fetch_do,
                                 _dorow,
@@ -1285,6 +1333,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         )
                     else:
                         _stage(
+                            lds_qdo,
                             do_ap,
                             _fetch_do,
                             _dorow,
@@ -1295,7 +1344,10 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             DOTR_STRIDE,
                         )
 
-            if const_expr(tdm_transport):
+            if const_expr(ring_tdm):
+                if not prefetched:
+                    stage_cooperative()
+            elif const_expr(tdm_transport):
                 q_slab = fx.Int64(fx.ptrtoint(Q)) + (
                     fx.Int64(_q_origin) + fx.Int64(head_q) * stride_q_head
                 ) * fx.Int64(2)
@@ -1386,9 +1438,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         lse = fx.Float32(load_global_f32(l_ptr, _o))
                         # Preserve the empty-row sentinel outside of the
                         # finite-only contraction arithmetic.
-                        empty = (lse.bitcast(fx.Int32) & fx.Int32(0x7FFFFFFF)) == fx.Int32(
-                            0x7F800000
-                        )
+                        empty = (
+                            lse.bitcast(fx.Int32) & fx.Int32(0x7FFFFFFF)
+                        ) == fx.Int32(0x7F800000)
                         lse = empty.select(
                             fx.Float32(float("inf")),
                             fastmath_e.mul(lse, fx.Float32(_LOG2E)),
@@ -1405,20 +1457,24 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             _lds_byte_base,
                             ROWQ_BYTE0,
                             _r,
-                            lse
-                            if const_expr(direct_width)
-                            else fastmath.mul(
-                                fx.Float32(load_global_f32(l_ptr, _o)),
-                                fx.Float32(_LOG2E),
+                            (
+                                lse
+                                if const_expr(direct_width)
+                                else fastmath.mul(
+                                    fx.Float32(load_global_f32(l_ptr, _o)),
+                                    fx.Float32(_LOG2E),
+                                )
                             ),
                         )
                     fmha.lds_f32_store(
                         _lds_byte_base,
                         ROWQ_BYTE0,
                         _r + fx.Int32(BLOCK_M),
-                        direct_delta(_rr)
-                        if const_expr(direct_width)
-                        else load_global_f32(delta_ptr, _o),
+                        (
+                            direct_delta(_rr)
+                            if const_expr(direct_width)
+                            else load_global_f32(delta_ptr, _o)
+                        ),
                     )
             gpu.barrier()
 
@@ -1530,6 +1586,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         else:
                             _kc = fx.Index(ks * WMMA_K)
                         _a_op = _lds_vec(
+                            lds_qdo,
                             lay.lds_rowmajor_operand(
                                 QRM_BASE,
                                 QRM_STRIDE,
@@ -1577,6 +1634,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         _buf = (qsub % LY.pds_bufs) * PDS_BUF_F32
                     else:
                         _mine = fx.as_ir_value(c_zero_v8f32)
+
                         def operand(ks):
                             if const_expr(CONTRACTION_SHARDS > 1):
                                 _kc = fx.Index(
@@ -1585,6 +1643,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             else:
                                 _kc = fx.Index(ks * WMMA_K)
                             return _lds_vec(
+                                lds_qdo,
                                 lay.lds_rowmajor_operand(
                                     QRM_BASE,
                                     QRM_STRIDE,
@@ -1681,6 +1740,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
 
                     def score_fragment(base, stride, step):
                         return _lds_vec(
+                            lds_qdo,
                             lay.lds_rowmajor_operand(
                                 base,
                                 stride,
@@ -1785,7 +1845,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 for _si in range_constexpr(ACC):
                     _lrow = fx.Int32(_qs) + fx.Int32(lay.acc_row(_si, klane, ABI))
                     if const_expr(pack_query_heads):
-                        _q_row_i32 = _q_row_start_i32 + _lrow // fx.Int32(HEADS_PER_TOKEN)
+                        _q_row_i32 = _q_row_start_i32 + _lrow // fx.Int32(
+                            HEADS_PER_TOKEN
+                        )
                     else:
                         _q_row_i32 = _q_row_start_i32 + _lrow
                     if const_expr(masked):
@@ -1916,10 +1978,16 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                                     col = col + fx.Index(_shard_k0) * fx.Index(WMMA_N)
                                 base = QRM_BASE + _rm_base_off
                                 a0 = _tr_operand(
-                                    base, QRM_STRIDE, 0, QTR_STRIDE, col, fx.Index(0)
+                                    lds_qdo,
+                                    base,
+                                    QRM_STRIDE,
+                                    0,
+                                    QTR_STRIDE,
+                                    col,
+                                    fx.Index(0),
                                 )
                                 a1 = _tr_operand(
-                                    base, QRM_STRIDE, 0, QTR_STRIDE, col, _q0
+                                    lds_qdo, base, QRM_STRIDE, 0, QTR_STRIDE, col, _q0
                                 )
                                 accs[dc] = Vec(
                                     wmma_k16(
@@ -1947,7 +2015,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             else:
                                 _gd = fx.Index(dc * WMMA_N)
                             _a = _tr_operand(
-                                _rm_b, QRM_STRIDE, _tr_b, QTR_STRIDE, _gd + lane16, _q0
+                                lds_qdo,
+                                _rm_b,
+                                QRM_STRIDE,
+                                _tr_b,
+                                QTR_STRIDE,
+                                _gd + lane16,
+                                _q0,
                             )
                             if const_expr(COMPENSATE_BF16):
                                 accs[dc] = wmma_compensated(
@@ -1970,6 +2044,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         for dc in range_constexpr(DV_STEPS):
                             col = fx.Index(dc * WMMA_N) + lane16
                             a0 = _tr_operand(
+                                lds_qdo,
                                 DORM_BASE,
                                 DORM_STRIDE,
                                 DOTR_BASE,
@@ -1978,7 +2053,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                                 _q0 - fx.Index(WMMA_M),
                             )
                             a1 = _tr_operand(
-                                DORM_BASE, DORM_STRIDE, DOTR_BASE, DOTR_STRIDE, col, _q0
+                                lds_qdo,
+                                DORM_BASE,
+                                DORM_STRIDE,
+                                DOTR_BASE,
+                                DOTR_STRIDE,
+                                col,
+                                _q0,
                             )
                             accs[DV_ACC0 + dc] = Vec(
                                 wmma_k16(
@@ -1993,6 +2074,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         for dc in range_constexpr(D_STEPS):
                             col = fx.Index(dc * WMMA_N) + lane16
                             a0 = _tr_operand(
+                                lds_qdo,
                                 QRM_BASE,
                                 QRM_STRIDE,
                                 QTR_BASE,
@@ -2001,7 +2083,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                                 _q0 - fx.Index(WMMA_M),
                             )
                             a1 = _tr_operand(
-                                QRM_BASE, QRM_STRIDE, QTR_BASE, QTR_STRIDE, col, _q0
+                                lds_qdo,
+                                QRM_BASE,
+                                QRM_STRIDE,
+                                QTR_BASE,
+                                QTR_STRIDE,
+                                col,
+                                _q0,
                             )
                             accs[dc] = Vec(
                                 wmma_k16(
@@ -2032,6 +2120,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     if const_expr(not NO_DV):
                         for dc in range_constexpr(DV_STEPS):
                             _a = _tr_operand(
+                                lds_qdo,
                                 DORM_BASE,
                                 DORM_STRIDE,
                                 DOTR_BASE,
@@ -2051,6 +2140,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     if const_expr(not NO_DK):
                         for dc in range_constexpr(D_STEPS):
                             _a = _tr_operand(
+                                lds_qdo,
                                 QRM_BASE,
                                 QRM_STRIDE,
                                 QTR_BASE,
@@ -2190,6 +2280,79 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     task_end = prefix_owner.select(end, _total_i32)
                 else:
                     task_begin, task_end = begin, end
+            if const_expr(ring_tdm):
+                first = _first_blk if const_expr(CAUSAL) else fx.Int32(0)
+                q_slab = fx.Int64(fx.ptrtoint(Q)) + fx.Int64(_q_origin) * fx.Int64(2)
+                do_slab = fx.Int64(fx.ptrtoint(DO)) + fx.Int64(_do_origin) * fx.Int64(2)
+                prefetched = (
+                    (seqlen_q_i32 % fx.Int32(BLOCK_M) == fx.Int32(0))
+                    & (stride_q_head % fx.Int64(8) == fx.Int64(0))
+                    & (stride_do_head % fx.Int64(8) == fx.Int64(0))
+                    & (hdim_qk == fx.Int32(BLOCK_DMODEL))
+                    & (hdim_vo == fx.Int32(BLOCK_DMODEL_V))
+                    & (q_slab % fx.Int64(16) == fx.Int64(0))
+                    & (do_slab % fx.Int64(16) == fx.Int64(0))
+                    & (stride_q_seq % fx.Int64(8) == fx.Int64(0))
+                    & (stride_do_seq % fx.Int64(8) == fx.Int64(0))
+                    & (stride_q_seq >= fx.Int64(BLOCK_DMODEL))
+                    & (stride_do_seq >= fx.Int64(BLOCK_DMODEL_V))
+                    & (stride_q_seq < fx.Int64(1 << 30))
+                    & (stride_do_seq < fx.Int64(1 << 30))
+                )
+                ptr_ty = fx.PointerType.get(
+                    elem_numeric_cls.ir_type, fx.AddressSpace.Global, alignment=16
+                )
+                copy = ProducerCtx(
+                    producer_warp=fx.Int32(wave_id) % fx.Int32(NUM_WAVES // 2),
+                    num_producer_warps=NUM_WAVES // 2,
+                )
+
+                def issue_query(index, slot):
+                    base = fx.Int32(fx.ptrtoint(lds_root)) + slot * fx.Int32(
+                        2 * LDS_TOTAL
+                    )
+                    row0 = fx.Int64(first + index % _nb_safe_i32) * fx.Int64(BLOCK_M)
+                    hq = fx.Int64(fx.Int32(head_k) * group_i32 + index // _nb_safe_i32)
+
+                    def issue_plane(slab, stride, offset, pitch, width):
+                        _tdm_band_descriptor(
+                            bases=[base + fx.Int32(2 * offset)],
+                            n_block=BLOCK_M,
+                            hdim=width,
+                            padded_row_bytes=2 * pitch,
+                            pad_elems=pitch - width,
+                            ptr_x=fx.inttoptr(ptr_ty, slab),
+                            stride_seq=stride,
+                            stride_head=fx.Int64(0),
+                            head=fx.Int32(0),
+                            row0=row0,
+                            valid=fx.Int32(BLOCK_M),
+                            ctx=copy,
+                            elem_dtype=elem_dtype,
+                        ).async_load()
+
+                    if fx.Int32(wave_id) < fx.Int32(NUM_WAVES // 2):
+                        issue_plane(
+                            q_slab + hq * stride_q_head * fx.Int64(2),
+                            stride_q_seq,
+                            QRM_BASE,
+                            QRM_STRIDE,
+                            BLOCK_DMODEL,
+                        )
+                    else:
+                        issue_plane(
+                            do_slab + hq * stride_do_head * fx.Int64(2),
+                            stride_do_seq,
+                            DORM_BASE,
+                            DORM_STRIDE,
+                            BLOCK_DMODEL_V,
+                        )
+
+                if prefetched:
+                    if task_end > fx.Int32(0):
+                        issue_query(fx.Int32(0), fx.Int32(0))
+                    if task_end > fx.Int32(1):
+                        issue_query(fx.Int32(1), fx.Int32(1))
             for _it, _iter_args in range(
                 fx.Index(task_begin), fx.Index(task_end), 1, init=init_args
             ):
@@ -2203,6 +2366,25 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     if const_expr(CAUSAL):
                         _bi_i32 = _bi_i32 + _first_blk
                     head_q = fx.Index(fx.Int32(head_k) * group_i32 + _g_i32)
+                if const_expr(ring_tdm):
+                    slot = fx.Int32(0)
+                    if prefetched:
+                        slot = _it_i32 % fx.Int32(3)
+                        # Each wave issues one copy per tile. Leave the next tile in flight.
+                        if _it_i32 + fx.Int32(1) < task_end:
+                            tdm_ops.tensor_wait(1)
+                        else:
+                            tdm_ops.tensor_wait(0)
+                        rocdl.s_wait_dscnt(0)
+                        gpu.barrier()
+                        if _it_i32 + fx.Int32(2) < task_end:
+                            issue_query(
+                                _it_i32 + fx.Int32(2),
+                                (slot + fx.Int32(2)) % fx.Int32(3),
+                            )
+                else:
+                    slot = None
+                    prefetched = False
                 loop_results = yield accumulate_tile(
                     _bi_i32,
                     _iter_args,
@@ -2215,6 +2397,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     packs,
                     k_packs,
                     v_packs,
+                    slot,
+                    prefetched,
                 )
 
         if const_expr(N_ACC == 1):

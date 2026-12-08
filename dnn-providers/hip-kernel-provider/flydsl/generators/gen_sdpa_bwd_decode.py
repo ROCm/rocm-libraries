@@ -36,7 +36,9 @@ def verify_object(blob, symbol, threads, pointers, scalars, where):
     return metadata
 
 
-def _compile_object(builder, filename, threads, alignments, scalar, *, runtime_width=False):
+def _compile_object(
+    builder, filename, threads, alignments, scalar, *, runtime_width=False
+):
     import flydsl.compiler as flyc
     import flydsl.expr as fx
 

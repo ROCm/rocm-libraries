@@ -145,7 +145,9 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         or BN not in (16, 32)
         or HD % (16 * wmma_channel_splits) != 0
     ):
-        raise ValueError("FP32 WMMA requires plain attention and whole wave-owned tiles")
+        raise ValueError(
+            "FP32 WMMA requires plain attention and whole wave-owned tiles"
+        )
     DC = knobs.d_chunk
     DCP = DC + 1
     NCH = HD // DC
@@ -236,14 +238,12 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         q_local = wave * fx.Int32(16) + lane
         by = fx.Int32(gpu.block_idx.y)
         q0 = (by // fx.Int32(wmma_channel_splits)) * fx.Int32(BM)
-        col0 = (by % fx.Int32(wmma_channel_splits)) * fx.Int32(HD // wmma_channel_splits)
+        col0 = (by % fx.Int32(wmma_channel_splits)) * fx.Int32(
+            HD // wmma_channel_splits
+        )
         h = fx.Int64(gpu.block_idx.x)
         b = fx.Int64(gpu.block_idx.z)
-        hk = (
-            h // fx.Int64(a.num_head_q // a.num_head_k)
-            if const_expr(wmma_tail)
-            else h
-        )
+        hk = h // fx.Int64(a.num_head_q // a.num_head_k) if const_expr(wmma_tail) else h
         base_q = b * a.stride_q_batch + h * a.stride_q_head
         base_do = b * a.stride_do_batch + h * a.stride_do_head
         base_k = b * a.stride_k_batch + hk * a.stride_k_head
@@ -263,11 +263,15 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
                 item = tide + fx.Int32(it * T)
                 rr = item // fx.Int32(HD)
                 cc = item % fx.Int32(HD)
-                address = base + (fx.Int64(first) + fx.Int64(rr)) * stride + fx.Int64(cc)
+                address = (
+                    base + (fx.Int64(first) + fx.Int64(rr)) * stride + fx.Int64(cc)
+                )
                 if const_expr(wmma_tail):
                     valid = (fx.Int32(first) + rr < length) & (cc < dim)
                     addr = valid.select(address, base)
-                    value = valid.select(fx.ptr_load(ptr + addr, fx.Float32), fx.Float32(0))
+                    value = valid.select(
+                        fx.ptr_load(ptr + addr, fx.Float32), fx.Float32(0)
+                    )
                 else:
                     value = fx.ptr_load(ptr + address, fx.Float32)
                 fx.ptr_store(value, lds + physical(fx.Int32(offset) + item))
@@ -340,7 +344,9 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
                         rocdl.exp2(ir.F32Type.get(), fx.as_ir_value(exponent))
                     )
                     if const_expr(wmma_tail):
-                        key_row = fx.Int32(k0) + fx.Int32(16 * group + j) + half * fx.Int32(8)
+                        key_row = (
+                            fx.Int32(k0) + fx.Int32(16 * group + j) + half * fx.Int32(8)
+                        )
                         visible = q_live & (key_row < seq_k)
                         if const_expr(CAUSAL):
                             visible = visible & (key_row <= q_row)
@@ -380,7 +386,9 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
                             for kr0 in range_constexpr(key, key + 4):
                                 i0 = (kr0 // 16) * 8 + kr0 % 8
                                 h0 = (kr0 // 8) % 2
-                                ds0 = (half == fx.Int32(h0)).select(ds[i0], peer(ds[i0]))
+                                ds0 = (half == fx.Int32(h0)).select(
+                                    ds[i0], peer(ds[i0])
+                                )
                                 kk = fx.Int32(k0) + fx.Int32(kr0)
                                 visible = q_live & (kk <= q_row) & (kk < seq_k)
                                 term = ld(fx.Int32(KL + kr0 * HD) + col) * ds0
@@ -401,12 +409,18 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         for d in range_constexpr(chunks):
             tile = Vec(result[d])
             for j in range_constexpr(8):
-                col = fx.Int64(col0) + fx.Int64(16 * d + j) + fx.Int64(half) * fx.Int64(8)
+                col = (
+                    fx.Int64(col0) + fx.Int64(16 * d + j) + fx.Int64(half) * fx.Int64(8)
+                )
                 if const_expr(wmma_tail):
                     if q_live & (col < fx.Int64(a.hdim_qk)):
-                        fx.ptr_store(fx.Float32(tile[j]) * a.sm_scale, dq_ptr + dq_row + col)
+                        fx.ptr_store(
+                            fx.Float32(tile[j]) * a.sm_scale, dq_ptr + dq_row + col
+                        )
                 else:
-                    fx.ptr_store(fx.Float32(tile[j]) * a.sm_scale, dq_ptr + dq_row + col)
+                    fx.ptr_store(
+                        fx.Float32(tile[j]) * a.sm_scale, dq_ptr + dq_row + col
+                    )
 
     @flyc.jit
     def emit_dq_valu(a):

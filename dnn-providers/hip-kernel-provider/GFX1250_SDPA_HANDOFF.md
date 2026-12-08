@@ -682,6 +682,32 @@ latency is not evidence for the planned native long-sequence path.
 Final receipts: `phase3-fp32-wmma.GdhvT0/runtime-ranked-gpu1.oKyNMF/`
 (10 target arms and 16 runtime coverage arms).
 
+### Phase 4: native BF16 D128 backward transport
+
+On packed B2/H64/Hkv8 S32768, separate producer waves prefetch Q and
+dO into a three-slot LDS ring in dK/dV and K and V into another ring
+in dQ. At plain B1/H40/Hkv40 S75600, only dQ changes; the Q tail is
+not a full producer tile. Masked or misaligned tiles use the existing
+cooperative loads. Prep, launch ABI, and caller workspace are unchanged.
+
+| Witness | Stock / installed (seeds 2 / 3) | Installed replay (ms, seeds 2 / 3) | Workspace |
+|---|---:|---:|---:|
+| `7d11c598`, causal S32768 GQA8 | 2.331× / 2.339× | 176.02 / 175.68 | 33,554,432 B |
+| `23cf4bf0`, plain S32768 GQA8 | 2.201× / 2.202× | 336.99 / 337.10 | 33,554,432 B |
+| `4f50ad43`, plain S75600 MHA | 1.916× / 1.913× | 588.65 / 588.37 | 24,192,000 B |
+
+The installed AOTriton-OFF GPU1 panel selected the expected slots
+unforced on both seeds and at exact workspace. Cap minus one rejected
+the selected engine. Paired gradients, sampled FP64, poisoned eager
+execution, and two bitwise dirty replays passed. The source generator
+matched all four measured executables after excluding `.comment`;
+all incumbent payloads were preserved. D64 was within 1% of incumbent,
+and D256 was slower with the larger ring, so neither changed dispatch.
+The existing shared-workspace saved-plan integration test also passed.
+Receipts: `phase4-native-tdm.k8i8sa/{source.Efdmp0,installed.6DCgnj}`.
+
+Four local code objects were added. No DVC payload was published.
+
 For each passing source census seed the audit attributed all 645
 archived stage uses: 257 byte-identical, 189 differing only in the
 linker comment, and 199 selecting a different executable. Meeting the
@@ -731,8 +757,8 @@ Before an approved push or PR:
 | DVC target relative to the descriptor root | HSACOs / payload files |
 |---|---:|
 | `FlyDSL/sdpa_bwd_prep/gfx1250.dvc` | 36 / 39 |
-| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 329 / 337 |
-| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 291 / 297 |
+| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 331 / 339 |
+| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 293 / 299 |
 | `FlyDSL/sdpa_bwd_decode/gfx1250.dvc` | 86 / 88 |
 | `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 239 / 241 |
 | `FlyDSL/sdpa_gfx1250_prefill/gfx1250.dvc` | 76 / 78 |
@@ -744,8 +770,8 @@ Before an approved push or PR:
 
 The four backward pointers and both forward pointers match the verified
 local DVC cache and recovery mirror
-(`phase3-fp32-wmma.GdhvT0/runtime-ranked.a0iTzz/dvc-local.tsv` for
-backward and `phase3-forward-deps.65NDdQ/dvc-local.tsv` for forward).
+(`phase4-native-tdm.k8i8sa/source.Efdmp0/dvc-local.tsv` for backward and
+`phase3-forward-deps.65NDdQ/dvc-local.tsv` for forward).
 The FP32 TDM dependency rebuild preserved all 239 general forward
 objects byte-for-byte. Of the 76 prefill objects, two are byte-identical
 and 74 differ only in the ELF linker comment.

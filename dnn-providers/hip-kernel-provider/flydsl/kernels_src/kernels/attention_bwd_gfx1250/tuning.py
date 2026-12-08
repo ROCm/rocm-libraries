@@ -198,7 +198,11 @@ def bwd_dkdv_knobs(
             and cls == "causal"
             and (
                 geometry == (32, 32)
-                or (geometry == (64, 32) and knobs.num_waves == 4 and knobs.split_head_dim)
+                or (
+                    geometry == (64, 32)
+                    and knobs.num_waves == 4
+                    and knobs.split_head_dim
+                )
             )
         )
         if geometry != (32, 64) and not (

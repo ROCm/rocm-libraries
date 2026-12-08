@@ -183,6 +183,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     single_shard=False,
     preload_kv=True,
     direct_width=0,
+    mixed_width=False,
 ):
     """Build the concrete gfx1250 dQ kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
@@ -223,8 +224,23 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         )
     dtype_str = meta.dtype
     BLOCK_DMODEL = meta.tile
+    V_MODEL = meta.hdim_vo if mixed_width else BLOCK_DMODEL
+    if mixed_width and (
+        (dtype_str, meta.tile, meta.hdim_qk, meta.hdim_vo) != ("bf16", 192, 192, 128)
+        or meta.cls not in ("plain", "causal")
+        or meta.dropout
+        or meta.padded
+        or not native_k32
+        or (knobs.BLOCK_M, knobs.block_n, knobs.num_waves, knobs.contraction_shards)
+        != (64, 32, 4, 1)
+    ):
+        raise ValueError(
+            "mixed dQ requires the exact four-wave BF16 D192/Dv128 schedule"
+        )
     PADDED_HEAD = bool(meta.padded)
-    if not PADDED_HEAD and not (meta.hdim_qk == meta.hdim_vo == BLOCK_DMODEL):
+    if not (PADDED_HEAD or mixed_width) and not (
+        meta.hdim_qk == meta.hdim_vo == BLOCK_DMODEL
+    ):
         raise ValueError(
             f"an exact build needs hdim_qk == hdim_vo == tile ({BLOCK_DMODEL}); got {meta.hdim_qk}, {meta.hdim_vo}"
         )
@@ -277,11 +293,15 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     NUM_S_ACCS = BLOCK_N // WMMA
     NUM_S_VALS = NUM_S_ACCS * ACC
     K_STEPS = QK_SLICE // WMMA
+    DP_STEPS = V_MODEL // WMMA if mixed_width else K_STEPS
     D_CHUNKS = QK_SLICE // WMMA
     assert BLOCK_M == WMMA * Q_TILES_PER_BLOCK
     if native_k32 and (
-        (dtype_str, BLOCK_DMODEL)
-        not in (("bf16", 64), ("bf16", 128), ("bf16", 256), ("f16", 64))
+        (
+            not mixed_width
+            and (dtype_str, BLOCK_DMODEL)
+            not in (("bf16", 64), ("bf16", 128), ("bf16", 256), ("f16", 64))
+        )
         or PADDED_HEAD
         or BIAS
         or DROPOUT
@@ -291,11 +311,21 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         or OW != 8
     ):
         raise ValueError(
-            "native K32 dQ requires an exact D64/D128/D256 head with even K16 steps"
+            "native K32 dQ requires a qualified exact head with even K16 steps"
         )
-    if transport not in ("sync", "async", "tdm"):
+    if transport not in ("sync", "async", "tdm", "tdm_ring"):
         raise ValueError(f"unknown dQ transport {transport!r}")
     PIPELINED = transport != "sync"
+    NATIVE_RING = transport == "tdm_ring"
+    TDM = transport in ("tdm", "tdm_ring")
+    STAGES = 3 if NATIVE_RING else (2 if PIPELINED else 1)
+    if NATIVE_RING and (dtype_str, BLOCK_DMODEL, QK_SHARDS, BLOCK_M) != (
+        "bf16",
+        128,
+        1,
+        64,
+    ):
+        raise ValueError("the dQ ring requires the four-wave BF16 D128 schedule")
     if PIPELINED:
         if not (native_k32 and TRANSPOSE_LOAD and not KT_STAGED and BLOCK_N == 32):
             raise ValueError(
@@ -312,13 +342,13 @@ def build_fmha_bwd_dq_gfx11_module_primary(
 
     # ---- LDS layout (elements) ----
     K_STRIDE = BLOCK_DMODEL + (8 if TRANSPOSE_LOAD else LDS_PAD)
-    V_STRIDE = BLOCK_DMODEL + (8 if PIPELINED else LDS_PAD)
+    V_STRIDE = V_MODEL + (8 if PIPELINED else LDS_PAD)
     KT_STRIDE = BLOCK_N + LDS_PAD
     K_TPR_LOAD, K_ROWS_PER_BATCH, NUM_BATCHES_K, K_NEEDS_GUARD = fmha.load_geom(
         BLOCK_DMODEL, VEC_WIDTH, BLOCK_SIZE, BLOCK_N
     )
     V_TPR_LOAD, V_ROWS_PER_BATCH, NUM_BATCHES_V, V_NEEDS_GUARD = fmha.load_geom(
-        BLOCK_DMODEL, VEC_WIDTH, BLOCK_SIZE, BLOCK_N
+        V_MODEL, VEC_WIDTH, BLOCK_SIZE, BLOCK_N
     )
     LDS_K_TILE_SIZE = BLOCK_N * K_STRIDE
     LDS_V_BASE = LDS_K_TILE_SIZE
@@ -333,12 +363,12 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     )
     LDS_RED_SIZE = 0 if RED_ALIASES_V or QK_SHARDS == 1 else RED_F32_TOTAL * 2
     LDS_STAGE_SIZE = LDS_KT_BASE + LDS_KT_TILE_SIZE
-    LDS_STAGES_SIZE = (2 if PIPELINED else 1) * LDS_STAGE_SIZE
+    LDS_STAGES_SIZE = STAGES * LDS_STAGE_SIZE
     LDS_TOTAL_SIZE = LDS_STAGES_SIZE + LDS_RED_SIZE
     RED_BYTE0 = (LDS_V_BASE if RED_ALIASES_V else LDS_STAGES_SIZE) * 2
     if PIPELINED:
         if LDS_TOTAL_SIZE * 2 > 65536:
-            raise ValueError("two dQ staging slots and exchange exceed 64 KiB LDS")
+            raise ValueError("dQ staging slots and exchange exceed LDS capacity")
     else:
         assert LDS_TOTAL_SIZE * 2 == knobs.lds_bytes, (
             LDS_TOTAL_SIZE * 2,
@@ -583,7 +613,9 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 valid = col + fx.Int64(j) < fx.Int64(direct_width)
                 safe = valid.select(fx.Int64(off32) + fx.Int64(j), fx.Int64(off32))
                 v = elem_dtype(
-                    _pointer_load(elem_type, fmha.split_ptr(base_ptr, base64, safe, elem_type))
+                    _pointer_load(
+                        elem_type, fmha.split_ptr(base_ptr, base64, safe, elem_type)
+                    )
                 )
                 values.append(valid.select(v, elem_dtype(0.0)))
             return Vec.from_elements(values, elem_dtype).ir_value()
@@ -679,9 +711,12 @@ def build_fmha_bwd_dq_gfx11_module_primary(
             q_packs.append(
                 _cat(cmn.read_operand_parts(q_ap, fetch_q, _q_safe, _c, _q_in, ABI))
             )
-            do_packs.append(
-                _cat(cmn.read_operand_parts(do_ap, fetch_do, _q_safe, _c, _q_in, ABI))
-            )
+            if const_expr(ks < DP_STEPS):
+                do_packs.append(
+                    _cat(
+                        cmn.read_operand_parts(do_ap, fetch_do, _q_safe, _c, _q_in, ABI)
+                    )
+                )
 
         # ---- LSE' and Delta: one scalar per Q row (per lane, `KV_ROWS`) ----
         _tok_row = fx.Index(
@@ -708,9 +743,9 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         if const_expr(direct_width):
             # Compare the saved bits so finite-only math cannot discard the
             # empty-row check. Mask P explicitly after the exponentiation.
-            empty = (
-                _lse_nat.bitcast(fx.Int32) & fx.Int32(0x7FFFFFFF)
-            ) == fx.Int32(0x7F800000)
+            empty = (_lse_nat.bitcast(fx.Int32) & fx.Int32(0x7FFFFFFF)) == fx.Int32(
+                0x7F800000
+            )
             _lse_nat = empty.select(fx.Float32(0.0), _lse_nat)
             # Saved O replaces the materialized Delta plane for direct rows.
             o_ptr = fmha.pointer_to_llvm_ptr(Delta)
@@ -720,7 +755,10 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 + fx.Int64(_tok_row) * a.stride_do_seq
             )
             for j, carried in range(
-                fx.Index(0), fx.Index(direct_width), 1, init=[fx.as_ir_value(fx.Float32(0.0))]
+                fx.Index(0),
+                fx.Index(direct_width),
+                1,
+                init=[fx.as_ir_value(fx.Float32(0.0))],
             ):
                 o = elem_dtype(
                     _pointer_load(elem_type, fmha.split_ptr(o_ptr, addr, j, elem_type))
@@ -729,7 +767,9 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     _pointer_load(elem_type, fmha.split_ptr(do_ptr, addr, j, elem_type))
                 )
                 res = yield [
-                    fx.as_ir_value(fx.Float32(carried[0]) + o.to(fx.Float32) * do.to(fx.Float32))
+                    fx.as_ir_value(
+                        fx.Float32(carried[0]) + o.to(fx.Float32) * do.to(fx.Float32)
+                    )
                 ]
             delta_i = _q_in.select(fx.Float32(res), fx.Float32(0.0))
         else:
@@ -955,13 +995,13 @@ def build_fmha_bwd_dq_gfx11_module_primary(
             vt = fx.Int64(a.stride_v_seq)
             transport_ok = (
                 (hdim_qk == fx.Int32(BLOCK_DMODEL))
-                & (hdim_vo == fx.Int32(BLOCK_DMODEL))
+                & (hdim_vo == fx.Int32(V_MODEL))
                 & (k_slab % fx.Int64(16) == fx.Int64(0))
                 & (v_slab % fx.Int64(16) == fx.Int64(0))
                 & (kt % fx.Int64(8) == fx.Int64(0))
                 & (vt % fx.Int64(8) == fx.Int64(0))
                 & (kt >= fx.Int64(BLOCK_DMODEL))
-                & (vt >= fx.Int64(BLOCK_DMODEL))
+                & (vt >= fx.Int64(V_MODEL))
                 & (kt <= fx.Int64((1 << 30) - 1))
                 & (vt <= fx.Int64((1 << 30) - 1))
             )
@@ -973,8 +1013,14 @@ def build_fmha_bwd_dq_gfx11_module_primary(
             k_transport = fx.inttoptr(transport_ptr, k_slab)
             v_transport = fx.inttoptr(transport_ptr, v_slab)
             copy_context = ProducerCtx(
-                producer_warp=fx.Int32(wave_id),
-                num_producer_warps=producer_waves,
+                producer_warp=(
+                    fx.Int32(wave_id) % fx.Int32(producer_waves // 2)
+                    if const_expr(NATIVE_RING)
+                    else fx.Int32(wave_id)
+                ),
+                num_producer_warps=(
+                    producer_waves // 2 if NATIVE_RING else producer_waves
+                ),
                 lane_idx=fx.Int32(lane),
             )
 
@@ -983,14 +1029,12 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 base = fx.Int32(fx.ptrtoint(lds_kv)) + slot * fx.Int32(
                     LDS_STAGE_SIZE * 2
                 )
-                for ptr, stride, offset, pitch in (
-                    (k_transport, kt, 0, K_STRIDE),
-                    (v_transport, vt, LDS_V_BASE, V_STRIDE),
-                ):
+
+                def issue_operand(ptr, stride, offset, pitch, width):
                     kwargs = dict(
                         bases=[base + fx.Int32(offset * 2)],
                         n_block=BLOCK_N,
-                        hdim=BLOCK_DMODEL,
+                        hdim=width,
                         padded_row_bytes=pitch * 2,
                         ptr_x=ptr,
                         stride_seq=stride,
@@ -1001,20 +1045,28 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                         ctx=copy_context,
                         elem_dtype=elem_dtype,
                     )
-                    if const_expr(transport == "tdm"):
-                        desc = _tdm_band_descriptor(
-                            **kwargs, pad_elems=pitch - BLOCK_DMODEL
-                        )
+                    if const_expr(TDM):
+                        desc = _tdm_band_descriptor(**kwargs, pad_elems=pitch - width)
                     else:
                         desc = _async_band_descriptor(**kwargs)
                         desc.cluster = False
                     desc.async_load()
+
+                if const_expr(NATIVE_RING):
+                    # The two producer pairs own K and V independently.
+                    if fx.Int32(wave_id) < fx.Int32(producer_waves // 2):
+                        issue_operand(k_transport, kt, 0, K_STRIDE, BLOCK_DMODEL)
+                    else:
+                        issue_operand(v_transport, vt, LDS_V_BASE, V_STRIDE, V_MODEL)
+                else:
+                    issue_operand(k_transport, kt, 0, K_STRIDE, BLOCK_DMODEL)
+                    issue_operand(v_transport, vt, LDS_V_BASE, V_STRIDE, V_MODEL)
                 rocdl.sched_barrier(0)
 
-        def wait_tile():
+        def wait_tile(pending=0):
             if fx.Int32(wave_id) < fx.Int32(producer_waves):
-                if const_expr(transport == "tdm"):
-                    tdm_ops.tensor_wait(0)
+                if const_expr(TDM):
+                    tdm_ops.tensor_wait(pending)
                 else:
                     rocdl.s_wait_asynccnt(0)
             # The workgroup barrier publishes producer copies and protects the
@@ -1130,7 +1182,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                             a_hi=score_fragment(0, K_STRIDE, i, ks + 1),
                             b_hi=q_packs[ks + 1],
                         )
-                for pair in range_constexpr(K_STEPS // 2):
+                for pair in range_constexpr(DP_STEPS // 2):
                     ks = 2 * pair
                     for i in range_constexpr(NUM_S_ACCS):
                         dp_accs[i] = wmma_k16(
@@ -1147,7 +1199,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                         s_accs[i] = wmma_acc(
                             score_fragment(0, K_STRIDE, i, ks), q_packs[ks], s_accs[i]
                         )
-                for ks in range_constexpr(K_STEPS):
+                for ks in range_constexpr(DP_STEPS):
                     for i in range_constexpr(NUM_S_ACCS):
                         dp_accs[i] = wmma_acc(
                             score_fragment(LDS_V_BASE, V_STRIDE, i, ks),
@@ -1529,17 +1581,34 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     gpu.barrier()
                     if _run_lo < _run_hi:
                         issue_tile(_run_lo, fx.Int32(0))
+                    if const_expr(NATIVE_RING):
+                        if _run_lo + fx.Index(BLOCK_N) < _run_hi:
+                            issue_tile(_run_lo + fx.Index(BLOCK_N), fx.Int32(1))
                     for kv_block_start, inner_iter_args in range(
                         _run_lo, _run_hi, BLOCK_N, init=loop_results
                     ):
                         slot = fx.Int32(
                             (kv_block_start - _run_lo) // fx.Index(BLOCK_N)
-                        ) % fx.Int32(2)
-                        wait_tile()
-                        if kv_block_start + fx.Index(BLOCK_N) < _run_hi:
-                            issue_tile(
-                                kv_block_start + fx.Index(BLOCK_N), fx.Int32(1) - slot
-                            )
+                        ) % fx.Int32(STAGES)
+                        if const_expr(NATIVE_RING):
+                            if kv_block_start + fx.Index(BLOCK_N) < _run_hi:
+                                # One copy per producer wave per tile. Wait
+                                # for the current tile, not the lookahead.
+                                wait_tile(1)
+                            else:
+                                wait_tile()
+                            if kv_block_start + fx.Index(2 * BLOCK_N) < _run_hi:
+                                issue_tile(
+                                    kv_block_start + fx.Index(2 * BLOCK_N),
+                                    (slot + fx.Int32(2)) % fx.Int32(3),
+                                )
+                        else:
+                            wait_tile()
+                            if kv_block_start + fx.Index(BLOCK_N) < _run_hi:
+                                issue_tile(
+                                    kv_block_start + fx.Index(BLOCK_N),
+                                    fx.Int32(1) - slot,
+                                )
                         loop_results = yield kv_loop_body(
                             kv_block_start, inner_iter_args, False, slot
                         )

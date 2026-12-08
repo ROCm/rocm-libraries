@@ -159,6 +159,7 @@ def build_producer(dtype, batch, heads, keys, dim, causal, per_wave):
         producer(Q, K, V, O, DO, Stats, DK, DV, Partial, QLen, KLen, scale, actual_dim)
 
     if generic:
+
         @flyc.jit
         def launch_tail(
             Q: fx.Pointer,
@@ -176,7 +177,9 @@ def build_producer(dtype, batch, heads, keys, dim, causal, per_wave):
             actual_dim: fx.Int32,
             stream: fx.Stream = fx.Stream(None),
         ):
-            q1_tail_kv(Q, K, V, O, DO, Stats, DK, DV, Partial, QLen, KLen, scale, actual_dim).launch(
+            q1_tail_kv(
+                Q, K, V, O, DO, Stats, DK, DV, Partial, QLen, KLen, scale, actual_dim
+            ).launch(
                 grid=(tiles, heads, batch), block=(32 * waves, 1, 1), stream=stream
             )
 
@@ -239,6 +242,7 @@ def build_merge(dtype, batch, heads, dim, tiles):
         merge(Partial, DQ, actual_dim)
 
     if generic:
+
         @flyc.jit
         def launch_tail(
             Partial: fx.Pointer,

@@ -123,7 +123,9 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
         or BN != knobs.num_waves * 16
         or HD % (16 * wmma_channel_splits) != 0
     ):
-        raise ValueError("FP32 WMMA requires plain attention and whole wave-owned tiles")
+        raise ValueError(
+            "FP32 WMMA requires plain attention and whole wave-owned tiles"
+        )
     CH = G.chunks
     LY = G.lds()
     PITCH = tun.LDS_PITCH
@@ -289,7 +291,9 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
                     if const_expr(wmma_tail):
                         valid = (first + rr < length) & (cc < dim)
                         addr = valid.select(address, base)
-                        value = valid.select(fx.ptr_load(ptr + addr, fx.Float32), fx.Float32(0))
+                        value = valid.select(
+                            fx.ptr_load(ptr + addr, fx.Float32), fx.Float32(0)
+                        )
                     else:
                         value = fx.ptr_load(ptr + address, fx.Float32)
                     fx.ptr_store(value, lds + physical(fx.Int32(offset) + item))
@@ -312,7 +316,10 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
                             alignment=16,
                         )
                         _tdm_band_descriptor(
-                            bases=[fx.Int32(fx.ptrtoint(lds)) + physical(fx.Int32(offset)) * fx.Int32(4)],
+                            bases=[
+                                fx.Int32(fx.ptrtoint(lds))
+                                + physical(fx.Int32(offset)) * fx.Int32(4)
+                            ],
                             n_block=rows,
                             hdim=HD,
                             pad_elems=LDS_PAD,
@@ -330,7 +337,9 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
                             elem_dtype=fx.Float32,
                         ).async_load()
                     else:
-                        stage_scalar(ptr, base, stride, first, offset, rows, length, dim)
+                        stage_scalar(
+                            ptr, base, stride, first, offset, rows, length, dim
+                        )
                 else:
                     stage_scalar(ptr, base, stride, first, offset, rows, length, dim)
 
@@ -374,16 +383,25 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
             if const_expr(CAUSAL):
                 first_q = (k0 // fx.Int32(WMMA_BM)) * fx.Int32(WMMA_BM)
             if const_expr(wmma_tail):
-                rows = fx.max(seq_q - first_q, fx.Int32(0)) if const_expr(CAUSAL) else seq_q
+                rows = (
+                    fx.max(seq_q - first_q, fx.Int32(0))
+                    if const_expr(CAUSAL)
+                    else seq_q
+                )
                 qtiles = (rows + fx.Int32(WMMA_BM - 1)) // fx.Int32(WMMA_BM)
-                group_size = fx.Int32(1) if const_expr(wmma_head_split) else num_head_q // num_head_k
+                group_size = (
+                    fx.Int32(1)
+                    if const_expr(wmma_head_split)
+                    else num_head_q // num_head_k
+                )
                 extent = qtiles * group_size * fx.Int32(WMMA_BM)
             for qindex, prior in range(fx.Int32(0), extent, WMMA_BM, init=result):
                 q0 = qindex
                 if const_expr(wmma_tail):
                     tile = fx.Int32(qindex) // fx.Int32(WMMA_BM)
                     qh = (
-                        qh_first if const_expr(wmma_head_split)
+                        qh_first
+                        if const_expr(wmma_head_split)
                         else h * fx.Int64(group_size) + fx.Int64(tile // qtiles)
                     )
                     q0 = (tile % qtiles) * fx.Int32(WMMA_BM)
@@ -482,7 +500,9 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
                                     wd = here.select(ds[j0], peer(ds[j0]))
                                     wp = here.select(prob[j0], peer(prob[j0]))
                                     token = q0 + fx.Int32(qr)
-                                    visible = (token >= k0 + local_key) & (token < seq_q)
+                                    visible = (token >= k0 + local_key) & (
+                                        token < seq_q
+                                    )
                                     x = ld(fx.Int32(QL + qr * HD) + col)
                                     dx = ld(fx.Int32(OL + qr * HD) + col)
                                     ki = ki + visible.select(x * wd, fx.Float32(0))
@@ -512,14 +532,22 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
             for d in range_constexpr(chunks):
                 ktile, vtile = Vec(result[d]), Vec(result[d + chunks])
                 for j in range_constexpr(8):
-                    col = fx.Int64(col0) + fx.Int64(16 * d + j) + fx.Int64(half) * fx.Int64(8)
+                    col = (
+                        fx.Int64(col0)
+                        + fx.Int64(16 * d + j)
+                        + fx.Int64(half) * fx.Int64(8)
+                    )
                     if const_expr(wmma_tail):
                         if (k0 + local_key < max_seqlen_k) & (col < fx.Int64(hdim_qk)):
-                            fx.ptr_store(fx.Float32(ktile[j]) * sm_scale, dk_ptr + dk_row + col)
+                            fx.ptr_store(
+                                fx.Float32(ktile[j]) * sm_scale, dk_ptr + dk_row + col
+                            )
                         if (k0 + local_key < max_seqlen_k) & (col < fx.Int64(hdim_vo)):
                             fx.ptr_store(fx.Float32(vtile[j]), dv_ptr + dv_row + col)
                     else:
-                        fx.ptr_store(fx.Float32(ktile[j]) * sm_scale, dk_ptr + dk_row + col)
+                        fx.ptr_store(
+                            fx.Float32(ktile[j]) * sm_scale, dk_ptr + dk_row + col
+                        )
                         fx.ptr_store(fx.Float32(vtile[j]), dv_ptr + dv_row + col)
         else:
             f32_ty = ir.F32Type.get()

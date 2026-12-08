@@ -879,7 +879,8 @@ protected:
         ASSERT_EQ(qLen.fillWithData(qCounts.data(), lengthBytes), lengthBytes);
         ASSERT_EQ(kLen.fillWithData(kCounts.data(), lengthBytes), lengthBytes);
         auto& stats = dynamic_cast<TensorBase<float>&>(bundle.getTensor(STATS_UID));
-        auto options = SdpaFwdOptions<float>{}.setScale(_scale).setSeqLens(&qLen, &kLen).setLse(&stats);
+        auto options
+            = SdpaFwdOptions<float>{}.setScale(_scale).setSeqLens(&qLen, &kLen).setLse(&stats);
         if(_causal)
         {
             options.setBand(1024, 0, true);
@@ -913,9 +914,9 @@ private:
 };
 
 void IntegrationGpuGfx1250SdpaMqaC4::verifySplitRoundTrip(DataType type,
-                                                        int64_t batch,
-                                                        int64_t width,
-                                                        bool causal)
+                                                          int64_t batch,
+                                                          int64_t width,
+                                                          bool causal)
 {
     constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_split";
     constexpr int64_t H = 8, Q = 1023, K = 1024;
@@ -940,21 +941,20 @@ void IntegrationGpuGfx1250SdpaMqaC4::verifySplitRoundTrip(DataType type,
             useBshd(tensor, dims);
             return tensor;
         };
-        auto [dq, dk, dv]
-            = graph.sdpa_backward(packed(Q_UID, "Q", qDims),
-                                  packed(K_UID, "K", kvDims),
-                                  packed(V_UID, "V", kvDims),
-                                  packed(O_UID, "O", qDims),
-                                  packed(DO_UID, "dO", qDims),
-                                  makeTensor(STATS_UID, "Stats", DataType::FLOAT, {batch, H, Q, 1}),
-                                  SdpaBackwardAttributes()
-                                      .set_attn_scale(_scale)
-                                      .set_causal_mask(causal)
-                                      .set_padding_mask(true)
-                                      .set_seq_len_q(makeTensor(
-                                          QLEN_UID, "QLength", DataType::INT32, {batch, 1, 1, 1}))
-                                      .set_seq_len_kv(makeTensor(
-                                          KLEN_UID, "KVLength", DataType::INT32, {batch, 1, 1, 1})));
+        auto [dq, dk, dv] = graph.sdpa_backward(
+            packed(Q_UID, "Q", qDims),
+            packed(K_UID, "K", kvDims),
+            packed(V_UID, "V", kvDims),
+            packed(O_UID, "O", qDims),
+            packed(DO_UID, "dO", qDims),
+            makeTensor(STATS_UID, "Stats", DataType::FLOAT, {batch, H, Q, 1}),
+            SdpaBackwardAttributes()
+                .set_attn_scale(_scale)
+                .set_causal_mask(causal)
+                .set_padding_mask(true)
+                .set_seq_len_q(makeTensor(QLEN_UID, "QLength", DataType::INT32, {batch, 1, 1, 1}))
+                .set_seq_len_kv(
+                    makeTensor(KLEN_UID, "KVLength", DataType::INT32, {batch, 1, 1, 1})));
         setOutput(dq, type, qDims);
         setOutput(dk, type, kvDims);
         setOutput(dv, type, kvDims);
@@ -1016,14 +1016,13 @@ TEST_P(IntegrationGpuGfx1250SdpaFp32HeadSplit, OddWidthPartialPlanesSurviveSaveL
     const std::vector<int64_t> qDims{1, H, Q, D}, kvDims{1, HK, K, D};
     const auto makeGraph = [&](Graph& graph) {
         graph.set_io_data_type(TYPE).set_intermediate_data_type(TYPE).set_compute_data_type(TYPE);
-        auto [dq, dk, dv] = graph.sdpa_backward(
-            makeTensor(Q_UID, "Q", TYPE, qDims),
-            makeTensor(K_UID, "K", TYPE, kvDims),
-            makeTensor(V_UID, "V", TYPE, kvDims),
-            makeTensor(O_UID, "O", TYPE, qDims),
-            makeTensor(DO_UID, "dO", TYPE, qDims),
-            makeTensor(STATS_UID, "Stats", TYPE, {1, H, Q, 1}),
-            SdpaBackwardAttributes().set_attn_scale(SCALE));
+        auto [dq, dk, dv] = graph.sdpa_backward(makeTensor(Q_UID, "Q", TYPE, qDims),
+                                                makeTensor(K_UID, "K", TYPE, kvDims),
+                                                makeTensor(V_UID, "V", TYPE, kvDims),
+                                                makeTensor(O_UID, "O", TYPE, qDims),
+                                                makeTensor(DO_UID, "dO", TYPE, qDims),
+                                                makeTensor(STATS_UID, "Stats", TYPE, {1, H, Q, 1}),
+                                                SdpaBackwardAttributes().set_attn_scale(SCALE));
         setOutput(dq, TYPE, qDims);
         setOutput(dk, TYPE, kvDims);
         setOutput(dv, TYPE, kvDims);
@@ -1076,14 +1075,14 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslDecodePlanRoundTripsWithP
             useBshd(tensor, dims);
             return tensor;
         };
-        auto [dq, dk, dv] = graph.sdpa_backward(
-            makePacked(Q_UID, "Q", qDims),
-            makePacked(K_UID, "K", kvDims),
-            makePacked(V_UID, "V", kvDims),
-            makePacked(O_UID, "O", qDims),
-            makePacked(DO_UID, "dO", qDims),
-            makeTensor(STATS_UID, "Stats", DataType::FLOAT, {1, H, 1, 1}),
-            SdpaBackwardAttributes().set_attn_scale(SCALE));
+        auto [dq, dk, dv]
+            = graph.sdpa_backward(makePacked(Q_UID, "Q", qDims),
+                                  makePacked(K_UID, "K", kvDims),
+                                  makePacked(V_UID, "V", kvDims),
+                                  makePacked(O_UID, "O", qDims),
+                                  makePacked(DO_UID, "dO", qDims),
+                                  makeTensor(STATS_UID, "Stats", DataType::FLOAT, {1, H, 1, 1}),
+                                  SdpaBackwardAttributes().set_attn_scale(SCALE));
         setOutput(dq, TYPE, qDims);
         setOutput(dk, TYPE, kvDims);
         setOutput(dv, TYPE, kvDims);
@@ -1168,20 +1167,18 @@ void IntegrationGpuGfx1250SdpaOddDecode::verifyTightPitchRoundTrip(int64_t width
             useBshd(tensor, dims);
             return tensor;
         };
-        auto [dq, dk, dv]
-            = graph.sdpa_backward(packed(Q_UID, "Q", qDims),
-                                  packed(K_UID, "K", kvDims),
-                                  packed(V_UID, "V", kvDims),
-                                  packed(O_UID, "O", qDims),
-                                  packed(DO_UID, "dO", qDims),
-                                  makeTensor(STATS_UID, "Stats", DataType::FLOAT, {B, H, 1, 1}),
-                                  SdpaBackwardAttributes()
-                                      .set_attn_scale(DECODE_SCALE)
-                                      .set_padding_mask(true)
-                                      .set_seq_len_q(makeTensor(
-                                          QLEN_UID, "QLength", DataType::INT32, {B, 1, 1, 1}))
-                                      .set_seq_len_kv(makeTensor(
-                                          KLEN_UID, "KVLength", DataType::INT32, {B, 1, 1, 1})));
+        auto [dq, dk, dv] = graph.sdpa_backward(
+            packed(Q_UID, "Q", qDims),
+            packed(K_UID, "K", kvDims),
+            packed(V_UID, "V", kvDims),
+            packed(O_UID, "O", qDims),
+            packed(DO_UID, "dO", qDims),
+            makeTensor(STATS_UID, "Stats", DataType::FLOAT, {B, H, 1, 1}),
+            SdpaBackwardAttributes()
+                .set_attn_scale(DECODE_SCALE)
+                .set_padding_mask(true)
+                .set_seq_len_q(makeTensor(QLEN_UID, "QLength", DataType::INT32, {B, 1, 1, 1}))
+                .set_seq_len_kv(makeTensor(KLEN_UID, "KVLength", DataType::INT32, {B, 1, 1, 1})));
         setOutput(dq, TYPE, qDims);
         setOutput(dk, TYPE, kvDims);
         setOutput(dv, TYPE, kvDims);
@@ -1289,14 +1286,14 @@ TEST_P(IntegrationGpuGfx1250SdpaOddDirect, ZeroCapFallsBackAndSavedPlanReplays)
             tensor->set_stride(strides);
             return tensor;
         };
-        auto [dq, dk, dv] = graph.sdpa_backward(
-            operand(Q_UID, "Q"),
-            operand(K_UID, "K"),
-            operand(V_UID, "V"),
-            operand(O_UID, "O"),
-            operand(DO_UID, "dO"),
-            makeTensor(STATS_UID, "Stats", DataType::FLOAT, {B, H, S, 1}),
-            SdpaBackwardAttributes().set_attn_scale(0.13018891f));
+        auto [dq, dk, dv]
+            = graph.sdpa_backward(operand(Q_UID, "Q"),
+                                  operand(K_UID, "K"),
+                                  operand(V_UID, "V"),
+                                  operand(O_UID, "O"),
+                                  operand(DO_UID, "dO"),
+                                  makeTensor(STATS_UID, "Stats", DataType::FLOAT, {B, H, S, 1}),
+                                  SdpaBackwardAttributes().set_attn_scale(0.13018891f));
         for(const auto& grad : {dq, dk, dv})
         {
             setOutput(grad, TYPE, dims);

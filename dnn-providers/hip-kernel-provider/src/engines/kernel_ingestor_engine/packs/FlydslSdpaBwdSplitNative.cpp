@@ -629,10 +629,8 @@ bool matchesRuntimeFp32Wmma(const MatchContext& context, const bwd::SdpaBwdProbl
                         : a.right_bound().value_or(bwd::NO_WINDOW) == bwd::NO_WINDOW);
 }
 
-std::variant<bwd::SdpaBwdProblem, bwd::Decline>
-    matchSplitProblem(const MatchContext& context,
-                      std::optional<PitchRepack>& repack,
-                      bool* tightFp32 = nullptr)
+std::variant<bwd::SdpaBwdProblem, bwd::Decline> matchSplitProblem(
+    const MatchContext& context, std::optional<PitchRepack>& repack, bool* tightFp32 = nullptr)
 {
     auto options = splitMatchOptions(context);
     auto matched = bwd::matchSdpaBackward(context, options);
@@ -687,8 +685,7 @@ int64_t directWidthOf(const KernelDefinition& kernel)
 std::variant<bwd::SdpaBwdProblem, bwd::Decline> matchDirectProblem(const MatchContext& context)
 {
     const bwd::Decline unsupported{};
-    if(context.graph.nodeCount() != 1
-       || context.deviceProperties.warpSize != 32
+    if(context.graph.nodeCount() != 1 || context.deviceProperties.warpSize != 32
        || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
     {
         return unsupported;
@@ -1410,6 +1407,8 @@ constexpr int64_t FP16_D256_MQA_C8_POLICY = 49;
 constexpr int64_t FP16_D256_MQA_DQ_POLICY = 50;
 constexpr int64_t BF16_D256_MQA_DKDV_POLICY = 51;
 constexpr int64_t BF16_D256_MQA_DQ_POLICY = 52;
+constexpr int64_t D128_TDM_RING_POLICY = 56;
+constexpr int64_t D192_MIXED_DQ_POLICY = 57;
 
 bool isFp16D256MqaSplitPolicy(int64_t policy)
 {
@@ -1896,14 +1895,13 @@ bool matchesFp32Wmma(const MatchContext& context,
     const auto batch = facts.batch;
     const auto seq = facts.seqLenQ;
     const auto heads = facts.numHeads;
-    const bool qualified = tileAligned
-                               ? seq >= 128 && seq % 32 == 0
-                               : ((batch == 64 && seq == 512 && heads == (width == 128 ? 8 : 16))
-                                  || (width == 32 && batch == 256 && heads == 16 && seq == 256)
-                                  || (width == 64 && seq == 256
-                                      && ((batch == 64 && heads == 8)
-                                          || (batch == 16 && heads == 16)))
-                                  || (width == 128 && batch == 64 && heads == 8 && seq == 64));
+    const bool qualified
+        = tileAligned ? seq >= 128 && seq % 32 == 0
+                      : ((batch == 64 && seq == 512 && heads == (width == 128 ? 8 : 16))
+                         || (width == 32 && batch == 256 && heads == 16 && seq == 256)
+                         || (width == 64 && seq == 256
+                             && ((batch == 64 && heads == 8) || (batch == 16 && heads == 16)))
+                         || (width == 128 && batch == 64 && heads == 8 && seq == 64));
     if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
        || facts.dtype != "fp32" || facts.graphClass != CLASS_PLAIN || facts.dropout || facts.dbias
        || !qualified || facts.numKvHeads != heads || facts.seqLenKv != seq
@@ -2055,8 +2053,8 @@ bool matchesBf16PlainTranspose(const MatchContext& context, const GraphFacts& fa
 
 bool isD128ShortVisiblePrefix(const GraphFacts& facts)
 {
-    return facts.batch == 1 && facts.numHeads == 32 && facts.numKvHeads == 8
-           && facts.seqLenQ == 256 && facts.seqLenKv == 4096;
+    return facts.batch == 1 && facts.numHeads == 32 && facts.numKvHeads == 8 && facts.seqLenQ == 256
+           && facts.seqLenKv == 4096;
 }
 
 bool matchesD128CausalTranspose(const MatchContext& context,
@@ -2200,19 +2198,18 @@ bool matchesRecoveredD128(const MatchContext& context,
     const bool square = q == k
                         && ((smallGqa && (q == 512 || q == 1024)) || (wideGqa && q == 512)
                             || (h == 64 && ((hk == 8 && q == 1024) || (hk == 4 && q == 2048))));
-    const bool prefix = (q == 512 && k == 8192 && (smallGqa || wideGqa))
-                        || (q == 2048
-                            && ((h == 32 && hk == 8 && k == 8192)
-                                || (h == 64 && (hk == 4 || hk == 8) && k == 16384)
-                                || (wideGqa && k == 32768)));
+    const bool prefix
+        = (q == 512 && k == 8192 && (smallGqa || wideGqa))
+          || (q == 2048
+              && ((h == 32 && hk == 8 && k == 8192)
+                  || (h == 64 && (hk == 4 || hk == 8) && k == 16384) || (wideGqa && k == 32768)));
     const auto batch = facts.batch;
     const bool tdm = slot == Slot::DQ;
     const bool bottomRight
         = tdm && causal && batch == 1 && h == 8 && hk == 1 && q == 1024 && k == 131072;
-    const bool tdmSquare
-        = tdm && causal && q == k && h == 64
-          && ((hk == 8 && ((batch == 1 && q == 2048) || (batch == 2 && q == 4096)))
-              || (batch == 1 && q == 8192 && (hk == 4 || hk == 8)));
+    const bool tdmSquare = tdm && causal && q == k && h == 64
+                           && ((hk == 8 && ((batch == 1 && q == 2048) || (batch == 2 && q == 4096)))
+                               || (batch == 1 && q == 8192 && (hk == 4 || hk == 8)));
     const bool tdmPrefix = tdm && causal
                            && ((batch == 1 && h == 64 && hk == 4 && q == 2048 && k == 16384)
                                || isD128ShortVisiblePrefix(facts));
@@ -2222,9 +2219,8 @@ bool matchesRecoveredD128(const MatchContext& context,
                && ((h == 16 && hk == 2 && q == 2048) || (h == 32 && hk == 4 && q == 512)
                    || (h == 64 && hk == 8 && (q == 2048 || q == 4096 || q == 8192))))
               || (batch == 1 && h == 24 && hk == 24 && q == 4608));
-    const bool plainRectangle
-        = batch == 1 && h == 9 && hk == 9 && k == 62208
-          && (q == 985 || q == 1024 || q == 2048 || q == 4096 || q == 8192);
+    const bool plainRectangle = batch == 1 && h == 9 && hk == 9 && k == 62208
+                                && (q == 985 || q == 1024 || q == 2048 || q == 4096 || q == 8192);
     const bool measured
         = causal ? (batch == 1 && (square || prefix)) || tdmSquare || tdmPrefix || bottomRight
                  : plainSquare || plainRectangle;
@@ -2477,16 +2473,16 @@ bool matchesLengthMaskSchedule(Slot slot,
     const auto shapeMatches = [&](const Region& r) {
         const auto expected = slot == Slot::DQ && r.producer == 5013 ? 5002 : r.producer;
         return expected == policy && (!r.dqOnly || slot == Slot::DQ) && r.bf16 == bf16
-               && r.causal == causal && r.batch == facts.batch
-               && r.heads == facts.numHeads && r.kvHeads == facts.numKvHeads
-               && r.sq == facts.seqLenQ && r.sk == facts.seqLenKv && r.width == facts.headDimQk;
+               && r.causal == causal && r.batch == facts.batch && r.heads == facts.numHeads
+               && r.kvHeads == facts.numKvHeads && r.sq == facts.seqLenQ && r.sk == facts.seqLenKv
+               && r.width == facts.headDimQk;
     };
-    const bool qualified = d64Split
-                               ? bf16 && facts.headDimQk == 64 && facts.numHeads == 8
-                                     && facts.numKvHeads == 1 && causal == isD64MqaCausalPolicy(policy)
-                                     && matchesD64MqaSplitGeometry(
-                                         policy, facts.batch, facts.seqLenQ, facts.seqLenKv)
-                               : std::any_of(std::begin(regions), std::end(regions), shapeMatches);
+    const bool qualified
+        = d64Split ? bf16 && facts.headDimQk == 64 && facts.numHeads == 8 && facts.numKvHeads == 1
+                         && causal == isD64MqaCausalPolicy(policy)
+                         && matchesD64MqaSplitGeometry(
+                             policy, facts.batch, facts.seqLenQ, facts.seqLenKv)
+                   : std::any_of(std::begin(regions), std::end(regions), shapeMatches);
     if(!qualified)
     {
         return false;
@@ -2564,8 +2560,8 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
     if(facts->dtype == "fp32" && tryGetBoundInt(bound, FP32_TIGHT_TOKEN) == 1)
     {
         const auto policy = flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd");
-        const bool runtimeRow = policy && *policy >= FP32_WMMA_RUNTIME_FIRST
-                                && *policy <= FP32_WMMA_RUNTIME_WIDE;
+        const bool runtimeRow
+            = policy && *policy >= FP32_WMMA_RUNTIME_FIRST && *policy <= FP32_WMMA_RUNTIME_WIDE;
         if(SLOT == Slot::PREP ? row->padded != 1 : !runtimeRow)
         {
             return false;
@@ -2642,6 +2638,27 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             }
             break;
         }
+        case D128_TDM_RING_POLICY:
+        {
+            const bool causal = row->causal != 0;
+            const bool alignedGqa = facts->batch == 2 && facts->numHeads == 64
+                                    && facts->numKvHeads == 8 && facts->seqLenQ == 32768;
+            // An unaligned Q tail disables the producer ring, not dQ's K/V interior.
+            const bool plainTail = SLOT == Slot::DQ && !causal && facts->batch == 1
+                                   && facts->numHeads == 40 && facts->numKvHeads == 40
+                                   && facts->seqLenQ == 75600;
+            if(SLOT == Slot::PREP || row->tile != 128 || row->padded != 0
+               || !(alignedGqa || plainTail) || !matchesRelayBshd(context, *facts, causal)
+               || (SLOT == Slot::DKDV
+                       ? row->blockQ != 32 || row->blockKv != 64
+                             || blockThreadsOf(SLOT, *row) != 256
+                       : row->blockM != 64 || blockThreadsOf(SLOT, *row) != 128
+                             || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32))
+            {
+                return false;
+            }
+            break;
+        }
         case 6:
         case 7:
         {
@@ -2676,6 +2693,21 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                 return false;
             }
             break;
+        case D192_MIXED_DQ_POLICY:
+        {
+            const bool measured
+                = (row->causal != 0 ? facts->numHeads == 128 : facts->numHeads == 64)
+                  && (facts->seqLenQ == 16384 || facts->seqLenQ == 32768);
+            if(SLOT != Slot::DQ || !measured || row->tile != 192 || row->padded != 1
+               || row->blockM != 64 || blockThreadsOf(SLOT, *row) != 128
+               || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32
+               || flydsl_sdpa::integerMetadata(kernel, "head_dim_v") != 128
+               || !matchesNativeMixedWidth(context, *facts))
+            {
+                return false;
+            }
+            break;
+        }
         case 8:
         case 19:
         case D256_PINNED_PRODUCER_POLICY:
@@ -2754,10 +2786,10 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case FP32_WMMA_D203_POLICY:
         {
             const bool wide = *policy == FP32_WMMA_D203_POLICY;
-            const int64_t width = wide ? 256
-                                       : *policy == FP32_WMMA_D32_POLICY  ? 32
-                                       : *policy == FP32_WMMA_D64_POLICY  ? 64
-                                                                          : 128;
+            const int64_t width = wide                              ? 256
+                                  : *policy == FP32_WMMA_D32_POLICY ? 32
+                                  : *policy == FP32_WMMA_D64_POLICY ? 64
+                                                                    : 128;
             const auto threads = SLOT == Slot::DQ && width == 64 ? 32 : 64;
             if(SLOT == Slot::PREP || row->tile != width || row->padded != static_cast<int>(wide)
                || blockThreadsOf(SLOT, *row) != threads
@@ -3732,8 +3764,8 @@ LaunchArguments launchArguments(const SplitPlan& plan,
             d.varlenBits = plan.varlenBits;
             d.numSeqlens = 0;
             d.maxSeqlenQ = toInt32(problem.seqLenQ, "seqlen_q");
-            d.maxSeqlenK
-                = plan.dkdvKeyLimit != 0 ? plan.dkdvKeyLimit : toInt32(problem.seqLenKv, "seqlen_k");
+            d.maxSeqlenK = plan.dkdvKeyLimit != 0 ? plan.dkdvKeyLimit
+                                                  : toInt32(problem.seqLenKv, "seqlen_k");
             d.windowLeft = plan.window.left;
             d.windowRight = plan.window.right;
             d.philoxSeed = seed.seed;
@@ -4019,8 +4051,8 @@ C2Layout c2Layout(const bwd::SdpaBwdProblem& problem,
     const auto length = problem.seqLenKv;
     if(policy == FP32_WMMA_D203_POLICY)
     {
-        if(problem.batch != 1 || problem.numHeads != 10 || problem.numKvHeads != 2
-           || length != 579 || problem.headDimQk != 203)
+        if(problem.batch != 1 || problem.numHeads != 10 || problem.numKvHeads != 2 || length != 579
+           || problem.headDimQk != 203)
         {
             native::failBadParam(ERROR_SCOPE, "FP32 head-split workspace outside contract");
         }
@@ -4032,10 +4064,9 @@ C2Layout c2Layout(const bwd::SdpaBwdProblem& problem,
     const bool wideMqa = isFp16D256MqaSplitPolicy(policy);
     if(isD64MqaSplitPolicy(policy) || wideMqa)
     {
-        const bool qualified = wideMqa
-                                   ? problem.batch == 1 && problem.seqLenQ == 1023 && length == 1024
-                                   : matchesD64MqaSplitGeometry(
-                                       policy, problem.batch, problem.seqLenQ, length);
+        const bool qualified
+            = wideMqa ? problem.batch == 1 && problem.seqLenQ == 1023 && length == 1024
+                      : matchesD64MqaSplitGeometry(policy, problem.batch, problem.seqLenQ, length);
         const auto width = wideMqa ? 256 : 64;
         if(!qualified || problem.numHeads != 8 || problem.numKvHeads != 1 || problem.numVHeads != 1
            || problem.headDimQk != width || problem.headDimV != width || shared.reduces)
@@ -4351,13 +4382,18 @@ private:
             const auto policy
                 = flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd").value_or(0);
             const bool fp32HeadSplit = policy == FP32_WMMA_D203_POLICY;
-            const auto splits = fp32HeadSplit ? FP32_WMMA_D203_HEADS_PER_KV : gradientSplits(policy);
+            const auto splits
+                = fp32HeadSplit ? FP32_WMMA_D203_HEADS_PER_KV : gradientSplits(policy);
             const bool d64 = isD64MqaSplitPolicy(policy);
             const bool wide = isFp16D256MqaSplitPolicy(policy);
             const bool mqa = d64 || wide;
             if(!flydslSdpaBwdSplitKernelMatches<SLOT>(context, bound, kernel) || !row || splits == 0
-               || row->blockQ != (wide ? 16 : 32) || row->blockKv != (mqa || fp32HeadSplit ? 32 : 64)
-               || plan.blockThreads != (fp32HeadSplit ? 64 : d64 ? 128 : 256)
+               || row->blockQ != (wide ? 16 : 32)
+               || row->blockKv != (mqa || fp32HeadSplit ? 32 : 64)
+               || plan.blockThreads
+                      != (fp32HeadSplit ? 64
+                          : d64         ? 128
+                                        : 256)
                || (!d64 && plan.grid.z != 1) || (!fp32HeadSplit && plan.repack) || plan.u2)
             {
                 native::failBadParam(ERROR_SCOPE, "C2 invocation outside contract");
@@ -4387,7 +4423,8 @@ private:
                                        ? static_cast<unsigned>(
                                              (plan.problem.seqLenKv + FP32_WMMA_D203_MERGE_ROWS - 1)
                                              / FP32_WMMA_D203_MERGE_ROWS)
-                                       : mqa ? (plan.grid.x + 1) / 2 : plan.grid.x;
+                                   : mqa ? (plan.grid.x + 1) / 2
+                                         : plan.grid.x;
             merge.setGridSize(prefixTiles ? static_cast<unsigned>(prefixTiles) : mergeRows,
                               plan.grid.y,
                               plan.grid.z);
@@ -4818,7 +4855,8 @@ std::optional<Q1Problem> matchQ1(const MatchContext& context)
            || s != 147 || !p->paddingMask || a.alibi_mask() || a.causal_mask_bottom_right()
            || a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT
            || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
-           || a.right_bound().value_or(causal ? 0 : bwd::NO_WINDOW) != (causal ? 0 : bwd::NO_WINDOW))
+           || a.right_bound().value_or(causal ? 0 : bwd::NO_WINDOW)
+                  != (causal ? 0 : bwd::NO_WINDOW))
         {
             return std::nullopt;
         }
@@ -5097,18 +5135,17 @@ public:
         {
             native::failBadParam(Q1_SCOPE, "incompatible decode geometry");
         }
-        return makePlan(
-            context,
-            *p,
-            *g,
-            buildIngestorKernelCode(_loader,
-                                    context,
-                                    launchKernelDefinition(kernel, "producer"),
-                                    producerSignature(p->padded, g->runtimeWidth)),
-            buildIngestorKernelCode(_loader,
-                                    context,
-                                    launchKernelDefinition(kernel, "merge"),
-                                    mergeSignature(g->runtimeWidth)));
+        return makePlan(context,
+                        *p,
+                        *g,
+                        buildIngestorKernelCode(_loader,
+                                                context,
+                                                launchKernelDefinition(kernel, "producer"),
+                                                producerSignature(p->padded, g->runtimeWidth)),
+                        buildIngestorKernelCode(_loader,
+                                                context,
+                                                launchKernelDefinition(kernel, "merge"),
+                                                mergeSignature(g->runtimeWidth)));
     }
 
     void launch(const Handle& handle,
@@ -5234,7 +5271,8 @@ private:
                                                       IngestorKernelCode merge)
     {
         producer.setBlockSize(g.producerThreads, 1, 1);
-        producer.setGridSize(g.tiles, static_cast<unsigned>(p.kvHeads), static_cast<unsigned>(p.batch));
+        producer.setGridSize(
+            g.tiles, static_cast<unsigned>(p.kvHeads), static_cast<unsigned>(p.batch));
         merge.setBlockSize(128, 1, 1);
         merge.setGridSize(static_cast<unsigned>(p.batch * p.heads),
                           p.padded ? 1U : static_cast<unsigned>(p.width / 32),

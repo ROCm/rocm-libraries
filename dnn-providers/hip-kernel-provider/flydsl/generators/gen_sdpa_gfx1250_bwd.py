@@ -38,6 +38,8 @@ from ._instances import (
     GFX1250_BWD_D128_HEAD_PACKED_POLICY,
     GFX1250_BWD_D128_NARROW_DKDV_POLICY,
     GFX1250_BWD_D128_Q64_DKDV_POLICY,
+    GFX1250_BWD_D128_TDM_RING_POLICY,
+    GFX1250_BWD_D192_MIXED_DQ_POLICY,
     GFX1250_BWD_D256_DKDV_Q16_POLICY,
     GFX1250_BWD_D256_DQ_WIDE_POLICY,
     GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
@@ -108,7 +110,9 @@ _SYMBOLS = {
     "c3_merge": "fmha_bwd_c2_merge_gfx1250",
     "c4_merge": "fmha_bwd_c2_merge_gfx1250",
     **dict.fromkeys(GFX1250_BWD_D64_MQA_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
-    **dict.fromkeys(GFX1250_BWD_FP16_D256_MQA_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
+    **dict.fromkeys(
+        GFX1250_BWD_FP16_D256_MQA_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"
+    ),
     **dict.fromkeys(GFX1250_BWD_FP32_HEAD_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
 }
 SPLIT_PRODUCER_POLICIES = (
@@ -194,6 +198,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
             GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
             GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
             GFX1250_BWD_D128_DQ_TDM_POLICY,
+            GFX1250_BWD_D128_TDM_RING_POLICY,
             GFX1250_BWD_D128_NARROW_DKDV_POLICY,
             GFX1250_BWD_D128_HEAD_PACKED_POLICY,
             GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
@@ -208,14 +213,15 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
         )
         lookup = (
             replace(instance, knobs=instance.knobs | {"padded": 1})
-            if guarded
-            or policy in LENGTH_MASK_POLICIES
-            or policy in D256_MQA_POLICIES
+            if guarded or policy in LENGTH_MASK_POLICIES or policy in D256_MQA_POLICIES
             else instance
         )
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
         if guarded:
-            if policy not in GFX1250_BWD_FP32_HEAD_MERGES and policy not in GFX1250_BWD_FP32_RUNTIME_WMMA:
+            if (
+                policy not in GFX1250_BWD_FP32_HEAD_MERGES
+                and policy not in GFX1250_BWD_FP32_RUNTIME_WMMA
+            ):
                 spec = replace(spec, padded=0, floor="tail")
             if fp32_wmma:
                 tiling = (
@@ -268,9 +274,13 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
                 GFX1250_BWD_D128_HEAD_PACKED_POLICY,
                 GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
             ):
-                spec = replace(spec, block_q=32, num_waves=4, transposed_source="derived")
+                spec = replace(
+                    spec, block_q=32, num_waves=4, transposed_source="derived"
+                )
             elif policy == GFX1250_BWD_D128_Q64_DKDV_POLICY:
-                spec = replace(spec, block_q=64, num_waves=4, transposed_source="derived")
+                spec = replace(
+                    spec, block_q=64, num_waves=4, transposed_source="derived"
+                )
             elif policy == GFX1250_BWD_D256_DKDV_Q16_POLICY:
                 spec = replace(spec, block_q=16, num_waves=16)
             elif kind == "dkdv":
@@ -313,7 +323,13 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
             elif not (
                 policy == GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY and spec.tile == 64
             ):
-                single_shard = policy in (4, 13, 15, GFX1250_BWD_D128_DQ_TDM_POLICY)
+                single_shard = policy in (
+                    4,
+                    13,
+                    15,
+                    GFX1250_BWD_D128_DQ_TDM_POLICY,
+                    GFX1250_BWD_D128_TDM_RING_POLICY,
+                )
                 spec = replace(
                     spec,
                     block_m=64,
@@ -358,7 +374,9 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
         elif policy in D256_MQA_POLICIES:
             k = instance.knobs
             geometry = (
-                dict(block_q=k["block_q"], split_head_dim=1, transposed_source="derived")
+                dict(
+                    block_q=k["block_q"], split_head_dim=1, transposed_source="derived"
+                )
                 if kind == "dkdv"
                 else dict(block_m=k["block_m"], block_n=k["block_n"])
             )
@@ -472,7 +490,9 @@ def _threads(kind: str, knobs: dict) -> int:
         if knobs.get("gfx1250_long_causal_bshd") in TUNED_FP32_WMMA:
             allowed_threads = 32 if kind == "dq" and knobs["head_dim"] == 64 else 64
             if threads != allowed_threads:
-                raise GeneratorError(f"{kind}: invalid FP32 WMMA block size {threads!r}")
+                raise GeneratorError(
+                    f"{kind}: invalid FP32 WMMA block size {threads!r}"
+                )
             return allowed_threads
         allowed = (
             (64,)
@@ -616,8 +636,11 @@ def _launcher(
             knobs = replace(knobs, num_waves=1 if tuned == 64 and kind == "dq" else 2)
         options = {}
         if tuned:
-            options = dict(wmma_tail=runtime or tuned == 256, wmma_channel_splits=4 if tuned == 256 else 1,
-                           wmma_pair_read=True)
+            options = dict(
+                wmma_tail=runtime or tuned == 256,
+                wmma_channel_splits=4 if tuned == 256 else 1,
+                wmma_pair_read=True,
+            )
             if kind == "dkdv":
                 options.update(
                     wmma_tdm=not runtime and tuned in (64, 128),
@@ -629,7 +652,9 @@ def _launcher(
                 meta,
                 knobs,
                 fp32_wmma=fp32_wmma,
-                wmma_runtime_seq=runtime or policy in (1010, 1011, 1012) or tuned in (32, 64, 256),
+                wmma_runtime_seq=runtime
+                or policy in (1010, 1011, 1012)
+                or tuned in (32, 64, 256),
                 **options,
             ),
             built.hints,
@@ -664,7 +689,8 @@ def _launcher(
         overrides = {"transposed_source": "derived"}
     if policy == GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY:
         overrides = {"score_relay": True}
-    if policy in (13, 15, 17, 18, GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY):
+    ring_tdm = policy == GFX1250_BWD_D128_TDM_RING_POLICY
+    if ring_tdm or policy in (13, 15, 17, 18, GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY):
         overrides = {"score_relay": True} if kind == "dkdv" else {"single_shard": True}
     if policy == GFX1250_BWD_FP16_D64_RELAY_POLICY:
         overrides = {"score_relay": True} if kind == "dkdv" else {"single_shard": True}
@@ -698,6 +724,26 @@ def _launcher(
         transpose_load=transpose_load,
         **(spec.knobs | overrides),
     )
+    mixed_dq = policy == GFX1250_BWD_D192_MIXED_DQ_POLICY
+    if mixed_dq:
+        meta = replace(meta, padded=0, hdim_vo=128)
+        knobs = tuning.BwdDqKnobs(
+            **(
+                asdict(knobs)
+                | dict(
+                    num_waves=4,
+                    block_m=64,
+                    BLOCK_M=64,
+                    block_n=32,
+                    contraction_shards=1,
+                    slice=192,
+                    kt_lds_layout="scalar",
+                    transpose_load=True,
+                    rne=True,
+                    lds_bytes=2 * 32 * (192 + 8 + 128 + 4),
+                )
+            )
+        )
     if policy in (
         8,
         19,
@@ -796,6 +842,34 @@ def _launcher(
         launch = builder(
             meta, knobs, runtime_axes=(), native_k32=True, single_shard=True
         )
+    elif ring_tdm:
+        if kind == "dkdv":
+            launch = builder(
+                meta,
+                knobs,
+                runtime_axes=(),
+                score_relay=True,
+                paired_score_relay=True,
+                ring_tdm=True,
+            )
+        else:
+            launch = builder(
+                meta,
+                knobs,
+                runtime_axes=(),
+                native_k32=True,
+                single_shard=True,
+                transport="tdm_ring",
+            )
+    elif mixed_dq:
+        launch = builder(
+            meta,
+            knobs,
+            runtime_axes=(),
+            native_k32=True,
+            transport="sync" if spec.cls == "causal" else "tdm",
+            mixed_width=True,
+        )
     elif policy in (5, 16, GFX1250_BWD_D256_DQ_WIDE_POLICY):
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
     elif policy == GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY:
@@ -816,11 +890,17 @@ def _launcher(
             launch = builder(
                 meta, knobs, runtime_axes=(), native_k32=True, single_shard=True
             )
-    elif policy in (GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY, GFX1250_BWD_BF16_D256_MQA_DQ_POLICY):
+    elif policy in (
+        GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY,
+        GFX1250_BWD_BF16_D256_MQA_DQ_POLICY,
+    ):
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
     elif policy in GFX1250_BWD_DIRECT_SCHEDULES:
         launch = builder(
-            meta, knobs, runtime_axes=(), direct_width=GFX1250_BWD_DIRECT_SCHEDULES[policy][2]
+            meta,
+            knobs,
+            runtime_axes=(),
+            direct_width=GFX1250_BWD_DIRECT_SCHEDULES[policy][2],
         )
     elif split_kv:
         # Keep the legacy C2 call intact; C3/C4 use the identical producer ABI.
@@ -1021,7 +1101,11 @@ def _compile(
     if kind in SPLIT_MERGE_KINDS:
         return _compile_c2_merge(
             kind,
-            device_codegen_rocm if kind in GFX1250_BWD_FP32_HEAD_MERGES.values() else None,
+            (
+                device_codegen_rocm
+                if kind in GFX1250_BWD_FP32_HEAD_MERGES.values()
+                else None
+            ),
         )
     import flydsl.compiler as flyc
     from flydsl.compiler.jit_function import JitFunction
@@ -1046,6 +1130,7 @@ def _compile(
                 GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY,
                 GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
                 GFX1250_BWD_D128_DQ_TDM_POLICY,
+                GFX1250_BWD_D128_TDM_RING_POLICY,
                 GFX1250_BWD_D128_NARROW_DKDV_POLICY,
                 GFX1250_BWD_D128_HEAD_PACKED_POLICY,
                 GFX1250_BWD_D128_HEAD_PACKED8_POLICY,

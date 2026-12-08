@@ -1715,8 +1715,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, D64DqTdmRequiresPackedDenseLayout)
     longProducer.metadata["gfx1250_long_causal_bshd"] = int64_t{23};
     const auto& pack = splitSymbols(Slot::DQ);
     const auto& producerPack = splitSymbols(Slot::DKDV);
-    for(const auto* spec : std::array<const SdpaBwdSpec*, 5>{
-            &packed, &mha, &unmeasuredGqa, &transposedDv, &windowed})
+    for(const auto* spec :
+        std::array<const SdpaBwdSpec*, 5>{&packed, &mha, &unmeasuredGqa, &transposedDv, &windowed})
     {
         const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
         const auto bound = matchesGraph(pack, fixture.context());
@@ -2071,9 +2071,17 @@ TEST(TestFlydslSdpaBwdSplitKernel, D128ShortGqaProducersRequireQualifiedGeometry
     q64.metadata["grid"] = std::string(GRID_DKDV_BLOCKS_FIRST);
     q64.metadata["gfx1250_long_causal_bshd"] = int64_t{39};
     const auto& pack = splitSymbols(Slot::DKDV);
-    for(const auto* spec : std::array<const SdpaBwdSpec*, 11>{
-            &packed, &wider, &windowed, &longer, &ratio8, &longerRatio8, &strided,
-            &q64Shape, &shorterQ64, &prefix, &shiftedPrefix})
+    for(const auto* spec : std::array<const SdpaBwdSpec*, 11>{&packed,
+                                                              &wider,
+                                                              &windowed,
+                                                              &longer,
+                                                              &ratio8,
+                                                              &longerRatio8,
+                                                              &strided,
+                                                              &q64Shape,
+                                                              &shorterQ64,
+                                                              &prefix,
+                                                              &shiftedPrefix})
     {
         const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
         const auto bound = matchesGraph(pack, fixture.context());
@@ -2136,8 +2144,14 @@ TEST(TestFlydslSdpaBwdSplitKernel, D128IntervalsKeepFallbackOutsideQualifiedCont
     auto paired = fallback;
     paired.metadata["gfx1250_long_causal_bshd"] = int64_t{18};
     const auto& pack = splitSymbols(Slot::DKDV);
-    for(const auto* spec : std::array<const SdpaBwdSpec*, 8>{
-            &packed, &shifted, &windowed, &strided, &longSquare, &pairedRelay, &splitKv, &intervalTail})
+    for(const auto* spec : std::array<const SdpaBwdSpec*, 8>{&packed,
+                                                             &shifted,
+                                                             &windowed,
+                                                             &strided,
+                                                             &longSquare,
+                                                             &pairedRelay,
+                                                             &splitKv,
+                                                             &intervalTail})
     {
         const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
         const auto bound = matchesGraph(pack, fixture.context());
@@ -2296,7 +2310,9 @@ TEST(TestFlydslSdpaBwdSplitKernel, RelayKeepsUnqualifiedShapesOnIncumbent)
         const auto check = [&](const SdpaBwdSpec& spec,
                                bool expected,
                                bool masked = false,
-                               bool expectsPaired = false) {
+                               bool expectsPaired = false,
+                               bool expectsProducerRing = false,
+                               bool expectsDqRing = false) {
             const auto& base = masked ? causalIncumbent : incumbent;
             auto relay = base;
             relay.metadata["gfx1250_long_causal_bshd"] = masked ? int64_t{15} : int64_t{13};
@@ -2310,11 +2326,20 @@ TEST(TestFlydslSdpaBwdSplitKernel, RelayKeepsUnqualifiedShapesOnIncumbent)
             relay.metadata["block_threads"] = int64_t{256};
             EXPECT_EQ(matchesKernel(pack, fixture.context(), relay, *bound),
                       slot == Slot::DKDV && expectsPaired);
+            relay.metadata["gfx1250_long_causal_bshd"] = int64_t{56};
+            if(slot == Slot::DQ)
+            {
+                relay.metadata["block_m"] = int64_t{64};
+                relay.metadata["block_n"] = int64_t{32};
+                relay.metadata["block_threads"] = int64_t{128};
+            }
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), relay, *bound),
+                      slot == Slot::DKDV ? expectsProducerRing : expectsDqRing);
         };
         check(packed(32, 13376), true);
         check(packed(32, 17556), true);
         check(packed(40, 48360), true, false, true);
-        check(packed(40, 75600), true, false, true);
+        check(packed(40, 75600), true, false, true, false, true);
         check(packed(9, 62208), true);
         auto rectangle = packed(9, 62208);
         rectangle.seqQ = 985;
@@ -2322,7 +2347,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, RelayKeepsUnqualifiedShapesOnIncumbent)
         rectangle.seqQ = 984;
         check(rectangle, false);
         check(packed(64, 16384, 2, 8), true);
-        check(packed(64, 32768, 2, 8), true, false, true);
+        check(packed(64, 32768, 2, 8), true, false, true, true, true);
         check(packed(64, 8192, 16, 8), true);
         check(packed(40, 13376), false);
         check(packed(40, 75601), false);
@@ -2336,7 +2361,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, RelayKeepsUnqualifiedShapesOnIncumbent)
         check(wrongBatchPitch, false);
         check(withCausal(packed(64, 8192, 2, 8)), true, true);
         check(withCausal(packed(64, 16384, 2, 8)), true, true);
-        check(withCausal(packed(64, 32768, 2, 8)), true, true, true);
+        check(withCausal(packed(64, 32768, 2, 8)), true, true, true, true, true);
         check(withCausal(packed(64, 4096, 1, 4)), true, true);
         check(withCausal(packed(128, 2048, 1, 8)), true, true);
         check(withCausal(packed(128, 16384, 1, 8)), false, true);
@@ -2346,7 +2371,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, RelayKeepsUnqualifiedShapesOnIncumbent)
     }
 }
 
-TEST(TestFlydslSdpaBwdSplitKernel, NativeMixedWidthDkdvLeavesUnqualifiedGraphsOnIncumbent)
+TEST(TestFlydslSdpaBwdSplitKernel, NativeMixedWidthKeepsUnqualifiedGraphsOnIncumbent)
 {
     auto arch = testDeviceProperties();
     arch.gcnArchName = "gfx1250";
@@ -2392,6 +2417,31 @@ TEST(TestFlydslSdpaBwdSplitKernel, NativeMixedWidthDkdvLeavesUnqualifiedGraphsOn
         dv.strides = denseStrides(dv.dims);
     });
     check(bhSd, false);
+
+    const auto& dqPack = splitSymbols(Slot::DQ);
+    const auto checkDq = [&](const SdpaBwdSpec& graph, bool masked, bool expected) {
+        auto dqRow = row;
+        dqRow.causal = masked ? 1 : 0;
+        const auto dqBase = makeRow(Slot::DQ, dqRow);
+        auto dq = dqBase;
+        dq.metadata["head_dim_v"] = int64_t{128};
+        dq.metadata["gfx1250_long_causal_bshd"] = int64_t{57};
+        dq.metadata["block_m"] = int64_t{64};
+        dq.metadata["block_n"] = int64_t{32};
+        dq.metadata["block_threads"] = int64_t{128};
+        const GraphFixture fixture(buildSdpaBwdGraph(graph), arch);
+        const auto bound = matchesGraph(dqPack, fixture.context());
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_TRUE(matchesKernel(dqPack, fixture.context(), dqBase, *bound));
+        EXPECT_EQ(matchesKernel(dqPack, fixture.context(), dq, *bound), expected);
+    };
+    checkDq(spec, false, false);
+    spec.seqQ = spec.seqKv = 16384;
+    checkDq(spec, false, true);
+    checkDq(withCausal(spec), true, false);
+    spec.heads = spec.kvHeads = 128;
+    checkDq(withCausal(spec), true, true);
+    checkDq(withCausal(withHeadDims(spec, 192, 160)), true, false);
 }
 
 TEST(TestFlydslSdpaBwdSplitKernel, TheTailFloorOfTheLargestTileFollowsTheDtypesLadder)
