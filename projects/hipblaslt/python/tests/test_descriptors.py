@@ -83,10 +83,16 @@ _GROUPED_ONLY = {
 }
 
 
+# Attributes whose value is an object the bindings don't bind yet. Both get and set refuse them.
+_UNSUPPORTED = {("MatmulDescAttr", "EMULATION_DESCRIPTOR")}
+
+
 def _cases():
     for enum_name, table in TYPES.items():
         enum = getattr(c, enum_name)
         for value, (kind, enum_type) in sorted(table.items()):
+            if kind == "unsupported":
+                continue
             attr = enum(value)
             key = (enum_name, attr.name)
             if key in _VALUE:
@@ -118,6 +124,22 @@ def test_round_trip(enum_name, attr, kind, value):
     assert got == (0 if value is None else value)
     if kind == "float32":
         assert isinstance(got, float)
+
+
+def test_unsupported_attributes_are_refused_both_ways():
+    found = {
+        (enum_name, getattr(c, enum_name)(value).name)
+        for enum_name, table in TYPES.items()
+        for value, (kind, _) in table.items()
+        if kind == "unsupported"
+    }
+    assert found == _UNSUPPORTED
+    for enum_name, name in found:
+        obj, attr = _new(enum_name), getattr(getattr(c, enum_name), name)
+        with pytest.raises(ValueError, match="isn't supported by the bindings yet"):
+            obj.set_attribute(attr, 0)
+        with pytest.raises(ValueError, match="isn't supported by the bindings yet"):
+            obj.get_attribute(attr)
 
 
 @pytest.mark.parametrize("key", sorted(_GROUPED_ONLY), ids=lambda k: k[1])
