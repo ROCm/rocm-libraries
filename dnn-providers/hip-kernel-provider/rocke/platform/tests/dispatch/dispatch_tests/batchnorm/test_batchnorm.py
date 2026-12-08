@@ -895,5 +895,73 @@ class TestBatchNormBuildsForDispatchedArch(unittest.TestCase):
             _bn.build_batchnorm2d_reduce_partial(spec, arch="gfx950")
 
 
+class TestBatchNormChannelLoopBarrier(unittest.TestCase):
+    """With ``channels_per_block > 1`` a CTA runs the block reduction once per
+    channel over the same three LDS buffers. Neither reduction helper ends
+    with a barrier (the wave-prologue fold and the flat tree's slot-0 read both
+    follow their last ``sync``), so the builder must emit one ``sync`` between
+    channels or a fast wave would overwrite a slot a slow wave is still
+    reading. Pin that: ``k`` channels emit exactly ``k`` times the
+    one-channel kernel's barriers plus ``k - 1`` between them, for both
+    reductions, static and dynamic, ``n_groups`` 1 and 2, and wave64 and
+    wave32 targets. A CPU-only structural check of the emitted IR."""
+
+    @staticmethod
+    def _barriers(kernel, arch):
+        from rocke import lower_kernel_to_llvm
+
+        return lower_kernel_to_llvm(kernel, arch=arch).count(
+            "call void @llvm.amdgcn.s.barrier"
+        )
+
+    def test_one_barrier_between_channels(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        for arch, wave in (("gfx950", 64), ("gfx1100", 32)):
+            for fast_reduce in (True, False):
+                for n_groups in (1, 2):
+                    for dynamic in (False, True):
+                        base = dict(
+                            n=4, c=16, h=16, w=16, block_size=256, vec=2,
+                            wave_size=wave, fast_reduce=fast_reduce,
+                            n_groups=n_groups, dynamic=dynamic,
+                        )  # fmt: skip
+
+                        def count(cpb, base=base, arch=arch):
+                            spec = _bn.BatchNorm2DSpec(**base, channels_per_block=cpb)
+                            return self._barriers(
+                                _bn.build_batchnorm2d(spec, arch=arch), arch
+                            )
+
+                        one = count(1)
+                        with self.subTest(**base, arch=arch):
+                            self.assertGreater(one, 0)
+                            for cpb in (2, 4):
+                                self.assertEqual(count(cpb), cpb * one + cpb - 1)
+
+    def test_one_barrier_between_channels_split(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        builders = (
+            _bn.build_batchnorm2d_reduce_partial,
+            _bn.build_batchnorm2d_combine_apply,
+        )
+        for fast_reduce in (True, False):
+            for build in builders:
+
+                def count(cpb, fast_reduce=fast_reduce, build=build):
+                    spec = _bn.BatchNorm2DSplitSpec(
+                        n=1, c=16, h=32, w=32, split_hw=4, block_size=256,
+                        fast_reduce=fast_reduce, channels_per_block=cpb,
+                    )  # fmt: skip
+                    return self._barriers(build(spec, arch="gfx950"), "gfx950")
+
+                one = count(1)
+                with self.subTest(fast_reduce=fast_reduce, build=build.__name__):
+                    self.assertGreater(one, 0)
+                    for cpb in (2, 4):
+                        self.assertEqual(count(cpb), cpb * one + cpb - 1)
+
+
 if __name__ == "__main__":
     unittest.main()

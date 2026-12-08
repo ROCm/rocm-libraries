@@ -403,6 +403,11 @@ CONFIGS = [
         True,
         "gfx1100",
     ),  # 53 dynamic
+    # --- channels_per_block > 1 with a multi-wave fast_reduce: the
+    # cross-warp LDS fold runs once per channel over the same slots, so the
+    # channel loop's barrier between them is in the compared IR ---
+    (2, 8, 16, 16, 256, 2, "f16", True, False, 2, 1, True),  # 54 4 waves
+    (2, 8, 16, 16, 256, 2, "f16", True, False, 2, 1, True, False, "gfx1100"),  # 55
 ]
 
 

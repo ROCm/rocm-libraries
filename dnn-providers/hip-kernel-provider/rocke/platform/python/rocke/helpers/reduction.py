@@ -684,6 +684,17 @@ def welford_block_reduce_stable_wave_prologue(
     count-weighted combiner), applied in a different (but still
     deterministic) pairing order.
 
+    Caller contract (reuse of the LDS buffers): the fold reads the
+    ``num_warps`` slots after the helper's only ``sync`` and no barrier
+    follows it, so the helper leaves those slots *being read*. A caller that
+    runs it again over the same three buffers in one CTA (batchnorm2d's
+    ``channels_per_block > 1`` loop) must put a ``sync`` between the calls,
+    or a fast wave's lane 0 could overwrite a slot a slow wave has not read
+    yet. batchnorm2d's builders (both engines) emit that ``sync`` at the top
+    of every channel after the first; a trailing barrier here would only
+    double it. :func:`welford_block_reduce_stable` has the same contract
+    (its final slot-0 read follows its last ``sync``).
+
     Raises ``ValueError`` unless ``wave_size`` is a positive power of two and
     ``block_size`` a whole number (at least one) of waves; see
     :func:`_check_wave_prologue_geometry`.

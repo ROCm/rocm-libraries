@@ -120,6 +120,11 @@ static const bn_cfg_t CONFIGS[] = {
     {2, 8, 16, 16, 64, 2, "f16", true, false, 1, 1, true, false, "gfx1100"},
     {2, 8, 16, 16, 64, 2, "bf16", true, true, 1, 1, true, false, "gfx1201"},
     {2, 8, 14, 14, 256, 4, "f16", true, false, 1, 1, false, true, "gfx1100"},
+    /* 54..55 channels_per_block > 1 with a multi-wave fast_reduce: the
+     * cross-warp LDS fold runs once per channel over the same slots, so the
+     * channel loop's barrier between them is in the compared IR */
+    {2, 8, 16, 16, 256, 2, "f16", true, false, 2, 1, true},
+    {2, 8, 16, 16, 256, 2, "f16", true, false, 2, 1, true, false, "gfx1100"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
