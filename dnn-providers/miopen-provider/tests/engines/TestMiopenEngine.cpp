@@ -38,7 +38,7 @@ TEST(TestMiopenEngine, ConstructorAndId)
     EXPECT_EQ(engine.id(), 42);
 }
 
-TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilders)
+TEST(TestMiopenEngine, WorkspaceSizeThrowsInternalErrorIfNoPlanBuilders)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -49,7 +49,15 @@ TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilders)
     const MockEngineConfig mockConfig;
     EXPECT_CALL(mockConfig, isValid()).WillOnce(::testing::Return(false));
 
-    EXPECT_EQ(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig), 0u);
+    try
+    {
+        static_cast<void>(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig));
+        FAIL() << "Expected HipdnnPluginException";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
 }
 
 TEST(TestMiopenEngine, WorkspaceSizeReturnsPlanBuilderWorkspace)
@@ -111,13 +119,61 @@ TEST(TestMiopenEngine, WorkspaceSizeReturnsMaxPlanBuilderWorkspace)
     EXPECT_EQ(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig), 45000u);
 }
 
-TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilderApplicable)
+TEST(TestMiopenEngine, WorkspaceSizeThrowsInternalErrorIfNoPlanBuilderApplicable)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto mockPlanBuilder1 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder2 = std::make_unique<MockPlanBuilder>();
+    EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
+        .Times(1)
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder1,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder1, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder2, isApplicable(::testing::_, ::testing::_))
+        .Times(1)
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder2,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder2, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+
+    MiopenEngine engine(1);
+    engine.addPlanBuilder(std::move(mockPlanBuilder1));
+    engine.addPlanBuilder(std::move(mockPlanBuilder2));
+
+    const HipdnnMiopenHandle dummyHandle;
+    const MockGraph mockGraph;
+    const MockEngineConfig mockConfig;
+    EXPECT_CALL(mockConfig, isValid()).WillOnce(::testing::Return(false));
+
+    try
+    {
+        static_cast<void>(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig));
+        FAIL() << "Expected HipdnnPluginException";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
+}
+
+TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroWhenApplicablePlanBuilderNeedsNoWorkspace)
 {
     SKIP_IF_NO_DEVICES();
 
     auto mockPlanBuilder = std::make_unique<MockPlanBuilder>();
     EXPECT_CALL(*mockPlanBuilder, isApplicable(::testing::_, ::testing::_))
-        .WillOnce(::testing::Return(false));
+        .WillOnce(::testing::Return(true));
+    EXPECT_CALL(*mockPlanBuilder,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(1);
+    EXPECT_CALL(*mockPlanBuilder, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(0u));
 
     MiopenEngine engine(1);
     engine.addPlanBuilder(std::move(mockPlanBuilder));
@@ -128,6 +184,51 @@ TEST(TestMiopenEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilderApplicable)
     EXPECT_CALL(mockConfig, isValid()).WillOnce(::testing::Return(false));
 
     EXPECT_EQ(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig), 0u);
+}
+
+TEST(TestMiopenEngine, WorkspaceSizeSkipsNonApplicablePlanBuilders)
+{
+    SKIP_IF_NO_DEVICES();
+
+    auto mockPlanBuilder1 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder2 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder3 = std::make_unique<MockPlanBuilder>();
+
+    EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder1,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder1, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+
+    EXPECT_CALL(*mockPlanBuilder2, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(true));
+    EXPECT_CALL(*mockPlanBuilder2,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(1);
+    EXPECT_CALL(*mockPlanBuilder2, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(1337u));
+
+    EXPECT_CALL(*mockPlanBuilder3, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder3,
+                initializeExecutionSettings(::testing::_, ::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+    EXPECT_CALL(*mockPlanBuilder3, getMaxWorkspaceSize(::testing::_, ::testing::_, ::testing::_))
+        .Times(0);
+
+    MiopenEngine engine(1);
+    engine.addPlanBuilder(std::move(mockPlanBuilder1));
+    engine.addPlanBuilder(std::move(mockPlanBuilder2));
+    engine.addPlanBuilder(std::move(mockPlanBuilder3));
+
+    const HipdnnMiopenHandle dummyHandle;
+    const MockGraph mockGraph;
+    const MockEngineConfig mockConfig;
+    EXPECT_CALL(mockConfig, isValid()).WillOnce(::testing::Return(false));
+
+    EXPECT_EQ(engine.getMaxWorkspaceSize(dummyHandle, mockGraph, mockConfig), 1337u);
 }
 
 TEST(TestMiopenEngine, IsApplicableReturnsTrueIfAnyPlanBuilderApplicable)
