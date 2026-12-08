@@ -22,7 +22,8 @@ Never the real GPU:
 `emu_run.py --self-check gfx1250` checks, in a session, that HIP sees exactly one gfx1250 device and that it is
 rocjitsu's (its device files are rocjitsu memfds, none is /dev/kfd, /dev/dri or /dev/dxg); exit 1 otherwise. Run it before trusting a machine.
 jitkc-tools run does not take the GPU lock (JITKC_GPU_LOCK_HELD): the emulated device is the run's own. The
-command sees JITKC_EMULATED=<profile>.
+command sees JITKC_EMULATED=<profile> and JITKC_TEST_CASES=emu (unless set): the device tests' emulator case
+selection, every config class and edge path on fewer configs; JITKC_TEST_CASES=all runs the full lists.
 
 Environment: JITKC_EMU_PROFILE, JITKC_EMU_THREADS (the emulator's CPU threads, default 2; 0 = all),
 JITKC_EMU_ARGS (more `mirage run` options, e.g. "--wait-checking all --plugin race"), JITKC_MIRAGE (the mirage
@@ -134,6 +135,10 @@ def child_env(profile):
         env.pop(k, None)
     env["HSA_ENABLE_DXG_DETECTION"] = "0"
     env["JITKC_EMULATED"] = profile
+    env["PYTHONUNBUFFERED"] = "1"
+    # The device tests' emulator case selection: every config class, edge, NaN / Inf and large-index path, on fewer
+    # configs and small shapes (conv_common_test.h emuCases()). JITKC_TEST_CASES=all runs the full lists.
+    env.setdefault("JITKC_TEST_CASES", "emu")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from jitkc_run import lock
 
@@ -230,6 +235,10 @@ def inner(cmd):
     with open(os.environ["JITKC_EMU_MARK"], "w", encoding="utf-8", newline="\n") as f:
         f.write("%s %d\n" % (os.environ["MIRAGE_SESSION"], os.getpid()))
     sys.stdout.flush()
+    # Line-buffered output (stdout is a pipe here): an emulated test runs for hours, and one stopped at its
+    # timeout must still show how far it got.
+    if shutil.which("stdbuf"):
+        cmd = ["stdbuf", "-oL", "-eL"] + cmd
     os.execvp(cmd[0], cmd)
 
 
