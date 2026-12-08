@@ -20,6 +20,7 @@ sys.path.insert(0, str(_ROOT / "tools"))
 import registry_enumerator as re_  # noqa: E402
 
 _MANIFEST = _ROOT / "configs" / "gfx950_attention_dense.engine.yaml"
+_ALIBI_MANIFEST = _ROOT / "configs" / "gfx950_attention_dense_alibi.engine.yaml"
 _ROCKE_LIBRARY = (
     re_._REPO / "dnn-providers" / "hip-kernel-provider" / "rocke" / "library"
 )
@@ -186,13 +187,17 @@ def test_a_full_space_bias_cell_is_narrowed_as_the_slice_narrows_it(manifest, en
     assert {n: spec[n] for n in wanted} == wanted
 
 
-def test_the_gfx950_dense_enumeration_is_its_frozen_build_cost():
+@pytest.mark.parametrize(
+    "manifest_path", [_MANIFEST, _ALIBI_MANIFEST], ids=lambda p: p.name.split(".")[0]
+)
+def test_the_gfx950_dense_enumeration_is_its_frozen_build_cost(manifest_path):
     """``max_kernels`` is the declared build cost, and under ``space: full`` the enumerator
     does not enforce it. Nothing else does either along the tile axes: g2 never reads the
     enumeration and g3 is a subset check, so a new block_m or block_n in rocKE's geometry
     would grow this catalog silently. This pin is what refuses that. It reads the shipped
-    manifest rather than the narrowed fixture above, so it counts what actually ships."""
-    manifest = re_.load_manifest(str(_MANIFEST))
+    manifests (the engine and its ALiBi satellite) rather than the narrowed fixture above,
+    so it counts what actually ships."""
+    manifest = re_.load_manifest(str(manifest_path))
     if not _ROCKE_LIBRARY.is_dir():
         pytest.skip(f"rocKE library not in this checkout: {_ROCKE_LIBRARY}")
     re_.bind_provider(manifest.get("provider_root"))

@@ -137,7 +137,8 @@ builder: build_attention_dense
 kernel_name_template: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}_alibi.gfx950
 
 # The registry space the selection is drawn from (see registry_enumerator.py).
-# `space: slice` is exactly the shipped selection; `space: full` every production spec.
+# `space: full`: a varying registry field that is neither projected nor in `hold_fields`
+# is held with a WARN, so a knob added upstream shows up here.
 enumerate:
   candidates: dispatch.attention:attention_candidates
   request: dispatch.attention.common:AttentionRequest
@@ -161,21 +162,23 @@ enumerate:
       values:
         - [TOP_LEFT_CAUSAL, true]
   sweep_level: production
-  space: slice
-  # Spec fields the sweep may vary away from the candidate's own default spec.
-  # Every other field must equal that default, or the spec is a different
-  # kernel family and is not part of this catalog.
-  # The catalog is aligned-only, so `ragged` is not free: a ragged spec differs
-  # from the default and is excluded.
-  free_fields: [block_m, block_n]
-  # Fields of the registry spec every generated kernel carries. The registry spec
-  # is wider (the rest sit at their dataclass defaults), and the shipped KDP omits
-  # lds_k_row_pad too: `space: slice` leaves it at its default while `space: full`
-  # varies it. tests/test_registry_regeneration.py asserts the defaults (g1) and
-  # diffs the enumeration against the shipped catalog on the shipped fields (g3).
-  # The home's list plus use_alibi.
+  space: full
+  # The tile is the only thing this catalog varies; the home's held knobs, so the ALiBi
+  # kernels keep the home's tuning.
+  hold_fields: [waves_per_eu, lazy_rescale, lds_k_group_pad, lds_v_row_pad, lds_k_row_pad,
+                lazy_rescale_threshold, use_exp2_fast, exp_per_pv_step,
+                partial_vmcnt_prefetch, pv_priority, pv_sched_fence,
+                pv_sched_group_template, iglp_mode, pv_sched_fence_mask,
+                pv_sched_group_ds_read, pv_loop_order, causal_diag_split, o_store_width]
+  # Fields of the registry spec every generated kernel carries: the home's list with
+  # use_alibi in place of use_additive_bias (the rest sit at their dataclass defaults;
+  # the shipped KDP omits lds_k_row_pad, which hold_fields keeps at its default).
+  # tests/test_registry_regeneration.py asserts the defaults (g1) and diffs the
+  # enumeration against the shipped catalog on the shipped fields (g3).
   spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lds_k_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_alibi]
-  # Frozen build cost: a registry that grows past this fails here, not at pack time.
+  # Frozen build cost. The enumerator does not enforce it under `space: full`;
+  # test_the_gfx950_dense_enumeration_is_its_frozen_build_cost in
+  # tests/test_registry_full_space.py holds the enumeration to it.
   max_kernels: 26
 
 # How the variant space is reduced; copied verbatim into the generated config.
@@ -204,7 +207,9 @@ reduction:
       - {name: pv_loop_order, unset_resolves_by: resolved_pv_loop_order}
       - {name: causal_diag_split}
       - {name: o_store_width}
-    ignored: []
+    # A split-KV build axis the dispatcher owns, never a kernel axis here (the home's
+    # reason: the matcher serves a single segment only).
+    ignored: [kv_segments]
   aot_budget_per_arch: 1000
 
 # How owner benchmark rows become hipDNN graphs (tools/ground_truth.py graphs).
