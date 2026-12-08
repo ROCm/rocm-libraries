@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Unit tests for the batchnorm inference bundle generator and its plan module.
 
@@ -8,14 +8,17 @@ sweeps are what the generator writes, that the generator is deterministic, that
 every written case is legal (or a probe of a rule a bundle can reach), has a
 reference signature unless it is a probe, fits its level and has a sound fill, that
 plan items and cases map both ways, that case ids are unique and well formed, that
-the tables of the plan document match the module, and that no sidecar claims a
-probe or a case id the sweep does not hold."""
+the tables of the plan document match the module, that the engine TOML overrides
+name exactly the cases they are for, and that no sidecar claims a probe or a case
+id the sweep does not hold."""
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -27,6 +30,11 @@ import batchnorm_inference_plan as P  # noqa: E402
 import generate_batchnorm_inference_bundles as G  # noqa: E402
 
 BUNDLES = SCRIPTS.parent / "integration-test-bundles"
+PROVIDERS = SCRIPTS.parent.parent
+ENGINE_TOMLS = (
+    PROVIDERS / "miopen-provider" / "config" / "MIOPEN_ENGINE.toml",
+    PROVIDERS / "hip-kernel-provider" / "config" / "hipkernel_BatchnormInference.toml",
+)
 OWNED = {G.SWEEP_TEMPLATE_NAME, G.SWEEP_MANIFEST_NAME, G.SWEEP_SUPPORT_NAME}
 CASE_ID = re.compile(r"^[a-z0-9]+(_[a-z0-9]+)*$")
 
@@ -86,6 +94,25 @@ def test_checked_in_bundles_are_generated(files):
     assert on_disk == set(files), f"stale files: {sorted(on_disk - set(files))}"
 
 
+def test_dry_run_reports_a_stale_owned_file(files, tmp_path):
+    """A topology that leaves a level leaves its files behind; --dry-run reports them
+    and a normal run removes them."""
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8", newline="\n")
+    op, name = P.BUNDLE_DIR["residual"]
+    stale = Path("full") / op / name / G.SWEEP_MANIFEST_NAME
+    assert stale not in files
+    (tmp_path / stale).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / stale).write_text("{}\n", encoding="utf-8")
+    assert G.stale_files(files, tmp_path) == [stale]
+    assert G.main(["--bundle-dir", str(tmp_path), "--dry-run"]) == 1
+    assert (tmp_path / stale).exists()
+    assert G.main(["--bundle-dir", str(tmp_path)]) == 0
+    assert not (tmp_path / stale).exists()
+    assert G.main(["--bundle-dir", str(tmp_path), "--dry-run"]) == 0
+
+
 def test_every_topology_with_cases_is_written(result, files):
     dirs = {rel.parent for rel in files}
     expected = {
@@ -126,6 +153,37 @@ def test_every_fill_is_sound(result):
     the magnitude where one fp16 step exceeds the tolerance (section 5)."""
     for level, item in _items(result):
         assert P.fill_problem(item.case) is None, f"{level}/{item.id}"
+
+
+@pytest.mark.parametrize("toml_path", ENGINE_TOMLS, ids=lambda p: p.name)
+def test_fp16_override_names_exactly_the_large_output_cases(result, toml_path):
+    """The fp16 override of each engine TOML matches every case with an fp16 output in
+    the large or tiny-variance regime and nothing else (section 6), so renaming a case
+    cannot drop it from the override silently."""
+    tests = {
+        f"{level}_{'_'.join(P.BUNDLE_DIR[item.case['topo']])}.{item.id}": item.case
+        for level, item in _items(result)
+    }
+    expected = {
+        name
+        for name, case in tests.items()
+        if case["yt"] == "half" and case["vals"] in ("large", "tinyvar")
+    }
+    assert expected
+    with open(toml_path, "rb") as fh:
+        overrides = tomllib.load(fh).get("tolerance_overrides", [])
+    ours = [
+        o for o in overrides if any("BatchnormInference" in f for f in o["filters"])
+    ]
+    assert len(ours) == 1, f"{toml_path.name}: {len(ours)} BatchnormInference overrides"
+    matched = {
+        name
+        for name in tests
+        if any(fnmatch.fnmatchcase(name, f) for f in ours[0]["filters"])
+    }
+    assert (
+        matched == expected
+    ), f"missing {sorted(expected - matched)}, extra {sorted(matched - expected)}"
 
 
 def test_probe_reasons_name_plan_items_of_the_case(result):

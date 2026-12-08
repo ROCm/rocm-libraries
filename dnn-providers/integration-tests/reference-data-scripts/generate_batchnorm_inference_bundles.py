@@ -18,7 +18,9 @@ the same plan gives the same bytes. Every case carries a ``purpose`` (claim |
 probe | regression), the plan items it implements (``plan_items``) and its size
 class in its metadata. A graph is written once, in the lowest level and the
 earliest rule that builds it; the plan items of its duplicates are merged into
-it. See ``docs/test-plans/batchnorm-inference.md``.
+it. An owned file the generator no longer writes, for example when a topology
+leaves a level, is removed (listed with ``--dry-run``). See
+``docs/test-plans/batchnorm-inference.md``.
 
 Usage:
     generate_batchnorm_inference_bundles.py [--bundle-dir <integration-test-bundles>] [--report] [--dry-run]
@@ -797,6 +799,20 @@ def report(result, dropped):
             print(f"  {k}: {v}")
 
 
+def stale_files(files, bundle_dir):
+    """Owned files on disk that the generator no longer writes, for example when a
+    topology leaves a level."""
+    owned = {SWEEP_TEMPLATE_NAME, SWEEP_MANIFEST_NAME, SWEEP_SUPPORT_NAME}
+    on_disk = {
+        p.relative_to(bundle_dir)
+        for level in P.LEVELS
+        for op, name in set(P.BUNDLE_DIR.values())
+        for p in (bundle_dir / level / op / name).glob("*")
+        if p.name in owned
+    }
+    return sorted(on_disk - set(files))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -832,13 +848,22 @@ def main(argv=None):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with open(path, "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(text)
+    stale = stale_files(files, args.bundle_dir)
+    if not args.dry_run:
+        for rel in stale:
+            (args.bundle_dir / rel).unlink()
     if args.report:
         report(result, dropped)
     verb = "would change" if args.dry_run else "written"
     print(f"\n{len(changed)} file(s) {verb}")
     for rel in changed:
         print(f"  {rel}")
-    return 1 if changed and args.dry_run else 0
+    if stale:
+        verb = "would be removed" if args.dry_run else "removed"
+        print(f"\n{len(stale)} stale file(s) {verb}")
+        for rel in stale:
+            print(f"  {rel}")
+    return 1 if (changed or stale) and args.dry_run else 0
 
 
 if __name__ == "__main__":

@@ -441,6 +441,12 @@ into `metadata.notes`:
 | #14363: an explicit `relu_lower_clip_slope` of 0 must run as plain ReLU | `s1_2d_i16x16_n2c16_{fp32,fp16}_cf_relu_slope0` | PR |
 | #16803: MIOpen's fused batchnorm invoker cache ignores the clip values, so a lower-clip-only ReLU after a clamp reuses the clamp | `s5_2d_i16x16_n2c13_fp32_cf_clamp`, then `s5_2d_i16x16_n2c13_fp32_cf_relu_lo0p1`, adjacent in the sweep | PR |
 
+The #16803 pair reproduces the bug only when both cases run in one process, in order. TheRock
+shards the provider test jobs case by case (`GTEST_TOTAL_SHARDS`), so adjacent cases run on
+different shards and the pair holds only in an unsharded run. While MIOpen declines the
+lower-clip-only case (`REJECT_IF_WORKAROUND_ISSUE_16803`) nothing depends on it. A provider test
+that runs both graphs on one handle must replace it before that workaround is removed.
+
 When an engine adds a probe feature, the run reports `unclaimed_support`; the plan then moves those
 cases to `claim` and the generator is edited, not the bundles.
 
@@ -479,7 +485,7 @@ assigned. The case counts in the table are estimates, except T6 (13 H shapes × 
 |---|---|---|---|
 | D1 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests. The harness never calls the frontend's `validate()`, so an engine that accepts an illegal graph (for example `hipkernel:BatchnormInference` with bare `[C]` scale and bias) is not caught by a bundle. | Same gap as the convolution plan's D1 (ALMIOPEN-3232). |
 | D2 | §9 (as applied by the convolution plan): hazard shapes are probes | H shapes, S8, S9 and X1 to X6 are claims. | The op is elementwise: an engine that accepts the op is expected to run any legal shape. |
-| D3 | §8.1: quick executes every core cell | Quick holds the six fp32 core cells and the quick golden cases (12 cases); the PR level holds every core cell, plain and fused, and the PR gate runs quick and PR together. Quick has no probes. | The captured quick level held 27 cases; executing all 36 core cells there doubled it. Every pull request still runs every core cell. |
+| D3 | §8.1: quick executes every core cell | Quick holds the six fp32 core cells and the quick golden cases (12 cases); the PR level holds every core cell, plain and fused, and the PR gate runs quick and PR together. Quick has no probes. | The captured quick level held 27 cases; executing all 36 core cells there doubled it. Every pull request still runs every core cell. The `ffm-quick` lanes of both providers select quick alone, so FFM runs 12 cases where it ran 27 and no longer runs the fused 3D cells, the plain fp16 and bf16 3D cells or a fused upcast case; the PR gate still runs them on hardware. |
 
 ### 4.4 Cost
 
@@ -546,6 +552,26 @@ The captured full tier crossed every clip with four large shapes and every pair 
 T10 retires that product. The captured shapes kept N or C at 1 or 3 in most cases, so no default
 dimension exercised N, C and spatial above 1 at once (RFC 0022 §7); the S and L defaults do.
 
+**Support claims of the captured ids.** The captured claims went with their ids. The generated ids
+are claimed per engine and target from the runs listed in the pull request, claim and regression
+cases only. Seven targets that the captured sidecars claimed have no claim yet, 2,436 cells (1,273
+in quick and PR); on those targets an engine that declines a case skips it instead of failing
+with `CLAIM_BROKEN`, and a case that runs and computes wrongly still fails:
+
+| Target | Engine | Captured cells | Why unclaimed | Decision |
+|---|---|---|---|---|
+| Windows gfx1030 | MIOpen | 252 | No Windows test ran: the hipBLASLt client build failed until #17323 | Harvest from a Windows run |
+| Windows gfx1101 | `hipkernel:BatchnormInference` | 420 | As above | Harvest from a Windows run |
+| Windows gfx1151 | both | 252 and 420 | As above | Harvest from a Windows run |
+| Linux gfx1100 | `hipkernel:BatchnormInference` | 420 | No CI runner: the gfx110X runners are gfx1101 | Accepted gap until a gfx1100 run exists |
+| Linux gfx1150 | both | 252 and 420 | The gfx1150 runner is disabled | Accepted gap until the runner returns |
+
+Two Linux targets hold fewer claims than the captured sidecars did, because the jobs that would
+have reached the remaining cases stopped first: MIOpen on gfx1151 (171 cells, against 252; both
+shards aborted in a convolution case before the batchnorm suites) and `hipkernel:BatchnormInference`
+on gfx1200 (354, against 420; a shard hangs in a unit test before the bundle suites). Every other
+Linux target holds more claims than before.
+
 ## 5. Golden reference
 
 Policy: baseline, not exhaustive. Golden cases are chosen by the criteria in
@@ -605,6 +631,7 @@ ids are those of RFC 0022 §15.
 | F1 rank 2 and rank 6 on the GPU reference | No rank check in `GpuBatchnormFwdInfPlanBuilder::isApplicable`: it throws for rank below 3 and, by reading, divides by zero in the grid maths for rank 6. The engines decline first today, so the fault appears only when an engine claims rank 2 or 6. | Decline ranks outside 3 to 5 in `isApplicable`. | I6 |
 | F1 rank 3 and rank 6 on the CPU reference | The document lists 4D and 5D layouts only; the plan builder accepts any rank ≥ 2 and indexes the statistics by `(0, c)`. | Confirm on a 1D bundle, then fix the document or the builder. | I6 |
 | F4 and F11 on the GPU reference | The launch grid declines X3, X5 and X6 (grid Y above 65,535), so they run on the CPU reference at about 10 s per case. | A grid-stride loop on the spatial axis of the launcher, as the batch axis has. X6 then runs on the GPU reference. | I6 |
+| F4 X6 on gfx1201 | Both engines fail `x6_2d_i4501x4501_n1c2_fp32_cf` on gfx1201 and pass it on every other architecture. The output equals the CPU reference (0 mismatched elements, largest difference 0), yet the host validator returns false without reporting an element, so the fault is in the comparison, not the engine. X6 is unclaimed on gfx1201. | Find why the comparison fails on gfx1201; reproduce with `HIPDNN_TEST_HOST_INPUT_FILL=1`. | — |
 | F11 on `hipkernel:BatchnormInference` | It declines X3; its int-range stride check throws in `compile()` rather than declining in applicability. | Move the check into applicability; 64-bit indexing in the engine would make X3 and X5 claims there. | — |
 | F12 statistic rank below x rank | Both references index the statistics through their own dims and strides; not checked with `[1, C]` against a rank-4 x. | Confirm both references before the probe can pass. | I6 |
 | F14, F15 one group, F16 with fp32 statistics | No reference registers these signatures. | Register them when an engine runs them; F16 with fp32 statistics stays in the provider unit tests. | I6 |
