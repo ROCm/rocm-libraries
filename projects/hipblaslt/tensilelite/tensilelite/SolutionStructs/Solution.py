@@ -8231,9 +8231,6 @@ class Solution(collections.abc.Mapping):
 
     # Re-check DTV + WaveGroup after DTL is confirmed
     if state["DirectToLds"]:
-      if state["DirectToVgprA"] and state['MIWaveGroup'][1] > 1:
-        reject(state, printRejectionReason, "DirectToLds + (DirectToVgprA + WaveGroups along N-Dim) is not supported yet")
-        return False
       if state["DirectToVgprB"] and state['MIWaveGroup'][0] > 1:
         reject(state, printRejectionReason, "DirectToLds + (DirectToVgprB + WaveGroups along M-Dim) is not supported yet")
         return False
