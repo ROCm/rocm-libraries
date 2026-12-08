@@ -2107,7 +2107,7 @@ struct FmhaFwdKernel
 
     // The mega GDPA kernel's norm arguments of head i_nhead (FmhaFwdRowNormKargs), its
     // residual the rows from i_m0 on of the (batch, head) whose O is at o_ptr; general: not the
-    // plain call's kernel; row_base: the
+    // default call's kernel; row_base: the
     // batch's first row as norm_scratch_ptr counts the rows.
     CK_TILE_DEVICE static auto RowNormArgs([[maybe_unused]] const Kargs& kargs,
                                            [[maybe_unused]] index_t i_nhead,
@@ -2117,7 +2117,7 @@ struct FmhaFwdKernel
                                            [[maybe_unused]] bool general)
     {
         typename FmhaPipeline::NormArgs norm{};
-        // (the plain call's kernel knows them: FmhaFwdKernel::IsPlainCall)
+        // (the default call's kernel knows them: FmhaFwdKernel::IsDefaultCall)
         if constexpr(kHasActivationKargs)
         {
             if(general)
@@ -2155,7 +2155,7 @@ struct FmhaFwdKernel
                         inv = 1.f / static_cast<float>(i);
                 return inv;
             };
-            // (the plain call's kernel: a workgroup's teams are the row's heads, IsPlainCall)
+            // (the default call's kernel: a workgroup's teams are the row's heads, IsDefaultCall)
             if(!general && kHasActivationKargs)
             {
                 norm.inv_heads   = 1.f / static_cast<float>(kTeams);
@@ -2574,26 +2574,26 @@ struct FmhaFwdKernel
         }
     }
     // GDPA with its arguments at run time (kHasActivationKargs) is two kernels of one code:
-    // this one, compiled for the plain call alone (the tanh GELU, no mask, no scale past the
+    // this one, compiled for the default call alone (the tanh GELU, no mask, no scale past the
     // activation, the batches' rows as they are, and with the fused norms a head a team of
     // one workgroup), and FmhaFwdGeneralKernel for any other call, which reads its arguments
-    // at run time. The caller launches the one a call is for (IsPlainCall), so the plain call
+    // at run time. The caller launches the one a call is for (IsDefaultCall), so the default call
     // shares no register with the others.
-    // (the fused norms' plain call: a head a team of one workgroup)
-    CK_TILE_HOST static bool PlainHeads([[maybe_unused]] index_t num_head_q)
+    // (the fused norms' default call: a head a team of one workgroup)
+    CK_TILE_HOST static bool DefaultHeads([[maybe_unused]] index_t num_head_q)
     {
         if constexpr(kHasRowNormKargs)
             return num_head_q == FmhaPipeline::kTeams;
         else
             return true;
     }
-    CK_TILE_HOST static bool IsPlainCall([[maybe_unused]] const Kargs& kargs)
+    CK_TILE_HOST static bool IsDefaultCall([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kHasActivationKargs)
             return kargs.head_activation_ptr == nullptr && kargs.kv_batch_ptr == nullptr &&
                    kargs.seqstart_o_ptr == nullptr && !kargs.seqstart_pairs && !kargs.broadcast_q &&
-                   kargs.max_seqlen_q == 0 && PlainHeads(kargs.num_head_q) &&
-                   FmhaPipeline::PlainCall(
+                   kargs.max_seqlen_q == 0 && DefaultHeads(kargs.num_head_q) &&
+                   FmhaPipeline::DefaultCall(
                        kargs.activation, kargs.out_scale, kargs.window_left, kargs.window_right);
         else
             return true;
@@ -2759,9 +2759,9 @@ struct FmhaFwdKernel
             ignore = kargs;
     }
 
-    // (kPlain: the copy of a GDPA kernel's plain call, see operator())
-    template <bool kPlain = true>
-    CK_TILE_DEVICE void run_(Kargs kargs, bool_constant<kPlain> = {}) const
+    // (kDefaultCall: the copy of a GDPA kernel's default call, see operator())
+    template <bool kDefaultCall = true>
+    CK_TILE_DEVICE void run_(Kargs kargs, bool_constant<kDefaultCall> = {}) const
     {
         if constexpr(detail::is_persistent_v<FmhaPipeline>)
         {
@@ -3658,8 +3658,8 @@ struct FmhaFwdKernel
                 long_index_t out_start                   = query_start;
                 [[maybe_unused]] index_t mapped_seqlen_q = 0;
                 [[maybe_unused]] index_t mapped_seqlen_k = 0;
-                // (the plain call's kernel has none of the maps: IsPlainCall)
-                if constexpr(kHasActivationKargs && !kPlain)
+                // (the default call's kernel has none of the maps: IsDefaultCall)
+                if constexpr(kHasActivationKargs && !kDefaultCall)
                 {
                     const index_t step    = kargs.seqstart_pairs ? 2 : 1;
                     const index_t q_batch = kargs.broadcast_q ? 0 : i_batch;
@@ -3699,7 +3699,7 @@ struct FmhaFwdKernel
                     batch_offset_randval = query_start * kargs.stride_randval;
 
                 // get real # queries & # keys under group mode
-                if constexpr(kHasActivationKargs && !kPlain)
+                if constexpr(kHasActivationKargs && !kDefaultCall)
                     kargs.seqlen_q = mapped_seqlen_q;
                 else if(kargs.seqlen_q_ptr != nullptr)
                 {
@@ -3729,7 +3729,7 @@ struct FmhaFwdKernel
                     return;
                 }
 
-                if constexpr(kHasActivationKargs && !kPlain)
+                if constexpr(kHasActivationKargs && !kDefaultCall)
                     kargs.seqlen_k = mapped_seqlen_k;
                 else if(kargs.seqlen_k_ptr != nullptr)
                 {
@@ -4763,7 +4763,7 @@ struct FmhaFwdKernel
                     FmhaPipeline::kQTilesPerBlock,
                     ck_tile::integer_divide_ceil(kargs.seqlen_q - i_m0, FmhaPipeline::kM0));
                 FmhaPipeline{}.RunQTiles(
-                    bool_constant<kPlain>{},
+                    bool_constant<kDefaultCall>{},
                     q_dram_window,
                     k_dram_window,
                     v_dram_window,
@@ -4796,7 +4796,7 @@ struct FmhaFwdKernel
                                 i_m0,
                                 kIsGroupMode ? row_base
                                              : static_cast<long_index_t>(i_batch) * kargs.seqlen_q,
-                                !kPlain));
+                                !kDefaultCall));
                 return;
             }
 
@@ -5005,7 +5005,7 @@ struct FmhaFwdKernel
     }
 };
 
-// FmhaFwdKernel's general copy (see FmhaFwdKernel::IsPlainCall): the same kernel with its GDPA
+// FmhaFwdKernel's general copy (see FmhaFwdKernel::IsDefaultCall): the same kernel with its GDPA
 // arguments taken at run time.
 template <typename FmhaPipeline_, typename EpiloguePipeline_>
 struct FmhaFwdGeneralKernel : FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>

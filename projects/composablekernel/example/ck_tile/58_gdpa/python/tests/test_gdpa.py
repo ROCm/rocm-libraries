@@ -194,6 +194,23 @@ def test_gdpa_ensemble_activation_list():
     assert rel_l2(out, ref) < tolerance(torch.bfloat16)
 
 
+@pytest.mark.parametrize("fused", [False, True])
+@pytest.mark.parametrize("keys", [100, 300])
+def test_gdpa_plain_call_and_listed_default_agree(fused, keys):
+    # a list of the default activation takes the kernel of the calls with run-time arguments:
+    # the same values as the plain call's kernel, to the activation's rounding
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 1, 130], [keys, 64, keys - 1]
+    q, k, v = jagged(q_lens, k_lens, 3, 3, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    norms = dict(fused_rms_norm=fused, fused_q_residual_add=fused, fused_layernorm=fused)
+    plain = gdpa_varlen_func(q, k, v, qo, ko, 300, keys, scale=1 / 16, **norms)
+    listed = gdpa_varlen_func(
+        q, k, v, qo, ko, 300, keys, scale=1 / 16, ensemble_activation_list=["fast_gelu"] * 3, **norms
+    )
+    assert rel_l2(listed, plain) < tolerance(torch.bfloat16)
+
+
 def test_gdpa_fused_norms_with_an_activation_a_head():
     torch.random.manual_seed(0)
     q_lens, k_lens = [300, 130], [200, 129]

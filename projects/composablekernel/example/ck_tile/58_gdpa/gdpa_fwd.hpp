@@ -320,7 +320,7 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
             kargs.seqstart_o_ptr = args.seqstart_o_ptr;
             kargs.seqstart_pairs = args.seqstart_pairs;
             kargs.broadcast_q    = args.broadcast_q;
-            // (the batches' rows as they are, the plain call: nothing to leave out)
+            // (the batches' rows as they are, the default call: nothing to leave out)
             const bool mapped = args.kv_batch_ptr != nullptr || args.seqstart_o_ptr != nullptr ||
                                 args.seqstart_pairs || args.broadcast_q;
             kargs.max_seqlen_q = mapped ? args.max_seqlen_q : 0;

@@ -208,7 +208,7 @@ using gdpa_epilogue = ck_tile::LdsShuffle2DEpilogue<
         1>>;
 
 using gdpa_kernel = ck_tile::FmhaFwdKernel<gdpa_pipeline, gdpa_epilogue>;
-// (the same kernel for the calls that are not the plain one: FmhaFwdKernel::IsPlainCall)
+// (the same kernel for the calls that are not the default one: FmhaFwdKernel::IsDefaultCall)
 using gdpa_general_kernel = ck_tile::FmhaFwdGeneralKernel<gdpa_pipeline, gdpa_epilogue>;
 
 using trait = {F_trait};
@@ -231,7 +231,7 @@ float gdpa_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, gdpa_fwd_a
     }}
     const dim3 blocks                      = k_::BlockSize();
     constexpr ck_tile::index_t kBlockPerCu = k_::kBlockPerCu;
-    // The plain call has a kernel of its own; any other runs the general one. The mega kernel
+    // The default call has a kernel of its own; any other runs the general one. The mega kernel
     // past its workgroup's heads: the workgroups of a query tile's heads are a cluster along
     // grid x.
     const ck_tile::index_t head_groups = k_::HeadGroups(a.nhead_q);
@@ -251,7 +251,7 @@ float gdpa_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, gdpa_fwd_a
         return ck_tile::launch_kernel(
             s, ck_tile::make_kernel<kBlockPerCu, {F_arch.tag}>(kernel, grids, blocks, 0, kargs));
     }};
-    return k_::IsPlainCall(kargs) ? launch(k_{{}}) : launch(gdpa_general_kernel{{}});
+    return k_::IsDefaultCall(kargs) ? launch(k_{{}}) : launch(gdpa_general_kernel{{}});
 }}
 
 #endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})

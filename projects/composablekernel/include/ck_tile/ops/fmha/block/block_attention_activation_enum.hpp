@@ -228,9 +228,8 @@ CK_TILE_DEVICE void attention_activation_prescaled_x2(const SBuf& s, PBuf& p)
 #endif
 }
 
-// The activation picked at run time: p[i] = act(scale * s[i]) for the activation `id`
-// (an AttentionActivationId; the wave's one value), over two equally long thread buffers of
-// fp32. An id that is none of them is RAW.
+// The activation picked at run time, `id` (an AttentionActivationId; the wave's one value),
+// over two equally long thread buffers of fp32. An id that is none of them is RAW.
 namespace detail {
 // erf to 1.5e-7 (Abramowitz and Stegun 7.1.26)
 CK_TILE_DEVICE float attention_activation_erf(float x)
@@ -243,55 +242,63 @@ CK_TILE_DEVICE float attention_activation_erf(float x)
     const float y = 1.f - poly * exp2(-1.4426950408889634f * a * a);
     return x < 0.f ? -y : y;
 }
-// 0.5 o (1 + tanh(c0 y (1 + 0.044715 y^2))): y the scaled score, o what the result is of (y,
-// or with the scale left to the caller twice the score)
-CK_TILE_DEVICE float attention_activation_gelu_tanh(float o, float y, float c0)
-{
-    const float u = c0 * y * __builtin_fmaf(0.044715f, y * y, 1.f);
-    const float h = 0.5f * o;
-#if defined(__gfx125__)
-    return __builtin_fmaf(h, __builtin_amdgcn_tanhf(u), h);
-#else
-    return 2.f * h / (1.f + exp2(-2.f * 1.4426950408889634f * u));
-#endif
-}
 } // namespace detail
-// The constant factor the caller may take on the gemm's output instead of on every score:
-// act(scale x) = attention_activation_selected_factor(id, scale) * core(x), core what
-// attention_activation_selected computes with out_factor. 0: this activation has none at this
-// scale (the caller then asks for act(scale x) itself).
-//   RAW, RELU, LEAKY_RELU   scale (they are homogeneous; a scale above 0)
-//   RELU_SQUARE             scale^2
-//   the GELUs               0.5 scale
-//   SILU, FAST_SILU         scale
-//   HARDSWISH               scale / 6
-CK_TILE_DEVICE float attention_activation_selected_factor(int32_t id, float scale)
+// Every activation has the one form
+//   act(y) = out * g(w),  w = in * y,
+// with constants `in` and `out` and a core g that has no constant factor left in it:
+//   the tanh GELUs   in = cbrt(c0 0.044715)   g = w (1 + tanh(w (w^2 + c0 / in)))   out = 0.5 / in
+//                    (c0: sqrt(2/pi), or 0.796875 for FAST_GELU_BF16)
+//   GELU             in = 1 / sqrt(2)         g = w (1 + erf(w))                    out = sqrt(2) /
+//   2 SILU, FAST_SILU  in = log2(e)             g = w / (1 + 2^-w)                    out = ln(2)
+//   HARDSWISH        in = 1                   g = w min(max(w + 3, 0), 6)           out = 1 / 6
+//   RELU, LEAKY_RELU, RELU_SQUARE, RAW        in = 1, g the activation, out = 1
+// So a caller computes g alone on every score and takes the two constants where they are
+// cheapest: `in` (times its scale of the scores) on a gemm operand once, or on the score; `out`
+// (times any scale past the activation) on the other operand, on the gemm's output, or on g.
+CK_TILE_DEVICE float attention_activation_selected_in(int32_t id)
 {
     switch(static_cast<AttentionActivationId>(id))
     {
-    case AttentionActivationId::GELU:
+    case AttentionActivationId::GELU: return 0.70710678118654752f;
     case AttentionActivationId::GELU_APPROX:
-    case AttentionActivationId::FAST_GELU:
-    case AttentionActivationId::FAST_GELU_BF16: return 0.5f * scale;
+    case AttentionActivationId::FAST_GELU: return 0.329203491f;
+    case AttentionActivationId::FAST_GELU_BF16: return 0.329064586f;
     case AttentionActivationId::SILU:
-    case AttentionActivationId::FAST_SILU: return scale;
-    case AttentionActivationId::HARDSWISH: return scale * (1.f / 6);
-    case AttentionActivationId::RELU_SQUARE: return scale > 0.f ? scale * scale : 0.f;
+    case AttentionActivationId::FAST_SILU: return 1.4426950408889634f;
+    case AttentionActivationId::HARDSWISH:
+    case AttentionActivationId::RELU_SQUARE:
     case AttentionActivationId::LEAKY_RELU:
     case AttentionActivationId::RELU:
     case AttentionActivationId::RAW:
-    default: return scale > 0.f ? scale : 0.f;
+    default: return 1.f;
     }
 }
-// p[i] = act(scale * s[i]), or with out_factor that less
-// attention_activation_selected_factor(id, scale): x f(scale x) for the activations that are
-// scale x f(scale x), act(x) for the homogeneous ones.
+CK_TILE_DEVICE float attention_activation_selected_out(int32_t id)
+{
+    switch(static_cast<AttentionActivationId>(id))
+    {
+    case AttentionActivationId::GELU: return 0.70710678118654752f;
+    case AttentionActivationId::GELU_APPROX:
+    case AttentionActivationId::FAST_GELU: return 1.51881743f;
+    case AttentionActivationId::FAST_GELU_BF16: return 1.51945855f;
+    case AttentionActivationId::SILU:
+    case AttentionActivationId::FAST_SILU: return 0.69314718055994529f;
+    case AttentionActivationId::HARDSWISH: return 1.f / 6;
+    case AttentionActivationId::RELU_SQUARE:
+    case AttentionActivationId::LEAKY_RELU:
+    case AttentionActivationId::RELU:
+    case AttentionActivationId::RAW:
+    default: return 1.f;
+    }
+}
+// p[i] = g(w), w = s[i] * in_scale, or s[i] itself with `scaled` (the scores came out of a gemm
+// whose operand took in_scale)
 template <typename SBuf, typename PBuf>
-CK_TILE_DEVICE void attention_activation_selected(
-    const SBuf& s, PBuf& p, float scale, int32_t id, bool out_factor = false)
+CK_TILE_DEVICE void attention_activation_selected_core(
+    const SBuf& s, PBuf& p, int32_t id, float in_scale, bool scaled = false)
 {
     constexpr index_t kN = SBuf::size();
-    static_assert(PBuf::size() == kN);
+    static_assert(PBuf::size() == kN && kN % 2 == 0);
     // An element at a time, each settled before the next is begun: the buffers are a wave's
     // whole tile, and the elements' intermediate values all at once would not fit in the
     // registers beside it.
@@ -301,65 +308,70 @@ CK_TILE_DEVICE void attention_activation_selected(
 #endif
         return x;
     };
-    // f(x, y): x the score, y = scale x
-    const auto each = [&](const auto& f) {
-        static_for<0, kN, 1>{}([&](auto i) { p(i) = settled(f(s[i], s[i] * scale)); });
-    };
-    // (x: the score with the factor left to the caller, the scaled score without)
-    const auto homogeneous = [&](const auto& f) {
-        if(out_factor)
-            static_for<0, kN, 1>{}([&](auto i) { p(i) = settled(f(s[i])); });
+    const auto each = [&](const auto& g) {
+        if(scaled)
+            static_for<0, kN, 1>{}([&](auto i) { p(i) = settled(g(s[i])); });
         else
-            static_for<0, kN, 1>{}([&](auto i) { p(i) = settled(f(s[i] * scale)); });
+            static_for<0, kN, 1>{}([&](auto i) { p(i) = settled(g(s[i] * in_scale)); });
     };
-    // (the activation's own constant: 1 with the factor left to the caller)
-    const float sixth = out_factor ? 1.f : 1.f / 6;
+    // the tanh GELUs, m = c0 / in: two scores a packed operation, as
+    // attention_activation_prescaled_x2
+    const auto tanh_gelu = [&](float m_) {
+#if defined(__gfx125__)
+        const fp32x2_t m  = {m_, m_};
+        const fp32x2_t in = {in_scale, in_scale};
+        static_for<0, kN / 2, 1>{}([&](auto i) {
+            fp32x2_t w = {s[number<2 * i>{}], s[number<2 * i + 1>{}]};
+            if(!scaled)
+                w = w * in;
+            const fp32x2_t u       = w * (w * w + m);
+            p(number<2 * i>{})     = u[0];
+            p(number<2 * i + 1>{}) = u[1];
+        });
+        static_for<0, kN, 1>{}([&](auto i) { p(i) = __builtin_amdgcn_tanhf(p[i]); });
+        static_for<0, kN / 2, 1>{}([&](auto i) {
+            fp32x2_t w = {s[number<2 * i>{}], s[number<2 * i + 1>{}]};
+            if(!scaled)
+                w = w * in;
+            const fp32x2_t t       = {p[number<2 * i>{}], p[number<2 * i + 1>{}]};
+            const fp32x2_t y       = w * t + w;
+            p(number<2 * i>{})     = y[0];
+            p(number<2 * i + 1>{}) = y[1];
+        });
+#else
+        each([&](float w) { return w * (1.f + tanhf(w * (w * w + m_))); });
+#endif
+    };
     switch(static_cast<AttentionActivationId>(id))
     {
     case AttentionActivationId::GELU:
-        each([&](float x, float y) {
-            const float o = out_factor ? x : 0.5f * y;
-            return o * (1.f + detail::attention_activation_erf(y * 0.70710678118654752f));
-        });
+        each([](float w) { return w * (1.f + detail::attention_activation_erf(w)); });
         break;
     case AttentionActivationId::GELU_APPROX:
-    case AttentionActivationId::FAST_GELU:
-        each([&](float x, float y) {
-            return detail::attention_activation_gelu_tanh(
-                out_factor ? 2.f * x : y, y, 0.7978845608028654f);
-        });
-        break;
-    case AttentionActivationId::FAST_GELU_BF16:
-        each([&](float x, float y) {
-            return detail::attention_activation_gelu_tanh(out_factor ? 2.f * x : y, y, 0.796875f);
-        });
-        break;
+    case AttentionActivationId::FAST_GELU: tanh_gelu(2.42368195f); break;
+    case AttentionActivationId::FAST_GELU_BF16: tanh_gelu(2.42163707f); break;
     case AttentionActivationId::LEAKY_RELU:
-        homogeneous([](float x) { return x >= 0.f ? x : 0.01f * x; });
+        each([](float w) { return w >= 0.f ? w : 0.01f * w; });
         break;
-    case AttentionActivationId::RELU:
-        homogeneous([](float x) { return x >= 0.f ? x : 0.f; });
-        break;
+    case AttentionActivationId::RELU: each([](float w) { return w >= 0.f ? w : 0.f; }); break;
     case AttentionActivationId::SILU:
     case AttentionActivationId::FAST_SILU:
-        each([&](float x, float y) {
-            return (out_factor ? x : y) / (1.f + exp2(-1.4426950408889634f * y));
-        });
+        each([](float w) { return w / (1.f + exp2(-w)); });
         break;
     case AttentionActivationId::HARDSWISH:
-        each([&](float x, float y) {
-            const float t = y + 3.f;
-            return (out_factor ? x : y) * (t < 0.f ? 0.f : (t > 6.f ? 6.f : t)) * sixth;
+        each([](float w) {
+            const float t = w + 3.f;
+            return w * (t < 0.f ? 0.f : (t > 6.f ? 6.f : t));
         });
         break;
     case AttentionActivationId::RELU_SQUARE:
-        homogeneous([](float x) {
-            const float r = x >= 0.f ? x : 0.f;
+        each([](float w) {
+            const float r = w >= 0.f ? w : 0.f;
             return r * r;
         });
         break;
     case AttentionActivationId::RAW:
-    default: homogeneous([](float x) { return x; }); break;
+    default: each([](float w) { return w; }); break;
     }
 }
 

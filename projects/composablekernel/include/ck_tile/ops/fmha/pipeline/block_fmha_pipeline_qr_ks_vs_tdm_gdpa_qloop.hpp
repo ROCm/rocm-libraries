@@ -476,9 +476,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // (fp16 would overflow at much smaller scores, so it takes the factor on P).
     static constexpr bool kActFactorOnO = std::is_same_v<typename Problem::PDataType, bf16_t>;
     // The activation is a kernel argument (QrTdmGdpaRowNormArgs::activation, an
-    // AttentionActivationId). The kernels are written around the tanh GELU: its constant
-    // factor on O and its scaled K / V are for it alone (TanhGelu), the others are computed as
-    // they are (attention_activation_selected).
+    // AttentionActivationId). Every activation takes the one form
+    // out * g(in * score) (attention_activation_selected_core), so each has what the tanh GELU
+    // has: `in` on the staged K and `out` on the staged V, or `out` on O past a tile's trips.
     static constexpr bool kSelectableActivation = true;
     CK_TILE_HOST_DEVICE static bool TanhGelu(int32_t id)
     {
@@ -1095,8 +1095,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // A head a team, past a query tile's trips: o_acc (this team's head of GDPA(Q', K, V), on
     // its Q residual, o_factor of O still to take) takes the RMS norm over the row's every
     // head (its weight: MegaSwapQO). The factor goes into a row's 1 / rms, not over the tile.
-    template <bool kPlain, typename OAccTile>
-    CK_TILE_DEVICE static void MegaRmsNorm(bool_constant<kPlain>,
+    template <bool kDefaultCall, typename OAccTile>
+    CK_TILE_DEVICE static void MegaRmsNorm(bool_constant<kDefaultCall>,
                                            OAccTile& o_acc,
                                            char* arena,
                                            index_t team,
@@ -1107,10 +1107,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     {
         constexpr auto o_spans = OAccTile::get_distributed_spans();
         auto sum_sq            = RowSum(o_acc, [](auto x) { return x * x; });
-        // A team past the heads adds nothing. O's factor: the plain call's teams have the one
+        // A team past the heads adds nothing. O's factor: the default call's teams have the one
         // (it goes on the rows' sum); another call's may differ, as the teams' activations may,
         // and each takes its own into its sums.
-        if constexpr(kPlain)
+        if constexpr(kDefaultCall)
         {
             if(!norm.head_counts)
                 clear_tile(sum_sq);
@@ -1126,7 +1126,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // a row's 1 / rms
         const float eps = norm.rms_norm_eps;
         const float mean_factor =
-            (kPlain ? o_factor * o_factor : 1.f) * norm.inv_heads * (1.f / kN1);
+            (kDefaultCall ? o_factor * o_factor : 1.f) * norm.inv_heads * (1.f / kN1);
         tile_elementwise_inout(
             [&](auto& r) { r = __builtin_amdgcn_rsqf(r * mean_factor + eps) * o_factor; }, sum_sq);
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
@@ -1660,23 +1660,23 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // through o_lds, Q's region: the next Q is read into registers first, and the copy is
     // waited for before that region takes the Q after it.
     //
-    // The kernel has these loops twice (FmhaFwdKernel: kSelectableActivation). The plain call
-    // (PlainCall: the tanh GELU, no mask, no scale past the activation; the kernel adds a head
-    // a team of one workgroup and unmapped batches, FmhaFwdKernel::IsPlainCall) runs the copy
-    // written for it alone, kPlain, whose trips know none of the run-time arguments; any other call
-    // runs the general copy, whose trips read them from LDS (ParkNormArgs). One kernel takes
-    // every call, and the plain call pays nothing for the others.
+    // The kernel has these loops twice (FmhaFwdKernel: kSelectableActivation). The default call
+    // (DefaultCall: the tanh GELU, no mask, no scale past the activation; the kernel adds a head
+    // a team of one workgroup and unmapped batches, FmhaFwdKernel::IsDefaultCall) runs the copy
+    // written for it alone, kDefaultCall, whose trips know none of the run-time arguments; any
+    // other call runs the general copy, whose trips read them from LDS (ParkNormArgs). One kernel
+    // takes every call, and the default call pays nothing for the others.
     CK_TILE_HOST_DEVICE static bool
-    PlainCall(int32_t activation, float out_scale, int32_t window_left, int32_t window_right)
+    DefaultCall(int32_t activation, float out_scale, int32_t window_left, int32_t window_right)
     {
         return TanhGelu(activation) && out_scale == 1.f && window_left < 0 && window_right < 0;
     }
-    template <bool kPlain,
+    template <bool kDefaultCall,
               typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
               typename StoreO>
-    CK_TILE_DEVICE void RunQTiles(bool_constant<kPlain>,
+    CK_TILE_DEVICE void RunQTiles(bool_constant<kDefaultCall>,
                                   const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                   const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                   const VDramBlockWindowTmp& v_dram_block_window_tmp,
@@ -1839,25 +1839,22 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             else
                 return false;
         }();
-        // (the plain call's copy, or the general one: RunQTiles)
-        constexpr bool plain = kPlain;
-        if constexpr(!plain || kHeadTeams)
+        // (the default call's copy, or the general one: RunQTiles)
+        constexpr bool default_call = kDefaultCall;
+        if constexpr(!default_call || kHeadTeams)
             ParkNormArgs(arena, team, norm);
-        constexpr bool prescaled = kPrescaleKV && !stream && plain;
+        constexpr bool prescaled = kPrescaleKV && !stream;
         // what O takes of the activation past a tile's trips instead of every score (0: nothing)
-        // (the plain copy: as it always was, known when it is compiled)
+        // (the default copy: as it always was, known when it is compiled)
         const float act_o_factor = [&]() {
             if constexpr(!kActFactorOnO || prescaled)
                 return 0.f;
-            else if constexpr(plain)
+            else if constexpr(default_call)
                 return attention_activation_out_factor<Base::Activation>(scale_s);
             else
-                return (TanhGelu(norm.activation)
-                            ? attention_activation_out_factor<Base::Activation>(scale_s)
-                            : attention_activation_selected_factor(norm.activation, scale_s)) *
-                       norm.out_scale;
+                return attention_activation_selected_out(norm.activation) * norm.out_scale;
         }();
-        const bool act_on_o = plain ? kActFactorOnO && !prescaled : act_o_factor != 0.f;
+        constexpr bool act_on_o = kActFactorOnO && !prescaled;
         // ... and whose tiles keep their Q for O's residual (kQKept)
         constexpr bool kept = detail::qr_tdm_gdpa_q_kept<Policy>::value;
         // query tile i_q of this team, of the workgroup's
@@ -1991,7 +1988,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // P = act(scale_s S), without its constant factor where O takes it
             auto p_compute =
                 make_static_distributed_tensor<SMPLComputeDataType>(s_acc.get_tile_distribution());
-            if constexpr(plain)
+            if constexpr(default_call)
             {
                 if constexpr(kPrescaleKV && !stream)
                     attention_activation_prescaled_x2<Base::Activation>(
@@ -2019,23 +2016,25 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             return d < lo || d > hi;
                         });
                 }
+                // g alone (attention_activation_selected_core); its constants are on the
+                // staged K and V (prescale_tiles), or `in` on the score and `out` on O, or on P
                 const int32_t id = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::activation);
-                const bool on_o  = act_on_o;
-                if(TanhGelu(id))
-                    attention_activation_x2<Base::Activation, kActFactorOnO>(
-                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
+                if constexpr(prescaled)
+                    attention_activation_selected_core(
+                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), id, 1.f, true);
                 else
-                    attention_activation_selected(s_acc.get_thread_buffer(),
-                                                  p_compute.get_thread_buffer(),
-                                                  scale_s,
-                                                  id,
-                                                  on_o);
-                // (out_scale where O takes no factor: on P)
-                if(!on_o)
                 {
-                    const float out_scale =
-                        NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::out_scale);
-                    tile_elementwise_inout([&](auto& e) { e *= out_scale; }, p_compute);
+                    attention_activation_selected_core(s_acc.get_thread_buffer(),
+                                                       p_compute.get_thread_buffer(),
+                                                       id,
+                                                       attention_activation_selected_in(id) *
+                                                           scale_s);
+                    if constexpr(!kActFactorOnO)
+                    {
+                        const float out = attention_activation_selected_out(id) *
+                                          NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::out_scale);
+                        tile_elementwise_inout([&](auto& e) { e *= out; }, p_compute);
+                    }
                 }
             }
             auto p_tile = Base::template RepackPForGemm1<remove_cvref_t<decltype(gemm_1)>>(
@@ -2129,16 +2128,24 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             store_tile(window, cast_tile<DataType>(rows));
                         }
                     };
-                    scale_tiles(k_lds_view,
-                                k_res,
-                                kResStrides[0],
-                                attention_activation_prescale<Base::Activation>(scale_s),
-                                number<kSubQKHeaddim>{});
-                    scale_tiles(v_lds_view,
-                                v_res,
-                                kResStrides[1],
-                                attention_activation_prescaled_out_factor<Base::Activation>(),
-                                number<kN1>{});
+                    // (the default copy: the tanh GELU's constants; the general one: its
+                    // head's activation's, and the scale past it)
+                    const float k_factor = [&]() {
+                        if constexpr(default_call)
+                            return attention_activation_prescale<Base::Activation>(scale_s);
+                        else
+                            return attention_activation_selected_in(norm.activation) * scale_s;
+                    }();
+                    const float v_factor = [&]() {
+                        if constexpr(default_call)
+                            return attention_activation_prescaled_out_factor<Base::Activation>();
+                        else
+                            return attention_activation_selected_out(norm.activation) *
+                                   norm.out_scale;
+                    }();
+                    scale_tiles(
+                        k_lds_view, k_res, kResStrides[0], k_factor, number<kSubQKHeaddim>{});
+                    scale_tiles(v_lds_view, v_res, kResStrides[1], v_factor, number<kN1>{});
                 }
             }
             else
@@ -2188,7 +2195,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // that is the next tile's, in buffer 0; without one, the tiles' RMS norms
             // alternate.)
             const auto end_tile = [&](index_t i_q) {
-                MegaRmsNorm(bool_constant<plain>{},
+                MegaRmsNorm(bool_constant<default_call>{},
                             o_acc,
                             arena,
                             team,
@@ -2213,7 +2220,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
-                    if constexpr(!plain)
+                    if constexpr(!default_call)
                         ParkTile(arena, team, i_q);
                     const bool next = i_q + 1 < num_q_tiles;
                     // (the tile's first K slice)
@@ -2282,7 +2289,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     MegaBeginOverQ(o_acc, q_tile, x_region(0), arena, team, 0, o_factor, norm);
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
-                        if constexpr(!plain)
+                        if constexpr(!default_call)
                             ParkTile(arena, team, i_q);
                         const bool next = i_q + 1 < num_q_tiles;
                         // (a pass even without keys: the next Q's issue)
@@ -2363,7 +2370,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
-                    if constexpr(!plain)
+                    if constexpr(!default_call)
                         ParkTile(arena, team, i_q);
                     const bool next = i_q + 1 < num_q_tiles;
                     // (the tile's first K slice: its tile landed by the last head)
@@ -2462,7 +2469,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             for(index_t t = 0; t < tiles; ++t)
                             {
                                 i_k = t0 + t;
-                                if constexpr(!plain)
+                                if constexpr(!default_call)
                                     ParkTile(arena, team, i_q);
                                 trip();
                             }
@@ -2551,7 +2558,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     issue_q();
             }
 
-            if constexpr(!plain)
+            if constexpr(!default_call)
                 ParkTile(arena, team, i_q);
             trip();
 

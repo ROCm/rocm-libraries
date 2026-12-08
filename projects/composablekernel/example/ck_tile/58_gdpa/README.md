@@ -51,6 +51,13 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
   takes several 128-row query tiles of a batch and head, streaming the keys through LDS for
   each.
 
+Every instance is compiled twice from the same code. One copy is for the default call: the
+tanh GELU for every head, no mask, `out_scale` 1, the batches' rows as they are, and with the
+fused norms three query heads. Its arguments are constants, so they take no registers from the
+loops. The other copy takes every argument at run time and serves all other calls.
+`gdpa_fwd()` launches the copy a call is for (`FmhaFwdKernel::IsDefaultCall`); the caller sets
+its arguments and does not choose.
+
 ## Fused norms (the mega kernel)
 
 With `gdpa_fwd_traits::fused_rms_norm` the kernel also normalizes its output, each query row
