@@ -2347,8 +2347,7 @@ class LogicalScheduler:
         return bool(self.config.kRingSlots(tensor)) or isinstance(
             self._gr_granularity(tensor), PlaneReadGranularity)
 
-    @staticmethod
-    def _has_lr_conflict(lr_lower, tensor, mt_val, flat,
+    def _has_lr_conflict(self, lr_lower, tensor, mt_val, flat,
                          gr_t_start, gr_t_end, gr_k_start, gr_k_end):
         """Return True if placing GR(mt_val) at flat slot conflicts.
 
