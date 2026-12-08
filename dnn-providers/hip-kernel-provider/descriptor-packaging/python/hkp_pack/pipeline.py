@@ -30,7 +30,7 @@ from .descriptors import (
     reachable_generic_ids,
 )
 from .errors import HkpPackError
-from .generic_targets import GenericTargets
+from .generic_targets import GenericTargets, is_generic_shaped
 from .kernel_signature import kernel_signature
 from .kpack_resolver import load_kpack
 
@@ -871,6 +871,37 @@ def offered_engines(flat):
     )
 
 
+def offered_engines_by_arch(flat):
+    """`shipped_engines` over every device `flat` can name, independent of the build's
+    arches: `{arch: [name, ...]}` for each concrete arch a KDP or UKD `arch` list names
+    (a generic expands to its members) and every member of the generic-targets table.
+
+    A shard's answer turns only on its own arch, so for each of these arches it equals
+    `shipped_engines(flat, arches)[arch]` in any build that packs that arch. A binary
+    built once for every target (a test binary TheRock packages as target-neutral) reads
+    this rather than the answer for its own build's arches. An arch named nowhere under
+    `flat` and in no generic is absent; only a wildcard KDP could ship for it.
+    """
+    table = flat.generic_targets
+    devices = set()
+    for generic in table.names():
+        devices.update(table.members(generic))
+    docs = [d.doc for d in flat.ukds()]
+    for k in flat.kdps():
+        docs.append(k.doc)
+        docs.extend(
+            e for e in k.doc.get("kernelDescriptors", []) if isinstance(e, dict)
+        )
+    for doc in docs:
+        for entry in doc.get("arch") or ():
+            if is_generic_shaped(entry):
+                if table.has(entry):
+                    devices.update(table.members(entry))
+            else:
+                devices.add(entry.split(":", 1)[0])
+    return shipped_engines(flat, sorted(devices))
+
+
 def _agreement_inputs(flat, arch):
     """Every consumer's declaration and observation request, before any compile.
 
@@ -1610,6 +1641,15 @@ def prune(flat, arch):
     )
 
 
+def _packed_identity(origin_kind, observations):
+    """The packed kernel_source's `identity` entry: `{"identity": digest}` for a
+    rocke compile, which digests what COMGR compiled (see
+    `rocke_compile.code_object_identity`), and `{}` for every other kind."""
+    if origin_kind != "rocke":
+        return {}
+    return {"identity": observations["code_object_identity"]}
+
+
 def _rewrite_ukd_kpack(
     ukd,
     arch,
@@ -1629,7 +1669,7 @@ def _rewrite_ukd_kpack(
     and its `toc_key`, `sha256` and `signature` from `packed_launches`
     (`{launch: {toc_key, sha256, signature}}`, read off the object). Then
     `toc_key`, `sha256` and `signature` above are unused, and the UKD reads at
-    document version 1.1.
+    document version 1.1 or later.
 
     `toolchain_fields` carries the fields describing what actually produced the kernel
     (HIP version, resolved comgr, rocKE wheel digest) as opposed to what the
@@ -1638,6 +1678,13 @@ def _rewrite_ukd_kpack(
     could not affect.
 
     An hsaco UKD records the authored file, its digest and its symbol.
+
+    A rocke kernel_source, and each rocke `sources` entry, also carries `identity`,
+    a digest of the IR, ISA name and options its code object was compiled from.
+    The runtime's selector revision hashes it in place of `sha256`, so a model
+    trained against these kernels survives a compiler that only changes their
+    bytes. hip and hsaco kernels carry none. A UKD carrying `identity` reads at
+    document version 1.2 or later.
     """
     if "effective_spec" in ukd.provenance:
         raise HkpPackError(
@@ -1692,6 +1739,7 @@ def _rewrite_ukd_kpack(
                 "toc_key": packed_launches[name]["toc_key"],
                 "symbol": launch.symbol,
                 "sha256": packed_launches[name]["sha256"],
+                **_packed_identity(ukd.origin_kind, launch.observations),
                 "signature": packed_launches[name]["signature"],
             }
             for name, launch in ukd.launches.items()
@@ -1704,6 +1752,7 @@ def _rewrite_ukd_kpack(
             "toc_key": toc_key,
             "symbol": ukd.symbol,
             "sha256": sha256,
+            **_packed_identity(ukd.origin_kind, ukd.observations),
             "signature": signature,
         }
     doc = {
@@ -1720,9 +1769,11 @@ def _rewrite_ukd_kpack(
             f"{sorted(set(doc) & ukd.extra.keys())}"
         )
     doc.update(ukd.extra)
-    if ukd.launches and not sources.reads_sources(doc["version"]):
-        # Before `publish`, so the digest binds the version that ships.
-        doc["version"] = sources.SOURCES_VERSION
+    # Before `publish`, so the digest binds the version that ships.
+    if ukd.launches:
+        doc["version"] = sources.at_least(doc["version"], sources.SOURCES_VERSION)
+    if any("identity" in ks for ks in sources.kernel_sources(doc).values()):
+        doc["version"] = sources.at_least(doc["version"], sources.IDENTITY_VERSION)
     # Every shipped UKD carries the single shard arch, matching the KDP. Set it
     # after the extra passthrough so a source multi-arch list can't leak through.
     doc["arch"] = [arch]

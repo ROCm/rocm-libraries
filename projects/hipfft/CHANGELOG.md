@@ -3,7 +3,9 @@
 Documentation for hipFFT is available at
 [https://rocm.docs.amd.com/projects/hipFFT/en/latest/](https://rocm.docs.amd.com/projects/hipFFT/en/latest/).
 
-## (Unreleased) hipFFT 1.0.28
+## (Unreleased) hipFFT 1.0.29
+
+## hipFFT 1.0.28 for ROCm 10.3
 
 ### Resolved issues
 
@@ -13,6 +15,11 @@ Documentation for hipFFT is available at
   runtime stages through host memory when the devices cannot access each other.
 
 * Fixed the public headers to work in a pure-C (not C++) program.
+
+### Known issues
+
+* `hipfftXtSetWorkArea` is incorrectly declared in `hipfft.h`, when it should instead be declared in `hipfftXt.h`.  This 
+  will be fixed in a future release.
 
 ## hipFFT 1.0.27 for ROCm 10.2
 
