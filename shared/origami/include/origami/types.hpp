@@ -496,7 +496,7 @@ struct tensile_params_t {
   /// TensileLite PrefetchGL2: tiles the GL2 prefetch runs ahead of the global-read front.
   int prefetch_gl2 = 0;
 
-  /// TensileLite PrefetchLocalRead. -1 = unknown (the local-read exposure term is skipped).
+  /// TensileLite PrefetchLocalRead. -1 = unknown.  The model does not read it.
   int prefetch_local_read = -1;
 
   /// TensileLite HalfPLR bitmask: 1 = A, 2 = B, 3 = both read only half ahead.
@@ -508,6 +508,18 @@ struct tensile_params_t {
   /// TensileLite AdaptiveGemm: edge-tile stores pick the widest vector width the remainder
   /// allows instead of the scalar edge path.
   int adaptive_gemm = 0;
+
+  /// TensileLite TemporalHintA / B / D as built (gfx1250 TH field: 0 RT, 1 NT, 2 HT, 3 LU on loads
+  /// and WB on stores, 4..7 near/far splits).  -1 = unknown: the cache_hints_* code decides (>= 4
+  /// is NT).
+  int temporal_hint_a = -1;
+  int temporal_hint_b = -1;
+  int temporal_hint_d = -1;
+
+  /// TensileLite TDMFuse.  0: on more than one wave, outside the subtile path, A and B ride one
+  /// tensor_load_to_lds per wave, which carries a hint only when TemporalHintA == TemporalHintB.
+  /// 1-3, one-wave and subtile kernels: A and B have their own instructions and hints.
+  int tdm_fuse = 0;
 
   constexpr bool operator==(const tensile_params_t& o) const noexcept {
     return depth_u == o.depth_u && global_split_u == o.global_split_u &&
@@ -530,7 +542,9 @@ struct tensile_params_t {
            lds_transpose_read_a == o.lds_transpose_read_a &&
            lds_transpose_read_b == o.lds_transpose_read_b && tdm_inst == o.tdm_inst &&
            prefetch_gl2 == o.prefetch_gl2 && prefetch_local_read == o.prefetch_local_read &&
-           half_plr == o.half_plr && multicast == o.multicast && adaptive_gemm == o.adaptive_gemm;
+           half_plr == o.half_plr && multicast == o.multicast && adaptive_gemm == o.adaptive_gemm &&
+           temporal_hint_a == o.temporal_hint_a && temporal_hint_b == o.temporal_hint_b &&
+           temporal_hint_d == o.temporal_hint_d && tdm_fuse == o.tdm_fuse;
   }
 
   std::size_t hash() const {
@@ -569,7 +583,11 @@ struct tensile_params_t {
                               prefetch_local_read,
                               half_plr,
                               multicast,
-                              adaptive_gemm);
+                              adaptive_gemm,
+                              temporal_hint_a,
+                              temporal_hint_b,
+                              temporal_hint_d,
+                              tdm_fuse);
   }
 };
 

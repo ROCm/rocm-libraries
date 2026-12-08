@@ -439,9 +439,9 @@ namespace
         hipDataType abType = HIP_R_32F;
         // HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET; 0 leaves the attribute unset.
         int32_t smCountTarget = 0;
-        // When true, request HIPBLASLT_EPILOGUE_BIAS with a constant f32 bias
-        // vector of length m. Needed to select the gfx942 GridBased Bias exact
-        // size that reaches the newly admitted Stream-K split (report 09).
+        // When true, request HIPBLASLT_EPILOGUE_BIAS with a constant bias vector
+        // of length m and type biasType. Needed to select the gfx942 GridBased
+        // Bias exact size that reaches the newly admitted Stream-K split (report 09).
         bool useBias = false;
         // HIPBLAS_OP_T stores A as k x m (lda = k), the layout the gfx950
         // skinny custom kernels take.
@@ -453,6 +453,12 @@ namespace
         // HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT; -1 leaves the
         // attribute unset.
         int32_t streamKTileScheduling = -1;
+        // The bias vector's type with useBias. The skinny custom kernels add a
+        // bias of D's type.
+        hipDataType biasType = HIP_R_32F;
+        // Neither 1 nor a power of two, alpha times the dot product rounds, so
+        // an epilogue that fuses it with the bias in some rows only shows.
+        float alpha = 1.0f;
     };
 
     size_t elementSizeOf(hipDataType type)
@@ -579,7 +585,9 @@ namespace
             }
 
             if(m_problem.useBias
-               && hipMalloc(&m_deviceBias, static_cast<size_t>(m) * sizeof(float)) != hipSuccess)
+               && hipMalloc(&m_deviceBias,
+                            static_cast<size_t>(m) * elementSizeOf(m_problem.biasType))
+                      != hipSuccess)
             {
                 skipReason = "hipMalloc failed for bias vector of length " + std::to_string(m);
                 return false;
@@ -645,11 +653,10 @@ namespace
             {
                 // Constant bias across rows: identical A rows + identical bias
                 // keeps the row-uniformity assertion meaningful.
-                std::vector<float> bias(static_cast<size_t>(m), 0.125f);
-                if(hipMemcpy(m_deviceBias,
-                             bias.data(),
-                             bias.size() * sizeof(float),
-                             hipMemcpyHostToDevice)
+                std::vector<float>         bias(static_cast<size_t>(m), 0.125f);
+                const std::vector<uint8_t> biasBytes = encodeOperand(bias, m_problem.biasType);
+                if(hipMemcpy(
+                       m_deviceBias, biasBytes.data(), biasBytes.size(), hipMemcpyHostToDevice)
                    != hipSuccess)
                 {
                     skipReason = "hipMemcpy of bias failed";
@@ -657,7 +664,7 @@ namespace
                 }
 
                 const hipblasLtEpilogue_t epilogue = HIPBLASLT_EPILOGUE_BIAS;
-                const hipDataType         biasType = HIP_R_32F;
+                const hipDataType         biasType = m_problem.biasType;
                 if(hipblasLtMatmulDescSetAttribute(m_desc,
                                                    HIPBLASLT_MATMUL_DESC_EPILOGUE,
                                                    &epilogue,
@@ -782,7 +789,7 @@ namespace
 
             static_cast<void>(hipMemsetAsync(m_deviceD, 0, m_hostD.size(), m_stream));
 
-            const float           alpha = 1.0f;
+            const float           alpha = m_problem.alpha;
             const float           beta  = 0.0f;
             hipblasLtMatmulAlgo_t algo  = candidate.algo;
 
@@ -913,7 +920,7 @@ namespace
         // cannot run it on this problem.
         bool runnable(hipblasLtMatmulHeuristicResult_t& candidate, std::string& reason)
         {
-            const float alpha    = 1.0f;
+            const float alpha    = m_problem.alpha;
             const float beta     = 0.0f;
             size_t      required = 0;
             if(hipblaslt_ext::matmulIsAlgoSupported(m_handle,
@@ -1426,6 +1433,36 @@ namespace
             }
         }
 
+        // For a case written to test one kernel: on a 256-CU gfx950, the part the
+        // skinny logic rows were measured on, the default pick with the mode on
+        // must be that kernel, so a logic change that routes the shape elsewhere
+        // fails instead of leaving the kernel untested. Other devices and CU
+        // counts are not checked.
+        void expectGfx950Pick(const Problem& problem, const char* kernelPrefix)
+        {
+            if(gpuArchName().rfind("gfx950", 0) != 0)
+                return;
+            ASSERT_NE(currentCUCount(), 0)
+                << "TensileLite cannot describe this gfx950, so the test cannot tell whether "
+                   "the skinny-kernel logic applies";
+            if(currentCUCount() != 256)
+                return;
+
+            RowUniformityHarness harness(problem);
+            prepare(harness, /*requireOrderSensitiveFill=*/false);
+            if(IsSkipped() || HasFailure())
+                return;
+
+            hipblasLtMatmulHeuristicResult_t pick{};
+            ASSERT_TRUE(harness.defaultPick(/*uniformMode=*/true, pick))
+                << "No heuristic pick for this problem";
+            const std::string name = harness.solutionName(pick);
+            RecordProperty("gfx950_pick", name);
+            ASSERT_EQ(name.rfind(kernelPrefix, 0), 0u)
+                << "The default pick is " << name << ", not " << kernelPrefix
+                << ", so this case no longer tests that kernel";
+        }
+
         // Whether the launch of candidate split its tiles; adds a failure saying
         // how it did not.
         bool launchSplit(const hipblasLtMatmulHeuristicResult_t&    candidate,
@@ -1612,6 +1649,27 @@ namespace
     TEST_F(RowUniformity_pre_checkin, SkinnyTnBf16Rocblas_4096x3x256)
     {
         checkDefaultPicksUniform({4096, 3, 256, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF});
+    }
+
+    // The bias epilogue, with alpha 0.7 so alpha * dot rounds before the bias
+    // is added, and m % 3 != 0 so the last YTILE = 3 row tile is partial.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnBf16BiasTail_12290x4x10248)
+    {
+        Problem problem{12290, 4, 10248, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
+        problem.biasType = HIP_R_16BF;
+        problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitK_vllm_bf16_tn_n4_y3u2"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // The same past the LDS stage, where K is staged in chunks.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnF16BiasTailLdsChunked_4097x5x16400)
+    {
+        Problem problem{4097, 5, 16400, HIP_R_16F, 0, true, HIPBLAS_OP_T, HIP_R_16F};
+        problem.biasType = HIP_R_16F;
+        problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitK_vllm_f16_tn_n5_y3u2"));
+        checkDefaultPicksUniform(problem);
     }
 
     // OCP FP6 code of halves / 2. Every |halves| <= 8 is exact in both E2M3 and E3M2.
@@ -4714,5 +4772,51 @@ namespace
                              [](const ::testing::TestParamInfo<ClusterCase>& info) {
                                  return std::string(info.param.name);
                              });
+
+    // TensileCreateLibrary writes the UID map and MasterSolutionLibrary reads
+    // it; only the file name, the directory and the meaning of an index tie
+    // them together. Every entry would load every lazy .dat, so an even sample
+    // of entries, including the first and the last, is checked.
+    TEST(SolutionUidMapping_pre_checkin, InstalledMapResolvesEachUidToItsSolution)
+    {
+        if(!gpuAvailable())
+            GTEST_SKIP() << "No GPU available";
+        std::string reason;
+        auto        library = masterLibrary(reason);
+        if(!library)
+            GTEST_SKIP() << reason;
+        auto hardware = currentHardware();
+        ASSERT_NE(hardware, nullptr);
+
+        ASSERT_EQ(library->uidMappingStatus(), ContractionLibrary::UidMappingStatus::Loaded)
+            << library->uidMappingPath;
+        auto const& mapping = library->uidMapping();
+        ASSERT_FALSE(mapping.empty());
+
+        constexpr size_t samples  = 256;
+        size_t const     stride   = std::max<size_t>(1, (mapping.size() - 1) / (samples - 1));
+        size_t           checked  = 0;
+        size_t           position = 0;
+        for(auto const& [uid, index] : mapping)
+        {
+            if(position % stride == 0 || position + 1 == mapping.size())
+            {
+                auto solution = library->getSolutionByIndex(*hardware, index);
+                ASSERT_NE(solution, nullptr) << "index " << index;
+                EXPECT_EQ(solution->solutionUid, uid) << "index " << index;
+                auto byUid = library->getSolutionByUid(*hardware, uid);
+                ASSERT_NE(byUid, nullptr) << "uid " << uid;
+                EXPECT_EQ(byUid->index, solution->index) << "uid " << uid;
+                ++checked;
+            }
+            ++position;
+        }
+        EXPECT_GE(checked, std::min(samples, mapping.size()));
+
+        uint64_t unknown = 1;
+        while(mapping.count(unknown))
+            ++unknown;
+        EXPECT_EQ(library->getSolutionByUid(*hardware, unknown), nullptr);
+    }
 
 } // namespace
