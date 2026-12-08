@@ -742,13 +742,14 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
  *                                # a multiple of 8 up to ROCKE_DW_WIN_MAX_GROUP_CH,
  *                                # or 2 / 4 (block-diagonal 8-channel chunks)
  *      out_stride: int = 1       # fwd: 2 keeps every 2nd row/col of the grid
- *      dense: bool = False       # WIP: dense channel form (grouped, cpg % 32 == 0)
+ *      dense: bool = False       # dense channel form (grouped, cpg % 32 == 0)
  *      lds_swz: bool = False     # swizzled LDS staging (wave64 MFMA)
  *      xcd_tiles: bool = False   # XCD-contiguous tile order (gfx950)
  *
- *  WIP: the dgrad form (not fwd) is grouped too on the wave64 MFMA (cpg = kpg
+ *  The dgrad form (not fwd) is grouped too on the wave64 MFMA (cpg = kpg
  *  a multiple of 8), and runs stride 2 over the zero-upsampled dY (wave64
- *  MFMA, an even block_h).
+ *  MFMA, an even block_h). Both are numerically checked against an fp32
+ *  reference on gfx950 by library/tests/test_conv_gfx950_wip_cells_numeric.py.
  *
  *  AOT: with fwd=False, takes the direct dgrad kernarg block (N, H, W, Ho, Wo,
  *  groups and the dY/dX strides are runtime); with fwd=True, the rotated
@@ -789,7 +790,7 @@ typedef struct rocke_direct_depthwise_dgrad_win_spec
     int wave_size; /* default 64 */
     bool fwd; /* default false */
     int out_stride; /* default 1; 2 with fwd */
-    bool dense; /* default false; WIP: wave64 grouped form, cpg % 32 == 0 */
+    bool dense; /* default false; wave64 grouped form, cpg % 32 == 0 */
     bool lds_swz; /* default false; swizzled LDS staging (wave64 MFMA) */
     bool xcd_tiles; /* default false; XCD-contiguous tile order (gfx950) */
 } rocke_direct_depthwise_dgrad_win_spec_t;
