@@ -147,7 +147,8 @@ def test_gfx942_2d_i64_cfvst_refuses_calls_that_span_pages_like_python():
 
 
 # gfx942 has no top-left diagonal. Its split-KV LSE is the reduce kernel's,
-# refused with ALiBi by reduce_spec_for (tested above), not by the segment spec.
+# refused with ALiBi by reduce_spec_for, not by the segment spec: see
+# test_split_kv_lse_reduce_refuses_alibi_off_the_top_left_diagonal_like_python.
 _ALIBI_OFF_TOP_LEFT = [
     ("gfx942", "2d", Gfx942Spec2D, {}, "use_sinks"),
     ("gfx942", "2d", Gfx942Spec2D, {}, "emit_lse"),
