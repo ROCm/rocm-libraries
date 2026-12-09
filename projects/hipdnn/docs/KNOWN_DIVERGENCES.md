@@ -185,7 +185,7 @@ The forward sink follows the sink rule above: FLOAT, or BFLOAT16 or HALF equal t
 - `warmup(handle, tensor map, workspace)` runs plan 0 once. cuDNN FE's `warmup(handle)` signature is not provided.
 - `populate_cuda_graph` and `update_cuda_graph` return `GRAPH_NOT_SUPPORTED`.
 - `get_behavior_notes_for_plan_at_index` resolves the plan's engine from its name: built-in engines by name hash, others (including plugin engines) by the `0x`-prefixed hexadecimal ID hipDNN reports for them.
-- `print()` on a graph whose operation graph is not built prints an empty object.
+- `print()` on a graph whose operation graph is not built prints an empty object. It does the same for a graph that holds a NaN or infinity, because hipDNN refuses to write such a graph as JSON, while cuDNN frontend v1.24.0 writes 32-bit and 16-bit floating-point values as 8-digit hexadecimal bit patterns, so its `print()` keeps them. `serialize` keeps the value.
 - `deserialize` ignores `enforce_precompiled`.
 - A built or deserialized plan executes only on handles whose stream is on the device it was built or deserialized for; `execute` with a handle on another device fails, even when the devices have the same properties. cuDNN allows the same finalized plan on another GPU. To use a plan on another device, `serialize` it and `deserialize` it with a handle on that device. See [backend architecture](./user-guides/conceptual/backend-architecture.rst).
 - `validate()` and `build_operation_graph()` reject a tensor, or its attached ragged-offset tensor, with a negative stride on any axis with `INVALID_VALUE`; cuDNN frontend v1.24.0 accepts one.
@@ -215,7 +215,6 @@ A `dropout_probability` of 0 is the graph without dropout, forward and backward:
 The hip-kernel-provider's FlyDSL SDPA backward engines (`hipkernel:flydsl_sdpa_bwd_merged`, `hipkernel:flydsl_sdpa_bwd_split`) are a first version:
 
 - They decline some graphs cuDNN frontend v1.24.0 serves: ALiBi, a bias with a top-left causal or window mask, a window with bottom-right alignment under `padding_mask`, a bias or dBias with `padding_mask`, an explicit dropout mask, a ragged bias or dBias, and a device-resident attention scale. Another engine may serve them. See [COVERAGE.md 9.1](../../../dnn-providers/hip-kernel-provider/flydsl/COVERAGE.md#91-what-the-matcher-accepts-and-declines).
-- Their plans cannot be serialized. See [COVERAGE.md 9.3](../../../dnn-providers/hip-kernel-provider/flydsl/COVERAGE.md#93-known-issues).
 
 On gfx90a, `hipkernel:flydsl_sdpa_bwd_split` serves fp16 graphs with the gfx90a MFMA, which flushes fp16 subnormal operands (below 2^-14). Where a softmax probability or dS falls below that, it contributes 0 to dV, dK and dQ, while cuDNN computes it exactly: for example, the plain bundle case `x06_b1h1k1v1_64x65536_d128_fp16` (every probability about 1.5e-5) gives dV exactly 0 against a reference of about 4e-2. AOTriton on MI200 behaves the same. Scope: the split engine, fp16, gfx90a; bf16 and fp32 are unaffected, as are the other architectures. The in-tree device harness compares fp16 graphs on gfx90a against a flush-aware reference, and that bundle case is skipped on gfx90a by the engine's test configuration and carries no support claim there.
 

@@ -296,6 +296,107 @@ TEST_F(IntegrationBackendUserLoggingApis, CallbackRespectsLogLevel)
     EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_INFO), 0);
 }
 
+namespace
+{
+// An ASYNC user callback that parks the logger's worker thread inside it until released,
+// so messages logged meanwhile stay queued.
+struct WorkerBlocker
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered = false;
+    bool released = false;
+
+    static void callback(hipdnnUserLogCallbackHandle_t userHandle,
+                         hipdnnSeverity_t /*severity*/,
+                         const char* /*message*/)
+    {
+        auto* self = static_cast<WorkerBlocker*>(userHandle);
+        std::unique_lock<std::mutex> lock(self->mutex);
+        self->entered = true;
+        self->cv.notify_all();
+        self->cv.wait(lock, [self] { return self->released; });
+    }
+
+    bool waitUntilEntered(std::chrono::seconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        return cv.wait_for(lock, timeout, [this] { return entered; });
+    }
+
+    void release()
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+        cv.notify_all();
+    }
+};
+
+// Frees the worker and unregisters the blocking callback however the test exits; a worker
+// still parked in the callback would hang the unregister.
+class WorkerBlockerGuard
+{
+public:
+    explicit WorkerBlockerGuard(WorkerBlocker& blocker)
+        : _blocker(blocker)
+    {
+    }
+
+    ~WorkerBlockerGuard()
+    {
+        _blocker.release();
+        hipdnnSetUserLogCallback_ext(
+            &WorkerBlocker::callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_ASYNC, &_blocker);
+    }
+
+    WorkerBlockerGuard(const WorkerBlockerGuard&) = delete;
+    WorkerBlockerGuard& operator=(const WorkerBlockerGuard&) = delete;
+    WorkerBlockerGuard(WorkerBlockerGuard&&) = delete;
+    WorkerBlockerGuard& operator=(WorkerBlockerGuard&&) = delete;
+
+private:
+    WorkerBlocker& _blocker;
+};
+} // namespace
+
+// Test: An ASYNC callback does not receive a message that was logged before it registered,
+// even when the worker thread dispatches that message after the registration
+TEST_F(IntegrationBackendUserLoggingApis, AsyncCallbackSkipsMessagesLoggedBeforeRegistration)
+{
+    auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    // Park the worker thread inside a first callback.
+    WorkerBlocker blocker;
+    const WorkerBlockerGuard blockerGuard(blocker);
+    ASSERT_EQ(hipdnnSetUserLogCallback_ext(
+                  &WorkerBlocker::callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC, &blocker),
+              HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "park the worker");
+    ASSERT_TRUE(blocker.waitUntilEntered(ASYNC_LOG_TIMEOUT));
+
+    // This message is queued behind the parked worker, so it is dispatched only after the
+    // recording callback below is registered.
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "logged before registration");
+
+    registerIsolatedCallback(HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_ASYNC);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "logged after registration");
+
+    blocker.release();
+
+    // Messages are dispatched in order, so once the later one arrived the earlier one has
+    // been dispatched too.
+    EXPECT_TRUE(recorder.waitForLogsContaining({"logged after registration"}, ASYNC_LOG_TIMEOUT))
+        << "Recorded logs:\n"
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining("logged before registration"))
+        << "Recorded logs:\n"
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining("park the worker"))
+        << "Recorded logs:\n"
+        << recorder.getRecordedLogsAsString();
+}
+
 // Test: Update callback level
 TEST_F(IntegrationBackendUserLoggingApis, UpdateCallbackLevel)
 {
