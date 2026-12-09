@@ -12,6 +12,7 @@ from ._hostnumerics import (
     prime_index_range,
     Layout,
     Permutation,
+    MxTensor,
     ScalarCategory,
     ScalarType,
     ScalarTypeInfo,
@@ -30,6 +31,7 @@ from ._numpy import (
 
 __all__ = [
     "__version__",
+    "MxTensor",
     "ScalarCategory",
     "ScalarType",
     "ScalarTypeInfo",
