@@ -28,7 +28,7 @@ from rocisa.container import vgpr, sgpr, SMEMModifiers, replaceHolder, EXEC,\
     VOP3PModifiers, ContinuousRegister
 from rocisa.instruction import SAbsI32, SAddCU32, SAddI32, SAddU32, SAndB32, SBarrier, \
     SBranch, SBfmB32, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCSelectB64, SCmpEQU32, SCmpEQU64, SCmpLgU32, \
-    SCmpGeI32, SCmpGeU32, SCmpGtI32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SFf1B32, SFlbitI32B32, \
+    SCmpGeI32, SCmpGeU32, SCmpGtI32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SEndpgm, SFf1B32, SFlbitI32B32, \
     SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLoadB32, \
     SMaxU32, SMinU32, SMovB32, SMovB64, SMulI32, SNop, SOrB32, SSExtI16toI32, SSleep, SStoreB32, SSubU32, SXorB32, \
     SWaitCnt, VAddF32, VAddF64, VAddPKF16, VAddU32, VLShiftRightB32, VMovB32, VMovB64, VMulF32, VMulF64, \
@@ -39,6 +39,15 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, \
     vectorUInt32CeilDivideAndRemainder
 
 from ..Common import roundUp, log2, ceilDivide, clusterEnabled
+
+def clusterRemapEnabled(kernel):
+    """True when ClusterAIDRemap is emitted. Whenever it runs it exits the padded
+    work-groups of the rounded-up grid itself, at their remapped position."""
+    cs, ck = kernel["ClusterDim"]
+    return (clusterEnabled(kernel["ClusterDim"]) and kernel["ClusterAIDMapping"] != -1
+            and not isPersistent(kernel) and not len(kernel["SpaceFillingAlgo"])
+            and kernel["ProblemType"]["FusedA2A"] != "GemmA2A"
+            and not cs & (cs - 1) and not ck & (ck - 1))
 
 def scalarUInt24DivideAndRemainderPair(qReg, dReg, divReg, rReg, tmpVgprRes, wavewidth, doRemainder=True, doQuotient=True):
 
@@ -433,13 +442,17 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
     r = j % (H*Lq), h = min(H, Lp - b*H): p = b*H + r % h, q = r // h. Any W consecutive l
     then cover a (W/H) x H block instead of a 1 x W strip.
 
-    Skipped at runtime unless the grid is a whole number of clusters.
+    The cluster grid is the launch grid rounded up to ClusterDim: Cx = ceil(tilesM / Cs),
+    Cy = ceil(tilesN / Ck). A boundary cluster can move to the interior and back, so
+    clusterPadEarlyExit keeps the padded work-groups alive while the remap runs, they exit
+    here at their remapped position, and the multicast masks that the prologue reduced to
+    the real peers are recomputed for the remapped position.
+
+    Skipped at runtime unless GSU == 1.
     """
     module = Module("ClusterAIDRemap")
-    start = kernel["ClusterAIDMapping"]
     cs, ck = kernel["ClusterDim"]
-    if start == -1 or isPersistent(kernel) or cs & (cs - 1) or ck & (ck - 1) \
-            or kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+    if not clusterRemapEnabled(kernel):
         return module
     numXCC, xccPerAID = 8, 4
     log2cs, log2ck = int(log2(cs)), int(log2(ck))
@@ -469,13 +482,10 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
             module.add(SAndB32(dst=sgpr(sT), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))
             module.add(SCmpEQU32(src0=sgpr(sT), src1=1, comment="GSU == 1?"))
             module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
-        module.add(SAndB32(dst=sgpr(sT), src0=sgpr("NumWorkGroups0"), src1=hex(cs - 1), comment="NumWorkGroups0 % Cs"))
-        module.add(SAndB32(dst=sgpr(sP), src0=sgpr("NumWorkGroups1"), src1=hex(ck - 1), comment="NumWorkGroups1 % Ck"))
-        module.add(SOrB32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sP)))
-        module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="grid is whole clusters?"))
-        module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
-        module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=hex(log2cs), src=sgpr("NumWorkGroups0"), comment="Cx"))
-        module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=hex(log2ck), src=sgpr("NumWorkGroups1"), comment="Cy"))
+        module.add(SAddU32(dst=sgpr(sCx), src0=sgpr("NumWorkGroups0"), src1=cs - 1))
+        module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=hex(log2cs), src=sgpr(sCx), comment="Cx = ceil(tilesM / Cs)"))
+        module.add(SAddU32(dst=sgpr(sCy), src0=sgpr("NumWorkGroups1"), src1=ck - 1))
+        module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=hex(log2ck), src=sgpr(sCy), comment="Cy = ceil(tilesN / Ck)"))
         module.add(SMulI32(dst=sgpr(sB), src0=sgpr(sCx), src1=sgpr(sCy), comment="Nc"))
 
         # ---- dispatch id c of this cluster; keep only the peer position in WorkGroup0/1 ----
@@ -640,7 +650,44 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sP), comment="WorkGroup0 = new cx * Cs + peer x"))
         module.add(SLShiftLeftB32(dst=sgpr(sT), shiftHex=hex(log2ck), src=sgpr(sT), comment="new cy * Ck"))
         module.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="WorkGroup1 = new cy * Ck + peer y"))
-        module.add(labelEnd)
+
+        # ---- padded work-groups exit at their remapped position (GSU == 1 here) ----
+        labelPadNoExit = Label(writer.labels.getNameInc("ClusterAIDRemapPadNoExit"), "")
+        module.add(SCmpLtU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"), comment="WorkGroup0 < tilesM?"))
+        module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr("NumWorkGroups1"), src1=0))
+        module.add(SCmpLtU32(src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="and WorkGroup1 < tilesN?"))
+        module.add(SCBranchSCC1(labelName=labelPadNoExit.getLabelName()))
+        module.add(SEndpgm(comment="padded work-group: exit before any load/barrier"))
+        module.add(labelPadNoExit)
+
+    module.add(clusterRemapMulticastMasks(writer, kernel))
+    module.add(labelEnd)
+    return module
+
+def clusterRemapMulticastMasks(writer, kernel):
+    """Recompute the multicast masks for the remapped cluster position.
+
+    computeMulticastMaskReduction uses NumWorkGroups0/1 as scratch, so they are saved and
+    restored around it."""
+    from .ClusterLoad import ClusterLoadTDM
+    module = Module("ClusterRemapMulticastMasks")
+    clusterComp = ClusterLoadTDM.find(writer)
+    if not (kernel["Multicast"] and clusterComp):
+        return module
+    cs, ck = kernel["ClusterDim"]
+    module.addComment1("multicast masks of the remapped cluster position")
+    # computeMasks: sTmp+0 / sTmp+4 are scratch, sTmp+1..3 = wg_x, wg_y, nwg_x
+    with writer.allocTmpSgpr(7, tag="ClusterRemapMulticastMasks") as tmp:
+        sTmp = tmp.idx
+        module.add(SMovB32(dst=sgpr(sTmp + 5), src=sgpr("NumWorkGroups0"), comment="save tilesM"))
+        module.add(SMovB32(dst=sgpr(sTmp + 6), src=sgpr("NumWorkGroups1"), comment="save tilesN"))
+        module.add(SAndB32(dst=sgpr(sTmp + 1), src0=sgpr("WorkGroup0"), src1=hex(cs - 1), comment="wg_x"))
+        module.add(SAndB32(dst=sgpr(sTmp + 2), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="wg_y"))
+        module.add(SMovB32(dst=sgpr(sTmp + 3), src=cs, comment="nwg_x"))
+        module.add(clusterComp.computeMasks(writer, kernel, sgprWgX=sTmp + 1, sgprWgY=sTmp + 2,
+                                            sgprNWgX=sTmp + 3, sTmp=sTmp))
+        module.add(SMovB32(dst=sgpr("NumWorkGroups0"), src=sgpr(sTmp + 5), comment="restore tilesM"))
+        module.add(SMovB32(dst=sgpr("NumWorkGroups1"), src=sgpr(sTmp + 6), comment="restore tilesN"))
     return module
 
 def chiplet_transform_chunked(writer, kernel, sgprNumXCC, sgprIndex, sgprNumWG, sgprChunkSize):

@@ -118,7 +118,7 @@ from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_r
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
 from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
-  FusedA2AWgRemap
+  FusedA2AWgRemap, clusterRemapEnabled
 
 from .KernelWriter import KernelWriter, ABMatrixInfo
 from .SolutionStructs.Naming import getKernelFileBase
@@ -3700,9 +3700,20 @@ class KernelWriterAssembly(KernelWriter):
     # apply.
     if not clusterEnabled(kernel["ClusterDim"]) or isPersistent(kernel):
       return module
+    # ClusterAIDRemap moves whole clusters and exits the padded work-groups at their
+    # remapped position, so this exit only covers launches it skips (GSU != 1).
+    remap = clusterRemapEnabled(kernel)
+    if remap and kernel["GlobalSplitU"] == 0:
+      return module
     module.addComment1("Early stop padded work-groups in a boundary cluster (grid rounded up to ClusterDim)")
     padExitLabel   = Label(self.labels.getNameInc("ClusterPad_EarlyStop"), "")
     padNoExitLabel = Label(self.labels.getNameInc("ClusterPad_NoEarlyStop"), "")
+    if remap:
+      with self.allocTmpSgpr(1, tag="clusterPad_gsuSgpr") as gsuTmp:
+        module.add(SAndB32(dst=sgpr(gsuTmp.idx), src0=sgpr("GSU"),
+                           src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+        module.add(SCmpEQU32(src0=sgpr(gsuTmp.idx), src1=1, comment="GSU == 1: ClusterAIDRemap exits them"))
+        module.add(SCBranchSCC1(labelName=padNoExitLabel.getLabelName()))
     module.add(SCmpGeU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"),
                          comment="padded if WorkGroup0 >= tilesM"))
     module.add(SCBranchSCC1(labelName=padExitLabel.getLabelName()))
