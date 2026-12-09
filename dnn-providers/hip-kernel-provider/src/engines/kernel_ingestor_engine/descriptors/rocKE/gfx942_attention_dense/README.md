@@ -113,10 +113,16 @@ TFLOPS scores it reports for them, are extrapolated. Retrain it when the catalog
 `tests/test_trained_rankers.py` in the IngestorGenerator fails when the shipped KDP no longer
 matches the fingerprint the configs record.
 
-No L1 `predict_engine` (predicts the engine's TFLOPS) ships yet, and
-`TestGfx942AttentionDenseModelBinding.TheBoundL1EnginePredictorLoadsAndMatchesThisBuild` checks that
-none loads. An L1's selector revision digests the code identity of every kernel packed at build time,
-so retrain it when the L2, the catalog or the kernels' code changes. A compiler bump within one
+The UED also binds `predict_engine` for gfx942: the trained `tflops` model
+`04a26eff-adaa-4125-b3f0-9fdf13bfaa35`, under
+`heuristics/a74a5afb-30c0-41c2-8006-501d2961f808/predict_engine/gfx942/tflops/`
+(`heuristic.uhd.json` in git, `model.bin` in DVC, `model.bin.dvc`). It estimates the engine's
+TFLOPS on a graph, measured under the L2's pick, so engine selection can compare this engine with
+the others. `TestGfx942AttentionDenseModelBinding.TheBoundL1EnginePredictorLoadsAndMatchesThisBuild`
+checks that it loads and records this build's selector revision. That revision digests the code
+identity of every kernel packed at build time, so retrain it (`python -m uhd_gen generate`, then
+`uhd_gen promote`, with `--role predict_engine --arch gfx942`) when the L2, the catalog or the
+kernels' code changes; until then the runtime refuses it. A compiler bump within one
 LLVM flavor only rebuilds the code objects, which moves its codegen revision instead: the runtime
 still binds it and logs a warning.
 

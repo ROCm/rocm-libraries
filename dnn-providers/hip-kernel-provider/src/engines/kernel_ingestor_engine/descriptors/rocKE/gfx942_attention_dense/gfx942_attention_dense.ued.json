@@ -30,5 +30,10 @@
     "use_exp2_fast",
     "lds_k_group_pad"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "predict_engine": {
+    "gfx942": [
+      "04a26eff-adaa-4125-b3f0-9fdf13bfaa35"
+    ]
+  }
 }

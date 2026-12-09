@@ -57,6 +57,21 @@ engine:
   # arch and the bucket pair here, so it is not enrolled.
   knobs: [head_size, head_size_v]
   heuristic: native
+  # Engine predictors (L1, `predict_engine`) per arch estimate the engine's TFLOPS on a
+  # graph. Each records the selector revision of the build it was trained on, which digests
+  # the native ranker and the code identity of the pack-time rocKE kernels: retrain it
+  # (`uhd_gen generate --role predict_engine`, then `uhd_gen promote --role predict_engine`;
+  # uhd_gen README "Regenerating a shipped model") whenever the catalog or the kernels' code
+  # change. A compiler bump within one LLVM flavor moves only its codegen revision, which the
+  # runtime accepts with a warning.
+  heuristics:
+    predict_engine:
+      gfx1100:
+      - f5b8bde5-04ef-470e-b784-fbbdd37b4ee5
+      gfx1101:
+      - e7b2b2bb-c182-4765-8f5f-2c602cec0b0d
+      gfx1201:
+      - a1b9c4d9-e7bb-4066-82a6-0cf327c8ba74
 
 kmd_fields:
 - name: dtype

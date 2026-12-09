@@ -16,5 +16,16 @@
   "behavior_notes": [
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "predict_engine": {
+    "gfx1100": [
+      "24f264a5-9f49-4222-b769-42b553d91341"
+    ],
+    "gfx1101": [
+      "7f4dd922-52da-43f3-9065-a5404d477473"
+    ],
+    "gfx1201": [
+      "6ae25808-80f4-48d5-a411-684d2cd95a2a"
+    ]
+  }
 }
