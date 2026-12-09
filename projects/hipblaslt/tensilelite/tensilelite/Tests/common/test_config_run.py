@@ -56,7 +56,7 @@ import yaml
 
 from tensilelite import run
 
-from artifact_helpers import artifact_name_for_config, artifact_timing, extract_artifact
+from artifact_helpers import artifact_name_for_config, artifact_timing, extract_artifact, find_artifact
 
 
 def _require_verification(log, verify_reuse: bool, verify_upload: bool) -> None:
@@ -125,8 +125,10 @@ def _run(config: str, output_dir: str, artifact_dir: str, tensile_args: list[str
     subprocess (where it runs in a clean process to avoid global-state bleed).
     """
     artifact_name = artifact_name_for_config(config)
-    tarball = os.path.join(artifact_dir, artifact_name + ".tar.gz")
-    assert os.path.isfile(tarball), f"Artifact tarball not found: {tarball}"
+    tarball = find_artifact(artifact_dir, artifact_name)
+    assert tarball is not None, (
+        f"Artifact archive not found for '{artifact_name}' in '{artifact_dir}'"
+    )
     with artifact_timing("python_artifact_extract", tensile_args):
         extract_artifact(tarball, output_dir)
     args = [config, output_dir, "--use-cache", *tensile_args]

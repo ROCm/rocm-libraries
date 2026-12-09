@@ -60,7 +60,7 @@ import sys
 import py
 import pytest
 
-from artifact_helpers import artifact_name_for_config
+from artifact_helpers import ARTIFACT_EXTENSIONS, artifact_name_for_config
 
 _COMMON_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -103,12 +103,12 @@ def test_config(tensile_args: list[str], config: str, tmpdir: py.path.local, pyt
     artifact_name = artifact_name_for_config(config)
     output_dir = os.path.join(tmpdir.strpath, artifact_name)
     artifact_dir = tmpdir.strpath
-    artifact_path = os.path.join(artifact_dir, artifact_name + ".tar.gz")
 
     _call_helper_in_subprocess("test_config_build", "_build", config, output_dir, artifact_dir, tensile_args)
     shutil.rmtree(output_dir)
     try:
         _call_helper_in_subprocess("test_config_run", "_run", config, output_dir, artifact_dir, tensile_args)
     finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(artifact_path)
+        for ext in ARTIFACT_EXTENSIONS:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(artifact_dir, artifact_name + ext))
