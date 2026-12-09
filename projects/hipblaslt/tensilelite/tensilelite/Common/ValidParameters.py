@@ -48,6 +48,7 @@ SW_INSTRUCTION_PREFETCH_AUTO = -1
 SW_INSTRUCTION_PREFETCH_OFF = 0
 SW_INSTRUCTION_PREFETCH_RELATIVE = 1
 SW_INSTRUCTION_PREFETCH_ABSOLUTE = 2
+SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES = 32640
 
 
 def normalizeSwInstructionPrefetch(value):
@@ -1160,7 +1161,7 @@ validParameters = { # we need to make sure this matches develop
     # For gfx942, sets sc0/sc1/nt bits
     # 0: none, 1: sc0, 2: sc1, 3: sc0 sc1, 4: nt, 5: nt sc0, 6: nt sc1, 7: nt sc0 sc1
     "NonTemporalE": list(range(0, 8)),
-    "NonTemporalGate": list(range(0, 8)),
+    "NonTemporalGate": list(range(-1, 8)),
     "NonTemporalD": list(range(0, 8)),
     "NonTemporalC": list(range(0, 8)),
     "NonTemporalA": list(range(0, 8)),

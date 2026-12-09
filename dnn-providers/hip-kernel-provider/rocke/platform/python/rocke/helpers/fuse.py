@@ -13,10 +13,11 @@ Architecture (this is the framework you'd extend to match Triton-via-Inductor):
     Python fn
         │
         ▼
-    [Graph capture]  ──── torch.fx.symbolic_trace
+    [Graph capture]  ──── torch.fx.symbolic_trace (compile_fn, explain_fn)
         │
         ▼
-    [Pattern match]  ──── ``_PATTERN_TABLE`` (extensible)
+    [Pattern match]  ──── ``_PATTERN_TABLE`` (extensible); compile_graph and
+        │                 explain_graph start here, from a traced graph
         │
         ▼
     [Lower to CK DSL spec]  ──── ``FusionLowering.lower_<pattern>``
@@ -60,7 +61,8 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 import operator
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Iterable
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from ..core.ir import (
     BF16,
@@ -92,11 +94,15 @@ __all__ = [
     "ResidualMul",
     "Scale",
     "SiLU",
+    "TracedGraph",
+    "TracedNode",
     "FusedEpilogue",
     "FusionMatchError",
     "FusionPlan",
     "compile_fn",
+    "compile_graph",
     "explain_fn",
+    "explain_graph",
     "fuse_matmul_bias_relu",
     "dtype_to_ir",
     "ir_dtype_zero",
@@ -699,6 +705,29 @@ class FusionMatchError(RuntimeError):
     """Raised when no known pattern matches the traced graph."""
 
 
+class TracedNode(Protocol):
+    """One node of a traced graph, as the fusion patterns read it: the fields
+    of a ``torch.fx.Node``. ``op`` is ``"placeholder"``, ``"call_function"``
+    or ``"output"`` (other kinds match no pattern); a placeholder's
+    ``target`` is its parameter name, and a called function is matched by
+    its target's ``__name__`` (``"matmul"``, ``"relu"``, ``"add"`` for ``+``).
+    """
+
+    op: str
+    target: Any
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+
+
+class TracedGraph(Protocol):
+    """A traced graph, as :func:`explain_graph` and :func:`compile_graph`
+    read it: its nodes in program order, ending with one output node. A
+    ``torch.fx.Graph`` (``torch.fx.symbolic_trace(fn).graph``) is one."""
+
+    @property
+    def nodes(self) -> Iterable[TracedNode]: ...
+
+
 @dataclass(frozen=True)
 class FusionPlan:
     """A normalized fusion decision.
@@ -763,7 +792,10 @@ def _try_import_torch_fx():
 
         return torch, torch.fx
     except ImportError as e:  # pragma: no cover
-        raise RuntimeError(f"compile_fn() requires torch.fx; got: {e}") from e
+        raise RuntimeError(
+            f"tracing a callable needs torch.fx ({e}); trace it elsewhere and "
+            "pass the graph to explain_graph or compile_graph"
+        ) from e
 
 
 def _target_name(target) -> str:
@@ -783,7 +815,7 @@ def _placeholder_name(node) -> Optional[str]:
     return node.target if hasattr(node, "target") else node.name
 
 
-def _match_matmul_epilogue(graph_module) -> Optional[FusionPlan]:
+def _match_matmul_epilogue(graph: TracedGraph) -> Optional[FusionPlan]:
     """Normalize a family of GEMM-rooted epilogues.
 
     Each step in the chain after ``matmul`` is one of:
@@ -805,7 +837,7 @@ def _match_matmul_epilogue(graph_module) -> Optional[FusionPlan]:
     routinely fuses while staying predictable and easy to explain.
     """
 
-    nodes = list(graph_module.graph.nodes)
+    nodes = list(graph.nodes)
     output_nodes = [n for n in nodes if n.op == "output"]
     if len(output_nodes) != 1:
         return None
@@ -882,14 +914,14 @@ def _match_matmul_epilogue(graph_module) -> Optional[FusionPlan]:
             if lhs_ph and not rhs_ph:
                 residual_names.append(lhs_ph)
                 ops_rev.append(
-                    ResidualMul(param_name=f"residual_mul_{len(residual_names) - 1}")
+                    ResidualMul(param_name=f"residual_mul{len(residual_names) - 1}")
                 )
                 cur = rhs
                 continue
             if rhs_ph and not lhs_ph:
                 residual_names.append(rhs_ph)
                 ops_rev.append(
-                    ResidualMul(param_name=f"residual_mul_{len(residual_names) - 1}")
+                    ResidualMul(param_name=f"residual_mul{len(residual_names) - 1}")
                 )
                 cur = lhs
                 continue
@@ -912,7 +944,7 @@ def _match_matmul_epilogue(graph_module) -> Optional[FusionPlan]:
                 else:
                     residual_names.append(lhs_ph)
                     ops_rev.append(
-                        ResidualAdd(param_name=f"residual_{len(residual_names) - 1}")
+                        ResidualAdd(param_name=f"residual{len(residual_names) - 1}")
                     )
                 cur = rhs
                 continue
@@ -923,7 +955,7 @@ def _match_matmul_epilogue(graph_module) -> Optional[FusionPlan]:
                 else:
                     residual_names.append(rhs_ph)
                     ops_rev.append(
-                        ResidualAdd(param_name=f"residual_{len(residual_names) - 1}")
+                        ResidualAdd(param_name=f"residual{len(residual_names) - 1}")
                     )
                 cur = lhs
                 continue
@@ -960,7 +992,7 @@ def _match_matmul_epilogue(graph_module) -> Optional[FusionPlan]:
     )
 
 
-def _match_pointwise_chain(graph_module) -> Optional[FusionPlan]:
+def _match_pointwise_chain(graph: TracedGraph) -> Optional[FusionPlan]:
     """Match a chain of unary/binary pointwise ops with no GEMM at the root.
 
     Supported shapes:
@@ -977,7 +1009,7 @@ def _match_pointwise_chain(graph_module) -> Optional[FusionPlan]:
     ``bias_arg_name`` is unused.
     """
 
-    nodes = list(graph_module.graph.nodes)
+    nodes = list(graph.nodes)
     output_nodes = [n for n in nodes if n.op == "output"]
     if len(output_nodes) != 1:
         return None
@@ -1064,7 +1096,7 @@ def _match_pointwise_chain(graph_module) -> Optional[FusionPlan]:
     )
 
 
-def _match_rowwise_reduction(graph_module) -> Optional[FusionPlan]:
+def _match_rowwise_reduction(graph: TracedGraph) -> Optional[FusionPlan]:
     """Match ``torch.{sum,mean,max}(A, dim=-1)`` style row reductions.
 
     Returns a :class:`FusionPlan` whose ``pattern`` is
@@ -1073,7 +1105,7 @@ def _match_rowwise_reduction(graph_module) -> Optional[FusionPlan]:
     the lowerer turns it into a :class:`Reduce2DSpec`.
     """
 
-    nodes = list(graph_module.graph.nodes)
+    nodes = list(graph.nodes)
     output_nodes = [n for n in nodes if n.op == "output"]
     if len(output_nodes) != 1:
         return None
@@ -1110,11 +1142,28 @@ def _match_rowwise_reduction(graph_module) -> Optional[FusionPlan]:
     )
 
 
-_PATTERN_TABLE: List[Callable[[Any], Optional[FusionPlan]]] = [
+_PATTERN_TABLE: List[Callable[[TracedGraph], Optional[FusionPlan]]] = [
     _match_matmul_epilogue,
     _match_rowwise_reduction,
     _match_pointwise_chain,
 ]
+
+
+def _match_graph(graph: TracedGraph, caller: str) -> FusionPlan | None:
+    """The plan of the first ``_PATTERN_TABLE`` entry that matches ``graph``,
+    or None. Refuses, for ``caller``, anything with no ``nodes``, such as the
+    callable itself or the ``GraphModule`` that holds the graph."""
+    if not hasattr(graph, "nodes"):
+        raise TypeError(
+            f"{caller} failed - graph={graph!r}, expected a traced graph with "
+            "nodes, such as torch.fx.symbolic_trace(fn).graph (a GraphModule's "
+            ".graph); explain_fn and compile_fn trace a callable"
+        )
+    for pattern_fn in _PATTERN_TABLE:
+        plan = pattern_fn(graph)
+        if plan is not None:
+            return plan
+    return None
 
 
 # ============================================================
@@ -1216,18 +1265,34 @@ def compile_fn(
             return torch.relu(torch.matmul(A, B) + bias)
 
         out = fused(A, B, bias)  # one CK DSL kernel, autotuned per shape.
-    """
-    torch, fx = _try_import_torch_fx()
-    traced = fx.symbolic_trace(fn)
 
-    match = None
-    for pattern_fn in _PATTERN_TABLE:
-        match = pattern_fn(traced)
-        if match is not None:
-            break
+    The tracing needs torch.fx; :func:`compile_graph` does the rest.
+    """
+    _torch, fx = _try_import_torch_fx()
+    return compile_graph(
+        fx.symbolic_trace(fn).graph, cache_path=cache_path, verbose=verbose
+    )
+
+
+def compile_graph(
+    graph: TracedGraph,
+    *,
+    cache_path: str | None = None,
+    verbose: bool = False,
+) -> Callable[..., Any]:
+    """:func:`compile_fn` for an already traced graph: match a fusion pattern
+    in ``graph`` (a :class:`TracedGraph`, such as a ``torch.fx.Graph``) and
+    return a launchable callable whose ``match`` is the plan.
+
+    Building the callable compiles nothing and needs no torch; the first call
+    builds, autotunes and launches the kernel on its torch tensors. Raises
+    :class:`TypeError` for an object with no ``nodes`` and
+    :class:`FusionMatchError` when no pattern matches.
+    """
+    match = _match_graph(graph, "compile_graph")
     if match is None:
         raise FusionMatchError(
-            f"compile_fn: no known pattern matches the graph of {fn!r}. "
+            "compile_graph: no known pattern matches the traced graph. "
             f"Known patterns: {[p.__name__ for p in _PATTERN_TABLE]}"
         )
 
@@ -1436,16 +1501,24 @@ def explain_fn(fn) -> Dict[str, Any]:
 
     This is intentionally cheap: it only FX-traces and pattern-matches;
     it does not compile, autotune, or touch the GPU. Use it in tests or
-    notebooks to answer "why didn't this graph fuse?"
+    notebooks to answer "why didn't this graph fuse?" The tracing needs
+    torch.fx; :func:`explain_graph` does the rest.
     """
     _torch, fx = _try_import_torch_fx()
-    traced = fx.symbolic_trace(fn)
-    for pattern_fn in _PATTERN_TABLE:
-        plan = pattern_fn(traced)
-        if plan is not None:
-            d = plan.as_dict()
-            d["matched"] = True
-            return d
+    return explain_graph(fx.symbolic_trace(fn).graph)
+
+
+def explain_graph(graph: TracedGraph) -> dict[str, Any]:
+    """:func:`explain_fn` for an already traced graph (a :class:`TracedGraph`,
+    such as a ``torch.fx.Graph``): the matched plan as a dict with
+    ``matched=True``, or ``matched=False`` with the reason and the known
+    patterns. Needs no torch; raises :class:`TypeError` for an object with no
+    ``nodes``."""
+    plan = _match_graph(graph, "explain_graph")
+    if plan is not None:
+        d = plan.as_dict()
+        d["matched"] = True
+        return d
     return {
         "matched": False,
         "reason": "no registered CK DSL fusion pattern matched",
