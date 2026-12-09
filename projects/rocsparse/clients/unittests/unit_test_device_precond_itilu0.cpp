@@ -1214,7 +1214,7 @@ TEST_F(PrecondItilu0, stopping_criteria_without_a_norm_option)
             {
                 SCOPED_TRACE("options " + std::to_string(options));
                 itilu0_run<T> r;
-                r.prepare(handle, alg, a, options, 200);
+                ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, options, 200));
                 const auto out = r.compute(handle, default_tol<T>());
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
                 EXPECT_GT(out.nmaxiter, 1);
@@ -1223,7 +1223,7 @@ TEST_F(PrecondItilu0, stopping_criteria_without_a_norm_option)
             }
 
             itilu0_run<T> r;
-            r.prepare(handle, alg, a, 0, 60);
+            ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, 0, 60));
             const auto out = r.compute(handle, default_tol<T>());
             ASSERT_EQ(out.compute_status, rocsparse_status_success);
             EXPECT_EQ(out.nmaxiter, 60);
