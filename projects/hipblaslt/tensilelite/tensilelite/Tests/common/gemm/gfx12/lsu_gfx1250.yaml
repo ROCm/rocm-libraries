@@ -657,3 +657,246 @@ BenchmarkProblems:
       - Exact: [512, 384, 1, 1280]
     - ActivationArgs:
       - - Enum: none
+# Persistent kernels: DataParallel and StreamK with StaticGrid work assignment rebuild the
+# interleaved TDM bases and every LSU group's read addresses at each tile. DepthU 128
+# takes the unpaired layout with a segment gap, 256 and 512 the paired one. Interleave 0
+# is the reference for the same kernel.
+- - OperationType: GEMM
+    DataType: b
+    DestDataType: b
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    Activation: false
+    SupportUserArgs: true
+    UseBias: 0
+  - InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - Groups:
+      - - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 8, 4, 1, 2]
+          - [16, 16, 32, 1, 1, 4, 8, 2, 1]
+          WorkGroup:
+          - [16, 16, 2]
+          VectorWidthA: [4]
+          VectorWidthB: [4]
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 1, 1]
+          WorkGroup:
+          - [16, 16, 4]
+          VectorWidthA: [2]
+          VectorWidthB: [2]
+    - DepthU: [128, 256]
+    - TileProcessingStrategy: [DataParallel, StreamK]
+    - LDSSegmentInterleave: [0, 1]
+    - SourceSwap: [false]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TDMSplit: [false]
+    - HalfPLR: [0]
+    - WorkAssignment: [StaticGrid]
+    - PrefetchAcrossPersistent: [0]
+    - PrefetchGlobalRead: [1, 2]
+    - PrefetchLocalRead: [1]
+    - TransposeLDS: [-1]
+    - LdsPadA: [-1]
+    - LdsPadB: [-1]
+    - LdsBlockSizePerPadA: [-1]
+    - LdsBlockSizePerPadB: [-1]
+    - LDSTrInst: [false]
+    - StaggerU: [0]
+    - ScheduleIterAlg: [4]
+    - StoreRemapVectorWidth: [0]
+    - GlobalSplitU: [0]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - WorkGroupMapping: [1]
+    - StoreVectorWidth: [-1]
+    - WavefrontSize: [32]
+    - ExpandPointerSwap: [false]
+    BenchmarkForkParameters: null
+    JoinParameters: null
+    BenchmarkJoinParameters: null
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [256, 256, 1, 32]
+      - Exact: [256, 256, 1, 256]
+      - Exact: [512, 384, 1, 288]
+      - Exact: [512, 384, 1, 512]
+      - Exact: [512, 384, 1, 800]
+      - Exact: [260, 193, 1, 288]
+      - Exact: [2048, 2048, 1, 544]
+    - ActivationArgs:
+      - - Enum: none
+# Persistent kernels with a bias and a ScaleAlphaVec: the epilogue vectors are stored over
+# the LocalSplitU reduction scratch after the reduction.
+- - OperationType: GEMM
+    DataType: b
+    DestDataType: b
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    Activation: false
+    SupportUserArgs: true
+    UseBias: 1
+    BiasDataTypeList: [s]
+    UseScaleAlphaVec: 1
+  - InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - Groups:
+      - - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 8, 4, 1, 2]
+          - [16, 16, 32, 1, 1, 4, 8, 2, 1]
+          WorkGroup:
+          - [16, 16, 2]
+          VectorWidthA: [4]
+          VectorWidthB: [4]
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 1, 1]
+          WorkGroup:
+          - [16, 16, 4]
+          VectorWidthA: [2]
+          VectorWidthB: [2]
+    - DepthU: [128, 256]
+    - TileProcessingStrategy: [DataParallel, StreamK]
+    - LDSSegmentInterleave: [1]
+    - SourceSwap: [false]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TDMSplit: [false]
+    - HalfPLR: [0]
+    - WorkAssignment: [StaticGrid]
+    - PrefetchAcrossPersistent: [0]
+    - PrefetchGlobalRead: [2]
+    - PrefetchLocalRead: [1]
+    - TransposeLDS: [-1]
+    - LdsPadA: [-1]
+    - LdsPadB: [-1]
+    - LdsBlockSizePerPadA: [-1]
+    - LdsBlockSizePerPadB: [-1]
+    - LDSTrInst: [false]
+    - StaggerU: [0]
+    - ScheduleIterAlg: [4]
+    - StoreRemapVectorWidth: [0]
+    - GlobalSplitU: [0]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - WorkGroupMapping: [1]
+    - StoreVectorWidth: [-1]
+    - WavefrontSize: [32]
+    - ExpandPointerSwap: [false]
+    BenchmarkForkParameters: null
+    JoinParameters: null
+    BenchmarkJoinParameters: null
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [256, 256, 1, 32]
+      - Exact: [256, 256, 1, 256]
+      - Exact: [512, 384, 1, 288]
+      - Exact: [512, 384, 1, 512]
+      - Exact: [512, 384, 1, 800]
+      - Exact: [260, 193, 1, 288]
+      - Exact: [2048, 2048, 1, 544]
+    - BiasTypeArgs: [s]
+    - ActivationArgs:
+      - - Enum: none
+# Persistent kernels with MX scales (mxf8). StreamK is limited to MIWaveGroup [1,1]: the
+# [1,2] and [2,1] StreamK kernels need more SGPRs than there are, with or without interleave.
+- - OperationType: GEMM
+    DataType: F8
+    DestDataType: s
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    SupportUserArgs: true
+    UseBias: 0
+    MXBlockA: 32
+    MXBlockB: 32
+    DataTypeMXSA: E8
+    DataTypeMXSB: E8
+  - InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - Groups:
+      - - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 8, 4, 1, 2]
+          WorkGroup:
+          - [16, 16, 2]
+          DepthU: [256, 512]
+          VectorWidthA: [8]
+          VectorWidthB: [4]
+          TileProcessingStrategy: [DataParallel]
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 8, 2, 1]
+          WorkGroup:
+          - [16, 16, 2]
+          DepthU: [256, 512]
+          VectorWidthA: [4]
+          VectorWidthB: [8]
+          TileProcessingStrategy: [DataParallel]
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 4, 1, 1]
+          WorkGroup:
+          - [16, 16, 4]
+          DepthU: [512]
+          VectorWidthA: [2]
+          VectorWidthB: [2]
+          TileProcessingStrategy: [DataParallel, StreamK]
+    - LDSSegmentInterleave: [0, 1]
+    - SourceSwap: [true]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TDMSplit: [false]
+    - HalfPLR: [0]
+    - WorkAssignment: [StaticGrid]
+    - PrefetchAcrossPersistent: [0]
+    - PrefetchGlobalRead: [1, 2]
+    - PrefetchLocalRead: [1]
+    - TransposeLDS: [-1]
+    - LdsPadA: [-1]
+    - LdsPadB: [-1]
+    - LdsBlockSizePerPadA: [-1]
+    - LdsBlockSizePerPadB: [-1]
+    - LDSTrInst: [false]
+    - StaggerU: [0]
+    - ScheduleIterAlg: [4]
+    - StoreRemapVectorWidth: [0]
+    - GlobalSplitU: [0]
+    - GlobalReadVectorWidthA: [-1]
+    - GlobalReadVectorWidthB: [-1]
+    - LocalReadVectorWidth: [-1]
+    - 1LDSBuffer: [0]
+    - WorkGroupMapping: [1]
+    - StoreVectorWidth: [-1]
+    - WavefrontSize: [32]
+    - ExpandPointerSwap: [false]
+    BenchmarkForkParameters: null
+    JoinParameters: null
+    BenchmarkJoinParameters: null
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [256, 256, 1, 512]
+      - Exact: [512, 384, 1, 1024]
+      - Exact: [512, 384, 1, 1280]
+      - Exact: [260, 193, 1, 1056]
+      - Exact: [2048, 2048, 1, 1568]
+    - ActivationArgs:
+      - - Enum: none
