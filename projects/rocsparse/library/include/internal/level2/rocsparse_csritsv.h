@@ -43,6 +43,11 @@ extern "C" {
 *  \p position can be in host or device memory. If no zero pivot has been found,
 *  \p position is set to -1 and \ref rocsparse_status_success is returned instead.
 *
+*  After a solve, the zero pivot is the one found by that solve, not by an earlier one: once
+*  a numerical zero on the diagonal has been repaired, the next solve can proceed without
+*  another analysis. A structural zero (a missing diagonal entry) stays until the next
+*  analysis.
+*
 *  \note \p rocsparse_csritsv_zero_pivot is a blocking function. It might negatively influence
 *  performance.
 *
