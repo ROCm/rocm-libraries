@@ -2857,16 +2857,24 @@ def _isaGateProblems(raw, gate, policy):
 
 @pytest.mark.parametrize("version", [(12, 5, 0), (12, 5, 1), (12, 6, 0), (11, 5, 0), (9, 5, 0)],
                          ids=["isa_12_5_0", "isa_12_5_1", "isa_12_6_0", "isa_11_5_0", "isa_9_5_0"])
-def test_noop_atomic_only_on_isa_12_5(version):
+def test_noop_atomic_only_on_isa_12_5(version, assembler):
   """The LDS no-op atomic is emitted only on ISA 12.5 (gfx125x): isLdsNoopAtomicIsa, which the TDM store and C-load
   placements check, holds for 12.5.0 and 12.5.1 and for no other ISA, and so do isTensorLoadNoopAtomic (wave start,
   tile handoff) and the mailbox check of a DynamicWorkQueue TDMStoreInst kernel with tensor loads."""
   import tensilelite.Components.WorkAssignment as workAssignment
   from tensilelite.AsmMemoryHelpers import isLdsNoopAtomicIsa, isTensorLoadNoopAtomic
+  from rocisa import rocIsa
+  from rocisa_test_state import preserve_rocisa_kernel_state
 
   kernel = {"ISA": version, "TDMStoreInst": True, "enableTDMA": True, "enableTDMB": True,
             "WorkAssignment": "DynamicWorkQueue"}
-  checks = (isLdsNoopAtomicIsa(kernel), isTensorLoadNoopAtomic(kernel), workAssignment._mailboxNoopAtomicOn(kernel))
+  # isLdsNoopAtomicIsa now reads NeedsLdsNoopAtomic from the active kernel's archCaps
+  # (hardware_caps.hpp initArchCaps), so point rocisa at this ISA before the checks.
+  with preserve_rocisa_kernel_state():
+    ti = rocIsa.getInstance()
+    ti.init(version, str(assembler.path), False)
+    ti.setKernel(version, 32)
+    checks = (isLdsNoopAtomicIsa(kernel), isTensorLoadNoopAtomic(kernel), workAssignment._mailboxNoopAtomicOn(kernel))
   assert checks == (version[:2] == (12, 5),) * 3, checks
 
 

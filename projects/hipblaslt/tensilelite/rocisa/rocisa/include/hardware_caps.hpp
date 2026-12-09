@@ -547,6 +547,10 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["UsesWave64OccupancyDivisor"] = rv["UsesLegacyOccupancyModel"] || isaVersion[0] == 12;
     // (c) gfx11 (RDNA) shares a 128 KB LDS pool across the WGP (2x the per-workgroup cap).
     rv["SharesLdsPoolAcrossWGP"]     = isaVersion[0] == 11;
+    // gfx125x: s_wait_dscnt 0 alone does not order a DS store against a later tensor access of
+    // the same LDS bytes, so those kernels emit an LDS no-op atomic (AsmMemoryHelpers) to force
+    // the ordering. True for gfx1250 (12.5.0 and 12.5.1), false elsewhere.
+    rv["NeedsLdsNoopAtomic"]         = isaVersion[0] == 12 && isaVersion[1] == 5;
     rv["CrosslaneWait"]      = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}});
     rv["TransOpWait"]        = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
     rv["SDWAWait"]           = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
