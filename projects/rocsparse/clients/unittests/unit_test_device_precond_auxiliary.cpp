@@ -44,6 +44,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace precond_ut;
@@ -51,6 +52,165 @@ using namespace precond_ut;
 class PrecondAuxiliary : public HandleTest
 {
 };
+
+// Issue #15935: the copy owns the tolerance set with the legacy API, so changing or
+// destroying the source afterwards must not change the near-singular pivot of the copy.
+static void check_copy_mat_info_owns_the_tolerance(rocsparse_handle handle, bool ic0)
+{
+    const auto set_tolerance = [&](rocsparse_mat_info info, double tol) {
+        return ic0 ? rocsparse_csric0_set_tolerance(handle, info, tol)
+                   : rocsparse_csrilu0_set_tolerance(handle, info, tol);
+    };
+
+    // The 1 x 1 matrix [0.5] is near-singular for a tolerance of 1.0 but not of 0.1.
+    device_vector<rocsparse_int> dptr{std::vector<rocsparse_int>{0, 1}};
+    device_vector<rocsparse_int> dind{std::vector<rocsparse_int>{0}};
+    ASSERT_TRUE(dptr.ptr && dind.ptr);
+
+    descr_info dest;
+    ASSERT_TRUE(dest.descr && dest.info);
+    std::vector<float>   init{0.5f};
+    device_vector<float> dval{init};
+    ASSERT_TRUE(dval.ptr);
+
+    size_t buffer_size = 0;
+    ASSERT_EQ(
+        ic0 ? rocsparse_scsric0_buffer_size(
+                  handle, 1, 1, dest.descr, dval.ptr, dptr.ptr, dind.ptr, dest.info, &buffer_size)
+            : rocsparse_scsrilu0_buffer_size(
+                  handle, 1, 1, dest.descr, dval.ptr, dptr.ptr, dind.ptr, dest.info, &buffer_size),
+        rocsparse_status_success);
+    device_vector<char> buffer{buffer_size ? buffer_size : size_t{1}};
+    ASSERT_TRUE(buffer.ptr);
+
+    const auto factorized_pivot = [&](rocsparse_int* pivot) {
+        ASSERT_EQ(hipMemcpy(dval.ptr, init.data(), sizeof(float), hipMemcpyHostToDevice),
+                  hipSuccess);
+        ASSERT_EQ(ic0 ? rocsparse_scsric0(handle,
+                                          1,
+                                          1,
+                                          dest.descr,
+                                          dval.ptr,
+                                          dptr.ptr,
+                                          dind.ptr,
+                                          dest.info,
+                                          rocsparse_solve_policy_auto,
+                                          buffer.ptr)
+                      : rocsparse_scsrilu0(handle,
+                                           1,
+                                           1,
+                                           dest.descr,
+                                           dval.ptr,
+                                           dptr.ptr,
+                                           dind.ptr,
+                                           dest.info,
+                                           rocsparse_solve_policy_auto,
+                                           buffer.ptr),
+                  rocsparse_status_success);
+        *pivot = 123;
+        ASSERT_EQ(ic0 ? rocsparse_csric0_singular_pivot(handle, dest.info, pivot)
+                      : rocsparse_csrilu0_singular_pivot(handle, dest.info, pivot),
+                  rocsparse_status_success);
+    };
+
+    {
+        descr_info src;
+        ASSERT_TRUE(src.info);
+        ASSERT_EQ(ic0 ? rocsparse_scsric0_analysis(handle,
+                                                   1,
+                                                   1,
+                                                   dest.descr,
+                                                   dval.ptr,
+                                                   dptr.ptr,
+                                                   dind.ptr,
+                                                   src.info,
+                                                   rocsparse_analysis_policy_force,
+                                                   rocsparse_solve_policy_auto,
+                                                   buffer.ptr)
+                      : rocsparse_scsrilu0_analysis(handle,
+                                                    1,
+                                                    1,
+                                                    dest.descr,
+                                                    dval.ptr,
+                                                    dptr.ptr,
+                                                    dind.ptr,
+                                                    src.info,
+                                                    rocsparse_analysis_policy_force,
+                                                    rocsparse_solve_policy_auto,
+                                                    buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(set_tolerance(src.info, 1.0), rocsparse_status_success);
+        ASSERT_EQ(rocsparse_copy_mat_info(dest.info, src.info), rocsparse_status_success);
+        ASSERT_EQ(set_tolerance(src.info, 0.1), rocsparse_status_success);
+
+        // The pivot tells the copied 1.0 apart from the source's 0.1 and the default 0.
+        rocsparse_int pivot;
+        factorized_pivot(&pivot);
+        if(::testing::Test::HasFatalFailure())
+            return;
+        EXPECT_EQ(pivot, 0) << "while the source is alive";
+    }
+
+    double tolerance = -1.0;
+    ASSERT_EQ(ic0 ? rocsparse_csric0_get_tolerance(handle, dest.info, &tolerance)
+                  : rocsparse_csrilu0_get_tolerance(handle, dest.info, &tolerance),
+              rocsparse_status_success);
+    EXPECT_EQ(tolerance, 1.0);
+    rocsparse_int pivot;
+    factorized_pivot(&pivot);
+    if(::testing::Test::HasFatalFailure())
+        return;
+    EXPECT_EQ(pivot, 0) << "after the source is destroyed";
+}
+
+TEST_F(PrecondAuxiliary, copy_mat_info_owns_the_csrilu0_tolerance)
+{
+    check_copy_mat_info_owns_the_tolerance(handle, false);
+}
+
+TEST_F(PrecondAuxiliary, copy_mat_info_owns_the_csric0_tolerance)
+{
+    check_copy_mat_info_owns_the_tolerance(handle, true);
+}
+
+// The copy rebases a tolerance stored in the source onto its own storage, and keeps
+// sharing a caller-owned tolerance together with its pointer mode and datatype.
+TEST_F(PrecondAuxiliary, singular_info_copy_rebases_only_a_stored_tolerance)
+{
+    // Stored in the source: the copy must own its value afterwards.
+    {
+        rocsparse::singular_info_t src, dest;
+        src.set_tolerance_legacy(0.1);
+        ASSERT_EQ(dest.copy_singular_info_async(&src, nullptr), rocsparse_status_success);
+
+        src.set_tolerance_legacy(1.0); // must not leak into the copy
+        EXPECT_NE(dest.get_tolerance_pointer(), src.get_tolerance_pointer());
+        EXPECT_EQ(*static_cast<const double*>(dest.get_tolerance_pointer()), 0.1);
+    }
+
+    // Borrowed from the caller (host and device): the copy keeps pointing at the
+    // caller's storage and keeps the pointer mode and datatype.
+    const float          htol = 0.25f;
+    device_vector<float> dtol{std::vector<float>{0.25f}};
+    ASSERT_TRUE(dtol.ptr);
+
+    const std::pair<const void*, rocsparse_pointer_mode> borrowed[]
+        = {{&htol, rocsparse_pointer_mode_host}, {dtol.ptr, rocsparse_pointer_mode_device}};
+    for(const auto& [p, mode] : borrowed)
+    {
+        rocsparse::singular_info_t src, dest;
+        src.set_tolerance_pointer(p, mode, rocsparse_datatype_f32_r);
+        ASSERT_EQ(dest.copy_singular_info_async(&src, nullptr), rocsparse_status_success);
+
+        EXPECT_EQ(dest.get_tolerance_pointer(), p);
+        EXPECT_EQ(dest.get_tolerance_pointer_mode(), mode);
+        EXPECT_EQ(dest.get_tolerance_datatype(), rocsparse_datatype_f32_r);
+
+        // The legacy setter stores a double, whatever the copied datatype was.
+        dest.set_tolerance_legacy(1.0);
+        EXPECT_EQ(dest.get_tolerance_datatype(), rocsparse_datatype_f64_r);
+    }
+}
 
 TEST_F(PrecondAuxiliary, copy_mat_info_keeps_the_iterative_triangular_solve_analysis)
 {
