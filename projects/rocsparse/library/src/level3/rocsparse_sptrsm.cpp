@@ -431,6 +431,15 @@ namespace rocsparse
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::sptrsm_buffer_size(
             handle, sptrsm_descr, A, X, Y, rocsparse_sptrsm_stage_compute, &required_buffer_size));
 
+        // The caller's buffer must hold every byte the triangular solve writes into it. The
+        // compute-stage query reports exactly that size, so a buffer sized by it always passes.
+        // The single right-hand side path (csrsv_solve) does not check its own workspace, so the
+        // check is made here, before the first write, for all paths. Diagonal solve mode does not
+        // use the buffer and returns before this point.
+        RETURN_IF_ROCSPARSE_ERROR((required_buffer_size <= buffer_size_in_bytes)
+                                      ? rocsparse_status_success
+                                      : rocsparse_status_invalid_size);
+
         _rocsparse_dnmat_descr Z_st{true,
                                     Y->rows,
                                     Y->cols,

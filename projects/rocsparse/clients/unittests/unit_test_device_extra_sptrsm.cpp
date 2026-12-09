@@ -1175,3 +1175,126 @@ TEST(csrsm_size_pre_checkin, SptrsmComputeGridRejectionLeavesYUntouched)
     rocsparse_destroy_spmat_descr(A);
     rocsparse_destroy_handle(handle);
 }
+
+// One configuration of ComputeStageRejectsUndersizedBufferBeforeWrite. An ASSERT returns from this
+// function only, so the remaining configurations still run. The handle belongs to the fixture.
+namespace
+{
+    void expect_undersized_buffer_rejected(
+        rocsparse_handle handle, rocsparse_order order, int64_t nrhs, SFmt fmt, int64_t batch)
+    {
+        SCOPED_TRACE(::testing::Message()
+                     << "order=" << (order == rocsparse_order_row ? "row" : "column")
+                     << " nrhs=" << nrhs << " fmt=" << (fmt == SFmt::csr ? "csr" : "csc")
+                     << " batch=" << batch);
+
+        SptrsmCase c;
+        c.fmt     = fmt;
+        c.m       = 23;
+        c.nrhs    = nrhs;
+        c.batch   = batch;
+        c.order_X = order;
+        c.order_Y = order;
+        c.garbage = false;
+
+        Rng                            rng(static_cast<uint64_t>(11 + nrhs * 3 + batch));
+        SptrsmProblem<double, int32_t> pr(c);
+        setup<double, int32_t>(pr, handle, c, rng);
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+
+        DevBuf<char> buf_a;
+        ASSERT_EQ((run_stage<double, int32_t>(handle, pr, rocsparse_sptrsm_stage_analysis, buf_a)),
+                  rocsparse_status_success);
+
+        // Y holds a sentinel, so that any write by the rejected call is visible.
+        const std::vector<double> sentinel(pr.dY.n, -7.0);
+        ASSERT_EQ(hipMemcpy(pr.dY.ptr,
+                            sentinel.data(),
+                            sentinel.size() * sizeof(double),
+                            hipMemcpyHostToDevice),
+                  hipSuccess);
+
+        size_t required = 0;
+        ASSERT_EQ(rocsparse_sptrsm_buffer_size(handle,
+                                               pr.descr.d,
+                                               pr.A.h.p,
+                                               pr.X.p,
+                                               pr.Y.p,
+                                               rocsparse_sptrsm_stage_compute,
+                                               &required,
+                                               nullptr),
+                  rocsparse_status_success);
+        ASSERT_GT(required, size_t{0});
+
+        // The buffer that is one byte short holds a pattern, which the rejected call must not change.
+        DevBuf<char>            small(required - 1);
+        const std::vector<char> pattern(small.n, 0x5A);
+        ASSERT_EQ(hipMemcpy(small.ptr, pattern.data(), pattern.size(), hipMemcpyHostToDevice),
+                  hipSuccess);
+
+        EXPECT_EQ(rocsparse_sptrsm(handle,
+                                   pr.descr.d,
+                                   pr.A.h.p,
+                                   pr.X.p,
+                                   pr.Y.p,
+                                   rocsparse_sptrsm_stage_compute,
+                                   required - 1,
+                                   small.ptr,
+                                   nullptr),
+                  rocsparse_status_invalid_size);
+        // The rejected call must not leave a HIP error behind either.
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_EQ(pr.dY.host(), sentinel);
+        EXPECT_EQ(small.host(), pattern);
+
+        // The exact size is accepted. The result matches the host reference (opA none, lower,
+        // non-unit diagonal) and the padding of Y still holds the sentinel.
+        DevBuf<char> exact(required);
+        ASSERT_EQ(rocsparse_sptrsm(handle,
+                                   pr.descr.d,
+                                   pr.A.h.p,
+                                   pr.X.p,
+                                   pr.Y.p,
+                                   rocsparse_sptrsm_stage_compute,
+                                   required,
+                                   exact.ptr,
+                                   nullptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        const Dense Aop = apply_op(pr.Aref, c.opA);
+        const auto  hy  = pr.dY.host();
+        for(int64_t b = 0; b < c.batch; ++b)
+        {
+            Dense rhs = pr.Xl[static_cast<size_t>(b)];
+            for(auto& v : rhs.v)
+                v *= to_c<double>(pr.alpha.h);
+            const Dense               want = solve_triangular(Aop, true, rhs);
+            const std::vector<double> yb(hy.begin() + b * pr.bsy, hy.begin() + (b + 1) * pr.bsy);
+            expect_dense_equal<double>(yb, want, order, pr.ldy, "Y", cplx(-7.0, 0.0), 1e-9);
+        }
+    }
+}
+
+// The compute stage of a triangular solve must reject a buffer smaller than the size that the
+// buffer-size query reports for the compute stage, before it writes Y or the buffer. The rejected call
+// returns invalid_size, leaves no HIP error behind, and keeps Y and the buffer unchanged. The exact size
+// is then accepted and gives the reference result. The configurations cover both Y orders, one and
+// several right-hand sides (the csrsv and csrsm paths), CSR and CSC, and batch 1 and 3.
+TEST_F(ExtraSptrsm, ComputeStageRejectsUndersizedBufferBeforeWrite)
+{
+    for(const rocsparse_order order : all_orders)
+    {
+        for(const int64_t nrhs : {int64_t{1}, int64_t{5}})
+        {
+            for(const SFmt fmt : {SFmt::csr, SFmt::csc})
+            {
+                for(const int64_t batch : {int64_t{1}, int64_t{3}})
+                {
+                    expect_undersized_buffer_rejected(handle, order, nrhs, fmt, batch);
+                }
+            }
+        }
+    }
+}
