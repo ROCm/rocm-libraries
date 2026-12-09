@@ -228,6 +228,18 @@ class KernelIdentity:
         return self.algorithm.startswith("direct")
 
     @property
+    def runtime_pad(self) -> bool:
+        """A direct binary that reads its padding from kernargs (knob
+        ``runtime_pad``). Its ``pad_h``/``pad_w`` are not baked: 0 is spelled
+        and any padding is served.
+
+        ``knobs`` is canonical JSON (sorted keys; the registry loader and the
+        label reader both write it that way), so the flag's spelling is fixed
+        and read without a parse on the admission path.
+        """
+        return self.is_direct and '"runtime_pad": true' in self.knobs
+
+    @property
     def needs_stage2(self) -> bool:
         """Whether a launch of this binary must be followed by the Stage 2
         reduce kernel before the output is final.
@@ -598,7 +610,8 @@ def identity_supports_problem(
     # implicit-GEMM dgrad caches recorded per binary (current ones record
     # 0: the tilde kernel takes them at run time). For implicit GEMM 0
     # means "runtime"; direct conv bakes all of them, and there 0 is a real
-    # value (PAD=0 for a 1x1 filter) that has to match too.
+    # value (PAD=0 for a 1x1 filter) that has to match too -- except the
+    # padding of a runtime-pad binary, which is a kernarg.
     for name, attrs in (
         ("filter_h", ("KH", "Y")),
         ("filter_w", ("KW", "X")),
@@ -610,6 +623,8 @@ def identity_supports_problem(
         # A direct problem's column padding is PAD_W (PAD unless it differs).
         ("pad_w", ("PAD_W", "PAD", "pW")),
     ):
+        if identity.runtime_pad and name.startswith("pad_"):
+            continue
         baked = getattr(identity, name)
         if not baked and not identity.is_direct:
             continue
@@ -758,6 +773,7 @@ IDENTITY_CAPABILITY_FIELDS = (
     "dilation_w",
     "pad_h",
     "pad_w",
+    "runtime_pad",
     "cpg",
     "kpg",
     "async_dma",
