@@ -9,10 +9,13 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 
 #include <hip/hip_runtime.h>
+#include <hipdnn-gpu-ref/detail/GpuRefLaunchPieces.hpp>
 #include <hipdnn_backend.h>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
@@ -36,6 +39,7 @@
 #include "harness/input-init/InputFillRecipes.hpp"
 #include "harness/tolerance/ConvFwdDynamicTolerance.hpp"
 #include "harness/tolerance/ToleranceResolver.hpp"
+#include "model-runner/Capacity.hpp"
 #include "model-runner/CaseScope.hpp"
 #include "model-runner/EngineStages.hpp"
 #include "model-runner/SplitMix64.hpp"
@@ -82,6 +86,226 @@ std::uint64_t elementCount(const TensorAttributeMap& tensors)
         total += n;
     }
     return total;
+}
+
+std::uint64_t logicalElements(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs)
+{
+    std::uint64_t n = 1;
+    if(attrs.dims() != nullptr)
+    {
+        for(const auto d : *attrs.dims())
+        {
+            n *= static_cast<std::uint64_t>(d);
+        }
+    }
+    return n;
+}
+
+// Elements the allocation spans: 1 + sum((dim - 1) * stride), or the element count when the
+// strides are absent.
+std::uint64_t physicalSpan(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs)
+{
+    const auto* dims = attrs.dims();
+    const auto* strides = attrs.strides();
+    if(dims == nullptr || strides == nullptr || dims->size() != strides->size())
+    {
+        return logicalElements(attrs);
+    }
+    std::uint64_t span = 1;
+    for(flatbuffers::uoffset_t i = 0; i < dims->size(); ++i)
+    {
+        if(dims->Get(i) <= 0)
+        {
+            return 0;
+        }
+        span += static_cast<std::uint64_t>(dims->Get(i) - 1)
+                * static_cast<std::uint64_t>(strides->Get(i));
+    }
+    return span;
+}
+
+std::uint32_t bytesPerElement(hipdnn_flatbuffers_sdk::data_objects::DataType type)
+{
+    using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
+    switch(type)
+    {
+    case DataType::DOUBLE:
+    case DataType::INT64:
+        return 8;
+    case DataType::FLOAT:
+    case DataType::INT32:
+        return 4;
+    case DataType::HALF:
+    case DataType::BFLOAT16:
+        return 2;
+    default:
+        return 1;
+    }
+}
+
+std::optional<std::uint64_t> availableDeviceBytes()
+{
+    std::size_t freeBytes = 0;
+    std::size_t totalBytes = 0;
+    if(hipMemGetInfo(&freeBytes, &totalBytes) != hipSuccess)
+    {
+        static_cast<void>(hipGetLastError());
+        return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(freeBytes);
+}
+
+// Reads the numbers of a VALUES recipe; empty when `uid` has no such recipe.
+std::vector<int64_t> valuesOf(const InputFillRecipes& fills, int64_t uid, std::size_t count)
+{
+    std::vector<int64_t> values;
+    const FillRecipe recipe = fills.fill(uid);
+    if(recipe.kind != FillRecipe::Kind::VALUES || recipe.list == nullptr)
+    {
+        return values;
+    }
+    std::visit(
+        [&](const auto& list) {
+            for(std::size_t i = 0; i < count && !list.empty(); ++i)
+            {
+                values.push_back(static_cast<int64_t>(list[i % list.size()]));
+            }
+        },
+        *recipe.list);
+    return values;
+}
+
+// Elements a ragged output spans, from the offsets and lengths its recipes will generate; the
+// dense span when they cannot be read.
+std::uint64_t raggedOutputSpan(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs,
+                               int64_t uid,
+                               const InputFillRecipes& fills,
+                               const std::unordered_map<int64_t, int64_t>& lengthUids)
+{
+    try
+    {
+        const std::vector<int64_t> dims(attrs.dims()->begin(), attrs.dims()->end());
+        const std::vector<int64_t> strides(attrs.strides()->begin(), attrs.strides()->end());
+        const auto batches = static_cast<std::size_t>(dims.at(0));
+        std::vector<int64_t> offsets
+            = valuesOf(fills, attrs.ragged_offset_tensor_uid().value(), batches + 1);
+        std::vector<int64_t> lengths;
+        const auto lengthUid = lengthUids.find(uid);
+        if(lengthUid != lengthUids.end())
+        {
+            lengths = valuesOf(fills, lengthUid->second, batches);
+        }
+        if(offsets.size() != batches + 1
+           || (lengthUid != lengthUids.end() && lengths.size() != batches))
+        {
+            return physicalSpan(attrs);
+        }
+        for(int64_t& offset : offsets)
+        {
+            offset *= attrs.ragged_offset_multiplier();
+        }
+        const int seqAxis = hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS;
+        const auto ragged = hipdnn_data_sdk::utilities::detail::raggedBatches(
+            offsets,
+            lengthUid != lengthUids.end() ? &lengths : nullptr,
+            strides.at(static_cast<std::size_t>(seqAxis)),
+            dims.at(static_cast<std::size_t>(seqAxis)));
+        return hipdnn_data_sdk::utilities::detail::raggedFootprint(dims, strides, seqAxis, ragged)
+            .elementSpace;
+    }
+    catch(const std::exception&)
+    {
+        return physicalSpan(attrs);
+    }
+}
+
+// The uids of the inputs that the fill generates on the device, from the recipes the fill will
+// use. Empty when the recipes cannot be resolved: the fill reports that itself.
+std::set<int64_t> deviceFilledUids(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
+                                   const std::vector<int64_t>& inputUids,
+                                   const TensorAttributeMap& tensors,
+                                   const InputFillRecipes& fills)
+{
+    std::set<int64_t> uids;
+    InputFillRecipes resolved = fills;
+    try
+    {
+        if(!resolveFillRecipes(graph, inputUids, resolved).empty())
+        {
+            return uids;
+        }
+    }
+    catch(const std::exception&)
+    {
+        return uids;
+    }
+    for(const int64_t uid : inputUids)
+    {
+        const auto& attrs = *tensors.at(uid);
+        if(DeviceInputFiller::fillsOnDevice(
+               resolved.fill(uid), attrs.data_type(), physicalSpan(attrs)))
+        {
+            uids.insert(uid);
+        }
+    }
+    return uids;
+}
+
+// An empty string when the case fits the free memory and, when the GPU reference runs, its
+// launch limit.
+std::string capacityProblemOf(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
+                              const TensorAttributeMap& tensors,
+                              const std::vector<int64_t>& outputUids,
+                              const InputFillRecipes& fills,
+                              const std::unordered_map<int64_t, int64_t>& lengthUids,
+                              bool deviceFill,
+                              bool gpuRefRuns,
+                              bool oracleOnDevice)
+{
+    const std::set<int64_t> outputs(outputUids.begin(), outputUids.end());
+    std::vector<int64_t> inputUids;
+    for(const auto& [uid, attrs] : tensors)
+    {
+        if(!attrs->virtual_() && outputs.count(uid) == 0)
+        {
+            inputUids.push_back(uid);
+        }
+    }
+    const std::set<int64_t> deviceFilled
+        = deviceFill ? deviceFilledUids(graph, inputUids, tensors, fills) : std::set<int64_t>{};
+
+    std::vector<TensorBytes> bytes;
+    std::uint64_t largestOutput = 0;
+    int64_t largestOutputUid = 0;
+    for(const auto& [uid, attrs] : tensors)
+    {
+        if(attrs->virtual_())
+        {
+            continue;
+        }
+        TensorBytes tensor;
+        tensor.uid = uid;
+        tensor.isInput = outputs.count(uid) == 0;
+        tensor.elements = attrs->ragged_offset_tensor_uid().has_value() && !tensor.isInput
+                              ? raggedOutputSpan(*attrs, uid, fills, lengthUids)
+                              : physicalSpan(*attrs);
+        tensor.elementBytes = bytesPerElement(attrs->data_type());
+        tensor.deviceFilled = deviceFilled.count(uid) != 0;
+        if(!tensor.isInput && logicalElements(*attrs) > largestOutput)
+        {
+            largestOutput = logicalElements(*attrs);
+            largestOutputUid = uid;
+        }
+        bytes.push_back(tensor);
+    }
+    const std::uint64_t maxLaunchThreads
+        = hipdnn_gpu_ref::detail::maxThreadsPerLaunch(UINT32_MAX, 256);
+    return capacityProblem(footprint(bytes, oracleOnDevice),
+                           availableHostBytes(),
+                           availableDeviceBytes(),
+                           maxLaunchThreads,
+                           gpuRefRuns ? largestOutput : 0,
+                           largestOutputUid);
 }
 
 } // namespace
@@ -350,6 +574,20 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
                 throw std::runtime_error("index tensor " + std::to_string(uid)
                                          + " has no values recipe");
             }
+        }
+        const bool gpuRefRuns = s.gpuRefEngine || s.options.oracle == OracleKind::Gpu;
+        out.capacityProblem
+            = capacityProblemOf(wrapper.getGraph(),
+                                tensors,
+                                bundle->outputTensorUids,
+                                fills,
+                                lengthUids,
+                                s.deviceFiller != nullptr && DeviceInputFiller::isSupported(),
+                                gpuRefRuns,
+                                s.options.oracle == OracleKind::Gpu);
+        if(!out.capacityProblem.empty())
+        {
+            return out;
         }
         const std::set<int64_t> outputs(bundle->outputTensorUids.begin(),
                                         bundle->outputTensorUids.end());

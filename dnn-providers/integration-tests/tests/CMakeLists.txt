@@ -148,6 +148,7 @@ target_compile_options(hipdnn_integration_tests_unit_tests
 
 if(TARGET hipdnn_model_runner_core)
     target_sources(hipdnn_integration_tests_unit_tests PRIVATE
+        TestModelRunnerCapacity.cpp
         TestModelRunnerCaseKey.cpp
         TestModelRunnerEngineConfig.cpp
         TestModelRunnerEngineStages.cpp

@@ -5,6 +5,7 @@
 
 #include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefLaunchPieces.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 
@@ -134,51 +135,40 @@ static void
     auto& compiler = GpuRefKernelCompiler::instance();
     const auto& kernel = compiler.getOrCompile("GpuRefScaleUniform.cpp", defines, "ScaleUniform");
 
-    ScaleUniformArgs args{srcPtr,
-                          dstPtr,
-                          static_cast<long long>(count),
-                          static_cast<double>(minValue),
-                          static_cast<double>(maxValue)};
-    size_t argsSize = sizeof(args);
+    // One thread per element; a launch takes at most UINT32_MAX threads, so a larger tensor is
+    // scaled in pieces of whole blocks.
+    const size_t maxThreads = hipdnn_gpu_ref::detail::maxThreadsPerLaunch(UINT32_MAX, BLOCK_SIZE);
 
-    // NOLINTNEXTLINE(modernize-avoid-c-arrays)
-    void* config[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
-                      &args,
-                      HIP_LAUNCH_PARAM_BUFFER_SIZE,
-                      &argsSize,
-                      HIP_LAUNCH_PARAM_END};
+    hipdnn_gpu_ref::detail::forEachLaunchPiece(count, maxThreads, [&](size_t first, size_t piece) {
+        ScaleUniformArgs args{static_cast<const char*>(srcPtr) + first * sizeof(SrcType),
+                              static_cast<char*>(dstPtr) + first * sizeof(T),
+                              static_cast<long long>(piece),
+                              static_cast<double>(minValue),
+                              static_cast<double>(maxValue)};
+        size_t argsSize = sizeof(args);
 
-    // The grid is one thread per element, so the element count is bounded by the
-    // device's grid limit. hipDeviceGetAttribute rather than hipGetDeviceProperties:
-    // the latter fills in the whole property block, a real cost for a call made once
-    // per input tensor of every test case.
-    int deviceId = 0;
-    throwOnHipError(hipGetDevice(&deviceId), "hipGetDevice failed");
+        // NOLINTNEXTLINE(modernize-avoid-c-arrays)
+        void* config[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER,
+                          &args,
+                          HIP_LAUNCH_PARAM_BUFFER_SIZE,
+                          &argsSize,
+                          HIP_LAUNCH_PARAM_END};
 
-    int maxGridSizeX = 0;
-    throwOnHipError(hipDeviceGetAttribute(&maxGridSizeX, hipDeviceAttributeMaxGridDimX, deviceId),
-                    "hipDeviceGetAttribute failed");
+        const size_t gridSize = (piece + BLOCK_SIZE - 1) / BLOCK_SIZE;
 
-    const size_t gridSize = (count + BLOCK_SIZE - 1) / BLOCK_SIZE;
-
-    if(gridSize > static_cast<size_t>(maxGridSizeX))
-    {
-        throw std::runtime_error("Grid size exceeds device limit: " + std::to_string(gridSize)
-                                 + " > " + std::to_string(maxGridSizeX));
-    }
-
-    throwOnHipError(hipModuleLaunchKernel(kernel.function(),
-                                          static_cast<unsigned int>(gridSize),
-                                          1,
-                                          1,
-                                          BLOCK_SIZE,
-                                          1,
-                                          1,
-                                          0,
-                                          nullptr,
-                                          nullptr,
-                                          config),
-                    "hipModuleLaunchKernel failed");
+        throwOnHipError(hipModuleLaunchKernel(kernel.function(),
+                                              static_cast<unsigned int>(gridSize),
+                                              1,
+                                              1,
+                                              BLOCK_SIZE,
+                                              1,
+                                              1,
+                                              0,
+                                              nullptr,
+                                              nullptr,
+                                              config),
+                        "hipModuleLaunchKernel failed");
+    });
 }
 
 // Fills `tensor` on the device using `generator`, which the caller owns. Creating a

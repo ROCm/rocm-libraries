@@ -132,6 +132,24 @@ TEST(TestModelRunnerVerdict, CpuOracleSizeLimitIsCountedNotFailed)
     expectVerdict(mr::verdictOf(refused, NONE), "PASS", "declined", false);
 }
 
+TEST(TestModelRunnerVerdict, OverCapacityIsNotCheckedNotFailed)
+{
+    const std::string message = "does not fit: host memory needs 20 bytes, 10 available";
+
+    mr::CaseOutcome accepted = acceptedAndCompared();
+    accepted.engineRan = false;
+    accepted.compared = false;
+    accepted.oracle = mr::CaseOutcome::Oracle::NotRun;
+    accepted.capacityProblem = message;
+    const mr::VerdictResult result = mr::verdictOf(accepted, NONE);
+    expectVerdict(result, "NOT_CHECKED_SIZE", "over_capacity", false);
+    EXPECT_EQ(result.detail, message);
+
+    mr::CaseOutcome refused = declined();
+    refused.capacityProblem = message;
+    expectVerdict(mr::verdictOf(refused, NONE), "PASS", "declined", false);
+}
+
 TEST(TestModelRunnerVerdict, DefectSkipGivesSkippedWithTheTicket)
 {
     const mr::SkipHit hit{"findings#F1", "engine", "wrong output\nsecond line"};

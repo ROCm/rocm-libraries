@@ -6,6 +6,7 @@ set(_it_src ${CMAKE_CURRENT_SOURCE_DIR}/..)
 fetch_yaml_cpp_dependency()
 
 add_library(hipdnn_model_runner_core STATIC
+    Capacity.cpp
     CaseKey.cpp
     CaseScope.cpp
     Coverage.cpp

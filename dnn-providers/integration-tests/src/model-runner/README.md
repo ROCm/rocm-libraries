@@ -142,6 +142,12 @@ graded against. `--cpu-oracle-max-elements <n>` (default 16777216, applies to ev
 run) skips grading (verdict `NOT_CHECKED_SIZE`) for a case whose tensors together hold more than
 `n` elements in total, since the CPU reference is much slower.
 
+Before the inputs are built, a case whose bytes (inputs, engine outputs, oracle outputs and the
+scratch of a device fill) exceed the free device or host memory, or that gives the GPU reference
+an output above one launch's 4294967040 threads, is not run: it gets the verdict
+`NOT_CHECKED_SIZE` with the cause `over_capacity`. The CPU oracle's outputs count on the host
+only. See `docs/model-runner.md`.
+
 ### Run a slice of the sequence
 
 ```bash

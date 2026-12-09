@@ -88,6 +88,9 @@ struct CaseOutcome
     std::string engineError;
     Oracle oracle = Oracle::NotRun;
     std::string oracleMessage;
+    // Why the case does not fit the memory of the machine, or the launch limit of the GPU
+    // reference. Empty when it fits.
+    std::string capacityProblem;
     // True when at least one output was compared.
     bool compared = false;
     std::vector<std::string> mismatches;

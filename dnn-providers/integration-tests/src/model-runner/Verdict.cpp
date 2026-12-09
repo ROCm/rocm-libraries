@@ -155,6 +155,10 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
     {
         return {"PASS", "probe_accepted", "", "", false};
     }
+    if(!outcome.capacityProblem.empty())
+    {
+        return {"NOT_CHECKED_SIZE", "over_capacity", outcome.capacityProblem, "", false};
+    }
     switch(outcome.oracle)
     {
     case CaseOutcome::Oracle::Unsupported:

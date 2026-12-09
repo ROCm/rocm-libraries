@@ -541,6 +541,19 @@ bool DeviceInputFiller::isSupported()
 #endif
 }
 
+bool DeviceInputFiller::fillsOnDevice(const FillRecipe& recipe,
+                                      hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
+                                      std::size_t elementSpace)
+{
+    using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
+    if(recipe.kind != FillRecipe::Kind::FREE || elementSpace < minElements())
+    {
+        return false;
+    }
+    return dataType == DataType::FLOAT || dataType == DataType::HALF
+           || dataType == DataType::BFLOAT16 || dataType == DataType::DOUBLE;
+}
+
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static): uses _impl with rocRAND
 bool DeviceInputFiller::tryFill([[maybe_unused]] hipdnn_data_sdk::utilities::ITensor& tensor,
                                 [[maybe_unused]] const FillRecipe& recipe,
@@ -564,6 +577,9 @@ bool DeviceInputFiller::tryFill([[maybe_unused]] hipdnn_data_sdk::utilities::ITe
     {
         // Generator creation, the scaling kernel's compile, scratch allocation and the
         // launches are all device work; none of it is a fault in the graph under test.
+        // The failed call left its error in the runtime's last-error slot, where the next
+        // case's first launch would read it as its own.
+        static_cast<void>(hipGetLastError());
         throw DeviceInputError(std::string("device input fill failed: ") + e.what());
     }
 #else
@@ -689,6 +705,43 @@ bool fillDerivesInputs(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph)
     return false;
 }
 
+std::string resolveFillRecipes(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
+                               const std::vector<int64_t>& ownedUids,
+                               InputFillRecipes& recipes)
+{
+    // Dtype defaults sit below test and per-op recipes. Only those that differ
+    // from the generic FREE[-1, 1] are recorded, so meta.inputs stays unchanged
+    // for float graphs and names the range for narrow formats. Registered
+    // before the per-op pass so a default derived from another input's range
+    // (block-scale dequantize's scale) sees that input's final range.
+    const auto dataTypes = collectDataTypes(graph);
+    for(const int64_t uid : ownedUids)
+    {
+        const auto dataType = dataTypes.find(uid);
+        if(dataType == dataTypes.end())
+        {
+            continue;
+        }
+        const auto recipe = defaultFillFor(dataType->second);
+        if(recipe != FillRecipe{})
+        {
+            recipes.setTypeDefault(uid, recipe);
+        }
+    }
+
+    for(flatbuffers::uoffset_t i = 0; i < graph.nodes()->size(); ++i)
+    {
+        const auto& node = *graph.nodes()->Get(i);
+        if(!applyDefaultFills(node, recipes))
+        {
+            const auto* name = node.name();
+            return "no input fill registered for op "
+                   + std::string(name != nullptr ? name->c_str() : "(unnamed)");
+        }
+    }
+    return {};
+}
+
 FillResult fillInputs(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
                       InputTensorMap& inputs,
                       const std::vector<int64_t>& ownedUids,
@@ -725,36 +778,10 @@ FillResult fillInputs(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
         }
     }
 
-    // Dtype defaults sit below test and per-op recipes. Only those that differ
-    // from the generic FREE[-1, 1] are recorded, so meta.inputs stays unchanged
-    // for float graphs and names the range for narrow formats. Registered
-    // before the per-op pass so a default derived from another input's range
-    // (block-scale dequantize's scale) sees that input's final range.
     const auto dataTypes = collectDataTypes(graph);
-    for(const int64_t uid : ownedUids)
+    if(auto why = resolveFillRecipes(graph, ownedUids, recipes); !why.empty())
     {
-        const auto dataType = dataTypes.find(uid);
-        if(dataType == dataTypes.end())
-        {
-            continue;
-        }
-        const auto recipe = defaultFillFor(dataType->second);
-        if(recipe != FillRecipe{})
-        {
-            recipes.setTypeDefault(uid, recipe);
-        }
-    }
-
-    for(flatbuffers::uoffset_t i = 0; i < graph.nodes()->size(); ++i)
-    {
-        const auto& node = *graph.nodes()->Get(i);
-        if(!applyDefaultFills(node, recipes))
-        {
-            const auto* name = node.name();
-            return FillResult::unsupported(
-                "no input fill registered for op "
-                + std::string(name != nullptr ? name->c_str() : "(unnamed)"));
-        }
+        return FillResult::unsupported(std::move(why));
     }
 
     // Sort so the rng sequence is deterministic regardless of discovery order.

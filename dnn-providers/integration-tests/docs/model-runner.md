@@ -106,6 +106,18 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
 - A floating-point input with 16384 or more elements is filled on the GPU with rocRAND, as in the
   bundle runner. Other inputs are filled on the host. `HIPDNN_TEST_HOST_INPUT_FILL=1` fills every
   input on the host.
+- Before it builds the inputs, the runner adds up the bytes of the case and compares them with
+  the free device memory (`hipMemGetInfo`) and the free host memory. The host side counts every
+  input, the engine outputs and the oracle outputs. The device side counts the inputs, the engine
+  outputs, the oracle outputs when `--oracle gpu` is used, and the float scratch of the largest
+  device fill at its point in the fill order. Free host memory is the smaller of `MemAvailable`
+  and the room left under the `memory.max` of the process's control group or any parent group
+  (a `memory.max` of `max` is no limit). When the GPU reference runs, an output with more than
+  4294967040 elements is also refused, because the reference runs one thread per output element
+  and a launch takes no more. A case that does not fit gets the verdict `NOT_CHECKED_SIZE` with
+  the cause `over_capacity` and the numbers in its detail. Engine workspace is not counted. An
+  input of an admitted case that has more elements than one launch takes is still filled on the
+  GPU, in several launches.
 - `--no-validate` does not call `validate()` after `from_binary()`.
 - `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX` split a run. Shard k runs the positions i with
   i mod N = k.
@@ -176,7 +188,7 @@ they write no ledger delta.
 | The graph does not build | FAIL | FAIL |
 | The oracle supports it | PASS or FAIL from the comparison | PASS. FAIL when the ledger lists the key, a pin names the engine, or the case is inside the engine's envelope |
 | The oracle does not support it | FAIL, or SKIPPED by a `cause = "reference"` skip | As in the row above |
-| Too large for `--oracle cpu` | NOT_CHECKED_SIZE | As in the row above |
+| Too large for `--oracle cpu`, or for the machine (`over_capacity`) | NOT_CHECKED_SIZE | As in the row above |
 | A `[[defect_skips]]` entry matches | SKIPPED | SKIPPED |
 
 An envelope, `models/<op>/envelopes/<engine>.yaml`, holds the cases that an engine claims to

@@ -37,6 +37,7 @@
 #include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
 #include "harness/input-init/FillInputs.hpp"
 #include "mocks/MockReferenceExecutors.hpp"
+#include <hipdnn-gpu-ref/detail/GpuRefLaunchPieces.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
@@ -2950,6 +2951,64 @@ TEST(TestFillInputs, ResampleBwdRejectedShapeKeepsFill)
     const auto gr = buildResampleBwdGraph(opts);
     auto inputs = fillResampleBwdInputs(gr);
     expectIndexAllEqual(inputs, 7);
+}
+
+// A tensor of any size is scaled in launches of at most 4,294,967,040 threads, each a whole
+// number of 256-thread blocks.
+TEST(TestFillInputs, LaunchPiecesCoverTheRangeWithinTheLimit)
+{
+    namespace gr = hipdnn_gpu_ref::detail;
+    constexpr std::size_t BLOCK = 256;
+    constexpr std::size_t CAP = 4294967040ULL;
+    ASSERT_EQ(gr::maxThreadsPerLaunch(UINT32_MAX, BLOCK), CAP);
+
+    struct Case
+    {
+        std::size_t count;
+        std::size_t pieces;
+    };
+    const std::vector<Case> cases{{0, 0},
+                                  {1, 1},
+                                  {255, 1},
+                                  {256, 1},
+                                  {CAP - 1, 1},
+                                  {CAP, 1},
+                                  {CAP + 1, 2},
+                                  {2147483648ULL, 1},
+                                  {4294967296ULL, 2},
+                                  {9660000000ULL, 3}};
+    for(const Case& c : cases)
+    {
+        std::size_t next = 0;
+        std::size_t pieces = 0;
+        gr::forEachLaunchPiece(c.count, CAP, [&](std::size_t first, std::size_t n) {
+            EXPECT_EQ(first, next) << "count " << c.count;
+            EXPECT_GT(n, 0U) << "count " << c.count;
+            EXPECT_LE((n + BLOCK - 1) / BLOCK * BLOCK, CAP) << "count " << c.count;
+            next += n;
+            ++pieces;
+        });
+        EXPECT_EQ(next, c.count);
+        EXPECT_EQ(pieces, c.pieces) << "count " << c.count;
+    }
+
+    EXPECT_THROW(gr::maxThreadsPerLaunch(255, BLOCK), std::invalid_argument);
+    EXPECT_EQ(gr::maxThreadsPerLaunch(1000, BLOCK), 768U);
+    EXPECT_EQ(gr::maxThreadsPerLaunch(256, BLOCK), 256U);
+}
+
+TEST(TestFillInputs, FillsOnDeviceTakesOnlyLargeFreeFloatInputs)
+{
+    const FillRecipe free = FillRecipe::free(-1.0f, 1.0f);
+    for(const auto type : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16, DataType::DOUBLE})
+    {
+        EXPECT_TRUE(DeviceInputFiller::fillsOnDevice(free, type, 16384));
+        EXPECT_FALSE(DeviceInputFiller::fillsOnDevice(free, type, 16383));
+    }
+    EXPECT_FALSE(DeviceInputFiller::fillsOnDevice(free, DataType::INT32, 16384));
+    EXPECT_FALSE(DeviceInputFiller::fillsOnDevice(free, DataType::INT8, 16384));
+    EXPECT_FALSE(
+        DeviceInputFiller::fillsOnDevice(FillRecipe::fixed(1.0f), DataType::BFLOAT16, 16384));
 }
 
 // NOLINTEND(readability-identifier-naming)

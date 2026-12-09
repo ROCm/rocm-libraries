@@ -32,6 +32,7 @@ namespace hipdnn_integration_tests::model_runner
 //   reference_error             FAIL: the oracle failed
 //   harness_error               FAIL: input fill or comparison failed
 //   over_size                   NOT_CHECKED_SIZE: too large for the CPU oracle
+//   over_capacity               NOT_CHECKED_SIZE: the case does not fit the memory of the machine
 //   defect_skip                 SKIPPED: a [[defect_skips]] entry matches
 struct VerdictResult
 {
