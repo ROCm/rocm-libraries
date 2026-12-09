@@ -27,6 +27,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <algorithm>
 #include <limits>
 #include "common.hpp"
 
@@ -183,20 +184,22 @@ TEST_CASE("Origami: a kernel's WavefrontSize overrides the architecture default"
   REQUIRE(epilogue(arch_t::gfx950, 32) != epilogue(arch_t::gfx950, 64));
 }
 
-// Keep all measured ratios identical and only flip the architecture enum so
-// the comparison isolates wavefront_size() (64 -> 32) in ACC/store modeling.
+// Same hardware, only the kernel's wavefront size changes, so the comparison isolates the
+// wavefront size (64 -> 32) in ACC/store modeling.
 TEST_CASE("Origami: wave32 increases modeled epilogue cost", "[origami][hardware]") {
-  auto hw64 = make_hardware(950);
-  auto hw32 = hw64;
-  hw32.arch = origami::hardware_t::architecture_t::gfx1250;
+  auto hw = make_hardware(950);
+  hw.arch = origami::hardware_t::architecture_t::gfx1250;
 
-  auto problem = make_problem(2048, 2048, 2048, origami::transpose_t::T, origami::transpose_t::N);
-  auto config  = make_config(128, 128, 64, 16, 16, 16, false, 1, 1, 0, 0);
+  auto problem  = make_problem(2048, 2048, 2048, origami::transpose_t::T, origami::transpose_t::N);
+  auto config64 = make_config(128, 128, 64, 16, 16, 16, false, 1, 1, 0, 0);
+  auto config32 = config64;
+  config64.tensile().wavefront_size = 64;
+  config32.tensile().wavefront_size = 32;
 
-  origami::gemm::context_t ctx64(problem, hw64, config);
-  origami::gemm::context_t ctx32(problem, hw32, config);
-  const double epi64 = origami::gemm::compute_epilogue_latency(problem, hw64, config, ctx64);
-  const double epi32 = origami::gemm::compute_epilogue_latency(problem, hw32, config, ctx32);
+  origami::gemm::context_t ctx64(problem, hw, config64);
+  origami::gemm::context_t ctx32(problem, hw, config32);
+  const double epi64 = origami::gemm::compute_epilogue_latency(problem, hw, config64, ctx64);
+  const double epi32 = origami::gemm::compute_epilogue_latency(problem, hw, config32, ctx32);
 
   REQUIRE(epi64 > 0);
   REQUIRE(epi32 > epi64);
@@ -361,10 +364,83 @@ TEST_CASE("Origami: select_workgroup_mapping", "[origami]") {
   }
 }
 
+TEST_CASE("Origami: gfx1250 select_workgroup_mapping maps WGM only", "[origami]") {
+  auto hardware = make_hardware(1250);
+  auto config   = make_config(256, 256, 64);
+  auto select   = [&](const origami::problem_t& problem, const origami::config_t& cfg) {
+    const auto mapping = origami::select_workgroup_mapping(problem, hardware, cfg, 0);
+    REQUIRE(mapping.wgmxcc == 1);
+    REQUIRE(mapping.wgmxccchunk == 0);
+    REQUIRE(mapping.wgmxccsplitk == 0);
+    REQUIRE(mapping.wgm >= 1);
+    REQUIRE(mapping.wgm <= 64);
+    REQUIRE((mapping.wgm & (mapping.wgm - 1)) == 0);
+    return mapping.wgm;
+  };
+
+  SECTION("every remap but a positive WGM stays off") {
+    for (auto [m, n, k] : {std::tuple{4096, 4096, 8192}, std::tuple{2048, 2048, 2048},
+                           std::tuple{5120, 512, 5120}, std::tuple{1024, 1024, 65536},
+                           std::tuple{16, 64, 231696}, std::tuple{3024, 452352, 3504}}) {
+      select(make_problem(m, n, k), config);
+      select(make_problem(m, n, k, origami::transpose_t::T, origami::transpose_t::N, 4), config);
+    }
+  }
+
+  SECTION("a single tile row or column ties every WGM: WGM 1") {
+    REQUIRE(select(make_problem(256, 65536, 4096), config) == 1);
+    REQUIRE(select(make_problem(65536, 256, 4096), config) == 1);
+  }
+
+  SECTION("a large 2-D grid picks a wider slab") {
+    REQUIRE(select(make_problem(36912, 62832, 4448), config) > 1);
+  }
+
+  SECTION("cache hints are not read: every operand is priced as temporal") {
+    const auto problem = make_problem(36912, 62832, 4448);
+    auto nt            = make_config(256, 256, 64, 16, 16, 16, false, 1, 1, 4, 4);
+    REQUIRE(select(problem, nt) == select(problem, config));
+    auto temporal               = config;
+    temporal.tensile().tdm_inst = 3;
+    nt.tensile().tdm_inst       = 3;
+    REQUIRE(select(problem, nt) == select(problem, temporal));
+    REQUIRE(select(problem, nt) > 1);
+  }
+
+  SECTION("StaggerU stays off") {
+    const auto stagger = origami::select_staggerU(
+        make_problem(2048, 2048, 2048), hardware, make_config(128, 128, 64, 16, 16, 32), 256, 4);
+    REQUIRE(stagger.staggerU == 0);
+    REQUIRE(stagger.staggerUMapping == 0);
+    REQUIRE(stagger.staggerUStrideShift == 0);
+  }
+}
+
+TEST_CASE("Origami: select_workgroup_mapping keeps the XCC remap off gfx1250", "[origami]") {
+  for (int gpu_arch : {942, 950}) {
+    DYNAMIC_SECTION("gfx" << gpu_arch) {
+      auto hardware = make_hardware(gpu_arch);
+      const auto mapping = origami::select_workgroup_mapping(
+          make_problem(4096, 4096, 8192), hardware, make_config(256, 256, 32, 32, 32, 8, false, 1), 256);
+      REQUIRE(mapping.wgmxcc == hardware.NUM_XCD);
+    }
+  }
+}
+
 TEST_CASE("origami: negative_occupancy", "[origami]") {
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - test negative occupancy") {
-      auto hardware              = make_hardware(gpu_arch);
+      // gfx1250 with its architecture constants: make_hardware(1250) reuses the gfx950
+      // placeholders, whose bandwidths make the gfx1250 model charge both tiles alike whatever
+      // their M.
+      auto hardware              = gpu_arch == 1250 ? origami::hardware_t::get_hardware_for_arch(
+                                             origami::hardware_t::architecture_t::gfx1250,
+                                             256,
+                                             327680,
+                                             512 * 1024,
+                                             4 << 20,
+                                             2400000)
+                                                    : make_hardware(gpu_arch);
       origami::problem_t problem = {
           .size            = {32, 800000, 16},
           .batch           = 1,
@@ -552,37 +628,51 @@ TEST_CASE("Origami: rank_configs unit test", "[origami]") {
       if (gpu_arch == 950) {
         auto small_k_problem = make_problem(1024, 1024, 256);
         std::vector<origami::config_t> mixed_configs;
-        mixed_configs.push_back(make_config(64, 64, 64, 32, 32, 8, false, 1, 6, 0, 0));
 
-        auto lds_invalid = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        // Put the lower-AI rejected config first to verify the rejected tail is ranked by AI.
+        auto heuristic_rejected  = make_heuristic_rejected();
+        heuristic_rejected.index = 3;
+        mixed_configs.push_back(heuristic_rejected);
+
+        auto valid_config  = make_config(64, 64, 64, 32, 32, 8, false, 1, 6, 0, 0);
+        valid_config.index = 2;
+        mixed_configs.push_back(valid_config);
+
+        auto lds_invalid  = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        lds_invalid.index = 1;
         mixed_configs.push_back(lds_invalid);
-        mixed_configs.push_back(make_heuristic_rejected());
 
         auto mixed_results = origami::rank_configs(small_k_problem, hardware, mixed_configs);
-        // Both the LDS-invalid 512x512x256 and the heuristic-rejected 480x480x32
-        // drop out; only the valid 64x64 tile survives with a finite latency.
-        REQUIRE(mixed_results.size() == 1);
+        REQUIRE(mixed_results.size() == mixed_configs.size());
         REQUIRE(mixed_results.front().latency < std::numeric_limits<double>::max());
-        REQUIRE(mixed_results.front().config.mt.m == 64);
+        REQUIRE(mixed_results.front().config.index == 2);
+        REQUIRE(mixed_results[1].latency == std::numeric_limits<double>::max());
+        REQUIRE(mixed_results[1].config.index == 1);
+        REQUIRE(mixed_results[2].latency == std::numeric_limits<double>::max());
+        REQUIRE(mixed_results[2].config.index == 3);
       }
 
-      // Test 2c: Catastrophic fallback when every path rejects (LDS + heuristic)
+      // Test 2c: Every rejected candidate remains available (LDS + heuristic)
       if (gpu_arch == 950) {
         auto small_k_problem = make_problem(1024, 1024, 256);
         std::vector<origami::config_t> all_rejected_configs;
-        all_rejected_configs.push_back(
-            make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0));
-        all_rejected_configs.push_back(make_heuristic_rejected());
+
+        auto heuristic_rejected  = make_heuristic_rejected();
+        heuristic_rejected.index = 3;
+        all_rejected_configs.push_back(heuristic_rejected);
+
+        auto lds_invalid  = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        lds_invalid.index = 1;
+        all_rejected_configs.push_back(lds_invalid);
 
         auto fallback_results =
             origami::rank_configs(small_k_problem, hardware, all_rejected_configs);
-        // Every path rejects (LDS-invalid + heuristic-rejected tile), so the
-        // catastrophic fallback keeps all candidates pegged at max latency rather
-        // than returning an empty set.
         REQUIRE(fallback_results.size() == all_rejected_configs.size());
         for (const auto& result : fallback_results) {
           REQUIRE(result.latency == std::numeric_limits<double>::max());
         }
+        REQUIRE(fallback_results[0].config.index == 1);
+        REQUIRE(fallback_results[1].config.index == 3);
       }
 
       // Test 3: Test tie-breaking with arithmetic intensity (TODO: Find the pair which has same
@@ -596,11 +686,23 @@ TEST_CASE("Origami: rank_configs unit test", "[origami]") {
       identical_ai_configs.push_back(make_config(128, 64, 128, 32, 32, 8, false, 1, 6, 0, 0));
       identical_ai_configs.push_back(make_config(64, 128, 128, 32, 32, 8, false, 1, 6, 0, 0));
 
+      // The tie-break is only defined for exact ties; a shared-L2 model can separate the two
+      // tiles by rounding alone, which must stay a tie in all but the last bits.
+      auto require_tie_prefers = [&](const std::vector<origami::prediction_result_t>& results,
+                                     size_t expected_mt_m) {
+        REQUIRE(results.size() == 2);
+        if (results[0].latency == results[1].latency)
+          REQUIRE(results[0].config.mt.m == expected_mt_m);
+        else
+          REQUIRE(std::abs(results[0].latency - results[1].latency) <=
+                  1e-6 * std::max(results[0].latency, results[1].latency));
+      };
+
       auto problem_m_greater_than_n = make_problem(2048, 1024, 1024);
       auto results_m_greater_than_n =
           origami::rank_configs(problem_m_greater_than_n, hardware, identical_ai_configs);
-      REQUIRE(identical_ai_configs[0].mt.m ==
-              results_m_greater_than_n[0].config.mt.m);  // If M > N, prefer tiles with larger MT_M
+      // If M > N, prefer tiles with larger MT_M
+      require_tie_prefers(results_m_greater_than_n, identical_ai_configs[0].mt.m);
 
       auto problem_n_greater_than_m = make_problem(1024, 4096, 1024);
       auto results_n_greater_than_m =
@@ -611,23 +713,22 @@ TEST_CASE("Origami: rank_configs unit test", "[origami]") {
       auto problem_m_equals_n = make_problem(1024, 1024, 1024);
       auto results_m_equals_n =
           origami::rank_configs(problem_m_equals_n, hardware, identical_ai_configs);
-      REQUIRE(identical_ai_configs[0].mt.m ==
-              results_m_equals_n[0].config.mt.m);  // If M == N, prefer tiles with larger MT_M
+      // If M == N, prefer tiles with larger MT_M
+      require_tie_prefers(results_m_equals_n, identical_ai_configs[0].mt.m);
 
-      // Test 5: Test with different heuristics_variance values
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0", 1);
-      // Read back and parse
+      // Test 5: Test with different heuristics_variance values.
+      // Restore the previous env (Catch2 randomizes test order; leaving 1.0 set
+      // makes later rank_configs treat ~2% latency gaps as AI ties).
+      ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
       double env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 0.0);  // Return ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to 0.0
 
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "-1.0", 1);
-      // Read back and parse
+      variance_env.set("-1.0");
       env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 0.0);  // Return default value (tie-break disabled) when
                                 // ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to -1.0
 
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "1.0", 1);
-      // Read back and parse
+      variance_env.set("1.0");
       env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 1.0);  // Return ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to 1.0
 
@@ -663,6 +764,7 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
       }
     }
 
+    const bool cdna_hints = !make_hardware(gpu_arch).is_cdna5();
     DYNAMIC_SECTION("gfx" << gpu_arch << " - prefers an available non-temporal B variant") {
       auto hardware = make_hardware(gpu_arch);
       auto problem =
@@ -673,9 +775,17 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
       origami::memoize_non_temporal_availability(configs);
 
       auto results = origami::rank_configs(problem, hardware, configs);
-      REQUIRE(results.size() == 1);
-      REQUIRE(results.front().latency < rejected);
-      REQUIRE(results.front().config.cache_hints_b == 4);
+      if (cdna_hints) {
+        REQUIRE(results.size() == configs.size());
+        REQUIRE(results.front().latency < rejected);
+        REQUIRE(results.front().config.cache_hints_b == 4);
+        REQUIRE(results.back().latency == rejected);
+        REQUIRE(results.back().config.cache_hints_b == 0);
+      } else {
+        // TemporalHint archs have no admission rule: both variants are scored.
+        REQUIRE(results.size() == configs.size());
+        for (const auto& result : results) REQUIRE(result.latency < rejected);
+      }
     }
 
     DYNAMIC_SECTION("gfx" << gpu_arch << " - keeps temporal A when no variant exists") {
@@ -702,9 +812,16 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
       origami::memoize_non_temporal_availability(configs);
 
       auto results = origami::rank_configs(problem, hardware, configs);
-      REQUIRE(results.size() == 1);
-      REQUIRE(results.front().latency < rejected);
-      REQUIRE(results.front().config.cache_hints_a == 4);
+      if (cdna_hints) {
+        REQUIRE(results.size() == configs.size());
+        REQUIRE(results.front().latency < rejected);
+        REQUIRE(results.front().config.cache_hints_a == 4);
+        REQUIRE(results.back().latency == rejected);
+        REQUIRE(results.back().config.cache_hints_a == 0);
+      } else {
+        REQUIRE(results.size() == configs.size());
+        for (const auto& result : results) REQUIRE(result.latency < rejected);
+      }
     }
 
     // The skinny branch depends on this config's macro tile, so an NT variant
@@ -760,6 +877,58 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
       REQUIRE(saw_other_tile);
       REQUIRE(saw_nt_a);
     }
+  }
+}
+
+// gfx950 bf16, M=64 N=4096 K=4096, B not transposed. Every tile hits the
+// small-M short circuit (non-temporal on B), and none is non-temporal.
+// Rejecting all three reports DBL_MAX and rank_configs falls back to input
+// order, so the latency ranking disappears. Availability stays false here,
+// and the order must match compute_total_latency.
+TEST_CASE("Origami: rank_configs keeps latency order with no non-temporal kernel",
+          "[origami][cache-hints]") {
+  ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
+  const double rejected = std::numeric_limits<double>::max();
+
+  auto hardware = make_hardware(950);
+  auto problem  = make_problem(64, 4096, 4096, origami::transpose_t::T, origami::transpose_t::N);
+  std::vector<origami::config_t> configs;
+  configs.push_back(make_config(64, 64, 64));
+  configs.push_back(make_config(128, 128, 64));
+  configs.push_back(make_config(256, 256, 64));
+  origami::memoize_non_temporal_availability(configs);
+
+  for (const auto& config : configs) {
+    REQUIRE(config.cache_hints_b == 0);
+    REQUIRE_FALSE(config.non_temporal_a_available);
+    REQUIRE_FALSE(config.non_temporal_b_available);
+  }
+
+  struct ranked_tile {
+    double latency;
+    size_t mt_m;
+    size_t mt_n;
+  };
+  std::vector<ranked_tile> expected;
+  expected.reserve(configs.size());
+  for (const auto& config : configs) {
+    const double latency = origami::gemm::compute_total_latency(problem, hardware, config);
+    REQUIRE(latency < rejected);
+    expected.push_back({latency, config.mt.m, config.mt.n});
+  }
+  std::stable_sort(expected.begin(), expected.end(), [](const ranked_tile& a, const ranked_tile& b) {
+    return a.latency < b.latency;
+  });
+  REQUIRE(expected.front().latency < expected.back().latency);
+
+  auto results = origami::rank_configs(problem, hardware, configs);
+  REQUIRE(results.size() == expected.size());
+  for (size_t i = 0; i < results.size(); ++i) {
+    REQUIRE(results[i].latency == expected[i].latency);
+    REQUIRE(results[i].latency < rejected);
+    REQUIRE(results[i].config.mt.m == expected[i].mt_m);
+    REQUIRE(results[i].config.mt.n == expected[i].mt_n);
+    REQUIRE(results[i].config.cache_hints_b == 0);
   }
 }
 
@@ -867,6 +1036,17 @@ TEST_CASE("Origami: buffer load/store tie-break", "[origami]") {
       plain.push_back(first);
       plain.push_back(with_buffer_flags(false, false, 1));
       plain.push_back(with_buffer_flags(true, true, 2));
+      // A plain config runs the predicted WGM (gfx1250: the selector's for its tile); give the
+      // Tensile ones the same so all three tie.
+      const origami::gemm::context_t first_context(problem, hardware, first);
+      int predicted_wgm = first_context.wgm.wgm;
+      if (hardware.is_cdna5()) {
+        origami::config_t host;
+        host.mt = first.mt;
+        predicted_wgm =
+            origami::select_workgroup_mapping(problem, hardware, host, first_context.num_wgs).wgm;
+      }
+      for (size_t i = 1; i < plain.size(); ++i) plain[i].workgroup_mapping = predicted_wgm;
       auto skipped = origami::rank_configs(problem, hardware, plain);
       REQUIRE(skipped.size() == plain.size());
       for (const auto& result : skipped) { REQUIRE(result.latency == skipped.front().latency); }
@@ -938,9 +1118,12 @@ TEST_CASE("Origami: select_config_mnk unit test", "[origami]") {
         REQUIRE(result_config.config.mt.m == config[1].mt.m);
 
       result_config = origami::select_config_mnk(201, 201, 201, hardware, config);  // M = N = K
-      // All architectures prefer the square 192x160x64 tile (Tile B) for this
-      // small cube.
-      REQUIRE(result_config.config.mt.m == config[1].mt.m);
+      // The CDNA architectures prefer the square 192x160x64 tile (Tile B) for this small cube;
+      // gfx1250 ranks the 128x128x256 tile (Tile C) first.
+      if (gpu_arch == 1250)
+        REQUIRE(result_config.config.mt.m == config[2].mt.m);
+      else
+        REQUIRE(result_config.config.mt.m == config[1].mt.m);
 
       // Test 2: Verify default problem settings (transpose, data types)
       origami::problem_t problem = {
@@ -950,6 +1133,8 @@ TEST_CASE("Origami: select_config_mnk unit test", "[origami]") {
           .b_transpose     = origami::transpose_t::N,
           .a_dtype         = origami::data_type_t::Half,  // element_size_A = 16
           .b_dtype         = origami::data_type_t::Half,
+          .c_dtype         = origami::data_type_t::Half,  // as select_config_mnk's default problem
+          .d_dtype         = origami::data_type_t::Half,
           .mi_dtype        = origami::data_type_t::Half,
           .a_mx_block_size = 0,
           .b_mx_block_size = 0,
@@ -1235,6 +1420,7 @@ TEST_CASE("Origami: select_staggerU unit test", "[origami]") {
 
 TEST_CASE("Origami: select_workgroup_mapping unit test", "[Origami]") {
   for (int gpu_arch : test_architectures) {
+    if (gpu_arch == 1250) continue;  // maps WGM only, see "gfx1250 select_workgroup_mapping maps WGM only"
     DYNAMIC_SECTION("gfx" << gpu_arch << " - select_workgroup_mapping unit test") {
       auto hardware = make_hardware(gpu_arch);
       auto problem  = make_problem(4096, 4096, 8192);
@@ -1746,6 +1932,11 @@ TEST_CASE("Origami: num_cus changes selected config", "[origami]") {
   // Verified to hold on every architecture in test_architectures.
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - CU budget flips ranked winner") {
+      // This assertion is about timestep scaling, not AI tie-breaking. Pin
+      // variance to 0 so a leaked ANALYTICAL_GEMM_HEURISTICS_VARIANCE cannot
+      // re-sort 256x128 vs 192x192 (~2% full-CU latency gap) by intensity.
+      ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
+
       auto       hardware = make_hardware(gpu_arch);
       const auto mi = hardware.get_recommended_matrix_instruction(origami::data_type_t::BFloat16);
 
@@ -1860,4 +2051,81 @@ TEST_CASE("gfx950 pci_chip_id id75a0 vs id75a8", "[hardware]") {
   REQUIRE_FALSE(hw_def.pci_chip_id.has_value());
   REQUIRE(hw_v2.pci_chip_id.has_value());
   REQUIRE(hw_v2.pci_chip_id.value() == 0x75a8);
+}
+
+TEST_CASE("gfx1170 architecture constants are measured values", "[hardware]") {
+  using origami::hardware_t;
+  const auto c      = hardware_t::get_arch_constants(hardware_t::architecture_t::gfx1170);
+  const auto c1201  = hardware_t::get_arch_constants(hardware_t::architecture_t::gfx1201);
+
+  // gfx1170: measured L2 and DRAM read bandwidth, per-WG bandwidth ramp, no MALL, 32 KiB L1.
+  REQUIRE(c.mem1_perf_ratio == 1.5696);
+  REQUIRE(c.mem2_perf_ratio == hardware_t::NO_MALL_AVAILABLE);
+  REQUIRE(c.mem3_perf_ratio == 0.140156);
+  REQUIRE(c.parallel_mi_cu == 2);
+  REQUIRE(c.mem_bw_per_wg_coefficients == std::make_tuple(0.0, 0.26025, 0.0));
+  REQUIRE(c.mem_clock_ratio == 1.5);
+  REQUIRE(c.simds_per_cu == 2);
+  REQUIRE(c.l1_capacity == 32 * 1024);
+  REQUIRE(c.mem1_perf_ratio != c1201.mem1_perf_ratio);
+  REQUIRE(c.mem3_perf_ratio != c1201.mem3_perf_ratio);
+
+  // The hardware object scales the gfx1170 bandwidths by the clock.
+  const auto hw = hardware_t::get_hardware_for_arch(hardware_t::architecture_t::gfx1170,
+                                                    8,                 // N_CU
+                                                    64 * 1024,         // lds_capacity
+                                                    512 * 1024,        // rf_capacity
+                                                    1 * 1024 * 1024,   // L2_capacity
+                                                    3'193'000);        // compute_clock_khz
+  REQUIRE(hw.NUM_XCD == 1);
+  REQUIRE(hw.parallel_mi_cu == 2);
+  REQUIRE(hw.l1_capacity == 32 * 1024);
+  REQUIRE(hw.mem1_perf_ratio * hw.compute_clock_ghz == Catch::Approx(1569.6));
+}
+
+TEST_CASE("gfx1250 WGP count selects the 6-XCD part", "[hardware]") {
+  using origami::hardware_t;
+  const auto arch = hardware_t::architecture_t::gfx1250;
+  const auto c8   = hardware_t::get_arch_constants(arch);
+  for (size_t n_cu : {size_t{256}, size_t{128}, size_t{64}, size_t{32}}) {
+    INFO(n_cu << " WGPs");
+    const auto c = hardware_t::get_arch_constants(arch, std::nullopt, n_cu);
+    REQUIRE(c.mem1_perf_ratio == c8.mem1_perf_ratio);
+    REQUIRE(c.mem3_perf_ratio == c8.mem3_perf_ratio);
+    REQUIRE(c.mem_bw_per_wg_coefficients == c8.mem_bw_per_wg_coefficients);
+  }
+
+  // A 96-WGP DPX partition of the 6-XCD part: 3 XCDs in one L2 domain, measured peaks
+  // (L2 14.75 TB/s, DRAM 8.64 TB/s at a 2.4 GHz engine clock), scaled by the refit's peak ratios.
+  const auto dpx = hardware_t::get_hardware_for_arch(arch, 96, 327680, 512 * 1024, 4 << 20, 2'400'000);
+  REQUIRE(dpx.NUM_XCD == 3);
+  REQUIRE(dpx.num_l2_domains() == 1);
+  REQUIRE(dpx.l2_domain_capacity() == (96ull << 20));
+  REQUIRE(dpx.mem1_perf_ratio * dpx.compute_clock_ghz == Catch::Approx(14750.0 * (41301.81761089743 / 41930.0)));
+  REQUIRE(dpx.mem3_perf_ratio * dpx.compute_clock_ghz == Catch::Approx(8637.0 * (18382.976995668938 / 19725.454545454544)));
+
+  // The whole 6-XCD part has twice the partition's peaks; the 8-XCD part keeps its own.
+  const auto spx = hardware_t::get_hardware_for_arch(arch, 192, 327680, 512 * 1024, 4 << 20, 2'400'000);
+  REQUIRE(spx.NUM_XCD == 6);
+  REQUIRE(spx.num_l2_domains() == 2);
+  REQUIRE(spx.mem3_perf_ratio == Catch::Approx(2.0 * dpx.mem3_perf_ratio));
+  const auto p8 = hardware_t::get_hardware_for_arch(arch, 256, 327680, 512 * 1024, 4 << 20, 2'400'000);
+  REQUIRE(p8.NUM_XCD == 8);
+  REQUIRE(p8.mem1_perf_ratio * p8.compute_clock_ghz == Catch::Approx(41930.0));
+  REQUIRE(p8.mem3_perf_ratio * p8.compute_clock_ghz == Catch::Approx(17130.0));
+}
+
+TEST_CASE("Origami: prediction_result_t score defaults to NaN", "[origami]") {
+  origami::prediction_result_t result{1.5, origami::config_t{}};
+  REQUIRE(result.latency == 1.5);
+  REQUIRE(std::isnan(result.score));
+
+  // The analytical model fills in latency only.
+  const auto hardware = make_hardware(950);
+  const auto problem  = make_problem(2048, 2048, 2048);
+  std::vector<origami::config_t> configs = {make_config(256, 256, 64), make_config(128, 128, 32)};
+  for (const auto& r : origami::rank_configs(problem, hardware, configs)) {
+    REQUIRE(std::isfinite(r.latency));
+    REQUIRE(std::isnan(r.score));
+  }
 }

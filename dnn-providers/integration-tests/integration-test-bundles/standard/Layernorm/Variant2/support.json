@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:LayernormFwd": [
       {
         "cases": [
           "1_3_16_112_112_bfp16_ncdhw_normalized_dim_count1",
@@ -95,12 +95,16 @@
         ],
         "support": {
           "gfx1151": [
+            "linux",
             "windows"
           ],
           "gfx90a": [
             "linux"
           ],
           "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
             "linux"
           ]
         }

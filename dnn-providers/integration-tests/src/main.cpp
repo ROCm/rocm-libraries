@@ -98,7 +98,7 @@ int main(int argc, char** argv) noexcept
     // runs, so per-fixture SKIP_IF_NO_DEVICES is too late. Bail early on a
     // no-GPU runner so ctest reports PASS.
     int deviceCount = 0;
-    auto deviceStatus = hipGetDeviceCount(&deviceCount);
+    const auto deviceStatus = hipGetDeviceCount(&deviceCount);
     if(deviceStatus == hipErrorNoDevice || deviceCount == 0)
     {
         std::cout << "No HIP devices available; skipping " << argv[0] << "\n";
@@ -194,6 +194,13 @@ int main(int argc, char** argv) noexcept
                   "change = zero git diff. Run one at a time: concurrent "
                   "--write-support-claims runs against the same bundle tree race "
                   "on the sidecars and the last writer wins.");
+        parser.add_argument("--benchmark-reference")
+            .default_value(false)
+            .implicit_value(true)
+            .help("Measure each bundle test's reference preparation, CPU/GPU compute or "
+                  "golden-output loading, and expected-output transfers, excluding engine "
+                  "execution and comparison (both still run). Print per-test wall times and "
+                  "reference_benchmark_* properties.");
         parser.add_argument("--benchmark")
             .default_value(false)
             .implicit_value(true)
@@ -235,13 +242,13 @@ int main(int argc, char** argv) noexcept
         {
             engineName = parser.get<std::string>("--test-engine");
         }
-        auto failOnUnsupported = parser.get<bool>("--fail-on-unsupported");
-        auto skipGraphValidation = parser.get<bool>("--skip-graph-validation");
+        const auto failOnUnsupported = parser.get<bool>("--fail-on-unsupported");
+        const auto skipGraphValidation = parser.get<bool>("--skip-graph-validation");
 
         std::optional<std::filesystem::path> configPath;
         if(parser.is_used("--test-config"))
         {
-            auto configPathArg = parser.get<std::string>("--test-config");
+            const auto configPathArg = parser.get<std::string>("--test-config");
             try
             {
                 configPath = std::filesystem::canonical(configPathArg);
@@ -278,7 +285,7 @@ int main(int argc, char** argv) noexcept
 
         // Bundles are on by default; --no-bundles is the explicit opt-out.
         // HIPDNN_TEST_ALLOW_BUNDLES (handled in TestConfig) overrides.
-        auto allowBundles = !parser.get<bool>("--no-bundles");
+        const auto allowBundles = !parser.get<bool>("--no-bundles");
 
         std::optional<std::filesystem::path> goldenDataDir;
         if(parser.is_used("--golden-data-dir"))
@@ -342,7 +349,7 @@ int main(int argc, char** argv) noexcept
         if(parser.is_used("--test-article"))
         {
             // Validate and canonicalize article path (resolves relative paths)
-            auto articlePathArg = parser.get<std::string>("--test-article");
+            const auto articlePathArg = parser.get<std::string>("--test-article");
             try
             {
                 articlePath = std::filesystem::canonical(articlePathArg);
@@ -367,7 +374,7 @@ int main(int argc, char** argv) noexcept
         // Enable support matrix generation if requested
         if(parser.is_used("--generate-support-matrix"))
         {
-            auto outputFile = parser.get<std::string>("--generate-support-matrix");
+            const auto outputFile = parser.get<std::string>("--generate-support-matrix");
             hipdnn_integration_tests::SupportMatrixCollector::get().setEnabled(true);
             hipdnn_integration_tests::SupportMatrixCollector::get().setOutputPath(outputFile);
         }
@@ -466,10 +473,28 @@ int main(int argc, char** argv) noexcept
         opts.writeSupportClaims = writeSupportClaims;
         opts.benchmark = benchmark.settings;
         opts.graphCapture = graphCapture.settings;
+        opts.benchmarkReference = parser.get<bool>("--benchmark-reference");
         opts.enforceSupportClaims
             = claimMode.mode == hipdnn_integration_tests::bundle::ClaimMode::ENFORCE;
 
         hipdnn_integration_tests::TestConfig::initialize(std::move(opts));
+
+        // Checked against the initialized config: HIPDNN_TEST_ALLOW_BUNDLES can override
+        // --no-bundles either way, and only initialize() settles which one wins.
+        const auto& initializedConfig = hipdnn_integration_tests::TestConfig::get();
+        hipdnn_integration_tests::ReferenceBenchmarkRequest referenceRequest;
+        referenceRequest.enabled = initializedConfig.benchmarkReference();
+        referenceRequest.skipGraphValidation = initializedConfig.skipGraphValidation();
+        referenceRequest.captureBundles = initializedConfig.hasCaptureDir();
+        referenceRequest.writeSupportClaims = initializedConfig.writeSupportClaims();
+        referenceRequest.bundlesDisabled = !initializedConfig.allowBundles();
+        const auto referenceError
+            = hipdnn_integration_tests::validateReferenceBenchmark(referenceRequest);
+        if(referenceError.has_value())
+        {
+            std::cerr << "Error: " << *referenceError << '\n';
+            return 1;
+        }
 
         // Reconstruct argc/argv for GTest from remaining (unknown) args.
         // argv[0] (program name) must be first — GTest requires it.
@@ -501,6 +526,10 @@ int main(int argc, char** argv) noexcept
         // iteration too.
         listeners.Append(new hipdnn_integration_tests::bundle::VerifierTallyIterationReset);
         listeners.Append(new hipdnn_integration_tests::CaptureTallyIterationReset);
+        if(initializedConfig.benchmarkReference())
+        {
+            listeners.Append(new hipdnn_integration_tests::ReferenceBenchmarkSummary);
+        }
 
         // Create shared handle (triggers engine loading). The guards below own
         // teardown for every exit path from here on, including the outer catch,
@@ -614,7 +643,8 @@ int main(int argc, char** argv) noexcept
 
         if(hipdnn_integration_tests::TestConfig::get().writeSupportClaims())
         {
-            auto& observationLog = hipdnn_integration_tests::bundle::SupportObservationLog::get();
+            const auto& observationLog
+                = hipdnn_integration_tests::bundle::SupportObservationLog::get();
 
             // Named field assignment, not designated initializers: this is C++17.
             hipdnn_integration_tests::bundle::AuthoringRunSummary runSummary;

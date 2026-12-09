@@ -214,11 +214,20 @@ from kernels.common.attention_dense_spec import (
     check_dense_scale,
     check_dense_spec_preflight,
     partial_tile_reason,
+    validate_dense_launch,
 )
 
 # C-output lane maps: IDENTICAL between the 32x32x8 (gfx942) and 32x32x16 (gfx950)
 # atoms (mfma_atom_catalog.md), so the softmax reductions + epilogue port verbatim.
 from kernels.gfx942.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
+from kernels.common._attention_dense_paged import (
+    declare_paged_params,
+    paged_cache_bytes,
+    paged_kv_row,
+    paged_launch_args,
+    paged_seq_setup,
+    paged_wave_row_base,
+)
 from kernels.common.attention_dense_kv_split import (
     SEGMENT_PARAMS,
     allocate_segment_workspace,
@@ -231,7 +240,6 @@ from kernels.common.attention_dense_kv_split import (
 from kernels.common._lse_store import (
     dense_row_has_key,
     lse_store,
-    validate_dense_lse,
     zero_keyless_row,
 )
 
@@ -517,32 +525,18 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         )
 
     def __post_init__(self) -> None:
+        # The base refuses every non-bool flag of this class too.
         super().__post_init__()
-        if type(self.emit_lse) is not bool:
-            raise ValueError(
-                f"emit_lse must be a bool, got {type(self.emit_lse).__name__}"
-            )
-        # Reject, never coerce: bool("false") is True, so a truthiness read would
-        # silently build the CFVST kernel the caller asked to turn off.
-        if self.use_cfvst is not None and type(self.use_cfvst) is not bool:
-            raise ValueError(
-                f"use_cfvst must be None or a bool, got {type(self.use_cfvst).__name__}"
-            )
         if type(self.lds_num_buffers) is not int:
             raise ValueError(
                 "lds_num_buffers must be an int, got "
                 f"{type(self.lds_num_buffers).__name__}"
             )
-        if type(self.v_reg_prefetch) is not bool:
-            raise ValueError(
-                "v_reg_prefetch must be a bool, got "
-                f"{type(self.v_reg_prefetch).__name__}"
-            )
 
     def resolved_use_cfvst(self) -> bool:
         """Resolved conflict-free-V decision (``None`` -> :func:`default_use_cfvst`)."""
         if self.use_cfvst is None:
-            return default_use_cfvst(self.head_size, self.dtype)
+            return default_use_cfvst(self.head_size, self.dtype, self.paged)
         return bool(self.use_cfvst)
 
     def resolved_v_row_pad(self) -> int:
@@ -551,7 +545,7 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         Read by both the builder's ``V_lds`` alloc and the :func:`_lds_bytes` budget, so
         the two cannot drift."""
         if self.v_row_pad is None:
-            return _v_row_pad(self.head_size, self.dtype, self.block_n)
+            return _v_row_pad(self.head_size, self.dtype, self.block_n, self.paged)
         return int(self.v_row_pad)
 
     def resolved_use_v_swizzle(self) -> bool:
@@ -562,7 +556,7 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         if not self.resolved_use_cfvst():
             return False
         if self.use_v_swizzle is None:
-            return _use_v_swizzle(self.head_size, self.dtype)
+            return _use_v_swizzle(self.head_size, self.dtype, self.paged)
         return bool(self.use_v_swizzle)
 
     def resolved_use_exp2_fast(self) -> bool:
@@ -597,9 +591,11 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         block, the window and the runtime trip count, and the epilogue zeroes the rows
         that see no key from the runtime ``seqlen_kv``, so a window needs no
         window-specific per-shape guard ahead of the cache lookup.
-        ``ragged``/``varlen``/``paged`` never reach the builder
-        (:func:`supports_attention_dense` rejects them) but stay in the predicate,
-        identical to the gfx950 twin, so a later admit lands already excluded.
+        ``paged`` takes the baked path, as on the gfx950 twin: the K/V buffer bound
+        is the whole page cache, baked from ``num_kv_blocks``. ``ragged``/``varlen``
+        never reach the builder (:func:`supports_attention_dense` rejects them) but
+        stay in the predicate, identical to the gfx950 twin, so a later admit lands
+        already excluded.
 
         Every other knob that forks the body -- :func:`default_use_exp2_fast`
         included -- is a function of compile-time config only, never of the problem
@@ -749,14 +745,15 @@ def _tuning_name_tags(spec: "Gfx942AttentionDenseSpec") -> str:
     if spec.lds_row_pad != _DEFAULT_LDS_ROW_PAD:
         parts.append(f"krowpad{spec.lds_row_pad}")
     vp = spec.resolved_v_row_pad()
-    if vp != _v_row_pad(spec.head_size, spec.dtype, spec.block_n):
+    if vp != _v_row_pad(spec.head_size, spec.dtype, spec.block_n, spec.paged):
         parts.append(f"vrowpad{vp}")
     cfvst = spec.resolved_use_cfvst()
-    if cfvst != default_use_cfvst(spec.head_size, spec.dtype):
+    if cfvst != default_use_cfvst(spec.head_size, spec.dtype, spec.paged):
         parts.append("cfvst1" if cfvst else "cfvst0")
     swz = spec.resolved_use_v_swizzle()
     if swz != (
-        spec.resolved_use_cfvst() and default_use_cfvst(spec.head_size, spec.dtype)
+        spec.resolved_use_cfvst()
+        and default_use_cfvst(spec.head_size, spec.dtype, spec.paged)
     ):
         parts.append("vswz1" if swz else "vswz0")
     e2f = spec.resolved_use_exp2_fast()
@@ -865,7 +862,7 @@ def default_use_exp2_fast(head_size: int, dtype: str, persistent: bool) -> bool:
     return True
 
 
-def default_use_cfvst(head_size: int, dtype: str) -> bool:
+def default_use_cfvst(head_size: int, dtype: str, paged: bool = False) -> bool:
     """Whether to feed V through the P1 conflict-free perm_b32 store-path transpose.
 
     D128 only (both dtypes). Measured on gfx942:
@@ -877,9 +874,12 @@ def default_use_cfvst(head_size: int, dtype: str) -> bool:
         LLVM 23), and replaces the naive path's 128 element-wise ds_read_u16 per tile
         with 32 ds_read_b64, as on fp16.
     Gate on rows-per-DMA == 1 (D128) so the LDS budget and the body agree.
+    Never for paged K/V: the cfvst V loads are per thread across the whole tile, so
+    they would need their own block-table lookups; paged V takes the async DMA path,
+    with the same per-wave page lookup as K.
     """
     del dtype  # both 2-byte dtypes take the same transposed-V path
-    return _rows_per_instr(head_size) == 1
+    return _rows_per_instr(head_size) == 1 and not paged
 
 
 def _pack_p_bf16(b: IRBuilder, elems):
@@ -952,13 +952,13 @@ def _v_swizzle_width(block_n: int) -> int:
     return max(64, 1 << (block_n - 1).bit_length())
 
 
-def _use_v_swizzle(head_size: int, dtype: str) -> bool:
-    """Policy for the V^T bank-conflict swizzle: rides the :func:`default_use_cfvst`
-    gate, since only the transposed-V (D128) store has a V_lds to swizzle."""
-    return default_use_cfvst(head_size, dtype)
+def _use_v_swizzle(head_size: int, dtype: str, paged: bool) -> bool:
+    """Policy for the V^T bank-conflict swizzle: rides the :func:`default_use_cfvst` gate,
+    since only the transposed-V (D128) store has a V_lds to swizzle."""
+    return default_use_cfvst(head_size, dtype, paged)
 
 
-def _v_row_pad(head_size: int, dtype: str, block_n: int) -> int:
+def _v_row_pad(head_size: int, dtype: str, block_n: int, paged: bool) -> int:
     """V^T row (token-axis) pad, in elements, on the cfvst path (D128); 8 (no
     swizzle, original layout) everywhere else. On the cfvst path the row is widened to
     :func:`_v_swizzle_width` so the XOR swizzle (``col' = key ^ ((dim & (V_LDROW//4-1))
@@ -971,7 +971,7 @@ def _v_row_pad(head_size: int, dtype: str, block_n: int) -> int:
     separate, independently-sweepable decision (:meth:`resolved_use_v_swizzle`), so the
     pad value and the swizzle no longer silently toggle each other.
     """
-    if not default_use_cfvst(head_size, dtype):
+    if not default_use_cfvst(head_size, dtype, paged):
         return 8
     return _v_swizzle_width(block_n) - block_n
 
@@ -984,7 +984,7 @@ def _tuned_waves_per_eu(head_size: int, dtype: str) -> int:
     215 VGPR down to ~117 (0 spill). D64's LDS is only 16 KB (allows 4 WGs), so the
     smaller per-wave budget lets a SECOND WG co-reside (2 WG/CU), and the bf16 ``.1k``
     schedule is serialized enough at wpe=2 that its HBM latency is EXPOSED -- the
-    extra resident WG hides it. Measured on MI300X it is a large win at S512 and S8192
+    extra resident WG hides it. Measured on gfx942 it is a large win at S512 and S8192
     and neutral at S256 and S2048, so there is no seqlen gate.
 
     Why not the other configs (all measured, all kept at 2):
@@ -1157,6 +1157,16 @@ def supports_attention_dense(
             "gfx942 attention_dense: causal_bottom_right is not supported with "
             "sliding_window>0"
         )
+    # fp8 KV dequant is a gfx950-only loader, so the field lives on the gfx950
+    # spec and a gfx942 spec has none. getattr, not attribute access: this
+    # validator is also handed foreign specs, and one carrying fp8 must be
+    # refused rather than emit a bf16-identical kernel under an fp8 name.
+    kv_storage_dtype = getattr(spec, "kv_storage_dtype", None)
+    if kv_storage_dtype is not None:
+        return False, (
+            "gfx942 attention_dense: fp8 KV storage is gfx950-only "
+            f"(got kv_storage_dtype={kv_storage_dtype!r})"
+        )
     try:
         spec = _as_gfx942_spec(spec)
     except TypeError as exc:
@@ -1261,7 +1271,14 @@ def supports_attention_dense(
     # packed async-DMA layout the naive path relies on. Turning cfvst OFF is always
     # legal (it is the naive path), so only the ON direction is gated. See
     # default_use_cfvst.
-    if spec.resolved_use_cfvst() and not default_use_cfvst(spec.head_size, spec.dtype):
+    if spec.resolved_use_cfvst() and not default_use_cfvst(
+        spec.head_size, spec.dtype, spec.paged
+    ):
+        if spec.paged:
+            return False, (
+                "use_cfvst=True is rejected with paged K/V: the conflict-free-V "
+                "loader has no block-table lookup -- see default_use_cfvst"
+            )
         return False, (
             f"use_cfvst=True is rejected at D{spec.head_size}/{spec.dtype}: "
             f"the conflict-free-V store is measured-negative there (D64 is VGPR-bound "
@@ -1553,6 +1570,9 @@ def _build_attention_dense_single_buffer(
         sinks = b.param(
             "sink_ptr", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
         )
+    block_tables = kv_lens = bt_stride = None
+    if spec.paged:
+        block_tables, kv_lens, bt_stride = declare_paged_params(b)
 
     # The baked branch emits each stride constant in place, at its use: the IR
     # builder is side-effecting, so sharing one const node would renumber every SSA
@@ -1703,6 +1723,10 @@ def _build_attention_dense_single_buffer(
         kv_bytes = b.mul(b.mul(b.mul(batch_p, seqlen_kv_p), hkv_p), b.const_i32(D * 2))
         k_rsrc = b.buffer_rsrc(k, kv_bytes)
         v_rsrc = b.buffer_rsrc(v, kv_bytes)
+    elif spec.paged:
+        # One num_records node per rsrc, as in the baked branch below.
+        k_rsrc = b.buffer_rsrc(k, b.const_i32(paged_cache_bytes(spec)))
+        v_rsrc = b.buffer_rsrc(v, b.const_i32(paged_cache_bytes(spec)))
     else:
         k_rsrc = b.buffer_rsrc(k, b.const_i32(B * Skv * _kv_elem_bytes))
         v_rsrc = b.buffer_rsrc(v, b.const_i32(B * Skv * _kv_elem_bytes))
@@ -1850,13 +1874,20 @@ def _build_attention_dense_single_buffer(
             ),
             b.mul(hq, b.const_i32(D)),
         )
-        k_base = b.add(
-            b.mul(
-                b.mul(bt, seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv)),
-                _stride_k(),
-            ),
-            b.mul(hkv, b.const_i32(D)),
-        )
+        if spec.paged:
+            # The block table places the sequence's keys; no batch term.
+            k_base = b.mul(hkv, b.const_i32(D))
+            _pg_seq_base, _pg_n_pages = paged_seq_setup(
+                b, bt, kv_lens, bt_stride, spec.block_size
+            )
+        else:
+            k_base = b.add(
+                b.mul(
+                    b.mul(bt, seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv)),
+                    _stride_k(),
+                ),
+                b.mul(hkv, b.const_i32(D)),
+            )
 
         # Q packs (QK B-operand), loaded unscaled. qk_scale = softmax_scale *
         # log2(e) is applied to the fp32 MFMA scores in do_qk instead: rounding
@@ -1878,6 +1909,17 @@ def _build_attention_dense_single_buffer(
                 if kbuf is not None
                 else None
             )
+            if spec.paged:
+                # A wave's rows of the tile sit in one page (spec paged
+                # validation): one block-table lookup per wave.
+                _wphys_base = paged_wave_row_base(
+                    b,
+                    block_tables,
+                    _pg_seq_base,
+                    _pg_n_pages,
+                    b.add(tile_key0, b.mul(wave, b.const_i32(ROWS_PER_WAVE))),
+                    spec.block_size,
+                )
             if ROWS_PER_INSTR == 1:
                 for r in range(ROWS_PER_WAVE):
                     row = b.add(b.mul(wave, b.const_i32(ROWS_PER_WAVE)), b.const_i32(r))
@@ -1887,7 +1929,11 @@ def _build_attention_dense_single_buffer(
                     row_base = b.smem_ptr_add(lds_base, row_lds_off)
                     gkey = b.add(tile_key0, row)
                     gcol = b.mul(lane, b.const_i32(2))
-                    voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), gcol)
+                    if spec.paged:
+                        kv_row = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
+                    else:
+                        kv_row = gkey
+                    voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
                     b.async_buffer_load_lds_addr(
                         rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
                     )
@@ -1922,6 +1968,8 @@ def _build_attention_dense_single_buffer(
                         )
                     row_base = b.smem_ptr_add(lds_base, row_lds_off)
                     gkey = b.add(b.add(tile_key0, row0), sub_row)
+                    if spec.paged:
+                        gkey = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
                     voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
                     b.async_buffer_load_lds_addr(
                         rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
@@ -2317,7 +2365,7 @@ def _build_attention_dense_single_buffer(
                     trips,
                     b.const_i32(1),
                     [(f"wm{tag}", m_i), (f"wl{tag}", l_i)]
-                    + [(f"wo{dt}_{tag}", o_acc[dt]) for dt in range(D_TILES)],
+                    + [(f"wo{dt}_t{tag}", o_acc[dt]) for dt in range(D_TILES)],
                     iv_name=f"ws{tag}",
                 )
                 with sk as (_iv, sc):
@@ -2796,7 +2844,9 @@ def attention_dense_signature(spec: AttentionDenseSpec):
     ``spec.runtime_kernarg_fields`` entry: the shape (batch, seqlen_q, seqlen_kv,
     num_query_heads, num_kv_heads), then on the persistent grid a magic/shift pair
     per work-decode divisor. Then a ``sink_ptr`` ([Hq], q dtype) when
-    ``spec.use_sinks`` and an f32 ``lse_ptr`` when ``spec.emit_lse``, in that order.
+    ``spec.use_sinks``, ``block_tables``/``kv_lens`` (i32 pointers) and
+    ``block_table_stride`` (i32) when ``spec.paged``, and an f32 ``lse_ptr`` when
+    ``spec.emit_lse``, in that order.
 
     THE single definition of this kernel's ABI -- the builder and the benchmark both
     call it rather than re-deriving the parameter list, so a reordering cannot drift
@@ -2824,6 +2874,12 @@ def attention_dense_signature(spec: AttentionDenseSpec):
     if spec.use_sinks:
         # Mirrors the sink_ptr param declared after the runtime kernarg fields.
         sig = sig.ptr("sink_ptr", spec.dtype)
+    if spec.paged:
+        sig = (
+            sig.ptr("block_tables", "i32")
+            .ptr("kv_lens", "i32")
+            .scalar("block_table_stride", "i32")
+        )
     if _as_gfx942_spec(spec).emit_lse:
         sig = sig.ptr("lse_ptr", "f32")
     if _as_gfx942_spec(spec).kv_segments > 1:
@@ -2861,15 +2917,25 @@ def run_attention_dense_torch(
     cu_seqlens_kv=None,
     sinks=None,
     lse=None,
+    block_tables=None,
+    kv_lens=None,
+    validate_paged: bool = True,
 ):
     """High-level framework entry: compile (cached) + launch the gfx942 dense prefill
-    kernel on torch tensors. ``q``/``out`` are ``[B, S, Hq, D]`` and ``k``/``v`` are
+    kernel on caller-owned device arrays: torch tensors or
+    :class:`rocke.runtime.device_array.DeviceArray`, anything
+    :func:`~rocke.runtime.device_array.array_info` describes (scratch, when the spec
+    needs it, is allocated of the same kind as ``q``). ``q``/``out`` are
+    ``[B, S, Hq, D]`` and ``k``/``v`` are
     ``[B, Skv, Hkv, D]``, dense contiguous; ``scale`` is the softmax scale (1/sqrt(D)),
     in ``[2**-64, 2**4]``: :func:`check_dense_scale` raises for any other.
     ``sinks`` is the per-query-head sink logit ``[Hq]`` in q's dtype, required iff
-    ``spec.use_sinks``.
-    Returns ``out``. torch is imported lazily by the launcher, so this module stays
-    torch-free at import time. Serves both the default and the P4 persistent grid
+    ``spec.use_sinks``. With ``spec.paged``, ``k``/``v`` are the page caches
+    ``[num_kv_blocks, block_size, Hkv, D]`` and ``block_tables`` ([B, max_pages] i32)
+    / ``kv_lens`` ([B] i32) are required; ``validate_paged=False`` skips the host check
+    of their contents (a device->host sync), see
+    :func:`kernels.common._attention_dense_paged.validate_paged_launch`.
+    Returns ``out``. Serves both the default and the P4 persistent grid
     (``spec.persistent``) -- ``attention_dense_grid`` picks the right launch shape.
 
     Mirrors ``kernels.gfx950.attention_dense.run_attention_dense_torch`` and keys
@@ -2884,7 +2950,7 @@ def run_attention_dense_torch(
     ABI has no ``cu_seqlens`` args (:func:`attention_dense_signature`); passing
     ``cu_seqlens_*`` is a caller error rather than a silently-ignored argument.
 
-    ``spec.emit_lse=True`` requires a caller-owned contiguous FP32 ``lse`` tensor
+    ``spec.emit_lse=True`` requires a caller-owned contiguous FP32 ``lse`` array
     [B, Hq, Sq, 1] on the same GPU, separate from every input and output. The kernel
     writes the natural-log softmax normalizer while still returning ``out``. Rows
     with no allowed key (a sliding window past the end of the keys) write O=0 and
@@ -2900,22 +2966,18 @@ def run_attention_dense_torch(
             "cu_seqlens_* provided but gfx942 attention_dense is dense-only (varlen "
             "is rejected by supports_attention_dense); the ABI has no cu_seqlens args"
         )
-    if not spec.use_sinks and sinks is not None:
-        raise ValueError("sinks provided but spec.use_sinks is False")
-    if spec.use_sinks:
-        if sinks is None:
-            raise ValueError("spec.use_sinks=True requires sinks that are not None")
-        if sinks.shape != (spec.num_query_heads,):
-            raise ValueError(
-                f"sinks must have shape ({spec.num_query_heads},), got {tuple(sinks.shape)}"
-            )
-        if sinks.dtype != q.dtype:
-            raise ValueError(f"sinks dtype {sinks.dtype} must match q dtype {q.dtype}")
-        if not sinks.is_contiguous():
-            raise ValueError("sinks must be contiguous")
-        if not sinks.is_cuda:
-            raise ValueError("sinks must be a CUDA tensor")
-    validate_dense_lse(spec, q, k, v, out, lse, sinks=sinks)
+    validate_dense_launch(
+        spec,
+        q=q,
+        k=k,
+        v=v,
+        out=out,
+        lse=lse,
+        block_tables=block_tables,
+        kv_lens=kv_lens,
+        sinks=sinks,
+        validate_paged=validate_paged,
+    )
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime import KernelLauncher, LaunchConfig
 
@@ -2942,10 +3004,12 @@ def run_attention_dense_torch(
     vals.update(attention_dense_runtime_args(spec))
     if spec.use_sinks:
         vals["sink_ptr"] = sinks
+    if spec.paged:
+        vals.update(paged_launch_args(block_tables, kv_lens))
     if spec.emit_lse:
         vals["lse_ptr"] = lse
     if spec.kv_segments > 1:
-        workspace = allocate_segment_workspace(spec, q.device)
+        workspace = allocate_segment_workspace(spec, like=q)
         vals.update(workspace)
     launcher(
         vals,

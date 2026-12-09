@@ -26,12 +26,22 @@
 
 #pragma once
 
+#include <string>
+
 #include <hip/hip_runtime_api.h>
 
 #include "hiptensor/hiptensor_types.hpp"
 
 namespace hiptensor
 {
+    // HIP keeps the error of a failed call until hipGetLastError() reads it, and CK checks
+    // hipGetLastError() after every kernel launch and throws on any error. Call this after
+    // handling a failed HIP call so a later, unrelated launch does not report it again.
+    inline void clearHipError()
+    {
+        (void)hipGetLastError();
+    }
+
     class HipDevice
     {
     public:
@@ -54,6 +64,7 @@ namespace hiptensor
             GFX1200          = 0x1200,
             GFX1201          = 0x1201,
             GFX1250          = 0x1250,
+            GFX1251          = 0x1251,
             UNSUPPORTED_ARCH = 0x0,
         };
 
@@ -64,11 +75,23 @@ namespace hiptensor
             UNSUPPORTED_WARP_SIZE = 0u,
         };
 
+        // Does not query HIP; the object reports an unsupported device until initialize() succeeds.
         HipDevice();
         ~HipDevice() = default;
 
+        // Queries the properties of the given device. Leaves the object unchanged on failure.
+        hipError_t initialize(hipDevice_t deviceId);
+
+        hipDeviceProp_t const& getProperties() const;
+
         hipDevice_t  getDeviceId() const;
         hipGcnArch_t getGcnArch() const;
+
+        // Full architecture name of the device, with its target features
+        // (e.g. "gfx942:sramecc+:xnack-"). Empty until initialize() succeeds.
+        std::string getArchName() const;
+
+        int getCuCount() const;
 
         int warpSize() const;
 

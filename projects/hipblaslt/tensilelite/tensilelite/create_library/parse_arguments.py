@@ -44,6 +44,7 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
     """
 
     argParser = ArgumentParser(
+        prog="tensilelite create-library",
         description="TensileCreateLibrary generates libraries and code object files "
         "for a set of supplied logic files.",
     )
@@ -99,13 +100,6 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         dest="Experimental",
         action="store_true",
         help="Include logic files in directories named 'Experimental'.",
-    )
-    argParser.add_argument(
-        "--enable-gemm-a2a-fusion",
-        dest="EnableGemmA2AFusion",
-        action="store_true",
-        default=False,
-        help="Include logic whose ProblemType enables fused GEMM + all-to-all.",
     )
     argParser.add_argument(
         "--no-enumerate", action="store_true", help="Do not run rocm_agent_enumerator."
@@ -220,7 +214,7 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         "in StreamK hybrid-assignment kernels"
     )
 
-    args = argParser.parse_args()
+    args = argParser.parse_args(input)
 
     arguments = {}
     arguments["RuntimeLanguage"] = args.RuntimeLanguage
@@ -250,7 +244,6 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
     arguments["LogicFilter"] = args.LogicFilter
     arguments["OutputPath"] = args.OutputPath
     arguments["Experimental"] = args.Experimental
-    arguments["EnableGemmA2AFusion"] = args.EnableGemmA2AFusion
     arguments["GenSolTable"] = args.GenSolTable
 
     return arguments

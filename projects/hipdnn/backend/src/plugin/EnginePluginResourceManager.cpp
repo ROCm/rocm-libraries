@@ -50,18 +50,8 @@ std::mutex gEngineMutex;
 PluginLoadingConfig gEngineConfig;
 std::weak_ptr<EnginePluginManager> gEngineWeakPtr;
 std::shared_ptr<EnginePluginManager> gEnginePersistentPtr;
+// Set at process exit by the handlers PluginResourceManagerBase registers after each plugin load
 std::atomic<bool> gEngineShutdownFlag{false};
-
-// Register atexit handler to set shutdown flag
-struct EnginePluginShutdownRegistrar
-{
-    EnginePluginShutdownRegistrar()
-    {
-        std::atexit([]() { gEngineShutdownFlag.store(true, std::memory_order_release); });
-    }
-};
-
-EnginePluginShutdownRegistrar gEngineShutdownRegistrar;
 
 /// Missing override flag means false; other descriptor errors propagate.
 bool readIsOverrideShapeEnabled(const GraphDescriptor& graphDesc)
@@ -207,9 +197,9 @@ const std::vector<EngineInfo>& EnginePluginResourceManager::buildEngineIndex() c
     const auto& plugins = _pm->getPlugins();
     for(const auto& plugin : plugins)
     {
-        auto pluginVersion = std::string(plugin->version());
-        auto pluginType = std::string(::toString(plugin->type()));
-        auto pluginName = std::string(plugin->name());
+        const auto pluginVersion = std::string(plugin->version());
+        const auto pluginType = std::string(::toString(plugin->type()));
+        const auto pluginName = std::string(plugin->name());
 
         // The accepted set omits engines dropped at load time, so they reach
         // neither the enumeration nor the reverse index.
@@ -235,10 +225,12 @@ const std::vector<EngineInfo>& EnginePluginResourceManager::buildEngineIndex() c
                < std::tie(b.engineName, b.engineId, b.pluginName);
     });
 
-    // Built from the sorted vector, so it agrees with the enumeration. Admission
-    // ties each declared name to its own hash, so declared names cannot collide
-    // here; an unnamed engine is keyed by a rendering of its ID, which is unique
-    // for the same reason.
+    // Built from the sorted vector, so it agrees with the enumeration. Every
+    // resolved name reads back as its own engine's ID through
+    // engineNameOrIdToId(): admission ties each declared name to its own hash,
+    // resolveEngineName() replaces a declared name that reads as another ID, and
+    // a registry name or hexadecimal rendering stands for the ID it came from.
+    // IDs are unique, so names cannot collide here.
     auto& idsByName = _cachedEngineIdsByName.emplace();
     idsByName.reserve(infos.size());
     for(const auto& info : infos)
@@ -266,6 +258,27 @@ std::string EnginePluginResourceManager::resolveEngineName(
 
     if(entryPointName.has_value())
     {
+        // Admission ties every declared name to its own hash, so a name reads
+        // back through engineNameOrIdToId() as engineId unless it parses as an
+        // engine ID. Such a name addresses the ID it spells, not this engine.
+        const int64_t nameReadsAs
+            = hipdnn_data_sdk::utilities::detail::parseEngineNumericId(*entryPointName).has_value()
+                  ? hipdnn_data_sdk::utilities::engineNameOrIdToId(*entryPointName)
+                  : engineId;
+        if(nameReadsAs != engineId)
+        {
+            const std::string fallbackName = hipdnn_data_sdk::utilities::engineNameOrHex(engineId);
+            HIPDNN_BACKEND_LOG_WARN(
+                "Plugin '{}' names engine {} '{}' through hipdnnEnginePluginGetEngineName, but "
+                "that name reads as engine ID {}, so it cannot address this engine; using '{}'",
+                pluginName,
+                hipdnn_data_sdk::utilities::formatEngineIdHex(engineId),
+                *entryPointName,
+                hipdnn_data_sdk::utilities::formatEngineIdHex(nameReadsAs),
+                fallbackName);
+            return fallbackName;
+        }
+
         // The entry point is authoritative; a disagreement is a plugin defect
         // worth reporting, not worth failing over.
         if(detailsName.has_value() && !detailsName->empty() && *detailsName != *entryPointName)
@@ -280,7 +293,8 @@ std::string EnginePluginResourceManager::resolveEngineName(
                 *entryPointName);
         }
 
-        // Admission already established that this name hashes to engineId.
+        // Admission established that this name hashes to engineId, and the check
+        // above that it reads back as engineId.
         return *entryPointName;
     }
 
@@ -305,7 +319,7 @@ std::string EnginePluginResourceManager::resolveEngineName(
 
 std::shared_ptr<EnginePluginResourceManager> EnginePluginResourceManager::create()
 {
-    auto pm = getOrCreatePluginManager();
+    const auto pm = getOrCreatePluginManager();
     return std::make_shared<EnginePluginResourceManager>(pm);
 }
 
@@ -317,8 +331,16 @@ EnginePluginResourceManager::EnginePluginResourceManager()
 EnginePluginResourceManager::EnginePluginResourceManager(std::shared_ptr<EnginePluginManager> pm)
     : PluginResourceManagerBase(std::move(pm))
 {
+    // During process exit getOrCreatePluginManager() returns null; the resource manager then
+    // holds no plugins.
+    if(!_pm)
+    {
+        return;
+    }
+
     // Helper to safely destroy a handle during error cleanup, logging any failures
-    auto safeDestroyHandle = [](const EnginePlugin* plugin, hipdnnEnginePluginHandle_t handle) {
+    const auto safeDestroyHandle = [](const EnginePlugin* plugin,
+                                      hipdnnEnginePluginHandle_t handle) {
         try
         {
             plugin->destroyHandle(handle);
@@ -386,7 +408,8 @@ EnginePluginResourceManager::EnginePluginResourceManager(std::shared_ptr<EngineP
 EnginePluginResourceManager::~EnginePluginResourceManager()
 {
     // Lambda to safely destroy a handle, catching all errors
-    auto safeDestroyHandle = [](const EnginePlugin* plugin, hipdnnEnginePluginHandle_t handle) {
+    const auto safeDestroyHandle = [](const EnginePlugin* plugin,
+                                      hipdnnEnginePluginHandle_t handle) {
         try
         {
             plugin->destroyHandle(handle);
@@ -477,23 +500,14 @@ std::vector<int64_t> EnginePluginResourceManager::queryApplicableEngineIds(
         ownerHandle = ownerIt->second;
     }
 
-    auto serializedGraphData = graphDesc->getSerializedGraph();
+    const auto serializedGraphData = graphDesc->getSerializedGraph();
 
     // Applicability filter: all graphs require the baseline engine plugin API,
     // and graphs that opt in to overridable tensor shapes require the extended
     // override-execute SDK surface. Older explicit API versions are skipped.
     const bool isOverrideShapeEnabled = readIsOverrideShapeEnabled(*graphDesc);
-    const bool isRuntimePBV = graphDesc->isRuntimePassByValueEnabled();
-    const bool isRaggedTensorEnabled = graphDesc->hasRaggedTensors();
-    const bool hasNonDefaultTensorAlignment = graphDesc->hasNonDefaultTensorAlignment();
-    const bool isRaggedOffsetMultiplier = graphDesc->hasRaggedOffsetMultiplier();
-
-    const auto& requiredVersion
-        = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(isOverrideShapeEnabled,
-                                                                  isRuntimePBV,
-                                                                  isRaggedTensorEnabled,
-                                                                  hasNonDefaultTensorAlignment,
-                                                                  isRaggedOffsetMultiplier);
+    const auto& requiredVersion = graphDesc->requiredEngineApiVersion(
+        isOverrideShapeEnabled, graphDesc->isRuntimePassByValueEnabled());
 
     std::vector<int64_t> engineIds;
 
@@ -560,23 +574,19 @@ std::vector<int64_t> EnginePluginResourceManager::queryApplicableEngineIds(
 
         for(const auto& id : ids)
         {
+            // A plugin is never told which of its engines admission dropped, or
+            // kept for the plugin that declared them first, so it keeps offering
+            // them; skipping beats failing the whole graph.
             const auto handleIt = _engineIdToHandle.find(id);
-            if(handleIt == _engineIdToHandle.end())
+            const bool isOwned = handleIt != _engineIdToHandle.end();
+            if(!isOwned || handleIt->second != handle)
             {
-                // A plugin is never told which of its engines were dropped, so it
-                // keeps offering them; skipping beats failing the whole graph.
-                HIPDNN_BACKEND_LOG_INFO(
-                    "Skipping engine {} offered by plugin '{}': it was dropped at load time",
-                    hipdnn_data_sdk::utilities::formatEngineIdHex(id),
-                    plugin->cachedName());
+                HIPDNN_BACKEND_LOG_INFO("Skipping engine {} offered by plugin '{}': {}",
+                                        hipdnn_data_sdk::utilities::formatEngineIdHex(id),
+                                        plugin->cachedName(),
+                                        isOwned ? "another plugin owns it"
+                                                : "no loaded plugin owns it");
                 continue;
-            }
-
-            if(handleIt->second != handle)
-            {
-                throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR,
-                                      "Engine ID " + std::to_string(id)
-                                          + " is already associated with a different plugin");
             }
 
             engineIds.push_back(id);
@@ -598,14 +608,14 @@ void EnginePluginResourceManager::getEngineDetails(int64_t engineId,
     THROW_IF_NULL(graphDesc, HIPDNN_STATUS_INTERNAL_ERROR, "Graph descriptor cannot be null");
     THROW_IF_NULL(engineDetails, HIPDNN_STATUS_INTERNAL_ERROR, "Engine details cannot be null");
 
-    auto it = _engineIdToHandle.find(engineId);
+    const auto it = _engineIdToHandle.find(engineId);
     if(it == _engineIdToHandle.end())
     {
         throw HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR,
                               "Invalid engine ID: " + std::to_string(engineId));
     }
 
-    auto serializedGraphData = graphDesc->getSerializedGraph();
+    const auto serializedGraphData = graphDesc->getSerializedGraph();
 
     auto handle = it->second;
     auto plugin = _handleToPlugin.at(handle);
@@ -901,14 +911,14 @@ size_t EnginePluginResourceManager::getWorkspaceSize(int64_t engineId,
     THROW_IF_NULL(engineConfig, HIPDNN_STATUS_INTERNAL_ERROR, "Engine config cannot be null");
     THROW_IF_NULL(graphDesc, HIPDNN_STATUS_INTERNAL_ERROR, "Graph descriptor cannot be null");
 
-    auto it = _engineIdToHandle.find(engineId);
+    const auto it = _engineIdToHandle.find(engineId);
     if(it == _engineIdToHandle.end())
     {
         throw HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR,
                               "Invalid engine ID: " + std::to_string(engineId));
     }
 
-    auto serializedGraphData = graphDesc->getSerializedGraph();
+    const auto serializedGraphData = graphDesc->getSerializedGraph();
 
     auto handle = it->second;
     auto plugin = _handleToPlugin.at(handle);
@@ -926,14 +936,14 @@ hipdnnEnginePluginExecutionContext_t
     THROW_IF_NULL(engineConfig, HIPDNN_STATUS_BAD_PARAM, "Engine config cannot be null");
     THROW_IF_NULL(graphDesc, HIPDNN_STATUS_BAD_PARAM, "Graph descriptor cannot be null");
 
-    auto it = _engineIdToHandle.find(engineId);
+    const auto it = _engineIdToHandle.find(engineId);
     if(it == _engineIdToHandle.end())
     {
         throw HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR,
                               "Invalid engine ID: " + std::to_string(engineId));
     }
 
-    auto serializedGraphData = graphDesc->getSerializedGraph();
+    const auto serializedGraphData = graphDesc->getSerializedGraph();
 
     auto handle = it->second;
     auto plugin = _handleToPlugin.at(handle);
@@ -948,7 +958,7 @@ hipdnnEnginePluginExecutionContext_t
     THROW_IF_NULL(
         serializedContext, HIPDNN_STATUS_BAD_PARAM, "Serialized execution context cannot be null");
 
-    auto it = _engineIdToHandle.find(engineId);
+    const auto it = _engineIdToHandle.find(engineId);
     if(it == _engineIdToHandle.end())
     {
         throw HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR,
@@ -995,7 +1005,7 @@ size_t EnginePluginResourceManager::getWorkspaceSize(
     THROW_IF_NULL(
         executionContext, HIPDNN_STATUS_INTERNAL_ERROR, "Execution context cannot be null");
 
-    auto it = _engineIdToHandle.find(engineId);
+    const auto it = _engineIdToHandle.find(engineId);
     if(it == _engineIdToHandle.end())
     {
         throw HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR,
@@ -1015,7 +1025,7 @@ void EnginePluginResourceManager::serializeExecutionContext(
 {
     THROW_IF_NULL(executionContext, HIPDNN_STATUS_BAD_PARAM, "Execution context cannot be null");
 
-    auto it = _engineIdToHandle.find(engineId);
+    const auto it = _engineIdToHandle.find(engineId);
     if(it == _engineIdToHandle.end())
     {
         throw HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR,
@@ -1065,8 +1075,8 @@ void EnginePluginResourceManager::executeOpGraph(
 void EnginePluginResourceManager::executeOpGraph(hipdnnBackendDescriptor_t executionPlan,
                                                  hipdnnBackendDescriptor_t variantPack) const
 {
-    auto executionPlanDesc = executionPlan->asDescriptor<ExecutionPlanDescriptor>();
-    auto variantPackDesc = variantPack->asDescriptor<VariantDescriptor>();
+    const auto executionPlanDesc = executionPlan->asDescriptor<ExecutionPlanDescriptor>();
+    const auto variantPackDesc = variantPack->asDescriptor<VariantDescriptor>();
 
     THROW_IF_FALSE(executionPlanDesc->isFinalized(),
                    HIPDNN_STATUS_BAD_PARAM,
@@ -1078,7 +1088,7 @@ void EnginePluginResourceManager::executeOpGraph(hipdnnBackendDescriptor_t execu
                    "Engine_plugin_resource_manager::execute_op_graph failed: variantPackDesc is "
                    "not finalized");
 
-    auto engineId = executionPlanDesc->getEngineId();
+    const auto engineId = executionPlanDesc->getEngineId();
     void* workspace = variantPackDesc->getWorkspace();
 
     auto& tensorIds = variantPackDesc->getTensorIds();
@@ -1159,7 +1169,7 @@ void EnginePluginResourceManager::executeOpGraph(hipdnnBackendDescriptor_t execu
                     "Override variant pack: OVERRIDE_UNIQUE_IDS and OVERRIDE_LENGTHS must have "
                     "the same size");
 
-        auto handleIt = _engineIdToHandle.find(engineId);
+        const auto handleIt = _engineIdToHandle.find(engineId);
         THROW_IF_FALSE(
             handleIt != _engineIdToHandle.end(),
             HIPDNN_STATUS_INTERNAL_ERROR,
@@ -1189,7 +1199,9 @@ void EnginePluginResourceManager::executeOpGraph(hipdnnBackendDescriptor_t execu
                                       /*isRuntimePassByValue=*/false,
                                       /*isRaggedTensorEnabled=*/false,
                                       /*hasNonDefaultTensorAlignment=*/false,
-                                      /*isRaggedOffsetMultiplier=*/false),
+                                      /*isRaggedOffsetMultiplier=*/false,
+                                      /*hasCuSeqLen=*/false,
+                                      /*hasSdpaBwdExtensions=*/false),
                        HIPDNN_STATUS_NOT_SUPPORTED,
                        "Selected plugin API version does not support "
                        "hipdnnEnginePluginExecuteOpGraphWithOverrides.");
@@ -1478,7 +1490,7 @@ std::string EnginePluginResourceManager::toString() const
         return "EnginePluginResourceManager: {loadedPlugins=0}";
     }
 
-    auto loadedPlugins = _pm->getLoadedPluginFiles();
+    const auto loadedPlugins = _pm->getLoadedPluginFiles();
 
     std::vector<std::string> pluginPathStrings;
     pluginPathStrings.reserve(loadedPlugins.size());

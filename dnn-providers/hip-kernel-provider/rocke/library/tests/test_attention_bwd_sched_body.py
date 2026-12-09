@@ -61,6 +61,7 @@ from kernels.common.attention_bwd import (
     validate_attn_bwd_spec,
 )
 
+from ._attention_bwd_lds_model import lds_hazards, traced_spec
 from ._attention_bwd_test_utils import distinct_configs
 from .test_attention_bwd_ir import (
     ARCHS,
@@ -68,10 +69,8 @@ from .test_attention_bwd_ir import (
     VARIANTS,
     _walk,
     group_loops,
-    lds_hazards,
     q_loops,
     step_bodies,
-    traced_spec,
 )
 from .sdpa.bwd_kernel_cases import config_knobs
 
@@ -497,10 +496,9 @@ def test_llvm_hint_calls_equal_the_model(arch, pair):
 
 def _compile(kernel, arch):
     pytest.importorskip("rocke.runtime.comgr")
-    from ._attention_bwd_resources import compile_or_skip, pin_production_comgr
+    from ._attention_bwd_resources import compile_or_skip
 
     assert kernel is not None, "an illegal instance is skipped before it compiles"
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
     return compile_or_skip(kernel, arch=arch, capture_ir_text=False, backend="python")
 
 
@@ -554,26 +552,14 @@ def test_resource_gate_per_value(point, pair, var):
     head size and gate variant of every arch."""
     arch, cfg, d = point
     pytest.importorskip("rocke.runtime.comgr")
-    from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
-        evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
-    )
+    from ._attention_bwd_resources import require_gate_tools
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
+    require_gate_tools(arch)  # before any kernel is built
+    from ._attention_bwd_resources import evaluate_resource_gate, gate_findings
 
     spec, k = _kernel(arch, cfg, d, var, "", *pair)
     if spec is None:
         pytest.skip(f"{var} with {pair} is not legal on {point}")
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(f"resource gate needs {GATE_FLAVOR} + production comgr")
     facts = attn_bwd_arch_facts(arch)
 
     def gate(spec, k):
@@ -582,11 +568,9 @@ def test_resource_gate_per_value(point, pair, var):
             _compile(k, arch).hsaco, arch=arch,
             lds_capacity_bytes=facts.lds_capacity_bytes, spec=r,
         )  # fmt: skip
-        if not res.valid:
-            pytest.skip(f"gate not valid here ({res.flavor}, {res.comgr})")
         if res.resources.lds_bytes > lds_plan(r, arch).total_bytes:
             return res, ("LDS above the plan",)
-        return res, tuple(res.failures) + tuple(res.warnings)
+        return res, gate_findings(res, __file__)
 
     res, bad = gate(spec, k)
     assert not bad, (bad, res.resources.arch_vgpr, res.resources.sgpr)

@@ -60,7 +60,7 @@ extern "C" {
 *  @param[out]
 *  p_buffer_size_in_bytes  number of bytes of the buffer.
 *  @param[out]
-*  p_error      error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if the user is not interested in obtaining an error descriptor.
+*  p_error      error descriptor, reserved for future use. A null pointer can be passed.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
@@ -131,13 +131,13 @@ rocsparse_status rocsparse_spilu0_buffer_size(rocsparse_handle            handle
 *  @param[in]
 *  buffer       buffer allocated by the user.
 *  @param[out]
-*  p_error      error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if an error descriptor is not required.
+*  p_error      error descriptor, reserved for future use. A null pointer can be passed.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval rocsparse_status_not_implemented the sparse format is invalid or the preconditioner \p P is not identical to the matrix to factorize \p A.
 *  \retval rocsparse_status_invalid_value the \p spilu0_stage value is invalid.
-*  \retval rocsparse_status_invalid_pointer \p spilu0_descr, \p A, \p P, or \p buffer_size_in_bytes pointer is invalid.
+*  \retval rocsparse_status_invalid_pointer \p spilu0_descr, \p A, or \p P is null, \p buffer is null while \p buffer_size_in_bytes is non-zero, or \ref rocsparse_spilu0_stage_compute is called with the numeric boost enabled (\ref rocsparse_spilu0_input_boost_enable) and without a boost tolerance or value.
 *
 *  \par Example
 *  \snippet example_rocsparse_spilu0.cpp doc example
