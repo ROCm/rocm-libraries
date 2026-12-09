@@ -8,6 +8,7 @@
 #include <Tensile/OrigamiOLC.hpp>
 
 #include <Tensile/AMDGPU.hpp>
+#include <Tensile/ContractionLibrary.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/hip/HipHardware.hpp>
@@ -18,6 +19,11 @@
 
 #include <gtest/gtest.h>
 
+#if defined(TENSILE_MSGPACK)
+#include <Tensile/msgpack/MessagePack.hpp>
+#include <msgpack.hpp>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -27,6 +33,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -269,6 +276,208 @@ namespace
         return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
     }
 } // namespace
+
+// The row below is built through the MessagePack reader.
+#if defined(TENSILE_MSGPACK)
+namespace
+{
+    // A BF16 prediction row built in memory (as PredictionLibrary_test.cpp builds its rows):
+    // twelve kernels of distinct tiles, then a second entry named as kernel 0 and a kernel
+    // whose predicate fails the test's problem (it does not take alpha on the device).
+    struct OLCRow
+    {
+        static constexpr int kDistinct  = 12;
+        static constexpr int kDuplicate = 12;
+        static constexpr int kRejected  = 13;
+
+        TensileLite::SolutionMap<TensileLite::ContractionSolution> solutions;
+        TensileLite::ContractionProblemPredictionLibrary           lib;
+
+        OLCRow()
+        {
+            struct Spec
+            {
+                size_t mtM, mtN, depthU;
+                int    miM, miN, miK, occupancy;
+                bool   streamK;
+            };
+            const Spec       specs[kDistinct] = {{256, 256, 64, 16, 16, 32, 1, true},
+                                                 {256, 128, 64, 16, 16, 32, 1, true},
+                                                 {128, 256, 64, 16, 16, 32, 1, true},
+                                                 {128, 128, 64, 16, 16, 32, 2, true},
+                                                 {256, 224, 64, 16, 16, 32, 1, false},
+                                                 {192, 256, 64, 16, 16, 32, 1, false},
+                                                 {128, 128, 128, 16, 16, 32, 1, false},
+                                                 {64, 128, 128, 16, 16, 32, 2, true},
+                                                 {256, 64, 128, 32, 32, 16, 2, true},
+                                                 {128, 64, 64, 32, 32, 16, 2, false},
+                                                 {64, 64, 256, 16, 16, 32, 2, false},
+                                                 {32, 64, 256, 16, 16, 32, 2, true}};
+            std::vector<int> table;
+            for(int i = 0; i <= kRejected; ++i)
+            {
+                auto const& spec = specs[i < kDistinct ? i : 0];
+                auto        s    = std::make_shared<TensileLite::ContractionSolution>();
+                makeStreamK(*s, spec.streamK);
+                s->index                          = i;
+                s->solutionName                   = "olc-row-" + std::to_string(i % kDistinct);
+                s->kernelName                     = s->solutionName;
+                s->problemType.aType              = rocisa::DataType::BFloat16;
+                s->problemType.bType              = rocisa::DataType::BFloat16;
+                s->problemType.cType              = rocisa::DataType::BFloat16;
+                s->problemType.dType              = rocisa::DataType::BFloat16;
+                s->problemType.useScaleAlphaVec   = i == kRejected ? 1 : 5;
+                s->sizeMapping.macroTile          = TensileLite::dim3(spec.mtM, spec.mtN, 1);
+                s->sizeMapping.depthU             = spec.depthU;
+                s->sizeMapping.matrixInstruction  = {spec.miM, spec.miN, spec.miK, 1};
+                s->sizeMapping.CUOccupancy        = spec.occupancy;
+                s->sizeMapping.NumLoadsCoalescedA = 1;
+                s->sizeMapping.NumLoadsCoalescedB = 1;
+                solutions.emplace(i, s);
+                table.push_back(i);
+            }
+            TensileLite::LibraryIOContext<TensileLite::ContractionSolution> ctx{"", {}, &solutions};
+            msgpack::sbuffer                                                buffer;
+            msgpack::pack(buffer, std::map<std::string, std::vector<int>>{{"table", table}});
+            auto handle = msgpack::unpack(buffer.data(), buffer.size());
+            TensileLite::Serialization::MessagePackInput input(handle.get(), &ctx);
+            input.input(lib);
+            EXPECT_TRUE(input.error.empty());
+        }
+
+        static TensileLite::ContractionProblemGemm problem(size_t m, size_t n, size_t k)
+        {
+            using rocisa::DataType;
+            auto p = TensileLite::ContractionProblemGemm::GEMM_Strides(false,
+                                                                       false,
+                                                                       DataType::BFloat16,
+                                                                       DataType::BFloat16,
+                                                                       DataType::BFloat16,
+                                                                       DataType::BFloat16,
+                                                                       m,
+                                                                       n,
+                                                                       k,
+                                                                       1,
+                                                                       m,
+                                                                       m * k,
+                                                                       k,
+                                                                       k * n,
+                                                                       m,
+                                                                       m * n,
+                                                                       m,
+                                                                       m * n,
+                                                                       0.0);
+            p.setComputeInputTypeA(DataType::BFloat16);
+            p.setComputeInputTypeB(DataType::BFloat16);
+            p.setWorkspaceSize(std::numeric_limits<size_t>::max());
+            p.setUseScaleAlphaVec(1);
+            p.setParams().setDeviceScalarAlpha(true);
+            return p;
+        }
+    };
+
+    // Restores the per-call logger when the test leaves.
+    struct CallLog
+    {
+        std::vector<std::string> lines;
+        CallLog()
+        {
+            TensileLite::OrigamiOLC::setCallLogger(
+                [this](std::string const& line) { lines.push_back(line); });
+        }
+        ~CallLog()
+        {
+            TensileLite::OrigamiOLC::setCallLogger({});
+        }
+    };
+} // namespace
+
+// findTopSolutions with a model on the row (what deserialization sets with
+// HIPBLASLT_ORIGAMI_OLC=1): the model re-orders Origami's top candidates and the row returns
+// the same solutions as without it, those that pass the predicates, each once. The model is
+// Origami's small bf16 test model (shared/origami/tests/data/olc), loaded with the stamps
+// and library it was exported with; no device and no built kernel library are needed.
+TEST(OrigamiOLCRow, FindTopSolutionsReRanksWithTheModel)
+{
+    namespace olc        = origami::nn::olc;
+    const fs::path model = fs::path(ORIGAMI_OLC_TEST_FIXTURES) / "olc_model_bf16.orr";
+    if(!fs::is_regular_file(model))
+        GTEST_SKIP() << "no Origami OLC test model at " << model;
+
+    olc::status_t status;
+    std::string   detail;
+    const auto    m = olc::ensemble_t::load_file(model.string(), status, detail);
+    ASSERT_NE(m, nullptr) << olc::to_string(status) << ": " << detail;
+    const olc::build_identity_t identity{m->head_string("origami_commit"),
+                                         m->head_string("origami_source_hash"),
+                                         m->head_string("feature_schema_id"),
+                                         m->head_string("feature_schema_hash")};
+    const auto                  handle = origami::nn::load_olc_model(
+        model.string(),
+        olc::deployment_t{m->head_string("arch"), m->head_string("dtype"), &m->library_manifest()},
+        identity,
+        &status,
+        &detail);
+    ASSERT_GE(handle, 0) << olc::to_string(status) << ": " << detail;
+
+    OLCRow     row;
+    const auto device = makeDevice();
+    ASSERT_EQ(row.lib.solution_list.size(), static_cast<std::size_t>(OLCRow::kRejected + 1));
+
+    using Picks  = std::vector<std::shared_ptr<TensileLite::ContractionSolution>>;
+    auto indices = [](Picks const& picks) {
+        std::vector<int> v;
+        for(auto const& s : picks)
+            v.push_back(s->index);
+        return v;
+    };
+
+    int reordered = 0;
+    for(auto const& mnk : std::vector<std::array<size_t, 3>>{{4096, 4096, 4096},
+                                                             {1024, 1024, 8192},
+                                                             {8192, 1024, 2048},
+                                                             {512, 4096, 4096},
+                                                             {2048, 2048, 512},
+                                                             {16384, 512, 1024}})
+    {
+        SCOPED_TRACE(testing::Message() << mnk[0] << "x" << mnk[1] << "x" << mnk[2]);
+        const auto problem = OLCRow::problem(mnk[0], mnk[1], mnk[2]);
+        ASSERT_STREQ(TensileLite::OrigamiOLC::problemClass(problem), "bf16");
+
+        // Without a model: Origami's order of the solutions that pass the predicates.
+        row.lib.olc_model = origami::nn::invalid_handle;
+        row.lib.solution_name_ids.clear();
+        CallLog          log;
+        const auto       stock = indices(row.lib.findTopSolutions(problem, device, -1));
+        std::vector<int> passing;
+        for(int i = 0; i < OLCRow::kRejected; ++i)
+            passing.push_back(i);
+        EXPECT_TRUE(log.lines.empty());
+        ASSERT_TRUE(
+            std::is_permutation(stock.begin(), stock.end(), passing.begin(), passing.end()));
+
+        // With the model, as deserialization attaches it.
+        row.lib.olc_model         = handle;
+        row.lib.solution_name_ids = TensileLite::OrigamiOLC::solutionNameIds(row.lib.solution_list);
+        const auto all            = row.lib.findTopSolutions(problem, device, -1);
+        ASSERT_EQ(log.lines.size(), 1u);
+        ASSERT_EQ(log.lines[0].rfind("Origami OLC ok ", 0), 0u) << log.lines[0];
+        const auto ranked = indices(all);
+        EXPECT_TRUE(
+            std::is_permutation(ranked.begin(), ranked.end(), passing.begin(), passing.end()));
+        // The model's top-1 (the call log names it) is the row's first pick.
+        const std::string picked = " -> " + all.front()->name() + " (Origami rank ";
+        EXPECT_NE(log.lines[0].find(picked), std::string::npos) << log.lines[0];
+        reordered += ranked != stock;
+
+        // A shorter request is the head of the same order.
+        const auto top = indices(row.lib.findTopSolutions(problem, device, 3));
+        ASSERT_EQ(top.size(), 3u);
+        EXPECT_TRUE(std::equal(top.begin(), top.end(), ranked.begin()));
+    }
+    EXPECT_GT(reordered, 0) << "the model kept Origami's order on every problem";
+}
+#endif // TENSILE_MSGPACK
 
 // Every shipped OLC model (shared/origami/data/nn/olc/<arch>/*.orr; installed tests:
 // the copies next to the library) must load the way hipBLASLt loads it with

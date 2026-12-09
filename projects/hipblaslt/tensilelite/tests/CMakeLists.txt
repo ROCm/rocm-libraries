@@ -141,11 +141,14 @@ else()
     set(_origami_olc_models "${CMAKE_CURRENT_SOURCE_DIR}/../../../../shared/origami/data/nn/olc")
 endif()
 get_filename_component(_origami_olc_models "${_origami_olc_models}" ABSOLUTE)
+# OrigamiOLCRow.FindTopSolutionsReRanksWithTheModel: Origami's small OLC test models.
+get_filename_component(_origami_olc_fixtures "${_origami_olc_models}/../../../tests/data/olc" ABSOLUTE)
 target_compile_definitions(tensilelite-tests
     PRIVATE
         TENSILELITE_TEST_BUILT_LIBRARY_DIR="${_tensilelite_test_libpath}/library"
         TENSILELITE_TEST_INSTALLED_LIBRARY_DIR="${CMAKE_INSTALL_LIBDIR}/hipblaslt/library"
         ORIGAMI_OLC_SHIPPED_MODELS="${_origami_olc_models}"
+        ORIGAMI_OLC_TEST_FIXTURES="${_origami_olc_fixtures}"
 )
 
 target_include_directories(tensilelite-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
