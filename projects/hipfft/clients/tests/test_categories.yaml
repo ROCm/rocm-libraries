@@ -13,7 +13,7 @@ test_categories:
       - "quick"
 
   standard:
-    description: "Pre-checkin - hipfft-test --test_prob 0.02 --R 80"
+    description: "Pre-checkin - hipfft-test --test_prob 0.02"
     test_patterns:
       - "*"
     exclude:
@@ -22,8 +22,6 @@ test_categories:
     extra_args:
       - "--test_prob"
       - "0.02"
-      - "--R"
-      - "80"
     labels:
       - "standard"
 
@@ -31,7 +29,7 @@ test_categories:
   # level at under 2 hours of total test time on one shard; test_prob is sized
   # to fit that on every platform TheRock CI tests hipFFT on.
   comprehensive:
-    description: "Nightly and full - hipfft-test --test_prob 0.04 --R 80"
+    description: "Nightly and full - hipfft-test --test_prob 0.04"
     test_patterns:
       - "*"
     exclude:
@@ -40,8 +38,6 @@ test_categories:
     extra_args:
       - "--test_prob"
       - "0.04"
-      - "--R"
-      - "80"
     labels:
       - "comprehensive"
       - "full"
@@ -83,7 +79,7 @@ execution_settings:
   category_timeouts:
     quick: 600           # 10 min
     standard: 3600       # 1 hour
-    comprehensive: 14400 # 4 hours
+    comprehensive: 7200  # 2 hours, TheRock's budget for this level
     full: 43200          # 12 hours
     multigpu_tests: 3600 # 1 hour
     ffm-quick: 7200      # 2 hours
