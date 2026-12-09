@@ -153,7 +153,7 @@ def _mock_bf16_dtype():
     return m
 
 
-def _build_store_kernel(cfg, mi_wave_group=None, use_bf16=False):
+def _build_store_kernel(cfg, mi_wave_group=None, use_bf16=False, local_split_u=1):
     """Build kernel dict for the store-D test.
 
     Extends the minimal kernel from create_writer with all fields needed by
@@ -162,6 +162,7 @@ def _build_store_kernel(cfg, mi_wave_group=None, use_bf16=False):
 
     mi_wave_group: optional [m0, m1] override (default: derived from cfg tile size).
     use_bf16: if True, use bf16 DestDataType with HighPrecisionAccumulate=True.
+    local_split_u: LocalSplitU group count; >1 makes the store take a slice.
     """
     from gpu_test_helpers import _mock_dtype, _create_kernel
     kernel = _create_kernel(cfg, mi_wave_group=mi_wave_group)
@@ -210,12 +211,13 @@ def _build_store_kernel(cfg, mi_wave_group=None, use_bf16=False):
     kernel["WorkAssignment"] = "StaticGrid"
     kernel["_PersistentLoop"] = False
     kernel["CompactLoopStore"] = False
-    kernel["LocalSplitU"] = 1
+    kernel["LocalSplitU"] = local_split_u
     kernel["StoreRemapVectorWidth"] = 0
     kernel["SourceSwap"] = False
     kernel["EnableMatrixInstruction"] = True
     kernel["AdaptiveGemm"] = 0
     kernel["AdaptiveGemmGSUA"] = 0
+    kernel["TDMStoreInst"] = False
     kernel["ActivationFuncCall"] = False
     kernel["ISA"] = [9, 5, 0]
     kernel["KernelLanguage"] = "Assembly"
@@ -283,8 +285,12 @@ def _build_store_kernel(cfg, mi_wave_group=None, use_bf16=False):
     kernel["ProblemType"]["UseScaleAlphaVec"] = False
     kernel["ProblemType"]["UseScaleCD"] = False
     kernel["ProblemType"]["OutputAmaxD"] = False
+    kernel["ProblemType"]["OutputPeerD"] = False
     kernel["ProblemType"]["UseBias"] = False
     kernel["ProblemType"]["UseBeta"] = False
+    # No MX block scale: GlobalWriteBatch groups the stores of MX-fp8 kernels only.
+    kernel["ProblemType"]["MXBlockA"] = 0
+    kernel["ProblemType"]["MXBlockB"] = 0
     kernel["ProblemType"]["BiasSrc"] = "D"
     kernel["ProblemType"]["BiasDataTypeList"] = []
     kernel["ProblemType"]["Gradient"] = False
@@ -1096,7 +1102,8 @@ def _inject_bf16_permute(store_asm: str, perm_addr_reg: int, perm_tmp_regs: tupl
 
 def _run_storeD(cfg, tmp_path, size_i, size_j, mi_wave_group=None,
                 num_threads=None, dump_asm=False, dump_store_insts=False,
-                asm_output_dir=None, use_bf16=False, init_mode="matrix"):
+                asm_output_dir=None, use_bf16=False, init_mode="matrix",
+                local_split_u=1):
     """Assemble and run the store-D roundtrip for the given tile and wave configuration.
 
     Args:
@@ -1108,6 +1115,10 @@ def _run_storeD(cfg, tmp_path, size_i, size_j, mi_wave_group=None,
         num_threads:   Total thread count (default: NUM_THREADS = WAVESIZE * NUM_WAVES).
         init_mode:     "matrix" — load from full MT_a×MT_b host matrix (default);
                        "wave_id" — write float(wave_id) to every accvgpr.
+        local_split_u: LocalSplitU group count.  >1 runs L times the waves, each
+                       group holding the post-reduction state for its own slice
+                       of the tile, so the store has to write disjoint slices to
+                       reproduce the whole reference matrix.
 
     Returns:
         (out, tileInfoD, expected_set, round_mt0, round_mt1): output float tuple (sized
@@ -1115,9 +1126,10 @@ def _run_storeD(cfg, tmp_path, size_i, size_j, mi_wave_group=None,
         and the rounded buffer dimensions.
     """
     if num_threads is None:
-        num_threads = NUM_THREADS
+        num_threads = NUM_THREADS * local_split_u
 
-    kernel = _build_store_kernel(cfg, mi_wave_group=mi_wave_group, use_bf16=use_bf16)
+    kernel = _build_store_kernel(cfg, mi_wave_group=mi_wave_group, use_bf16=use_bf16,
+                                 local_split_u=local_split_u)
     kernel["NumThreads"] = num_threads
     kernel["UseSubtileImpl"] = True
 
@@ -1168,7 +1180,8 @@ def _run_storeD(cfg, tmp_path, size_i, size_j, mi_wave_group=None,
         prologue = _build_prologue(sgprs, len(agpr_indices), cfg.mt_a, cfg.mt_b,
                                    stride_d=stride_d, use_input_buf=True)
         init_mod = _build_accvgpr_init_matrix_asm(agpr_indices, kernel, tileInfoD, sgprs,
-                                                  tmp_v, vaddr, vtmp2)
+                                                  tmp_v, vaddr, vtmp2,
+                                                  local_split_u=local_split_u)
         args = [
             ("input",    8, "global_buffer", "u8"),
             ("output",   8, "global_buffer", "u8"),
@@ -1186,7 +1199,8 @@ def _run_storeD(cfg, tmp_path, size_i, size_j, mi_wave_group=None,
         prologue = _build_prologue(sgprs, len(agpr_indices), cfg.mt_a, cfg.mt_b,
                                    stride_d=stride_d, use_input_buf=True)
         init_mod = _build_accvgpr_init_matrix_asm(agpr_indices, kernel, tileInfoD, sgprs,
-                                                  tmp_v, vaddr, vtmp2)
+                                                  tmp_v, vaddr, vtmp2,
+                                                  local_split_u=local_split_u)
         args = [
             ("input",    8, "global_buffer", "u8"),
             ("output",   8, "global_buffer", "u8"),
@@ -1326,6 +1340,117 @@ def test_storeD_partial_tile(cfg, size_i, size_j, use_bf16, tmp_path):
         _verify_random_matrix_positions(out, ref_arr, round_mt0, round_mt1)
 
 
+# ---------------------------------------------------------------------------
+# LocalSplitU: the store takes one group's slice of the tile
+#
+# With LocalSplitU=L the workgroup runs L times the waves, and the reduction
+# has left group g holding slice g of the output in its leading accumulators.
+# The store must then write L disjoint slices.  Every one of these tests
+# reconstructs the whole reference matrix, so a group that writes the wrong
+# columns shows up twice over: as a wrong value where it did write, and as an
+# unwritten sentinel in the slice it should have covered.
+#
+# The cases below are the three places a group's slice has to be accounted for
+# separately, each of which was wrong at some point while this was built:
+#   - the computed coord1 the normal store addresses through,
+#   - the per-wave N guard, which has to drop the group bits out of waveIdN
+#     rather than read a group as a wave of the N grid, and
+#   - the orphan 16-bit store, which builds its address from the lane instead
+#     of from coord1 and so carries none of the above for free.
+# ---------------------------------------------------------------------------
+
+def _assert_really_splits(cfg, local_split_u, use_bf16=False, mi_wave_group=None):
+    """Guard against a config that quietly falls back to the whole-tile store."""
+    from tensilelite.Components.Subtile.SubtileLsu import lsuStoreSlices
+    kernel = _build_store_kernel(cfg, mi_wave_group=mi_wave_group, use_bf16=use_bf16,
+                                 local_split_u=local_split_u)
+    assert lsuStoreSlices(kernel) == local_split_u, (
+        "%s does not split at LocalSplitU=%d (MIWaveTile[1]=%d), so this case would "
+        "test the whole-tile store instead"
+        % (cfg.label, local_split_u, kernel["MIWaveTile"][1]))
+
+
+@pytest.mark.parametrize("local_split_u", [2, 4], ids=["lsu2", "lsu4"])
+@pytest.mark.parametrize("use_bf16", [False, True], ids=["f32", "bf16"])
+@pytest.mark.parametrize("cfg", CONFIGS, ids=lambda c: c.label)
+def test_storeD_localsplitu_full_tile(cfg, use_bf16, local_split_u, tmp_path):
+    """Full-tile store-D roundtrip with the output split across LocalSplitU groups.
+
+    Covers the coord1 displacement: each group's leading accumulators hold a
+    different slice, so the whole matrix only comes back if every group's store
+    lands on the columns its slice owns.
+    """
+    init_rocisa()
+    _assert_really_splits(cfg, local_split_u, use_bf16=use_bf16)
+    out, tileInfoD, expected_set, round_mt0, round_mt1 = _run_storeD(
+        cfg, tmp_path, cfg.mt_a, cfg.mt_b, use_bf16=use_bf16,
+        local_split_u=local_split_u,
+    )
+    if use_bf16:
+        _verify_bf16_matrix_positions(out, round_mt0, round_mt1)
+    else:
+        _verify_output(out, expected_set)
+        _verify_matrix_positions(out, round_mt0, round_mt1)
+
+
+@pytest.mark.parametrize("cfg", BF16_ODD_MIWT_CONFIGS, ids=lambda c: c.label)
+def test_storeD_localsplitu_bf16_odd_miwt(cfg, tmp_path):
+    """Split store-D through the orphan 16-bit path.
+
+    An odd MIWaveTile[0] leaves the last tt0 element without a partner to pair
+    into a dwordx4, so it goes through _emit16bitSubtileScalarStore.  That path
+    builds its address from lane_id rather than from coord1, which means the
+    group's slice offset and the waveId1 masking have to be repeated there --
+    omitting either leaves whole columns unwritten.
+    """
+    init_rocisa()
+    _assert_really_splits(cfg, 2, use_bf16=True)
+    out, tileInfoD, expected_set, round_mt0, round_mt1 = _run_storeD(
+        cfg, tmp_path, cfg.mt_a, cfg.mt_b, use_bf16=True, local_split_u=2,
+    )
+    _verify_bf16_matrix_positions(out, round_mt0, round_mt1)
+
+
+# A group's slice is a column range, so the N edge cases are the interesting
+# ones here: they are what the per-wave N guard clamps, and the guard is
+# computed from a wave id the group index sits on top of.
+LSU_PARTIAL_CASES = [
+    (_128x128, 128,   1),   # single col: only group 0's first slice is in range
+    (_128x128, 128,  31),   # partial inside group 0's slice
+    (_128x128, 128,  64),   # exactly the M-wave's first half: a slice boundary
+    (_128x128, 128,  96),   # partway into the second group's slice
+    (_128x128, 128, 127),   # last col OOB
+    (_128x128,  17,  23),   # non-aligned in both
+    (_128x128,   8,  64),   # M below the align-8 boundary, N on a slice edge
+    (_256x128, 255, 128),   # last row OOB, tall MT
+    (_128x256, 128, 255),   # last col OOB, wide MT
+    (_128x256, 128, 129),   # one col into the second group's slice, wide MT
+]
+
+
+@pytest.mark.parametrize("use_bf16", [False, True], ids=["f32", "bf16"])
+@pytest.mark.parametrize("cfg,size_i,size_j", LSU_PARTIAL_CASES,
+                         ids=[f"{c.label}_m{si}n{sj}" for c, si, sj in LSU_PARTIAL_CASES])
+def test_storeD_localsplitu_partial_tile(cfg, size_i, size_j, use_bf16, tmp_path):
+    """Split store-D on partial tiles, where the per-wave edge guards apply.
+
+    The N guard is the one that has to know about the split: it is derived from
+    waveIdN, and under LocalSplitU the group index sits in the bits above it.
+    Reading those bits as part of waveIdN puts a group's base past the end of
+    the tile and guards off every store it makes.
+    """
+    init_rocisa()
+    _assert_really_splits(cfg, 2, use_bf16=use_bf16)
+    out, tileInfoD, ref_arr, round_mt0, round_mt1 = _run_storeD(
+        cfg, tmp_path, size_i, size_j, init_mode="random", use_bf16=use_bf16,
+        local_split_u=2,
+    )
+    if use_bf16:
+        _verify_bf16_random_matrix_positions(out, ref_arr, round_mt0, round_mt1, size_i, size_j)
+    else:
+        _verify_random_matrix_positions(out, ref_arr, round_mt0, round_mt1)
+
+
 def _verify_bf16_positions(out, round_mt0, round_mt1, kernel, check_ncol=True, check_wave=True):
     """Positional correctness checks for bf16 store output.
 
@@ -1385,7 +1510,8 @@ def _verify_bf16_positions(out, round_mt0, round_mt1, kernel, check_ncol=True, c
         )
 
 
-def _build_accvgpr_init_matrix_asm(agpr_indices, kernel, tileInfoD, sgprs, tmp_v, vaddr, vtmp2):
+def _build_accvgpr_init_matrix_asm(agpr_indices, kernel, tileInfoD, sgprs, tmp_v, vaddr, vtmp2,
+                                   local_split_u=1):
     """Init accvgprs from a column-major MT_a×MT_b host matrix using the MFMA output layout.
 
     Buffer layout: column-major float32, flat[col * MT_a + row] = D_ref[row][col].
@@ -1406,6 +1532,20 @@ def _build_accvgpr_init_matrix_asm(agpr_indices, kernel, tileInfoD, sgprs, tmp_v
 
     The dynamic base is computed once into vaddr; per-vtile static byte offsets are applied
     incrementally. vtiles are visited in allocation order: sId0 outer, sId1 inner.
+
+    Under ``local_split_u`` > 1 this models the state the LocalSplitU reduction
+    leaves behind rather than the raw MFMA output: group g owns slice g of the
+    tile, and its share has been summed into its *leading* accumulators.  So
+    only the leading ``1/L`` of the accvgprs are initialized, and the sId1 they
+    stand for is displaced by one slice per group::
+
+      wave_id1  = (wave_id // MIWaveGroup[0]) % MIWaveGroup[1]   (group bits dropped)
+      group     = wave_id // (MIWaveGroup[0] * MIWaveGroup[1])
+      sId1_full = group * (localSubtileGrid[1] // L) + sId1
+
+    Feeding the store that and getting the whole reference matrix back is what
+    says the store put each group's slice where the group's accumulators claim
+    it belongs.
 
     Requires three scratch vgprs: tmp_v, vaddr, vtmp2.
     """
@@ -1436,42 +1576,58 @@ def _build_accvgpr_init_matrix_asm(agpr_indices, kernel, tileInfoD, sgprs, tmp_v
     # vtmp2 = col_in_wave and lane_group intermediates.
     log2_ws  = WAVESIZE.bit_length() - 1
     log2_wg0 = (wg0).bit_length() - 1   # assumes wg0 is power of 2
+    log2_wg1 = (wg1).bit_length() - 1
+
+    # Columns one LocalSplitU group's slice spans, 0 when the groups share the tile.
+    slice_cols = (local_sg1 // local_split_u) * mma_n if local_split_u > 1 else 0
 
     m = Module("accvgpr_init_matrix")
     m.add(TextBlock(
         # vaddr = wave_id1 = tid >> (log2_ws + log2_wg0)
         f"  v_lshrrev_b32 v{vaddr}, {log2_ws + log2_wg0}, v0  // wave_id1\n"
+        # Under LocalSplitU the group index sits above wave_id1 and has to be
+        # masked off, or group g is read as if it were wave g of the N grid.
+        + (f"  v_and_b32 v{vaddr}, {wg1 - 1}, v{vaddr}            // drop LSU group bits\n"
+           if local_split_u > 1 else "")
         # vaddr = wave_id1 * wave_cols
-        f"  v_mul_u32_u24 v{vaddr}, {wave_cols}, v{vaddr}      // wave_id1 * {wave_cols}\n"
+        + f"  v_mul_u32_u24 v{vaddr}, {wave_cols}, v{vaddr}      // wave_id1 * {wave_cols}\n"
         # vtmp2 = col_in_wave = lane_id & 15 = v0 & 15
-        f"  v_and_b32 v{vtmp2}, 15, v0                          // col_in_wave\n"
+        + f"  v_and_b32 v{vtmp2}, 15, v0                          // col_in_wave\n"
         # vaddr = wave_id1 * wave_cols + col_in_wave
-        f"  v_add_u32 v{vaddr}, v{vtmp2}, v{vaddr}              // + col_in_wave\n"
+        + f"  v_add_u32 v{vaddr}, v{vtmp2}, v{vaddr}              // + col_in_wave\n"
+        # ... + lsu_group * slice_cols: the group's slice of its wave's columns
+        + (f"  v_lshrrev_b32 v{vtmp2}, {log2_ws + log2_wg0 + log2_wg1}, v0  // lsu group\n"
+           f"  v_mul_u32_u24 v{vtmp2}, {slice_cols}, v{vtmp2}      // group * {slice_cols}\n"
+           f"  v_add_u32 v{vaddr}, v{vtmp2}, v{vaddr}              // + group slice\n"
+           if slice_cols else "")
         # vaddr = col_byte_dyn = above * stride_bytes
-        f"  v_mul_u32_u24 v{vaddr}, {stride_bytes}, v{vaddr}   // col_byte_dyn\n"
+        + f"  v_mul_u32_u24 v{vaddr}, {stride_bytes}, v{vaddr}   // col_byte_dyn\n"
         # tmp_v = wave_id = tid >> log2_ws
-        f"  v_lshrrev_b32 v{tmp_v}, {log2_ws}, v0               // wave_id\n"
+        + f"  v_lshrrev_b32 v{tmp_v}, {log2_ws}, v0               // wave_id\n"
         # tmp_v = wave_id0 = wave_id & (wg0-1)
-        f"  v_and_b32 v{tmp_v}, {wg0 - 1}, v{tmp_v}             // wave_id0\n"
+        + f"  v_and_b32 v{tmp_v}, {wg0 - 1}, v{tmp_v}             // wave_id0\n"
         # tmp_v = wave_id0 * wave_rows
-        f"  v_mul_u32_u24 v{tmp_v}, {wave_rows}, v{tmp_v}       // wave_id0 * {wave_rows}\n"
+        + f"  v_mul_u32_u24 v{tmp_v}, {wave_rows}, v{tmp_v}       // wave_id0 * {wave_rows}\n"
         # vtmp2 = lane_group = (lane_id >> 4); lane_id = tid & (WAVESIZE-1), bits[5:4]
-        f"  v_lshrrev_b32 v{vtmp2}, 4, v0                        // lane_id >> 4\n"
-        f"  v_and_b32 v{vtmp2}, 3, v{vtmp2}                      // lane_group (0..3)\n"
+        + f"  v_lshrrev_b32 v{vtmp2}, 4, v0                        // lane_id >> 4\n"
+        + f"  v_and_b32 v{vtmp2}, 3, v{vtmp2}                      // lane_group (0..3)\n"
         # vtmp2 = lane_group * 4  (each lane_group spans 4 rows)
-        f"  v_lshlrev_b32 v{vtmp2}, 2, v{vtmp2}                  // lane_group * 4\n"
+        + f"  v_lshlrev_b32 v{vtmp2}, 2, v{vtmp2}                  // lane_group * 4\n"
         # tmp_v = wave_id0 * wave_rows + lane_group * 4
-        f"  v_add_u32 v{tmp_v}, v{vtmp2}, v{tmp_v}               // + lane_group*4\n"
+        + f"  v_add_u32 v{tmp_v}, v{vtmp2}, v{tmp_v}               // + lane_group*4\n"
         # tmp_v = row_byte_dyn = (wave_id0*wave_rows + lane_group*4) * 4
-        f"  v_lshlrev_b32 v{tmp_v}, 2, v{tmp_v}                  // row_byte_dyn (*4)\n"
+        + f"  v_lshlrev_b32 v{tmp_v}, 2, v{tmp_v}                  // row_byte_dyn (*4)\n"
         # vaddr = base_byte = col_byte_dyn + row_byte_dyn
-        f"  v_add_u32 v{vaddr}, v{tmp_v}, v{vaddr}               // base_byte\n"
+        + f"  v_add_u32 v{vaddr}, v{tmp_v}, v{vaddr}               // base_byte\n"
     ))
 
     # Phase 2: walk vtiles in allocation order: sId1-outer, sId0-inner
     # (getLocalMMATileLinearId: i = sId1 * localMMATileGrid[0] + sId0)
     prev_static = 0
-    num_vtiles = len(agpr_indices) // regs_per_subtile
+    # Under LocalSplitU the store only reads the leading 1/L accumulators, the
+    # ones the reduction summed this group's slice into, so the rest are left
+    # uninitialized on purpose: anything that reads them is reading too far.
+    num_vtiles = len(agpr_indices) // regs_per_subtile // local_split_u
     for vtile_idx in range(num_vtiles):
         sId0 = vtile_idx % local_sg0
         sId1 = vtile_idx // local_sg0

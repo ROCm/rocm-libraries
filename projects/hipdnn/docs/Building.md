@@ -12,6 +12,7 @@
 - [Build Configurations](#build-configurations)
   - [Address Sanitizer Build](#address-sanitizer-build)
   - [Disabling JSON Support](#disabling-json-support)
+  - [Kernel ingestor](#kernel-ingestor)
   - [Kernel packing (rocm_kpack)](#kernel-packing-rocm_kpack)
   - [comgr compilation cache (build speed)](#comgr-compilation-cache-build-speed)
   - [ROCM_PATH, ROCM_CMAKE_PATH, and CMAKE_INSTALL_PREFIX](#rocm_path-rocm_cmake_path-and-cmake_install_prefix)
@@ -47,7 +48,7 @@
 | C++ Compiler | C++17 compatible | AMD Clang, or MSVC on Windows (plugins using device code may require C++20 and AMD Clang)|
 | HIP | Matching TheRock | GPU programming interface (included with ROCm/TheRock) |
 | clang-format | 18.x | Code formatting tool |
-| clang-tidy | 20.x | Static analysis tool |
+| clang-tidy | 23.x | Static analysis tool (PyPI wheel, installed into a virtual environment: see [Version Suffix](#version-suffix)) |
 | LLVM Tools | 20.x | LLVM tools for code_coverage, and ASAN enabled builds |
 
 #### Optional Dependencies
@@ -349,6 +350,24 @@ cmake --preset release -DHIPDNN_FRONTEND_SKIP_JSON_LIB=ON
 ```
 This disables JSON-based graph serialization and deserialization. Binary serialization remains available. It also leaves the engine-query helpers `hipdnn_frontend/EngineQueryTypes.hpp` and `hipdnn_frontend/detail/EngineQueries.hpp` empty. In builds that keep them, `detail/EngineQueries.hpp` decodes FlatBuffers pages, so its consumers link `hipdnn_flatbuffers_sdk` themselves.
 
+The umbrella `HIPDNN_SKIP_JSON_LIB` also sets `HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB`, which the [kernel ingestor](#kernel-ingestor) cannot build without, so it needs `-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF` as well.
+
+### Kernel ingestor
+
+The generic kernel ingestor ([RFC 0017](rfcs/0017_UniversalKernelDescriptor.md), `HIPDNN_ENABLE_KERNEL_INGESTOR`) is built by default. In hipDNN it adds the ingestor and UHD headers to the plugin SDK, their tests and the descriptor tools. In the hip-kernel-provider it packs the provider's kernel descriptors at build time, and its per-operation engines (`hipkernel:ResampleFwd`, `hipkernel:LayernormFwd`, ...) serve the HIP MLops operations, which no other engine serves.
+
+A build that includes the hip-kernel-provider, standalone or through a superbuild preset such as `hip-kernel-provider` or `hipdnn-dev-all`, therefore needs at configure time:
+
+- At least one concrete gfx architecture in `GPU_TARGETS`. `find_package(hip)` sets it from the local GPU when it detects one; on a build machine without an AMD GPU, and on Windows, pass `-DGPU_TARGETS=<arch>`, for example `-DGPU_TARGETS=gfx942`.
+- The `rocm-kpack` CMake package, which ROCm ships.
+- The `rocm_kpack` Python packer and a `Python3_EXECUTABLE` that can import `msgpack` and `zstandard`; see [Kernel packing](#kernel-packing-rocm_kpack).
+- A HIP compiler, `CMAKE_HIP_COMPILER` or `CMAKE_CXX_COMPILER`.
+- For a standalone provider build, a hipDNN SDK built with the ingestor, as hipDNN is by default.
+
+Configure fails naming the prerequisite that is missing and how to supply it. To build without the ingestor, configure with `-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF`; the hip-kernel-provider then serves no HIP MLops operation (the hand-written `HIP_MLOPS_ENGINE` that once served them in that build was removed). The rocKE and FlyDSL kernel sets stay off by default, so the default build needs no DVC content.
+
+A build directory keeps the options it has cached. One configured before the ingestor became the default keeps `HIPDNN_ENABLE_KERNEL_INGESTOR=OFF`, and so serves no HIP MLops operation; use a fresh build directory, or configure it with `-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON`. The removed `ENABLE_HIP_MLOPS_ENGINE` and `HIPKERNELPROVIDER_MLOPS_ENABLE_INGESTOR` options are ignored: configure warns once and drops them from the cache.
+
 ### Kernel packing (rocm_kpack)
 
 The hip-kernel-provider packs GPU kernels into `.kpack` archives at build time using the `rocm_kpack`
@@ -380,7 +399,7 @@ An explicit `HIPKERNELPROVIDER_KPACK_ALLOW_FETCH=ON` takes precedence over `ALLO
 
 If nothing resolves, the ASM SDPA engine logs `skipping .kpack packing` and the build proceeds;
 the runtime loads loose `.co` files, so this is not fatal. Descriptor packaging
-(`HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, off by default) hard-fails instead — both when kpack is
+(`HIPDNN_ENABLE_KERNEL_INGESTOR`, on by default) hard-fails instead — both when kpack is
 missing entirely and when a resolved tree exists but `Python3_EXECUTABLE` cannot import it.
 
 #### Building without the dev container
@@ -417,7 +436,7 @@ Configure prints `kpack: using rocm_kpack from <dir>` on success. Two failures r
 
 #### Descriptor packaging Python environment
 
-With `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, supply an existing `Python3_EXECUTABLE` that can import `msgpack` and `zstandard`. With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` it must also be able to run `-m pip`. Configuration fails with a remedy if those prerequisites are absent; packaging does not bootstrap pip or acquire runtime dependencies.
+With `HIPDNN_ENABLE_KERNEL_INGESTOR` ON, the default, supply an existing `Python3_EXECUTABLE` that can import `msgpack` and `zstandard`. With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` it must also be able to run `-m pip`. Configuration fails with a remedy if those prerequisites are absent; packaging does not bootstrap pip or acquire runtime dependencies.
 
 With `HIPKERNELPROVIDER_ENABLE_ROCKE=OFF`, the hip producer packs alone under the supplied interpreter: no wheel is installed, pip is not needed, and no private import directory is added to `PYTHONPATH`. Every root is packed with its `rocKE/` folder excluded and `rocke` descriptors anywhere else pruned, as architecture pruning prunes. A root left with nothing to pack is skipped rather than failed: the production root goes dormant at configure (for example the in-tree gfx950 `attention_dense` bundle on a gfx950 build), and the census and integration tests of engines it does not ship are not registered. The rest of this section applies only with `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`.
 
@@ -488,11 +507,11 @@ cmake --preset release -DROCM_CMAKE_PATH=/custom/rocm -DCMAKE_INSTALL_PREFIX=/an
 
 ### Clang Tools
 
-Different versions of Clang tools are required. For example, clang-format version 18 and clang-tidy version 20. The hipDNN project tool discovery provides two mechanism to assist with finding the needed version of each tool.
+Different versions of Clang tools are required. For example, clang-format version 18 and clang-tidy version 23. The hipDNN project tool discovery provides two mechanism to assist with finding the needed version of each tool.
 
 #### Version Suffix
 
-Before searching for the tool using it's standard name, a search will be made for a tool that has the version appended as a suffix. E.g. before looking for `clang-format` a search for a file named `clang-format-18` will be run first, and if that fails then a search will be made for `clang-format`. Similarly, `clang-tidy-20` will be searched-for first, and then `clang-tidy`. This approach can be used if it is possible to modify the Clang toolchain folder(s) on your system to give the tools the corresponding names.
+Before searching for the tool using it's standard name, a search will be made for a tool that has the version appended as a suffix. E.g. before looking for `clang-format` a search for a file named `clang-format-18` will be run first, and if that fails then a search will be made for `clang-format`. Similarly, `clang-tidy-23` will be searched-for first, and then `clang-tidy`. This approach can be used if it is possible to modify the Clang toolchain folder(s) on your system to give the tools the corresponding names. The `clang-tidy` PyPI wheel installs plain `clang-tidy` and `run-clang-tidy.py` into its Python environment's `bin` directory; `run-clang-tidy.py` is found as a last-resort name. Ubuntu 24.04's apt provides clang-tidy only up to version 20, and its system Python refuses a bare `pip install` (PEP 668), so install the wheel into a virtual environment and pass the binary: `python3 -m venv ~/venvs/tidy23 && ~/venvs/tidy23/bin/pip install clang-tidy==23.1.4`, then configure with `-DCLANG_TIDY_EXE=$HOME/venvs/tidy23/bin/clang-tidy`. The matching `run-clang-tidy.py` is looked up in the same directory first, and the `tidy` targets run it with `-clang-tidy-binary`, so the version-checked `clang-tidy` is the one that runs even when another `clang-tidy` is earlier on `PATH`.
 
 #### LLVM_TOOLS_SEARCH_PREFIX
 
@@ -551,6 +570,8 @@ cmake --build build
 # Run tests (--output-on-failure is optional; it prints logs for failing tests)
 ctest --test-dir build --output-on-failure
 ```
+
+The presets that include the hip-kernel-provider build the [kernel ingestor](#kernel-ingestor), which needs a `GPU_TARGETS` architecture to pack for: add `-DGPU_TARGETS=<arch>` on a machine without an AMD GPU, or `-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF` to build without the ingestor.
 
 Root-level `ctest` (i.e. `ctest --test-dir build` from the repository root) only sees the aggregated tests when `ROCM_LIBS_ENABLE_ROOT_CTEST` is `ON`. Set it with `-D` at configure time (as above) or via the environment before a first or fresh configure. Per-component category targets do not require it. See [Build Targets](#build-targets) for target names and [Test Tiers](./TESTING.md#test-tiers) for current category behavior.
 
@@ -750,6 +771,8 @@ Abbreviated quotation:
 >New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
 >```
 
+Every hipDNN executable embeds a `longPathAware` application manifest. The manifest takes effect only when the `LongPathsEnabled` setting above is `1`. An application that loads hipDNN needs its own long-path-aware manifest; hipDNN's manifest does not cover the host process. When building with the GNU-style `clang++` driver (`lld-link`), the Windows SDK `bin` directory that holds `mt.exe` must be on `PATH` at configure time (see [step 8](#8-setup-environment-variables)); otherwise configuration fails.
+
 #### 4. Enable Windows 10 Symlinks
 
 The instructions below are summarized from web content [here](https://portal.perforce.com/s/article/3472), [here](https://stackoverflow.com/questions/5917249/git-symbolic-links-in-windows/59761201#59761201), and [here](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/security-policy-settings/create-symbolic-links).
@@ -844,11 +867,13 @@ On Windows the `bin` folder is typically added to `PATH` so the built executable
    set HIP_PLATFORM=amd
    ```
 
-* **Resource compiler for version metadata.** hipDNN embeds a Windows VERSIONINFO resource in the backend, so the built binaries carry version metadata. Both the standalone and superbuild toolchains locate the resource compiler the same way: they prefer `llvm-rc` from the ROCm LLVM toolchain (found automatically next to `clang++`), and fall back to the Windows SDK's `rc.exe` if it is on your `PATH`. To make `rc.exe` available as the fallback, add the Windows SDK `bin` to `PATH`, e.g.:
+* **Windows SDK `bin` on `PATH` (required with the GNU-style `clang++` driver).** hipDNN embeds a long-path-aware manifest in every executable, and `lld-link` merges it with the Windows SDK's `mt.exe`. Configuration fails if `mt.exe` is not on `PATH`. The SDK `bin` directory also provides `rc.exe`, the fallback resource compiler described below. Add it to `PATH`, e.g.:
    ```cmd
    set PATH=C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64;%PATH%
    ```
    (adjust the SDK version number to match your installed Windows Kit)
+
+* **Resource compiler for version metadata.** hipDNN embeds a Windows VERSIONINFO resource in the backend, so the built binaries carry version metadata. Both the standalone and superbuild toolchains locate the resource compiler the same way: they prefer `llvm-rc` from the ROCm LLVM toolchain (found automatically next to `clang++`), and fall back to the Windows SDK's `rc.exe` if it is on your `PATH`.
 
    If the toolchain does not locate a resource compiler correctly, point CMake at one explicitly with `-DCMAKE_RC_COMPILER=<path-to-llvm-rc-or-rc>`. This is honored by both toolchains and skips their auto-detection.
 
@@ -891,6 +916,7 @@ From here, follow the instructions in the [Quick Start Guide](#quick-start-guide
 * Generating the project files may take longer than on Linux, but should complete within a few minutes.
 * You may want to limit the number of threads used by Ninja when building hipDNN so that your computer is not bogged-down by the build. You can use the `ninja -j` option to set the number of threads to something smaller than the number of threads available on your CPU.
 * clang-tidy is **off by default on Windows** because it roughly doubles build time. Pass `-DENABLE_CLANG_TIDY=ON` to run it before pushing a branch; it is expected to be clean. Two checks are dropped on Windows only (`bugprone-exception-escape` and `performance-noexcept-move-constructor`) because the Microsoft STL makes them fire on code that is clean against libstdc++ — see the WIN32 block in `cmake/ClangTidy.cmake`. On Linux clang-tidy is on by default and `-DENABLE_CLANG_TIDY=OFF` reduces build time during development. `-DENABLE_CLANG_FORMAT=OFF` does the same for clang-format on both platforms.
+* `windows_build_setup.ps1` installs LLVM 20.1.8, whose `clang-tidy` is version 20, not the required 23. With only that toolchain, `-DENABLE_CLANG_TIDY=ON` reports a version mismatch and tidy stays disabled. The script does not install clang-tidy 23: install the wheel into a virtual environment (`pip install clang-tidy==23.1.4`) and pass `-DCLANG_TIDY_EXE=<venv>\Scripts\clang-tidy.exe`. The Windows CI job runs with clang-tidy off, so nothing gates Windows-only code.
 
 ## Troubleshooting
 

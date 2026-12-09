@@ -843,12 +843,10 @@ namespace
                                            sizeof(const void*),
                                            nullptr)
                     == rocsparse_status_success;
-#if defined(ROCSPARSE_WITH_DIAGONAL_SOLVE)
         put(rocsparse_sptrsv_input_solve_mode,
             o.diagonal ? rocsparse_solve_mode_diagonal : rocsparse_solve_mode_triangular);
         if(o.diagonal)
             put(rocsparse_sptrsv_input_diagonal_modifier, rocsparse_diagonal_modifier_absolute);
-#endif
         return ok;
     }
 
@@ -926,16 +924,12 @@ namespace
         using F = mat_format;
         std::vector<sptrsv_case> v{{F::coo, lo, nu, reuse, op_c, false, true},
                                    {F::coo, up, un, force, op_t},
-                                   {F::csc, up, un, reuse, op_n}};
-#if defined(ROCSPARSE_WITH_ELL_TRSV)
-        v.push_back({F::ell, lo, nu, force, op_n});
-        v.push_back({F::ell, lo, un, reuse, op_n});
-        v.push_back({F::ell, up, nu, force, op_t, false, true});
-#endif
-#if defined(ROCSPARSE_WITH_DIAGONAL_SOLVE)
-        for(const auto format : {F::csr, F::csc})
-            v.push_back({format, lo, nu, force, op_n, true});
-#endif
+                                   {F::csc, up, un, reuse, op_n},
+                                   {F::ell, lo, nu, force, op_n},
+                                   {F::ell, lo, un, reuse, op_n},
+                                   {F::ell, up, nu, force, op_t, false, true},
+                                   {F::csr, lo, nu, force, op_n, true},
+                                   {F::csc, lo, nu, force, op_n, true}};
         return v;
     }
 
@@ -1176,12 +1170,10 @@ namespace
                                            sizeof(const void*),
                                            nullptr)
                     == rocsparse_status_success;
-#if defined(ROCSPARSE_WITH_DIAGONAL_SOLVE)
         put(rocsparse_sptrsm_input_solve_mode,
             o.diagonal ? rocsparse_solve_mode_diagonal : rocsparse_solve_mode_triangular);
         if(o.diagonal)
             put(rocsparse_sptrsm_input_diagonal_modifier, rocsparse_diagonal_modifier_none);
-#endif
         return ok;
     }
 
@@ -1247,10 +1239,8 @@ namespace
                                    {F::coo, op_t, op_t, row, row, 3, force},
                                    {F::csc, op_n, op_t, col, col, 2, reuse},
                                    {F::csc, op_c, op_c, row, col, 2, force, false, true},
-                                   {F::csc, op_t, op_n, row, col, 3, reuse}};
-#if defined(ROCSPARSE_WITH_DIAGONAL_SOLVE)
-        v.push_back({F::csr, op_n, op_n, col, col, 2, force, true});
-#endif
+                                   {F::csc, op_t, op_n, row, col, 3, reuse},
+                                   {F::csr, op_n, op_n, col, col, 2, force, true}};
         return v;
     }
 
@@ -1335,7 +1325,6 @@ namespace
                         "sptrsm device f32 alpha");
     }
 
-#if defined(ROCSPARSE_WITH_TRSM_REFACTORING)
     // Batched solves are supported, batch counts of A and X that differ from the one of
     // Y and a batch of Y with a zero stride are rejected.
     TEST_F(L2DeviceSptrsmMisc, mismatched_batches_are_rejected)
@@ -1369,7 +1358,6 @@ namespace
         ASSERT_EQ(rocsparse_dnmat_set_strided_batch(Y.desc.d, 2, 0), rocsparse_status_success);
         expect_rejected(rocsparse_sptrsm_stage_compute);
     }
-#endif
 
     // ----- csrsm --------------------------------------------------------------------------
 
@@ -1391,14 +1379,12 @@ namespace
                                   {1, op_n, op_n, up, un, reuse},
                                   {1, op_n, op_c, up, nu, force},
                                   {65, op_t, op_t, lo, un, reuse}};
-#if defined(ROCSPARSE_WITH_TRSM_REFACTORING)
-        // The refactored solve starts with a block size of 512 and shifts it to the
+        // The solve starts with a block size of 512 and shifts it to the
         // smallest power of two that is >= nrhs and >= 64: nrhs = 65 above, 129, 257 and
         // 513 select the block sizes 128 to 1024.
         v.push_back({129, op_t, op_n, up, un, force});
         v.push_back({257, op_n, op_t, lo, nu, force});
         v.push_back({513, op_t, op_t, up, un, force});
-#endif
         return v;
     }
 

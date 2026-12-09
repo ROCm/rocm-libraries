@@ -27,6 +27,8 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/RockeKernelSignatures.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/UnifiedAttentionTestGraphs.hpp"
 
 /**
@@ -63,6 +65,7 @@ inline constexpr std::string_view MASK_TOKEN = "gfx950_attention_unified_2d.mask
 inline constexpr std::string_view SLIDING_WINDOW_TOKEN
     = "gfx950_attention_unified_2d.sliding_window";
 inline constexpr std::string_view SCALE_BITS_TOKEN = "gfx950_attention_unified_2d.scale_bits";
+inline constexpr std::string_view STATS_TOKEN = "gfx950_attention_unified_2d.stats.uid";
 
 using namespace unified_attention;
 
@@ -104,6 +107,8 @@ struct KernelSpec
     int64_t blockMPerWarp = 16;
     int64_t useMfma32x32 = 0;
     int64_t useTransposedQk32x32 = 0;
+    /// 1 for an LSE-on kernel, which serves only graphs that ask for stats.
+    int64_t emitLse = 0;
     /// The descriptor id's final byte. Only the ranking cases vary it.
     unsigned idByte = 0xa1;
 };
@@ -125,6 +130,7 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues metadataOf(const KernelSpec& 
         {std::string("block_m_per_warp"), spec.blockMPerWarp},
         {std::string("use_mfma_32x32"), spec.useMfma32x32},
         {std::string("use_transposed_qk_32x32"), spec.useTransposedQk32x32},
+        {std::string("emit_lse"), spec.emitLse},
     };
 }
 
@@ -173,36 +179,11 @@ inline double scoreOf(const GraphSpec& graphSpec, const KernelSpec& kernelSpec)
     return scorer(graph.context(), bound.value_or(BoundTokens{}), makeKernel(kernelSpec));
 }
 
-/// The 21-argument ABI the rocKE builder declares, under the names it gives them.
+/// The ABI the rocKE builder declares, under the names it gives them (generated from rocKE:
+/// RockeKernelSignatures.hpp).
 inline std::vector<KernelArgument> pythonAbi()
 {
-    constexpr uint32_t POINTER_BYTES = 8;
-    constexpr uint32_t SCALAR_BYTES = 4;
-    const auto buffer
-        = [](const char* name) { return KernelArgument{"global_buffer", POINTER_BYTES, 0, name}; };
-    const auto scalar
-        = [](const char* name) { return KernelArgument{"by_value", SCALAR_BYTES, 0, name}; };
-    return {buffer("output_ptr"),
-            buffer("query_ptr"),
-            buffer("key_cache_ptr"),
-            buffer("value_cache_ptr"),
-            buffer("sink_ptr"),
-            buffer("block_tables_ptr"),
-            buffer("seq_lens_ptr"),
-            buffer("alibi_slopes_ptr"),
-            buffer("qq_bias_ptr"),
-            buffer("query_start_len_ptr"),
-            scalar("scale"),
-            scalar("k_scale"),
-            scalar("v_scale"),
-            scalar("out_scale"),
-            scalar("softcap"),
-            scalar("num_seqs"),
-            scalar("block_table_stride"),
-            scalar("qq_bias_stride_0"),
-            scalar("num_query_heads"),
-            scalar("num_kv_heads"),
-            scalar("sliding_window")};
+    return rockeKernelSignature("gfx950.unified_2d");
 }
 
 /// A KPACK descriptor for this engine naming an archive that is not there, recording
@@ -218,8 +199,8 @@ inline KernelDefinition makeKpackKernel(const KernelSpec& spec,
     kernel.source.tocKey = "toc#0";
     kernel.source.symbol = "attention_unified_2d";
     kernel.source.signature = recorded;
-    kernel.originDirectory = "/tmp/hkp-unified-2d-no-such-tree";
-    kernel.treeRoot = "/tmp/hkp-unified-2d-no-such-tree";
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     return kernel;
 }
 

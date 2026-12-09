@@ -2,23 +2,25 @@
 // SPDX-License-Identifier: MIT
 //
 // GENERATED FILE. Do not edit.
-// Source: projects/miopen/include/miopen/miopen.h
+// Source: projects/miopen/include/miopen/miopen.h and
+//         projects/miopen/src/include/miopen/miopen_internal.h
 // Regenerate: python3 projects/miopen/script/generate_wrapper_sources.py
 //
 // Pass-through stubs for the public wrapper of the MIOpen public/private split,
-// compiled into libMIOpen.so next to wrapper.cpp. Each public C entry point in
-// <miopen/miopen.h> has an extern "C" stub, either here or in wrapper.cpp. Every
-// stub opens with MIOPEN_WRAPPER_DISPATCH (routing.hpp), which forwards the call
-// to hipDNN when MIOPEN_HIPDNN_FORWARDING and the compile-time forwarding set
-// say so; otherwise the stub calls the matching _impl symbol in the private
-// library (declared in miopen_impl.h).
+// compiled into libMIOpen.so next to wrapper.cpp. Each C entry point declared in
+// <miopen/miopen.h> or <miopen/miopen_internal.h> has an extern "C" stub, either
+// here or in wrapper.cpp. Every stub opens with MIOPEN_WRAPPER_DISPATCH
+// (routing.hpp), which forwards the call to hipDNN when
+// MIOPEN_HIPDNN_FORWARDING and the compile-time forwarding set say so;
+// otherwise the stub calls the matching _impl symbol in the private library
+// (declared in miopen_impl.h).
 //
 // A stub that needs more than a pass-through belongs in wrapper.cpp. The
 // generator skips every entry point wrapper.cpp defines, so move the stub there,
 // edit it, and rerun the generator.
 //
 // This file is compiled without the rename header, so it sees the public names
-// from <miopen/miopen.h>.
+// declared in <miopen/miopen.h> and <miopen/miopen_internal.h>.
 
 // If the rename header ever reached this file (say, because -include or
 // MIOPEN_BUILDING_PRIVATE were widened from PRIVATE to PUBLIC on the private
@@ -31,6 +33,9 @@
 #endif
 
 #include <miopen/miopen.h>
+// Also declares, with MIOPEN_EXPORT, the entry points that miopen.h does not, so
+// their stubs are exported. miopen_impl.h includes it too.
+#include <miopen/miopen_internal.h>
 
 #include "hipdnn_graph.hpp"
 #include "miopen_impl.h"
@@ -1172,571 +1177,6 @@ extern "C" miopenStatus_t miopenDeriveBNTensorDescriptor(miopenTensorDescriptor_
 {
     MIOPEN_WRAPPER_DISPATCH(miopenDeriveBNTensorDescriptor);
     return miopenDeriveBNTensorDescriptor_impl(derivedBnDesc, xDesc, bn_mode);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormalizationForwardTraining(miopenHandle_t handle,
-                                        miopenBatchNormMode_t bn_mode,
-                                        void* alpha,
-                                        void* beta,
-                                        const miopenTensorDescriptor_t xDesc,
-                                        const void* x,
-                                        const miopenTensorDescriptor_t yDesc,
-                                        void* y,
-                                        const miopenTensorDescriptor_t bnScaleBiasMeanVarDesc,
-                                        void* bnScale,
-                                        void* bnBias,
-                                        double expAvgFactor,
-                                        void* resultRunningMean,
-                                        void* resultRunningVariance,
-                                        double epsilon,
-                                        void* resultSaveMean,
-                                        void* resultSaveInvVariance)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormalizationForwardTraining);
-    return miopenBatchNormalizationForwardTraining_impl(handle,
-                                                        bn_mode,
-                                                        alpha,
-                                                        beta,
-                                                        xDesc,
-                                                        x,
-                                                        yDesc,
-                                                        y,
-                                                        bnScaleBiasMeanVarDesc,
-                                                        bnScale,
-                                                        bnBias,
-                                                        expAvgFactor,
-                                                        resultRunningMean,
-                                                        resultRunningVariance,
-                                                        epsilon,
-                                                        resultSaveMean,
-                                                        resultSaveInvVariance);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormalizationForwardTraining_V2(miopenHandle_t handle,
-                                           miopenBatchNormMode_t bn_mode,
-                                           void* alpha,
-                                           void* beta,
-                                           const miopenTensorDescriptor_t xDesc,
-                                           const void* x,
-                                           const miopenTensorDescriptor_t yDesc,
-                                           void* y,
-                                           const miopenTensorDescriptor_t scaleDesc,
-                                           const miopenTensorDescriptor_t biasVarDesc,
-                                           const miopenTensorDescriptor_t savedMeanDesc,
-                                           const miopenTensorDescriptor_t savedVarDesc,
-                                           void* bnScale,
-                                           void* bnBias,
-                                           double expAvgFactor,
-                                           void* resultRunningMean,
-                                           void* resultRunningVariance,
-                                           double epsilon,
-                                           void* resultSaveMean,
-                                           void* resultSaveInvVariance)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormalizationForwardTraining_V2);
-    return miopenBatchNormalizationForwardTraining_V2_impl(handle,
-                                                           bn_mode,
-                                                           alpha,
-                                                           beta,
-                                                           xDesc,
-                                                           x,
-                                                           yDesc,
-                                                           y,
-                                                           scaleDesc,
-                                                           biasVarDesc,
-                                                           savedMeanDesc,
-                                                           savedVarDesc,
-                                                           bnScale,
-                                                           bnBias,
-                                                           expAvgFactor,
-                                                           resultRunningMean,
-                                                           resultRunningVariance,
-                                                           epsilon,
-                                                           resultSaveMean,
-                                                           resultSaveInvVariance);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormalizationForwardTraining_V3(miopenHandle_t handle,
-                                           miopenBatchNormMode_t bn_mode,
-                                           void* alpha,
-                                           void* beta,
-                                           const miopenTensorDescriptor_t xDesc,
-                                           const void* x,
-                                           const miopenTensorDescriptor_t yDesc,
-                                           void* y,
-                                           const miopenTensorDescriptor_t scaleDesc,
-                                           const miopenTensorDescriptor_t biasVarDesc,
-                                           const miopenTensorDescriptor_t savedMeanDesc,
-                                           const miopenTensorDescriptor_t savedVarDesc,
-                                           void* bnScale,
-                                           void* bnBias,
-                                           double expAvgFactor,
-                                           const void* prevResultRunningMean,
-                                           const void* prevResultRunningVariance,
-                                           void* nextResultRunningMean,
-                                           void* nextResultRunningVariance,
-                                           double epsilon,
-                                           void* resultSaveMean,
-                                           void* resultSaveInvVariance)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormalizationForwardTraining_V3);
-    return miopenBatchNormalizationForwardTraining_V3_impl(handle,
-                                                           bn_mode,
-                                                           alpha,
-                                                           beta,
-                                                           xDesc,
-                                                           x,
-                                                           yDesc,
-                                                           y,
-                                                           scaleDesc,
-                                                           biasVarDesc,
-                                                           savedMeanDesc,
-                                                           savedVarDesc,
-                                                           bnScale,
-                                                           bnBias,
-                                                           expAvgFactor,
-                                                           prevResultRunningMean,
-                                                           prevResultRunningVariance,
-                                                           nextResultRunningMean,
-                                                           nextResultRunningVariance,
-                                                           epsilon,
-                                                           resultSaveMean,
-                                                           resultSaveInvVariance);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormForwardTrainingActivation(miopenHandle_t handle,
-                                         miopenBatchNormMode_t bn_mode,
-                                         void* alpha,
-                                         void* beta,
-                                         const miopenTensorDescriptor_t xDesc,
-                                         const void* x,
-                                         const miopenTensorDescriptor_t yDesc,
-                                         void* y,
-                                         const miopenTensorDescriptor_t scaleDesc,
-                                         const miopenTensorDescriptor_t biasVarDesc,
-                                         const miopenTensorDescriptor_t savedMeanDesc,
-                                         const miopenTensorDescriptor_t savedVarDesc,
-                                         void* bnScale,
-                                         void* bnBias,
-                                         double expAvgFactor,
-                                         void* resultRunningMean,
-                                         void* resultRunningVariance,
-                                         double epsilon,
-                                         void* resultSaveMean,
-                                         void* resultSaveInvVariance,
-                                         const miopenActivationDescriptor_t activDesc)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormForwardTrainingActivation);
-    return miopenBatchNormForwardTrainingActivation_impl(handle,
-                                                         bn_mode,
-                                                         alpha,
-                                                         beta,
-                                                         xDesc,
-                                                         x,
-                                                         yDesc,
-                                                         y,
-                                                         scaleDesc,
-                                                         biasVarDesc,
-                                                         savedMeanDesc,
-                                                         savedVarDesc,
-                                                         bnScale,
-                                                         bnBias,
-                                                         expAvgFactor,
-                                                         resultRunningMean,
-                                                         resultRunningVariance,
-                                                         epsilon,
-                                                         resultSaveMean,
-                                                         resultSaveInvVariance,
-                                                         activDesc);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormForwardTrainingActivation_V2(miopenHandle_t handle,
-                                            miopenBatchNormMode_t bn_mode,
-                                            void* alpha,
-                                            void* beta,
-                                            const miopenTensorDescriptor_t xDesc,
-                                            const void* x,
-                                            const miopenTensorDescriptor_t yDesc,
-                                            void* y,
-                                            const miopenTensorDescriptor_t scaleDesc,
-                                            const miopenTensorDescriptor_t biasVarDesc,
-                                            const miopenTensorDescriptor_t savedMeanDesc,
-                                            const miopenTensorDescriptor_t savedVarDesc,
-                                            void* bnScale,
-                                            void* bnBias,
-                                            double expAvgFactor,
-                                            const void* prevResultRunningMean,
-                                            const void* prevResultRunningVariance,
-                                            void* nextResultRunningMean,
-                                            void* nextResultRunningVariance,
-                                            double epsilon,
-                                            void* resultSaveMean,
-                                            void* resultSaveInvVariance,
-                                            const miopenActivationDescriptor_t activDesc)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormForwardTrainingActivation_V2);
-    return miopenBatchNormForwardTrainingActivation_V2_impl(handle,
-                                                            bn_mode,
-                                                            alpha,
-                                                            beta,
-                                                            xDesc,
-                                                            x,
-                                                            yDesc,
-                                                            y,
-                                                            scaleDesc,
-                                                            biasVarDesc,
-                                                            savedMeanDesc,
-                                                            savedVarDesc,
-                                                            bnScale,
-                                                            bnBias,
-                                                            expAvgFactor,
-                                                            prevResultRunningMean,
-                                                            prevResultRunningVariance,
-                                                            nextResultRunningMean,
-                                                            nextResultRunningVariance,
-                                                            epsilon,
-                                                            resultSaveMean,
-                                                            resultSaveInvVariance,
-                                                            activDesc);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormalizationForwardInference(miopenHandle_t handle,
-                                         miopenBatchNormMode_t bn_mode,
-                                         void* alpha,
-                                         void* beta,
-                                         const miopenTensorDescriptor_t xDesc,
-                                         const void* x,
-                                         const miopenTensorDescriptor_t yDesc,
-                                         void* y,
-                                         const miopenTensorDescriptor_t bnScaleBiasMeanVarDesc,
-                                         void* bnScale,
-                                         void* bnBias,
-                                         void* estimatedMean,
-                                         void* estimatedVariance,
-                                         double epsilon)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormalizationForwardInference);
-    return miopenBatchNormalizationForwardInference_impl(handle,
-                                                         bn_mode,
-                                                         alpha,
-                                                         beta,
-                                                         xDesc,
-                                                         x,
-                                                         yDesc,
-                                                         y,
-                                                         bnScaleBiasMeanVarDesc,
-                                                         bnScale,
-                                                         bnBias,
-                                                         estimatedMean,
-                                                         estimatedVariance,
-                                                         epsilon);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormalizationForwardInference_V2(miopenHandle_t handle,
-                                            miopenBatchNormMode_t bn_mode,
-                                            void* alpha,
-                                            void* beta,
-                                            const miopenTensorDescriptor_t xDesc,
-                                            const void* x,
-                                            const miopenTensorDescriptor_t yDesc,
-                                            void* y,
-                                            const miopenTensorDescriptor_t scaleDesc,
-                                            const miopenTensorDescriptor_t biasDesc,
-                                            const miopenTensorDescriptor_t estMeanDesc,
-                                            const miopenTensorDescriptor_t estVarianceDesc,
-                                            void* bnScale,
-                                            void* bnBias,
-                                            void* estimatedMean,
-                                            void* estimatedVariance,
-                                            double epsilon)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormalizationForwardInference_V2);
-    return miopenBatchNormalizationForwardInference_V2_impl(handle,
-                                                            bn_mode,
-                                                            alpha,
-                                                            beta,
-                                                            xDesc,
-                                                            x,
-                                                            yDesc,
-                                                            y,
-                                                            scaleDesc,
-                                                            biasDesc,
-                                                            estMeanDesc,
-                                                            estVarianceDesc,
-                                                            bnScale,
-                                                            bnBias,
-                                                            estimatedMean,
-                                                            estimatedVariance,
-                                                            epsilon);
-}
-
-extern "C" miopenStatus_t miopenBatchNormalizationForwardInferenceInvVariance(
-    miopenHandle_t handle,
-    miopenBatchNormMode_t bn_mode,
-    void* alpha,
-    void* beta,
-    const miopenTensorDescriptor_t xDesc,
-    const void* x,
-    const miopenTensorDescriptor_t yDesc,
-    void* y,
-    const miopenTensorDescriptor_t scaleDesc,
-    const miopenTensorDescriptor_t biasDesc,
-    const miopenTensorDescriptor_t estMeanDesc,
-    const miopenTensorDescriptor_t estInvVarianceDesc,
-    void* bnScale,
-    void* bnBias,
-    void* estimatedMean,
-    void* estimatedInvVariance)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormalizationForwardInferenceInvVariance);
-    return miopenBatchNormalizationForwardInferenceInvVariance_impl(handle,
-                                                                    bn_mode,
-                                                                    alpha,
-                                                                    beta,
-                                                                    xDesc,
-                                                                    x,
-                                                                    yDesc,
-                                                                    y,
-                                                                    scaleDesc,
-                                                                    biasDesc,
-                                                                    estMeanDesc,
-                                                                    estInvVarianceDesc,
-                                                                    bnScale,
-                                                                    bnBias,
-                                                                    estimatedMean,
-                                                                    estimatedInvVariance);
-}
-
-extern "C" miopenStatus_t miopenBatchNormForwardInferenceActivationInvVariance(
-    miopenHandle_t handle,
-    miopenBatchNormMode_t bn_mode,
-    void* alpha,
-    void* beta,
-    const miopenTensorDescriptor_t xDesc,
-    const void* x,
-    const miopenTensorDescriptor_t yDesc,
-    void* y,
-    const miopenTensorDescriptor_t scaleDesc,
-    const miopenTensorDescriptor_t biasDesc,
-    const miopenTensorDescriptor_t estMeanDesc,
-    const miopenTensorDescriptor_t estInvVarianceDesc,
-    void* bnScale,
-    void* bnBias,
-    void* estimatedMean,
-    void* estimatedInvVariance,
-    const miopenActivationDescriptor_t activDesc)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormForwardInferenceActivationInvVariance);
-    return miopenBatchNormForwardInferenceActivationInvVariance_impl(handle,
-                                                                     bn_mode,
-                                                                     alpha,
-                                                                     beta,
-                                                                     xDesc,
-                                                                     x,
-                                                                     yDesc,
-                                                                     y,
-                                                                     scaleDesc,
-                                                                     biasDesc,
-                                                                     estMeanDesc,
-                                                                     estInvVarianceDesc,
-                                                                     bnScale,
-                                                                     bnBias,
-                                                                     estimatedMean,
-                                                                     estimatedInvVariance,
-                                                                     activDesc);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormForwardInferenceActivation(miopenHandle_t handle,
-                                          miopenBatchNormMode_t bn_mode,
-                                          void* alpha,
-                                          void* beta,
-                                          const miopenTensorDescriptor_t xDesc,
-                                          const void* x,
-                                          const miopenTensorDescriptor_t yDesc,
-                                          void* y,
-                                          const miopenTensorDescriptor_t scaleDesc,
-                                          const miopenTensorDescriptor_t biasDesc,
-                                          const miopenTensorDescriptor_t estMeanDesc,
-                                          const miopenTensorDescriptor_t estVarianceDesc,
-                                          void* bnScale,
-                                          void* bnBias,
-                                          void* estimatedMean,
-                                          void* estimatedVariance,
-                                          double epsilon,
-                                          const miopenActivationDescriptor_t activDesc)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormForwardInferenceActivation);
-    return miopenBatchNormForwardInferenceActivation_impl(handle,
-                                                          bn_mode,
-                                                          alpha,
-                                                          beta,
-                                                          xDesc,
-                                                          x,
-                                                          yDesc,
-                                                          y,
-                                                          scaleDesc,
-                                                          biasDesc,
-                                                          estMeanDesc,
-                                                          estVarianceDesc,
-                                                          bnScale,
-                                                          bnBias,
-                                                          estimatedMean,
-                                                          estimatedVariance,
-                                                          epsilon,
-                                                          activDesc);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormalizationBackward(miopenHandle_t handle,
-                                 miopenBatchNormMode_t bn_mode,
-                                 const void* alphaDataDiff,
-                                 const void* betaDataDiff,
-                                 const void* alphaParamDiff,
-                                 const void* betaParamDiff,
-                                 const miopenTensorDescriptor_t xDesc,
-                                 const void* x,
-                                 const miopenTensorDescriptor_t dyDesc,
-                                 const void* dy,
-                                 const miopenTensorDescriptor_t dxDesc,
-                                 void* dx,
-                                 const miopenTensorDescriptor_t bnScaleBiasDiffDesc,
-                                 const void* bnScale,
-                                 void* resultBnScaleDiff,
-                                 void* resultBnBiasDiff,
-                                 double epsilon,
-                                 const void* savedMean,
-                                 const void* savedInvVariance)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormalizationBackward);
-    return miopenBatchNormalizationBackward_impl(handle,
-                                                 bn_mode,
-                                                 alphaDataDiff,
-                                                 betaDataDiff,
-                                                 alphaParamDiff,
-                                                 betaParamDiff,
-                                                 xDesc,
-                                                 x,
-                                                 dyDesc,
-                                                 dy,
-                                                 dxDesc,
-                                                 dx,
-                                                 bnScaleBiasDiffDesc,
-                                                 bnScale,
-                                                 resultBnScaleDiff,
-                                                 resultBnBiasDiff,
-                                                 epsilon,
-                                                 savedMean,
-                                                 savedInvVariance);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormalizationBackward_V2(miopenHandle_t handle,
-                                    miopenBatchNormMode_t bn_mode,
-                                    const void* alphaDataDiff,
-                                    const void* betaDataDiff,
-                                    const void* alphaParamDiff,
-                                    const void* betaParamDiff,
-                                    const miopenTensorDescriptor_t xDesc,
-                                    const void* x,
-                                    const miopenTensorDescriptor_t dyDesc,
-                                    const void* dy,
-                                    const miopenTensorDescriptor_t dxDesc,
-                                    void* dx,
-                                    const miopenTensorDescriptor_t scaleDesc,
-                                    const miopenTensorDescriptor_t biasDesc,
-                                    const miopenTensorDescriptor_t savedMeanDesc,
-                                    const miopenTensorDescriptor_t savedVarDesc,
-                                    const void* bnScale,
-                                    void* resultBnScaleDiff,
-                                    void* resultBnBiasDiff,
-                                    double epsilon,
-                                    const void* savedMean,
-                                    const void* savedInvVariance)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormalizationBackward_V2);
-    return miopenBatchNormalizationBackward_V2_impl(handle,
-                                                    bn_mode,
-                                                    alphaDataDiff,
-                                                    betaDataDiff,
-                                                    alphaParamDiff,
-                                                    betaParamDiff,
-                                                    xDesc,
-                                                    x,
-                                                    dyDesc,
-                                                    dy,
-                                                    dxDesc,
-                                                    dx,
-                                                    scaleDesc,
-                                                    biasDesc,
-                                                    savedMeanDesc,
-                                                    savedVarDesc,
-                                                    bnScale,
-                                                    resultBnScaleDiff,
-                                                    resultBnBiasDiff,
-                                                    epsilon,
-                                                    savedMean,
-                                                    savedInvVariance);
-}
-
-extern "C" miopenStatus_t
-miopenBatchNormBackwardActivation(miopenHandle_t handle,
-                                  miopenBatchNormMode_t bn_mode,
-                                  const void* alphaDataDiff,
-                                  const void* betaDataDiff,
-                                  const void* alphaParamDiff,
-                                  const void* betaParamDiff,
-                                  const miopenTensorDescriptor_t xDesc,
-                                  const void* x,
-                                  const miopenTensorDescriptor_t dyDesc,
-                                  const void* dy,
-                                  const miopenTensorDescriptor_t dxDesc,
-                                  void* dx,
-                                  const miopenTensorDescriptor_t scaleDesc,
-                                  const miopenTensorDescriptor_t biasDesc,
-                                  const miopenTensorDescriptor_t savedMeanDesc,
-                                  const miopenTensorDescriptor_t savedVarianceDesc,
-                                  const void* bnScale,
-                                  const void* bnBias,
-                                  void* resultBnScaleDiff,
-                                  void* resultBnBiasDiff,
-                                  double epsilon,
-                                  const void* savedMean,
-                                  const void* savedInvVariance,
-                                  const miopenActivationDescriptor_t activDesc)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenBatchNormBackwardActivation);
-    return miopenBatchNormBackwardActivation_impl(handle,
-                                                  bn_mode,
-                                                  alphaDataDiff,
-                                                  betaDataDiff,
-                                                  alphaParamDiff,
-                                                  betaParamDiff,
-                                                  xDesc,
-                                                  x,
-                                                  dyDesc,
-                                                  dy,
-                                                  dxDesc,
-                                                  dx,
-                                                  scaleDesc,
-                                                  biasDesc,
-                                                  savedMeanDesc,
-                                                  savedVarianceDesc,
-                                                  bnScale,
-                                                  bnBias,
-                                                  resultBnScaleDiff,
-                                                  resultBnBiasDiff,
-                                                  epsilon,
-                                                  savedMean,
-                                                  savedInvVariance,
-                                                  activDesc);
 }
 
 extern "C" miopenStatus_t miopenCreateActivationDescriptor(miopenActivationDescriptor_t* activDesc)
@@ -4035,4 +3475,77 @@ extern "C" miopenStatus_t miopenGetTuningPolicy(miopenHandle_t handle, miopenTun
 {
     MIOPEN_WRAPPER_DISPATCH(miopenGetTuningPolicy);
     return miopenGetTuningPolicy_impl(handle, value);
+}
+
+extern "C" miopenStatus_t
+miopenConvolutionABBackwardWeightsGetWorkSpaceSize(const miopenAlphaBetaCase_t alpha_beta_case,
+                                                   const miopenTensorDescriptor_t inputTensorDesc,
+                                                   const miopenTensorDescriptor_t outputTensorDesc,
+                                                   const miopenTensorDescriptor_t weightsTensorDesc,
+                                                   const miopenConvolutionDescriptor_t convDesc,
+                                                   size_t* buffer_size)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenConvolutionABBackwardWeightsGetWorkSpaceSize);
+    return miopenConvolutionABBackwardWeightsGetWorkSpaceSize_impl(alpha_beta_case,
+                                                                   inputTensorDesc,
+                                                                   outputTensorDesc,
+                                                                   weightsTensorDesc,
+                                                                   convDesc,
+                                                                   buffer_size);
+}
+
+extern "C" miopenStatus_t
+miopenConvolutionForwardGetWorkSpaceSizeRange(miopenHandle_t handle,
+                                              miopenTensorDescriptor_t wDesc,
+                                              miopenTensorDescriptor_t xDesc,
+                                              miopenConvolutionDescriptor_t convDesc,
+                                              miopenTensorDescriptor_t yDesc,
+                                              size_t* minWorkspaceSize,
+                                              size_t* maxWorkspaceSize)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenConvolutionForwardGetWorkSpaceSizeRange);
+    return miopenConvolutionForwardGetWorkSpaceSizeRange_impl(
+        handle, wDesc, xDesc, convDesc, yDesc, minWorkspaceSize, maxWorkspaceSize);
+}
+
+extern "C" miopenStatus_t
+miopenConvolutionBackwardDataGetWorkSpaceSizeRange(miopenHandle_t handle,
+                                                   miopenTensorDescriptor_t dyDesc,
+                                                   miopenTensorDescriptor_t wDesc,
+                                                   miopenConvolutionDescriptor_t convDesc,
+                                                   miopenTensorDescriptor_t dxDesc,
+                                                   size_t* minWorkspaceSize,
+                                                   size_t* maxWorkspaceSize)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenConvolutionBackwardDataGetWorkSpaceSizeRange);
+    return miopenConvolutionBackwardDataGetWorkSpaceSizeRange_impl(
+        handle, dyDesc, wDesc, convDesc, dxDesc, minWorkspaceSize, maxWorkspaceSize);
+}
+
+extern "C" miopenStatus_t
+miopenConvolutionBackwardWeightsGetWorkSpaceSizeRange(miopenHandle_t handle,
+                                                      miopenTensorDescriptor_t dyDesc,
+                                                      miopenTensorDescriptor_t xDesc,
+                                                      miopenConvolutionDescriptor_t convDesc,
+                                                      miopenTensorDescriptor_t dwDesc,
+                                                      size_t* minWorkspaceSize,
+                                                      size_t* maxWorkspaceSize)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenConvolutionBackwardWeightsGetWorkSpaceSizeRange);
+    return miopenConvolutionBackwardWeightsGetWorkSpaceSizeRange_impl(
+        handle, dyDesc, xDesc, convDesc, dwDesc, minWorkspaceSize, maxWorkspaceSize);
+}
+
+extern "C" miopenStatus_t miopenHiddenSetConvolutionFindMode(miopenConvolutionDescriptor_t convDesc,
+                                                             int findMode)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenHiddenSetConvolutionFindMode);
+    return miopenHiddenSetConvolutionFindMode_impl(convDesc, findMode);
+}
+
+extern "C" miopenStatus_t miopenHiddenGetConvolutionFindMode(miopenConvolutionDescriptor_t convDesc,
+                                                             int* findMode)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenHiddenGetConvolutionFindMode);
+    return miopenHiddenGetConvolutionFindMode_impl(convDesc, findMode);
 }

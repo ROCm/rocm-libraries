@@ -30,6 +30,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <tuple>
@@ -38,6 +39,7 @@
 #include <variant>
 
 #include "origami/math.hpp"
+#include "origami/nn/types.hpp"
 #include "origami/origami_export.h"
 
 namespace origami {
@@ -477,6 +479,37 @@ struct tensile_params_t {
   bool lds_transpose_read_a = false;
   bool lds_transpose_read_b = false;
 
+  /// TensileLite TDMInst: A/B move global-to-LDS by tensor DMA (0 = per-lane loads, 3 = both).
+  int tdm_inst = 0;
+
+  /// TensileLite PrefetchGL2: tiles the GL2 prefetch runs ahead of the global-read front.
+  int prefetch_gl2 = 0;
+
+  /// TensileLite PrefetchLocalRead. -1 = unknown.  The model does not read it.
+  int prefetch_local_read = -1;
+
+  /// TensileLite HalfPLR bitmask: 1 = A, 2 = B, 3 = both read only half ahead.
+  int half_plr = 0;
+
+  /// Cluster peers share A/B tiles by multicast (TensileLite Multicast).
+  bool multicast = false;
+
+  /// TensileLite AdaptiveGemm: edge-tile stores pick the widest vector width the remainder
+  /// allows instead of the scalar edge path.
+  int adaptive_gemm = 0;
+
+  /// TensileLite TemporalHintA / B / D as built (gfx1250 TH field: 0 RT, 1 NT, 2 HT, 3 LU on loads
+  /// and WB on stores, 4..7 near/far splits).  -1 = unknown: the cache_hints_* code decides (>= 4
+  /// is NT).
+  int temporal_hint_a = -1;
+  int temporal_hint_b = -1;
+  int temporal_hint_d = -1;
+
+  /// TensileLite TDMFuse.  0: on more than one wave, outside the subtile path, A and B ride one
+  /// tensor_load_to_lds per wave, which carries a hint only when TemporalHintA == TemporalHintB.
+  /// 1-3, one-wave and subtile kernels: A and B have their own instructions and hints.
+  int tdm_fuse = 0;
+
   constexpr bool operator==(const tensile_params_t& o) const noexcept {
     return depth_u == o.depth_u && global_split_u == o.global_split_u &&
            global_accumulation == o.global_accumulation && local_split_u == o.local_split_u &&
@@ -496,7 +529,11 @@ struct tensile_params_t {
            unroll_major_lds_a == o.unroll_major_lds_a &&
            unroll_major_lds_b == o.unroll_major_lds_b &&
            lds_transpose_read_a == o.lds_transpose_read_a &&
-           lds_transpose_read_b == o.lds_transpose_read_b;
+           lds_transpose_read_b == o.lds_transpose_read_b && tdm_inst == o.tdm_inst &&
+           prefetch_gl2 == o.prefetch_gl2 && prefetch_local_read == o.prefetch_local_read &&
+           half_plr == o.half_plr && multicast == o.multicast && adaptive_gemm == o.adaptive_gemm &&
+           temporal_hint_a == o.temporal_hint_a && temporal_hint_b == o.temporal_hint_b &&
+           temporal_hint_d == o.temporal_hint_d && tdm_fuse == o.tdm_fuse;
   }
 
   std::size_t hash() const {
@@ -529,7 +566,17 @@ struct tensile_params_t {
                               unroll_major_lds_a,
                               unroll_major_lds_b,
                               lds_transpose_read_a,
-                              lds_transpose_read_b);
+                              lds_transpose_read_b,
+                              tdm_inst,
+                              prefetch_gl2,
+                              prefetch_local_read,
+                              half_plr,
+                              multicast,
+                              adaptive_gemm,
+                              temporal_hint_a,
+                              temporal_hint_b,
+                              temporal_hint_d,
+                              tdm_fuse);
   }
 };
 
@@ -703,13 +750,21 @@ struct config_t {
 };
 
 /**
- * @brief Latency prediction result given kernel configuration.
+ * @brief Prediction result for one kernel configuration.
  *
- * Combines a configuration with its estimated latency.
+ * Exactly one of `latency` and `score` carries the ranking, depending on the model:
+ *  - analytical model: `latency` is the estimated time, lower is better, and `score` is NaN;
+ *  - NN model: `score` is the model score, higher is better, and `latency` is NaN. A score is
+ *    a unitless ranking value and may be negative, so it is not a time and must not be passed
+ *    to compute_perf_gflops. An entry the model did not score has both fields NaN and is
+ *    listed after the scored ones, in input order.
+ *
+ * rank_configs returns results best first in both cases.
  */
 struct prediction_result_t {
   double latency;
   config_t config;
+  double score = std::numeric_limits<double>::quiet_NaN();
 };
 
 /**
@@ -787,6 +842,55 @@ struct staggerU_t {
 
   /// StaggerUStrideShift size.
   std::size_t staggerUStrideShift = 0;
+};
+
+/**
+ * @brief How rank_configs chooses between analytical and ML inference.
+ *
+ * Only `from_env` reads ORIGAMI_INFERENCE_MODE. The other three values are explicit requests
+ * and are never overridden by the environment.
+ */
+enum class inference_mode_t : std::uint8_t {
+  analytical,   ///< Roofline latency model, whatever the environment says
+  nn,           ///< ML only; error if no model resolved
+  nn_fallback,  ///< ML if model available; else analytical
+  from_env,     ///< Not chosen by the caller (default): ORIGAMI_INFERENCE_MODE=nn or nn_fallback
+                ///< selects that mode; unset or any other value means analytical
+};
+
+/**
+ * @brief Which ML backend rank_configs uses when inference != analytical.
+ *
+ * This is the caller's choice for one call. nn::backend_id_t is the other side: which
+ * backend a loaded model belongs to. A new backend adds an entry to both.
+ */
+enum class nn_backend_t : std::uint8_t {
+  auto_select,  ///< Resolve from handle, library_models, session default, env
+  tilewright,   ///< Force tilewright_v1
+};
+
+/**
+ * @brief Options for origami::rank_configs.
+ */
+struct rank_options_t {
+  /// Analytical model when inference == analytical, or on nn_fallback miss.
+  model_t analytical_model = model_t::gemm;
+
+  /// Inference backend selection (analytical vs ML). The default defers to
+  /// ORIGAMI_INFERENCE_MODE and is analytical when that is unset.
+  inference_mode_t inference = inference_mode_t::from_env;
+
+  /// ML backend selection. Ignored when inference == analytical.
+  nn_backend_t nn_backend = nn_backend_t::auto_select;
+
+  /// Per-call NN model override. invalid_handle → resolve via library_models / default.
+  nn::model_handle_t nn_model = nn::invalid_handle;
+
+  /// Per-library model handles for nn_backend resolution.
+  const nn::library_models_t* library_models = nullptr;
+
+  /// Backend-specific knobs (tilewright min_scored, force_cell, etc.).
+  nn::inference_options_t nn = {};
 };
 
 /**

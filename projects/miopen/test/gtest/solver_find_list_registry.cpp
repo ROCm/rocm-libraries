@@ -18,7 +18,9 @@
 // miopenStatusInternalError from solver::Id::GetAlgo() because the id is
 // unknown. This test fails fast on that drift instead of letting it ship and
 // surface as a runtime crash in a workload.
-TEST(CPU_SolverFindListRegistry_NONE, AllFindSolversAreRegistered)
+using CPU_SolverFindListRegistry_NONE = testing::TestWithParam<int>;
+
+TEST_P(CPU_SolverFindListRegistry_NONE, AllFindSolversAreRegistered)
 {
     const auto db_ids = GetAllFindSolverDbIds();
     ASSERT_FALSE(db_ids.empty()) << "Find solver lists returned no solvers; test wiring is broken.";
@@ -45,12 +47,9 @@ TEST(CPU_SolverFindListRegistry_NONE, AllFindSolversAreRegistered)
 // Every convolution solver in the Id registry (solver.cpp) must also appear in
 // one of the Find solver lists in mlo_dir_conv.cpp. A solver that is registered
 // but absent from every list is dead code: Find never enumerates it, so it never
-// gets a workspace size and can never be selected. Transposing solvers report
-// IsDynamic() == false, which excludes them from immediate mode as well, so for
-// those the Find lists are the only path in and the solver is unreachable
-// outright. This test fails on that drift instead of letting a solver ship
-// silently disabled.
-TEST(CPU_SolverFindListRegistry_NONE, AllRegisteredConvSolversAreFindReachable)
+// gets a workspace size and can never be selected. This test fails on that drift
+// instead of letting a solver ship silently disabled.
+TEST_P(CPU_SolverFindListRegistry_NONE, AllRegisteredConvSolversAreFindReachable)
 {
     const auto db_ids = GetAllFindSolverDbIds();
     ASSERT_FALSE(db_ids.empty()) << "Find solver lists returned no solvers; test wiring is broken.";
@@ -71,3 +70,5 @@ TEST(CPU_SolverFindListRegistry_NONE, AllRegisteredConvSolversAreFindReachable)
                "Add it to the appropriate SolverContainer in mlo_dir_conv.cpp.";
     }
 }
+
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_SolverFindListRegistry_NONE, testing::Values(0));

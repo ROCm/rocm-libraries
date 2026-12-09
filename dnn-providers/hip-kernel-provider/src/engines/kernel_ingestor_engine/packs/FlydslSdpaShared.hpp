@@ -28,6 +28,7 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
+#include "compilation/LaunchLimits.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
 /**
@@ -54,7 +55,8 @@ inline constexpr uint32_t HEAD_AXIS = 1;
 inline constexpr uint32_t SEQ_AXIS = 2;
 inline constexpr uint32_t HEAD_DIM_AXIS = 3;
 
-inline constexpr int64_t INT32_LIMIT = 2147483647LL;
+using compilation::launchAxisFits;
+using sdpa_graph::INT32_LIMIT;
 inline constexpr int64_t BYTES_PER_ELEMENT = 2; // bf16 and f16 only
 
 /// A bound the graph leaves open (hipDNN's sentinel for left_bound / right_bound).
@@ -69,12 +71,7 @@ inline constexpr int64_t NO_SINK = -1;
 // Matching
 // ---------------------------------------------------------------------------
 
-inline const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
+using sdpa_graph::findTensor;
 
 /// The node the SDPA matchers read, or nullptr if the graph isn't a single SDPA-forward node.
 inline const data_objects::SdpaAttributes* sdpaNode(const MatchContext& context)
@@ -91,13 +88,10 @@ inline const data_objects::SdpaAttributes* sdpaNode(const MatchContext& context)
     return &node.attributesAs<data_objects::SdpaAttributes>();
 }
 
-/// Whether @p tensor promises a base pointer aligned to @p bytes. The backend enforces the
-/// alignment a graph declares and no more, so a kernel that assumes a wider one must read the
-/// declaration: a smaller one would hand it a pointer its vector accesses cannot take.
-inline bool declaresAlignment(const data_objects::TensorAttributes& tensor, int64_t bytes)
-{
-    return tensor.alignment() >= bytes && tensor.alignment() % bytes == 0;
-}
+/// Alignment is not FlyDSL-specific, so it lives with the other shared SDPA operand
+/// predicates and the dense packs read it too. Kept visible here so every call site below
+/// is unchanged.
+using sdpa_graph::declaresAlignment;
 
 /// Whether the kernels' arithmetic meets the node's compute type: they compute the softmax,
 /// accumulate and keep the statistics in f32.
@@ -109,10 +103,11 @@ using sdpa_graph::computesInFloat;
  *        matcher has seen; and a ragged offset multiplier (1.4.0) on a tensor with no ragged
  *        offset, which no dense tensor can mean.
  *
- * The engines claim every graph schema through 1.4.0 (their UEDs' `sdk_version`), so every
+ * The engines claim every graph schema through 1.6.0 (their UEDs' `sdk_version`), so every
  * field up to it is gated: these two here, and the rest where each tensor is read --
  * pass-by-value (1.2.0), ragged offsets and declared alignments (1.3.0), and a ragged
- * tensor's multiplier (1.4.0, isPackedThrough).
+ * tensor's multiplier (1.4.0, isPackedThrough); cumulative sequence lengths (1.6.0) are declined
+ * in the CDNA and RDNA matchers.
  */
 inline bool usesUnreadSchemaFields(const MatchContext& context)
 {
@@ -132,11 +127,75 @@ inline bool usesUnreadSchemaFields(const MatchContext& context)
     return false;
 }
 
-/// The largest softmax scale magnitude every FlyDSL SDPA kernel serves. Real graphs use
-/// 1/sqrt(d) or a temperature near 1; far above this each family overflows f32 at a different
-/// point (the CDNA causal objects' running-max floor times scale * log2(e) passes FLT_MAX near
-/// 2.4e8), so one bound here makes all of them decline alike rather than diverge.
-inline constexpr double MAX_SOFTMAX_SCALE = 1048576.0; // 2^20
+/**
+ * @brief Whether an output UID (`o`, and `stats` and `rng_dump` when present) aliases another
+ *        output, an input or auxiliary operand (q, k, v, attn_mask, scale, seq_len_q,
+ *        seq_len_kv, seed, offset, sink_token), or the ragged offset table of q, k, v, o or
+ *        stats.
+ *
+ * Input-input aliasing (k == v, q == k) is allowed: the kernels only read those operands.
+ * Every optional UID is gated on `has_value()`, so no UID value is reserved as "absent".
+ */
+inline bool hasAliasedOutputUid(const MatchContext& context,
+                                const data_objects::SdpaAttributes& attributes)
+{
+    std::vector<int64_t> outputs{attributes.o_tensor_uid()};
+    if(attributes.stats_tensor_uid().has_value())
+    {
+        outputs.push_back(*attributes.stats_tensor_uid());
+    }
+    if(attributes.rng_dump_tensor_uid().has_value())
+    {
+        outputs.push_back(*attributes.rng_dump_tensor_uid());
+    }
+    for(size_t i = 0; i < outputs.size(); ++i)
+    {
+        for(size_t j = i + 1; j < outputs.size(); ++j)
+        {
+            if(outputs[i] == outputs[j])
+            {
+                return true;
+            }
+        }
+    }
+
+    std::vector<int64_t> others{
+        attributes.q_tensor_uid(), attributes.k_tensor_uid(), attributes.v_tensor_uid()};
+    for(const auto& optionalUid : {attributes.attn_mask_tensor_uid(),
+                                   attributes.scale_tensor_uid(),
+                                   attributes.seq_len_q_tensor_uid(),
+                                   attributes.seq_len_kv_tensor_uid(),
+                                   attributes.seed_tensor_uid(),
+                                   attributes.offset_tensor_uid(),
+                                   attributes.sink_token_tensor_uid()})
+    {
+        if(optionalUid.has_value())
+        {
+            others.push_back(*optionalUid);
+        }
+    }
+    const auto addRaggedOffsetOf = [&](int64_t tensorUid) {
+        const auto* tensor = findTensor(context, tensorUid);
+        if(tensor != nullptr && tensor->ragged_offset_tensor_uid().has_value())
+        {
+            others.push_back(*tensor->ragged_offset_tensor_uid());
+        }
+    };
+    addRaggedOffsetOf(attributes.q_tensor_uid());
+    addRaggedOffsetOf(attributes.k_tensor_uid());
+    addRaggedOffsetOf(attributes.v_tensor_uid());
+    addRaggedOffsetOf(attributes.o_tensor_uid());
+    if(attributes.stats_tensor_uid().has_value())
+    {
+        addRaggedOffsetOf(*attributes.stats_tensor_uid());
+    }
+
+    return std::any_of(outputs.begin(), outputs.end(), [&](int64_t output) {
+        return std::find(others.begin(), others.end(), output) != others.end();
+    });
+}
+
+using sdpa_graph::MAX_SOFTMAX_SCALE;
 
 /// Whether @p value is a softmax scale the engines take: finite and at most MAX_SOFTMAX_SCALE
 /// in magnitude, zero and negative included (NaN and infinity fail), as PyTorch and AOTriton
@@ -299,59 +358,8 @@ inline bool runsOnAZeroBias(const MatchContext& context,
     return needsScaledScores(static_cast<double>(attributes.attn_scale_value().value_or(1.0F)));
 }
 
-/// The product of @p factors, or nullopt when it does not fit in int64_t. Every product of
-/// graph-controlled extents goes through this: an unchecked one is signed overflow, and a
-/// wrapped value can pass a bound it should fail.
-inline std::optional<int64_t> checkedProduct(std::initializer_list<int64_t> factors)
-{
-    int64_t product = 1;
-    for(const int64_t factor : factors)
-    {
-        if(__builtin_mul_overflow(product, factor, &product))
-        {
-            return std::nullopt;
-        }
-    }
-    return product;
-}
-
-/// Whether no two elements of @p tensor share an address, which an output needs: concurrent
-/// workgroups writing one location race. Its axes of more than one element, ordered by
-/// stride, must each step past everything the axes inside it span. Conservative: a layout
-/// interleaving two axes inside one another's gaps declines too.
-inline bool elementsDoNotOverlap(const data_objects::TensorAttributes& tensor)
-{
-    const auto* dims = tensor.dims();
-    const auto* strides = tensor.strides();
-    if(dims == nullptr || strides == nullptr || dims->size() != strides->size())
-    {
-        return false;
-    }
-    std::vector<std::pair<int64_t, int64_t>> axes; // (stride, extent)
-    for(flatbuffers::uoffset_t axis = 0; axis < dims->size(); ++axis)
-    {
-        if(dims->Get(axis) > 1)
-        {
-            axes.emplace_back(strides->Get(axis), dims->Get(axis));
-        }
-    }
-    std::sort(axes.begin(), axes.end());
-    int64_t span = 1; // elements the inner axes reach, from the first
-    for(const auto& [stride, extent] : axes)
-    {
-        if(stride < span)
-        {
-            return false;
-        }
-        const auto reach = checkedProduct({extent - 1, stride});
-        if(!reach.has_value() || *reach > std::numeric_limits<int64_t>::max() - span)
-        {
-            return false;
-        }
-        span += *reach;
-    }
-    return true;
-}
+using sdpa_graph::checkedProduct;
+using sdpa_graph::elementsDoNotOverlap;
 
 /// The kernel metadata spelling of a graph dtype.
 inline std::optional<std::string> kernelDataTypeName(data_objects::DataType dataType)
@@ -395,31 +403,48 @@ inline std::optional<std::string> stringMetadata(const KernelDefinition& kernel,
     return text == nullptr ? std::nullopt : std::optional<std::string>(*text);
 }
 
+/// A servable attention sink: its head stride in elements of its own dtype, and whether it is
+/// FLOAT (two 16-bit halves per element) rather than a 16-bit element in the query's dtype.
+struct ServableSink
+{
+    int64_t stride = 0;
+    bool floatSink = false;
+};
+
 /**
- * @brief The attention sink's element stride across query heads, or nullopt for a sink the
- *        kernels cannot read.
+ * @brief The attention sink's head stride and dtype, or nullopt for a sink the kernels cannot
+ *        read.
  *
- * One FLOAT logit per query head (cuDNN's sink, SEM-022), as a rank-1 [Hq] tensor or a rank-4
- * [1, Hq, 1, 1] one; a device operand aligned to its element, its head stride positive unless
- * there is one head, and every head's offset in 16-bit units inside int32: the kernels read the
- * logit as two 16-bit halves at h * stride, scaled to the dtype's width, in 32 bits (kernel
- * modifications 31, 11 and 36). A sink in any other dtype declines: the kernels could read a
- * 16-bit one, but hipDNN's sink is FLOAT, as cuDNN's.
+ * One logit per query head (SEM-022), as a rank-1 [Hq] tensor or a rank-4 [1, Hq, 1, 1] one:
+ * FLOAT, or BFLOAT16 or HALF equal to the query's dtype @p queryType. A device operand
+ * aligned to its element, its head stride positive unless there is one head, and every head's
+ * offset in 16-bit units inside int32: the kernels read a FLOAT logit as two 16-bit halves and
+ * a 16-bit one as one, at h * stride, in 32 bits (kernel modifications 31, 11, 33, 12, 36 and
+ * 41). A sink in any other dtype, including a 16-bit one that is not the query's, declines.
  */
-inline std::optional<int64_t>
-    servableSinkStride(const MatchContext& context, int64_t uid, int64_t numHeads)
+inline std::optional<ServableSink> servableSink(const MatchContext& context,
+                                                int64_t uid,
+                                                int64_t numHeads,
+                                                data_objects::DataType queryType)
 {
     const auto* sink = findTensor(context, uid);
-    if(sink == nullptr || sink->dims() == nullptr || sink->strides() == nullptr
-       || sink->data_type() != data_objects::DataType::FLOAT || sink->virtual_()
+    if(sink == nullptr || sink->dims() == nullptr || sink->strides() == nullptr || sink->virtual_()
        || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(sink)
        || sink->ragged_offset_tensor_uid().has_value())
     {
         return std::nullopt;
     }
-    // Each element is two 16-bit halves.
-    constexpr int64_t HALVES = 2;
-    if(!declaresAlignment(*sink, BYTES_PER_ELEMENT * HALVES))
+    const bool floatSink = sink->data_type() == data_objects::DataType::FLOAT;
+    const bool queryTypeSink = (queryType == data_objects::DataType::BFLOAT16
+                                || queryType == data_objects::DataType::HALF)
+                               && sink->data_type() == queryType;
+    if(!floatSink && !queryTypeSink)
+    {
+        return std::nullopt;
+    }
+    // A FLOAT element is two 16-bit halves.
+    const int64_t halves = floatSink ? 2 : 1;
+    if(!declaresAlignment(*sink, BYTES_PER_ELEMENT * halves))
     {
         return std::nullopt;
     }
@@ -443,21 +468,21 @@ inline std::optional<int64_t>
     }
     const int64_t stride = numHeads == 1 ? 0 : sink->strides()->Get(headAxis);
     if(stride < 0
-       || (numHeads > 1 && (stride == 0 || stride > INT32_LIMIT / ((numHeads - 1) * HALVES))))
+       || (numHeads > 1 && (stride == 0 || stride > INT32_LIMIT / ((numHeads - 1) * halves))))
     {
         return std::nullopt;
     }
-    return stride;
+    return ServableSink{stride, floatSink};
 }
 
 /// The RDNA and aiw kernels' sink_stride argument: the head stride in elements, with bit
-/// SINK_FLOAT_STRIDE_BIT set when the graph has a sink, which is FLOAT (kernel modifications 31
-/// and 11); a launch without a sink passes the stride (0) alone.
+/// SINK_FLOAT_STRIDE_BIT set when the graph's sink is FLOAT (kernel modifications 31 and 11);
+/// a 16-bit sink in the query's dtype, and a launch without a sink, pass the stride alone.
 inline constexpr int64_t SINK_FLOAT_STRIDE_BIT = 32;
 
-inline int64_t rdnaSinkStrideArgument(int64_t stride, bool hasSink)
+inline int64_t rdnaSinkStrideArgument(int64_t stride, bool floatSink)
 {
-    return hasSink ? stride | (int64_t{1} << SINK_FLOAT_STRIDE_BIT) : stride;
+    return floatSink ? stride | (int64_t{1} << SINK_FLOAT_STRIDE_BIT) : stride;
 }
 
 /// A graph's mask bounds in the kernels' terms: key j is hidden from query row i when

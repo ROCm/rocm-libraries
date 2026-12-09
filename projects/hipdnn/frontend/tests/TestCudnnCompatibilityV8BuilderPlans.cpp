@@ -83,7 +83,7 @@ protected:
 
     BuildFailure loadFailure(const std::string& json)
     {
-        return failureOf([this, &json] { [[maybe_unused]] auto plan = loaded(json); });
+        return failureOf([this, &json] { [[maybe_unused]] const auto plan = loaded(json); });
     }
 
     // The hipDNN ENGINECFG of the engine's knob-free plans.
@@ -147,7 +147,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, ConfigRequired)
 {
     fe::ExecutionPlanBuilder_v8 builder;
     const BuildFailure failure
-        = failureOf([&builder] { [[maybe_unused]] auto plan = builder.build(); });
+        = failureOf([&builder] { [[maybe_unused]] const auto plan = builder.build(); });
     ASSERT_TRUE(failure.thrown);
     EXPECT_EQ(failure.status, CUDNN_STATUS_BAD_PARAM);
     EXPECT_TRUE(created(HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR).empty());
@@ -161,7 +161,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, WrongKindConfigRejected)
     builder.setEngineConfig(notAConfig.get_desc(), "ConvFwd_");
 
     const BuildFailure failure
-        = failureOf([&builder] { [[maybe_unused]] auto plan = builder.build(); });
+        = failureOf([&builder] { [[maybe_unused]] const auto plan = builder.build(); });
     ASSERT_TRUE(failure.thrown);
     EXPECT_EQ(failure.status, CUDNN_STATUS_BAD_PARAM);
     EXPECT_TRUE(created(HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR).empty());
@@ -173,7 +173,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, HandleRequiredForLoadedPlan)
 
     fe::ExecutionPlanBuilder_v8 noHandle;
     const BuildFailure failure = failureOf(
-        [&noHandle, &text] { [[maybe_unused]] auto plan = noHandle.loadFromJson(text); });
+        [&noHandle, &text] { [[maybe_unused]] const auto plan = noHandle.loadFromJson(text); });
     ASSERT_TRUE(failure.thrown);
     EXPECT_EQ(failure.status, CUDNN_STATUS_BAD_PARAM);
     EXPECT_EQ(deserializeCalls(), 0);
@@ -188,6 +188,8 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, JsonCarriesEngineAndPayload)
 
     EXPECT_EQ(text.rfind(expectedJsonPrefix(), 0), 0U) << text;
     EXPECT_NE(text.find(R"("behaviorNotes":[)"), std::string::npos) << text;
+    // An engine that declares no numerical notes is reported NONDETERMINISTIC (the layer's value 2).
+    EXPECT_NE(text.find(R"("numericalNotes":[2]},"knobs")"), std::string::npos) << text;
     EXPECT_NE(text.find(R"(},"knobs":[],"payload":")"), std::string::npos) << text;
     const std::string tail = std::string(R"("payload":")") + PAYLOAD_BASE64 + "\"}";
     ASSERT_GE(text.size(), tail.size());
@@ -234,6 +236,8 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, LoadedPlanKeepsNotesKnobsAndName)
     installEngineKnobs(ENGINE_ID,
                        {{"prov.tile_size", 8, 0, 64, 8, {}}, {"prov.split_k_slc", 1, 1, 8, 1, {}}});
     installBehaviorNotes(ENGINE_ID, {HIPDNN_BEHAVIOR_NOTE_RUNTIME_COMPILATION});
+    installNumericalNotes(ENGINE_ID,
+                          {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE, HIPDNN_NUMERICAL_NOTE_FFT});
     installEngineName(ENGINE_ID, "restored");
     const fe::OperationGraph_v8 graph = convGraph();
     fe::Engine_v8 built = engine(graph, ENGINE_INDEX);
@@ -260,7 +264,8 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, LoadedPlanKeepsNotesKnobsAndName)
     EXPECT_EQ(restored.getAllBehaviorNotes(),
               std::vector<cudnnBackendBehaviorNote_t>{CUDNN_BEHAVIOR_NOTE_RUNTIME_COMPILATION});
     EXPECT_EQ(restored.getAllNumericNotes(),
-              std::vector<cudnnBackendNumericalNote_t>{CUDNN_NUMERICAL_NOTE_NONDETERMINISTIC});
+              (std::vector<cudnnBackendNumericalNote_t>{CUDNN_NUMERICAL_NOTE_TENSOR_CORE,
+                                                        CUDNN_NUMERICAL_NOTE_FFT}));
     EXPECT_NE(restored.getJsonRepresentation().find(R"("name":"restored")"), std::string::npos);
     EXPECT_EQ(restored.getJsonRepresentation(), text);
 }
@@ -269,13 +274,28 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, JsonReaderAcceptsWhitespaceAndKeyOr
 {
     const std::string text = " {\n \"payload\" : \"AP8QgH8=\" , \"knobs\" : [ { \"value\" : 16 , "
                              "\"type\" : 3 } ] ,\t\"engine\" : { \"id\" : \"7\" , "
-                             "\"behaviorNotes\" : [ 3 ] , \"name\" : \"a\\\"b\\\\c\\u0041\" , "
+                             "\"behaviorNotes\" : [ 3 ] , \"numericalNotes\" : [ 5 ] , "
+                             "\"name\" : \"a\\\"b\\\\c\\u0041\" , "
                              "\"globalIndex\" : 1 } , \"version\" : 1 }\r\n";
     const fe::ExecutionPlan_v8 plan = loaded(text);
     ASSERT_EQ(plan.get_status(), CUDNN_STATUS_SUCCESS) << plan.get_error();
     EXPECT_EQ(withoutNul(plan.getJsonRepresentation()),
               R"({"version":1,"engine":{"globalIndex":1,"id":"7","name":"a\"b\\cA",)"
-              R"("behaviorNotes":[3]},"knobs":[{"type":3,"value":16}],"payload":"AP8QgH8="})");
+              R"("behaviorNotes":[3],"numericalNotes":[5]},)"
+              R"("knobs":[{"type":3,"value":16}],"payload":"AP8QgH8="})");
+}
+
+// The first and last cuDNN note values are the edges of the accepted range.
+TEST_F(TestCudnnCompatibilityV8BuilderPlans, JsonReaderAcceptsFirstAndLastNumericalNote)
+{
+    const std::string text = R"({"version":1,"engine":{"globalIndex":1,"id":"7",)"
+                             R"("numericalNotes":[0,9]},"knobs":[{"type":3,"value":16}],)"
+                             R"("payload":"AP8QgH8="})";
+    const fe::ExecutionPlan_v8 plan = loaded(text);
+    ASSERT_EQ(plan.get_status(), CUDNN_STATUS_SUCCESS) << plan.get_error();
+    EXPECT_EQ(plan.getAllNumericNotes(),
+              (std::vector<cudnnBackendNumericalNote_t>{CUDNN_NUMERICAL_NOTE_DOWN_CONVERT_INPUTS,
+                                                        CUDNN_NUMERICAL_NOTE_WINOGRAD_TILE_6x6}));
 }
 
 TEST_F(TestCudnnCompatibilityV8BuilderPlans, JsonMalformedRejected)
@@ -304,6 +324,10 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, JsonMalformedRejected)
         version + R"("engine":{"globalIndex":1,"id":"7x"},)" + payload + "}",
         version + R"("engine":{"globalIndex":1,"id":"7","behaviorNotes":[99]},)" + payload + "}",
         version + R"("engine":{"globalIndex":1,"id":"7","behaviorNotes":[-1]},)" + payload + "}",
+        version + R"("engine":{"globalIndex":1,"id":"7","numericalNotes":[10]},)" + payload + "}",
+        version + R"("engine":{"globalIndex":1,"id":"7","numericalNotes":[-1]},)" + payload + "}",
+        version + R"("engine":{"globalIndex":1,"id":"7","numericalNotes":[],"numericalNotes":[]},)"
+            + payload + "}",
         version + engine + R"(,"knobs":[{"type":3,"type":4,"value":1}],)" + payload + "}",
         version + engine + R"(,"knobs":[{"type":3,"value":1,"value":2}],)" + payload + "}",
         version + engine + R"(,"requestedKnobs":[{"type":999,"value":1}],)" + payload + "}",
@@ -420,7 +444,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, VariantPackCountMismatchRejected)
         .setUids(static_cast<std::int64_t>(uids.size()), uids.data());
 
     const BuildFailure failure
-        = failureOf([&builder] { [[maybe_unused]] auto pack = builder.build(); });
+        = failureOf([&builder] { [[maybe_unused]] const auto pack = builder.build(); });
     ASSERT_TRUE(failure.thrown);
     EXPECT_EQ(failure.status, CUDNN_STATUS_BAD_PARAM);
     EXPECT_TRUE(created(HIPDNN_BACKEND_VARIANT_PACK_DESCRIPTOR).empty());
@@ -438,7 +462,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, VariantPackRequiresPointersAndIds)
             builder.setDataPointers(static_cast<std::int64_t>(pointers.size()), pointers.data());
         }
         const BuildFailure failure
-            = failureOf([&builder] { [[maybe_unused]] auto pack = builder.build(); });
+            = failureOf([&builder] { [[maybe_unused]] const auto pack = builder.build(); });
         ASSERT_TRUE(failure.thrown);
         EXPECT_EQ(failure.status, CUDNN_STATUS_BAD_PARAM);
     }
@@ -449,7 +473,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, VariantPackRequiresPointersAndIds)
     fe::VariantPackBuilder_v8 empty;
     empty.setDataPointers(0, noPointers.data()).setUids(0, noUids.data());
     const BuildFailure failure
-        = failureOf([&empty] { [[maybe_unused]] auto pack = empty.build(); });
+        = failureOf([&empty] { [[maybe_unused]] const auto pack = empty.build(); });
     ASSERT_TRUE(failure.thrown);
     EXPECT_EQ(failure.status, CUDNN_STATUS_BAD_PARAM);
 
@@ -464,7 +488,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, ExecuteIsOneBackendCall)
     auto* const hipdnnPack = created(HIPDNN_BACKEND_VARIANT_PACK_DESCRIPTOR).back();
 
     // Any other backend call fails the strict mock.
-    auto strict = std::make_shared<::testing::StrictMock<Mock_hipdnn_backend>>();
+    const auto strict = std::make_shared<::testing::StrictMock<Mock_hipdnn_backend>>();
     EXPECT_CALL(*strict, backendExecute(_handle, hipdnnPlan, hipdnnPack))
         .WillOnce(::testing::Return(HIPDNN_STATUS_SUCCESS));
     hipdnn_frontend::detail::IHipdnnBackend::setInstance(strict);
@@ -542,7 +566,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderPlans, PlansFromTwoThreadsShareDefaultConf
         for(int i = 0; i < PLANS; ++i)
         {
             const BuildFailure failure = failureOf(
-                [&config] { [[maybe_unused]] auto plan = planFor(config, "ConvFwd_"); });
+                [&config] { [[maybe_unused]] const auto plan = planFor(config, "ConvFwd_"); });
             if(failure.thrown)
             {
                 ++failures;

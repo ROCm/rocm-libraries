@@ -5,6 +5,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -38,6 +39,16 @@ struct TensorSpec
     /// Set for a pass-by-value scalar such as a norm's epsilon; the frontend refuses one given
     /// as an ordinary tensor.
     std::optional<float> scalarValue;
+
+    /// With @ref scalarValue: the scalar is a runtime parameter the caller may override at
+    /// execute time, @ref scalarValue being its default, rather than a compile-time constant.
+    bool runtimePassByValue = false;
+
+    /// Packed (ragged) storage: the uid of the INT32 offset tensor giving each batch's first
+    /// token, and the elements per token (element offset = stored offset * multiplier). The
+    /// offset tensor is the builder's to write, as a graph tensor of its own.
+    std::optional<int64_t> raggedOffsetUid;
+    int64_t raggedOffsetMultiplier = 1;
 };
 
 /// The graph's three declared dtypes, kept separate as in the schema.
@@ -60,18 +71,15 @@ namespace detail
 inline flatbuffers::Offset<fb::TensorAttributes> addTensor(flatbuffers::FlatBufferBuilder& builder,
                                                            const TensorSpec& tensor)
 {
+    // Only what a tensor sets reaches the buffer, so a tensor that sets none of the optional
+    // fields serializes as it did before they existed.
+    auto valueType = fb::TensorValue::NONE;
+    flatbuffers::Offset<void> value = 0;
     if(tensor.scalarValue.has_value())
     {
-        const fb::Float32Value value(*tensor.scalarValue);
-        return fb::CreateTensorAttributesDirect(builder,
-                                                tensor.uid,
-                                                tensor.name.c_str(),
-                                                tensor.dataType,
-                                                &tensor.strides,
-                                                &tensor.dims,
-                                                tensor.isVirtual,
-                                                fb::TensorValue::Float32Value,
-                                                builder.CreateStruct(value).Union());
+        const fb::Float32Value scalar(*tensor.scalarValue);
+        valueType = fb::TensorValue::Float32Value;
+        value = builder.CreateStruct(scalar).Union();
     }
     return fb::CreateTensorAttributesDirect(builder,
                                             tensor.uid,
@@ -79,7 +87,13 @@ inline flatbuffers::Offset<fb::TensorAttributes> addTensor(flatbuffers::FlatBuff
                                             tensor.dataType,
                                             &tensor.strides,
                                             &tensor.dims,
-                                            tensor.isVirtual);
+                                            tensor.isVirtual,
+                                            valueType,
+                                            value,
+                                            tensor.runtimePassByValue,
+                                            tensor.raggedOffsetUid,
+                                            /*alignment=*/16,
+                                            tensor.raggedOffsetMultiplier);
 }
 
 inline GraphBytes finish(flatbuffers::FlatBufferBuilder& builder,
@@ -691,17 +705,161 @@ struct SdpaOptions
     fb::DiagonalAlignment diagonalAlignment = fb::DiagonalAlignment::TOP_LEFT;
 };
 
+/// The optional input tensors an attention graph may bind, both directions. Each is unset in the
+/// schema by default; one set here is written as a graph tensor and named by its uid. A set
+/// tensor and the option that goes with it are one decision -- the scale tensor with a zero
+/// `SdpaOptions::attnScale` (the frontend refuses both), the seed and offset with a non-zero
+/// `dropoutProbability`, the sequence lengths with `paddingMask` -- which the caller makes.
+struct SdpaOperands
+{
+    /// The Attn_scale tensor.
+    std::optional<TensorSpec> scale;
+
+    /// The additive bias (attn_mask_tensor_uid).
+    std::optional<TensorSpec> bias;
+
+    /// Per-batch valid lengths, INT32 [B, 1, 1, 1].
+    std::optional<TensorSpec> seqLenQ;
+    std::optional<TensorSpec> seqLenKv;
+
+    /// Dropout's Philox seed and offset.
+    std::optional<TensorSpec> seed;
+    std::optional<TensorSpec> dropoutOffset;
+
+    /// The attention-sink logits (cuDNN's set_sink_token): read by the forward, and by the
+    /// backward with or without their gradient.
+    std::optional<TensorSpec> sink;
+
+    /// The offset tensors that the graph's tensors name as their ragged offsets, written as
+    /// graph tensors of their own. The offsets live on the tensors, not on the node, so both
+    /// directions carry them.
+    std::vector<TensorSpec> raggedOffsets;
+};
+
+/// The forward's operands: those both directions take, and the ones only it has.
+struct SdpaForwardOperands : SdpaOperands
+{
+    /// The per-tensor dequantization scales of an fp8 forward's Q, K and V (cuDNN's sdpa_fp8
+    /// Descale_Q, Descale_K and Descale_V): one FLOAT element each, which the plans that take
+    /// them read through a device pointer. The backward schema has none, so only the forward
+    /// binds them. They are set together or not at all.
+    std::optional<TensorSpec> descaleQ;
+    std::optional<TensorSpec> descaleK;
+    std::optional<TensorSpec> descaleV;
+
+    /// A paged KV cache (cuDNN's paged attention, SEM-009): the INT32 [B, 1, M, 1] block tables
+    /// of K and V, which are then containers [num_blocks, H_kv, block_size, D], and the logical
+    /// key length they span. The backward schema has no paging. Set together or not at all,
+    /// with the per-batch lengths the frontend requires of a paged graph.
+    std::optional<TensorSpec> pageTableK;
+    std::optional<TensorSpec> pageTableV;
+    std::optional<int32_t> maxSeqLenKv;
+};
+
+/// The backward's operands: those both directions take, and the ones only it has.
+struct SdpaBackwardOperands : SdpaOperands
+{
+    /// The gradient of the additive bias, written in the bias's dims and type.
+    std::optional<TensorSpec> dbias;
+
+    /// The gradient of the sink logits (cuDNN's set_dsink_token), in the sink's dims and type.
+    /// It needs the sink; the sink is bound without it for a frozen one.
+    std::optional<TensorSpec> dsink;
+};
+
+namespace detail
+{
+
+/// One optional tensor of @p Operands and the @p AttributesBuilder uid field it is bound to.
+template <typename Operands, typename AttributesBuilder>
+struct SdpaOperandSlot
+{
+    std::optional<TensorSpec> Operands::*operand;
+    void (AttributesBuilder::*bindUid)(int64_t);
+};
+
+/// The tensors both directions take, paired with their uid fields in the order their tensors
+/// are written. With the direction's own table below, it is the one place an operand is
+/// paired with its uid field.
+template <typename Operands, typename AttributesBuilder>
+constexpr std::array<SdpaOperandSlot<Operands, AttributesBuilder>, 7> sdpaOperandSlots()
+{
+    return {{{&Operands::scale, &AttributesBuilder::add_scale_tensor_uid},
+             {&Operands::bias, &AttributesBuilder::add_attn_mask_tensor_uid},
+             {&Operands::seqLenQ, &AttributesBuilder::add_seq_len_q_tensor_uid},
+             {&Operands::seqLenKv, &AttributesBuilder::add_seq_len_kv_tensor_uid},
+             {&Operands::seed, &AttributesBuilder::add_seed_tensor_uid},
+             {&Operands::dropoutOffset, &AttributesBuilder::add_offset_tensor_uid},
+             {&Operands::sink, &AttributesBuilder::add_sink_token_tensor_uid}}};
+}
+
+/// The forward's own tensors, written after the shared ones.
+constexpr std::array<SdpaOperandSlot<SdpaForwardOperands, fb::SdpaAttributesBuilder>, 5>
+    sdpaForwardOperandSlots()
+{
+    using B = fb::SdpaAttributesBuilder;
+    return {{{&SdpaForwardOperands::descaleQ, &B::add_descale_q_tensor_uid},
+             {&SdpaForwardOperands::descaleK, &B::add_descale_k_tensor_uid},
+             {&SdpaForwardOperands::descaleV, &B::add_descale_v_tensor_uid},
+             {&SdpaForwardOperands::pageTableK, &B::add_page_table_k_tensor_uid},
+             {&SdpaForwardOperands::pageTableV, &B::add_page_table_v_tensor_uid}}};
+}
+
+/// The backward's own tensors, written after the shared ones.
+constexpr std::array<SdpaOperandSlot<SdpaBackwardOperands, fb::SdpaBackwardAttributesBuilder>, 2>
+    sdpaBackwardOperandSlots()
+{
+    using B = fb::SdpaBackwardAttributesBuilder;
+    return {{{&SdpaBackwardOperands::dbias, &B::add_dbias_tensor_uid},
+             {&SdpaBackwardOperands::dsink, &B::add_dsink_token_tensor_uid}}};
+}
+
+/// Writes the tensors of @p operands that @p slots name and are set, in the slots' order.
+template <typename Operands, typename AttributesBuilder, size_t N>
+void addSdpaOperandTensors(flatbuffers::FlatBufferBuilder& builder,
+                           std::vector<flatbuffers::Offset<fb::TensorAttributes>>& tensors,
+                           const Operands& operands,
+                           const std::array<SdpaOperandSlot<Operands, AttributesBuilder>, N>& slots)
+{
+    for(const auto& slot : slots)
+    {
+        if((operands.*slot.operand).has_value())
+        {
+            tensors.push_back(addTensor(builder, *(operands.*slot.operand)));
+        }
+    }
+}
+
+/// Names the set tensors of @p operands that @p slots name in the node's attributes.
+template <typename Operands, typename AttributesBuilder, size_t N>
+void bindSdpaOperands(AttributesBuilder& attributes,
+                      const Operands& operands,
+                      const std::array<SdpaOperandSlot<Operands, AttributesBuilder>, N>& slots)
+{
+    for(const auto& slot : slots)
+    {
+        if((operands.*slot.operand).has_value())
+        {
+            (attributes.*slot.bindUid)((operands.*slot.operand)->uid);
+        }
+    }
+}
+
+} // namespace detail
+
 /// @brief Scaled dot-product attention, forward.
 ///
-/// The schema's other optional tensor uids (paged KV, dropout, descale, sinks) stay null.
-/// Stats are generated only when `generateStats` is set and @p stats is given.
+/// The schema's other optional tensor uids (the softmax and output scaling of cuDNN's sdpa_fp8,
+/// block mask) stay null; @p operands binds the rest. Stats are generated
+/// only when `generateStats` is set and @p stats is given.
 inline GraphBytes sdpaForward(const TensorSpec& q,
                               const TensorSpec& k,
                               const TensorSpec& v,
                               const TensorSpec& o,
                               const SdpaOptions& options,
                               const GraphTypes& types,
-                              const std::optional<TensorSpec>& stats = std::nullopt)
+                              const std::optional<TensorSpec>& stats = std::nullopt,
+                              const SdpaForwardOperands& operands = {})
 {
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<fb::TensorAttributes>> tensors{detail::addTensor(builder, q),
@@ -713,12 +871,29 @@ inline GraphBytes sdpaForward(const TensorSpec& q,
     {
         tensors.push_back(detail::addTensor(builder, *stats));
     }
+    using ForwardBuilder = fb::SdpaAttributesBuilder;
+    detail::addSdpaOperandTensors(builder,
+                                  tensors,
+                                  operands,
+                                  detail::sdpaOperandSlots<SdpaForwardOperands, ForwardBuilder>());
+    detail::addSdpaOperandTensors(builder, tensors, operands, detail::sdpaForwardOperandSlots());
+    for(const auto& offsets : operands.raggedOffsets)
+    {
+        tensors.push_back(detail::addTensor(builder, offsets));
+    }
 
     fb::SdpaAttributesBuilder attributes(builder);
     attributes.add_q_tensor_uid(q.uid);
     attributes.add_k_tensor_uid(k.uid);
     attributes.add_v_tensor_uid(v.uid);
     attributes.add_o_tensor_uid(o.uid);
+    detail::bindSdpaOperands(
+        attributes, operands, detail::sdpaOperandSlots<SdpaForwardOperands, ForwardBuilder>());
+    detail::bindSdpaOperands(attributes, operands, detail::sdpaForwardOperandSlots());
+    if(operands.maxSeqLenKv.has_value())
+    {
+        attributes.add_max_seq_len_kv(*operands.maxSeqLenKv);
+    }
     // Causality is written as bounds (right 0, left unbounded) plus diagonal_alignment. The
     // deprecated causal_mask flag stays false: providers read it as top-left regardless of the
     // alignment (SdpaPlanUtils::getMaskType).
@@ -761,6 +936,9 @@ inline GraphBytes sdpaForward(const TensorSpec& q,
 
 /// @brief Scaled dot-product attention, backward. Stats from the forward pass are required,
 ///        not optional: the backward pass reads them rather than recomputing the softmax.
+///
+/// @p operands binds the shared optional tensors (the sink among them) and the backward's own:
+/// dBias and dSink.
 inline GraphBytes sdpaBackward(const TensorSpec& q,
                                const TensorSpec& k,
                                const TensorSpec& v,
@@ -771,7 +949,8 @@ inline GraphBytes sdpaBackward(const TensorSpec& q,
                                const TensorSpec& dk,
                                const TensorSpec& dv,
                                const SdpaOptions& options,
-                               const GraphTypes& types)
+                               const GraphTypes& types,
+                               const SdpaBackwardOperands& operands = {})
 {
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<fb::TensorAttributes>> tensors{
@@ -784,6 +963,17 @@ inline GraphBytes sdpaBackward(const TensorSpec& q,
         detail::addTensor(builder, dq),
         detail::addTensor(builder, dk),
         detail::addTensor(builder, dv)};
+    using BackwardBuilder = fb::SdpaBackwardAttributesBuilder;
+    detail::addSdpaOperandTensors(
+        builder,
+        tensors,
+        operands,
+        detail::sdpaOperandSlots<SdpaBackwardOperands, BackwardBuilder>());
+    detail::addSdpaOperandTensors(builder, tensors, operands, detail::sdpaBackwardOperandSlots());
+    for(const auto& offsets : operands.raggedOffsets)
+    {
+        tensors.push_back(detail::addTensor(builder, offsets));
+    }
 
     fb::SdpaBackwardAttributesBuilder attributes(builder);
     attributes.add_q_tensor_uid(q.uid);
@@ -795,6 +985,9 @@ inline GraphBytes sdpaBackward(const TensorSpec& q,
     attributes.add_dq_tensor_uid(dq.uid);
     attributes.add_dk_tensor_uid(dk.uid);
     attributes.add_dv_tensor_uid(dv.uid);
+    detail::bindSdpaOperands(
+        attributes, operands, detail::sdpaOperandSlots<SdpaBackwardOperands, BackwardBuilder>());
+    detail::bindSdpaOperands(attributes, operands, detail::sdpaBackwardOperandSlots());
     // Same encoding as sdpaForward: causality as bounds plus diagonal_alignment.
     const bool causal = options.causalMask && options.rightBound < 0;
     attributes.add_causal_mask(false);

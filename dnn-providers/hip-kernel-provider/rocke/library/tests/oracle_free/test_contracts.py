@@ -1,7 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""CPU-only contracts for the uniform-probability checker and subject adapter."""
+"""CPU-only contracts for the uniform-probability checker, the subject adapter and
+the suite's source policy."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from types import MappingProxyType, SimpleNamespace
 
 import numpy as np
 import pytest
+from rocke.tests.torch_uses import TorchUse, torch_uses_in_python
 
 from ._analytical import (
     _FORMAT,
@@ -974,7 +976,7 @@ def test_subject_requires_a_known_arch_and_the_proven_scope() -> None:
     for arch in DENSE_SUBJECTS:
         for case in UNIFORM_QUICK_CASES:
             _validate_supported_case(arch, case)
-    with pytest.raises(ValueError, match="no dense uniform-probability subject"):
+    with pytest.raises(ValueError, match="no dense oracle-free subject"):
         _validate_supported_case("gfx90a", UNIFORM_WINDOW_FP16)
     with pytest.raises(ValueError, match="outside the proven zero-ULP range"):
         _validate_supported_case(
@@ -1160,95 +1162,41 @@ def test_oracle_free_sources_have_no_complete_attention_dependency() -> None:
 
 # TheRock's provider test environment has NumPy and ml_dtypes but no torch, so a
 # torch dependency anywhere in this suite would turn the GPU gate into a skip.
-# The module name is held in one constant and compared by equality, so the
-# checker below does not flag its own source.
-_TORCH = "torch"
-_IMPORT_CALLS = frozenset({"importorskip", "import_module", "__import__", "find_spec"})
-
-
-def _is_torch_module(name: str) -> bool:
-    return name.split(".")[0] == _TORCH
-
-
-def _torch_dependency_violations(source: str, filename: str) -> list[str]:
-    """Flag torch imports at any nesting, torch-loading calls, and torch names."""
-    tree = ast.parse(source, filename=filename)
-    violations: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            violations.extend(
-                f"line {node.lineno}: import {imported.name}"
-                for imported in node.names
-                if _is_torch_module(imported.name)
-            )
-        elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and _is_torch_module(node.module or ""):
-                violations.append(f"line {node.lineno}: from {node.module}")
-        elif isinstance(node, ast.Call):
-            name = _dotted_name(node.func)
-            argument = node.args[0] if node.args else None
-            if (
-                name.split(".")[-1] in _IMPORT_CALLS
-                and isinstance(argument, ast.Constant)
-                and isinstance(argument.value, str)
-                and _is_torch_module(argument.value)
-            ):
-                violations.append(f"line {node.lineno}: {name}({argument.value!r})")
-        elif isinstance(node, ast.Name) and node.id == _TORCH:
-            violations.append(f"line {node.lineno}: name {node.id}")
-    return violations
-
-
+# Unlike the tree-wide gate, this suite allows no kind of use at all.
 def test_oracle_free_sources_have_no_torch_dependency() -> None:
     root = Path(__file__).parent
     sources = sorted(root.glob("*.py"))
     assert {"__init__.py", Path(__file__).name} <= {path.name for path in sources}
-    violations: dict[str, list[str]] = {}
+    violations: dict[str, list[TorchUse]] = {}
     for path in sources:
         source = path.read_text(encoding="utf-8")
-        if found := _torch_dependency_violations(source, str(path)):
+        if found := torch_uses_in_python(source, str(path)):
             violations[path.name] = found
     assert not violations
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "import torch\n",
-        "import torch.cuda as cuda\n",
-        "def load():\n    from torch import nn\n    return nn\n",
-        "import pytest\npytest.importorskip('torch')\n",
-        "import importlib\nimportlib.import_module('torch.cuda')\n",
-        "import importlib.util\nimportlib.util.find_spec('torch')\n",
-        "__import__('torch')\n",
-        "torch.zeros(1)\n",
-    ],
-)
-def test_torch_checker_flags_every_dependency_form(source: str) -> None:
-    assert _torch_dependency_violations(source, "<synthetic>")
-
-
-def test_torch_checker_accepts_torch_free_source() -> None:
-    clean = (
-        "import numpy as np\n"
-        "FORBIDDEN = ('torch.nn.functional.scaled_dot_product_attention',)\n"
-        "def run(module):\n"
-        "    return np.zeros(1), module.torch_free\n"
-    )
-    assert _torch_dependency_violations(clean, "<synthetic>") == []
 
 
 _SKIP_CALLS = frozenset({"skip", "skipif", "importorskip", "xfail"})
 
 
-def _gpu_lane_tree() -> ast.Module:
-    path = Path(__file__).with_name("test_analytical_dense.py")
+# Each GPU lane module and the subject matrix its launches must run.
+_GPU_LANES = (
+    ("test_analytical_dense.py", "QUICK_SUBJECT_CASES"),
+    ("test_permutation_dense.py", "PERMUTATION_SUBJECT_CASES"),
+)
+_GPU_LANE_MODULES = tuple(module for module, _ in _GPU_LANES)
+
+
+def _gpu_lane_tree(module: str) -> ast.Module:
+    path = Path(__file__).with_name(module)
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
-def test_gpu_lane_parametrizes_over_the_quick_subject_matrix() -> None:
+@pytest.mark.parametrize("module,matrix", _GPU_LANES)
+def test_gpu_lane_parametrizes_over_its_subject_matrix(
+    module: str, matrix: str
+) -> None:
     argvalues: list[ast.AST] = []
-    for node in ast.walk(_gpu_lane_tree()):
+    for node in ast.walk(_gpu_lane_tree(module)):
         if not isinstance(node, ast.Call):
             continue
         if not _dotted_name(node.func).endswith("mark.parametrize"):
@@ -1258,28 +1206,30 @@ def test_gpu_lane_parametrizes_over_the_quick_subject_matrix() -> None:
     assert argvalues, "the GPU lane has no parametrized test"
     for value in argvalues:
         assert isinstance(value, ast.Name), ast.dump(value)
-        assert value.id == "QUICK_SUBJECT_CASES"
+        assert value.id == matrix
 
 
-def test_gpu_lane_never_skips_after_the_architecture_gate() -> None:
+@pytest.mark.parametrize("module", _GPU_LANE_MODULES)
+def test_gpu_lane_never_skips_after_the_architecture_gate(module: str) -> None:
     """The shared architecture gate is the only permitted skip; on the case's
     architecture an out-of-scope dispatch outcome must fail, never skip."""
     escapes = [
         f"line {node.lineno}: {_dotted_name(node.func)}"
-        for node in ast.walk(_gpu_lane_tree())
+        for node in ast.walk(_gpu_lane_tree(module))
         if isinstance(node, ast.Call)
         and _dotted_name(node.func).split(".")[-1] in _SKIP_CALLS
     ]
     assert not escapes
 
 
-def test_gpu_lane_gates_through_the_require_aware_arch_helper() -> None:
+@pytest.mark.parametrize("module", _GPU_LANE_MODULES)
+def test_gpu_lane_gates_through_the_require_aware_arch_helper(module: str) -> None:
     """The architecture gate is ``current_device_arch_in((arch,), ...)`` on the
     case's own architecture, so ``ROCKE_REQUIRE_<ARCH>=1`` fails a lane that lost
     its GPU instead of letting it pass with the GPU cases skipped."""
     gates = [
         node
-        for node in ast.walk(_gpu_lane_tree())
+        for node in ast.walk(_gpu_lane_tree(module))
         if isinstance(node, ast.Call)
         and _dotted_name(node.func) == "current_device_arch_in"
     ]
@@ -1339,9 +1289,12 @@ config = json.loads(sys.argv[1])
 sys.path[:0] = config["path"]
 package = config["package"]
 importlib.import_module(package + "._analytical")
+importlib.import_module(package + "._permutation")
+importlib.import_module(package + "._permutation_path")
 subject = importlib.import_module(package + "._dense_subject")
 importlib.import_module(package + ".test_analytical_dense")
-for arch, case in subject.QUICK_SUBJECT_CASES:
+importlib.import_module(package + ".test_permutation_dense")
+for arch, case in (*subject.QUICK_SUBJECT_CASES, *subject.PERMUTATION_SUBJECT_CASES):
     subject.resolve_dense_subject(arch, case)
     importlib.import_module(subject.DENSE_SUBJECTS[arch].runner_module)
 loaded = sorted(name for name in sys.modules if name.split(".")[0] == "torch")
