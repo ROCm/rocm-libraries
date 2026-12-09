@@ -8,10 +8,15 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * gfx1251 support.
 
-## Resolved issues
+### Changed
+
+* Temporary storage size now includes padding so its pointers are aligned.
+
+### Resolved issues
 
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
 * Fixed an issue where host and device compilation passes instantiated different `trampoline_kernel` specializations, which could cause aborts or LLVM profile errors when compiling with `-fprofile-instr-generate -fcoverage-mapping`.
+* Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 

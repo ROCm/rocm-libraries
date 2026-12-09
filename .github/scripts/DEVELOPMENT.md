@@ -81,7 +81,7 @@ from the standard library plus the packages above.
 
 | Workflow file | Script(s) invoked |
 |---|---|
-| `pr-merge-sync-patches.yml` | `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py` |
+| `pr-merge-sync-patches.yml` | `pr_merge_sync_push_range.py`, `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py` |
 | `pr-merge-sync-patches-manual.yml` | `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py` |
 | `component-ci.yml` | `component_ci.py` |
 | `hipdnn-superbuild-ci.yml` | `check_wheel_freshness.py` |
@@ -175,16 +175,23 @@ Add a lightweight job to `pre-commit.yml` or a new `scripts-unit-tests.yml`:
 
 ## Script-Specific Guidance
 
-### Mirror Sync — `pr_detect_changed_subtrees.py` + `pr_merge_sync_patches.py`
+### Mirror Sync — push ranges, PR detection, and patch application
 
-These scripts run on every merge to `develop` and push changes from the
-monorepo to the corresponding sub-repositories. **Never test changes to these
-by merging to `develop`** — use the approaches below.
+`pr_merge_sync_push_range.py` drives the automatic `develop` workflow. It finds
+the nearest successful mirror checkpoint on local first-parent history, then
+resolves and synchronizes every later commit oldest-first. The automatic search
+checks at most 100 source commits and fails instead of guessing when no
+checkpoint exists or the push rewrites history. `pr_detect_changed_subtrees.py`
+and `pr_merge_sync_patches.py` remain the single-PR detection and application
+entry points used by the manual workflow.
+
+**Never test changes to these scripts by merging to `develop`** — use the
+approaches below.
 
 #### Dry-run (read-only, uses real GitHub API)
 
-Both scripts accept `--dry-run --debug`. In this mode every step runs except
-writing to `GITHUB_OUTPUT` or pushing to a sub-repo. A `GH_TOKEN` with
+All three scripts accept `--dry-run --debug`. In this mode every step runs
+except writing to `GITHUB_OUTPUT` or pushing to a sub-repo. A `GH_TOKEN` with
 read-only PR access is sufficient.
 
 ```bash
@@ -203,10 +210,17 @@ python .github/scripts/pr_merge_sync_patches.py \
   --pr <pr-number> \
   --subtrees "projects/rocBLAS" \
   --dry-run --debug
+
+# Simulate an automatic push containing one or more merged PRs
+python .github/scripts/pr_merge_sync_push_range.py \
+  --repo ROCm/rocm-libraries \
+  --before <push-before-sha> \
+  --after <push-after-sha> \
+  --dry-run --debug
 ```
 
-Use the PR number of an already-merged PR. The merge commit is already on
-`develop`, so a real patch can be generated without touching anything.
+Use an already-merged PR or pushed range. The commits must be available in the
+local clone so real patches can be generated without modifying a mirror.
 
 #### Local bare-repo harness (no GitHub token needed)
 

@@ -5,8 +5,9 @@
 
 #include <array>
 #include <cstddef>
-#include <roc/hostnumerics/reshape_permutation.hpp>
 #include <vector>
+
+#include <roc/hostnumerics/reshape_permutation.hpp>
 
 namespace roc::hostnumerics::amd_gpu_layout {
 
