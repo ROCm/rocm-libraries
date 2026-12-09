@@ -9,9 +9,9 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/ReductionRules.hpp>
 
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
@@ -25,10 +25,13 @@ struct GpuReductionParams
     GpuReductionParams(
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& inputAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& outputAttributes,
-        const hipdnn_flatbuffers_sdk::data_objects::ReductionMode reductionMode)
+        const hipdnn_flatbuffers_sdk::data_objects::ReductionMode reductionMode,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : inputTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(inputAttributes))
         , outputTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(outputAttributes))
         , reductionMode(reductionMode)
+        , computeType(computeDataType)
     {
     }
 
@@ -36,9 +39,12 @@ struct GpuReductionParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT outputTensor;
     hipdnn_flatbuffers_sdk::data_objects::ReductionMode reductionMode
         = hipdnn_flatbuffers_sdk::data_objects::ReductionMode::NOT_SET;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename InputDataType, typename OutputDataType, typename ComputeDataType>
+// The tensor data types are read at run time and passed to HipRTC as kernel defines; the
+// kernel for a type combination is compiled the first time it is launched.
 class GpuReductionPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -49,45 +55,31 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<InputDataType> inputTensor(
-            variantPack.at(_params.inputTensor.uid),
-            _params.inputTensor.dims,
-            _params.inputTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<OutputDataType> outputTensor(
-            variantPack.at(_params.outputTensor.uid),
-            _params.outputTensor.dims,
-            _params.outputTensor.strides);
-
-        hipdnn_gpu_ref::GpuFpReferenceReduction::
-            reduce<InputDataType, OutputDataType, ComputeDataType>(
-                inputTensor, outputTensor, _params.reductionMode);
+        hipdnn_gpu_ref::GpuFpReferenceReduction::reduce(_params.inputTensor.data_type,
+                                                        _params.outputTensor.data_type,
+                                                        _params.computeType,
+                                                        _params.reductionMode,
+                                                        variantPack.at(_params.inputTensor.uid),
+                                                        _params.inputTensor.dims,
+                                                        _params.inputTensor.strides,
+                                                        variantPack.at(_params.outputTensor.uid),
+                                                        _params.outputTensor.dims,
+                                                        _params.outputTensor.strides);
     }
 
 private:
     GpuReductionParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType InputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType OutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class GpuReductionPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using InputDataType = hipdnn_test_sdk::utilities::DataTypeToNative<InputDataTypeEnum>;
-    using OutputDataType = hipdnn_test_sdk::utilities::DataTypeToNative<OutputDataTypeEnum>;
-    using ComputeDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_ReductionAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -97,8 +89,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->in_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->out_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->in_tensor_uid(), InputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->out_tensor_uid(), OutputDataTypeEnum);
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsReduction(
+               hipdnn_test_sdk::utilities::reference_rules::reductionDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
 
         using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
         const auto mode = nodeAttributes->mode();
@@ -137,9 +132,9 @@ public:
         const auto& tensorMap = graph.getTensorMap();
         GpuReductionParams params(*tensorMap.at(nodeAttributes->in_tensor_uid()),
                                   *tensorMap.at(nodeAttributes->out_tensor_uid()),
-                                  nodeAttributes->mode());
-        return std::make_unique<GpuReductionPlan<InputDataType, OutputDataType, ComputeDataType>>(
-            std::move(params));
+                                  nodeAttributes->mode(),
+                                  node.compute_data_type());
+        return std::make_unique<GpuReductionPlan>(std::move(params));
     }
 };
 
