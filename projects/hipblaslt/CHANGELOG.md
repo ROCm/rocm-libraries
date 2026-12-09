@@ -10,6 +10,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
   experimental `PartitionedGemm` (see Experimental) with the same data, reference and verification,
   and `samples/31_hipblaslt_gemm_partitioned_ext`.
 * Fused Swish/SiLU GEMM with auxiliary pre-activation output, with or without bias, enabled by `HIPBLASLT_EPILOGUE_SWISH_AUX_EXT` and `HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT`.
+* Added `GemmInstance::setStreamKTileSchedulingMode()` to select Hybrid scheduling.
 * Device scalar alpha on gfx1250 through
   `HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_SCALAR_BETA_HOST_EXT`, Extension API
   `GemmInputs::setScaleAlphaScalar()` / `getScaleAlphaScalar()`, and
@@ -72,6 +73,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 
 ### Resolved issues
 
+* Fixed C++ GEMMs losing descriptor scheduling settings and the benchmark ignoring C++ scheduling options.
 * Fixed `hipblaslt_ext::getAllAlgos` returning, from the Origami (Prediction) and MLP classification libraries, solutions of other data types that share the queried transposes.
 * Fixed `hipblasLtMatmul`, `hipblaslt_ext::Gemm::initialize` and `hipblaslt_ext::GroupedGemm::initialize` running a caller's algo whose Tensile solution computes another kind of GEMM (data types, transposes, conjugation or epilogue); they now return `HIPBLAS_STATUS_INVALID_VALUE`, while sizes are still not checked.
 * Fixed `hipblaslt-bench` and `hipblaslt-test` rejecting a compute-input type override for A alone and accepting an unsupported override for B alone.
