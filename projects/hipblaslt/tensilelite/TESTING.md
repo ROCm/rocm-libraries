@@ -340,8 +340,28 @@ in the hipBLASLt doc for the full comparison). StinkyTofu is still a separately 
 component (`@ROCm/stinkytofu-reviewers`), so its own dedicated suite runs in its own CI project
 independent of this; the two runs are not linked to each other.
 
-**Component CI: rocISA**, despite the name, does not run these tests: it only tests a `pip install`
-of the rocisa package. See [Where these tests actually run](#where-these-tests-actually-run).
+**Component CI: rocISA** runs these tests. It is defined in
+[`component-ci-rocisa.yml`](../../../.github/workflows/component-ci-rocisa.yml) and has four jobs:
+Linux, Linux with StinkyTofu built shared, Linux with StinkyTofu built static, and Windows. Each job
+uses the [`pip-install-test`](../../../.github/actions/pip-install-test/action.yml) action, which
+does a `pip install` of the rocisa package into a fresh virtual environment and then runs `pytest`
+on [`rocisa/test/`](rocisa/test/). The two StinkyTofu jobs set `ROCISA_PLUGIN_TEST_MODE`, so a plugin
+test whose prerequisite was not built fails instead of skipping. The lane runs on changes under
+`rocisa/**` and `shared/stinkytofu/**` (see
+[`component_ci.py`](../../../.github/scripts/component_ci.py)).
+
+Two things to keep in mind when reading its result:
+
+- `pytest` runs without `-v`, so the log prints one progress line per test file (a `.` per pass, an
+  `s` per skip), not test names. To confirm that a particular test ran rather than skipped, look at
+  the line for its file.
+- Tests that hand generated text to the ROCm assembler (the `assemble` fixture in
+  [`rocisa/test/conftest.py`](rocisa/test/conftest.py)) skip when ROCm clang is not found, so a green
+  job alone does not show that they ran.
+
+The same suite also runs in Math CI on a coverage-instrumented build, through `tox -e coverage-cpp`
+(see [Coverage](#coverage)). The lane does not run the TensileLite Python suite under
+`tensilelite/Tests`; for that, see [Where these tests actually run](#where-these-tests-actually-run).
 
 ## Build-Time Validation of Library Logic
 
@@ -741,7 +761,8 @@ Partial TheRock categories pass `--snapshot-warn-unused`, so every selected snap
 while snapshots outside that category are reported as warnings instead of failures.
 
 Three adjacent lanes run none of these tests, despite their names:
-`Component CI: rocISA` only tests a `pip install` of the rocisa package; Math CI's `codecov` job is
+`Component CI: rocISA` installs the rocisa package and runs rocisa's own suite, `rocisa/test` (see
+[rocisa](#rocisa)), not this one; Math CI's `codecov` job is
 C++ hipBLASLt coverage and is one character away from `tensilelite-unit-codecov`; and `precheckin` is
 hipBLASLt's own client-suite job, unrelated to any of this despite building TensileLite as a
 dependency.
