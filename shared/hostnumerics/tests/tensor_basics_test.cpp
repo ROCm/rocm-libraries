@@ -6,10 +6,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <type_traits>
 #include <utility>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "test_support.hpp"
 
