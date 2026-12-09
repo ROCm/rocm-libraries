@@ -1412,14 +1412,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         itertools.repeat(args["LazyLibraryLoading"]),
     )
 
-    def libraryIter(lib: MasterSolutionLibrary):
-        if len(lib.solutions):
-            for i, s in enumerate(lib.solutions.items()):
-                yield (i, *s)
-        else:
-            for _, lazyLib in lib.lazyLibraries.items():
-                yield from libraryIter(lazyLib)
-
     def mergeTypeMismatchSnapshot(
         aggregate: dict,
         snapshot: dict,
@@ -1499,14 +1491,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
             for _, sol in lib.solutions.items():
                 sol.index = solnReIndex
                 solnReIndex += 1
-
-    if args["GenSolTable"]:
-        matchTable = {}
-        # Match yaml file solutions to solution index
-        for _, masterLibrary in masterLibraries.items():
-            for _, _, s in libraryIter(masterLibrary):
-                matchTable[s.index] = [s.srcName, s.libraryLogicIndex]
-        LibraryIO.write("MatchTable", matchTable)
 
     fallbackAdded = "fallback" in masterLibraries.keys()
     if fallbackAdded:
@@ -1751,6 +1735,149 @@ def buildSolutionUidMappings(
     return uidMappingPerArch
 
 
+def collectMatchTableLocations(
+    masterLibraries: Dict[str, MasterSolutionLibrary],
+) -> Dict[str, List[list]]:
+    """Map each SolutionUID to every logic location that defines it.
+
+    Must run after :func:`buildSolutionUidMappings`, so a UID drawn for this
+    build is the one the library carries.
+
+    Args:
+        masterLibraries: Assembled master library of each architecture.
+
+    Returns:
+        Mapping from canonical ``0u`` base62 SolutionUID text to its distinct
+        ``[logic file path, SolutionIndex in that file, architecture]``
+        locations, the first architecture that has each.
+
+    Raises:
+        None.
+    """
+    locations: Dict[str, List[list]] = {}
+    for archName, masterLibrary in masterLibraries.items():
+        for library in (masterLibrary, *masterLibrary.lazyLibraries.values()):
+            for solution in library.solutions.values():
+                uid = encode_solution_uid(solution.solutionUid)
+                known = locations.setdefault(uid, [])
+                location = [solution.srcName, solution.libraryLogicIndex]
+                if all(entry[:2] != location for entry in known):
+                    known.append(location + [archName])
+    return locations
+
+
+def mergeMatchTableLocations(parts: List[Dict[str, List[list]]]) -> Dict[str, List[list]]:
+    """Merge the locations that several runs collected, keeping each once.
+
+    Args:
+        parts: Outputs of :func:`collectMatchTableLocations`.
+
+    Returns:
+        The locations of every UID across all parts.
+
+    Raises:
+        None.
+    """
+    merged: Dict[str, List[list]] = {}
+    for part in parts:
+        for uid, entries in part.items():
+            known = merged.setdefault(uid, [])
+            for entry in entries:
+                if all(k[:2] != entry[:2] for k in known):
+                    known.append(list(entry))
+    return merged
+
+
+def resolveMatchTable(locations: Dict[str, List[list]]) -> Dict[str, list]:
+    """The MatchTable: each SolutionUID that names one logic location.
+
+    The runtime UID maps are per architecture, so two architectures can each
+    accept a UID for a different solution. Such a UID is left out with a
+    warning, so a tool that selects it by UID fails by name rather than read
+    the other architecture's logic file.
+
+    Args:
+        locations: Output of :func:`collectMatchTableLocations` or
+            :func:`mergeMatchTableLocations`.
+
+    Returns:
+        Mapping from SolutionUID text to ``[logic file path, SolutionIndex]``.
+
+    Raises:
+        None.
+    """
+    matchTable: Dict[str, list] = {}
+    for uid, entries in locations.items():
+        if len(entries) == 1:
+            matchTable[uid] = list(entries[0][:2])
+            continue
+        named = "; ".join(f"{e[0]} index {e[1]} ({e[2]})" for e in entries)
+        printWarning(
+            f"MatchTable: SolutionUID {uid} names {len(entries)} logic locations: {named}. "
+            "It is left out of the table, so selecting it by UID fails."
+        )
+    return matchTable
+
+
+def buildMatchTable(masterLibraries: Dict[str, MasterSolutionLibrary]) -> Dict[str, list]:
+    """Map each SolutionUID to the logic file and local index that define it.
+
+    Args:
+        masterLibraries: Assembled master library of each architecture.
+
+    Returns:
+        Mapping from canonical ``0u`` base62 SolutionUID text to
+        ``[logic file path, SolutionIndex in that file]``, without the UIDs
+        that name more than one location (see :func:`resolveMatchTable`).
+
+    Raises:
+        None.
+    """
+    return resolveMatchTable(collectMatchTableLocations(masterLibraries))
+
+
+_MATCH_TABLE = "MatchTable"
+
+
+def matchTablePartName(architecture: str) -> str:
+    """The file, without extension, a fan-out child writes its UID locations to.
+
+    Args:
+        architecture: The child's ``--architecture`` text, the group's specs
+            joined with ``;``.
+
+    Returns:
+        A name distinct for each group of one fan-out.
+
+    Raises:
+        None.
+    """
+    safe = "".join(c if c.isalnum() or c in "-" else "_" for c in architecture)
+    return f"{_MATCH_TABLE}.{safe}.part"
+
+
+def writeMergedMatchTable(groups: List[List[str]]) -> None:
+    """Write MatchTable.yaml from the parts every group of a fan-out wrote.
+
+    Each child writes its own part, since the children run concurrently in one
+    directory and the last writer of one shared file would win.
+
+    Args:
+        groups: The architecture groups the fan-out built, all successfully.
+
+    Returns:
+        None.
+
+    Raises:
+        FileNotFoundError: If a group wrote no part.
+    """
+    paths = [Path(matchTablePartName(";".join(group)) + ".yaml") for group in groups]
+    parts = [LibraryIO.readYAML(str(path)) or {} for path in paths]
+    LibraryIO.write(_MATCH_TABLE, resolveMatchTable(mergeMatchTableLocations(parts)))
+    for path in paths:
+        path.unlink()
+
+
 def main(argv: Optional[List[str]] = None) -> Optional[int]:
     """Run TensileCreateLibrary.
 
@@ -1792,6 +1919,8 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     groups = isaCollisionFreeGroups(archs)
     if len(groups) > 1:
         _buildGroupsSeparately(groups, arguments["CpuThreads"], argv)
+        if arguments["GenSolTable"]:
+            writeMergedMatchTable(groups)
         return
 
     archs = expandAllArchitectures(archs)
@@ -1896,6 +2025,14 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
         logicFiles, arguments, asmToolchain.assembler, isaInfoMap
     )
     uidMappingPerArch = buildSolutionUidMappings(masterLibraries)
+    if arguments["GenSolTable"]:
+        if os.environ.get(_GROUP_BUILD_ENV):
+            LibraryIO.write(
+                matchTablePartName(arguments["Architecture"]),
+                collectMatchTableLocations(masterLibraries),
+            )
+        else:
+            LibraryIO.write(_MATCH_TABLE, buildMatchTable(masterLibraries))
     stop_glds = timer()
     print(f"Time to load yaml files (s): {(stop_glds-start_glds):3.2f}")
     # Codegen gets fresh workers rather than ones still holding the heap they

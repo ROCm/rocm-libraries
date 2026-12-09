@@ -342,7 +342,7 @@ def test_run_search_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch, t
     )
 
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
@@ -414,9 +414,15 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = 0
 
-    monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
+    summarized = {}
+
+    def _fake_summarize(*_a, **kwargs):
+        summarized["match_table_path"] = kwargs.get("match_table_path")
+        return summary, summary
+
+    monkeypatch.setattr(pipeline.bench.log, "summarize", _fake_summarize)
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
     monkeypatch.setattr(pipeline.search, "run", lambda *_a, **_k: winners)
 
@@ -426,14 +432,16 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
             p.mkdir(parents=True, exist_ok=True)
             (p / "lib.yaml").write_text("x\n")
 
-    cwd_match = tmp_path / "MatchTable.yaml"
-    cwd_match.write_text("{}\n")
+    # A table another build left in the working directory must not be used.
+    (tmp_path / "MatchTable.yaml").write_text("stale: []\n")
 
     created = {}
 
     def _fake_create(_hip, src, out):
         created["src"] = Path(src)
         created["out"] = Path(out)
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / "MatchTable.yaml").write_text("{}\n")
 
     monkeypatch.setattr(pipeline.library.operations, "create", _fake_create)
 
@@ -471,8 +479,9 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
 
     assert created["src"] == src_lib
     assert created["out"] == workdir / "ref_build"
-    assert (workdir / "ref_matchtable.yaml").is_file()
+    assert (workdir / "ref_matchtable.yaml").read_text() == "{}\n"
     assert extracted["match_table"] == workdir / "ref_matchtable.yaml"
+    assert summarized["match_table_path"] == workdir / "ref_matchtable.yaml"
     assert analyze_called["ref_custom_lib_dir"] == workdir / "ref_build"
 
 
@@ -500,7 +509,7 @@ def test_run_search_success_without_analysis_result(monkeypatch: pytest.MonkeyPa
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
@@ -549,7 +558,7 @@ def test_run_search_keeps_existing_artifacts_when_winners_unchanged(monkeypatch:
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
     winners.to_csv(workdir / "winners.csv", index=False)
 
     lib_dir = workdir / "libs"

@@ -24,15 +24,66 @@ A solution has three numbers:
 - The solution index used by `hipblaslt-bench --solution_index` and
   `getIndexFromAlgo` is not stored in logic YAML. Each `TensileCreateLibrary`
   run assigns it by numbering the solutions of every architecture and logic
-  file in the build, and writes it only to that build's outputs, such as
-  `MatchTable.yaml`. Adding, removing, or filtering logic files, or building a
-  different set of architectures, can change it.
+  file in the build, and writes it only to that build's outputs. Adding,
+  removing, or filtering logic files, or building a different set of
+  architectures, can change it.
 - `SolutionUID` is stored with the solution record and is not derived from
   either position, so renumbering leaves it unchanged. Generation needs no
   shared counter: the timestamp separates UIDs drawn in different
   milliseconds, and the 24 random bits make a collision within one millisecond
   unlikely. `test_solution_uid_uniqueness.py` (`tox -e logic-corpus`) fails on
   a duplicate UID in the shipped logic files, which catches the rare collision.
+
+`TensileCreateLibrary` writes `MatchTable.yaml` unless it runs with
+`--no-generate-solution-table`. It maps each
+UID, as `0u` base62 text, to `[logic YAML path, SolutionIndex in that file]`.
+It is written after the build has settled the UIDs, so a UID drawn for a
+solution that stores none is the one in the table, and it lists the same
+solutions as the per-architecture UID maps. The runtime UID maps are per
+architecture, so one UID can name different logic locations in different
+architectures; such a UID is left out of the table with a warning, because a
+tool that reads the table could not tell which one ran. A build split by
+architecture, such as `gfx1250;gfx1250-strict`, builds each part in its own
+process: each part writes its table to `MatchTable.<arch>.part.yaml`, and the
+parent merges them into `MatchTable.yaml` after every part succeeds. Geko's
+`library.operations.create` runs `TensileCreateLibrary` in the output
+directory, so each build's table sits next to the library it describes, and
+Geko reads the table of the library it benchmarked. Geko and `find_exact.py` read the UID that
+`hipblaslt-bench --print_kernel_info` prints, then look it up in this table. A
+`MatchTable.yaml` keyed by solution index, from an older build, is rejected;
+build it again. QuickTune does not read the table: it records the printed UID,
+or the solution index when the bench prints no UID. Geko fails on bench output
+in which some or all GEMMs ran a solution with no UID, such as a rocRoller or
+JIT kernel, because those cannot be tuned by UID. `UpdateGrid` in
+`find_exact.py` finds the solution the heuristic picks from the `TENSILE_DB`
+debug log. Every search path prints the selection on one line,
+`Solution UID selected: <UID> at <m>, <n>, <b>, <k>`, with the UID in decimal,
+not as `0u` text, and the table point it was matched at; search a debug log
+for the decimal value. `UpdateGrid` replays the recorded bench command with
+every recorded selector (`--algo_method`, `--solution_index`, `--solution_uid`,
+`--requested_solution`) replaced by its own, and accepts a bench output with a
+single measurement, for which the bench prints no `Winner:` block.
+
+Columns that hold UIDs are named for them: Geko's `solutionUid` columns and
+QuickTune's `baseline_solution_uid` and `tuned_solution_uid`. The
+`ExperimentalLibrary find-index` subcommand keeps its name and lists the
+`--Solution UID:` lines. The `patch-logic` manifest of `ExperimentalLibrary`
+has both a `solution_index` and a `solution_uid` column, so a row names its
+solution in a logic file with or without UIDs.
+
+Inputs that name solutions by index are rejected, with a message that says
+how to regenerate them: Geko results with `solutionIdx` columns, a QuickTune
+CSV with `*_solution_idx` columns, a `MatchTable.yaml` keyed by index, and a
+`find_exact.py` config with `AlgoMethod: index`. Geko deletes saved search
+results that record no UID and benchmarks their GEMMs again, and benchmarks a
+cached bench output again when it records no UID. Geko's pruning resolves the
+UIDs `TensileCreateLibrary` drew for logic that records none through the
+`MatchTable.yaml` of the cluster build.
+
+The table is keyed by UID for every project that builds with TensileLite. Its
+keys are stable across builds only where the logic YAML stores UIDs, as
+hipBLASLt's does. For logic without them, such as hipSPARSELt's, the UIDs are
+drawn for each build and name solutions only in the library built with them.
 
 A UID is stable only while the YAML keeps it. Regenerating it with
 `TensileGenerateUID`, or a tool that writes a new solution record instead of
@@ -212,3 +263,8 @@ whatever UID the source solution had. Geko's `merge_solutions`, which a tune
 runs and which can also run on its own, replaces only missing, zero,
 malformed, or colliding UIDs in the libraries it returns, after merging
 solutions with the same `SolutionNameMin`. It does not edit its input files.
+
+`find_exact.py` also draws a new UID for each solution it writes to an exact
+or grid logic file, since that file is built next to the logic it was copied
+from, and a solution written again with another `GlobalSplitU` is a different
+solution. UIDs that two written files happen to draw alike are drawn again.

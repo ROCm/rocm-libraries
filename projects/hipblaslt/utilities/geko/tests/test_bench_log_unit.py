@@ -437,6 +437,7 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
 
     def _run(*_a, **kwargs):
         called["bench_freq"] = kwargs.get("bench_freq")
+        called["require_uids"] = kwargs.get("require_uids")
         return pd.DataFrame(
             [
                 {
@@ -459,7 +460,25 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
         )
 
     monkeypatch.setattr(blog.bench, "run", _run)
-    monkeypatch.setattr(blog, "update_lib_source", lambda df, _mt: df)
+    tables = []
+
+    def _update_lib_source(df: pd.DataFrame, match_table: Path) -> pd.DataFrame:
+        """Record the MatchTable ``summarize`` annotates with.
+
+        Args:
+            df: Summary frame.
+            match_table: MatchTable path.
+
+        Returns:
+            ``df`` unchanged.
+
+        Raises:
+            None.
+        """
+        tables.append(Path(match_table))
+        return df
+
+    monkeypatch.setattr(blog, "update_lib_source", _update_lib_source)
 
     summary, uniq = blog.summarize(
         hip,
@@ -473,6 +492,15 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
     assert not summary.empty
     assert len(uniq) == 1
     assert called["bench_freq"] is True
+    # A cached output without UIDs is benchmarked again rather than annotated.
+    assert called["require_uids"] is True
+
+    custom = tmp_path / "custom_matchtable.yaml"
+    blog.summarize(
+        hip, workload, output_dir=tmp_path / "o2", keep_thr=0.01, devices=[0],
+        match_table_path=custom,
+    )
+    assert tables == [hip / "build/release/device-library/MatchTable.yaml", custom]
 
 
 def test_summarize_device_alias_overrides_devices(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

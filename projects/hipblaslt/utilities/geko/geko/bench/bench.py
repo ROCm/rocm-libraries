@@ -51,7 +51,7 @@ UNIQ_COLS = (
     "solution", 
     "lib", 
     "lib_source", 
-    "solutionIdx",
+    "solutionUid",
     "lowest_avg_freq", 
     "lowest_median_freq", 
     "avg_MCLK", 
@@ -68,6 +68,34 @@ UNIQ_COLS = (
 )
 
 
+def _cache_usable(output_file: Path, bench_file: Path, require_uids: bool) -> bool:
+    """Tell whether a cached bench output can stand in for a new run.
+
+    Args:
+        output_file: The cached output.
+        bench_file: The bench YAML the output must match.
+        require_uids: Whether the output must record a SolutionUID.
+
+    Returns:
+        True when the output matches ``bench_file`` and, if ``require_uids``,
+        records SolutionUIDs.
+
+    Raises:
+        None.
+    """
+    if not verify_output(output_file, bench_file):
+        return False
+    if not require_uids:
+        return True
+    try:
+        has_uids = "solutionUid" in parse_benchmark_output(output_file).columns
+    except ValueError:
+        has_uids = False
+    if not has_uids:
+        logger.info(f"Cached output '{output_file}' records no SolutionUIDs, benchmarking again")
+    return has_uids
+
+
 def run(
     hipblaslt_path: str | Path,
     bench_file: str | Path,
@@ -78,6 +106,7 @@ def run(
     bench_freq: bool = False,
     min_chunk_size: int = 1,
     silent: bool = False,
+    require_uids: bool = False,
 ) -> pd.DataFrame:
     """Execute hipBLASLt benchmark and parse results.
 
@@ -99,6 +128,9 @@ def run(
             False to avoid the small collection/output overhead; enable when
             you actually want the frequency data. Defaults to False.
         silent (bool, optional): If True, disable progress logging. Defaults to False.
+        require_uids (bool, optional): If True, a cached output in which no GEMM
+            has a SolutionUID, such as one written before Geko recorded UIDs,
+            is benchmarked again instead of used. Defaults to False.
 
     Returns:
         pd.DataFrame: DataFrame with benchmark results including performance metrics.
@@ -162,7 +194,7 @@ def run(
     if mute_for_progress:
         logger.setLevel(logging.WARNING)
 
-    using_cache = cache and verify_output(output_file, bench_file)
+    using_cache = cache and _cache_usable(output_file, bench_file, require_uids)
     if using_cache:  # Using an old benchmark
         logger.info(f"Using cached output in '{output_file}'")
         return parse_benchmark_output(output_file)
@@ -196,7 +228,7 @@ def run(
             self.output_file = self.bench_file.with_suffix(".out")
             
         def run(self) -> bool:
-            using_cache = cache and verify_output(self.output_file, self.bench_file)
+            using_cache = cache and _cache_usable(self.output_file, self.bench_file, require_uids)
             if using_cache:  # Using an old benchmark
                 logger.info(f"Using cached output in '{self.output_file}'")
                 return True

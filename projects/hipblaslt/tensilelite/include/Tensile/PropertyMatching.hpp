@@ -62,6 +62,32 @@ namespace TensileLite
      */
     namespace Matching
     {
+        /**
+         * Print the TENSILE_DB record of the solution a lookup selected.
+         *
+         * The UID and the table point it was matched at share one line, so a
+         * reader such as find_exact.py's UpdateGrid gets the point of the
+         * selected solution, not the first point that looked best.
+         *
+         * Args:
+         *     match: The selected solution.
+         *     point: The table key the solution was matched at.
+         *
+         * Returns:
+         *     void.
+         *
+         * Raises:
+         *     None.
+         */
+        template <typename ReturnValue, typename Key>
+        void printSelected(ReturnValue const& match, Key const& point)
+        {
+            std::cout << "Solution index selected: " << match->index << std::endl;
+            std::cout << "Solution UID selected: " << match->solutionUid << " at ";
+            streamJoin(std::cout, point, ", ");
+            std::cout << std::endl;
+        }
+
         template <typename Key, typename Value>
         struct MatchingTableEntry
         {
@@ -532,6 +558,7 @@ namespace TensileLite
 
                 double bestDistance = std::numeric_limits<double>::max();
                 auto   bestMatch    = this->nullValue;
+                Key    bestKey      = key;
                 double bestSpeed    = 0.0;
 
                 ptrdiff_t count = 0;
@@ -563,6 +590,7 @@ namespace TensileLite
                         {
                             bestDistance = myDistance;
                             bestMatch    = myMatch;
+                            bestKey      = iter->key;
                             bestSpeed    = iter->speed;
                             thisMatch    = true;
                         }
@@ -633,6 +661,7 @@ namespace TensileLite
                         {
                             bestDistance = myDistance;
                             bestMatch    = myMatch;
+                            bestKey      = iter->key;
                             bestSpeed    = iter->speed;
                             thisMatch    = true;
                         }
@@ -676,7 +705,7 @@ namespace TensileLite
                 }
 
                 if(T_Debug && bestMatch)
-                    std::cout << "Solution index selected: " << bestMatch->index << std::endl;
+                    printSelected(bestMatch, bestKey);
 
                 return std::make_tuple(bestMatch, bestDistance);
             }
@@ -692,6 +721,7 @@ namespace TensileLite
                     return std::make_tuple(this->nullValue, bestDistance);
 
                 ReturnValue bestMatch = transform(iter->value);
+                Key         bestKey   = iter->key;
 
                 if(bestMatch)
                     bestDistance = distance(key, iter->key);
@@ -722,6 +752,7 @@ namespace TensileLite
                         {
                             bestDistance = myDistance;
                             bestMatch    = myMatch;
+                            bestKey      = iter->key;
                             thisMatch    = true;
                         }
                     }
@@ -747,7 +778,7 @@ namespace TensileLite
                 }
 
                 if(T_Debug && bestMatch)
-                    std::cout << "Solution index selected: " << bestMatch->index << std::endl;
+                    printSelected(bestMatch, bestKey);
 
                 return std::make_tuple(bestMatch, bestDistance);
             }
@@ -981,7 +1012,8 @@ namespace TensileLite
                 bool      Debug = T_Debug;
                 std::cout << std::setprecision(2) << std::fixed;
 
-                Key key = key_orig;
+                Key key         = key_orig;
+                Key selectedKey = key_orig;
 
                 // The index is 2-D (M, N) and models no batch dimension, so batched
                 // problems take the binary path below, which searches B directly. A table
@@ -1141,12 +1173,25 @@ kd_tree_batch_1_again:
                                         << ", B: " << lower->b << ", K: " << lower->k << std::endl;
 
                                 bestmatches.push_back(thisMatch);
+                                if(bestmatches.size() == 1)
+                                {
+                                    selectedKey    = key_orig;
+                                    selectedKey[0] = result.node->pt.coord[0];
+                                    selectedKey[1] = result.node->pt.coord[1];
+                                    if(key_orig.size() > 3)
+                                        selectedKey[2] = lower->b;
+                                    selectedKey[key_orig.size() > 3 ? 3 : 2] = lower->k;
+                                }
                             }
                         }
                     }
                     // roctxRangePop();
                     if(!bestmatches.empty())
+                    {
+                        if(T_Debug)
+                            printSelected(bestmatches[0], selectedKey);
                         return bestmatches;
+                    }
 
                     // Every solution in the matched cell failed its predicates; neighbouring
                     // cells share the kernel family and would fail the same way. Restore the
@@ -1192,6 +1237,7 @@ kd_tree_batch_1_again:
 
                 double bestDistance = std::numeric_limits<double>::max();
                 auto   bestMatch    = this->nullValue;
+                Key    bestKey      = key_orig;
                 bool   thisMatch    = false;
                 bool   uniqueSol    = false;
                 bool   firstFind    = true;
@@ -1332,6 +1378,7 @@ kd_tree_batch_1_again:
                                 batch        = iter;
                                 bestDistance = myDistance;
                                 bestMatch    = myMatch;
+                                bestKey      = iter->key;
                                 thisMatch    = true;
                             }
                         }
@@ -1411,6 +1458,8 @@ kd_tree_batch_1_again:
                            == bestmatches.end())
                         {
                             bestmatches.push_back(bestMatch);
+                            if(bestmatches.size() == 1)
+                                selectedKey = bestKey;
                             uniqueSol = true;
                         }
                         if(T_Debug)
@@ -1451,6 +1500,8 @@ kd_tree_batch_1_again:
                                == bestmatches.end())
                             {
                                 bestmatches.push_back(bestMatch);
+                                if(bestmatches.size() == 1)
+                                    selectedKey = iter->key;
                                 uniqueSol = true;
                             }
                         }
@@ -1484,7 +1535,7 @@ kd_tree_batch_1_again:
                 }
 
                 if(T_Debug && bestmatches.size())
-                    std::cout << "Solution index selected: " << bestmatches[0]->index << std::endl;
+                    printSelected(bestmatches[0], selectedKey);
 
                 // roctxRangePop();
                 return bestmatches;

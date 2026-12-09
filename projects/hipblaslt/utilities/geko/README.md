@@ -904,7 +904,7 @@ Manages TensileLite library loading, merging, and manipulation.
 - `library.operations.load_library()` - Load YAML library file
 - `library.operations.load_collection()` - Load directory of libraries
 - `library.operations.merge_solutions()` - Merge optimized solutions
-- `library.operations.extract_solutions()` - Extract solutions by solution index from a DataFrame
+- `library.operations.extract_solutions()` - Extract solutions by SolutionUID from a DataFrame. `MatchTable.yaml` is keyed by canonical `0u` base62 SolutionUID, and `solutionUid` columns hold the same text
 - `library.operations.create()` - Call TensileCreateLibrary
 - `library.operations.from_dataframe()` - Create libraries from filtered results
 - `library.operations.prune_library()` - Trim a library to its minimum required solutions, without losing performance

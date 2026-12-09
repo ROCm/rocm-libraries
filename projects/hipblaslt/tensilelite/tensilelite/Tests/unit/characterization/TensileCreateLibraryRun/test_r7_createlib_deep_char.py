@@ -48,6 +48,7 @@ from unittest.mock import MagicMock, patch, call
 import pytest
 
 from tensilelite.Common import IsaInfo, IsaVersion
+from tensilelite.SolutionIdGen import encode_solution_uid
 from tensilelite.Common.TypeValidationErrors import ConfigTypeError
 from tensilelite.Toolchain.Component import Assembler
 
@@ -963,6 +964,74 @@ class TestRunCLIEntryPoint:
 
         mapping_writes = [n for n in written if "Mapping" in n]
         assert mapping_writes, f"Expected Mapping file write; got: {written}"
+
+    def test_run_gen_sol_table_writes_uid_keyed_match_table(self, logic_dir, output_dir):
+        """GenSolTable=True writes MatchTable keyed by the UIDs the library carries.
+
+        The second solution's UID was drawn for this build and repeats the first
+        one's, so ``main`` redraws it; the table must hold the redrawn UID, which
+        it does only when it is written after the UID map is built.
+
+        Args:
+            logic_dir: Fixture path containing at least one logic YAML.
+            output_dir: Fixture output path used by ``run()``.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If MatchTable is missing or not UID keyed.
+        """
+        writes = {}
+
+        def _spy_write(name, data, fmt=None, *a, **kw):
+            writes[str(name)] = data
+
+        _, info_map = _make_isa_info_map("gfx942")
+        base_args = _make_run_arguments(logic_dir, output_dir)
+        base_args["GenSolTable"] = True
+        solution = SimpleNamespace(
+            solutionUid=111, index=7, srcName="direct.yaml", libraryLogicIndex=3
+        )
+        drawn = SimpleNamespace(
+            solutionUid=111,
+            solutionUidStored=False,
+            index=8,
+            srcName="drawn.yaml",
+            libraryLogicIndex=4,
+        )
+        master_library = SimpleNamespace(
+            solutions={0: solution, 1: drawn},
+            lazyLibraries={},
+            applyNaming=lambda splitGSU: None,
+        )
+
+        with patch.object(M, "parseArguments", return_value=base_args), \
+             patch.object(M, "setVerbosity"), \
+             patch.object(M, "validateToolchain", return_value=(
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
+             patch.object(M, "makeIsaInfoMap", return_value=info_map), \
+             patch.object(M, "assignGlobalParameters"), \
+             patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
+             patch.object(M, "makeSourceToolchain", return_value=MagicMock()), \
+             patch.object(M, "generateLogicDataAndSolutions",
+                          return_value=([], {"gfx942": master_library}, {})), \
+             patch.object(M, "generateKernelObjectsFromSolutions", return_value=[]), \
+             patch.object(M, "generateKernelHelperObjects", return_value=[]), \
+             patch.object(M, "copyStaticFiles", return_value=[]), \
+             patch.object(M, "writeSolutionsAndKernelsTCL",
+                          return_value=(0, [], [])), \
+             patch.object(M, "passPostKernelInfoToLibrary"), \
+             patch.object(M.LibraryIO, "write", side_effect=_spy_write), \
+             patch.object(M.shutil, "rmtree"):
+            M.main()
+
+        assert drawn.solutionUid not in (0, 111)
+        assert writes["MatchTable"] == {
+            "0u1n": ["direct.yaml", 3],
+            encode_solution_uid(drawn.solutionUid): ["drawn.yaml", 4],
+        }
+
 
     @pytest.mark.parametrize("lazy_uid", [222, 111, 0])
     def test_run_uid_mapping_written_per_arch(self, logic_dir, output_dir, lazy_uid) -> None:

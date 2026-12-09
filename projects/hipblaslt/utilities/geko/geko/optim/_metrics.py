@@ -155,9 +155,9 @@ def enrich(df: pd.DataFrame, summary_csv: str | Path | None = None) -> pd.DataFr
 
     if "kernel_reference" in out.columns and "kernel_tuned" in out.columns:
         out["kernel_changed"] = (out["kernel_reference"] != out["kernel_tuned"]).astype(bool)
-    if "solutionIdx_reference" in out.columns and "solutionIdx_tuned" in out.columns:
+    if "solutionUid_reference" in out.columns and "solutionUid_tuned" in out.columns:
         out["solution_changed"] = (
-            out["solutionIdx_reference"].astype(str) != out["solutionIdx_tuned"].astype(str)
+            out["solutionUid_reference"].astype(str) != out["solutionUid_tuned"].astype(str)
         )
 
     if "kernel_tuned" in out.columns:

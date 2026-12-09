@@ -2667,8 +2667,13 @@ def test_entry_point_forwards_arguments_into_group_builds(monkeypatch, tmp_path,
     monkeypatch.setattr(Run, "validateToolchain", lambda *args: ("cxx", None, "bundler", None))
     monkeypatch.setattr(Run, "setVerbosity", lambda value: None)
     monkeypatch.setattr(Run, "_cpuCount", lambda: 128)
+    # The fake children write no MatchTable part to merge.
+    merged = []
+    monkeypatch.setattr(Run, "writeMergedMatchTable", merged.append)
 
     Run.main(explicit)
+
+    assert merged == [[[GFX1250], [GFX1250_STRICT]]]
 
     assert spawned == [
         [sys.executable, "-m", "tensilelite.create_library", "--disable-asm-comments",
@@ -2920,6 +2925,8 @@ def test_a_dispatched_build_hands_its_children_only_its_own_arguments(
     # failing assertion here reaches the report hook in Tests/conftest.py, which
     # runs a real subprocess of its own.
     monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=_popen))
+    # The fake children write no MatchTable part to merge.
+    monkeypatch.setattr(Run, "writeMergedMatchTable", lambda groups: None)
 
     assert cli.main(["create-library"] + argv) == 0
 

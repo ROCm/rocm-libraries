@@ -15,11 +15,28 @@ def parse_mnksol(line):
         return (int(m.group(1)), int(n.group(1)), int(k.group(1)))
     return None
 
-def load_tuning_results(csv_file):
-    """loading tuned_solution_idx info"""
+def load_tuning_results(csv_file: str) -> dict:
+    """Load the baseline and tuned results of a QuickTune CSV, keyed by (m, n, k).
+
+    Args:
+        csv_file: CSV that QuickTune's export_csv wrote.
+
+    Returns:
+        Mapping from ``(m, n, k)`` to the latency, SolutionUID and ratio fields.
+
+    Raises:
+        ValueError: If the CSV has the ``*_solution_idx`` columns of a QuickTune
+            that recorded solution indices, which name other solutions in another build.
+    """
     mapping = {}
     with open(csv_file, "r") as f:
         reader = csv.DictReader(f)
+        fields = reader.fieldnames or []
+        if "tuned_solution_uid" not in fields and "tuned_solution_idx" in fields:
+            raise ValueError(
+                f"{csv_file}: has 'tuned_solution_idx', which holds solution indices; "
+                "run QuickTune again to record SolutionUIDs"
+            )
         for row in reader:
             try:
                 m = int(row["m"])
@@ -30,9 +47,9 @@ def load_tuning_results(csv_file):
 
             mapping[(m, n, k)] = {
                 "baseline_latency(us)": row["baseline_latency(us)"],
-                "baseline_solution_idx": row["baseline_solution_idx"],
+                "baseline_solution_uid": row["baseline_solution_uid"],
                 "tuned_latency(us)": row["tuned_latency(us)"],
-                "tuned_solution_idx": row["tuned_solution_idx"],
+                "tuned_solution_uid": row["tuned_solution_uid"],
                 "baseline/tuned": row["baseline/tuned"],
             }
     return mapping
@@ -87,8 +104,8 @@ def count_mnksol(input_file, tuning_csv, output_csv):
 
     fieldnames = [
         "m", "n", "k", "count",
-        "baseline_latency(us)", "baseline_solution_idx",
-        "tuned_latency(us)", "tuned_solution_idx", "baseline/tuned",
+        "baseline_latency(us)", "baseline_solution_uid",
+        "tuned_latency(us)", "tuned_solution_uid", "baseline/tuned",
         "total_baseline_time(us)", "total_tuned_time(us)",
         "baseline_time_percent", "tuned_time_percent"
     ]
@@ -113,9 +130,9 @@ def count_mnksol(input_file, tuning_csv, output_csv):
             row = {
                 "m": m, "n": n, "k": k, "count": cnt,
                 "baseline_latency(us)": tuning_info.get("baseline_latency(us)") if tuning_info else "no_match",
-                "baseline_solution_idx": tuning_info.get("baseline_solution_idx") if tuning_info else "no_match",
+                "baseline_solution_uid": tuning_info.get("baseline_solution_uid") if tuning_info else "no_match",
                 "tuned_latency(us)": tuning_info.get("tuned_latency(us)") if tuning_info else "no_match",
-                "tuned_solution_idx": tuning_info.get("tuned_solution_idx") if tuning_info else "no_match",
+                "tuned_solution_uid": tuning_info.get("tuned_solution_uid") if tuning_info else "no_match",
                 "baseline/tuned": baseline_tuned,
                 "total_baseline_time(us)": f"{total_baseline:.3f}",
                 "total_tuned_time(us)": f"{total_tuned:.3f}",
@@ -133,8 +150,8 @@ def count_mnksol(input_file, tuning_csv, output_csv):
         # last line in CSV, TOTAL
         total_row = {
             "m": "-", "n": "-", "k": "-", "count": "-",
-            "baseline_latency(us)": "-", "baseline_solution_idx": "-",
-            "tuned_latency(us)": "-", "tuned_solution_idx": "-",
+            "baseline_latency(us)": "-", "baseline_solution_uid": "-",
+            "tuned_latency(us)": "-", "tuned_solution_uid": "-",
             "baseline/tuned": "-",
             "total_baseline_time(us)": f"{total_baseline_all:.3f}",
             "total_tuned_time(us)": f"{total_tuned_all:.3f}",

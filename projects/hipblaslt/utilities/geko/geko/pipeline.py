@@ -250,15 +250,15 @@ def run_search(
         )
         library.operations.create(hipblaslt_path, custom_lib_src, ref_custom_lib_dir)
 
-        cwd_match_table = Path.cwd() / "MatchTable.yaml"
-        if not cwd_match_table.is_file():
+        built_match_table = Path(ref_custom_lib_dir) / "MatchTable.yaml"
+        if not built_match_table.is_file():
             raise FileNotFoundError(
-                f"Expected MatchTable.yaml in current working directory '{Path.cwd()}' "
+                f"Expected MatchTable.yaml in '{ref_custom_lib_dir}' "
                 "after building reference custom library"
             )
 
         match_table_path = workdir / "ref_matchtable.yaml"
-        shutil.copyfile(cwd_match_table, match_table_path)
+        shutil.copyfile(built_match_table, match_table_path)
         logger.info(f"Copied reference MatchTable to '{match_table_path}'")
 
     summary_df, uniq_df = bench.log.summarize(
@@ -272,6 +272,7 @@ def run_search(
         custom_lib_dir=ref_custom_lib_dir,
         force_benchmark=True,
         adaptive=False,  # fast probe to rank GEMMs, not an accurate measurement
+        match_table_path=match_table_path,
     )
     if uniq_df.empty:
         logger.warning("No GEMM operations found after filtering. Consider lowering keep_thr")

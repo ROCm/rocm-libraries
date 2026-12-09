@@ -93,6 +93,44 @@ def test_run_cache_hit_returns_parsed_output(monkeypatch: pytest.MonkeyPatch, tm
     assert called["parse"] == 1
 
 
+@pytest.mark.parametrize("require_uids, reruns", [(False, False), (True, True)])
+def test_run_cache_without_uids_reruns_only_when_uids_are_required(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, require_uids: bool, reruns: bool
+) -> None:
+    """A cached output that records no SolutionUID is rerun when the caller needs UIDs.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+        require_uids: Whether the caller requires UIDs.
+        reruns: Whether the bench is expected to run again.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the bench runs, or does not, against the expectation.
+    """
+    hip = tmp_path / "hip"
+    (hip / "build/release/clients").mkdir(parents=True)
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n")
+    out_file = tmp_path / "bench.out"
+    ran = []
+    monkeypatch.setattr(bcore, "verify_output", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        bcore,
+        "parse_benchmark_output",
+        lambda _p: pd.DataFrame([{"us": 1.0, **({"solutionUid": "0u7"} if ran else {})}]),
+    )
+    monkeypatch.setattr(bcore.subprocess, "run", lambda *_a, **_k: ran.append(True))
+
+    out = bcore.run(hip, bench_file, out_file, cache=True, require_uids=require_uids)
+
+    assert bool(ran) is reruns
+    assert ("solutionUid" in out.columns) is reruns
+
+
 def test_run_single_device_sets_custom_lib_env_and_calls_subprocess(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -375,7 +413,7 @@ def test_compare_happy_path_with_verify(monkeypatch: pytest.MonkeyPatch, tmp_pat
         "scaleB": 1,
         "kernel": "k",
         "solution": "s",
-        "solutionIdx": 7,
+        "solutionUid": "0u7",
         "hipblaslt-Gflops": 1.0,
         "hipblaslt-GB/s": 2.0,
         "us": 10.0,
@@ -393,7 +431,7 @@ def test_compare_happy_path_with_verify(monkeypatch: pytest.MonkeyPatch, tmp_pat
         if p.endswith("verify.yaml"):
             return pd.DataFrame([
                 {
-                    **{k: v for k, v in common.items() if k not in {"kernel", "solution", "solutionIdx", "lib", "lib_source", "error", "hipblaslt-Gflops", "hipblaslt-GB/s", "us", "lowest_avg_freq", "lowest_median_freq", "avg_MCLK", "median_MCLK"}},
+                    **{k: v for k, v in common.items() if k not in {"kernel", "solution", "solutionUid", "lib", "lib_source", "error", "hipblaslt-Gflops", "hipblaslt-GB/s", "us", "lowest_avg_freq", "lowest_median_freq", "avg_MCLK", "median_MCLK"}},
                     "norm_error": 1.0,
                     "atol": "failed",
                     "rtol": "ok",
@@ -448,7 +486,7 @@ def test_parse_output_only_adds_known_result_columns(tmp_path: Path) -> None:
     df = bcore.parse_benchmark_output(f)
 
     inputs = set(ADAPTIVE_OUTPUT_HEADER.split(",hipblaslt-Gflops")[0].split(","))
-    parser_added = {"kernel", "solution", "solutionIdx", "scaleA", "scaleB"}
+    parser_added = {"kernel", "solution", "solutionUid", "scaleA", "scaleB"}
     unclassified = set(df.columns) - inputs - parser_added - set(bcore.UNIQ_COLS)
     assert not unclassified
 
@@ -490,7 +528,7 @@ def _result_row(is_tuned: bool, **extra) -> dict:
         "us": 5.0 if is_tuned else 10.0,
         "kernel": "k",
         "solution": "s",
-        "solutionIdx": 7,
+        "solutionUid": 7,
         **extra,
     }
 

@@ -475,8 +475,8 @@ def update(
 
         if "aux_type" in row and not aux:
             del row["aux_type"]
-        if "solution_index" in row:
-            del row["solution_index"]
+        row.pop("solution_index", None)
+        row.pop("solution_uid", None)
         if "algo_method" in row:
             del row["algo_method"]
 
@@ -604,6 +604,7 @@ def summarize(
     custom_lib_dir: str | Path | None = None,
     force_benchmark: bool = False,
     adaptive: bool = True,
+    match_table_path: str | Path | None = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Analyze and summarize GEMM operations from hipBLASLt log file.
 
@@ -643,6 +644,10 @@ def summarize(
             keep_thr is 0. Defaults to False.
         adaptive (bool, optional): Whether to benchmark with adaptive timing,
             see update. Defaults to True.
+        match_table_path (str | Path | None, optional): MatchTable of the
+            library that was benchmarked, used to annotate ``lib_source``.
+            Pass the custom library's table with ``custom_lib_dir``. Defaults
+            to the hipBLASLt build MatchTable when None.
 
     Returns:
         Tuple[pd.DataFrame, pd.DataFrame]: DataFrames with summarized and unique GEMM operations, filtered by threshold
@@ -694,10 +699,12 @@ def summarize(
                 hipblaslt_path, log_file, output_file,
                 custom_lib_dir=custom_lib_dir,
                 devices=devices, cache=cache, bench_freq=bench_freq,
+                require_uids=True,
             )
 
         # add lib_source column
-        match_table_path = Path(hipblaslt_path / "build/release/device-library/MatchTable.yaml")
+        if match_table_path is None:
+            match_table_path = Path(hipblaslt_path) / "build/release/device-library/MatchTable.yaml"
         summary_df = update_lib_source(summary_df, match_table_path)
 
         summary_df["call_count"] = pd.DataFrame(data)["call_count"] if "call_count" in data[0] else 1

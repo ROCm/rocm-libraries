@@ -140,6 +140,7 @@ LOG_FIELDS = (
     "cold_iters",
     "iters",
     "solution_index",
+    "solution_uid",
     "solution_Name",
     "kernel_name",
     "call_count",

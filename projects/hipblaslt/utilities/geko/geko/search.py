@@ -23,7 +23,7 @@ import time
 from collections import defaultdict
 from threading import Lock
 from pathlib import Path
-from typing import Sequence, List, Dict
+from typing import Sequence, List, Dict, Tuple
 from geko import bench
 from geko.bench.utils import is_built_custom_library
 from geko.constants import GEMM_LOG_FIELDS, GEMM_FIELDS
@@ -104,6 +104,50 @@ def _load_processed_df(processed_file: Path) -> pd.DataFrame:
     df = df[list(GEMM_FIELDS)].copy()
     df["compute_type"] = df["compute_type"].apply(_normalize_compute_type)
     return df
+
+
+def _load_saved_results(data_dir: Path) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Read the saved winner CSVs of a search, deleting any that records no SolutionUID.
+
+    A CSV written before Geko recorded UIDs has no ``solutionUid`` column, or
+    empty cells in it. Its rows cannot name a solution, so they must neither
+    win nor mark their GEMMs as done.
+
+    Args:
+        data_dir: Directory of the saved winner CSVs.
+
+    Returns:
+        Tuple ``(valid, stale)``: the rows of the CSVs that record UIDs, and the
+        rows of the deleted ones. Either is an empty DataFrame when there are none.
+
+    Raises:
+        None.
+    """
+    valid, stale = [], []
+    for path in sorted(data_dir.glob("*.csv")):
+        df = pd.read_csv(path, dtype={"solutionUid": str})
+        if "solutionUid" not in df.columns or df["solutionUid"].isna().any():
+            logger.warning(f"Saved results '{path}' record no SolutionUID; deleting file.")
+            path.unlink(missing_ok=True)
+            stale.append(df)
+            continue
+        valid.append(df)
+
+    def _concat(frames: List[pd.DataFrame]) -> pd.DataFrame:
+        """Concatenate frames, or make an empty one.
+
+        Args:
+            frames: Frames to concatenate.
+
+        Returns:
+            The concatenation, or an empty DataFrame for no frames.
+
+        Raises:
+            None.
+        """
+        return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+    return _concat(valid), _concat(stale)
 
 
 def configure(
@@ -324,22 +368,41 @@ def run(
     configs = [(cfg, i) for i, cfg in enumerate(configs)]
     processed_file = output_dir / "processed.csv"
     processed_df = _load_processed_df(processed_file)
+    def _frame_keys(df: pd.DataFrame) -> set:
+        """GEMM keys of the rows of a saved-results frame.
+
+        Args:
+            df: Saved-results rows.
+
+        Returns:
+            Set of keys, empty when ``df`` lacks a GEMM field.
+
+        Raises:
+            None.
+        """
+        if not set(GEMM_FIELDS) <= set(df.columns):
+            return set()
+        return set(_res_row_to_gemm_key(row) for _, row in df.iterrows())
+
+    valid_df, stale_df = _load_saved_results(data_dir)
+    stale_keys = _frame_keys(stale_df) - _frame_keys(valid_df)
     if not processed_df.empty:
         processed_keys = set(
             tuple(row[c] for c in GEMM_FIELDS)
             for _, row in processed_df.drop_duplicates().iterrows()
         )
+        # A GEMM whose saved row was dropped above is benchmarked again.
+        processed_keys -= stale_keys
         configs = [ cfg for cfg in configs if _config_to_gemm_key(cfg[0]) not in processed_keys ]
         logger.info(
             f"Skipping {len(processed_keys)} already-processed GEMMs; remaining configs={len(configs)}"
         )
 
     if len(configs) == 0:
-        existing = sorted(data_dir.glob("*.csv"))
-        if len(existing) == 0:
+        df, _ = _load_saved_results(data_dir)
+        if df.empty:
             logger.warning(f"No succesful configs found; returning empty DataFrame")
             return pd.DataFrame()
-        df = pd.concat([pd.read_csv(p) for p in existing], ignore_index=True).reset_index(drop=True)
         idx = df.groupby(list(GEMM_FIELDS))["us"].idxmin()
         return df.loc[idx].reset_index(drop=True)
 
@@ -400,13 +463,14 @@ def run(
 
         def _stage_b_configs(self, stage_a_log: Path) -> List[dict]:
             # Rank each GEMM's own stage_a candidates by measured latency (ascending) 
-            # and shortlist the first top_k distinct solution indices per GEMM.
+            # and shortlist the first top_k distinct SolutionUIDs per GEMM.
             res = bench.utils.parse_benchmark_output(stage_a_log).sort_values("us")
-            shortlist: Dict[tuple, List[int]] = defaultdict(list)
+            bench.utils.require_solution_uids(res, stage_a_log)
+            shortlist: Dict[tuple, List[str]] = defaultdict(list)
             for _, row in res.iterrows():
                 key = _res_row_to_gemm_key(row)
                 sols = shortlist[key]
-                sol = int(row["solutionIdx"])
+                sol = str(row["solutionUid"])
                 if sol in sols:
                     continue
                 if len(sols) < top_k:
@@ -417,8 +481,8 @@ def run(
                 key = _config_to_gemm_key(cfg)
                 for sol in shortlist.get(key, []):
                     row = dict(cfg)
-                    row["algo_method"] = 2
-                    row["solution_index"] = sol
+                    row["algo_method"] = 3
+                    row["solution_uid"] = sol
                     row.pop("requested_solution_num", None)
                     row.update(stage_b_adaptive)
                     rows.append(row)
@@ -567,11 +631,10 @@ def run(
         )
         bench.log.dump([cfg[0] for cfg in failed_configs], output_dir / "failed_gemms.yaml")
 
-    data_files = sorted(data_dir.glob("*.csv"))
-    if len(data_files) == 0:
+    df, _ = _load_saved_results(data_dir)
+    if df.empty:
         logger.warning(f"No succesful configs found; returning empty DataFrame")
         return pd.DataFrame()
 
-    df = pd.concat([pd.read_csv(p) for p in data_files], ignore_index=True).reset_index(drop=True)
     idx = df.groupby(list(GEMM_FIELDS))["us"].idxmin()
     return df.loc[idx].reset_index(drop=True)
