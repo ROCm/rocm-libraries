@@ -145,6 +145,71 @@ TEST(PeriodicInitialization, ScalarEmptyAndOversizedPeriods) {
     EXPECT_EQ(result.loadAs<int>({0}, truncateAndWrap), 17);
 }
 
+TEST(PeriodicInitialization, ParallelChunksPreservePackedAndStridedRegions) {
+    // 25,273 elements split into six uneven OpenMP chunks under CTest, with
+    // every chunk seam inside a row and inside a packed byte.
+    constexpr size_t rowsCount = 127, colsCount = 199;
+    constexpr size_t seedRows = 11, seedCols = 13;
+    constexpr std::array<size_t, 2> origin{5, 7};
+
+    Tensor floatSeed(ScalarType::Float32, Shape{seedRows, seedCols});
+    for (size_t i = 0; i < seedRows; ++i)
+        for (size_t j = 0; j < seedCols; ++j)
+            floatSeed.storeFrom({i, j}, static_cast<float>(100 * i + j + 1), truncateAndWrap);
+    const PeriodicInitialization floatInit(floatSeed, Shape{140, 210});
+
+    Tensor floatBacking(ScalarType::Float32, Shape{colsCount * 131 + 3});
+    std::fill(floatBacking.rawEncodedBackingStorage().begin(),
+              floatBacking.rawEncodedBackingStorage().end(), std::byte{0xa5});
+    Tensor columnMajorReversed = floatBacking.shareStorageWithLayout(
+        Layout(Shape{rowsCount, colsCount}, {1, -131}, static_cast<ptrdiff_t>(198 * 131 + 3)));
+    floatInit.fillInto(columnMajorReversed, origin);
+    const auto floatBytes = floatBacking.rawEncodedBackingStorage();
+    for (size_t k = 0; k < 3 * sizeof(float); ++k) EXPECT_EQ(floatBytes[k], std::byte{0xa5});
+    for (size_t j = 0; j < colsCount; ++j) {
+        for (size_t i = 0; i < rowsCount; ++i) {
+            const float expected = static_cast<float>(100 * ((origin[0] + i) % seedRows) +
+                                                      ((origin[1] + j) % seedCols) + 1);
+            EXPECT_EQ(columnMajorReversed.loadAs<float>({i, j}, truncateAndWrap), expected);
+        }
+        const size_t gapStart = ((198 - j) * 131 + 3 + rowsCount) * sizeof(float);
+        for (size_t k = 0; k < (131 - rowsCount) * sizeof(float); ++k)
+            EXPECT_EQ(floatBytes[gapStart + k], std::byte{0xa5});
+    }
+
+    for (ScalarType type : {ScalarType::Int4, ScalarType::Float6E2M3}) {
+        const uint16_t bits = scalarTypeInfo(type).storageBits;
+        SCOPED_TRACE(static_cast<int>(type));
+        Tensor seed(type, Shape{seedRows, seedCols});
+        auto seedStorage = seed.rawEncodedBackingStorage();
+        for (size_t i = 0; i < seedStorage.size(); ++i)
+            seedStorage[i] = std::byte((i * 37 + 0x5c) & 0xff);
+        const std::vector<std::byte> seedCopy(seedStorage.begin(), seedStorage.end());
+        const PeriodicInitialization init(seed, Shape{140, 210});
+
+        Tensor backing(type, Shape{rowsCount * colsCount + 5});
+        std::fill(backing.rawEncodedBackingStorage().begin(),
+                  backing.rawEncodedBackingStorage().end(), std::byte{0xa5});
+        Tensor view = backing.shareStorageWithLayout(
+            Layout(Shape{rowsCount, colsCount}, {static_cast<ptrdiff_t>(colsCount), 1}, 1));
+        init.fillInto(view, origin);
+        const auto actual = backing.rawEncodedBackingStorage();
+        for (size_t b = 0; b < actual.size() * 8; ++b) {
+            const size_t elem = b / bits;
+            const bool written = elem >= 1 && elem < 1 + rowsCount * colsCount;
+            unsigned expected = (0xa5U >> (b % 8)) & 1;
+            if (written) {
+                const size_t linear = elem - 1;
+                const size_t r = (origin[0] + linear / colsCount) % seedRows;
+                const size_t c = (origin[1] + linear % colsCount) % seedCols;
+                const size_t srcBit = (r * seedCols + c) * bits + b % bits;
+                expected = (std::to_integer<unsigned>(seedCopy[srcBit / 8]) >> (srcBit % 8)) & 1;
+            }
+            ASSERT_EQ((std::to_integer<unsigned>(actual[b / 8]) >> (b % 8)) & 1, expected) << b;
+        }
+    }
+}
+
 TEST(PeriodicInitialization, RejectsInvalidRegionsBeforeWriting) {
     EXPECT_THROW((PeriodicInitialization(Tensor(1), Shape{1})), std::runtime_error);
     EXPECT_THROW((PeriodicInitialization(Tensor(ScalarType::Int32, Shape{0}), Shape{2})),
