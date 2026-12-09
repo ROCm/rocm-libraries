@@ -520,7 +520,8 @@ namespace
                      rocsparse_itilu0_alg alg_,
                      const csr_matrix<T>& a_,
                      rocsparse_int        options_,
-                     rocsparse_int        nmaxiter_)
+                     rocsparse_int        nmaxiter_,
+                     int                  fill = 0)
         {
             a           = a_;
             alg         = alg_;
@@ -543,7 +544,9 @@ namespace
                                                       dt_of<T>(),
                                                       &buffer_size),
                       rocsparse_status_success);
-            upload(buffer, std::vector<char>(buffer_size ? buffer_size : size_t{1}));
+            upload(
+                buffer,
+                std::vector<char>(buffer_size ? buffer_size : size_t{1}, static_cast<char>(fill)));
             ASSERT_TRUE(buffer.ptr);
             ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
                                                      alg,
@@ -1406,36 +1409,44 @@ TEST_F(PrecondItilu0, temporary_storage_when_the_handle_buffer_is_small)
 // 65, with a free sweep, the COO option and the verbose table.
 TEST_F(PrecondItilu0, public_interface_sweep_kernels)
 {
-    const auto check = [&](rocsparse_itilu0_alg alg, int32_t m, int32_t w, rocsparse_int extra) {
-        SCOPED_TRACE("alg " + std::to_string(alg) + " m " + std::to_string(m) + " w "
-                     + std::to_string(w));
-        const auto         a = make_band_matrix<double>(m, w);
-        itilu0_run<double> r;
-        r.prepare(
-            handle, alg, a, stopping | nrm_residual | nrm_correction | history_opt | extra, 80);
-        const auto out = r.compute(handle, default_tol<double>(), 1);
-        ASSERT_EQ(out.compute_status, rocsparse_status_success);
-        // The log holds the correction norms, then the residual norms, of every sweep.
-        rocsparse_int       niter = -1;
-        std::vector<double> log(2 * 80, -1.0);
-        ASSERT_EQ(history<double>(handle, alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_EQ(niter, out.nmaxiter);
-        expect_close(
-            to_host(r.dilu), host_ilu0(a), iterative_tolerance<double>(true, max_row_length(a)));
-        ASSERT_GE(niter, 1);
-        ASSERT_LE(niter, 80);
-        for(rocsparse_int i = 0; i < 2 * niter; ++i)
-        {
-            EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
-            EXPECT_GE(log[i], 0.0) << "entry " << i;
-        }
-        if(niter > 1)
-            EXPECT_LT(log[2 * niter - 1], log[niter]);
-        if(niter < 80)
-            EXPECT_LE(log[2 * niter - 1], default_tol<double>());
-    };
+    const auto check =
+        [&](rocsparse_itilu0_alg alg, int32_t m, int32_t w, rocsparse_int extra, int fill = 0) {
+            SCOPED_TRACE("alg " + std::to_string(alg) + " m " + std::to_string(m) + " w "
+                         + std::to_string(w));
+            const auto         a = make_band_matrix<double>(m, w);
+            itilu0_run<double> r;
+            r.prepare(handle,
+                      alg,
+                      a,
+                      stopping | nrm_residual | nrm_correction | history_opt | extra,
+                      80,
+                      fill);
+            const auto out = r.compute(handle, default_tol<double>(), 1);
+            ASSERT_EQ(out.compute_status, rocsparse_status_success);
+            // The log holds the correction norms, then the residual norms, of every sweep.
+            rocsparse_int       niter = -1;
+            std::vector<double> log(2 * 80, -1.0);
+            ASSERT_EQ(history<double>(handle, alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+                      rocsparse_status_success);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_EQ(niter, out.nmaxiter);
+            expect_close(to_host(r.dilu),
+                         host_ilu0(a),
+                         iterative_tolerance<double>(true, max_row_length(a)));
+            ASSERT_GE(niter, 1);
+            ASSERT_LE(niter, 80);
+            for(rocsparse_int i = 0; i < 2 * niter; ++i)
+            {
+                EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
+                EXPECT_GE(log[i], 0.0) << "entry " << i;
+            }
+            if(niter > 1)
+                EXPECT_LT(log[2 * niter - 1], log[niter]);
+            if(niter < 80)
+                EXPECT_LE(log[2 * niter - 1], default_tol<double>());
+        };
+    // TODO: poison the async_inplace workspace too once its correction history is
+    // written (follow-up of #15953); with 0xa7 it reads back as -4.65e-15.
     const auto inplace = rocsparse_itilu0_alg_async_inplace;
     check(inplace, 4, 1, 0);
     for(const int32_t m : {4, 8, 16, 32, 64, 65})
@@ -1444,6 +1455,11 @@ TEST_F(PrecondItilu0, public_interface_sweep_kernels)
     check(inplace, 8, 8, rocsparse_itilu0_option_coo_format);
     check(rocsparse_itilu0_alg_sync_split, 4, 4, verbose_opt);
     check(rocsparse_itilu0_alg_sync_split, 65, 65, 0);
+    // An unwritten correction history slot must not pass for a norm.
+    const auto split = rocsparse_itilu0_alg_async_split;
+    check(split, 4, 1, 0, 0xa7);
+    for(const int32_t m : {4, 8, 16, 32, 64, 65})
+        check(split, m, m, 0, 0xa7);
 }
 
 // The extended interface only implements the split algorithms; the others are refused
@@ -1555,4 +1571,169 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.nfreeiter = 0;
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
+}
+
+namespace
+{
+    // Upper band of order m with w entries per row (diagonal 8, upper entries -1): its
+    // exact factor is A itself, reached in one sweep from any start whatever the lane order.
+    csr_matrix<float> make_upper_band(int32_t m, int32_t w)
+    {
+        csr_matrix<float> a;
+        a.n = m;
+        a.ptr.push_back(0);
+        for(int32_t i = 0; i < m; ++i)
+        {
+            for(int32_t j = i; j < std::min(m, i + w); ++j)
+            {
+                a.ind.push_back(j);
+                a.val.push_back(j == i ? 8.0f : -1.0f);
+            }
+            a.ptr.push_back(a.nnz());
+        }
+        return a;
+    }
+
+    // nsweeps async_split sweeps of `a` from the factor `start` (in the CSR layout of
+    // `a`), the workspace filled with `fill`; `log` receives the history behind a -1
+    // sentinel.
+    void async_split_history(rocsparse_handle          handle,
+                             const csr_matrix<float>&  a,
+                             const std::vector<float>& start,
+                             rocsparse_int             options,
+                             rocsparse_int             nsweeps,
+                             int                       fill,
+                             std::vector<float>&       log)
+    {
+        itilu0_run<float> r;
+        r.prepare(handle, rocsparse_itilu0_alg_async_split, a, options, nsweeps, fill);
+        if(::testing::Test::HasFatalFailure())
+            return;
+        upload(r.dilu, start);
+        ASSERT_TRUE(r.dilu.ptr);
+        const auto out = r.compute(handle, 1.0e-7f);
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+        EXPECT_EQ(out.nmaxiter, nsweeps);
+
+        rocsparse_int niter = -1;
+        log.assign(2 * nsweeps + 2, -1.0f);
+        ASSERT_EQ(history<float>(handle, r.alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        ASSERT_EQ(niter, nsweeps);
+    }
+
+    struct correction_case
+    {
+        std::string        what;
+        csr_matrix<float>  a;
+        std::vector<float> start;
+        float              first; // correction of the first sweep
+    };
+
+    csr_matrix<float> make_2x2(float a01, float a10)
+    {
+        csr_matrix<float> a;
+        a.n   = 2;
+        a.ptr = {0, 2, 4};
+        a.ind = {0, 1, 0, 1};
+        a.val = {4.0f, a01, a10, 3.0f};
+        return a;
+    }
+}
+
+// Issue #15953: the async_split correction history must describe the sweep, not the
+// workspace content. Each start has one entry far enough from its update that it gives
+// the largest correction (change / max|A| = change / 4) for any lane order.
+TEST_F(PrecondItilu0, async_split_correction_history)
+{
+    const std::vector<correction_case> cases{
+        // D(0) goes from 30 to 4.
+        {"diagonal", make_2x2(2.0f, 1.0f), {30.0f, 2.0f, 1.0f, 3.0f}, 6.5f},
+        // U(0,1) goes from -16 to 2.
+        {"upper", make_2x2(2.0f, 1.0f), {4.0f, -16.0f, 1.0f, 3.0f}, 4.5f},
+        // L(1,0) goes from 2.25 to 0.25; D(1) moves by at most 1.
+        {"lower", make_2x2(0.5f, 1.0f), {4.0f, 0.5f, 2.25f, 2.875f}, 0.5f}};
+
+    for(const int fill : {0xa7, 0x5a})
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.what + " fill " + std::to_string(fill));
+            std::vector<float> log;
+            async_split_history(handle,
+                                c.a,
+                                c.start,
+                                stopping | nrm_correction | nrm_residual | history_opt,
+                                1,
+                                fill,
+                                log);
+            if(HasFatalFailure())
+                return;
+            EXPECT_EQ(log[0], c.first) << "correction";
+            EXPECT_TRUE(std::isfinite(log[1])) << "residual";
+            EXPECT_GE(log[1], 0.0f) << "residual";
+            EXPECT_EQ(log[2], -1.0f);
+            EXPECT_EQ(log[3], -1.0f);
+        }
+}
+
+// The correction norm alone (no residual norm, no stopping criteria) over three sweeps on
+// upper-triangular matrices, which one sweep factorizes exactly: the first correction is
+// the change of the one perturbed starting entry over max|A|, the next ones are zero.
+TEST_F(PrecondItilu0, async_split_correction_history_without_residual)
+{
+    const rocsparse_int nsweeps = 3;
+
+    std::vector<correction_case> cases;
+    {
+        csr_matrix<float> a;
+        a.n   = 2;
+        a.ptr = {0, 2, 3};
+        a.ind = {0, 1, 1};
+        a.val = {4.0f, 2.0f, 3.0f};
+        cases.push_back({"2x2 diagonal", a, {6.0f, 2.0f, 3.0f}, 0.5f});
+        cases.push_back({"2x2 upper", a, {4.0f, -6.0f, 3.0f}, 2.0f});
+    }
+    {
+        // Two blocks of 1024 rows, 4 lanes per row: perturb row 1030, in the second
+        // block, on its diagonal (lane 0) or its first upper entry (lane 1).
+        const auto         a     = make_upper_band(1100, 6);
+        const int32_t      row   = 1030;
+        const auto         k     = static_cast<size_t>(a.ptr[row]);
+        std::vector<float> start = a.val;
+        start[k] += 2.0f;
+        cases.push_back({"band diagonal", a, start, 0.25f});
+        start        = a.val;
+        start[k + 1] = 3.0f;
+        cases.push_back({"band upper", a, start, 0.5f});
+    }
+    {
+        // L(1,0) goes from +2^127 to -2^127: the difference of the two overflows a float,
+        // their difference over max|A| = 2^127 does not.
+        csr_matrix<float> a;
+        a.n   = 2;
+        a.ptr = {0, 1, 3};
+        a.ind = {0, 0, 1};
+        a.val = {-1.0f, std::ldexp(1.0f, 127), 1.0f};
+        cases.push_back({"no overflow", a, a.val, 2.0f});
+    }
+
+    for(const int fill : {0xa7, 0x5a})
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.what + " fill " + std::to_string(fill));
+            std::vector<float> log;
+            async_split_history(
+                handle, c.a, c.start, nrm_correction | history_opt, nsweeps, fill, log);
+            if(HasFatalFailure())
+                return;
+            EXPECT_EQ(log[0], c.first) << "correction 0";
+            EXPECT_EQ(log[1], 0.0f) << "correction 1";
+            EXPECT_EQ(log[2], 0.0f) << "correction 2";
+            // The residual slots and what follows are not written.
+            for(size_t i = nsweeps; i < log.size(); ++i)
+            {
+                EXPECT_EQ(log[i], -1.0f) << "history[" << i << "]";
+            }
+        }
 }

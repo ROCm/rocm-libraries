@@ -239,6 +239,22 @@ namespace rocsparse
         }
     }
 
+    // |a - b| / scale, scaling before subtracting so that two large entries don't overflow.
+    template <typename T>
+    ROCSPARSE_DEVICE_ILF floating_data_t<T>
+                         scaled_distance(const T a, const T b, const floating_data_t<T> scale)
+    {
+        const floating_data_t<T> dr = rocsparse::real(a) / scale - rocsparse::real(b) / scale;
+        if constexpr(std::is_same_v<T, floating_data_t<T>>)
+        {
+            return std::abs(dr);
+        }
+        else
+        {
+            return std::hypot(dr, rocsparse::imag(a) / scale - rocsparse::imag(b) / scale);
+        }
+    }
+
     template <int BLOCKSIZE, int WFSIZE, typename T, typename I, typename J>
     // Async (in-place) sweep: see note above kernel_correction_no_norm; lval_/uval_/dval_
     // are exchanged across threads and therefore must not be __restrict__.
@@ -263,13 +279,18 @@ namespace rocsparse
                                                        const rocsparse_index_base ubase_,
                                                        T*                         dval_,
                                                        floating_data_t<T>*        nrm_,
+                                                       floating_data_t<T>*        nrm_corr_,
                                                        const floating_data_t<T>*  nrm0_)
 
     {
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
         static_assert(BLOCKSIZE > 0, "BLOCKSIZE must be positive.");
         static_assert(BLOCKSIZE % WFSIZE == 0, "BLOCKSIZE must be a multiple of WFSIZE.");
-        floating_data_t<T> nrm = 0;
+        floating_data_t<T>       nrm          = 0;
+        floating_data_t<T>       corr         = 0;
+        const bool               compute_nrm  = (nrm_ != nullptr);
+        const bool               compute_corr = (nrm_corr_ != nullptr);
+        const floating_data_t<T> nrm0         = (compute_corr) ? nrm0_[0] : floating_data_t<T>(1);
         __shared__ floating_data_t<T> sdata[BLOCKSIZE / WFSIZE];
 
         static constexpr uint32_t nid = BLOCKSIZE / WFSIZE;
@@ -313,39 +334,42 @@ namespace rocsparse
                             s /= dval_[col];
                         }
 
-                        if(j < nu)
+                        if(compute_nrm)
                         {
-                            for(J h = j; h < nu; ++h)
+                            if(j < nu)
                             {
-                                if((uind_[ushift + h] - ubase_) == row)
+                                for(J h = j; h < nu; ++h)
                                 {
-                                    sum += uval_[ushift + h];
-                                    break;
+                                    if((uind_[ushift + h] - ubase_) == row)
+                                    {
+                                        sum += uval_[ushift + h];
+                                        break;
+                                    }
                                 }
                             }
-                        }
-                        else if(i < nl)
-                        {
-                            for(J h = i; h < nl; ++h)
+                            else if(i < nl)
                             {
-                                if((lind_[lshift + h] - lbase_) == col)
+                                for(J h = i; h < nl; ++h)
                                 {
-                                    sum += lval_[lshift + h] * dval_[col];
-                                    break;
+                                    if((lind_[lshift + h] - lbase_) == col)
+                                    {
+                                        sum += lval_[lshift + h] * dval_[col];
+                                        break;
+                                    }
                                 }
                             }
-                        }
 
-                        if(row == col)
-                        {
-                            sum += dval_[col];
-                        }
-
-                        {
-                            auto tmp = std::abs(val_[k] - sum);
-                            if(!std::isinf(tmp) && !std::isnan(tmp))
+                            if(row == col)
                             {
-                                nrm = (nrm > tmp) ? nrm : tmp;
+                                sum += dval_[col];
+                            }
+
+                            {
+                                auto tmp = std::abs(val_[k] - sum);
+                                if(!std::isinf(tmp) && !std::isnan(tmp))
+                                {
+                                    nrm = (nrm > tmp) ? nrm : tmp;
+                                }
                             }
                         }
 
@@ -361,6 +385,11 @@ namespace rocsparse
                                 {
                                     if((lind_[lshift + h] - lbase_) == col)
                                     {
+                                        if(compute_corr)
+                                        {
+                                            corr = rocsparse::max(
+                                                corr, scaled_distance(s, lval_[lshift + h], nrm0));
+                                        }
                                         lval_[lshift + h] = s;
                                         break;
                                     }
@@ -372,6 +401,11 @@ namespace rocsparse
                                 {
                                     if((uind_[ushift + h] - ubase_) == row)
                                     {
+                                        if(compute_corr)
+                                        {
+                                            corr = rocsparse::max(
+                                                corr, scaled_distance(s, uval_[ushift + h], nrm0));
+                                        }
                                         uval_[ushift + h] = s;
                                         break;
                                     }
@@ -379,6 +413,11 @@ namespace rocsparse
                             }
                             else
                             {
+                                if(compute_corr)
+                                {
+                                    corr = rocsparse::max(corr,
+                                                          scaled_distance(s, dval_[col], nrm0));
+                                }
                                 dval_[col] = s;
                             }
                         }
@@ -387,14 +426,35 @@ namespace rocsparse
             }
         }
 
-        rocsparse::wfreduce_max<WFSIZE>(&nrm);
-        if(lid == (WFSIZE - 1))
-            sdata[wid] = nrm;
-        __syncthreads();
-        rocsparse::blockreduce_max<BLOCKSIZE / WFSIZE>(hipThreadIdx_x, sdata);
-        if(hipThreadIdx_x == 0)
+        if(compute_nrm)
         {
-            rocsparse::atomic_max(nrm_, sdata[0] / nrm0_[0]);
+            rocsparse::wfreduce_max<WFSIZE>(&nrm);
+            if(lid == (WFSIZE - 1))
+                sdata[wid] = nrm;
+            __syncthreads();
+            rocsparse::blockreduce_max<BLOCKSIZE / WFSIZE>(hipThreadIdx_x, sdata);
+            if(hipThreadIdx_x == 0)
+            {
+                rocsparse::atomic_max(nrm_, sdata[0] / nrm0_[0]);
+            }
+            // sdata is reused by the correction reduction.
+            if(compute_corr)
+            {
+                __syncthreads();
+            }
+        }
+
+        if(compute_corr)
+        {
+            rocsparse::wfreduce_max<WFSIZE>(&corr);
+            if(lid == (WFSIZE - 1))
+                sdata[wid] = corr;
+            __syncthreads();
+            rocsparse::blockreduce_max<BLOCKSIZE / WFSIZE>(hipThreadIdx_x, sdata);
+            if(hipThreadIdx_x == 0)
+            {
+                rocsparse::atomic_max(nrm_corr_, sdata[0]);
+            }
         }
     }
 
@@ -640,6 +700,8 @@ public:
             const bool  verbose = (options_ & rocsparse_itilu0_option_verbose) > 0;
             const bool  compute_nrm_residual
                 = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
+            const bool compute_nrm_corr
+                = (options_ & rocsparse_itilu0_option_compute_nrm_correction) > 0;
             const bool stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
             const bool convergence_history
@@ -658,14 +720,16 @@ public:
             buffer = setup.init(handle_, buffer, nmaxiter, options_);
 
             floating_data_t<T>* p_nrm_matrix
-                = (compute_nrm_residual) ? setup.info.nrm_matrix : nullptr;
+                = (compute_nrm_residual || compute_nrm_corr) ? setup.info.nrm_matrix : nullptr;
             floating_data_t<T>* p_nrm_residual
                 = (compute_nrm_residual) ? setup.info.nrm_residual : nullptr;
-            J*                  p_iter = setup.info.iter;
+            floating_data_t<T>* p_nrm_corr = (compute_nrm_corr) ? setup.info.nrm_corr : nullptr;
+            J*                  p_iter     = setup.info.iter;
             floating_data_t<T>* log_mxresidual
                 = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
+            floating_data_t<T>* log_mxcorr = (compute_nrm_corr) ? setup.log_mxcorr : nullptr;
 
-            if(compute_nrm_residual)
+            if(compute_nrm_residual || compute_nrm_corr)
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::nrminf<BLOCKSIZE>(
                     handle_, nnz_, val_, p_nrm_matrix, nullptr, false));
@@ -714,13 +778,21 @@ public:
                 //
                 // CALCULATE CORRECTION.
                 //
-                if(compute_nrm_residual)
+                if(compute_nrm_residual || compute_nrm_corr)
                 {
                     //
-                    // Compute norm of residual.
+                    // Compute the requested norms.
                     //
-                    RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(
-                        p_nrm_residual, 0, sizeof(floating_data_t<T>), handle_->stream));
+                    if(compute_nrm_residual)
+                    {
+                        RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(
+                            p_nrm_residual, 0, sizeof(floating_data_t<T>), handle_->stream));
+                    }
+                    if(compute_nrm_corr)
+                    {
+                        RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(
+                            p_nrm_corr, 0, sizeof(floating_data_t<T>), handle_->stream));
+                    }
 
                     rocsparse::kernel_correction_dispatch<BLOCKSIZE, T, I, J>(
                         m_,
@@ -746,15 +818,21 @@ public:
                         ubase_, //
                         dval_,
                         p_nrm_residual,
+                        p_nrm_corr,
                         p_nrm_matrix);
 
-                    if(convergence_history)
+                    if(convergence_history && compute_nrm_residual)
                     {
                         //
                         // Log convergence of residual.
                         //
                         RETURN_IF_HIP_ERROR(rocsparse::stay_on_device(
                             &log_mxresidual[iter], p_nrm_residual, stream));
+                    }
+                    if(convergence_history && compute_nrm_corr)
+                    {
+                        RETURN_IF_HIP_ERROR(
+                            rocsparse::stay_on_device(&log_mxcorr[iter], p_nrm_corr, stream));
                     }
                 }
                 else
