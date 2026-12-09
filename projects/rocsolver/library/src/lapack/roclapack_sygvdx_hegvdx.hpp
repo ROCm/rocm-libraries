@@ -130,7 +130,7 @@ void rocsolver_sygvdx_hegvdx_getMemorySize(rocblas_handle handle,
         return;
 
     bool opt1, opt2, opt3 = true;
-    size_t size_scalars, size_work1, size_work2, size_work3, size_work4, size_pivots, size_iinfo;
+    size_t size_scalars, size_work1, size_work2, size_work3, size_work4, size_work5, size_work6;
 
     work_helper->set_nested_capacity(3);
 
@@ -141,15 +141,15 @@ void rocsolver_sygvdx_hegvdx_getMemorySize(rocblas_handle handle,
     rocsolver_workspace_helper* potrf_work = work_helper->add_nested("potrf");
     rocsolver_potrf_getMemorySize<BATCHED, STRIDED, T>(n, uplo, batch_count, &size_scalars,
                                                        &size_work1, &size_work2, &size_work3,
-                                                       &size_work4, &size_pivots, &size_iinfo, &opt1);
+                                                       &size_work4, &size_work5, &size_work6, &opt1);
     if(size_scalars > 0)
         potrf_work->add_scalars<T>();
     potrf_work->assign_sizes({{"work1", size_work1},
                               {"work2", size_work2},
                               {"work3", size_work3},
                               {"work4", size_work4},
-                              {"pivots", size_pivots},
-                              {"iinfo", size_iinfo}});
+                              {"pivots", size_work5},
+                              {"iinfo", size_work6}});
 
     // requirements for calling SYGST/HEGST
     // NOTE: bridge to the unconverted sygst/hegst
@@ -188,10 +188,10 @@ void rocsolver_sygvdx_hegvdx_getMemorySize(rocblas_handle handle,
     work_helper->set_trsm_optim_mem(opt1 && opt2 && opt3);
 
     // iinfo receives the info from SYEVDX/HEEVDX and is read afterwards, so it is exclusive
-    size_t size_iinfo_syevdx = sizeof(rocblas_int) * batch_count;
+    size_t size_iinfo = sizeof(rocblas_int) * batch_count;
 
     work_helper->assign_sizes(
-        {{"iinfo", size_iinfo_syevdx}},
+        {{"iinfo", size_iinfo}},
         {{"work1", size_trsm1}, {"work2", size_trsm2}, {"work3", size_trsm3}, {"work4", size_trsm4}});
 }
 

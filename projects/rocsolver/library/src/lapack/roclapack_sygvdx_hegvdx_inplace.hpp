@@ -128,7 +128,7 @@ void rocsolver_sygvdx_hegvdx_inplace_getMemorySize(rocblas_handle handle,
         return;
 
     bool opt1, opt2, opt3 = true;
-    size_t size_scalars, size_work1, size_work2, size_work3, size_work4, size_pivots, size_iinfo;
+    size_t size_scalars, size_work1, size_work2, size_work3, size_work4, size_work5, size_work6;
 
     work_helper->set_nested_capacity(3);
 
@@ -139,15 +139,15 @@ void rocsolver_sygvdx_hegvdx_inplace_getMemorySize(rocblas_handle handle,
     rocsolver_workspace_helper* potrf_work = work_helper->add_nested("potrf");
     rocsolver_potrf_getMemorySize<BATCHED, STRIDED, T>(n, uplo, batch_count, &size_scalars,
                                                        &size_work1, &size_work2, &size_work3,
-                                                       &size_work4, &size_pivots, &size_iinfo, &opt1);
+                                                       &size_work4, &size_work5, &size_work6, &opt1);
     if(size_scalars > 0)
         potrf_work->add_scalars<T>();
     potrf_work->assign_sizes({{"work1", size_work1},
                               {"work2", size_work2},
                               {"work3", size_work3},
                               {"work4", size_work4},
-                              {"pivots", size_pivots},
-                              {"iinfo", size_iinfo}});
+                              {"pivots", size_work5},
+                              {"iinfo", size_work6}});
 
     // requirements for calling SYGST/HEGST
     // NOTE: bridge to the unconverted sygst/hegst
@@ -161,8 +161,8 @@ void rocsolver_sygvdx_hegvdx_inplace_getMemorySize(rocblas_handle handle,
         {{"work1", size_work1}, {"work2", size_work2}, {"work3", size_work3}, {"work4", size_work4}});
 
     // requirements for calling SYEVDX/HEEVDX
+    // (the device array for the number of eigenvalues is provided by this function, so external_nev is true)
     rocsolver_workspace_helper* syevdx_work = work_helper->add_nested("syevdx");
-    // (the device array for the number of eigenvalues is provided by this function)
     rocsolver_syevdx_heevdx_inplace_getMemorySize<BATCHED, STRIDED, T>(
         handle, evect, erange, uplo, n, A, shiftA, lda, strideA, vl, vu, il, iu, abstol,
         (rocblas_int*)nullptr, W, strideW, info, batch_count, syevdx_work, true);
@@ -188,11 +188,11 @@ void rocsolver_sygvdx_hegvdx_inplace_getMemorySize(rocblas_handle handle,
 
     // iinfo and nev receive the info and the number of eigenvalues from SYEVDX/HEEVDX and are read
     // afterwards, so they are exclusive
-    size_t size_iinfo_syevdx = sizeof(rocblas_int) * batch_count;
+    size_t size_iinfo = sizeof(rocblas_int) * batch_count;
     size_t size_nev = sizeof(rocblas_int) * batch_count;
 
     work_helper->assign_sizes(
-        {{"iinfo", size_iinfo_syevdx}, {"nev", size_nev}},
+        {{"iinfo", size_iinfo}, {"nev", size_nev}},
         {{"work1", size_trsm1}, {"work2", size_trsm2}, {"work3", size_trsm3}, {"work4", size_trsm4}});
 }
 

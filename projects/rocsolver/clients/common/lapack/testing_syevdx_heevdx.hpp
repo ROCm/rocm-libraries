@@ -31,13 +31,10 @@
 #include "common/misc/clientcommon.hpp"
 #include "common/misc/lapack_host_reference.hpp"
 #include "common/misc/norm.hpp"
-#include "common/misc/rocblas.hpp"
 #include "common/misc/rocsolver.hpp"
 #include "common/misc/rocsolver_arguments.hpp"
 #include "common/misc/rocsolver_test.hpp"
 #include "common/misc/rocsolver_timer.hpp"
-
-#include <random>
 
 template <bool STRIDED, typename T, typename S, typename SS, typename U>
 void syevdx_heevdx_checkBadArgs(const rocblas_handle handle,
@@ -187,82 +184,6 @@ void testing_syevdx_heevdx_bad_arg()
     }
 }
 
-/** Constructs the n x n Hermitian matrix M = Q * diag(lambda) * Q^H, where the eigenvalues
-    lambda are evenly spread in [-1, 1], except that lambda[iu] = lambda[iu - 1] (0-based), so
-    that a degenerate pair of eigenvalues straddles the end of the index range [il, iu].
-    Q is the unitary factor of the QR factorization of a random matrix. The QR factorization
-    and the matrix product are computed on the GPU. **/
-template <typename T>
-void syevdx_heevdx_degenerate_matrix(const rocblas_handle handle,
-                                     const rocblas_int n,
-                                     const rocblas_int iu,
-                                     std::vector<T>& hM)
-{
-    using S = decltype(std::real(T{}));
-
-    // the spectrum
-    std::vector<S> lambda(n, S(0));
-    for(rocblas_int i = 0; i < n && n > 1; i++)
-        lambda[i] = S(-1.0 + 2.0 * i / (n - 1));
-    if(iu > 0 && iu < n)
-        lambda[iu] = lambda[iu - 1];
-
-    // random matrix
-    size_t size_M = size_t(n) * n;
-    hM.resize(size_M);
-    std::mt19937_64 gen(7);
-    std::normal_distribution<S> dist;
-    for(auto& m : hM)
-    {
-        if constexpr(rocblas_is_complex<T>)
-        {
-            S re = dist(gen);
-            S im = dist(gen);
-            m = T(re, im);
-        }
-        else
-            m = T(dist(gen));
-    }
-
-    device_strided_batch_vector<T> dQ(size_M, 1, size_M, 1);
-    device_strided_batch_vector<T> dB(size_M, 1, size_M, 1);
-    device_strided_batch_vector<T> dM(size_M, 1, size_M, 1);
-    device_strided_batch_vector<T> dTau(n, 1, n, 1);
-    CHECK_HIP_ERROR(dQ.memcheck());
-    CHECK_HIP_ERROR(dB.memcheck());
-    CHECK_HIP_ERROR(dM.memcheck());
-    CHECK_HIP_ERROR(dTau.memcheck());
-
-    // Q = unitary factor of QR(random matrix)
-    CHECK_HIP_ERROR(hipMemcpy(dQ.data(), hM.data(), sizeof(T) * size_M, hipMemcpyHostToDevice));
-    CHECK_ROCBLAS_ERROR(
-        rocsolver_geqr2_geqrf(false, true, handle, n, n, dQ.data(), n, size_M, dTau.data(), n, 1));
-    CHECK_ROCBLAS_ERROR(rocsolver_orgxr_ungxr(true, handle, n, n, n, dQ.data(), n, dTau.data()));
-
-    // B = Q * diag(lambda)
-    CHECK_HIP_ERROR(hipMemcpy(hM.data(), dQ.data(), sizeof(T) * size_M, hipMemcpyDeviceToHost));
-    for(rocblas_int j = 0; j < n; j++)
-        for(rocblas_int i = 0; i < n; i++)
-            hM[i + size_t(j) * n] *= lambda[j];
-    CHECK_HIP_ERROR(hipMemcpy(dB.data(), hM.data(), sizeof(T) * size_M, hipMemcpyHostToDevice));
-
-    // M = B * Q^H
-    T one = T(1);
-    T zero = T(0);
-    CHECK_ROCBLAS_ERROR(rocblas_gemm(handle, rocblas_operation_none,
-                                     rocblas_operation_conjugate_transpose, n, n, n, &one,
-                                     dB.data(), n, dQ.data(), n, &zero, dM.data(), n));
-    CHECK_HIP_ERROR(hipMemcpy(hM.data(), dM.data(), sizeof(T) * size_M, hipMemcpyDeviceToHost));
-
-    // make M exactly Hermitian
-    for(rocblas_int j = 0; j < n; j++)
-    {
-        hM[j + size_t(j) * n] = std::real(hM[j + size_t(j) * n]);
-        for(rocblas_int i = j + 1; i < n; i++)
-            hM[j + size_t(i) * n] = sconj(hM[i + size_t(j) * n]);
-    }
-}
-
 template <bool CPU, bool GPU, typename T, typename Td, typename Th>
 void syevdx_heevdx_initData(const rocblas_handle handle,
                             const rocblas_evect evect,
@@ -276,55 +197,92 @@ void syevdx_heevdx_initData(const rocblas_handle handle,
                             const bool singular = false,
                             const rocblas_int iu = 0)
 {
-    if(CPU && singular)
-    {
-        // construct matrix A with prescribed eigenvalues in [-1, 1], including a degenerate
-        // pair at positions iu and iu + 1 (1-based)
-        std::vector<T> hM;
-        syevdx_heevdx_degenerate_matrix<T>(handle, n, iu, hM);
+    using S = decltype(std::real(T{}));
 
-        for(rocblas_int b = 0; b < bc; ++b)
-        {
-            for(rocblas_int j = 0; j < n; j++)
-            {
-                for(rocblas_int i = 0; i < n; i++)
-                {
-                    hA[b][i + j * lda] = hM[i + size_t(j) * n];
-                    if(test && evect == rocblas_evect_original)
-                        A[b * lda * n + i + j * lda] = hM[i + size_t(j) * n];
-                }
-            }
-        }
-    }
-    else if(CPU)
+    if(CPU)
     {
         rocblas_init<T>(hA, true);
 
-        // construct well conditioned matrix A such that all eigenvalues are in (-20, 20)
-        for(rocblas_int b = 0; b < bc; ++b)
+        if(!singular)
         {
-            for(rocblas_int i = 0; i < n; i++)
+            // construct well conditioned matrix A such that all eigenvalues are in (-20, 20)
+            for(rocblas_int b = 0; b < bc; ++b)
             {
-                for(rocblas_int j = i; j < n; j++)
+                for(rocblas_int i = 0; i < n; i++)
                 {
-                    if(i == j)
-                        hA[b][i + j * lda] = std::real(hA[b][i + j * lda]) + 10;
-                    else
+                    for(rocblas_int j = i; j < n; j++)
                     {
-                        if(j == i + 1)
-                        {
-                            hA[b][i + j * lda] = (hA[b][i + j * lda] - 5) / 10;
-                            hA[b][j + i * lda] = sconj(hA[b][i + j * lda]);
-                        }
+                        if(i == j)
+                            hA[b][i + j * lda] = std::real(hA[b][i + j * lda]) + 10;
                         else
-                            hA[b][j + i * lda] = hA[b][i + j * lda] = 0;
+                        {
+                            if(j == i + 1)
+                            {
+                                hA[b][i + j * lda] = (hA[b][i + j * lda] - 5) / 10;
+                                hA[b][j + i * lda] = sconj(hA[b][i + j * lda]);
+                            }
+                            else
+                                hA[b][j + i * lda] = hA[b][i + j * lda] = 0;
+                        }
+                    }
+                    if(i == n / 4 || i == n / 2 || i == n - 1 || i == n / 7 || i == n / 5
+                       || i == n / 3)
+                        hA[b][i + i * lda] *= -1;
+                }
+            }
+        }
+        else
+        {
+            // construct matrix A with prescribed eigenvalues in [-1, 1], including a degenerate
+            // pair at positions iu and iu + 1 (1-based)
+            std::vector<T> hDiag(n * n);
+            std::vector<T> hTau(n);
+            std::vector<T> hWork(n);
+
+            for(rocblas_int b = 0; b < bc; ++b)
+            {
+                // create diag(lambda)
+                for(rocblas_int i = 0; i < n; i++)
+                {
+                    for(rocblas_int j = 0; j < n; j++)
+                    {
+                        if(i == j)
+                            hDiag[i + j * n] = S(-1.0 + 2.0 * i / (n - 1));
+                        else
+                            hDiag[i + j * n] = 0;
                     }
                 }
-                if(i == n / 4 || i == n / 2 || i == n - 1 || i == n / 7 || i == n / 5 || i == n / 3)
-                    hA[b][i + i * lda] *= -1;
-            }
+                if(iu > 0 && iu < n)
+                    hDiag[iu + iu * n] = hDiag[(iu - 1) + (iu - 1) * n];
 
-            // make copy of original data to test vectors if required
+                // Q = unitary factor of QR(random matrix)
+                cpu_geqrf<T>(n, n, hA[b], lda, hTau.data(), hWork.data(), n);
+
+                // form Q * diag(lambda) * Q^H
+                rocblas_operation trans
+                    = (rocblas_is_complex<T> ? rocblas_operation_conjugate_transpose
+                                             : rocblas_operation_transpose);
+                cpu_ormqr_unmqr<T>(rocblas_side_left, rocblas_operation_none, n, n, n, hA[b], lda,
+                                   hTau.data(), hDiag.data(), n, hWork.data(), n);
+                cpu_ormqr_unmqr<T>(rocblas_side_right, trans, n, n, n, hA[b], lda, hTau.data(),
+                                   hDiag.data(), n, hWork.data(), n);
+
+                // set A = Q * diag(lambda) * Q^H and make exactly Hermitian
+                for(rocblas_int i = 0; i < n; i++)
+                {
+                    hA[b][i + i * lda] = std::real(hDiag[i + i * n]);
+                    for(rocblas_int j = i + 1; j < n; j++)
+                    {
+                        hA[b][i + j * lda] = hDiag[i + j * n];
+                        hA[b][j + i * lda] = sconj(hDiag[i + j * n]);
+                    }
+                }
+            }
+        }
+
+        // make copy of original data to test vectors if required
+        for(rocblas_int b = 0; b < bc; ++b)
+        {
             if(test && evect == rocblas_evect_original)
             {
                 for(rocblas_int i = 0; i < n; i++)

@@ -339,8 +339,6 @@ rocblas_status rocsolver_syevdx_heevdx_inplace_template(rocblas_handle handle,
         rocblas_int* nsplit = bisect_work->at<rocblas_int>("nsplit");
         rocblas_int* ifail = bisect_work->at<rocblas_int>("ifail");
 
-        const rocblas_stride strideF = n;
-
         // compute eigenvalues
         rocblas_eorder eorder
             = (evect == rocblas_evect_none ? rocblas_eorder_entire : rocblas_eorder_blocks);
@@ -368,7 +366,7 @@ rocblas_status rocsolver_syevdx_heevdx_inplace_template(rocblas_handle handle,
             // (stein is called through a bridge node, as it is not converted yet)
             rocsolver_stein_template<T>(handle, n, D, 0, stride, E, 0, stride, d_nev, W, 0, strideW,
                                         iblock, stride, isplit_map, stride, A, shiftA, lda, strideA,
-                                        ifail, strideF, info, batch_count, stein_work->at<S>("work"),
+                                        ifail, stride, info, batch_count, stein_work->at<S>("work"),
                                         stein_work->at<rocblas_int>("iwork"));
 
             // apply unitary matrix to eigenvectors
@@ -385,7 +383,7 @@ rocblas_status rocsolver_syevdx_heevdx_inplace_template(rocblas_handle handle,
             dim3 grid(1, batch_count, 1);
             dim3 threads(BS1, 1, 1);
             ROCSOLVER_LAUNCH_KERNEL(syevx_sort_eigs<T>, grid, threads, 0, stream, n, d_nev, W,
-                                    strideW, A, shiftA, lda, strideA, ifail, strideF, info,
+                                    strideW, A, shiftA, lda, strideA, ifail, stride, info,
                                     isplit_map);
         }
     }

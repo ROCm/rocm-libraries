@@ -194,7 +194,7 @@ void rocsolver_stedcx_getMemorySize(rocblas_handle handle,
     if(n <= 1 || !batch_count)
         return;
 
-    // nested: 0 = stedc
+    // nested helper indices: 0 = stedc
     work_helper->set_nested_capacity(1);
 
     // requirements for D&C solver
@@ -206,6 +206,7 @@ void rocsolver_stedcx_getMemorySize(rocblas_handle handle,
     rocsolver_stedc_getMemorySize<BATCHED, T, S>(rocblas_evect_tridiagonal, n, batch_count,
                                                  &size_work_stack, &size_tempvect, &size_tempgemm,
                                                  &size_tmpz, &size_splits, &size_workArr);
+
     // stedc workspace indices: 0 = work_stack, 1 = tempvect, 2 = tempgemm, 3 = tmpz, 4 = splits,
     //                          5 = workArr
     stedc_work->assign_sizes(
@@ -323,8 +324,6 @@ rocblas_status rocsolver_stedcx_template(rocblas_handle handle,
     {
         if(evect != rocblas_evect_none)
         {
-            /** TODO: reset_batch_info should be modified to work with any grid configuration and
-                    not with batch_count hardwired to the grid dimension. **/
             ROCSOLVER_LAUNCH_KERNEL(reset_batch_info<T>, dim3(1, batch_count), dim3(1, 1), 0,
                                     stream, C, strideC, n, 1);
         }
@@ -336,7 +335,7 @@ rocblas_status rocsolver_stedcx_template(rocblas_handle handle,
 
     // prepare workspace
     // workspace indices: 0 = tmpT (excl)
-    // nested: 0 = stedc (bridge to the unconverted stedc)
+    // nested helper indices: 0 = stedc (bridge to the unconverted stedc)
     // stedc workspace indices: 0 = work_stack, 1 = tempvect, 2 = tempgemm, 3 = tmpz, 4 = splits,
     //                          5 = workArr
     T* tmpT = work_helper->at<T>(0);

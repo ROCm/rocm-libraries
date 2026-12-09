@@ -74,6 +74,7 @@ const vector<vector<int>> large_matrix_size_range = {
 // for weekly_lapack large batch tests (one size below and one above SYEVDX_MIN_DC_SIZE)
 const vector<vector<int>> large_batch_matrix_size_range
     = {{7, 7, 7, 7, -10, 10, 2, 5, 0}, {20, 20, 20, 20, -10, 10, 3, 15, 0}};
+
 const vector<vector<printable_char>> large_batch_type_range
     = {{'1', 'V', 'I', 'U'}, {'3', 'V', 'A', 'L'}};
 
@@ -257,6 +258,26 @@ TEST_P(HEGVDX, batched__double_complex)
     run_tests<true, true, rocblas_double_complex>();
 }
 
+TEST_P(SYGVDX_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(SYGVDX_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(HEGVDX_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(HEGVDX_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
 // strided_batched tests
 
 TEST_P(SYGVDX, strided_batched__float)
@@ -279,50 +300,6 @@ TEST_P(HEGVDX, strided_batched__double_complex)
     run_tests<false, true, rocblas_double_complex>();
 }
 
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
-                         SYGVDX,
-                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(type_range)));
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack,
-                         SYGVDX,
-                         Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
-
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
-                         HEGVDX,
-                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(type_range)));
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack,
-                         HEGVDX,
-                         Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
-
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
-                         SYGVDX_INPLACE,
-                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(type_range)));
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack,
-                         SYGVDX_INPLACE,
-                         Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
-
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
-                         HEGVDX_INPLACE,
-                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(type_range)));
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack,
-                         HEGVDX_INPLACE,
-                         Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
-
-// large batch tests
-
-TEST_P(SYGVDX_LARGE_BATCH, batched__float)
-{
-    run_tests<true, true, float>();
-}
-
-TEST_P(SYGVDX_LARGE_BATCH, batched__double)
-{
-    run_tests<true, true, double>();
-}
-
 TEST_P(SYGVDX_LARGE_BATCH, strided_batched__float)
 {
     run_tests<false, true, float>();
@@ -331,16 +308,6 @@ TEST_P(SYGVDX_LARGE_BATCH, strided_batched__float)
 TEST_P(SYGVDX_LARGE_BATCH, strided_batched__double)
 {
     run_tests<false, true, double>();
-}
-
-TEST_P(HEGVDX_LARGE_BATCH, batched__float_complex)
-{
-    run_tests<true, true, rocblas_float_complex>();
-}
-
-TEST_P(HEGVDX_LARGE_BATCH, batched__double_complex)
-{
-    run_tests<true, true, rocblas_double_complex>();
 }
 
 TEST_P(HEGVDX_LARGE_BATCH, strided_batched__float_complex)
@@ -352,6 +319,40 @@ TEST_P(HEGVDX_LARGE_BATCH, strided_batched__double_complex)
 {
     run_tests<false, true, rocblas_double_complex>();
 }
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         SYGVDX,
+                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(type_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         SYGVDX,
+                         Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         HEGVDX,
+                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(type_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         HEGVDX,
+                         Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         SYGVDX_INPLACE,
+                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(type_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         SYGVDX_INPLACE,
+                         Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         HEGVDX_INPLACE,
+                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(type_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         HEGVDX_INPLACE,
+                         Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
+
+// instantiate large batch
 
 INSTANTIATE_TEST_SUITE_P(weekly_lapack,
                          SYGVDX_LARGE_BATCH,

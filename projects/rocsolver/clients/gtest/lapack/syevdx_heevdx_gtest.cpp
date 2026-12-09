@@ -36,7 +36,7 @@ using namespace std;
 
 typedef std::tuple<vector<int>, vector<printable_char>> syevdx_heevdx_tuple;
 
-// each size_range vector is a {n, lda, ldz, vl, vu, il, iu[, singular]}
+// each size_range vector is a {n, lda, ldz, vl, vu, il, iu, [singular]}
 // if singular = 1 (optional; default 0), the test matrix has prescribed eigenvalues evenly
 // spread in [-1, 1], with a degenerate pair at positions iu and iu + 1 (1-based)
 
@@ -72,9 +72,9 @@ const vector<vector<int>> large_size_range = {{192, 192, 192, 5, 15, 100, 170},
                                               {300, 300, 330, -15, -5, 200, 300}};
 
 // for daily_lapack tests with degenerate eigenvalues (singular = 1)
-const vector<vector<int>> degenerate_size_range = {{5000, 5000, 5000, 0, 0, 1, 1000, 1}};
+const vector<vector<int>> degenerate_size_range = {{1025, 1025, 1025, 0, 0, 1, 250, 1}};
 
-const vector<vector<printable_char>> degenerate_op_range = {{'N', 'I', 'L'}};
+const vector<vector<printable_char>> degenerate_op_range = {{'N', 'I', 'L'}, {'V', 'I', 'L'}};
 
 // for weekly_lapack large batch tests (one size below and one above SYEVDX_MIN_DC_SIZE)
 const vector<vector<int>> large_batch_size_range
@@ -100,7 +100,6 @@ Arguments syevdx_heevdx_setup_arguments(syevdx_heevdx_tuple tup, bool inplace)
     arg.set<double>("vu", size[4]);
     arg.set<rocblas_int>("il", size[5]);
     arg.set<rocblas_int>("iu", size[6]);
-    arg.singular = (size.size() > 7) ? size[7] : 0;
 
     arg.set<char>("evect", op[0]);
     arg.set<char>("erange", op[1]);
@@ -109,6 +108,7 @@ Arguments syevdx_heevdx_setup_arguments(syevdx_heevdx_tuple tup, bool inplace)
     // only testing standard use case/defaults for strides
 
     arg.timing = 0;
+    arg.singular = (size.size() > 7) ? size[7] : 0;
 
     return arg;
 }
@@ -254,6 +254,26 @@ TEST_P(HEEVDX, batched__double_complex)
     run_tests<true, true, rocblas_double_complex>();
 }
 
+TEST_P(SYEVDX_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(SYEVDX_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(HEEVDX_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(HEEVDX_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
 // strided_batched tests
 
 TEST_P(SYEVDX, strided_batched__float)
@@ -276,54 +296,6 @@ TEST_P(HEEVDX, strided_batched__double_complex)
     run_tests<false, true, rocblas_double_complex>();
 }
 
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
-                         SYEVDX,
-                         Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack, SYEVDX, Combine(ValuesIn(size_range), ValuesIn(op_range)));
-
-INSTANTIATE_TEST_SUITE_P(daily_lapack_degenerate,
-                         SYEVDX,
-                         Combine(ValuesIn(degenerate_size_range), ValuesIn(degenerate_op_range)));
-
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
-                         HEEVDX,
-                         Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack, HEEVDX, Combine(ValuesIn(size_range), ValuesIn(op_range)));
-
-INSTANTIATE_TEST_SUITE_P(daily_lapack_degenerate,
-                         HEEVDX,
-                         Combine(ValuesIn(degenerate_size_range), ValuesIn(degenerate_op_range)));
-
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
-                         SYEVDX_INPLACE,
-                         Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack,
-                         SYEVDX_INPLACE,
-                         Combine(ValuesIn(size_range), ValuesIn(op_range)));
-
-INSTANTIATE_TEST_SUITE_P(daily_lapack,
-                         HEEVDX_INPLACE,
-                         Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack,
-                         HEEVDX_INPLACE,
-                         Combine(ValuesIn(size_range), ValuesIn(op_range)));
-
-// large batch tests
-
-TEST_P(SYEVDX_LARGE_BATCH, batched__float)
-{
-    run_tests<true, true, float>();
-}
-
-TEST_P(SYEVDX_LARGE_BATCH, batched__double)
-{
-    run_tests<true, true, double>();
-}
-
 TEST_P(SYEVDX_LARGE_BATCH, strided_batched__float)
 {
     run_tests<false, true, float>();
@@ -332,16 +304,6 @@ TEST_P(SYEVDX_LARGE_BATCH, strided_batched__float)
 TEST_P(SYEVDX_LARGE_BATCH, strided_batched__double)
 {
     run_tests<false, true, double>();
-}
-
-TEST_P(HEEVDX_LARGE_BATCH, batched__float_complex)
-{
-    run_tests<true, true, rocblas_float_complex>();
-}
-
-TEST_P(HEEVDX_LARGE_BATCH, batched__double_complex)
-{
-    run_tests<true, true, rocblas_double_complex>();
 }
 
 TEST_P(HEEVDX_LARGE_BATCH, strided_batched__float_complex)
@@ -353,6 +315,44 @@ TEST_P(HEEVDX_LARGE_BATCH, strided_batched__double_complex)
 {
     run_tests<false, true, rocblas_double_complex>();
 }
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         SYEVDX,
+                         Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack_degenerate,
+                         SYEVDX,
+                         Combine(ValuesIn(degenerate_size_range), ValuesIn(degenerate_op_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack, SYEVDX, Combine(ValuesIn(size_range), ValuesIn(op_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         HEEVDX,
+                         Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack_degenerate,
+                         HEEVDX,
+                         Combine(ValuesIn(degenerate_size_range), ValuesIn(degenerate_op_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack, HEEVDX, Combine(ValuesIn(size_range), ValuesIn(op_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         SYEVDX_INPLACE,
+                         Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         SYEVDX_INPLACE,
+                         Combine(ValuesIn(size_range), ValuesIn(op_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         HEEVDX_INPLACE,
+                         Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         HEEVDX_INPLACE,
+                         Combine(ValuesIn(size_range), ValuesIn(op_range)));
+
+// instantiate large batch
 
 INSTANTIATE_TEST_SUITE_P(weekly_lapack,
                          SYEVDX_LARGE_BATCH,
