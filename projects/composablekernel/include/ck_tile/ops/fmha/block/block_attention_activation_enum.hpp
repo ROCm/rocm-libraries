@@ -249,22 +249,21 @@ CK_TILE_DEVICE void attention_activation(
             p(i)          = settled(g(x, scaled ? x : x * in_scale, led ? x * lead : x));
         });
     };
-    // h(x) = x f(w) where that is the max of x and `other(x)` (w and x of one sign), or their
-    // min (of opposite ones), then the lead. Which of the two is the wave's one choice: it is
-    // made here, once, as the far end of a median of three (max(x, o) = med3(x, o, inf),
-    // min(x, o) = med3(x, o, -inf)), so an element is one instruction either way and no
-    // element waits on a select. (Scores that came out scaled: the max, known when compiled.)
+    // h(x) = x f(w) where that is a max or a min of x and other(x) (w and x of one sign, or of
+    // opposite ones), then the lead. On gfx125 the two are one instruction, the median of x,
+    // other(x) and a bound at +inf or -inf: which one is the bound's sign, not a branch or a
+    // select an element.
     const bool same_sign = scaled || in_scale >= 0.f;
-    [[maybe_unused]] const float far =
-        same_sign ? numeric<float>::infinity() : -numeric<float>::infinity();
-    const auto on_x = [&](const auto& other) {
+    const auto on_x      = [&](const auto& other) {
+#if defined(__gfx125__)
+        const float bound = same_sign ? __builtin_inff() : -__builtin_inff();
+#endif
         static_for<0, kN, 1>{}([&](auto i) {
             const float x = s[i];
-            const float o = other(x);
 #if defined(__gfx125__)
-            const float r = scaled ? __builtin_fmaxf(x, o) : __builtin_amdgcn_fmed3f(x, o, far);
+            const float r = __builtin_amdgcn_fmed3f(x, other(x), bound);
 #else
-            const float r = same_sign ? __builtin_fmaxf(x, o) : __builtin_fminf(x, o);
+            const float r = same_sign ? __builtin_fmaxf(x, other(x)) : __builtin_fminf(x, other(x));
 #endif
             p(i) = settled(led ? r * lead : r);
         });
@@ -297,68 +296,6 @@ CK_TILE_DEVICE void attention_activation(
     case AttentionActivationId::RAW:
     default: each([](float, float, float l) { return l; }); break;
     }
-}
-
-// The tanh GELUs (GELU_APPROX, FAST_GELU, FAST_GELU_BF16) differ in one constant:
-// p = l (1 + tanh(w (k0 + w^2))) = l (1 + tanh(x (c0 + c1 x^2))) for a score x, w = in * scale * x.
-// attention_activation_tanh_gelu is attention_activation for any of them with c0 and c1 read
-// at run time (attention_activation_tanh_gelu_c0 / _c1: a caller computes them once, not for
-// every buffer), so a caller whose activation is one of them
-// (attention_activation_is_tanh_gelu) runs the same instructions whichever it is.
-CK_TILE_DEVICE constexpr bool attention_activation_is_tanh_gelu(int32_t id)
-{
-    return id == static_cast<int32_t>(AttentionActivationId::GELU_APPROX) ||
-           id == static_cast<int32_t>(AttentionActivationId::FAST_GELU) ||
-           id == static_cast<int32_t>(AttentionActivationId::FAST_GELU_BF16);
-}
-// (scaled: the scores came out as w, see attention_activation)
-CK_TILE_DEVICE constexpr float
-attention_activation_tanh_gelu_c0(int32_t id, float scale, bool scaled)
-{
-    const float k0 = id == static_cast<int32_t>(AttentionActivationId::FAST_GELU_BF16)
-                         ? 2.42163707f
-                         : 2.42368195f;
-    return scaled ? k0 : (k0 * attention_activation_in(id)) * scale;
-}
-CK_TILE_DEVICE constexpr float
-attention_activation_tanh_gelu_c1(int32_t id, float scale, bool scaled)
-{
-    const float in = attention_activation_in(id);
-    return scaled ? 1.f : (in * in * in) * scale * scale * scale;
-}
-// p[i] = l (1 + tanh(x (c0 + c1 x^2))), l = lead * x with `led`, else x
-template <typename SBuf, typename PBuf>
-CK_TILE_DEVICE void
-attention_activation_tanh_gelu(const SBuf& s, PBuf& p, float c0, float c1, float lead, bool led)
-{
-    constexpr index_t kN = SBuf::size();
-    static_assert(PBuf::size() == kN && kN % 2 == 0);
-#if defined(__gfx125__)
-    const fp32x2_t a0 = {c0, c0};
-    const fp32x2_t a1 = {c1, c1};
-    const fp32x2_t h  = {lead, lead};
-    static_for<0, kN / 2, 1>{}([&](auto i) {
-        const fp32x2_t x       = {s[number<2 * i>{}], s[number<2 * i + 1>{}]};
-        const fp32x2_t u       = x * (a1 * (x * x) + a0);
-        p(number<2 * i>{})     = u[0];
-        p(number<2 * i + 1>{}) = u[1];
-    });
-    static_for<0, kN, 1>{}([&](auto i) { p(i) = __builtin_amdgcn_tanhf(p[i]); });
-    static_for<0, kN / 2, 1>{}([&](auto i) {
-        fp32x2_t x = {s[number<2 * i>{}], s[number<2 * i + 1>{}]};
-        if(led)
-            x = x * h;
-        const fp32x2_t t       = {p[number<2 * i>{}], p[number<2 * i + 1>{}]};
-        const fp32x2_t y       = x * t + x;
-        p(number<2 * i>{})     = y[0];
-        p(number<2 * i + 1>{}) = y[1];
-    });
-#else
-    static_for<0, kN, 1>{}([&](auto i) {
-        const float x = s[i];
-        p(i)          = (led ? x * lead : x) * (1.f + tanhf(x * (c1 * (x * x) + c0)));
-    });
-#endif
 }
 
 } // namespace ck_tile

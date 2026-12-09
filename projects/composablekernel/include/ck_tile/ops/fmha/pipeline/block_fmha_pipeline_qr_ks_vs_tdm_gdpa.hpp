@@ -1848,18 +1848,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         return TanhGelu(activation) && out_scale == 1.f && window_size_left < 0 &&
                window_size_right < 0;
     }
-    // (the general copy's trips for one activation, RunQTiles' kActLine: the tanh GELUs, the
-    // same under a window of keys, and from kActLineOfId on the activation of that id)
-    static constexpr index_t kActLineTanhGelu       = 1;
-    static constexpr index_t kActLineTanhGeluRanged = 2;
-    static constexpr index_t kActLineOfId           = 3;
-    // (kActLine: the caller leaves it out)
     template <bool kDefaultCall,
               typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
-              typename StoreO,
-              index_t kActLine = -1>
+              typename StoreO>
     CK_TILE_DEVICE void RunQTiles(bool_constant<kDefaultCall>,
                                   const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                   const KDramBlockWindowTmp& k_dram_block_window_tmp,
@@ -1871,68 +1864,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                                   void* smem_arena,
                                   StoreO&& store_o,
                                   [[maybe_unused]] const QrTdmGdpaRunArgs& norm,
-                                  [[maybe_unused]] const QrTdmGdpaQEncodings& encodings = {},
-                                  number<kActLine>                                      = {}) const
+                                  [[maybe_unused]] const QrTdmGdpaQEncodings& encodings = {}) const
     {
-        // The general copy has its trips once for each activation (kActLine), where the
-        // registers allow it (not a head a team): a trip that knows its activation is one run
-        // of instructions as the default copy's, in which the PV gemm starts on P's first
-        // scores while the last ones are computed; one that picks it of them all (kActLine 0)
-        // computes P whole first. Those trips know no window of keys either (`ranged`), but for
-        // the tanh GELUs' second ones: a call with a mask and another activation takes
-        // kActLine 0. (The tanh GELUs share their trips, attention_activation_tanh_gelu;
-        // FAST_SILU is SILU; an id that is none of them is RAW, as attention_activation has it.)
-        if constexpr(!kDefaultCall && !kHeadTeams && kActLine < 0)
-        {
-            const auto run = [&](auto line) {
-                RunQTiles(bool_constant<false>{},
-                          q_dram_block_window_tmp,
-                          k_dram_block_window_tmp,
-                          v_dram_block_window_tmp,
-                          mask,
-                          num_block_q_tiles,
-                          seqlen_k,
-                          scale_s,
-                          smem_arena,
-                          store_o,
-                          norm,
-                          encodings,
-                          line);
-            };
-            const bool windows = norm.window_size_left >= 0 || norm.window_size_right >= 0;
-            if(attention_activation_is_tanh_gelu(norm.activation))
-            {
-                if(windows)
-                    run(number<kActLineTanhGeluRanged>{});
-                else
-                    run(number<kActLineTanhGelu>{});
-            }
-            else if(windows)
-                run(number<0>{});
-            else
-            {
-                constexpr int32_t kSilu = static_cast<int32_t>(AttentionActivationId::SILU);
-                constexpr int32_t kFastSilu =
-                    static_cast<int32_t>(AttentionActivationId::FAST_SILU);
-                constexpr int32_t kRaw = static_cast<int32_t>(AttentionActivationId::RAW);
-                const int32_t id       = norm.activation == kFastSilu ? kSilu : norm.activation;
-                bool known             = false;
-                static_for<0, kAttentionActivationIds, 1>{}([&](auto i) {
-                    if constexpr(!attention_activation_is_tanh_gelu(i) && i != kFastSilu &&
-                                 i != kRaw)
-                    {
-                        if(id == i)
-                        {
-                            run(number<kActLineOfId + i>{});
-                            known = true;
-                        }
-                    }
-                });
-                if(!known)
-                    run(number<kActLineOfId + kRaw>{});
-            }
-            return;
-        }
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
 
         constexpr auto gemm_0 = Policy::template GetQKBlockGemm<Problem>();
@@ -2080,9 +2013,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         constexpr bool stream = detail::qr_tdm_gdpa_q_kept<Policy>::value;
         // (the default call's copy, or the general one: RunQTiles)
         constexpr bool default_call = kDefaultCall;
-        // (the general copy's trips that know no window of keys: kActLine)
-        constexpr bool ranged =
-            !kDefaultCall && (kActLine <= 0 || kActLine == kActLineTanhGeluRanged);
         if constexpr(kHeadTeams)
             ParkNormArgs(arena, team, norm);
         if constexpr(!default_call)
@@ -2145,15 +2075,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                 return attention_activation_lead(norm.activation) * scale_s * norm.out_scale;
         }();
         constexpr bool act_on_o = kActFactorOnO && !prescaled;
-        // (the tanh GELUs' trips, kActLine: the polynomial of their run-time k0, once)
-        constexpr bool tanh_gelu_line =
-            kActLine == kActLineTanhGelu || kActLine == kActLineTanhGeluRanged;
-        [[maybe_unused]] const float tanh_gelu_c0 =
-            tanh_gelu_line ? attention_activation_tanh_gelu_c0(norm.activation, scale_s, prescaled)
-                           : 0.f;
-        [[maybe_unused]] const float tanh_gelu_c1 =
-            tanh_gelu_line ? attention_activation_tanh_gelu_c1(norm.activation, scale_s, prescaled)
-                           : 0.f;
         // query tile i_q of this team, of the workgroup's
         const auto store_o_tile = [&](const auto& o_tile, index_t i_q) {
             store_o(o_tile, i_q + first_q_tile, static_cast<void*>(o_stage));
@@ -2182,7 +2103,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             index_t hi;
         };
         const auto k_range = [&]([[maybe_unused]] index_t i_q) -> KRange {
-            if constexpr(!ranged)
+            if constexpr(default_call)
                 return {0, nk};
             else
             {
@@ -2207,13 +2128,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         };
         // (the trip of a query tile that issues the next tile's Q)
         const auto q_issue_of = [&]([[maybe_unused]] const KRange& r) {
-            if constexpr(!ranged)
+            if constexpr(default_call)
                 return q_issue_trip;
             else
                 return r.hi - r.lo > kQIssueAhead ? r.hi - kQIssueAhead : r.lo;
         };
         const index_t num_total = [&]() {
-            if constexpr(!ranged)
+            if constexpr(default_call)
                 return nk * num_q_tiles;
             else
             {
@@ -2227,7 +2148,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             }
         }();
         // (the key tiles stream in the order of the trips: a query tile's, then the next one's)
-        constexpr bool ranged_issue = ranged && (!kResident || stream);
+        constexpr bool ranged_issue = !default_call && (!kResident || stream);
         // K / V of the next key tile into a buffer: the key tiles in order, round and round (the
         // windows walk them and go back to the first after the last). Past the last trip they go
         // on into free buffers, unread: a branch at every trip head cost more than these few
@@ -2376,7 +2297,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             [[maybe_unused]] index_t window_row = 0;
             [[maybe_unused]] index_t window_lo  = 0;
             [[maybe_unused]] index_t window_hi  = 0;
-            if constexpr(ranged)
+            if constexpr(!default_call)
             {
                 const index_t left  = run_arg(&QrTdmGdpaRunArgs::window_size_left);
                 const index_t right = run_arg(&QrTdmGdpaRunArgs::window_size_right);
@@ -2426,7 +2347,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             // P = act(scale_s S), without its constant factor where O takes it
             auto p_compute =
                 make_static_distributed_tensor<SMPLComputeDataType>(s_acc.get_tile_distribution());
-            if constexpr(ranged)
+            if constexpr(!default_call)
             {
                 // (an edge tile of the window: the keys out of a query's window at a score of 0,
                 // as the keys past the end)
@@ -2445,75 +2366,37 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                     else
                         return run_arg(&QrTdmGdpaRunArgs::activation);
                 }();
-                // (the trips for one activation, kActLine: that one, a constant but for the
-                // tanh GELUs' k0)
-                if constexpr(kActLine > 0)
-                {
-                    const auto act = [&]([[maybe_unused]] float scale,
-                                         float lead,
-                                         [[maybe_unused]] bool scaled,
-                                         bool led) {
-                        if constexpr(tanh_gelu_line)
-                            attention_activation_tanh_gelu(s_acc.get_thread_buffer(),
-                                                           p_compute.get_thread_buffer(),
-                                                           tanh_gelu_c0,
-                                                           tanh_gelu_c1,
-                                                           lead,
-                                                           led);
-                        else
-                            attention_activation(s_acc.get_thread_buffer(),
-                                                 p_compute.get_thread_buffer(),
-                                                 static_cast<int32_t>(kActLine - kActLineOfId),
-                                                 scale,
-                                                 lead,
-                                                 scaled,
-                                                 led);
-                    };
-                    if constexpr(prescaled)
-                        act(1.f, 1.f, true, false);
-                    else if constexpr(kActFactorOnO)
-                        act(scale_s, 1.f, false, false);
-                    else
-                        act(scale_s,
-                            attention_activation_lead(id) * scale_s *
-                                run_arg(&QrTdmGdpaRunArgs::out_scale),
-                            false,
-                            true);
-                }
+                if constexpr(prescaled)
+                    attention_activation(s_acc.get_thread_buffer(),
+                                         p_compute.get_thread_buffer(),
+                                         id,
+                                         1.f,
+                                         1.f,
+                                         true,
+                                         false);
+                else if constexpr(kActFactorOnO)
+                    attention_activation(s_acc.get_thread_buffer(),
+                                         p_compute.get_thread_buffer(),
+                                         id,
+                                         scale_s,
+                                         1.f,
+                                         false,
+                                         false);
                 else
                 {
-                    if constexpr(prescaled)
-                        attention_activation(s_acc.get_thread_buffer(),
-                                             p_compute.get_thread_buffer(),
-                                             id,
-                                             1.f,
-                                             1.f,
-                                             true,
-                                             false);
-                    else if constexpr(kActFactorOnO)
-                        attention_activation(s_acc.get_thread_buffer(),
-                                             p_compute.get_thread_buffer(),
-                                             id,
-                                             scale_s,
-                                             1.f,
-                                             false,
-                                             false);
-                    else
-                    {
-                        const float out_scale = [&]() {
-                            if constexpr(default_call)
-                                return 1.f;
-                            else
-                                return run_arg(&QrTdmGdpaRunArgs::out_scale);
-                        }();
-                        attention_activation(s_acc.get_thread_buffer(),
-                                             p_compute.get_thread_buffer(),
-                                             id,
-                                             scale_s,
-                                             attention_activation_lead(id) * scale_s * out_scale,
-                                             false,
-                                             true);
-                    }
+                    const float out_scale = [&]() {
+                        if constexpr(default_call)
+                            return 1.f;
+                        else
+                            return run_arg(&QrTdmGdpaRunArgs::out_scale);
+                    }();
+                    attention_activation(s_acc.get_thread_buffer(),
+                                         p_compute.get_thread_buffer(),
+                                         id,
+                                         scale_s,
+                                         attention_activation_lead(id) * scale_s * out_scale,
+                                         false,
+                                         true);
                 }
             }
             auto p_tile = Base::template RepackPForGemm1<remove_cvref_t<decltype(gemm_1)>>(
@@ -2704,11 +2587,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                 SwapQO(o_acc, q_lds_view, arena, team, o_factor, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
-                    if constexpr(ranged)
+                    if constexpr(!default_call)
                         set_tile(i_q);
                     const bool next = i_q + 1 < num_q_tiles;
                     const KRange kr = k_range(i_q);
-                    if constexpr(ranged)
+                    if constexpr(!default_call)
                         seek_tile(kr.lo);
                     // (the tile's first K slice)
                     if(nk > 0)
@@ -2776,7 +2659,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                     BeginOverQ(o_acc, q_tile, x_region(0), arena, team, 0, o_factor, tile_norm());
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
-                        if constexpr(ranged)
+                        if constexpr(!default_call)
                             set_tile(i_q);
                         const bool next = i_q + 1 < num_q_tiles;
                         const KRange kr = k_range(i_q);
@@ -2890,7 +2773,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                             if(first < last)
                             {
                                 walk_tiles(tiles);
-                                if constexpr(ranged)
+                                if constexpr(!default_call)
                                     seek_tile(first - t0);
                                 // (the last trip read the first slice of a tile since restaged,
                                 // and left the read window a slice on)
@@ -2903,7 +2786,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                                 prefetch_k(k_buf0);
                                 for(i_k = first; i_k < last; ++i_k)
                                 {
-                                    if constexpr(ranged)
+                                    if constexpr(!default_call)
                                         set_tile(i_q);
                                     trip();
                                 }
@@ -2965,7 +2848,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             s_wait_dscnt<0>();
         KRange kr = k_range(0); // this query tile's key tiles
         i_k       = kr.lo;
-        if constexpr(kResident && ranged)
+        if constexpr(kResident && !default_call)
             seek_tile(kr.lo);
         prefetch_k(k_buf0);
 
@@ -2998,11 +2881,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                     issue_q();
             }
 
-            if constexpr(ranged)
+            if constexpr(!default_call)
                 set_tile(i_q);
             // (the general copy's resident tiles: a query tile's last trip reads no K slice
             // ahead, the next query tile's first key tile being another)
-            if constexpr(kResident && ranged)
+            if constexpr(kResident && !default_call)
                 trip(i_k + 1 < kr.hi);
             else
                 trip();
@@ -3041,7 +2924,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                 clear_tile(o_acc);
                 ++i_q;
             }
-            if constexpr(!ranged)
+            if constexpr(default_call)
                 i_k = i_k + 1 == nk ? 0 : i_k + 1;
             else if(tile_done)
             {
