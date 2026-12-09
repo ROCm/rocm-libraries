@@ -84,10 +84,77 @@ class PackData_F16(PackData):
 
 class PackData_BF16(PackData):
     kernel = {"ProblemType": {"ComputeDataType": DataType(DataTypeEnum.Float), "DestDataType": DataType(DataTypeEnum.BFloat16)}}
+
+    # Elements (registers) the interleaved conversion handles at once: one temporary each.
+    INTERLEAVE_WIDTH = 4
+
+    @staticmethod
+    def interleaveOn(kernel, archCaps, asmCaps):
+        """Whether a kernel may convert its bf16 elements interleaved. The registers it takes
+        (INTERLEAVE_WIDTH - 1 more temporaries and a second lane mask) are borrowed by the store
+        while it emits a conversion, where the pools have them free. Only RDNA (gfx10, gfx11,
+        gfx120x: the targets with vgpr banks and no f32 -> bf16 conversion instruction), which
+        round with vector ALU instructions; not the subtile or the compact loop store, which
+        convert on their own paths."""
+        problemType = kernel["ProblemType"]
+        return bool(archCaps["VgprBank"]
+                    and not asmCaps["HasBF16CVT"]
+                    and problemType["DestDataType"].isBFloat16() and problemType["HighPrecisionAccumulate"]
+                    and not kernel.get("UseSubtileImpl") and not kernel["CompactLoopStore"])
+
+    @staticmethod
+    def canInterleave(bf16CVTVgprStruct):
+        """True when the target converts f32 -> bf16 with vector ALU instructions and the store has
+        a temporary per element and a second lane mask (vgprBf16TempExtra / sgprBf16Mask2)."""
+        return (getattr(bf16CVTVgprStruct, "vgprBf16TempExtra", -1) >= 0
+                and getattr(bf16CVTVgprStruct, "sgprBf16Mask2", -1) >= 0
+                and not rocIsa.getInstance().getAsmCaps()["HasBF16CVT"])
+
+    def interleaved(self, gwvw, destIdxs, elementSumIdxs, bf16CVTVgprStruct, tmpS01, laneSGPRC, inputPrefix="", prefixOffset=0):
+        """Converts the elements of one or more stores of gwvw elements each (at most
+        INTERLEAVE_WIDTH elements in all) operation by operation instead of element by element.
+        The stores keep their own destination: destIdxs[i] for the elements at elementSumIdxs[i]."""
+        assert len(destIdxs) == len(elementSumIdxs) and gwvw * len(destIdxs) <= self.INTERLEAVE_WIDTH
+        assert gwvw == 1 or gwvw % 2 == 0
+        module = Module("PackData BF16 interleaved")
+        temps = [bf16CVTVgprStruct.vgprBf16Temp] + [bf16CVTVgprStruct.vgprBf16TempExtra + i for i in range(self.INTERLEAVE_WIDTH - 1)]
+        masks = [tmpS01, bf16CVTVgprStruct.sgprBf16Mask2]
+        src   = [formatting(e + vi, inputPrefix, prefixOffset) for e in elementSumIdxs for vi in range(gwvw)]
+        n     = len(src)
+        for i in range(n):
+            module.add(VBfeU32(dst=vgpr(temps[i]), src0=vgpr(src[i]), src1=16, src2=1, comment="Non-Nan case: store lsb of bf16" ))
+        for i in range(n):
+            module.add(VAdd3U32(dst=vgpr(temps[i]), src0=vgpr(src[i]), src1=vgpr(temps[i]), src2=vgpr(bf16CVTVgprStruct.vgprBf16Inc), comment="Non-Nan case: add lsb and the increment for rounding" ))
+        for i0 in range(0, n, 2):
+            pair = range(i0, min(i0 + 2, n))
+            for i in pair:
+                module.add(VCmpUF32(dst=sgpr(masks[i - i0],laneSGPRC), src0=vgpr(src[i]), src1=vgpr(src[i]), comment="check Nan"))
+            for i in pair:
+                module.add(VCndMaskB32(dst=vgpr(src[i]), src0=vgpr(temps[i]), src1=vgpr(bf16CVTVgprStruct.vgprFp32Nan), src2=sgpr(masks[i - i0],laneSGPRC)))
+        if gwvw == 1:
+            for i in range(n):
+                module.add(VLShiftRightB32(dst=vgpr(destIdxs[i]), shiftHex=16, src=vgpr(src[i]), comment="convert C to bf16"))
+            return module
+        for i in range(0, n, 2):
+            module.add(VLShiftRightB32(dst=vgpr(src[i]), shiftHex=16, src=vgpr(src[i]), comment="convert C to bf16"))
+        for i in range(0, n, 2):
+            module.add(VAndOrB32(dst=vgpr(destIdxs[i // gwvw] + (i % gwvw) // 2), src0=vgpr(src[i + 1]), src1=vgpr(bf16CVTVgprStruct.vgprBf16Mask), src2=vgpr(src[i]), comment="pack two bf16 to dword"))
+        return module
+
     def __call__(self, gwvw, destIdx, elementSumIdx, bf16CVTVgprStruct, tmpS01, laneSGPRC, tmpVgpr=None, inputPrefix="", prefixOffset=0):
         ti = rocIsa.getInstance()
 
         module = Module("PackData BF16")
+        # Without a conversion instruction every element is a chain of four dependent vector ALU
+        # instructions.  Given a temporary per element and a second lane mask (RDNA), the chains of the
+        # elements of one store are emitted interleaved, so no instruction waits for the one before
+        # it.  Same instructions on the same values as the sequential path below.
+        # A store of more elements than there are temporaries is converted INTERLEAVE_WIDTH elements at a time.
+        if gwvw > 1 and gwvw % 2 == 0 and tmpVgpr is None and self.canInterleave(bf16CVTVgprStruct):
+            for first in range(0, gwvw, self.INTERLEAVE_WIDTH):
+                module.add(self.interleaved(min(self.INTERLEAVE_WIDTH, gwvw - first), [destIdx + first // 2], [elementSumIdx + first],
+                                            bf16CVTVgprStruct, tmpS01, laneSGPRC, inputPrefix=inputPrefix, prefixOffset=prefixOffset))
+            return module
         if gwvw == 1:
             vgprBf16Temp = bf16CVTVgprStruct.vgprBf16Temp
             vgprBf16Inc = bf16CVTVgprStruct.vgprBf16Inc
