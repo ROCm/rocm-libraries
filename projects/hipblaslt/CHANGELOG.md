@@ -10,6 +10,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
   experimental `PartitionedGemm` (see Experimental) with the same data, reference and verification,
   and `samples/31_hipblaslt_gemm_partitioned_ext`.
 * Fused Swish/SiLU GEMM with auxiliary pre-activation output, with or without bias, enabled by `HIPBLASLT_EPILOGUE_SWISH_AUX_EXT` and `HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT`.
+* Added `GemmInstance::setStreamKTileSchedulingMode()` to select Hybrid scheduling.
 * Device scalar alpha on gfx1250 through
   `HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_SCALAR_BETA_HOST_EXT`, Extension API
   `GemmInputs::setScaleAlphaScalar()` / `getScaleAlphaScalar()`, and
@@ -73,6 +74,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 
 ### Resolved issues
 
+* Fixed C++ GEMMs losing descriptor scheduling settings and the benchmark ignoring C++ scheduling options.
 * Fixed `hipblaslt-bench` and `hipblaslt-test` rejecting a compute-input type override for A alone and accepting an unsupported override for B alone.
 * `hipblasLtMatmul` with a null algo failed for a problem that `hipblasLtMatmulAlgoGetHeuristic` finds an algorithm for, when no ranked library row covers the problem: for example, FP32 with A and B transposed on gfx1151, whose libraries for that case select by exact size only. The null-algo path now tops up with the same size-independent algorithms as the heuristic.
 * `hipblasLtMatmul` with a null algo returned `HIPBLAS_STATUS_INTERNAL_ERROR` when no algorithm supports the problem. It now returns `HIPBLAS_STATUS_NOT_SUPPORTED`, and logs the problem with `HIPBLASLT_LOG_LEVEL` set to 1 (error) or higher. Block-scaled problems that rocRoller generates kernels for still return `HIPBLAS_STATUS_INTERNAL_ERROR`, because rocRoller reports a failed kernel generation the same way as no algorithm.
@@ -84,6 +86,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * gfx1200 and gfx1201 GEMM kernels, and the amax, layer norm and softmax extension-op kernels, now include the `s_wait_alu` instructions these GPUs require, as LLVM does for compiled code. Once a vector instruction has read a scalar register, a later write to that register needs a wait before the next read, or the read can return the old value. Small GEMMs can run 1-4% slower.
 * Fixed a user split-K override (for example `GemmTuning` split-K above 1) on the gfx950 skinny TN custom kernels writing D to the workspace instead of D. Their solutions now refuse split-K and WGM overrides, which the kernels do not take.
 * Fixed `hipblasLtMatmul` accepting a negative leading dimension, and the `hipblaslt_ext` `Gemm` and `GroupedGemm` `setProblem` functions accepting a negative M, N, K or leading dimension. The GPU kernels received these as 32-bit unsigned values near 4 billion. Calls with a negative leading dimension, which used to be accepted, now return `HIPBLAS_STATUS_INVALID_VALUE`, and so do the extension API calls with a negative M, N or K. Grouped layouts (`HIPBLASLT_BATCH_MODE_GROUPED`) with a negative uniform leading dimension are refused the same way, in `hipblasLtMatmul` and `hipblasLtMatmulAlgoGetHeuristic`. For a non-grouped layout with a negative leading dimension, `hipblasLtMatmulAlgoGetHeuristic` returns `HIPBLAS_STATUS_SUCCESS` with no algorithms.
+* Fixed grouped `hipblasLtMatmul` (layouts with `HIPBLASLT_BATCH_MODE_GROUPED`) passing a size or leading dimension of 2^32 or more, or a negative per-group one, to the GPU kernels, which received it as a 32-bit unsigned value and read and wrote the wrong memory. A uniform rows, columns or leading dimension, used when the per-group array is NULL, of 2^32 or more now makes `hipblasLtMatmul` and `hipblasLtMatmulAlgoGetHeuristic` return `HIPBLAS_STATUS_INVALID_VALUE`. For the same non-grouped value, `hipblasLtMatmulAlgoGetHeuristic` returns `HIPBLAS_STATUS_SUCCESS` with no algorithms. Per-group arrays are read on the GPU, so `hipblasLtMatmul` skips a group whose M, N, K or leading dimension there is negative or 2^32 or more: that group's D is not written, and the call returns `HIPBLAS_STATUS_SUCCESS`.
 * Fixed `HIPBLAS_COMPUTE_32I` with a scale type other than `HIP_R_32I` reading the bits of a float alpha and beta as `int32_t`, and `hipblaslt-bench` ignoring `--scale_type`.
 
 ## hipBLASLt 1.5.0 for ROCm 10.2.0

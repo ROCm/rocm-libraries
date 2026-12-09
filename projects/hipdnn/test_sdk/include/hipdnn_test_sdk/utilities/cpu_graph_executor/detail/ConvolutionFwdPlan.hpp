@@ -9,7 +9,8 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceConvolution.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/ReferenceDataTypeRules.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
@@ -28,7 +29,9 @@ struct ConvolutionFwdParams
                          const std::vector<int64_t>& postPadding,
                          const std::vector<int64_t>& stride,
                          const std::vector<int64_t>& dilation,
-                         const hipdnn_flatbuffers_sdk::data_objects::ConvMode convolutionMode)
+                         const hipdnn_flatbuffers_sdk::data_objects::ConvMode convolutionMode,
+                         const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+                         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : xTensor(unpackTensorAttributes(xAttributes))
         , wTensor(unpackTensorAttributes(wAttributes))
         , yTensor(unpackTensorAttributes(yAttributes))
@@ -37,6 +40,7 @@ struct ConvolutionFwdParams
         , stride(stride)
         , dilation(dilation)
         , convMode(convolutionMode)
+        , computeType(computeType)
     {
     }
 
@@ -48,13 +52,16 @@ struct ConvolutionFwdParams
     std::vector<int64_t> stride;
     std::vector<int64_t> dilation;
     hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename XDataType, typename WDataType, typename OutputDataType, typename ComputeDataType>
+// The tensor data types are read at run time: x and w are loaded into compute-type copies, the
+// convolution runs on those, and y is stored back in its own type.
 class ConvolutionFwdPlan : public IGraphNodePlanExecutor
 {
 public:
-    ConvolutionFwdPlan(ConvolutionFwdParams&& params)
+    explicit ConvolutionFwdPlan(ConvolutionFwdParams&& params)
         : _params(std::move(params))
     {
     }
@@ -66,40 +73,36 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        const auto shallowXTensor
-            = createShallowTensor<XDataType>(_params.xTensor, variantPack.at(_params.xTensor.uid));
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
 
-        const auto shallowWTensor
-            = createShallowTensor<WDataType>(_params.wTensor, variantPack.at(_params.wTensor.uid));
+            auto x = ComputeTypeTensor<ComputeType>::load(_params.xTensor,
+                                                          variantPack.at(_params.xTensor.uid));
+            auto w = ComputeTypeTensor<ComputeType>::load(_params.wTensor,
+                                                          variantPack.at(_params.wTensor.uid));
+            auto y = ComputeTypeTensor<ComputeType>::output(_params.yTensor,
+                                                            variantPack.at(_params.yTensor.uid));
 
-        const auto shallowYTensor = createShallowTensor<OutputDataType>(
-            _params.yTensor, variantPack.at(_params.yTensor.uid));
+            utilities::CpuFpReferenceConvolution::
+                fprop<ComputeType, ComputeType, ComputeType, ComputeType>(x.tensor(),
+                                                                          w.tensor(),
+                                                                          y.tensor(),
+                                                                          _params.stride,
+                                                                          _params.dilation,
+                                                                          _params.prePadding,
+                                                                          _params.postPadding);
 
-        utilities::CpuFpReferenceConvolution::fprop(*shallowXTensor,
-                                                    *shallowWTensor,
-                                                    *shallowYTensor,
-                                                    _params.stride,
-                                                    _params.dilation,
-                                                    _params.prePadding,
-                                                    _params.postPadding);
+            y.store(_params.yTensor, variantPack.at(_params.yTensor.uid));
+        });
     }
 
 private:
     ConvolutionFwdParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType XDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType WDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType OutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class ConvolutionFwdPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using XDataType = utilities::DataTypeToNative<XDataTypeEnum>;
-    using WDataType = utilities::DataTypeToNative<WDataTypeEnum>;
-    using OutputDataType = utilities::DataTypeToNative<OutputDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
@@ -116,9 +119,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->w_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), XDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->w_tensor_uid(), WDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), OutputDataTypeEnum);
+        if(!utilities::reference_rules::acceptsConvolutionFwd(
+               utilities::reference_rules::convolutionFwdDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
@@ -148,11 +153,10 @@ public:
                 nodeAttributes->stride()),
             hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
                 nodeAttributes->dilation()),
-            nodeAttributes->conv_mode());
+            nodeAttributes->conv_mode(),
+            node.compute_data_type());
 
-        return std::make_unique<
-            ConvolutionFwdPlan<XDataType, WDataType, OutputDataType, ComputeDataType>>(
-            std::move(params));
+        return std::make_unique<ConvolutionFwdPlan>(std::move(params));
     }
 };
 
