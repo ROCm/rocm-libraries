@@ -554,6 +554,13 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // gfx11 occupancy counts workgroups, so PhysicalMaxVgpr/occupancy over-allows; it caps the
     // VGPR pool at the modeled per-wave budget (maxVgprs) instead of the legacy divisor.
     rv["UsesModeledVgprOccupancyLimit"] = isaVersion[0] == 11;
+    // The standalone wave64 per-SIMD CUOccupancy formula (OccupancyMeasure.compute_occupancy_from_
+    // resources, used for custom-kernel .s parsing) is validated only on gfx9 and gfx1250. Its
+    // ceil(numThreads/256) slot model is wave64-specific and would mis-count wave32 RDNA
+    // (gfx10/gfx11/gfx12.0), so those archs skip the CUOccupancy override instead of emitting a
+    // wrong value. Mirrored here so OccupancyMeasure no longer whitelists ISA versions directly.
+    rv["HasWave64CUOccupancyModel"] = isaVersion[0] == 9
+                                      || (isaVersion[0] == 12 && isaVersion[1] == 5);
     // gfx125x: s_wait_dscnt 0 alone does not order a DS store against a later tensor access of
     // the same LDS bytes, so those kernels emit an LDS no-op atomic (AsmMemoryHelpers) to force
     // the ordering. True for gfx1250 (12.5.0 and 12.5.1), false elsewhere.
