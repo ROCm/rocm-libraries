@@ -520,7 +520,8 @@ namespace
                      rocsparse_itilu0_alg alg_,
                      const csr_matrix<T>& a_,
                      rocsparse_int        options_,
-                     rocsparse_int        nmaxiter_)
+                     rocsparse_int        nmaxiter_,
+                     int                  fill = 0)
         {
             a           = a_;
             alg         = alg_;
@@ -543,7 +544,9 @@ namespace
                                                       dt_of<T>(),
                                                       &buffer_size),
                       rocsparse_status_success);
-            upload(buffer, std::vector<char>(buffer_size ? buffer_size : size_t{1}));
+            upload(
+                buffer,
+                std::vector<char>(buffer_size ? buffer_size : size_t{1}, static_cast<char>(fill)));
             ASSERT_TRUE(buffer.ptr);
             ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
                                                      alg,
@@ -612,7 +615,7 @@ namespace
     };
 
     // Public interface run from a zero starting iterate, with every byte of the work
-    // buffer set to `fill` before the analysis.
+    // buffer set to `fill` before the analysis. A setup failure throws.
     template <typename T>
     filled_buffer_run<T> run_with_filled_buffer(rocsparse_handle     handle,
                                                 rocsparse_itilu0_alg alg,
@@ -621,66 +624,31 @@ namespace
                                                 rocsparse_int        nmaxiter,
                                                 int                  fill)
     {
-        const rocsparse_index_base   base = rocsparse_index_base_zero;
-        filled_buffer_run<T>         out;
-        device_vector<rocsparse_int> drow{as_rocsparse_int(a.ptr)};
-        device_vector<rocsparse_int> dcol{as_rocsparse_int(a.ind)};
-        device_vector<T>             dval{a.val};
-        device_vector<T>             dilu{std::vector<T>(a.val.size(), make_value<T>(0.0))};
+        itilu0_run<T> r;
+        r.prepare(handle, alg, a, options, nmaxiter, fill);
+        if(::testing::Test::HasFatalFailure())
+        {
+            throw std::runtime_error("itilu0_run::prepare failed");
+        }
+        upload(r.dilu, std::vector<T>(a.val.size(), make_value<T>(0.0)));
+        if(r.dilu.ptr == nullptr)
+        {
+            throw std::runtime_error("upload of the starting iterate failed");
+        }
 
-        size_t buffer_size = 0;
-        EXPECT_EQ(rocsparse_csritilu0_buffer_size(handle,
-                                                  alg,
-                                                  options,
-                                                  nmaxiter,
-                                                  a.n,
-                                                  a.nnz(),
-                                                  drow,
-                                                  dcol,
-                                                  base,
-                                                  dt_of<T>(),
-                                                  &buffer_size),
-                  rocsparse_status_success);
-        device_vector<char> buffer{buffer_size ? buffer_size : size_t{1}};
-        EXPECT_EQ(hipMemset(buffer.ptr, fill, buffer_size), hipSuccess);
-        EXPECT_EQ(rocsparse_csritilu0_preprocess(handle,
-                                                 alg,
-                                                 options,
-                                                 nmaxiter,
-                                                 a.n,
-                                                 a.nnz(),
-                                                 drow,
-                                                 dcol,
-                                                 base,
-                                                 dt_of<T>(),
-                                                 buffer_size,
-                                                 buffer.ptr),
-                  rocsparse_status_success);
-
-        out.nmaxiter = nmaxiter;
-        out.status   = compute_ex<T>(handle,
-                                   alg,
-                                   options,
-                                   &out.nmaxiter,
-                                   0,
-                                   default_tol<T>(),
-                                   a.n,
-                                   a.nnz(),
-                                   drow,
-                                   dcol,
-                                   dval,
-                                   dilu,
-                                   base,
-                                   buffer_size,
-                                   buffer.ptr);
-        EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
-        out.ilu = to_host(dilu);
+        filled_buffer_run<T> out;
+        const run_out        run = r.compute(handle, default_tol<T>());
+        out.status               = run.compute_status;
+        out.nmaxiter             = run.nmaxiter;
+        out.ilu                  = to_host(r.dilu);
         if(out.status == rocsparse_status_success)
         {
             rocsparse_int niter = -1;
             out.history.assign(2 * static_cast<size_t>(nmaxiter), real_of<T>(-1));
-            EXPECT_EQ(history<T>(handle, alg, &niter, out.history.data(), buffer_size, buffer.ptr),
-                      rocsparse_status_success);
+            unit_test_throw_rocsparse_error(
+                "rocsparse_csritilu0_history",
+                history<T>(handle, alg, &niter, out.history.data(), r.buffer_size, r.buffer.ptr));
+            unit_test_throw_hip_error("hipDeviceSynchronize", hipDeviceSynchronize());
             out.history.resize(2 * static_cast<size_t>(std::max(niter, 0)));
         }
         return out;
