@@ -1081,6 +1081,17 @@ class AddrCalculation:
                         kw = self.kernelWriter
                         sMod = kw.sgprPool.checkOut(1, "modTileSrdInc", preventOverflow=False)
                         # the distance in columns is held by the store arm
+                        # The step is a 32-bit product, distance * bpe * stride, like
+                        # the row pointers of the store (column in the macrotile *
+                        # stride, a 32-bit buffer offset).  It does not wrap for a
+                        # problem the kernel is given: the mod tile is stored only
+                        # where its first column, which is not less than the
+                        # distance, is inside the matrix, and the library selects
+                        # the kernel only when stride * min(MacroTile1, N) * bpe is
+                        # below 2^32 (BufferStoreOffsetLimitCheck, and
+                        # BufferLoadOffsetLimitCheck_Beta for C).  A wrapped step
+                        # onto a mod tile outside the matrix is undone exactly by
+                        # the step off it.
                         sDist = SubtileModTileStore.modTileDistScaled(kw, module, kernel, 1, tmpBpe, sMod)
                         module.add(SMulI32(dst=sgpr(sMod), src0=sgpr(sDist), src1=sgpr(strideCD1), comment="in bytes of Srd%s" % tc))
                         if onMod:

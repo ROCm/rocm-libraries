@@ -671,6 +671,31 @@ def test_modtile_ownership_model(waves, n):
 
 
 @pytest.mark.parametrize("waves,n", _MOD_SHAPES)
+def test_modtile_distance_is_inside_the_stored_extent(waves, n):
+    """The distance onto a wave's mod tile is not more than the mod tile's first column, and less than the macrotile.
+
+    The store's cursor step and row pointers scale it by bpe and the stride in
+    32 bits.  A mod tile is stored only when its first column is inside the
+    matrix, and a kernel is selected only when stride * min(MacroTile1, N) * bpe
+    fits 32 bits (BufferStoreOffsetLimitCheck), so the scaled distance fits too.
+    """
+    base, perWave = SSE.modTileDistance(waves, n)
+    macroTile = waves * n * 16
+    for wave in range(waves):
+        distance = (base - wave * perWave) * 16
+        modTile = _mod_owned_tiles(waves, n, wave)[-1] * 16
+        assert distance >= 0
+        assert wave * (n - 1) * 16 + (n - 1) * 16 + distance == modTile, "the cursor behind the pair part + the distance = the mod tile"
+        assert distance <= modTile < macroTile
+        # the narrowest matrix that holds the mod tile's first column, at strides around the limit of the predicate
+        cols = modTile + 1
+        for bpe in (2, 4):
+            for stride in (0xfffff000 // (cols * bpe) - 1, 0xfffff000 // (cols * bpe), 1 << 20, 5592406):
+                if stride * min(macroTile, cols) * bpe < 0xfffff000:
+                    assert distance * bpe * stride < 1 << 32
+
+
+@pytest.mark.parametrize("waves,n", _MOD_SHAPES)
 def test_modtile_guard_count_matches_slot_validity(waves, n):
     """One valid-row count per wave, in slot order, reproduces the validity of every row of every slot."""
     for valid in range(0, 16 * waves * n + 40):
