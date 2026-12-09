@@ -2351,8 +2351,8 @@ class LogicalScheduler:
                          gr_t_start, gr_t_end, gr_k_start, gr_k_end):
         """Return True if placing GR(mt_val) at flat slot conflicts.
 
-        GR(MT n+numLdsBufs) writes the same LDS buffer as MT n, so it conflicts
-        if a later LR(MT n), in flat execution order across all partitions,
+        GR(MT n+numLdsBufs) writes the same LDS buffer as MT n, so it conflicts if a
+        later LR(MT n) — in flat execution order across all partitions —
         still reads an overlapping tile/subIterK range from that buffer.
         """
         if self.config.kRingSlots(tensor):
@@ -3719,12 +3719,12 @@ class LogicalScheduler:
         """Sort key for deterministic GR ordering within a subIterK slot.
 
         Priority (most significant first):
-          0. Issued early     : GRs issued from the slot's start first
-          1. MT iteration     : earlier MT loads first (n+1 before n+2)
-          2. subIterK start   : lower min K first
-          3. Tensor           : A, B, SA, SB (hardcoded order)
-          4. Unroll id        : lower uid first
-          5. Tile id start    : lower tile range first
+          0. Issued early      - GRs issued from the slot's start first
+          1. MT iteration      — earlier MT loads first (n+1 before n+2)
+          2. subIterK start    — lower min K first
+          3. Tensor            — A, B, SA, SB (hardcoded order)
+          4. Unroll id         — lower uid first
+          5. Tile id start     — lower tile range first
         """
         return (not gr.issueEarly,
                 gr.mtIteration,
