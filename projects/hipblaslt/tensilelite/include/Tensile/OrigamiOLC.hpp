@@ -58,7 +58,7 @@ namespace TensileLite
      * Off unless HIPBLASLT_ORIGAMI_OLC=1. A prediction row's model is the one origami_nn_index
      * in its library directory maps the row's logic stem to (backend olc), loaded when the row
      * is deserialized, once per model file, and used only if its stamps match this build and
-     * its manifest diff accepts that library (libraryManifest, checkLibrary): kernels may be
+     * its manifest diff accepts that library (libraryManifest): kernels may be
      * removed, and added when their gated structural values were seen in training. Dtype
      * classes: "bf16" (A and B BFloat16), "tf32" (A/B/C/D Float with F32XdlMathOp XFloat32,
      * i.e. compute type f32_fast_xf32 / c_xf32_r), "fp8" (plain F8BS: A/B Float8 with Float8
@@ -112,18 +112,6 @@ namespace TensileLite
                             std::vector<origami::nn::olc::manifest_entry_t>& out,
                             std::string&                                       error);
 
-        /**
-         * The kernel-library part of loading the model at @p modelPath: the diff of libdir
-         * against the model's training manifest (the model exporter's library check reports the
-         * same).
-         * @return false with @p error set if the model or the library cannot be read.
-         */
-        TENSILELITEHOST_EXPORT bool checkLibrary(std::string const&                   libdir,
-                                                 std::string const&                   arch,
-                                                 std::string const&                   modelPath,
-                                                 origami::nn::olc::library_diff_t& diff,
-                                                 std::string&                         error);
-
         /// Per entry of a prediction row's solution list, the position of the first entry with
         /// the same solutionName.
         template <typename SolutionList>
@@ -145,13 +133,13 @@ namespace TensileLite
 
         /**
          * The caller's side of the re-rank in ProblemPredictionLibrary::findTopSolutions
-         * (origami::nn::olc::rerank_source_t). prepare() applies the row's own adjustment of
-         * the analytical order (@p adjust) before the re-rank sees it. A row config is a
-         * candidate if its solution passes the row's predicates (@p matches) and is the first of
-         * its name; its kernel fields are its sizeMapping's NumLoadsCoalesced. The predicate
-         * verdicts it takes are kept for the row's walk (verdict()).
+         * (origami::nn::olc::rerank_source_t). The row applies no adjustment of the analytical
+         * order of its own. A row config is a candidate if its solution passes the row's
+         * predicates (@p matches) and is the first of its name (@p nameIds, solutionNameIds of
+         * the row); its kernel fields are its sizeMapping's NumLoadsCoalesced. The predicate
+         * verdicts it takes are kept by row position for the row's walk (verdict()).
          */
-        template <typename MyProblem, typename MySolution, typename Matches, typename Adjust>
+        template <typename MyProblem, typename MySolution, typename Matches>
         class RerankSource final : public origami::nn::olc::rerank_source_t
         {
         public:
@@ -159,12 +147,10 @@ namespace TensileLite
 
             RerankSource(SolutionList const&               solutions,
                          std::vector<std::uint32_t> const& nameIds,
-                         Matches const&                    matches,
-                         Adjust const&                     adjust)
+                         Matches const&                    matches)
                 : m_solutions(solutions)
                 , m_nameIds(nameIds)
                 , m_matches(matches)
-                , m_adjust(adjust)
             {
             }
 
@@ -173,39 +159,25 @@ namespace TensileLite
             void activate(origami::problem_t const& origamiProblem)
             {
                 m_origamiProblem = &origamiProblem;
-                verdicts().clear();
+                verdicts().assign(m_solutions.size(), kNoVerdict);
                 accepted().clear();
                 acceptedNames().clear();
-            }
-
-            void prepare(std::vector<origami::prediction_result_t>& results) override
-            {
-                m_adjust(results);
-                m_prepared = true;
-            }
-
-            /// Whether prepare() ran, i.e. the results carry the row's adjustment.
-            bool prepared() const
-            {
-                return m_prepared;
             }
 
             bool candidate(origami::config_t const&              config,
                            origami::nn::olc::kernel_fields_t& fields) override
             {
-                if(config.index >= m_solutions.size())
+                // The row's name ids are set with its model (deserialization).
+                if(config.index >= m_solutions.size() || config.index >= m_nameIds.size())
                     return false;
-                auto const& solution = m_solutions[config.index].second;
-                const bool  passed   = m_matches(solution);
-                verdicts().emplace_back(solution.get(), passed);
+                auto const& solution     = m_solutions[config.index].second;
+                const bool  passed       = m_matches(solution);
+                verdicts()[config.index] = passed ? 1 : 0;
                 if(!passed)
                     return false;
-                // By the row's name ids when it has them (solutionNameIds), else by name.
-                const bool          byId = m_nameIds.size() == m_solutions.size();
-                const std::uint32_t name = byId ? m_nameIds[config.index] : 0;
-                for(std::size_t i = 0; i < accepted().size(); ++i)
-                    if(byId ? acceptedNames()[i] == name
-                            : accepted()[i]->solutionName == solution->solutionName)
+                const std::uint32_t name = m_nameIds[config.index];
+                for(const std::uint32_t taken : acceptedNames())
+                    if(taken == name)
                         return false;
                 accepted().push_back(solution.get());
                 acceptedNames().push_back(name);
@@ -277,21 +249,22 @@ namespace TensileLite
                                 ")"));
             }
 
-            /// 1 or 0 if candidate() took @p solution's predicate verdict, else -1.
-            int verdict(MySolution const* solution) const
+            /// 1 or 0 if candidate() took the predicate verdict of the row's solution at
+            /// @p index, else -1.
+            int verdict(std::size_t index) const
             {
-                if(m_origamiProblem == nullptr)
-                    return -1;
-                for(auto const& v : verdicts())
-                    if(v.first == solution)
-                        return v.second ? 1 : 0;
-                return -1;
+                if(m_origamiProblem == nullptr || index >= verdicts().size())
+                    return kNoVerdict;
+                return verdicts()[index];
             }
 
         private:
-            static std::vector<std::pair<MySolution const*, bool>>& verdicts()
+            static constexpr std::int8_t kNoVerdict = -1;
+
+            /// Per row position: kNoVerdict, or the predicate verdict candidate() took (0 or 1).
+            static std::vector<std::int8_t>& verdicts()
             {
-                thread_local std::vector<std::pair<MySolution const*, bool>> v;
+                thread_local std::vector<std::int8_t> v;
                 return v;
             }
             static std::vector<MySolution const*>& accepted()
@@ -308,9 +281,7 @@ namespace TensileLite
             SolutionList const&               m_solutions;
             std::vector<std::uint32_t> const& m_nameIds;
             Matches const&                    m_matches;
-            Adjust const&                     m_adjust;
             origami::problem_t const*         m_origamiProblem = nullptr;
-            bool                              m_prepared       = false;
         };
     } // namespace OrigamiOLC
 } // namespace TensileLite

@@ -46,6 +46,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <system_error>
 #include <thread>
 
 namespace TensileLite
@@ -252,11 +253,29 @@ namespace TensileLite
                 for(std::size_t f; (f = next.fetch_add(1)) < files.size();)
                     loadedOk[f] = loadOne((fs::path(libdir) / files[f]).string(), found[f]);
             };
-            std::vector<std::thread> pool;
-            for(std::size_t t = 1; t < threads; ++t)
-                pool.emplace_back(work);
+            // The helpers are joined on every exit from this scope. If one cannot be started,
+            // the files it would have taken are loaded by the threads that did start (this
+            // one included): they all pull from the same counter.
+            struct Joiner
+            {
+                std::vector<std::thread> threads;
+                ~Joiner()
+                {
+                    for(auto& t : threads)
+                        if(t.joinable())
+                            t.join();
+                }
+            } pool;
+            try
+            {
+                for(std::size_t t = 1; t < threads; ++t)
+                    pool.threads.emplace_back(work);
+            }
+            catch(std::system_error const&)
+            {
+            }
             work();
-            for(auto& t : pool)
+            for(auto& t : pool.threads)
                 t.join();
             std::vector<olc::library_kernel_t> kernels;
             for(std::size_t f = 0; f < files.size(); ++f)
@@ -274,24 +293,6 @@ namespace TensileLite
                 return false;
             }
             out = olc::canonical_manifest(kernels);
-            return true;
-        }
-
-        bool checkLibrary(std::string const&                   libdir,
-                          std::string const&                   arch,
-                          std::string const&                   modelPath,
-                          origami::nn::olc::library_diff_t& diff,
-                          std::string&                         error)
-        {
-            namespace olc = origami::nn::olc;
-            olc::status_t status;
-            auto         model = olc::ensemble_t::load_file(modelPath, status, error);
-            if(!model)
-                return false;
-            std::vector<olc::manifest_entry_t> library;
-            if(!libraryManifest(libdir, arch, model->head_string("dtype"), library, error))
-                return false;
-            diff = olc::diff_library(*model, library);
             return true;
         }
 

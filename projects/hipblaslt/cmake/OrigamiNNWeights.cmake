@@ -5,8 +5,9 @@
 # Correction .orr models) and one origami_nn_index next to the per-arch Tensile libraries so
 # ProblemPredictionLibrary can resolve models at deserialize.
 #
-# Models are downloaded into shared/origami/data/nn/<backend>/<arch>/ and are not tracked in
-# git. The copy runs at build time, so files fetched after configure are still picked up.
+# Models live in shared/origami/data/nn/<backend>/<arch>/: the TileWright ones are downloaded
+# there and are not tracked in git, the OLC ones are tracked. The copy runs at build time, so
+# files fetched after configure are still picked up.
 # SRC is a list of those directories, one per backend built.
 
 # Resolved at include time. Inside the function CMAKE_CURRENT_LIST_DIR names the caller's

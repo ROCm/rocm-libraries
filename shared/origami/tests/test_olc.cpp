@@ -316,6 +316,42 @@ TEST_CASE("OLC: malformed files are rejected", "[nn][olc]") {
     REQUIRE_FALSE(load(b, st, detail));
     REQUIRE(st == status_t::bad_file);
   }
+  SECTION("non-finite split threshold") {
+    auto b           = good;
+    const double bad = std::numeric_limits<double>::quiet_NaN();
+    std::memcpy(&b[first_node(b) + 8], &bad, 8);
+    reseal(b);
+    REQUIRE_FALSE(load(b, st, detail));
+    REQUIRE(st == status_t::bad_file);
+    REQUIRE(detail == "tree 0: bad node 0");
+  }
+  SECTION("non-finite leaf value") {
+    for (const double bad :
+         {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+      auto b = good;
+      std::uint32_t num_internal;
+      std::memcpy(&num_internal, &b[first_node(b) - 4], 4);
+      std::memcpy(&b[first_node(b) + std::size_t(num_internal) * 24], &bad, 8);
+      reseal(b);
+      REQUIRE_FALSE(load(b, st, detail));
+      REQUIRE(st == status_t::bad_file);
+      REQUIRE(detail == "tree 0: leaf value not finite");
+    }
+  }
+  SECTION("non-finite or unordered range bounds") {
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    // (offset of the bound in the entry after its name, value): min, max, then min > max.
+    for (const auto& [bound, bad] :
+         {std::pair<std::size_t, double>{0, nan}, {0, -inf}, {8, nan}, {8, inf}, {8, -1.0}}) {
+      auto b = good;
+      std::memcpy(&b[range_entry(b, "K") + 4 + 1 + bound], &bad, 8);
+      reseal(b);
+      REQUIRE_FALSE(load(b, st, detail));
+      REQUIRE(st == status_t::bad_file);
+      REQUIRE(detail == "RNGE entry K: bounds not finite or not ordered");
+    }
+  }
   SECTION("unknown section is skipped") {
     auto                      b     = good;
     std::vector<std::uint8_t> extra = {'X', 'T', 'R', 'A', 3, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3};

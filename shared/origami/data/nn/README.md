@@ -1,8 +1,8 @@
 # Origami NN weight data
 
 TWREC (tilewright) model weights and Origami Learned Correction (OLC) models live under this tree.
-Manifest YAML and weight sidecars are **not tracked in git**; an external fetch script will
-be added after the initial NN backend PRs land.
+The TWREC manifest YAML and weight sidecars are **not tracked in git**; an external fetch script
+will be added after the initial NN backend PRs land. The OLC models are tracked (see below).
 
 ## Layout
 
@@ -38,13 +38,18 @@ the backends' indexes into one `origami_nn_index`, and installs them with the li
 
 ```
 data/nn/olc/<arch>/
-  origami_nn_index                  # TensileLibrary_<BB|SS|F8F8>_..._<arch> -> model of its dtype class
-  origami_olc_<arch>_<dtype>.orr  # ORIOLC model per dtype class (bf16, tf32, fp8)
+  origami_nn_index                # TensileLibrary_<BB|HH|SS|F8F8>_..._<arch> -> model of its dtype class
+  origami_olc_<arch>_<dtype>.orr  # ORIOLC model per dtype class
 ```
 
-The models are tracked (2.1–2.5 MB each; `*.orr binary` in `shared/origami/.gitattributes`). An
-OLC model loads only through `origami::nn::load_olc_model`, which checks it against the build
-and the kernel library it serves.
+| Arch | Models (dtype class) |
+| --- | --- |
+| `gfx950` | `bf16`, `tf32`, `fp8` |
+| `gfx1250` | `bf16`, `fp8`, and `fp16` (experimental: the `bf16` trees, nothing was trained on FP16) |
+
+The six models are tracked (2.2–3.2 MB each, 16 MB together; `*.orr binary` in
+`shared/origami/.gitattributes`). An OLC model loads only through `origami::nn::load_olc_model`,
+which checks it against the build and the kernel library it serves.
 
 Each model is stamped with the Origami sources it was trained against, and a build whose sources
 differ refuses it. `origami-tests "[shipped]"` fails when that would happen and says whether to

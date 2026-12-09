@@ -419,8 +419,9 @@ struct model_parser {
     return true;
   }
 
-  // RNGE holds the training ranges of exactly M, N, K and batch, each once. A CU budget is not
-  // a range (the features see it), so a file with num_cus or any other entry is refused.
+  // RNGE holds the training ranges of exactly M, N, K and batch, each once, with finite bounds
+  // (min <= max). A CU budget is not a range (the features see it), so a file with num_cus or
+  // any other entry is refused.
   static bool check_ranges(const ensemble_t& m, std::string& detail) {
     static const char* const kNames[] = {"M", "N", "K", "batch"};
     bool seen[std::size(kNames)]      = {};
@@ -436,6 +437,10 @@ struct model_parser {
         return false;
       }
       s = true;
+      if (!std::isfinite(rg.min) || !std::isfinite(rg.max) || rg.min > rg.max) {
+        detail = "RNGE entry " + rg.name + ": bounds not finite or not ordered";
+        return false;
+      }
     }
     for (std::size_t i = 0; i < std::size(kNames); ++i) {
       if (!seen[i]) {
@@ -491,7 +496,7 @@ struct model_parser {
           return false;
         }
         if (nd.feature < 0 || nd.feature >= nf || !child_ok(nd.left) || !child_ok(nd.right) ||
-            missing > kMissingNaN) {
+            missing > kMissingNaN || std::isnan(nd.threshold)) {
           detail = "tree " + std::to_string(t) + ": bad node " + std::to_string(i);
           return false;
         }
@@ -521,6 +526,11 @@ struct model_parser {
       std::vector<double> leaf(static_cast<std::size_t>(L));
       for (auto& v : leaf) v = s.get<double>();
       if (!s.ok) return true;  // the caller reports the truncated section
+      // A score is a sum of leaf values, and the ranking orders the scores.
+      if (!std::all_of(leaf.begin(), leaf.end(), [](double v) { return std::isfinite(v); })) {
+        detail = "tree " + std::to_string(t) + ": leaf value not finite";
+        return false;
+      }
 
       // Breadth-first layout with siblings adjacent. A file child code c >= 0 is internal
       // node c and c < 0 is leaf ~c; the slot vectors map them to new absolute indices.

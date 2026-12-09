@@ -296,19 +296,18 @@ namespace TensileLite
             };
 
 #if ORIGAMI_ENABLE_OLC
-            // The row applies no adjustment of Origami's order of its own.
-            auto keepOrder = [](std::vector<origami::prediction_result_t>&) {};
-
             // OLC's re-rank: it re-orders Origami's order and takes the predicate
             // verdicts of the configs it offers.
-            OrigamiOLC::RerankSource<MyProblem, MySolution, decltype(matches), decltype(keepOrder)>
-                rerankSource(solution_list, solution_name_ids, matches, keepOrder);
+            OrigamiOLC::RerankSource<MyProblem, MySolution, decltype(matches)> rerankSource(
+                solution_list, solution_name_ids, matches);
 
 #endif
 
-            auto considerSolution = [&](std::shared_ptr<MySolution> const& solution) {
+            // The solution at @p index of solution_list (index < solution_list.size()).
+            auto considerSolution = [&](std::size_t index) {
+                auto const& solution = solution_list[index].second;
 #if ORIGAMI_ENABLE_OLC
-                const int  known = rerankSource.verdict(solution.get());
+                const int  known = rerankSource.verdict(index);
                 const bool match = known < 0 ? matches(solution) : known == 1;
 #else
                 const bool match = matches(solution);
@@ -414,7 +413,7 @@ namespace TensileLite
                         continue;
                     }
 #endif
-                    considerSolution(solution_list[r.config.index].second);
+                    considerSolution(r.config.index);
                     if(rv.size() == static_cast<std::size_t>(numSolutions))
                     {
                         break;
@@ -441,7 +440,7 @@ namespace TensileLite
                         {
                             continue;
                         }
-                        considerSolution(solution_list[r.config.index].second);
+                        considerSolution(r.config.index);
                         if(rv.size() == static_cast<std::size_t>(numSolutions))
                         {
                             break;

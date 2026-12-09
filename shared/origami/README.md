@@ -402,9 +402,9 @@ The feature extractor itself (`src/nn/features/gemm_olc.cpp`, outside the stamp)
 When `"[shipped]"` says the sources changed but the features are bit-identical, re-stamp and commit the models with the source change (from the repository root):
 
 ```bash
-./build/tests/origami-tests "[olc]"       # the parity tests pass
+./build/tests/origami-tests "[olc]~[shipped]"    # the parity tests pass
 python3 shared/origami/tools/origami_olc_restamp.py --tests ./build/tests/origami-tests
-./build/tests/origami-tests "[shipped]"     # passes now
+./build/tests/origami-tests "[shipped]"          # passes now
 git add shared/origami/data/nn/olc
 ```
 

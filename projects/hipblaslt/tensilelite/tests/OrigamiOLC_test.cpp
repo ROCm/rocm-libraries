@@ -13,8 +13,8 @@
 #include <Tensile/hip/HipHardware.hpp>
 #include <origami/gemm_intermediates.hpp>
 #include <origami/hardware.hpp>
-#include <origami/nn/olc/load_validate.hpp>
 #include <origami/nn/nn.hpp>
+#include <origami/nn/olc/loaded_model.hpp>
 
 #include <gtest/gtest.h>
 
@@ -330,12 +330,9 @@ TEST(OrigamiOLCLibrary, ShippedModelsAcceptBuiltLibrary)
                    "shared/origami/README.md, \"Shipped OLC models\") or drop the "
                    "kernels from the PredictionMatching rows.";
 
-            auto corrector = olc::corrector_t::create(std::move(m),
-                                                 olc::deployment_t{arch, dtype, &library},
-                                                 olc::build_identity(),
-                                                 status,
-                                                 detail);
-            EXPECT_TRUE(corrector != nullptr)
+            const auto handle = origami::nn::load_olc_model(
+                model.string(), olc::deployment_t{arch, dtype, &library}, &status, &detail);
+            EXPECT_TRUE(handle >= 0)
                 << "refused (" << olc::to_string(status) << "): " << detail
                 << " (origami-tests \"[shipped]\" says how to fix a stamp mismatch)";
             const double ms
