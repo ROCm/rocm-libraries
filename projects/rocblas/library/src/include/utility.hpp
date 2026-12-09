@@ -826,6 +826,10 @@ bool rocblas_internal_is_strict_target(int device);
 // for internal use during testing, whether to skip actual kernel launch
 ROCBLAS_INTERNAL_EXPORT bool rocblas_internal_tensile_debug_skip_launch();
 
+// for internal use during testing, whether Tensile is unavailable for the current device
+// because it is built without Tensile or ROCBLAS_TENSILE_ARCH_SKIPLIST excludes its arch
+ROCBLAS_INTERNAL_EXPORT bool rocblas_internal_tensile_arch_skipped_for_device();
+
 template <typename T>
 struct rocblas_internal_val_ptr
 {

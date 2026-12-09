@@ -428,11 +428,12 @@ inline void testing_kernel_select_gemv(const Arguments& arg)
 }
 
 // With hipBLASLt off, Tensile runs the GEMM and its kernel name is reported.
+// Skipped where Tensile is unavailable, e.g. archs in ROCBLAS_TENSILE_ARCH_SKIPLIST.
 inline void testing_kernel_select_tensile(const Arguments& arg)
 {
-#ifndef BUILD_WITH_TENSILE
-    GTEST_SKIP() << "Tensile is not built in";
-#else
+    if(!rocblas_client_tensile_available())
+        GTEST_SKIP() << "Tensile is not built in or skips this GPU architecture";
+
     using namespace kernel_select;
     gemm_data<float> g(arg, c_dim, c_dim, c_dim);
 
@@ -445,15 +446,14 @@ inline void testing_kernel_select_tensile(const Arguments& arg)
     ASSERT_EQ(t.lines.size(), size_t(1)) << t.text;
     EXPECT_TRUE(contains(t.lines[0], "# source=tensile kernel=Cijk_")) << t.lines[0];
     EXPECT_TRUE(contains(t.lines[0], " fallback_from=none ")) << t.lines[0];
-#endif
 }
 
 // check_solution_index validates a solution without launching it, so nothing is logged.
 inline void testing_kernel_select_check_only(const Arguments& arg)
 {
-#ifndef BUILD_WITH_TENSILE
-    GTEST_SKIP() << "Tensile is not built in";
-#else
+    if(!rocblas_client_tensile_available())
+        GTEST_SKIP() << "Tensile is not built in or skips this GPU architecture";
+
     using namespace kernel_select;
     gemm_data<float> g(arg, c_dim, c_dim, c_dim);
 
@@ -467,5 +467,4 @@ inline void testing_kernel_select_check_only(const Arguments& arg)
     });
 
     EXPECT_TRUE(t.lines.empty()) << t.text;
-#endif
 }

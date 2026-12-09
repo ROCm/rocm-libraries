@@ -2135,6 +2135,23 @@ ROCBLAS_INTERNAL_EXPORT std::atomic_bool& rocblas_internal_tensile_is_initialize
 }
 
 /***********************************************************************************
+ * Whether ROCBLAS_TENSILE_ARCH_SKIPLIST excludes the current device (for testing) *
+ ***********************************************************************************/
+ROCBLAS_INTERNAL_EXPORT bool rocblas_internal_tensile_arch_skipped_for_device()
+{
+#ifdef BUILD_WITH_TENSILE
+    int deviceId;
+    PRINT_IF_HIP_ERROR(hipGetDevice(&deviceId));
+    const std::string processor = rocblas_internal_get_arch_name(deviceId);
+    return rocblas_internal_tensile_arch_skipped(processor)
+           || (rocblas_internal_is_strict_target(deviceId)
+               && rocblas_internal_tensile_arch_skipped(processor + "-strict"));
+#else
+    return true;
+#endif
+}
+
+/***********************************************************************************
  * Whether rocblas_initialize() is invoked to load all tensile kernels at startup  *
  ***********************************************************************************/
 std::atomic_bool& rocblas_initialize_called()
