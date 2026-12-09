@@ -1630,6 +1630,64 @@ TEST(TestFlydslSdpaHeadPad, ServesAHeadMajorPackedGraph)
         EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
         EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
     }
+    {
+        SCOPED_TRACE("Sq == 1 valid token-major B=2");
+        auto spec = rebaseSpec(4, false);
+        spec.seqLenQ = 1;
+        spec.packedSeqLensQ = {1, 1};
+        spec.seqLensQ = {1, 1};
+        spec.layout = SdpaLayout::BSHD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 valid head-major B=2");
+        auto spec = rebaseSpec(4, false);
+        spec.seqLenQ = 1;
+        spec.packedSeqLensQ = {1, 1};
+        spec.seqLensQ = {1, 1};
+        spec.layout = SdpaLayout::BHSD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 single-batch head-major B=1");
+        auto spec = rebaseSpec(4, false);
+        spec.batch = 1;
+        spec.seqLenQ = 1;
+        spec.packedSeqLensQ = {1};
+        spec.packedSeqLensKv = {61};
+        spec.seqLensQ = {1};
+        spec.seqLensKv = {50};
+        spec.layout = SdpaLayout::BHSD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 overlapping token-major O B=2");
+        auto spec = rebaseSpec(4, false);
+        spec.seqLenQ = 1;
+        spec.packedSeqLensQ = {1, 1};
+        spec.seqLensQ = {1, 1};
+        spec.layout = SdpaLayout::BSHD;
+        spec.outputHeadStride = 61;
+        spec.outputSequenceStride = 122;
+        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_O_UID] = 122;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
 }
 
 // ---------------------------------------------------------------------------

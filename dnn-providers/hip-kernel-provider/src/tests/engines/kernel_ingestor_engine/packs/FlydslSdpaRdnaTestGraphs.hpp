@@ -238,6 +238,8 @@ struct SdpaGraphSpec
     std::optional<int64_t> outputBatchStride;
     /// O's sequence stride, when it should not be the layout's (e.g. a padded row pitch).
     std::optional<int64_t> outputSequenceStride;
+    /// O's head stride, when it should not be the layout's.
+    std::optional<int64_t> outputHeadStride;
     /// The LSE's batch stride, when it should not be the layout's.
     std::optional<int64_t> statsBatchStride;
     /// Packed, with the LSE in the head-major (H, T) layout (statsSequenceMajor false): the
@@ -1307,6 +1309,10 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     {
         oStrides[2] = *spec.outputSequenceStride;
     }
+    if(spec.outputHeadStride.has_value())
+    {
+        oStrides[1] = *spec.outputHeadStride;
+    }
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
@@ -2081,6 +2087,30 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
     add("LseHeadSeqOverlap", [](SdpaGraphSpec& s) {
         s.statsSequenceMajor = false;
         s.statsHeadStride = 1;
+    });
+    // At Sq == 1 with B > 1, forward packed operands and LSE step batches by sequenceStride, so
+    // an overlapping sequence or head stride must still decline.
+    add("OverlappingOutputSequenceStrideAtSingleQueryToken", [](SdpaGraphSpec& s) {
+        s.seqLenQ = 1;
+        s.packedSeqLensQ.assign(static_cast<size_t>(s.batch), 1);
+        s.outputHeadStride = s.headDim;
+        s.outputSequenceStride = s.headDim * 2;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_O_UID] = s.headDim * 2;
+    });
+    add("PartialHeadMajorOutputOverlapAtSingleQueryToken", [](SdpaGraphSpec& s) {
+        s.seqLenQ = 1;
+        s.packedSeqLensQ.assign(static_cast<size_t>(s.batch), 1);
+        s.layout = SdpaLayout::BHSD;
+        s.outputHeadStride = s.headDim + s.headDim / 2;
+        s.outputSequenceStride = s.headDim;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_O_UID] = s.headDim;
+    });
+    add("LseTokenStrideOverlapAtSingleQueryToken", [](SdpaGraphSpec& s) {
+        s.seqLenQ = 1;
+        s.packedSeqLensQ.assign(static_cast<size_t>(s.batch), 1);
+        s.statsSequenceMajor = true;
+        s.statsSequenceStride = 2;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_STATS_UID] = 2;
     });
     // The tables.
     add("Int64Offsets", [](SdpaGraphSpec& s) { s.raggedOffsetDataType = DataType::INT64; });

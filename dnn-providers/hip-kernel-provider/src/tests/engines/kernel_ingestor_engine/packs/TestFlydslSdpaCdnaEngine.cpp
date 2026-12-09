@@ -918,6 +918,31 @@ TEST(TestFlydslSdpaCdnaPackedGraph, ServesHeadMajorPackedOperands)
     overlapping.querySequenceStride = 8;
     overlapping.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
     EXPECT_FALSE(cdnaGraphMatch(overlapping).has_value());
+    {
+        SCOPED_TRACE("Sq == 1 valid token-major B=2");
+        auto tokenMajorSingle = cdnaPackedSpec();
+        tokenMajorSingle.seqLenQ = 1;
+        tokenMajorSingle.packedSeqLensQ = {1, 1};
+        tokenMajorSingle.layout = SdpaLayout::BSHD;
+        EXPECT_TRUE(cdnaGraphMatch(tokenMajorSingle).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 valid head-major B=2");
+        auto headMajorSingle = cdnaPackedSpec();
+        headMajorSingle.seqLenQ = 1;
+        headMajorSingle.packedSeqLensQ = {1, 1};
+        headMajorSingle.layout = SdpaLayout::BHSD;
+        EXPECT_TRUE(cdnaGraphMatch(headMajorSingle).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 single-batch head-major B=1");
+        auto singleBatch = cdnaPackedSpec();
+        singleBatch.batch = 1;
+        singleBatch.seqLenQ = 1;
+        setPacked(singleBatch, {1}, {200});
+        singleBatch.layout = SdpaLayout::BHSD;
+        EXPECT_TRUE(cdnaGraphMatch(singleBatch).has_value());
+    }
 }
 
 class TestFlydslSdpaCdnaGraphDeclines : public ::testing::TestWithParam<CdnaCase>
