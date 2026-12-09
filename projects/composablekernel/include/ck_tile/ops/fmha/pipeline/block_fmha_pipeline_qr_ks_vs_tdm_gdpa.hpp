@@ -556,10 +556,16 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     // means), so the variance is above 0 and keeps its accuracy on rows whose values are large
     // and differ little: nothing is the difference of two nearly equal sums, as
     // E[x^2] - E[x]^2 is.
-    // A team past the heads has head 0's values (its d_team is 0) and passes in a css of 0.
-    template <typename Sum>
-    CK_TILE_DEVICE static void
-    ExchangeRowMoments(char* arena, index_t team, Sum& mean, Sum& css, float inv_heads)
+    // A team past the heads (the workgroup's heads are its first teams', 1 / inv_heads of
+    // them) is left out: its d_team counts as 0 and its slots hold 0 (HeadlessTeam).
+    // (The default call's copy: every team has a head.)
+    template <bool kDefaultCall, typename Sum>
+    CK_TILE_DEVICE static void ExchangeRowMoments(bool_constant<kDefaultCall>,
+                                                  char* arena,
+                                                  index_t team,
+                                                  Sum& mean,
+                                                  Sum& css,
+                                                  float inv_heads)
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
         static_assert(Layout::kNormSums >= 2 && kTeams == 3);
@@ -588,10 +594,25 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             mean           = d0;
             d0             = own;
         }
+        // (the other two teams' d_team: 0 of a team past the heads. d0 is team `first`'s, or
+        // of a team but team 0 its own, which has a head as it is here)
+        [[maybe_unused]] float first_counts  = 1.f;
+        [[maybe_unused]] float second_counts = 1.f;
+        if constexpr(!kDefaultCall)
+        {
+            const index_t heads = inv_heads > 0.75f ? 1 : (inv_heads > 0.4f ? 2 : 3);
+            first_counts        = team != 0 || first < heads ? 1.f : 0.f;
+            second_counts       = second < heads ? 1.f : 0.f;
+        }
         tile_elementwise_inout(
             [&](auto& m, auto& a, auto& b, auto& c, const auto& ca, const auto& cb) {
                 a -= m;
                 b -= m;
+                if constexpr(!kDefaultCall)
+                {
+                    a *= first_counts;
+                    b *= second_counts;
+                }
                 const auto d = a + b;
                 m += d * inv_heads;
                 c += ca + cb + (a * a + b * b - d * d * inv_heads) * static_cast<float>(kN1);
@@ -602,6 +623,23 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             css,
             first_css,
             second_css);
+    }
+
+    // A team past its workgroup's heads has no work: it leaves 0 in its slots of the norms'
+    // buffers, once (no other team writes them), and from then on only meets the other teams
+    // at their barriers (HeadlessExchange at each norm's exchange).
+    template <typename OAccTile>
+    CK_TILE_DEVICE static void HeadlessTeam(const OAccTile& o_acc, char* arena, index_t team)
+    {
+        auto zero = block_tile_reduce<float>(
+            o_acc, sequence<1>{}, [](auto e0, auto e1) { return e0 + e1; }, 0.f);
+        clear_tile(zero);
+        auto mean_slot = RowSumSlot(arena, 0, 0, team, zero);
+        auto css_slot  = RowSumSlot(arena, 0, 1, team, zero);
+        auto sum_slot  = RowSumSlot(arena, 1, 0, team, zero);
+        store_tile(mean_slot, zero);
+        store_tile(css_slot, zero);
+        store_tile(sum_slot, zero);
     }
 
     // A cluster of workgroups on a query tile's heads (QrTdmGdpaRunArgs::clustered): the
@@ -683,6 +721,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         buffer_store_fence(0);
         cluster_barrier();
         block_sync_lds<0>();
+    }
+    // a norm's exchange of a team without a head: the teams' barrier, and the cluster's
+    CK_TILE_DEVICE static void HeadlessExchange(bool clustered)
+    {
+        block_sync_lds<0>();
+        if(clustered)
+            ClusterSync();
     }
     // (the heads of workgroup i_group)
     CK_TILE_DEVICE static float ClusterGroupHeads(const ClusterSlots& c, index_t i_group)
@@ -1234,8 +1279,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
 
     // A head a team, kLayerNorm: this wave's rows of the next Q in LDS become LayerNorm(Q) over
     // the row's every head, rounded to Q's type (the QK gemm and the Q residual read them).
-    template <typename OAccTile, typename QLdsView>
-    CK_TILE_DEVICE static void FusedLayerNorm(const OAccTile& o_acc,
+    template <bool kDefaultCall, typename OAccTile, typename QLdsView>
+    CK_TILE_DEVICE static void FusedLayerNorm(bool_constant<kDefaultCall>,
+                                              const OAccTile& o_acc,
                                               QLdsView& q_lds_view,
                                               char* arena,
                                               index_t team,
@@ -1299,7 +1345,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         // (a team past the heads adds nothing)
         if(!norm.head_counts)
             clear_tile(sum_sq);
-        ExchangeRowMoments(arena, team, sum, sum_sq, norm.inv_heads);
+        ExchangeRowMoments(bool_constant<kDefaultCall>{}, arena, team, sum, sum_sq, norm.inv_heads);
         if(norm.clustered)
             ClusterExchangeMoments(arena, team, row0, sum, sum_sq);
         const float eps   = norm.layernorm_eps;
@@ -1504,8 +1550,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     // the layer norm over the row's every head (kLayerNorm; in registers, Q stays as it is in
     // LDS), and starts the tile at Q' * start (see SwapQO); q_tile, the QK gemm's
     // registers, is Q' too.
-    template <typename OAccTile, typename QTile>
-    CK_TILE_DEVICE static void BeginOverQ(OAccTile& o_acc,
+    template <bool kDefaultCall, typename OAccTile, typename QTile>
+    CK_TILE_DEVICE static void BeginOverQ(bool_constant<kDefaultCall>,
+                                          OAccTile& o_acc,
                                           QTile& q_tile,
                                           QDataType* x,
                                           char* arena,
@@ -1582,7 +1629,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         }
         if(!norm.head_counts)
             clear_tile(sum_sq);
-        ExchangeRowMoments(arena, team, sum, sum_sq, norm.inv_heads);
+        ExchangeRowMoments(bool_constant<kDefaultCall>{}, arena, team, sum, sum_sq, norm.inv_heads);
         if(norm.clustered)
             ClusterExchangeMoments(arena, team, row0, sum, sum_sq);
         const float eps   = norm.layernorm_eps;
@@ -2531,6 +2578,37 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             v_buf0    = reinterpret_cast<VDataType*>(v_res);
         };
 
+        // A head a team, the general copy: a team past the workgroup's heads (fewer heads than
+        // teams, or a cluster's last workgroup) transfers and computes nothing. It keeps the
+        // other teams' barriers, in their order: the prologue's, a streaming trip's, each
+        // norm's exchange (the first tile's layer norm, then every tile's RMS norm and the
+        // next tile's layer norm).
+        if constexpr(kHeadTeams && !default_call)
+        {
+            if(!norm.head_counts)
+            {
+                const bool clustered = norm.clustered;
+                HeadlessTeam(o_acc, arena, team);
+                s_wait_tensorcnt_barrier<0>();
+                if constexpr(!stream && kPrescaleKV)
+                    block_sync_lds<0>();
+                HeadlessExchange(clustered);
+                for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
+                {
+                    if constexpr(stream)
+                    {
+                        const KRange kr = k_range(i_q);
+                        for(index_t t = kr.lo; t < kr.hi; ++t)
+                            block_sync_lds<0>();
+                    }
+                    HeadlessExchange(clustered);
+                    if(i_q + 1 < num_q_tiles)
+                        HeadlessExchange(clustered);
+                }
+                return;
+            }
+        }
+
         if constexpr(kHeadTeams)
         {
             // A head a team: every team walks the workgroup's query tiles, on its head, and
@@ -2556,7 +2634,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             // (each norm has its buffer of row sums: ExchangeRowSums)
             const auto begin_tile = [&](index_t i_q) {
                 encode_q(reinterpret_cast<QDataType*>(q_region), i_q);
-                FusedLayerNorm(o_acc, q_lds_view, arena, team, i_q * kM0, tile_norm());
+                FusedLayerNorm(bool_constant<default_call>{},
+                               o_acc,
+                               q_lds_view,
+                               arena,
+                               team,
+                               i_q * kM0,
+                               tile_norm());
                 q_tile = load_tile(q_lds_read_window);
                 s_wait_dscnt<0>();
             };
@@ -2655,7 +2739,15 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                     issue_k(k_slot(0));
                     s_wait_tensorcnt_barrier<0>();
                     encode_q(x_region(0), 0);
-                    BeginOverQ(o_acc, q_tile, x_region(0), arena, team, 0, o_factor, tile_norm());
+                    BeginOverQ(bool_constant<default_call>{},
+                               o_acc,
+                               q_tile,
+                               x_region(0),
+                               arena,
+                               team,
+                               0,
+                               o_factor,
+                               tile_norm());
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
                         if constexpr(!default_call)
@@ -2711,7 +2803,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                         {
                             s_wait_tensorcnt<0>(); // this wave's next Q rows
                             encode_q(x_region(i_q + 1), i_q + 1);
-                            BeginOverQ(o_acc,
+                            BeginOverQ(bool_constant<default_call>{},
+                                       o_acc,
                                        q_tile,
                                        x_region(i_q + 1),
                                        arena,
