@@ -37,6 +37,7 @@ from geko.config_generator.constants import (
     CONFIG_DEFAULTS_BY_ARCH,
     ENV_UPDATABLE_KEYS,
     HARDWARE_MAP,
+    MAX_ROTATING_BUFFER_MB,
     MAX_NUM_KERNELS_PER_CONFIG,
     REQUIRED_CONFIG_FIELDS,
     VALID_BACKENDS,
@@ -443,6 +444,23 @@ def _validate_gsu_and_data_init(config: Dict[str, Any]) -> None:
             )
 
 
+def _validate_rotating_buffer(config: Dict[str, Any]) -> None:
+    """Reject a ROTATING_BUFFER that is not an integer number of MB the client can handle.
+
+    Raises:
+        ValueError: If the value is not None or an integer in [0, MAX_ROTATING_BUFFER_MB].
+    """
+    value = config["ROTATING_BUFFER"]
+    if value is None:
+        return
+    is_int = isinstance(value, int) and not isinstance(value, bool)
+    if not is_int or not 0 <= value <= MAX_ROTATING_BUFFER_MB:
+        raise ValueError(
+            f"ROTATING_BUFFER must be an integer number of MB in [0, {MAX_ROTATING_BUFFER_MB}], "
+            f"got {value!r}"
+        )
+
+
 def apply_input_config_defaults(config: Dict[str, Any]) -> None:
     """Apply per-ARCH defaults, hardware fields, search-space resolution, and kernel-cap rules.
 
@@ -453,6 +471,7 @@ def apply_input_config_defaults(config: Dict[str, Any]) -> None:
     for key, default in CONFIG_DEFAULTS_BY_ARCH[config["ARCH"]].items():
         config.setdefault(key, default)
     _validate_gsu_and_data_init(config)
+    _validate_rotating_buffer(config)
 
     _apply_arch_hardware_defaults(config)
 

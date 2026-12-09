@@ -17,6 +17,7 @@ import numpy as np
 from geko.config_generator.constants import *
 from geko.config_generator.mi_designer import MIDesign
 from geko.config_generator.shared_utils import ConfigEntry
+from geko.constants import DTYPE_BYTES
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # Ductile draws group_0 entry i with probability proportional to
@@ -195,33 +196,52 @@ class ConfigSectionGenerator:
         """Generate LibraryLogic section from ``ARCH`` (``HARDWARE_MAP``)."""
         return dict(HARDWARE_MAP[self.config["ARCH"]]["LibraryLogic"])
 
+    def _tensor_set_bytes(self, size: Sequence[int]) -> int:
+        """Upper bound on the bytes one rotating copy of a problem's tensors takes.
+
+        size is (M, N, batch, K) with K already padded to the MX block. Counts A, B, C, D, the
+        MX scales (1 byte each, also bounding the 2D A scale) and the per-row vectors.
+        """
+        m, n, batch, k = size
+        a_bytes = DTYPE_BYTES[self._gt.a_type]
+        b_bytes = DTYPE_BYTES[self._gt.b_type]
+        c_bytes = DTYPE_BYTES[self._gt.c_type]
+        total = batch * (m * k * a_bytes + n * k * b_bytes + 2 * m * n * c_bytes)
+        if not self._is_mx():
+            return total
+        k_blocks = -(-k // self._mx_block())
+        scale_bytes = batch * (m + n) * k_blocks
+        # scaleAlphaVec and bias, at most 4 bytes per row each.
+        return total + scale_bytes + m * 4 * 2
+
+    def _padded_k(self, k: int) -> int:
+        """K rounded up to the MX block, or K itself when the problem is not block scaled."""
+        mx_block = self._mx_block()
+        if not mx_block:
+            return k
+        return -(-k // mx_block) * mx_block
+
+    def _rotating_buffer_mb(self, sizes: Sequence[Sequence[int]]) -> int:
+        """Rotating buffer in MB for a size group, see the ROTATING_BUFFER config key."""
+        override = self.config.get("ROTATING_BUFFER")
+        if override is not None:
+            return override
+        if self.config.get("search_space") != "subtile":
+            return DEFAULT_ROTATING_BUFFER_MB
+        largest = max(self._tensor_set_bytes((m, n, b, self._padded_k(k))) for m, n, b, k in sizes)
+        return DEFAULT_ROTATING_BUFFER_MB if largest <= DEFAULT_ROTATING_BUFFER_MB * 1024 * 1024 else 0
+
     def _build_global_params_base(self) -> Dict[str, Any]:
         """Build the size-agnostic portion of GlobalParameters.
 
-        EnqueuesPerSync and NumWarmups are placeholders here; actual values
-        are set per-size in build_config().  They must appear in this dict
+        EnqueuesPerSync, NumWarmups and RotatingBufferSize are placeholders here; actual
+        values are set per-size in build_config().  They must appear in this dict
         so emitted YAML keeps stable key ordering before per-size overrides.
         """
         is_i8 = self._gt.data_type == 'I8'
-        # TODO(subtile-rotating-buffer): Disable the rotating buffer whenever
-        # subtile is involved (search_space == "subtile"; matches
-        # tensilelite's reference subtile configs subtile_bf16.yaml /
-        # subtile_mxfp4.yaml).  The default 1 GiB
-        # rotating buffer is smaller than a single tensor set in our subtile
-        # MT sweeps (e.g. BF16 (32768, 192, 1, 65536) -> A alone is ~4 GiB).
-        # In that case every unit in m_rotatingInfo gets rotatingNum=1 inside
-        # createRotatingMemory (Rotating.cpp), so m_size == m_largestUnitSize
-        # and (m_size - m_largestUnitSize) == 0.  When a smaller per-problem
-        # rotatingSize then asks for >0 rotations in prepareRotatingGPUOutput
-        # (DataInitialization.cpp), the client aborts with
-        #   ``terminate called after throwing an instance of 'std::runtime_error'
-        #    what():  Insufficient rotating buffer size.``
-        # Remove this special-case once TensileLite clamps the per-problem
-        # rotatingNum to (m_size - m_largestUnitSize) / rotatingSize instead
-        # of ceil(m_rotatingBuffer / rotatingSize) - 1, or once it sizes the
-        # rotating buffer using per-problem tensor bytes rather than the
-        # global maxElements across the whole benchmark set.
-        rotating_buffer_size = 0 if self.config.get("search_space") == "subtile" else 1024
+        # TODO(subtile-rotating-buffer): subtile keeps 0 when the largest tensor set of a size
+        # group exceeds the buffer, because older TensileLite clients abort with "Insufficient
+        # rotating buffer size." there. Drop the check once those clients are no longer in use.
         params = {
             'MinimumRequiredVersion': '5.0.0',
             'SleepPercent': 0,
@@ -248,7 +268,7 @@ class ConfigSectionGenerator:
             'SkipSlowSolutionRatio': 0.0,
             '#PrintSolutionRejectionReason': True,
             'KeepBuildTmp': False,
-            'RotatingBufferSize': rotating_buffer_size,
+            'RotatingBufferSize': DEFAULT_ROTATING_BUFFER_MB,
             'UseEffLike': False,
         }
         if self._is_mx():
@@ -505,12 +525,11 @@ class ConfigSectionGenerator:
 
         global_params = dict(self._global_params_base)
         self._apply_enqueue_and_warmup_params(global_params, sizes, backend)
+        global_params['RotatingBufferSize'] = self._rotating_buffer_mb(sizes)
 
         problem_sizes = []
-        mx_block = self._mx_block()
         for M, N, batch, K in sizes:
-            if mx_block:
-                K = ((K + mx_block - 1) // mx_block) * mx_block
+            K = self._padded_k(K)
             problem_sizes.append({"Exact": f'[ {M}, {N}, {batch}, {K} ]'})
 
         benchmark_final = [{"ProblemSizes": problem_sizes}]

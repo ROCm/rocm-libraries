@@ -73,6 +73,7 @@ def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     assert overrides["LIBRARY_TYPE"] == "OOB"
     assert overrides["GSU_PER_MI"] is False
     assert overrides["DATA_INIT"] is None
+    assert overrides["ROTATING_BUFFER"] is None
 
 
 def test_list_yaml_forwards_tuning_shape_keys(tmp_path: Path) -> None:

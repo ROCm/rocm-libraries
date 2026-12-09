@@ -571,6 +571,9 @@ _CONFIG_OPTIONAL_COMMON = {
     # {"DataInitTypeD": 2} to initialise buffers like a hand-written Tensile config.
     # Keys must be Tensile DataInitType* names or DataInitSeed; values are integers.
     "DATA_INIT": None,
+    # TensileLite rotating buffer in MB. None is automatic: DEFAULT_ROTATING_BUFFER_MB, but 0 for
+    # subtile when a size's tensors do not fit. An integer overrides it and 0 disables it.
+    "ROTATING_BUFFER": None,
     "CLUSTER": 0,
     "DUCTILE_VALIDATION_PROFILE": 1,
 }
@@ -598,9 +601,14 @@ LIST_FORWARDED_KEYS = (
     "EPILOGUES",
     "GSU_PER_MI",
     "DATA_INIT",
+    "ROTATING_BUFFER",
     "CLUSTER",
     "DUCTILE_VALIDATION_PROFILE",
 )
+
+DEFAULT_ROTATING_BUFFER_MB = 1024
+# The client multiplies the MB value by 1024 * 1024 in int32, so 2048 MB overflows.
+MAX_ROTATING_BUFFER_MB = 2047
 
 _CMS_DEFAULTS_GFX950 = {"CMS": True, "CMS_PRIORITY": False}
 _CMS_DEFAULTS_GFX942_FAMILY = {"CMS": False, "CMS_PRIORITY": False, "StreamK": False}
