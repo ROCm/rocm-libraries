@@ -12995,6 +12995,25 @@ class KernelWriterAssembly(KernelWriter):
     else:
       return vgpr("ValuC+%u"%idx, sz)
 
+  @staticmethod
+  def _emitF32XWmmaPartMajor(tileWmmas: List[List[MFMAInstruction]]) -> Module:
+    """Emit the F32X emulation WMMAs of several tiles part by part.
+
+    tileWmmas[t] holds the WMMAs of tile t in their accumulation order. Part p of
+    every tile is emitted before part p + 1 of any tile, so each accumulator still
+    sees its parts in the same order while two consecutive WMMAs always write
+    different accumulators, also across mfmaIter calls (the last WMMA of a call
+    belongs to the last tile and the first one of the next call to the first).
+    """
+    assert len(tileWmmas) > 1, "part-major order needs at least two accumulators"
+    numParts = len(tileWmmas[0])
+    assert all(len(w) == numParts for w in tileWmmas)
+    module = Module("F32X part-major WMMAs")
+    for part in range(numParts):
+      for wmmas in tileWmmas:
+        module.add(wmmas[part])
+    return module
+
   ##############################################################################
   # MFMA Iteration
   ##############################################################################
@@ -13705,6 +13724,16 @@ class KernelWriterAssembly(KernelWriter):
         idxOuter_stop = kernel["MIWaveTile"][outer] - (1-idxHalfO)* outerBy2
         idxInner_stop = kernel["MIWaveTile"][inner] - (1-idxHalfI)* innerBy2
 
+      # F32X emulation issues several WMMAs per tile that all accumulate into the
+      # tile's accumulator. With more than one tile in this call, collect them per
+      # tile and emit them part by part (see _emitF32XWmmaPartMajor) so that
+      # consecutive WMMAs never write the same accumulator.
+      numTilesThisCall = (idxOuter_stop - idxOuter_start) * (idxInner_stop - idxInner_start)
+      f32xPartMajor = is_wmma_v3 and kernel["UseF32XEmulation"] and numTilesThisCall > 1 \
+                      and not kernel["ProblemType"]["DataType"].isComplex() \
+                      and not kernel["ProblemType"]["Sparse"]
+      f32xTileWmmas: List[List[MFMAInstruction]] = []
+
       for idxOuter in range(idxOuter_start, idxOuter_stop):
         for idxInner in range(idxInner_start, idxInner_stop):
           idx0 = idxInner
@@ -13914,28 +13943,33 @@ class KernelWriterAssembly(KernelWriter):
                   src0_0     = vgpr(aStr_base[:-4], vgprPerInputA / 2)
                   src0_1     = vgpr(aStr_base[:-4] + abOffsetStr, vgprPerInputA / 2)
 
-                imod.add(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                tileWmmas = [MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                                        acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                        a=src0_0, b=src1_0, **acc2_args, neg=neg_flag,\
-                                       comment="src0_h*src1_h, left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                                       comment="src0_h*src1_h, left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx))]
                 if kernel["SourceSwap"]:
-                  imod.add(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                  tileWmmas.append(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                                         acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                         a=src0_0, b=src1_1, **acc2_args, neg=neg_flag,\
                                         comment="src0_h*src1_l, left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
-                  imod.add(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                  tileWmmas.append(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                                         acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                         a=src0_1, b=src1_0, **acc2_args, neg=neg_flag,\
                                         comment="src0_l*src1_h, left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
                 else:
-                  imod.add(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                  tileWmmas.append(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                                         acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                         a=src0_1, b=src1_0, **acc2_args, neg=neg_flag,\
                                         comment="src0_l*src1_h, left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
-                  imod.add(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                  tileWmmas.append(MFMAInstruction(instType=InstType.INST_BF16, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                                         acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                         a=src0_0, b=src1_1, **acc2_args, neg=neg_flag,\
                                         comment="src0_h*src1_l, left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                if f32xPartMajor:
+                  f32xTileWmmas.append(tileWmmas)
+                else:
+                  for inst in tileWmmas:
+                    imod.add(inst)
               elif kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]:
                 if kernel["ProblemType"]["MXBlockA"]:
                   self._emitMxSplatBeforeWmma(kernel, tPA["MX"], mxsaIdx, innerUnroll, vregSetIdx,
@@ -13961,6 +13995,9 @@ class KernelWriterAssembly(KernelWriter):
                                       a=src0, b=src1, **acc2_args, neg=neg_flag,\
                                       comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
             prevAccIdx = accIdx
+
+      if f32xTileWmmas:
+        imod.add(self._emitF32XWmmaPartMajor(f32xTileWmmas))
 
       if kernel["ExpertSchedulingMode"] > 0:
         imod.add(SWaitAlu(va_vdst=0, comment="wait for the current iter's writes to complete"))
