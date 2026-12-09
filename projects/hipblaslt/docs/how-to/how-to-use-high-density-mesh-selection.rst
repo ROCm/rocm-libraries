@@ -60,6 +60,16 @@ is unbounded. A problem inside any box uses the mesh; a problem outside every bo
 skips it and falls through to the next library. Leave the key out to make the
 mesh active everywhere.
 
+.. note::
+
+   ``MeshRegions`` and the one-kernel limit apply only to heuristic kernel
+   selection. Queries that return every algorithm for a GEMM type, such as
+   exhaustive tuning, include the HDM kernels for any problem size, the same way
+   they include kernels from the Equality and Range libraries. Exhaustive tuning
+   can therefore record an HDM kernel as the fastest for a size outside every
+   region. Set ``TENSILE_USE_MESHBASED=0`` to leave HDM kernels out of these
+   queries as well.
+
 Verifying HDM selection is active
 =================================
 
