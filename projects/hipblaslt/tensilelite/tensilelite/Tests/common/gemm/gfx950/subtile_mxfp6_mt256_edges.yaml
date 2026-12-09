@@ -5,7 +5,7 @@
 # other fp6 tests leave out: N that is not a multiple of the macro tile
 # (canonical B rows past N), batches, E3M2 data and E2M3 A with E3M2 B.
 # Covers DepthU 512 with and without a K tail and DepthU 128 under PGR1 and
-# PGR3.  A is c0c1 (HIPBLASLT_ORDER_COL256_R128_EXT), so M stays a multiple
+# PGR2.  A is c0c1 (HIPBLASLT_ORDER_COL256_R128_EXT), so M stays a multiple
 # of 256; B is canonical.  No library phases: the LibraryClient's default
 # problem has M=128, which no c0c1 solution accepts.
 
@@ -57,7 +57,7 @@ BenchmarkProblems:
       ForkParameters:
         - MatrixInstruction:
           - [16, 16, 128, 1,  1, 8, 8,  2, 2]   # MT256x256 wg2x2
-        - PrefetchGlobalRead: [1, 3]
+        - PrefetchGlobalRead: [1, 2]
         - PrefetchLocalRead: [1]
         - DepthU: [128, 512]
         - ScheduleIterAlg: [3]

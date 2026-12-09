@@ -37,7 +37,7 @@ from rocisa.instruction import (
     VMadU32U24, VMulLOU32, VMulU32U24, VReadfirstlaneB32, VSubU32, VXorB32,
 )
 
-from .SubtileLdsRing import emitWriteBaseAdvance
+from .SubtileLdsSwap import emitWriteBaseAdvance
 from .SubtileFp6Planes import GROUP_ROWS, LINE_BYTES, MFMA_ROWS, UNIT_BYTES
 from .SubtileGeometry import (
     RegList,
@@ -397,7 +397,11 @@ def _emitDTLInit_TLU0(tag, tile, ti, writer, kernel):
 @_emitGRLDSBufferSwap.register(GRTag_2x2)
 @_emitGRLDSBufferSwap.register(GRTag_TLU1)
 def _emitGRLDSSwap_TLU0(tag, tile, ti, writer, kernel):
-  """Move the GR DTL write target to the next LDS buffer."""
+  """Toggle GR DTL write target between double-buffer halves.
+
+  XOR LocalWriteBaseAddr with Swap to flip to the other LDS buffer; a
+  single-buffered operand stays put.
+  """
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)

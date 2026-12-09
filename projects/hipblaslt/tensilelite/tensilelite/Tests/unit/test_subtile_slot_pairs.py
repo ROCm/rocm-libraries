@@ -1,17 +1,11 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""m0 and SCC pairs in the subtile slot placer, and the GR prefetch distance
-under block scheduling."""
-
-import dataclasses
+"""m0 and SCC pairs in the subtile slot placer."""
 
 from rocisa.container import MUBUFModifiers, mgpr, sgpr, vgpr
 from rocisa.instruction import BufferLoadB128, SAddU32
 
 from tensilelite.Components.Subtile.InstructionScheduler import _SchedulingRules, _SlotPlacer
-from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
-
-from test_SubtileBasedLogicalScheduler import make_cfg_256x256_fp4
 
 
 def _dtlPair(offset):
@@ -44,23 +38,3 @@ def test_kept_pairs_share_a_slot_with_a_wait_state():
     for reverse in (False, True):
         slots = [s for s in _place(keepPairs=True, reverse=reverse) if s]
         assert slots and all(s == ["s_add_u32", "s_nop", "buffer_load_dwordx4"] for s in slots)
-
-
-def test_merged_tail_prefetches_two_macro_tiles_ahead():
-    """PGR2 block scheduling (spanNgllMerge) wraps every partition, so every
-    GR fetches macro tile n+2; otherwise the next partition's is n+1."""
-    base = make_cfg_256x256_fp4(partSizeM=4, pgr=2)
-    for blockSched, expected in ((False, {1, 2}), (True, {2})):
-        cfg = dataclasses.replace(base, blockSched=blockSched)
-        assert cfg.spanNgllMerge == blockSched
-        sched = LogicalScheduler(cfg)
-        sched.build()
-        mts = {gr.mtIteration for slots in sched._partitions for slot in slots for gr in slot.grs}
-        assert mts == expected
-
-
-def test_pgr3_does_not_merge_the_tail():
-    """Only PGR2 has a merged tail; PGR3 keeps the separate NGLL."""
-    base = make_cfg_256x256_fp4(partSizeM=4, pgr=2)
-    cfg = dataclasses.replace(base, pgr=3, numLdsBufs=3, blockSched=True)
-    assert not cfg.spanNgllMerge

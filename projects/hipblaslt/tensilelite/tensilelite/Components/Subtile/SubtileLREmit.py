@@ -31,7 +31,7 @@ from rocisa.instruction import (
 from .SubtileGeometry import (
     LRTag_1x1, LRTag_1x2, LRTag_TLU1,
 )
-from .SubtileLdsRing import emitReadOffsetsAdvance
+from .SubtileLdsSwap import emitReadOffsetsAdvance
 from ...Common.Utilities import C0C1_BLOCK_ROWS, C0C1_LOW_PLANE_BYTES
 from .SubtileFp6Planes import KSTEP_BYTES, LINE_BYTES, READ_BYTES, UNIT_BYTES
 from .SubtileScaleEmit import emitScaleLRLDSSwap
@@ -188,7 +188,11 @@ def _emitLRDTLInit_1x2(tag, tile, ti, writer, kernel):
 @_emitLRLDSBufferSwap.register(LRTag_1x2)
 @_emitLRLDSBufferSwap.register(LRTag_TLU1)
 def _emitLRLDSSwap_1x2(tag, tile, ti, writer, kernel):
-  """Move the LR read offsets to the next LDS buffer."""
+  """Toggle LR read offsets between double-buffer halves.
+
+  XOR each sharedVgprLROffset with its swap mask to flip to the other buffer;
+  a single-buffered operand stays put.
+  """
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
   module.add(emitReadOffsetsAdvance(writer, kernel, tile.sharedVgprLROffset,

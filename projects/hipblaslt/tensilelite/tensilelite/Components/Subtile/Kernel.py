@@ -65,7 +65,6 @@ from rocisa.instruction import (
 from rocisa.label import LabelManager
 from rocisa.register import RegisterPool
 
-from .SubtileLdsRing import numLdsBuffers
 from .SubtileFp6Pipeline import usesC0C1Linear, usesKRing, usesLinePlanes
 from .SubtileFp6Planes import K_RING_SLOTS, LINE_BYTES, MFMA_ROWS, READ_BYTES, lrAddressGroups, planeKRange
 from .SubtileGeometry import (
@@ -1530,7 +1529,7 @@ def mainLoop(writer, kernel):
   tensorParametersB = writer.tPB
 
   pgr = kernel["PrefetchGlobalRead"]
-  assert pgr in (0, 1, 2, 3), "SubtileBasedKernel only supports PGR 0 to 3, got PGR=%d" % pgr
+  assert pgr in (0, 1, 2), "SubtileBasedKernel only supports PGR=0, PGR=1, and PGR=2, got PGR=%d" % pgr
 
   tiA = writer.states.a.tileInfo
   tiB = writer.states.b.tileInfo
@@ -1693,7 +1692,6 @@ def mainLoop(writer, kernel):
           partitionSizeM=partSizeM,
           partitionSizeN=partSizeN,
           pgr=schedulerPgr,
-          numLdsBufs=max(2, numLdsBuffers(kernel)),
           ldsBufsByTensor={t: 1 for tc, t in (('A', 'A'), ('B', 'B'), ('MXSA', 'SA'), ('MXSB', 'SB'))
                            if getattr(writer, "ldsNumBuffers", {}).get(tc) == 1},
           kRing={t: ti.kRingSlots for t, ti in (('A', tiA), ('B', tiB)) if ti.kRingSlots} or None,

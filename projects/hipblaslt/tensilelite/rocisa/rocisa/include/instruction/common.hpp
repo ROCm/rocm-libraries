@@ -5410,30 +5410,6 @@ namespace rocisa
         }
     };
 
-    struct VMinU32 : public CommonInstruction
-    {
-        VMinU32(const std::shared_ptr<Container>& dst,
-                const InstructionInput&           src0,
-                const InstructionInput&           src1,
-                std::optional<SDWAModifiers>      sdwa    = std::nullopt,
-                const std::string&                comment = "")
-            : CommonInstruction(
-                InstType::INST_U32, dst, {src0, src1}, std::nullopt, sdwa, std::nullopt, comment)
-        {
-            setInst("v_min_u32");
-        }
-
-        VMinU32(const VMinU32& other)
-            : CommonInstruction(other)
-        {
-        }
-
-        std::shared_ptr<Item> clone() const override
-        {
-            return std::make_shared<VMinU32>(*this);
-        }
-    };
-
     struct VAndB32 : public CommonInstruction
     {
         VAndB32(const std::shared_ptr<Container>& dst,

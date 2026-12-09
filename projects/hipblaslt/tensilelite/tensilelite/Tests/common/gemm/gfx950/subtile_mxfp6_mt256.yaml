@@ -5,10 +5,8 @@
 # fp6 kernels need for throughput.  It fits LDS at DepthU 128, which the
 # 128x4 scales allow (one K step per scale read).  A is c0c1
 # (HIPBLASLT_ORDER_COL256_R128_EXT); B is c0c1 in the first problem type and
-# canonical in the second.  PGR3 and DtlPlusLdsBuf 1 use a third LDS buffer; the
-# K sizes cover every phase of its rotation at the loop exit.  No library
-# phases: the LibraryClient's default problem has M=128, which no c0c1
-# solution accepts.
+# canonical in the second.  No library phases: the LibraryClient's default
+# problem has M=128, which no c0c1 solution accepts.
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
@@ -60,9 +58,8 @@ BenchmarkProblems:
       ForkParameters:
         - MatrixInstruction:
           - [16, 16, 128, 1,  1, 8, 8,  2, 2]   # MT256x256 wg2x2
-        - PrefetchGlobalRead: [2, 3]
+        - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [0, 1]
-        - DtlPlusLdsBuf: [0, 1]
         - DepthU: [128]
         - ScheduleIterAlg: [3]
         - DirectToLds: [1]
@@ -77,9 +74,6 @@ BenchmarkProblems:
           - Exact: [256, 256, 1, 128]   # one tile, one K iteration
           - Exact: [512, 512, 1, 384]   # 2x2 tiles, three K iterations
           - Exact: [1024, 768, 1, 1024]
-          - Exact: [256, 256, 1, 256]
-          - Exact: [512, 256, 1, 640]
-          - Exact: [256, 512, 1, 896]
 
   -
     - # canonical B

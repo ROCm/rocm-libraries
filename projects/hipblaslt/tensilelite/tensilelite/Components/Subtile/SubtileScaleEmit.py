@@ -28,7 +28,7 @@ from rocisa.instruction import (
     VLShiftLeftB32, VLShiftRightB32,
 )
 
-from .SubtileLdsRing import emitReadOffsetsAdvance, emitWriteBaseAdvance
+from .SubtileLdsSwap import emitReadOffsetsAdvance, emitWriteBaseAdvance
 from ...Common.Utilities import SCALE_128X4_BLOCK_BYTES, SCALE_128X4_LANE_BYTES, SCALE_128X4_ROWS
 
 
@@ -250,7 +250,7 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
 # ---------------------------------------------------------------------------
 
 def emitScaleGRLDSSwap(ti, writer, kernel):
-  """Move the scale GR DTL write target to the next LDS buffer."""
+  """Toggle scale GR DTL write target between double-buffer halves."""
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
@@ -259,7 +259,7 @@ def emitScaleGRLDSSwap(ti, writer, kernel):
 
 
 def emitScaleLRLDSSwap(ti, writer, kernel):
-  """Move the scale LR read offsets to the next LDS buffer."""
+  """Toggle scale LR read offsets between double-buffer halves."""
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
   module.add(emitReadOffsetsAdvance(writer, kernel, ti.sharedVgprLROffset,

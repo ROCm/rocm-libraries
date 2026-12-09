@@ -4,8 +4,8 @@
 
 fp6 is 0.75 B/elem, so a 128-K MFMA step of a row is 96 B and straddles the
 128 B lines a canonical (K-contiguous) row is fetched in.  At DepthU 128 the
-operands use the generic per-K-step images over NumLdsBlk buffers (PGR 1 or 2)
-or three (PGR 3).  When a row's DepthU is a whole number of lines, DepthU 512
+operands use the generic per-K-step images, double-buffered in LDS.  When a
+row's DepthU is a whole number of lines, DepthU 512
 being the smallest, a PGR1 kernel switches to a pipeline built around lines:
 
   canonical operand    line planes (SubtileFp6Planes): plane p holds bytes
