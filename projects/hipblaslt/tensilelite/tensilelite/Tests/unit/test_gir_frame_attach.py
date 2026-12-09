@@ -9,7 +9,7 @@ import types
 import pytest
 
 from tensilelite.Common.GlobalParameters import globalParameters
-from tensilelite.Components.GirFrame import Attach, Families, Finalize, Recorder
+from tensilelite.Components.GirFrame import Attach, Families, Finalize, LegacyDump, Recorder
 from tensilelite.Components.GirFrame import Mode as GirFrameMode
 from tensilelite.Components.LoopModel import Program
 from tensilelite.SolutionStructs import Naming
@@ -114,3 +114,14 @@ def test_a_recorded_kernel_writes_the_frontend_half_of_the_differential(tmp_path
         lines = dump.read().splitlines()
     assert lines[:2] == ["gir-frame-dump side=frontend mode=legacy",
                          "kernel name=kernel_k num_waves=4 loop_copies=1 steady=-"]
+
+
+def test_a_recorded_kernel_keeps_its_gir_view_for_the_kernel_being_written(monkeypatch):
+    monkeypatch.setattr(LegacyDump, "girText", lambda frame: "gir of %s\n" % frame.kernelName)
+    monkeypatch.setitem(globalParameters, "OutputLoopIR", True)
+    writer = types.SimpleNamespace(states=types.SimpleNamespace(kernelName="kernel_k"))
+    Attach.attachGirFrame(writer, _kernel(), _Module(), {"GirFrameMode": GirFrameMode.OBSERVE},
+                          None, Finalize.LegacyFrame("kernel_k", [], {}))
+    assert Attach.recordedGirTextCached(writer) == "gir of kernel_k\n"
+    writer.states.kernelName = "the_next_kernel"
+    assert Attach.recordedGirTextCached(writer) is None

@@ -77,6 +77,8 @@ from ..SolutionStructs.Naming import RegisterAllocationMerges, getKernelCompileK
 from ..SolutionStructs import CompactSolution as _compact
 from ..SolutionStructs.CompactSolution import CompactSolution, compactLibrarySolutions, hydrateSolution
 
+from ..Components.GirFrame.Attach import recordedGirTextCached
+from ..Components.GirFrame.Recorder import recordsKernel
 from ..Components.LoopModel.Program import loopModelGirTextCached, loopModelIrTextCached
 from ..CustomYamlLoader import load_logic_gfx_arch, archMatch
 from ..KernelHelperNaming import kernelObjectNameCallables, initHelperKernelObjects
@@ -440,10 +442,19 @@ def _loopModelDumpTexts(kernelWriter):
     return irText, girText
 
 
+def _dumpTexts(kernelWriter, kernel):
+    """`(ir, gir)` OutputLoopIR texts, None for a file not written: a LoopModel kernel's IR and GIR,
+    or no IR and the GIR view of a recorded kernel's frame."""
+    if kernel.get("UseLoopModel", False):
+        return _loopModelDumpTexts(kernelWriter)
+    return None, recordedGirTextCached(kernelWriter)
+
+
 def _wantsLoopModelDump(kernel) -> bool:
-    """Only a LoopModel kernel has an IR; the rest would dump an "unavailable" stub."""
-    return bool(globalParameters.get("OutputLoopIR", False)) and bool(
-        kernel.get("UseLoopModel", False)
+    """A LoopModel kernel has an IR and a GIR, and a kernel the GIR frame recorder describes a GIR
+    view of its frame; any other kernel would dump an "unavailable" stub."""
+    return bool(globalParameters.get("OutputLoopIR", False)) and (
+        bool(kernel.get("UseLoopModel", False)) or recordsKernel(kernel)
     )
 
 
@@ -458,11 +469,11 @@ def _writeFailedLoopModelDumps(kernelWriter, kernel, kernelName, irPath):
     """Best-effort observability for an exception raised before KernelCodeGenResult exists."""
     if irPath is None or not _wantsLoopModelDump(kernel):
         return
-    irText, girText = _loopModelDumpTexts(kernelWriter)
+    irText, girText = _dumpTexts(kernelWriter, kernel)
     try:
-        directory = _irDir(irPath)
-        (directory / f"{kernelName}.txt").write_text(irText, encoding="utf-8")
-        (directory / f"{kernelName}.gir").write_text(girText, encoding="utf-8")
+        for suffix, text in ((".txt", irText), (".gir", girText)):
+            if text is not None:
+                (_irDir(irPath) / f"{kernelName}{suffix}").write_text(text, encoding="utf-8")
     except Exception as e:
         printWarning(f"Failed to write IR for failed kernel {kernelName}: {e}")
 
@@ -523,7 +534,7 @@ def _emitKernel(kernelWriterAssembly, splitGSU, kernel, compress=False,
     if _wantsLoopModelDump(kernel):
         # Observability only, and never allowed to break codegen: both render what the writer
         # already cached, so neither can disagree with the `.s` beside it.
-        irText, girText = _loopModelDumpTexts(kernelWriterAssembly)
+        irText, girText = _dumpTexts(kernelWriterAssembly, kernel)
     return KernelCodeGenResult(
         err, src, header, asmFilename, objFilename, tuple(kernel["ISA"]),
         kernel["WavefrontSize"], cuocc,
@@ -774,6 +785,7 @@ def writeAssembly(asmPath: Union[Path, str], result: KernelCodeGenResult, irPath
 
     # ...and the finalized GIR + emit plan as a sibling .gir, so a defect can be localized to a
     # layer by diffing the two dumps against the .s (LoopIR decided / GIR carried / L3 emitted).
+    # A recorded kernel has only the .gir: the GIR frame Finalize derived from its body.
     if irPath is not None and result.gir is not None:
         try:
             girFile = _irDir(irPath) / f"{result.name}.gir"
