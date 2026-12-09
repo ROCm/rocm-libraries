@@ -186,8 +186,7 @@ typedef enum rocsolver_alg_mode_
     rocsolver_alg_mode_auto = 296, /**< Automatically select the algorithm based on problem size. */
     rocsolver_alg_mode_qr_trmm
     = 297, /**< QR path: use larft + larfb with TRMM (LAPACK-compatible default). */
-    rocsolver_alg_mode_qr_trsm
-    = 298, /**< QR path: use larft_inverse + larfb_inverse with TRSM. */
+    rocsolver_alg_mode_qr_trsm = 298, /**< QR path: use larft_inverse + larfb_inverse with TRSM. */
 } rocsolver_alg_mode;
 
 /*! \brief Used to specify the type of matrix norm to compute.

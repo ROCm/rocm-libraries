@@ -83,9 +83,9 @@ try
             &size_work3, &size_work4, &size_diagORtmptr, &size_trfact, &size_workArr, &optim_mem);
 
         if(rocblas_is_device_memory_size_query(handle))
-            return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_AbyxORwork,
-                                                          size_work2, size_work3, size_work4,
-                                                          size_diagORtmptr, size_trfact, size_workArr);
+            return rocblas_set_optimal_device_memory_size(
+                handle, size_scalars, size_AbyxORwork, size_work2, size_work3, size_work4,
+                size_diagORtmptr, size_trfact, size_workArr);
 
         void *scalars, *AbyxORwork, *work2, *work3, *work4, *diagORtmptr, *trfact, *workArr;
         rocblas_device_malloc mem(handle, size_scalars, size_AbyxORwork, size_work2, size_work3,
@@ -93,25 +93,25 @@ try
         if(!mem)
             return rocblas_status_memory_error;
 
-        scalars     = mem[0];
-        AbyxORwork  = mem[1];
-        work2       = mem[2];
-        work3       = mem[3];
-        work4       = mem[4];
+        scalars = mem[0];
+        AbyxORwork = mem[1];
+        work2 = mem[2];
+        work3 = mem[3];
+        work4 = mem[4];
         diagORtmptr = mem[5];
-        trfact      = mem[6];
-        workArr     = mem[7];
+        trfact = mem[6];
+        workArr = mem[7];
         if(size_scalars > 0)
             init_scalars(handle, (T*)scalars);
 
         return rocsolver_ormqr_unmqr_template<false, false, T>(
             handle, side, trans, m, n, k, A, shiftA, lda, strideA, ipiv, strideP, C, shiftC, ldc,
-            strideC, batch_count, (T*)scalars, (T*)AbyxORwork, work2, work3, work4,
-            (T*)diagORtmptr, (T*)trfact, (T**)workArr, optim_mem);
+            strideC, batch_count, (T*)scalars, (T*)AbyxORwork, work2, work3, work4, (T*)diagORtmptr,
+            (T*)trfact, (T**)workArr, optim_mem);
     }
     else
     {
-        // traditional (trmm) path: larft + larfb — LAPACK-compatible default
+        // traditional (trmm) path: larft + larfb -- LAPACK-compatible default
         size_t size_scalars;
         size_t size_AbyxORwork, size_diagORtmptr, size_trfact, size_workArr;
         rocsolver_ormqr_unmqr_getMemorySize<false, T>(side, m, n, k, batch_count, &size_scalars,
@@ -119,8 +119,8 @@ try
                                                       &size_trfact, &size_workArr);
 
         if(rocblas_is_device_memory_size_query(handle))
-            return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_AbyxORwork,
-                                                          size_diagORtmptr, size_trfact, size_workArr);
+            return rocblas_set_optimal_device_memory_size(
+                handle, size_scalars, size_AbyxORwork, size_diagORtmptr, size_trfact, size_workArr);
 
         void *scalars, *AbyxORwork, *diagORtmptr, *trfact, *workArr;
         rocblas_device_malloc mem(handle, size_scalars, size_AbyxORwork, size_diagORtmptr,
@@ -128,11 +128,11 @@ try
         if(!mem)
             return rocblas_status_memory_error;
 
-        scalars     = mem[0];
-        AbyxORwork  = mem[1];
+        scalars = mem[0];
+        AbyxORwork = mem[1];
         diagORtmptr = mem[2];
-        trfact      = mem[3];
-        workArr     = mem[4];
+        trfact = mem[3];
+        workArr = mem[4];
         if(size_scalars > 0)
             init_scalars(handle, (T*)scalars);
 

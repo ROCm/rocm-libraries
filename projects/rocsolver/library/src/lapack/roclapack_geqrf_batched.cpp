@@ -79,22 +79,22 @@ try
                 handle, size_scalars, size_work_workArr_work1, size_work2, size_work3, size_work4,
                 size_Abyx_norms_trfact, size_diag_tmptr, size_workArr);
 
-        void *scalars, *work_workArr_work1, *work2, *work3, *work4, *Abyx_norms_trfact,
-            *diag_tmptr, *workArr;
+        void *scalars, *work_workArr_work1, *work2, *work3, *work4, *Abyx_norms_trfact, *diag_tmptr,
+            *workArr;
         rocblas_device_malloc mem(handle, size_scalars, size_work_workArr_work1, size_work2,
                                   size_work3, size_work4, size_Abyx_norms_trfact, size_diag_tmptr,
                                   size_workArr);
         if(!mem)
             return rocblas_status_memory_error;
 
-        scalars             = mem[0];
-        work_workArr_work1  = mem[1];
-        work2               = mem[2];
-        work3               = mem[3];
-        work4               = mem[4];
-        Abyx_norms_trfact   = mem[5];
-        diag_tmptr          = mem[6];
-        workArr             = mem[7];
+        scalars = mem[0];
+        work_workArr_work1 = mem[1];
+        work2 = mem[2];
+        work3 = mem[3];
+        work4 = mem[4];
+        Abyx_norms_trfact = mem[5];
+        diag_tmptr = mem[6];
+        workArr = mem[7];
         if(size_scalars > 0)
             init_scalars(handle, (T*)scalars);
 
@@ -105,7 +105,7 @@ try
     }
     else
     {
-        // traditional (trmm) path: larft + larfb — LAPACK-compatible default
+        // traditional (trmm) path: larft + larfb -- LAPACK-compatible default
         size_t size_scalars;
         size_t size_work_workArr, size_Abyx_norms_trfact, size_diag_tmptr, size_workArr;
         rocsolver_geqrf_getMemorySize<true, T>(m, n, batch_count, &size_scalars, &size_work_workArr,
@@ -113,9 +113,9 @@ try
                                                &size_workArr);
 
         if(rocblas_is_device_memory_size_query(handle))
-            return rocblas_set_optimal_device_memory_size(
-                handle, size_scalars, size_work_workArr, size_Abyx_norms_trfact, size_diag_tmptr,
-                size_workArr);
+            return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_work_workArr,
+                                                          size_Abyx_norms_trfact, size_diag_tmptr,
+                                                          size_workArr);
 
         void *scalars, *work_workArr, *Abyx_norms_trfact, *diag_tmptr, *workArr;
         rocblas_device_malloc mem(handle, size_scalars, size_work_workArr, size_Abyx_norms_trfact,
@@ -123,11 +123,11 @@ try
         if(!mem)
             return rocblas_status_memory_error;
 
-        scalars             = mem[0];
-        work_workArr        = mem[1];
-        Abyx_norms_trfact   = mem[2];
-        diag_tmptr          = mem[3];
-        workArr             = mem[4];
+        scalars = mem[0];
+        work_workArr = mem[1];
+        Abyx_norms_trfact = mem[2];
+        diag_tmptr = mem[3];
+        workArr = mem[4];
         if(size_scalars > 0)
             init_scalars(handle, (T*)scalars);
 
