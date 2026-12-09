@@ -267,6 +267,40 @@ def _gdpa_check(name, q, k, v, activation, norm_tensors=()):
         raise NotImplementedError(f"{name} is forward only")
 
 
+# The tables a query row may take an encoding from
+GDPA_Q_ENCODINGS = (
+    "ts_encoding",
+    "ts_event_request_even",
+    "ts_event_request_log",
+    "ts_adjacent_event_log",
+    "pos_emb",
+)
+
+
+def _gdpa_encoded_q(name, q, encodings):
+    """q with its encodings: row i takes params[bucket_values[i]] of each table given, a
+    [buckets, d] table for every head or a [buckets, nheads, d] one, added in fp32 and rounded
+    to q's dtype once."""
+    add = None
+    for table in GDPA_Q_ENCODINGS:
+        params = encodings.pop(table + "_params", None)
+        buckets = encodings.pop(table + "_bucket_values", None)
+        if params is None and buckets is None:
+            continue
+        if params is None or buckets is None:
+            raise ValueError(f"{name}: {table}_params and {table}_bucket_values go together")
+        if buckets.shape != q.shape[:1] or params.shape[-1] != q.shape[-1]:
+            raise ValueError(
+                f"{name}: {table}_bucket_values is a bucket a query row and {table}_params "
+                f"[buckets, d] or [buckets, nheads, d]"
+            )
+        rows = params[buckets.long()].float().view(q.shape[0], -1, q.shape[-1])
+        add = rows if add is None else add + rows
+    if encodings:
+        raise TypeError(f"{name}: unexpected arguments {sorted(encodings)}")
+    return q if add is None else (q.float() + add).to(q.dtype)
+
+
 def gdpa_varlen_func(
     q,
     k,
@@ -295,6 +329,7 @@ def gdpa_varlen_func(
     out_scale=1.0,
     window_size=None,
     causal=False,
+    **q_encodings,
 ):
     """Generalized dot-product attention over jagged batches (group mode), forward only
     (gfx1250); the GDPA counterpart of ck_tile_fmha's
@@ -342,6 +377,12 @@ def gdpa_varlen_func(
     output_offset [batch]: batch b's first row of the output.
     use_start_end_offsets: cu_seqlens_q/k hold a (start, end) pair a batch, so the batches'
     rows may overlap; the output then has total_num_objects rows.
+
+    Q encodings (GDPA_Q_ENCODINGS: ts_encoding, ts_event_request_even, ts_event_request_log,
+    ts_adjacent_event_log, pos_emb), each a pair <name>_params, <name>_bucket_values: query row
+    i takes <name>_params[<name>_bucket_values[i]] ahead of the attention, the table
+    [buckets, d] (every head) or [buckets, nheads, d], the buckets an integer a row. A PyTorch
+    operator adds them before the kernel.
     """
     # fused inputs: k (and v) None, q's last dim holding them one after another
     if k is None:
@@ -352,6 +393,7 @@ def gdpa_varlen_func(
     elif v is None:
         d = k.shape[-1] // 2
         k, v = k[..., :d], k[..., d : 2 * d]
+    q = _gdpa_encoded_q("gdpa_varlen_func", q, q_encodings)
     activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[1])
     _gdpa_check(
         "gdpa_varlen_func",

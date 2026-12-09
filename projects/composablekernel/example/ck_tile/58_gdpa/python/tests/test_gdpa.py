@@ -211,6 +211,38 @@ def test_gdpa_plain_call_and_listed_default_agree(fused, keys):
     assert rel_l2(listed, plain) < tolerance(torch.bfloat16)
 
 
+@pytest.mark.parametrize("per_head", [False, True])
+def test_gdpa_q_encoding_tables(per_head):
+    # each table adds its row of a query's bucket to the query, ahead of the attention
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 1, 130], [200, 64, 129]
+    q, k, v = jagged(q_lens, k_lens, 3, 3, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    n = q.shape[0]
+    shape = (7, 3, 128) if per_head else (7, 128)
+    ts = torch.randn(shape, device="cuda", dtype=torch.bfloat16)
+    pos = torch.randn((5,) + shape[1:], device="cuda", dtype=torch.bfloat16)
+    ts_b = torch.randint(0, 7, (n,), device="cuda", dtype=torch.int32)
+    pos_b = torch.randint(0, 5, (n,), device="cuda", dtype=torch.int32)
+    out = gdpa_varlen_func(
+        q, k, v, qo, ko, 300, 200, scale=1 / 16,
+        ts_encoding_params=ts, ts_encoding_bucket_values=ts_b,
+        pos_emb_params=pos, pos_emb_bucket_values=pos_b,
+    )
+    add = ts[ts_b.long()].float().view(n, -1, 128) + pos[pos_b.long()].float().view(n, -1, 128)
+    q_enc = (q.float() + add).to(q.dtype)
+    assert torch.equal(out, gdpa_varlen_func(q_enc, k, v, qo, ko, 300, 200, scale=1 / 16))
+    assert rel_l2(out, gdpa_ref(q_enc, k, v, q_lens, k_lens, 1 / 16)) < tolerance(q.dtype)
+
+
+def test_gdpa_q_encoding_table_needs_its_buckets():
+    q = torch.randn(10, 3, 128, device="cuda", dtype=torch.bfloat16)
+    qo = offsets([10], "cuda")
+    table = torch.randn(4, 128, device="cuda", dtype=torch.bfloat16)
+    with pytest.raises(ValueError):
+        gdpa_varlen_func(q, q, q, qo, qo, 10, 10, pos_emb_params=table)
+
+
 def test_gdpa_fused_norms_with_an_activation_a_head():
     torch.random.manual_seed(0)
     q_lens, k_lens = [300, 130], [200, 129]

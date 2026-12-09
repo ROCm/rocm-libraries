@@ -54,6 +54,20 @@ Each norm is over a query row's `h * 128` values; the weights and the bias have 
 the kernel then reads it once). A call no kernel serves (other head counts) raises
 `NotImplementedError`.
 
+`gdpa_varlen_func` further takes, by keyword:
+
+- `activation` (a name of `GDPA_ACTIVATIONS` or its id) and `ensemble_activation_list` (one
+  for each of the first query heads);
+- `out_scale` (a scale past the activation), `window_size` and `causal` (a mask);
+- which rows a batch takes: `ad_to_request_offset` (batches sharing a key batch),
+  `broadcast_q`, `output_offset`, `use_start_end_offsets` with `total_num_objects`;
+- fused inputs: `k=None, v=None` with `q` holding Q, K and V one after another in its last
+  dim, or `v=None` with `k` holding K and V;
+- Q encodings (`GDPA_Q_ENCODINGS`), each a pair `<name>_params` (`[buckets, 128]` or
+  `[buckets, h, 128]`) and `<name>_bucket_values` (an integer a query row): the row takes its
+  bucket's row of the table ahead of the attention. A PyTorch operator adds them before the
+  kernel.
+
 `max_seqlen_k` also selects the kernel: up to 384 keys a batch on a grid that fills the GPU
 twice over, the one that keeps a batch's K and V in LDS (see the example's README). The
 functions work under `torch.compile` (custom op `ck_tile_gdpa::_gdpa_varlen_forward`).
