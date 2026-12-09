@@ -7867,6 +7867,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                "SubGroup1": kernel["SubGroup1"],
                                "WaveGroup0": kernel["MIWaveGroup"][0],
                                "WaveGroup1": kernel["MIWaveGroup"][1],
+                               "LocalSplitU": kernel["LocalSplitU"],
                                "VectorWidthA": kernel["VectorWidthA"],
                                "VectorWidthB": kernel["VectorWidthB"],
                                "GlobalReadVectorWidthA": kernel["GlobalReadVectorWidthA"],
