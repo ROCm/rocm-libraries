@@ -739,15 +739,16 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  * \p *handle must not be passed to hipblasLtDestroy(). A failed HIP call
  * leaves \p *handle NULL, and the call passes any device memory it allocated
  * to hipFree() before it returns. If HIP refuses that hipFree() because another
- * thread started a stream capture, the library keeps the memory and tries the
- * free again at the start of later hipblasLtCreate() calls, and
+ * thread started a stream capture, the library keeps the memory (if it has a
+ * free slot, see below) and tries the free again at the start of later
+ * hipblasLtCreate() calls with a \p handle that is not NULL, and
  * hipblasLtDestroy() calls with a handle that is not NULL. Each such call makes
  * one best-effort pass, and skips a buffer another thread is retrying at that
- * moment. The same applies to an optional buffer
- * the handle frees during its own setup, when setting that feature up fails and
- * HIP refuses the free: the check-numerics flag, its pinned host mirror, or the
- * probe buffer that \p HIPBLASLT_ADAPTIVE_SM_COUNT adds. The library keeps up
- * to 32 such buffers at a time. If it finds no free slot when it looks (slots
+ * moment; a skipped buffer stays eligible for a later pass. The same applies
+ * to an optional buffer the handle frees during its own setup, when setting
+ * that feature up fails and HIP refuses the free: the check-numerics flag, its
+ * pinned host mirror, or the probe buffer that \p HIPBLASLT_ADAPTIVE_SM_COUNT
+ * adds. The library keeps up to 32 such buffers at a time. If it finds no free slot when it looks (slots
  * occupied, or claimed by a concurrent retry), it can't record the buffer; it
  * attempts to log the failure, and the buffer leaks.
  */
