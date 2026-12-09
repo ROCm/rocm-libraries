@@ -99,7 +99,8 @@ def test_collect_yaml_files_includes_all_yaml_names(tmp_path: Path) -> None:
     assert _collect_yaml_files(tmp_path) == [conventional, user_args]
 
 
-_SOLUTION_KEYS = ("SolutionIndex", "SolutionUID")
+_SOLUTION_KEYS = ("SolutionIndex", "SolutionUID", "ExternalUID")
+_KEY_PREFIXES = ("Solution", "ExternalUID")
 
 
 def _yaml_value(text: str) -> str:
@@ -126,9 +127,9 @@ def _yaml_value(text: str) -> str:
 
 
 class _SolutionItem:
-    """``SolutionIndex`` and ``SolutionUID`` text seen in one sequence item."""
+    """``SolutionIndex``, ``SolutionUID`` and ``ExternalUID`` text in one item."""
 
-    __slots__ = ("key_column", "index", "uid")
+    __slots__ = ("key_column", "index", "uid", "external")
 
     def __init__(self, key_column: int) -> None:
         """Start an item whose mapping keys begin at ``key_column``.
@@ -142,12 +143,13 @@ class _SolutionItem:
         self.key_column = key_column
         self.index: Optional[str] = None
         self.uid: Optional[str] = None
+        self.external: Optional[str] = None
 
     def record(self, key: str, value: str, yaml_path: Path) -> None:
-        """Store one ``SolutionIndex`` or ``SolutionUID`` value.
+        """Store one ``SolutionIndex``, ``SolutionUID`` or ``ExternalUID`` value.
 
         Args:
-            key: ``SolutionIndex`` or ``SolutionUID``.
+            key: ``SolutionIndex``, ``SolutionUID`` or ``ExternalUID``.
             value: The value text after the colon.
             yaml_path: File being scanned, for error messages.
 
@@ -161,6 +163,13 @@ class _SolutionItem:
             if self.index is not None:
                 raise ValueError(f"{yaml_path}: solution has two SolutionIndex keys")
             self.index = value
+        elif key == "ExternalUID":
+            if self.external is not None:
+                raise ValueError(
+                    f"{yaml_path}: solution has two ExternalUID keys "
+                    f"(SolutionIndex={self.index})"
+                )
+            self.external = value
         else:
             if self.uid is not None:
                 raise ValueError(
@@ -170,8 +179,10 @@ class _SolutionItem:
             self.uid = value
 
 
-def _scan_yaml_file(yaml_path: Path) -> Tuple[List[Tuple[int, str, int]], int]:
-    """Extract SolutionUID entries from one logic YAML.
+def _scan_yaml_file(
+    yaml_path: Path,
+) -> Tuple[List[Tuple[int, str, int]], int, List[Tuple[int, str, int]]]:
+    """Extract SolutionUID entries and ExternalUID stubs from one logic YAML.
 
     The file is read once, line by line. Comment lines are skipped, and a
     value is read as PyYAML loads it. ``SolutionIndex`` and ``SolutionUID``
@@ -180,20 +191,26 @@ def _scan_yaml_file(yaml_path: Path) -> Tuple[List[Tuple[int, str, int]], int]:
     under ``Solutions:``, and list-format files, where solutions are nested one
     level deeper. Logic files do not write solutions as flow mappings.
 
+    An entry with an ``ExternalUID`` is a stub that names a solution in another
+    file. It is not a solution, so it is neither a UID entry nor missing one.
+
     Args:
         yaml_path: Path to a logic YAML file.
 
     Returns:
-        Tuple of (entries, missing_count) where each entry is
-        ``(SolutionUID, yaml_path, SolutionIndex)`` and
-        ``missing_count`` counts solutions without the field.
+        Tuple of (entries, missing_count, externals) where each entry is
+        ``(SolutionUID, yaml_path, SolutionIndex)``, ``missing_count`` counts
+        solutions without the field, and each external is
+        ``(ExternalUID, yaml_path, SolutionIndex)``.
 
     Raises:
         ValueError: If a value is not valid YAML, a UID is malformed, zero, or
-            out of range, an index is not an integer, a solution repeats either
-            key, or a UID has no ``SolutionIndex`` in the same item.
+            out of range, an index is not an integer, a solution repeats a
+            key, an entry has both a SolutionUID and an ExternalUID, or a UID
+            has no ``SolutionIndex`` in the same item.
     """
     entries: List[Tuple[int, str, int]] = []
+    externals: List[Tuple[int, str, int]] = []
     missing = 0
     stack: List[_SolutionItem] = []
 
@@ -210,29 +227,41 @@ def _scan_yaml_file(yaml_path: Path) -> Tuple[List[Tuple[int, str, int]], int]:
             ValueError: If the item's index or UID is invalid.
         """
         nonlocal missing
-        if item.index is None and item.uid is None:
+        if item.index is None and item.uid is None and item.external is None:
             return
         if item.index is None:
-            raise ValueError(f"{yaml_path}: SolutionUID {item.uid} has no SolutionIndex")
+            name = "SolutionUID" if item.uid is not None else "ExternalUID"
+            raise ValueError(
+                f"{yaml_path}: {name} {item.uid or item.external} has no SolutionIndex"
+            )
         try:
             local_index = int(item.index)
         except ValueError as error:
             raise ValueError(f"{yaml_path}: bad SolutionIndex {item.index!r}") from error
-        if item.uid is None:
+        if item.external is not None and item.uid is not None:
+            raise ValueError(
+                f"{yaml_path} (SolutionIndex={local_index}): has both a SolutionUID "
+                "and an ExternalUID"
+            )
+        if item.uid is None and item.external is None:
             missing += 1
             return
         try:
-            uid = decode_solution_uid(item.uid)
+            uid = decode_solution_uid(item.uid or item.external)
         except ValueError as error:
             raise ValueError(
                 f"{yaml_path} (SolutionIndex={local_index}): {error}"
             ) from error
         if uid == 0:
+            name = "SolutionUID" if item.uid is not None else "ExternalUID"
             raise ValueError(
-                f"Stored SolutionUID must not be zero: {yaml_path} "
+                f"Stored {name} must not be zero: {yaml_path} "
                 f"(SolutionIndex={local_index})"
             )
-        entries.append((uid, str(yaml_path), local_index))
+        if item.external is not None:
+            externals.append((uid, str(yaml_path), local_index))
+        else:
+            entries.append((uid, str(yaml_path), local_index))
 
     top_column = -1
     with yaml_path.open(encoding="utf-8", errors="replace") as handle:
@@ -242,7 +271,7 @@ def _scan_yaml_file(yaml_path: Path) -> Tuple[List[Tuple[int, str, int]], int]:
             if (
                 column >= top_column
                 and not content.startswith("- ")
-                and not content.startswith("Solution")
+                and not content.startswith(_KEY_PREFIXES)
             ):
                 continue
             if not content or content.isspace() or content.startswith("#"):
@@ -264,12 +293,12 @@ def _scan_yaml_file(yaml_path: Path) -> Tuple[List[Tuple[int, str, int]], int]:
                 if ": " in content or content.endswith(":"):
                     stack.append(_SolutionItem(column))
                     top_column = column
-            elif content.startswith("Solution"):
+            elif content.startswith(_KEY_PREFIXES):
                 content = content.rstrip()
             else:
                 continue
 
-            if column != top_column or not content.startswith("Solution"):
+            if column != top_column or not content.startswith(_KEY_PREFIXES):
                 continue
             key, _, value = content.partition(":")
             key = key.rstrip()
@@ -278,7 +307,7 @@ def _scan_yaml_file(yaml_path: Path) -> Tuple[List[Tuple[int, str, int]], int]:
 
     while stack:
         close(stack.pop())
-    return entries, missing
+    return entries, missing, externals
 
 
 def test_scan_handles_reordered_keys_and_comments(tmp_path: Path) -> None:
@@ -313,7 +342,7 @@ def test_scan_handles_reordered_keys_and_comments(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    entries, missing = _scan_yaml_file(logic)
+    entries, missing, _ = _scan_yaml_file(logic)
 
     path = str(logic)
     assert entries == [
@@ -355,7 +384,7 @@ def test_scan_reads_list_format_solutions(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    entries, missing = _scan_yaml_file(logic)
+    entries, missing, _ = _scan_yaml_file(logic)
 
     path = str(logic)
     assert entries == [
@@ -375,8 +404,32 @@ def test_scan_reads_list_format_solutions(tmp_path: Path) -> None:
         ),
         ("- SolutionUID: 0u3E\n  KernelNameMin: k\n", "has no SolutionIndex"),
         ("- SolutionIndex: 0\n  SolutionUID: 0u03E\n", "leading zeros"),
+        (
+            "- SolutionIndex: 0\n  SolutionUID: 0u3E\n  ExternalUID: 0u3F\n",
+            "both a SolutionUID and an ExternalUID",
+        ),
+        (
+            "- ExternalUID: 0u3F\n  SolutionIndex: 0\n  SolutionUID: 0u3E\n",
+            "both a SolutionUID and an ExternalUID",
+        ),
+        ("- SolutionIndex: 0\n  ExternalUID: 0u0\n", "ExternalUID must not be zero"),
+        (
+            "- SolutionIndex: 0\n  ExternalUID: 0u3E\n  ExternalUID: 0u3F\n",
+            "two ExternalUID keys",
+        ),
+        ("- ExternalUID: 0u3E\n", "ExternalUID 0u3E has no SolutionIndex"),
     ],
-    ids=["zero", "repeated-key", "no-index", "leading-zero"],
+    ids=[
+        "zero",
+        "repeated-key",
+        "no-index",
+        "leading-zero",
+        "uid-and-external",
+        "external-first",
+        "zero-external",
+        "repeated-external",
+        "external-no-index",
+    ],
 )
 def test_scan_rejects_invalid_solutions(
     tmp_path: Path, solutions: str, message: str
@@ -451,36 +504,69 @@ def test_scan_reads_the_uid_pyyaml_loads(tmp_path: Path, uid_text: str) -> None:
             _scan_yaml_file(logic)
         return
 
-    assert _scan_yaml_file(logic) == ([(expected, str(logic), 0)], 0)
+    assert _scan_yaml_file(logic) == ([(expected, str(logic), 0)], 0, [])
+
+
+def test_scan_keeps_stubs_out_of_the_solutions(tmp_path: Path) -> None:
+    """Verify an ExternalUID stub is reported apart from the solutions.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the stub is counted as a solution or as missing.
+    """
+    logic = tmp_path / "stub.yaml"
+    logic.write_text(
+        "Solutions:\n"
+        "- SolutionIndex: 0\n"
+        "  SolutionUID: 0u3E\n"
+        "- ExternalUID: 0u3F  # served by another file\n"
+        "  SolutionIndex: 1\n",
+        encoding="utf-8",
+    )
+
+    path = str(logic)
+    assert _scan_yaml_file(logic) == (
+        [(decode_solution_uid("0u3E"), path, 0)],
+        0,
+        [(decode_solution_uid("0u3F"), path, 1)],
+    )
 
 
 def collect_solution_uids(
     logic_root: Path,
     *,
     process_count: int,
-) -> Tuple[List[Tuple[int, str, int]], int]:
-    """Collect SolutionUID values using multiple processes.
+) -> Tuple[List[Tuple[int, str, int]], int, List[Tuple[int, str, int]]]:
+    """Collect SolutionUID values and ExternalUID stubs using multiple processes.
 
     Args:
         logic_root: Root directory containing logic YAML files.
         process_count: Number of worker processes to use.
 
     Returns:
-        Tuple of all ``(uid, yaml_path, local_index)`` entries and total missing count.
+        Tuple of all ``(uid, yaml_path, local_index)`` entries, the total
+        missing count, and all ``(uid, yaml_path, local_index)`` stubs.
     """
     yaml_files = _collect_yaml_files(logic_root)
     if not yaml_files:
-        return [], 0
+        return [], 0, []
 
     process_count = max(1, min(process_count, len(yaml_files)))
     ctx = mp.get_context("spawn")
     all_entries: List[Tuple[int, str, int]] = []
+    all_externals: List[Tuple[int, str, int]] = []
     total_missing = 0
     with ctx.Pool(process_count) as pool:
-        for entries, missing in pool.imap(_scan_yaml_file, yaml_files):
+        for entries, missing, externals in pool.imap(_scan_yaml_file, yaml_files):
             all_entries.extend(entries)
+            all_externals.extend(externals)
             total_missing += missing
-    return all_entries, total_missing
+    return all_entries, total_missing, all_externals
 
 
 def find_duplicate_uids(
@@ -500,6 +586,96 @@ def find_duplicate_uids(
     return {uid: locations for uid, locations in seen.items() if len(locations) > 1}
 
 
+def logic_architecture(yaml_path: str) -> Optional[str]:
+    """Read the architecture a logic YAML is for from the head of the file.
+
+    A dict-format file has a top-level ``ArchitectureName``; a list-format file
+    has the architecture as its third top-level item.
+
+    Args:
+        yaml_path: Path to a logic YAML.
+
+    Returns:
+        The architecture name, or None when the head of the file has none.
+
+    Raises:
+        OSError: If the file cannot be read.
+    """
+    items = 0
+    dict_format = False
+    with open(yaml_path, encoding="utf-8") as stream:
+        for _, line in zip(range(256), stream):
+            if line.startswith("ArchitectureName:"):
+                return line.split(":", 1)[1].strip() or None
+            if line.startswith("ProblemType:"):
+                return None
+            if line.strip() and not line.startswith(("-", " ", "#")):
+                dict_format = True
+            if not dict_format and line.startswith("- "):
+                items += 1
+                if items == 3:
+                    value = line[2:].strip()
+                    return value if value and value[0] not in "{[" else None
+    return None
+
+
+def find_stubs_without_a_target(
+    entries: List[Tuple[int, str, int]],
+    externals: List[Tuple[int, str, int]],
+) -> List[Tuple[int, str, int, str]]:
+    """Find the stubs whose ExternalUID no solution of their architecture stores.
+
+    TensileCreateLibrary resolves a stub within its own architecture, so a UID
+    that only another architecture's logic stores fails that build.
+
+    Args:
+        entries: SolutionUID entries from :func:`collect_solution_uids`.
+        externals: ExternalUID stubs from :func:`collect_solution_uids`.
+
+    Returns:
+        ``(ExternalUID, yaml_path, SolutionIndex, reason)`` for each such stub.
+
+    Raises:
+        OSError: If a logic file cannot be read.
+    """
+    stub_uids = {uid for uid, _, _ in externals}
+    architectures: Dict[str, Optional[str]] = {}
+
+    def architecture(yaml_path: str) -> Optional[str]:
+        """Read a file's architecture once.
+
+        Args:
+            yaml_path: Path to a logic YAML.
+
+        Returns:
+            Its architecture, as :func:`logic_architecture` reads it.
+
+        Raises:
+            OSError: If the file cannot be read.
+        """
+        if yaml_path not in architectures:
+            architectures[yaml_path] = logic_architecture(yaml_path)
+        return architectures[yaml_path]
+
+    holders: Dict[int, set] = {}
+    for uid, yaml_path, _ in entries:
+        if uid in stub_uids:
+            holders.setdefault(uid, set()).add(architecture(yaml_path))
+
+    found = []
+    for uid, yaml_path, local_index in externals:
+        if uid not in holders:
+            found.append((uid, yaml_path, local_index, "no logic file stores it"))
+            continue
+        own = architecture(yaml_path)
+        if own not in holders[uid]:
+            others = ", ".join(sorted(str(arch) for arch in holders[uid]))
+            found.append(
+                (uid, yaml_path, local_index, f"only {others} logic stores it, not {own}")
+            )
+    return found
+
+
 @pytest.fixture(name="logic_root")
 def fixture_logic_root() -> Path:
     """Resolve the logic YAML root, overridable via ``HIPBLASLT_LOGIC_ROOT``.
@@ -512,9 +688,26 @@ def fixture_logic_root() -> Path:
 
 @needs_logic_corpus
 def test_solution_uid_unique_across_logic_files(logic_root: Path) -> None:
-    """All present SolutionUID values must be unique repo-wide."""
+    """All present SolutionUID values must be unique repo-wide.
+
+    Every ExternalUID must also name a SolutionUID that a logic file of the
+    stub's architecture stores. TensileCreateLibrary checks the rest of the
+    rule (ProblemType, chip IDs) when it builds.
+
+    Args:
+        logic_root: Root directory containing logic YAML files.
+
+    Returns:
+        None.
+
+    Raises:
+        pytest.fail.Exception: If a UID repeats, a stub names no solution, or
+            strict mode is on and a solution has no UID.
+    """
     process_count = int(os.environ.get("HIPBLASLT_UID_TEST_PROCESSES", "8"))
-    entries, missing = collect_solution_uids(logic_root, process_count=process_count)
+    entries, missing, externals = collect_solution_uids(
+        logic_root, process_count=process_count
+    )
     if not entries and missing == 0:
         pytest.fail(f"No solution definitions found under {logic_root}")
 
@@ -525,6 +718,16 @@ def test_solution_uid_unique_across_logic_files(logic_root: Path) -> None:
             lines.append(f"  uid {encode_solution_uid(uid)}:")
             for yaml_path, local_index in locations:
                 lines.append(f"    {yaml_path} (SolutionIndex={local_index})")
+        pytest.fail("\n".join(lines))
+
+    unresolved = find_stubs_without_a_target(entries, externals)
+    if unresolved:
+        lines = ["ExternalUID names no SolutionUID of its architecture:"]
+        for uid, yaml_path, local_index, reason in sorted(unresolved):
+            lines.append(
+                f"  {yaml_path} (SolutionIndex={local_index}): "
+                f"{encode_solution_uid(uid)}: {reason}"
+            )
         pytest.fail("\n".join(lines))
 
     strict = os.environ.get(STRICT_ENV, "").lower() in {"1", "true", "yes"}
@@ -573,3 +776,102 @@ def test_corpus_check_warns_or_fails_on_missing_uids(
     with pytest.raises(pytest.fail.Exception, match="missing SolutionUID") as failure:
         test_solution_uid_unique_across_logic_files(tmp_path)
     assert "TensileGenerateUID --fill-missing" in str(failure.value)
+
+
+def test_corpus_check_fails_on_a_stub_naming_no_solution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stub passes when another file holds its UID and fails otherwise.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a resolvable stub fails or a dangling one passes.
+    """
+    monkeypatch.setenv("HIPBLASLT_UID_TEST_PROCESSES", "1")
+    monkeypatch.delenv(STRICT_ENV, raising=False)
+    (tmp_path / "a.yaml").write_text(
+        "Solutions:\n- SolutionIndex: 0\n  SolutionUID: 0u3E\n", encoding="utf-8"
+    )
+    stub = tmp_path / "b.yaml"
+    stub.write_text(
+        "Solutions:\n- SolutionIndex: 0\n  ExternalUID: 0u3E\n", encoding="utf-8"
+    )
+    test_solution_uid_unique_across_logic_files(tmp_path)
+
+    stub.write_text(
+        "Solutions:\n- SolutionIndex: 0\n  ExternalUID: 0u3F\n", encoding="utf-8"
+    )
+    with pytest.raises(pytest.fail.Exception, match="names no SolutionUID") as failure:
+        test_solution_uid_unique_across_logic_files(tmp_path)
+    assert f"{stub} (SolutionIndex=0): 0u3F: no logic file stores it" in str(failure.value)
+
+
+def test_corpus_check_fails_on_a_stub_naming_another_architectures_solution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stub resolves only within its architecture, in either logic format.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a same-architecture stub fails or a cross-architecture
+            one passes.
+    """
+    monkeypatch.setenv("HIPBLASLT_UID_TEST_PROCESSES", "1")
+    monkeypatch.delenv(STRICT_ENV, raising=False)
+    target = tmp_path / "a.yaml"
+    target.write_text(
+        "- {MinimumRequiredVersion: 4.33.0}\n- gfx950\n- gfx950\n- [Device 75a0]\n"
+        "- {}\n- - SolutionIndex: 0\n    SolutionUID: 0u3E\n",
+        encoding="utf-8",
+    )
+    stub = tmp_path / "b.yaml"
+    stub.write_text(
+        "ArchitectureName: gfx950\nSolutions:\n- SolutionIndex: 0\n  ExternalUID: 0u3E\n",
+        encoding="utf-8",
+    )
+    test_solution_uid_unique_across_logic_files(tmp_path)
+
+    stub.write_text(
+        "ArchitectureName: gfx942\nSolutions:\n- SolutionIndex: 0\n  ExternalUID: 0u3E\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(pytest.fail.Exception, match="of its architecture") as failure:
+        test_solution_uid_unique_across_logic_files(tmp_path)
+    assert f"{stub} (SolutionIndex=0): 0u3E: only gfx950 logic stores it, not gfx942" in str(
+        failure.value
+    )
+
+
+def test_logic_architecture_reads_both_formats(tmp_path: Path) -> None:
+    """The architecture comes from ArchitectureName or the third list item.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If an architecture is misread.
+    """
+    dict_file = tmp_path / "dict.yaml"
+    dict_file.write_text("MinimumRequiredVersion: 5.0.0\nArchitectureName: gfx950\n")
+    list_file = tmp_path / "list.yaml"
+    list_file.write_text("- {MinimumRequiredVersion: 4.33.0}\n- aldebaran\n- gfx90a\n- [Device 0050]\n")
+    neither = tmp_path / "neither.yaml"
+    neither.write_text("Solutions:\n- SolutionIndex: 0\n- SolutionIndex: 1\n- SolutionIndex: 2\n")
+    assert logic_architecture(str(dict_file)) == "gfx950"
+    assert logic_architecture(str(list_file)) == "gfx90a"
+    assert logic_architecture(str(neither)) is None

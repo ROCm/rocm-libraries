@@ -32,6 +32,8 @@ from .Common import printExit, printWarning, print2, \
                            versionIsCompatible, IsaInfo
 from .Common.TimingInstrumentation import timing_context
 from .Common.Architectures import gfxToIsa
+from .ExternalSolution import ExternalSolutionRef, splitExternalStubs
+from .Hardware import HardwarePredicate
 from .SolutionStructs import Solution, ProblemSizes
 from .SolutionStructs.Solution import getTypeMismatchCollector, resetTypeMismatchCollector
 from .SolutionStructs.Problem import ProblemType, problemTypeToEnum
@@ -879,6 +881,35 @@ def _problemTypeForCustomKernel(problemType, features, printIndexAssignmentInfo,
     return problemType if restricted.state == problemType.state else restricted
 
 
+def _externalRefs(data: Dict[str, Any], stubs: List[tuple], srcFile: str) -> List[ExternalSolutionRef]:
+    """Build the ExternalSolutionRef of each stub of a logic file.
+
+    Args:
+        data: The logic file, after list-format logic is converted to a dict.
+        stubs: ``(SolutionIndex, ExternalUID)`` of each stub, from
+            :func:`splitExternalStubs`.
+        srcFile: The logic file, for error messages.
+
+    Returns:
+        One unresolved ExternalSolutionRef per stub; empty when there are none.
+
+    Raises:
+        ValueError: If the file has stubs but is a fallback library or does not
+            select solutions with a matching table.
+    """
+    if not stubs:
+        return []
+    if data["ArchitectureName"] == "fallback":
+        raise ValueError(f"{srcFile}: a fallback library cannot have ExternalUID stubs")
+    if data.get("LibraryType") != "Matching":
+        raise ValueError(f"{srcFile}: ExternalUID stubs need a matching-table library "
+                         f"(LibraryType Matching), not {data.get('LibraryType')}")
+    hardwarePredicate = HardwarePredicate.FromHardware(
+        gfxToIsa(data["ArchitectureName"]), data["CUCount"], data.get("DeviceNames", None),
+        logicFile=srcFile)
+    return [ExternalSolutionRef(uid, index, srcFile, hardwarePredicate) for index, uid in stubs]
+
+
 def parseLibraryLogicData(
         data,
         srcFile,
@@ -1020,8 +1051,11 @@ def parseLibraryLogicData(
                          )
         return solutionObject
 
+    solutionStates, stubs = splitExternalStubs(data["Solutions"], srcFile)
+    externalRefs = _externalRefs(data, stubs, srcFile)
+
     resetTypeMismatchCollector()
-    allSolutions = [solutionStateToSolution(solutionState, assembler, isaInfoMap) for solutionState in data["Solutions"]]
+    allSolutions = [solutionStateToSolution(solutionState, assembler, isaInfoMap) for solutionState in solutionStates]
     skipped = sum(1 for s in allSolutions if s is None)
     if skipped:
         printWarning(f"Skipped {skipped} solution(s) due to missing or invalid custom.config")
@@ -1037,7 +1071,8 @@ def parseLibraryLogicData(
         assembler,
         isaInfoMap,
         lazyLibraryLoading,
-        logicFile=srcFile
+        logicFile=srcFile,
+        externalRefs=externalRefs,
     )
 
     return LibraryLogic(data["ScheduleName"], data["ArchitectureName"], problemType, solutions, \

@@ -41,6 +41,7 @@ from ..Common.Architectures import SUPPORTED_ISA
 from ..Common.Capabilities import makeIsaInfoMap
 from ..Common.GlobalParameters import assignGlobalParameters, defaultSolution
 from ..CustomYamlLoader import archMatch, load_logic_gfx_arch
+from ..ExternalSolution import isExternalStub
 from ..LibraryIO import readYAML
 from ..Toolchain.Validators import validateToolchain
 
@@ -129,7 +130,9 @@ def _runChecks(
         data = readYAML(file)
         if isinstance(data, dict):
             problemType = data.get("ProblemType")
-            all_solutions = data.get("Solutions") or []
+            all_solutions = [
+                s for s in data.get("Solutions") or [] if not isExternalStub(s)
+            ]
 
             # Per-file defaults: fill missing solution keys from this first, then defaultSolution.            
             for solution in all_solutions:
@@ -142,7 +145,7 @@ def _runChecks(
             
         else:
             problemType = data[4]
-            all_solutions = data[5]
+            all_solutions = [s for s in data[5] if not isExternalStub(s)]
         if check.OnlyCustomKernels and hasCustomKernel(file):
             print2(f">> {rel}")
             solutions = all_solutions

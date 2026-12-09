@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import LibraryIO
+from .ExternalSolution import EXTERNAL_UID_KEY
 from .SolutionIdGen import (
     claim_solution_uid,
     decode_solution_uid,
@@ -20,6 +21,9 @@ from .SolutionIdGen import (
 )
 
 _UID_VALUE = re.compile(r"^\s*(?:-\s+)*SolutionUID:\s*(\S+)")
+# An item with an ExternalUID is a stub for a solution in another file and
+# must never be given a SolutionUID of its own.
+_UID_KEYS = ("SolutionUID", EXTERNAL_UID_KEY)
 
 
 def find_solution_by_index(
@@ -71,7 +75,8 @@ def regenerate_uid_for_solution(
 
     Raises:
         FileNotFoundError: If ``yaml_path`` does not exist.
-        ValueError: If the target solution cannot be found.
+        ValueError: If the target solution cannot be found or is an
+            ExternalUID stub.
     """
     yaml_path = yaml_path.resolve()
     if not yaml_path.is_file():
@@ -82,6 +87,11 @@ def regenerate_uid_for_solution(
         raise ValueError(f"Expected dict-format logic YAML: {yaml_path}")
 
     solution = find_solution_by_index(data, solution_index)
+    if EXTERNAL_UID_KEY in solution:
+        raise ValueError(
+            f"{yaml_path}: SolutionIndex {solution_index} is an ExternalUID stub; "
+            "its UID belongs to the solution it names"
+        )
     new_uid = regenerate_solution_uid(solution)
 
     if inplace:
@@ -125,7 +135,8 @@ def _block_key(line: str) -> tuple[int, int, bool, str] | None:
 def find_missing_uid_slots(lines: list[str]) -> list[tuple[int, int, int]]:
     """Find the solutions in one logic file that have no ``SolutionUID``.
 
-    A solution is a sequence item with a ``SolutionIndex`` key. The UID goes
+    A solution is a sequence item with a ``SolutionIndex`` key and no
+    ``ExternalUID``; an item with an ``ExternalUID`` is a stub. The UID goes
     where :func:`LibraryIO.writeLogicYAML` puts it. In a dict-format file that
     is right after ``SolutionIndex``. In a list-format file, whose keys the
     writer sorts, it is right after the item's ``SolutionNameMin``, even in a
@@ -163,9 +174,9 @@ def find_missing_uid_slots(lines: list[str]) -> list[tuple[int, int, int]]:
             indent, other_column, other_starts, key = other
             if indent < column:
                 in_item = other_starts and other_column == column
-                has_uid = has_uid or key == "SolutionUID"
+                has_uid = has_uid or key in _UID_KEYS
                 break
-            if indent == column and not other_starts and key == "SolutionUID":
+            if indent == column and not other_starts and key in _UID_KEYS:
                 has_uid = True
         if not in_item:
             continue
@@ -181,7 +192,7 @@ def find_missing_uid_slots(lines: list[str]) -> list[tuple[int, int, int]]:
                 break
             insert_at = forward + 1
             if indent == column and not other_starts:
-                has_uid = has_uid or key == "SolutionUID"
+                has_uid = has_uid or key in _UID_KEYS
                 if name_line is None and key == "SolutionNameMin":
                     name_line = forward
                 if later_key_line is None and key > "SolutionUID":

@@ -121,6 +121,8 @@ class Library:
         Raises:
             ValueError: If 'data' is neither list nor dict, is missing required
                         fields for its format, or contains empty solutions.
+            ValueError: If a solution is an ExternalUID stub, which names a
+                        solution of another logic file and has no kernel.
             ValueError: If 'name' is not a non-empty string.
         """
         if isinstance(data, list):
@@ -139,7 +141,15 @@ class Library:
                 raise ValueError(f"Library logic does not have any Solutions")
         else:
             raise ValueError(f"Library logic must be of type 'list' or 'dict', got {type(data)}")
-        
+
+        solutions = data[5] if isinstance(data, list) else data["Solutions"]
+        stubs = [s.get("SolutionIndex") for s in solutions if isinstance(s, dict) and "ExternalUID" in s]
+        if stubs:
+            raise ValueError(
+                f"{name}: Geko does not support ExternalUID stubs, and this library has them "
+                f"at SolutionIndex {', '.join(map(str, stubs))}"
+            )
+
         if not isinstance(name, str) or len(name) == 0:
             raise ValueError(f"'name' must be of type 'str' and non-empty")
         

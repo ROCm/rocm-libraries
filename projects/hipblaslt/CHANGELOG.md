@@ -31,6 +31,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * `hipblaslt_ext::getAlgosFromUid`, which returns the algos of a list of SolutionUIDs, the inverse of `getUidFromAlgo`. A UID the library does not know has no result and makes the call return `HIPBLAS_STATUS_INVALID_VALUE`; the results for the UIDs that were found are still returned.
 * `hipblaslt-bench --algo_method uid --solution_uid <UID>`, which runs the solution with a given `0u` base62 SolutionUID, and `--solution_uid 0` to search every solution that has a UID, as `--solution_index -1` does. The bench warns when `--solution_uid` or `--solution_index` is given with an `--algo_method` that does not read it. `solution_uid` is also a field of the client YAML test data and takes the same text.
 * `samples/06_hipblaslt_gemm_get_algo_by_uid_ext`, which saves the SolutionUID of a heuristic result with `getUidFromAlgo` and finds the solution again with `getAlgosFromUid`.
+* Cross-file solutions in TensileLite logic files: a `Solutions` entry with only a `SolutionIndex` and an `ExternalUID` runs the solution of another logic file of the same architecture whose stored `SolutionUID` it names, without building that kernel again. `TensileCreateLibrary` resolves these stubs after it has settled every SolutionUID and fails when one cannot be used (see `docs/solution-uid.md`). Logic files without stubs build as before.
 
 ### Experimental
 

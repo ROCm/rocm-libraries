@@ -39,6 +39,7 @@
 #include <vector>
 
 #include <Tensile/Debug.hpp>
+#include <Tensile/ExternalSolutionResolver.hpp>
 #include <Tensile/ReadMostlyMap.hpp>
 #include <Tensile/SingleSolutionLibrary.hpp>
 #include <Tensile/SolutionBlobCache.hpp>
@@ -86,6 +87,15 @@ namespace TensileLite
         // the first few fields.
         std::map<std::string, std::shared_ptr<SolutionBlobCache<MySolution>>>* solutionSources
             = nullptr;
+
+        // The ExternalUID stubs of the file being read, if it has any. Leaves
+        // that name a stub index capture it.
+        std::shared_ptr<ExternalSolutionResolver<MySolution>> externals;
+
+        // How the master reading this file resolves a solution index. A
+        // placeholder keeps it, to point the stubs of the shard it loads at
+        // this master.
+        std::shared_ptr<typename ExternalSolutionResolver<MySolution>::Resolve> masterResolve;
     };
 
     /**
@@ -135,6 +145,13 @@ namespace TensileLite
 
         if(ctx == nullptr || (ctx->solutions == nullptr && ctx->blobCache == nullptr))
             return nullptr;
+
+        if(ctx->externals)
+        {
+            auto stub = ctx->externals->targets.find(index);
+            if(stub != ctx->externals->targets.end())
+                return std::make_shared<SSLib>(index, stub->second, ctx->externals);
+        }
 
         if(ctx->blobCache)
         {
@@ -226,6 +243,12 @@ namespace TensileLite
         std::shared_ptr<SolutionBlobCache<MySolution>> blobCache;
         mutable std::map<std::string, std::shared_ptr<SolutionBlobCache<MySolution>>>
             solutionSources;
+
+        // This file's ExternalUID stubs; null when it has none.
+        std::shared_ptr<ExternalSolutionResolver<MySolution>> externals;
+        // resolveSolutionByIndex of this master, for the stubs of the shards
+        // its placeholders load.
+        std::shared_ptr<typename ExternalSolutionResolver<MySolution>::Resolve> resolveByIndex;
 
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
         // Consulted by the master the caller queries, for GEMM queries only:
@@ -381,6 +404,12 @@ namespace TensileLite
             // name on the cache so it is applied as each one is parsed.
             if(mLibrary->blobCache)
                 mLibrary->blobCache->setCodeObjectFilename(filePrefix + ".co");
+
+            // The shard master is dropped below, and a stub's target can be
+            // in any shard, so the stubs resolve through this master.
+            if(mLibrary->externals)
+                mLibrary->externals->resolve
+                    = [this](int targetIndex) { return resolveSolutionByIndex(targetIndex); };
 
             std::lock_guard<std::mutex> lock(solutionsGuard);
             if(loadedFiles.find(filePrefix) != loadedFiles.end())

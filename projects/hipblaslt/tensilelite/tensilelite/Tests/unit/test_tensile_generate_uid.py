@@ -522,6 +522,47 @@ def test_find_missing_uid_slots_skips_solutions_that_have_a_uid() -> None:
     assert find_missing_uid_slots(lines) == [(17, 18, 2), (22, 23, 4)]
 
 
+def test_find_missing_uid_slots_skips_external_uid_stubs() -> None:
+    """An ExternalUID stub never gets a SolutionUID, whichever key comes first.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a stub is given a slot or a real solution loses one.
+    """
+    lines = [
+        "Solutions:",
+        "- SolutionIndex: 0",
+        "  ExternalUID: 0u3E",
+        "- ExternalUID: 0u3F",
+        "  SolutionIndex: 1",
+        "- SolutionIndex: 2",
+    ]
+    assert find_missing_uid_slots(lines) == [(5, 6, 2)]
+
+
+def test_regenerate_uid_for_solution_rejects_an_external_uid_stub(tmp_path: Path) -> None:
+    """Regenerating a stub's UID would give it both fields, so it is refused.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the stub is given a SolutionUID or the file changes.
+    """
+    path = tmp_path / "logic.yaml"
+    text = "Solutions:\n- SolutionIndex: 0\n  ExternalUID: 0u3E\n"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="is an ExternalUID stub"):
+        regenerate_uid_for_solution(path, 0, inplace=True)
+    assert path.read_text(encoding="utf-8") == text
+
+
 def test_find_missing_uid_slots_list_format_follows_solution_name_min() -> None:
     """Every list-format item gets its UID right after ``SolutionNameMin``.
 

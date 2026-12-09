@@ -92,6 +92,41 @@ def test_fetch_data_from_logic_dict_format(tmp_path: Path) -> None:
     assert out["ExactLogic"][0][0] == [16, 16, 1, 16, 16, 16, 16, 16]
 
 
+def test_fetch_data_from_logic_rejects_an_external_uid_stub(tmp_path: Path) -> None:
+    """A stub names a solution of another file, so it cannot be copied out.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the stub is copied or nothing is raised.
+    """
+    import pytest
+
+    src = tmp_path / "src_stub.yaml"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    src.write_text(
+        yaml.safe_dump(
+            {
+                "ArchitectureName": "gfx950",
+                "ProblemType": {"OperationType": "GEMM"},
+                "Solutions": [{"SolutionIndex": 0, "ExternalUID": "0u3E"}],
+                "ExactLogic": [],
+                "LibraryType": "Equality",
+            },
+            sort_keys=False,
+        )
+    )
+
+    with pytest.raises(ValueError, match="SolutionIndex 0 is an ExternalUID stub"):
+        fetchDataFromLogic(str(src), str(out_dir), [_mk_info(0)], logicType="GridBased")
+    assert not (out_dir / src.name).exists()
+
+
 import pytest
 
 from find_exact import (
