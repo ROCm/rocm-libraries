@@ -57,25 +57,29 @@ endmacro()
 # This family of macros is called by fetch_monorepo_dep.
 macro(configure_rocprim _source_dir)
   # rocPRIM is a header-only library. 'BUILD_SHARED_LIBS' has no effect on it.
+  #
+  # Not OVERRIDE_FIND_PACKAGE: find_package(rocprim) must still resolve to the
+  # installed package. Under USE_SYSTEM_LIB the tests link the installed
+  # rocPRIM, and every find_package(rocprim) call site passes an install prefix.
   FetchContent_Declare(
-    prim
+    rocprim
     SOURCE_DIR    ${_source_dir}
     INSTALL_DIR   ${CMAKE_CURRENT_BINARY_DIR}/deps/rocprim
     EXCLUDE_FROM_ALL
-    OVERRIDE_FIND_PACKAGE
   )
-  FetchContent_MakeAvailable(prim)
+  FetchContent_MakeAvailable(rocprim)
 endmacro()
 
 # Fetches and configures rocRAND for a given source directory.
 macro(configure_rocrand _source_dir)
   # rocRAND should share 'BUILD_SHARED_LIBS' similarly to the consuming library.
+  #
+  # Not OVERRIDE_FIND_PACKAGE, for the same reason as rocPRIM above.
   FetchContent_Declare(
     rocrand
     SOURCE_DIR    ${_source_dir}
     INSTALL_DIR   ${CMAKE_CURRENT_BINARY_DIR}/deps/rocrand
     EXCLUDE_FROM_ALL
-    OVERRIDE_FIND_PACKAGE
   )
   FetchContent_MakeAvailable(rocrand)
 endmacro()
