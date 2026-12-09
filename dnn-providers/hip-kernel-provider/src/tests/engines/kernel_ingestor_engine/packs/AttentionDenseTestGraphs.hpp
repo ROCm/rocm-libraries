@@ -33,7 +33,9 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/RockeKernelSignatures.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 
 /**
@@ -164,6 +166,8 @@ struct GraphSpec
     std::optional<int64_t> scaleTensorUid;
     std::optional<int64_t> seqLenQUid;
     std::optional<int64_t> seqLenKvUid;
+    std::optional<int64_t> cuSeqLenQUid;
+    std::optional<int64_t> cuSeqLenKvUid;
     std::optional<int64_t> seedUid;
     std::optional<int64_t> offsetUid;
     std::optional<int64_t> dropoutMaskUid;
@@ -360,6 +364,14 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         {
             attributesBuilder.add_seq_len_kv_tensor_uid(*spec.seqLenKvUid);
         }
+        if(spec.cuSeqLenQUid.has_value())
+        {
+            attributesBuilder.add_cu_seq_len_q_tensor_uid(*spec.cuSeqLenQUid);
+        }
+        if(spec.cuSeqLenKvUid.has_value())
+        {
+            attributesBuilder.add_cu_seq_len_kv_tensor_uid(*spec.cuSeqLenKvUid);
+        }
         if(spec.seedUid.has_value())
         {
             attributesBuilder.add_seed_tensor_uid(*spec.seedUid);
@@ -497,9 +509,9 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                                        attributesFor().Union()));
     }
 
-    auto name = builder.CreateString("attention_dense_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("attention_dense_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
 
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
@@ -630,27 +642,17 @@ inline constexpr uint32_t POINTER_BYTES = 8;
 
 inline constexpr uint32_t SCALAR_BYTES = 4;
 
-/// The argument list attention_dense_signature declares, under the names it gives them.
-inline std::vector<KernelArgument> pythonAbi()
+/// The argument list @p arch's attention_dense_signature declares for the runtime-shape grid
+/// form, under the names it gives them (generated from rocKE: RockeKernelSignatures.hpp).
+inline std::vector<KernelArgument> pythonAbi(const AttentionDenseTestArch& arch)
 {
-    return {KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "q_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "k_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "v_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "o_ptr"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "scale"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "batch"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "seqlen_q"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "seqlen_kv"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "num_query_heads"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "num_kv_heads"}};
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense");
 }
 
-/// The emit_lse form: the same ten arguments, then lse_ptr, the FP32 stats output.
-inline std::vector<KernelArgument> pythonLseAbi()
+/// The emit_lse form: the same arguments, then lse_ptr, the FP32 stats output.
+inline std::vector<KernelArgument> pythonLseAbi(const AttentionDenseTestArch& arch)
 {
-    auto signature = pythonAbi();
-    signature.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
-    return signature;
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense.lse");
 }
 
 /// A KPACK descriptor for @p arch's engine recording @p signature, carrying the completed
@@ -677,8 +679,8 @@ inline KernelDefinition kpackKernel(const AttentionDenseTestArch& arch,
     kernel.source.tocKey = "toc#0";
     kernel.source.symbol = "attention_dense";
     kernel.source.signature = signature;
-    kernel.originDirectory = "/nonexistent";
-    kernel.treeRoot = "/nonexistent";
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     kernel.metadata = completedAttentionDenseMetadata(arch, HEAD_SIZE, blockM, blockN);
     return kernel;
 }

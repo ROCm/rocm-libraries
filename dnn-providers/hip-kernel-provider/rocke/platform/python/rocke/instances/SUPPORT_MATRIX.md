@@ -89,9 +89,9 @@ and [packed FP6 input contract](../examples/gfx1250/gemm/FP6.md).
 `universal_gemm`, `batched_gemm` and `grouped_gemm` also accept fp64 on gfx90a,
 gfx942 and gfx950 (A/B/C fp64, fp64 accumulation, warp tile 16x16x4): pipelines
 `mem`, `compv3` and `compv4`, `default` and `cshuffle` epilogues, and
-`pad_m`/`pad_n`/`pad_k`. `split_k > 1`, fused epilogues and `direct_to_lds` with
-`pad_k` are rejected for fp64, and so is `direct_to_lds` on gfx90a, which has no
-DRAM->LDS DMA. With `direct_to_lds`, global byte offsets are 32-bit, so A and B must each
+`pad_m`/`pad_n`/`pad_k`. `split_k > 1` and fused epilogues are rejected for fp64,
+and so is `direct_to_lds` on gfx90a, which has no DRAM->LDS DMA. `direct_to_lds`
+with `pad_k` is rejected for every dtype: the direct-to-LDS loader has no K mask. With `direct_to_lds`, global byte offsets are 32-bit, so A and B must each
 be smaller than 2 GiB.
 
 ---
@@ -126,9 +126,12 @@ be smaller than 2 GiB.
 | `conv_dgrad_smallc_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM dgrad of an ungrouped stem with `C <= 4` (not a patch embedding), `PAD` in 0..K-1, `kpg` a multiple of 8; GEMM over the flattened filter plus an LDS overlap-add. Built from `library/kernels`; served by the direct-conv AOT cache, and registered in the dispatcher through its gfx1250 backward-data instance list (`grouped_convolution_instances/gfx1250_dgrad.json`) |
 | `direct_depthwise_tiled` | ✅ | ✅ | ❌ | `cpg=kpg=1`, filters up to 31x31, any padding; scalar FMA at the target's wave size (wave64, or wave32 on gfx1250; spec `wave_size` must match). Built from `library/kernels`; not yet wired into dispatch |
 | `conv_direct_dgrad_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM, dgrad with stride 1 or 2 (phase decomposition) or per-axis dilation, dense and grouped (`cpg`, `kpg` multiples of 8, or 2/4/8/16 packed into block-diagonal super-groups with `pack_groups`, at stride 1 or 2), `PAD` in 0..(K-1)*dil. Built from `library/kernels`; served by the direct-conv AOT cache, and registered in the dispatcher through its gfx1250 backward-data instance list (`grouped_convolution_instances/gfx1250_dgrad.json`) |
+| `conv_direct_dgrad_pp_mfma` | ❌ | ✅ | ❌ | dense (`groups=1`) stride-1 undilated dgrad of 3x3 / 5x5 "same"-padded filters on wave64 `mfma_f32_16x16x32` with LDS DMA staging and a two-rank `s_setprio` ping-pong; the KRSC filter is read flipped and transposed in-kernel (`ds_read_b64_tr_b16`), `K` a multiple of 8, `C` a multiple of 4, `block_k` 128 / 256 (5x5 at 128 only, LDS). Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM forward, dense and grouped (`cpg`, `kpg` multiples of 8, or small groups packed block-diagonally), square filters and rectangular filters with their own column padding (unpacked; dilated only as 1 x R at stride 1), stride 1 or 2 (1x1 / 2x2 stride 2 also as a strided GEMM; 1-D 1 x m*S stride S over a polyphase view), per-axis dilation. Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_smallc_wmma` / `conv_direct_fwd_smallk_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM forward of tiny channel counts, ungrouped and undilated: `C <= 4` stems (square filters, `K` a multiple of 8) and `K <= 8` layers (`C` a multiple of 8; rectangular filters with per-axis padding). Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_smallc_mfma` / `conv_direct_fwd_smallk_mfma` | ❌ | ✅ | ❌ | gfx950 (wave64) MFMA 16x16x32 forward of tiny channel counts, ungrouped and undilated, input windows staged by buffer loads: `C <= 4` stems (square filters, one padding, `K` a multiple of 4) and `K <= 8` layers (`C` a multiple of 8; rectangular filters with per-axis padding). Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
+| `conv_direct_fwd_pp_mfma` | ❌ | ✅ | ❌ | dense (`groups=1`) stride-1 undilated forward of "same"-padded square odd filters on wave64 `mfma_f32_16x16x32` with LDS DMA staging and a two-rank `s_setprio` ping-pong, `C` a multiple of 8, `K` a multiple of 4, `block_k` 64 / 128 / 256 (5x5 up to 128, 7x7 at 64, LDS). Built from `library/kernels`; served by the direct-conv AOT cache (3x3), not the dispatcher |
+| `conv_direct_fwd_flex_mfma` | ❌ | ✅ | ❌ | dense (`groups=1`) forward of any filter, stride, dilation and padding on wave64 `mfma_f32_16x16x32`, flattened-pixel implicit GEMM over a persistent grid, `C` a multiple of 64, `K` a multiple of 8, `bk` 128 / 256, `split_c` 1 / 2 / 4 (split-C fold via `direct_split_reduce`). Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_dw_fwd_wmma` | ❌ | ❌ | ❌ | gfx1250 only: Toeplitz wave32 WMMA 16x16x32 depthwise forward (one-hot weights x 8 channels; the wave32 `fwd` form of `direct_depthwise_dgrad_win`'s Toeplitz builder under its own limits), stride 1, undilated, one padding for both axes, `groups` a multiple of 8. Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_gstream_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM grouped forward for 8 / 16 / 32 / 56 / 64 channels per group (`cpg == kpg`), square filters, stride 1 or 2, undilated, one padding for both axes. Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
 | `conv_direct_fwd_tapouter_wmma` | ❌ | ❌ | ❌ | gfx1250 only: wave32 WMMA 16x16x32 + TDM forward of large per-axis dilations (taps as shifted 1x1 GEMMs, taps in the padding skipped), dense and grouped (`cpg`, `kpg` multiples of 8), stride 1, one padding for both axes. Built from `library/kernels`; served by the direct-conv AOT cache, not the dispatcher |
@@ -155,6 +158,7 @@ be smaller than 2 GiB.
 | `unified_attention_2d` | ✅ | ✅ | ✅ | scalar (no matrix core) |
 | `unified_attention_3d` | ✅ | ✅ | ✅ | scalar |
 | `unified_attention_reduce` | ✅ | ✅ | ✅ | scalar |
+| `attention_dense` | ✅ | ✅ | ❌ | dense (non-paged) flash prefill, separate per-arch bodies; bf16/fp16 D64/D128. gfx950 grid body also takes fp8 e4m3 (OCP) K/V with per-tensor scales (aligned contiguous KV, no sinks). Lives in `library/kernels/{gfx942,gfx950}/attention_dense.py` |
 | tiled 3D `kv_layout="strided"` | ✅ | ✅ | ❌ | non-paged Sq=1, fp16/bf16 D64/128/256, aligned unit-D KV views; existing tiled segment/reduce pipeline |
 | `mla_prefill_fwd` | ✅ | ❌ | ❌ | bf16 only; paged compressed KV, `W_UK` absorbed into the query and `W_UV` applied in the epilogue (the latent KV is never expanded). Takes an already projected, RoPE-rotated query. Lives in `library/kernels/mla/`, dispatched by the separate `dispatch.mla` registry (not `dispatch.attention`). gfx950 is a later phase. |
 
@@ -243,7 +247,7 @@ parity runs on the matching device and is not implied by the ✅ here.
   parity emitter builds unmerged configs exclusively, so merged *wgrad* specs
   carry no structural parity coverage and are verified by on-GPU numerics
   alone. That gap predates the forward port and is tracked as follow-up work.
-- **GPU-numeric verification on gfx1151** (launched on the Radeon 8060S,
+- **GPU-numeric verification on gfx1151** (launched on a 40-CU gfx1151,
   output compared against a numpy reference). **Verified PASS:**
   `elementwise`, `reduce2d`, `rmsnorm2d`, `layernorm2d`, `transpose2d`,
   `batched_transpose2d`, `transpose_bc`, `permute_nd`, `pooling2d`,

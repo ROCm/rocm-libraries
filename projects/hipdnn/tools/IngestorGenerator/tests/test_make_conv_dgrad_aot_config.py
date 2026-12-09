@@ -260,6 +260,9 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
     assert names == sorted(
         [f"{slug(arch)}.{kind}.json" for kind in ("kmd", "udd", "ued", "uhd")]
         + [
+            f"{slug(arch)}_table_upload.kdp.json",
+            "ConvDgradTableUpload.cpp",
+            "ConvDgradTableUploadContract.hpp",
             "kernel_dtype_matches_graph.umd.json",
             "artifacts.dvc",
             "heuristics.dvc",
@@ -338,6 +341,7 @@ def test_bundle_ids_are_unique_across_the_conv_aot_bundles():
         assert any((folder / "artifacts").glob("*.kdp.json")), folder
     ids = {}
     for folder in (*_FWD_DIRS, *dgrad):
+        # A bundle's KDPs are in its DVC artifacts/ folder.
         for path in (*folder.glob("*.json"), *folder.glob("artifacts/*.json")):
             found = json.loads(path.read_text())
             values = [found["id"]] + [

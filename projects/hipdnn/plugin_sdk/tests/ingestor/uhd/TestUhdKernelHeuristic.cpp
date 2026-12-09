@@ -38,6 +38,7 @@
 #include <exception>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -577,7 +578,7 @@ TEST(TestIngestorUhdKernelHeuristic, AnArtifactDeployedAfterAMissIsPickedUp)
 {
     // RFC 0019 §5: an artifact not deployed yet is not cached, so a model being deployed
     // recovers.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("uhd_kernel_heuristic_late_deploy"));
@@ -618,7 +619,7 @@ static std::string corruptedHash(std::string hash)
 /// restart.
 TEST(TestIngestorUhdKernelHeuristic, ABrokenModelIsReloadedOnlyOnceItsArtifactChanges)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("uhd_kernel_heuristic_broken_cached"));
@@ -1446,7 +1447,7 @@ TEST(TestIngestorUhdKernelHeuristic, ANegativeThroughputIsReportedAsAnErrorNotSw
 {
     // RFC 0019 §12: a discarded score must be visible. ERROR, not WARN: the number is wrong,
     // not merely out of distribution (§8.3).
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_negative_reported"));
@@ -1477,7 +1478,7 @@ TEST(TestIngestorUhdKernelHeuristic, ANegativeThroughputIsReportedAsAnErrorNotSw
 TEST(TestIngestorUhdKernelHeuristic, APartiallyAffectedRankingSaysTheModelStillDecidedTheRest)
 {
     // One candidate out of range leaves a ranking that is still mostly the model's.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
@@ -1535,7 +1536,7 @@ TEST(TestIngestorUhdKernelHeuristic, PerArchModelsRankWithoutADefaultEntry)
 TEST(TestIngestorUhdKernelHeuristic, AnArchNamedModelDoesNotRankAnArchitectureItDoesNotName)
 {
     // §8.3: exact, then `default`, then unavailable. `{"gfx950": X}` does not make X universal.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_wrong_arch_only"));
@@ -1678,7 +1679,7 @@ TEST_P(TestIngestorUhdProvenance, TheRuntimeReportsWhichOfTheThreeDecided)
     }
     const MatchContext context{graph, 0, properties};
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const auto ranked = heuristic->rankScored(catalogAgainstPriority(2048), context);
 
@@ -1790,8 +1791,9 @@ std::string provenanceOfEngineRanking(DescriptorSet set)
         "hipdnn.kernel_ingestor.test.dispatch", handler);
 
     const Gfx942DeviceResolver resolver;
-    auto engine = makeEngine<testing::StubHandle, testing::StubSettings, testing::StubContext>(
-        std::move(set), resolver);
+    const auto engine
+        = makeEngine<testing::StubHandle, testing::StubSettings, testing::StubContext>(
+            std::move(set), resolver);
     if(engine == nullptr)
     {
         return "<no engine>";
@@ -1805,7 +1807,7 @@ std::string provenanceOfRanking(
     IEngine<testing::StubHandle, testing::StubSettings, testing::StubContext>& engine,
     uint8_t graphTag)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const testing::StubHandle handle;
@@ -1857,7 +1859,7 @@ TEST(TestIngestorUhdKernelHeuristic, ABareReferenceSignatureStillSatisfiesTheKno
     const auto properties = gfx942();
     const MatchContext context{graph, 0, properties};
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const auto ranked = heuristic->rankScored(catalogAgainstPriority(2048), context);
 
@@ -2073,7 +2075,7 @@ TEST(TestIngestorUhdKernelHeuristic, AFailedExactModelDoesNotUseDefault)
 /// (default, time), never (gfx942, tflops), and no metric borrows another's `default`.
 TEST(TestIngestorUhdKernelHeuristic, ArchFallbackStaysInsideTheRequestedMetric)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory tflopsDir(
@@ -2173,7 +2175,7 @@ TEST(TestIngestorUhdKernelHeuristic, ACalibratedTimeModelReportsAscendingMillise
 /// UHD, else the `tflops` one, else declared order; its calibrated ranking stays empty (§4.4).
 TEST(TestIngestorUhdKernelHeuristic, TheDefaultRankerDecidesForAMetricWithNoRankerOfItsOwn)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory tflopsDir(
@@ -2363,7 +2365,7 @@ TEST(TestIngestorUhdKernelHeuristicGrouped, ExcludingAGroupIsNotReportedAsATrain
 {
     // An excluded group's -infinity is by design, not an out-of-range prediction; §12 reserves
     // ERROR for a broken model.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
@@ -2557,7 +2559,7 @@ TEST(TestIngestorUhdKernelHeuristic, PrunedCandidatesOrderInTheObjectivesDirecti
 
 TEST(TestIngestorUhdKernelHeuristic, TheOutOfRangeReportCountsOnlyFullyScoredCandidates)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("uhd_early_exit_out_of_range"));
@@ -2583,6 +2585,49 @@ TEST(TestIngestorUhdKernelHeuristic, TheOutOfRangeReportCountsOnlyFullyScoredCan
     EXPECT_FALSE(recorder.hasLogContaining("the model contributed nothing"));
     EXPECT_EQ(scored[0].kernelId, testId(0x01));
     EXPECT_EQ(scored[1].kernelId, testId(0x02));
+}
+
+/// The adapter name a descriptor reaches the adapter factory as: makeUhdAdapter dispatches on this
+/// string, so an adapter mapped to another's name is built as that adapter.
+TEST(TestUhdKernelHeuristic, EveryAdapterReachesTheFactoryUnderItsOwnName)
+{
+    const std::vector<std::pair<UhdAdapter, std::string>> names = {
+        {UhdAdapter::STATIC_ORDER, "static_order"},
+        {UhdAdapter::NATIVE, "native"},
+        {UhdAdapter::TREE_DATA, "tree_data"},
+        {UhdAdapter::TABLE, "table"},
+        {UhdAdapter::CUSTOM_LIBRARY, "custom_library"},
+        {UhdAdapter::LINEAR_DATA, "linear_data"},
+        {UhdAdapter::MLP_DATA, "mlp_data"},
+    };
+    for(const auto& [adapter, name] : names)
+    {
+        HeuristicDescriptor descriptor;
+        descriptor.adapter = adapter;
+        EXPECT_EQ(UhdKernelHeuristic::configFrom(descriptor).adapterType, name) << name;
+    }
+}
+
+/// Selector revisions and model hashes record these codes, so each adapter needs its own and a
+/// shipped model's must not move.
+TEST(TestUhdKernelHeuristic, EveryAdapterHasItsOwnFixedSelectorCode)
+{
+    const std::vector<std::pair<UhdAdapter, int>> codes = {
+        {UhdAdapter::STATIC_ORDER, 0},
+        {UhdAdapter::NATIVE, 1},
+        {UhdAdapter::TREE_DATA, 2},
+        {UhdAdapter::TABLE, 3},
+        {UhdAdapter::CUSTOM_LIBRARY, 4},
+        {UhdAdapter::LINEAR_DATA, 5},
+        {UhdAdapter::MLP_DATA, 6},
+    };
+    std::set<int> distinct;
+    for(const auto& [adapter, code] : codes)
+    {
+        EXPECT_EQ(detail::selectorCode(adapter), code);
+        distinct.insert(detail::selectorCode(adapter));
+    }
+    EXPECT_EQ(distinct.size(), codes.size());
 }
 
 } // namespace hipdnn_plugin_sdk::ingestor

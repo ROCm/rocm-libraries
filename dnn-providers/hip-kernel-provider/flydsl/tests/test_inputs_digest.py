@@ -194,6 +194,8 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
         ("generators/gen_rmsnorm.py", {"rmsnorm"}),
         ("generators/_codeobject.py", set(OP_KERNEL_DIRS)),
         ("generators/_ops.py", set()),
+        # The dSink reduce's generator is read by its own op only: the prep op, whose sink-twin rows launch that op's objects, keeps its digest.
+        ("generators/gen_sdpa_bwd_dsink_reduce.py", {"sdpa_bwd_dsink_reduce"}),
         ("kernels_src/kernels/norm/rmsnorm_kernel.py", {"rmsnorm", "rmsnorm_bwd"}),
         # The RDNA and CDNA kernels and the RNG dump's mask writer import the aiw directory's
         # Philox by file (one source for the dropout stream).
@@ -207,6 +209,27 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
                 "sdpa_cdna_dualwave",
                 "sdpa_cdna_decode",
                 "sdpa_dropout_mask",
+                "sdpa_bwd_prep",
+                "sdpa_bwd_dkdv",
+                "sdpa_bwd_dq",
+                "sdpa_bwd_tailzero",
+                "sdpa_bwd_merged",
+                "sdpa_bwd_dbias_reduce",
+                "sdpa_bwd_dsink_reduce",
+            },
+        ),
+        # The backward kernels import its null-safe u64 loader, so every backward op reads the aiw directory.
+        (
+            "kernels_src/kernels/attention_rdna4/fmha_common_gfx1201.py",
+            {
+                "sdpa_aiw",
+                "sdpa_bwd_prep",
+                "sdpa_bwd_dkdv",
+                "sdpa_bwd_dq",
+                "sdpa_bwd_tailzero",
+                "sdpa_bwd_merged",
+                "sdpa_bwd_dbias_reduce",
+                "sdpa_bwd_dsink_reduce",
             },
         ),
         # The mask writer's own directory restamps it alone.
@@ -218,6 +241,14 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
         (
             "kernels_src/kernels/head_pad/sdpa_head_pad.py",
             {"sdpa_head_pad"},
+        ),
+        (
+            "kernels_src/kernels/attention_bwd_rdna/fmha_bwd_dkdv_gfx11.py",
+            {"sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq", "sdpa_bwd_tailzero"},
+        ),
+        (
+            "generators/_sdpa_bwd_rdna_build.py",
+            {"sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq"},
         ),
         ("kernels_src/kernels/common/kernels_common.py", set(OP_KERNEL_DIRS)),
     ],

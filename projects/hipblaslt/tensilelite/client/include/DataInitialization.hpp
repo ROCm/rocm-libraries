@@ -35,11 +35,19 @@
 #include "DeviceContext.hpp"
 #include "Rotating.hpp"
 
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
 #include <mxDataGen.hpp>
+#endif
 
+#include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <map>
+#include <omp.h>
+#include <optional>
 #include <random>
+#include <stdexcept>
+#include <type_traits>
 
 #include "RunListener.hpp"
 #include "TimingInstrumentation.hpp"
@@ -84,6 +92,21 @@ namespace TensileLite
         //   the maximum representable value of the target type. Only supported for
         //   low-precision packed types (FP4, FP6, BF6). Produces significantly fewer
         //   zeros than Random by covering the full representable range uniformly.
+        // Maf1_0 (28): MAF1.0 (MAF 2025) data init, no RNG. A = sin(idx), every other tensor
+        //   cos(idx), with idx = i + j*rows + b*rows*cols over the tensor's logical (unpadded)
+        //   layout, rounded once from double to nearest even. ScaleA/ScaleB are filled with
+        //   0.5. Block-scaled (MX) sides use mxDataGenerator Maf1_0: every block scale is 0.5
+        //   and the data codes are the rounded sin/cos (not divided by the scale).
+        // Maf2_0 (29): MAF2.0 data init. N(0,1) for the non-scaled types (Double, Float,
+        //   Half, BFloat16, FP8); block-scaled (MX) sides use mxDataGenerator Maf2_0 (E8M0:
+        //   2^Binomial scales, FP4 with E4M3/E5M3 scales: N(0.34375, 0.08) scales; data uniform
+        //   over the encodings). Deterministic with mxDataGenerator-style seeding;
+        //   problem-dependent so each problem's data does not depend on the other problems in
+        //   the run.
+        // Maf2_0UnitScale (30): the MAF2.0 X=1 rows: MX FP8 and FP4 sides get every block scale
+        //   1.0 and N(0,1) data; every other tensor is filled as Maf2_0.
+        // Grouped GEMM does not run mxDataGenerator, so it refuses Maf1_0, Maf2_0 and
+        //   Maf2_0UnitScale on a block-scaled (MX) side (its data or its block scales).
         enum class InitMode
         {
             Zero = 0, // 0
@@ -114,6 +137,9 @@ namespace TensileLite
             TrigIndAbsSin, // 25
             TrigIndAbsCos, // 26
             UniformLowPrecision, // 27
+            Maf1_0, // 28
+            Maf2_0, // 29
+            Maf2_0UnitScale, // 30
             Count
         };
 
@@ -129,7 +155,27 @@ namespace TensileLite
             return mode == InitMode::SerialIdx || mode == InitMode::SerialDim0
                    || mode == InitMode::SerialDim1 || mode == InitMode::Identity
                    || mode == InitMode::TrigSin || mode == InitMode::TrigCos
-                   || mode == InitMode::TrigAbsSin || mode == InitMode::TrigAbsCos;
+                   || mode == InitMode::TrigAbsSin || mode == InitMode::TrigAbsCos
+                   || mode == InitMode::Maf1_0 || mode == InitMode::Maf2_0
+                   || mode == InitMode::Maf2_0UnitScale;
+        }
+
+        // The MAF modes prescribe the data of every type, non-block-scaled FP8 included (trig,
+        // or N(0, 1)), so those operands always take initArray.
+        static bool IsMaf(InitMode const& mode)
+        {
+            return mode == InitMode::Maf1_0 || mode == InitMode::Maf2_0
+                   || mode == InitMode::Maf2_0UnitScale;
+        }
+
+        // Whether `elements` values of `dataType` fill whole bytes. Sub-byte types are packed back
+        // to back (Float4: 4 bits, Float6/BFloat6: 6 bits), so n values take n * bits / 8 bytes.
+        // DataTypeInfo's packing is the container size (32 for Float6), not a byte constraint.
+        static bool FillsWholeBytes(rocisa::DataType dataType, size_t elements)
+        {
+            auto const bits
+                = static_cast<size_t>(DataTypeInfo::Get(dataType).elementSize * 8.0f + 0.5f);
+            return elements * bits % 8 == 0;
         }
 
         static bool IsRandomLike(InitMode const& mode)
@@ -182,15 +228,31 @@ namespace TensileLite
                                ClientProblemFactory const& problemFactory);
             ~DataInitialization();
 
-            // True when the CPU reference must be recomputed for this solution
-            // because DataInitialization may refresh MX inputs for it
-            // (solution-dependent HostPreSwizzle, gfx950). When false (e.g.
-            // gfx1250, gfx942, non-MX) the per-problem reference is still valid
-            // and can be reused across all solutions.
-            bool referenceNeedsPerSolutionRecompute(ContractionProblemGemm const& problem,
-                                                    ContractionSolution const*    solution) const
+            // Version of the host-side inputs (A, B, MX scales, ...) that the CPU reference
+            // reads. It is incremented at every point where those buffers are actually rewritten,
+            // so it is the single source of truth for "have the reference inputs changed?".
+            // Consumers (ReferenceValidator) remember the epoch they computed with and only
+            // recompute when it moved; they must not re-derive the answer from their own
+            // conditions (arch, solution format, ...), which is how the two checks used to drift.
+            using InputEpoch = size_t;
+
+            // Problem-level epoch, for use right after prepareCPUInputs().
+            InputEpoch inputEpoch() const
             {
-                return needsSolutionDependentMXPreswizzle(problem, solution);
+                return m_inputEpoch;
+            }
+
+            // Per-solution epoch. Only valid once preSolution() has run for `solution`, because
+            // that is where the inputs are refreshed. Throws otherwise so a listener-ordering
+            // mistake is a loud error instead of a stale reference.
+            InputEpoch inputEpoch(ContractionSolution const* solution) const
+            {
+                if(solution == nullptr || solution != m_currentSolution)
+                    throw std::logic_error(
+                        "DataInitialization::inputEpoch(solution) called before "
+                        "DataInitialization::preSolution() ran for that solution; "
+                        "DataInitialization must be registered before its consumers.");
+                return m_inputEpoch;
             }
 
             /**
@@ -342,13 +404,16 @@ namespace TensileLite
                     if(m_problemDependentData)
                         copyValidToGPUBuffer(problem.gemms[0]);
 
-                    // gpu to gpu
+                    // gpu to gpu. When this call sets up the fast path above, later, possibly
+                    // larger, problems reuse these buffers without copying: copy them whole.
                     copyInputs(m_gpuPtrs,
                                m_gpuBatchPtrs,
                                m_maxElements,
                                m_groupedOffsets,
                                problem.gemms[0],
-                               hipMemcpyDeviceToDevice);
+                               hipMemcpyDeviceToDevice,
+                               m_curBoundsCheck == BoundsCheckMode::Disable
+                                   && !m_problemDependentData);
                     m_gpuInit = true;
                 }
                 initializeGPUBatchedInputs(problem.gemms[0]);
@@ -370,6 +435,9 @@ namespace TensileLite
 
                 bool needSwizzle = problem.swizzleTensorA() || problem.swizzleTensorB();
                 bool needMXSwizzle = (problem.mxBlockA() != 0) || (problem.mxBlockB() != 0);
+                bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
+                                              && !m_problemDependentData && !needSwizzle
+                                              && !needMXSwizzle;
 
                 if(m_keepPristineCopyOnGPU && !m_problemDependentData)
                 {
@@ -382,9 +450,11 @@ namespace TensileLite
                     kind = hipMemcpyHostToDevice;
                 }
 
-                if(m_gpuInit && m_curBoundsCheck == BoundsCheckMode::Disable
-                   && !m_problemDependentData && !needSwizzle && !needMXSwizzle)
+                if(m_gpuInit && fastPathEligible)
                 {
+                    // The cached inputs point at the batched-pointer arrays, which still hold
+                    // the previous problem's batches; skipped when they are unchanged.
+                    initializeGPUBatchedInputs(problem);
                     if(m_elementsToValidate)
                     {
                         ScopedTimer timer(gpuInputCategory("gpu_input_reset_fast_reset_output",
@@ -427,7 +497,8 @@ namespace TensileLite
                         copySwizzledToGPUBuffer(problem);
                     }
 
-                    // gpu to gpu
+                    // gpu to gpu. When this call sets up the fast path above, later, possibly
+                    // larger, problems reuse these buffers without copying: copy them whole.
                     {
                         ScopedTimer timer(gpuInputCategory("gpu_input_reset_copy_inputs_d2d",
                                                            "gpu_input_prep_copy_inputs_d2d"));
@@ -436,13 +507,14 @@ namespace TensileLite
                                    m_maxElements,
                                    m_groupedOffsets,
                                    problem,
-                                   hipMemcpyDeviceToDevice);
+                                   hipMemcpyDeviceToDevice,
+                                   fastPathEligible);
                     }
                     if(m_rotatingMode == 1 && m_rotatingBuffer > 0)
                     {
                         ScopedTimer timer(gpuInputCategory("gpu_input_reset_rotating_init",
                                                            "gpu_input_prep_rotating_init"));
-                        auto mem = m_rm->getRotatingMemory();
+                        auto const& mem = m_rm->getRotatingMemory();
                         // init mode 1 rotating data
                         for(size_t j = 1; j < mem.size(); j++)
                             for(size_t i = 0; i < m_vdata.size(); i++)
@@ -489,66 +561,72 @@ namespace TensileLite
                                          std::shared_ptr<ProblemInputs> inputs,
                                          hipStream_t                    stream);
 
+            // tensorIndex (ContractionProblemGemm::TENSOR) picks the Maf1_0 function and seeds
+            // Maf2_0 (initProblemTensor passes tensorIndex + 3 * batch for pointer-array batches).
             template <typename S>
-            void initArray(rocisa::DataType dataType, InitMode initMode, void* array, S descriptor)
+            void initArray(rocisa::DataType dataType,
+                           InitMode         initMode,
+                           void*            array,
+                           S                descriptor,
+                           size_t           tensorIndex = 0)
             {
                 switch(dataType)
                 {
                 case rocisa::DataType::Float:
-                    initArray<float>(initMode, static_cast<float*>(array), descriptor);
+                    initArray<float>(initMode, static_cast<float*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Double:
-                    initArray<double>(initMode, static_cast<double*>(array), descriptor);
+                    initArray<double>(initMode, static_cast<double*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Half:
-                    initArray<Half>(initMode, static_cast<Half*>(array), descriptor);
+                    initArray<Half>(initMode, static_cast<Half*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int32:
-                    initArray<int32_t>(initMode, static_cast<int32_t*>(array), descriptor);
+                    initArray<int32_t>(initMode, static_cast<int32_t*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::BFloat16:
-                    initArray<BFloat16>(initMode, static_cast<BFloat16*>(array), descriptor);
+                    initArray<BFloat16>(initMode, static_cast<BFloat16*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int8:
-                    initArray<int8_t>(initMode, static_cast<int8_t*>(array), descriptor);
+                    initArray<int8_t>(initMode, static_cast<int8_t*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Float8:
-                    initArray<Float8>(initMode, static_cast<Float8*>(array), descriptor);
+                    initArray<Float8>(initMode, static_cast<Float8*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::BFloat8:
-                    initArray<BFloat8>(initMode, static_cast<BFloat8*>(array), descriptor);
+                    initArray<BFloat8>(initMode, static_cast<BFloat8*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Float8_fnuz:
-                    initArray<Float8_fnuz>(initMode, static_cast<Float8_fnuz*>(array), descriptor);
+                    initArray<Float8_fnuz>(initMode, static_cast<Float8_fnuz*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::BFloat8_fnuz:
                     initArray<BFloat8_fnuz>(
-                        initMode, static_cast<BFloat8_fnuz*>(array), descriptor);
+                        initMode, static_cast<BFloat8_fnuz*>(array), descriptor, tensorIndex);
                     break;
 #ifndef _WIN32
                 case rocisa::DataType::Float6:
-                    initArray<Float6x32>(initMode, static_cast<Float6x32*>(array), descriptor);
+                    initArray<Float6x32>(initMode, static_cast<Float6x32*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::BFloat6:
-                    initArray<BFloat6x32>(initMode, static_cast<BFloat6x32*>(array), descriptor);
+                    initArray<BFloat6x32>(initMode, static_cast<BFloat6x32*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Float4:
-                    initArray<Float4x2>(initMode, static_cast<Float4x2*>(array), descriptor);
+                    initArray<Float4x2>(initMode, static_cast<Float4x2*>(array), descriptor, tensorIndex);
                     break;
 #endif // !_WIN32
                 case rocisa::DataType::E8:
-                    initArray<E8>(initMode, static_cast<E8*>(array), descriptor);
+                    initArray<E8>(initMode, static_cast<E8*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::E5M3:
-                    initArray<E5M3>(initMode, static_cast<E5M3*>(array), descriptor);
+                    initArray<E5M3>(initMode, static_cast<E5M3*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int64:
                 case rocisa::DataType::XFloat32:
                 case rocisa::DataType::ComplexFloat:
-                    initArray<std::complex<float>>(initMode, static_cast<std::complex<float>*>(array), descriptor);
+                    initArray<std::complex<float>>(initMode, static_cast<std::complex<float>*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::ComplexDouble:
-                    initArray<std::complex<double>>(initMode, static_cast<std::complex<double>*>(array), descriptor);
+                    initArray<std::complex<double>>(initMode, static_cast<std::complex<double>*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int4:
                 case rocisa::DataType::Int8x4:
@@ -606,6 +684,11 @@ namespace TensileLite
                     return convertDoubleTo<T>(value);
                 case InitMode::UniformLowPrecision:
                     return getValue<T, InitMode::UniformLowPrecision>();
+                case InitMode::Maf1_0:
+                    throw std::runtime_error("Maf1_0 is not supported for scalar values.");
+                case InitMode::Maf2_0:
+                case InitMode::Maf2_0UnitScale:
+                    throw std::runtime_error("Maf2_0 is not supported for scalar values.");
                 case InitMode::SerialIdx:
                 case InitMode::SerialDim0:
                 case InitMode::SerialDim1:
@@ -640,7 +723,7 @@ namespace TensileLite
 
             // Fills max buffer size
             template <typename T>
-            void initArray(InitMode mode, T* array, size_t elements)
+            void initArray(InitMode mode, T* array, size_t elements, size_t tensorIndex = 0)
             {
                 switch(mode)
                 {
@@ -689,6 +772,13 @@ namespace TensileLite
                 case InitMode::UniformLowPrecision:
                     initArray<T, InitMode::UniformLowPrecision>(array, elements);
                     break;
+                case InitMode::Maf1_0:
+                    initArrayMaf1_0<T>(array, {elements}, {1}, tensorIndex);
+                    break;
+                case InitMode::Maf2_0:
+                case InitMode::Maf2_0UnitScale:
+                    initArrayMaf2_0<T>(array, elements, tensorIndex);
+                    break;
                 case InitMode::SerialIdx:
                     initArrayConvert<T>(array, elements);
                     break;
@@ -719,7 +809,10 @@ namespace TensileLite
 
             // For problem dependent data initialization
             template <typename T>
-            void initArray(InitMode mode, T* array, TensorDescriptor const& tensor)
+            void initArray(InitMode                mode,
+                           T*                      array,
+                           TensorDescriptor const& tensor,
+                           size_t                  tensorIndex = 0)
             {
                 switch(mode)
                 {
@@ -804,28 +897,172 @@ namespace TensileLite
                 case InitMode::UniformLowPrecision:
                     initArray<T, InitMode::UniformLowPrecision>(array, tensor);
                     break;
+                case InitMode::Maf1_0:
+                    initArrayMaf1_0<T>(array, tensor.sizes(), tensor.strides(), tensorIndex);
+                    break;
+                case InitMode::Maf2_0:
+                case InitMode::Maf2_0UnitScale:
+                    initArrayMaf2_0<T>(array, tensor.totalAllocatedElements(), tensorIndex);
+                    break;
                 case InitMode::Free:
                 case InitMode::Count:
                     throw std::runtime_error("Invalid InitMode.");
                 }
             }
 
+            // OpenMP chunk size in loop iterations. Dynamic scheduling lets threads take another
+            // chunk when they finish, reducing delays from a busy core. Trig, Serial and Identity
+            // values depend only on the element index. A loop of at most one chunk runs on one
+            // thread in element order; with multiple threads, larger loops draw from shared
+            // generators (rand(), rocm_random) in thread-timing order. srand controls only rand();
+            // rocm_random has a separate default-seeded engine, and per-thread generators seeded
+            // from std::random_device remain nondeterministic.
+            // 4096 was the fastest chunk, or within noise of it, from 64K to 16M
+            // elements on 25 threads, with and without a busy core.
+            static constexpr size_t initLoopChunk = 4096;
+
             template <typename T, InitMode Mode>
-            void initArray(T* array, size_t elements)
+            static void initArray(T* array, size_t elements)
             {
                 const size_t numPacks = elements / TypeInfo<T>::Packing;
-#pragma omp parallel for shared(array) firstprivate(numPacks)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array) firstprivate(numPacks)
                 for(size_t i = 0; i < numPacks; i++)
                 {
                     array[i] = getValue<T, Mode>();
                 }
             }
 
+            // Maf1_0 is closed-form, so nothing is seeded. Element coord of the tensor gets
+            // idx = coord[0] + coord[1]*sizes[0] + coord[2]*sizes[0]*sizes[1] + ... (the logical
+            // index, so i + j*rows + b*rows*cols for a matrix; stride padding is skipped and left
+            // untouched) and is stored at sum(coord[d] * strides[d]). A gets sin(idx), ScaleA and
+            // ScaleB get the MAF1.0 scale factor 0.5, and every other tensor gets cos(idx). A
+            // zero-stride (broadcast) dimension is filled from its coordinate 0 only, so shared
+            // storage is written once, with the first batch's values, as in hipBLASLt's maf1_0.
             template <typename T>
-            void initArrayConvert(T* array, size_t elements)
+            static void initArrayMaf1_0(T*                         array,
+                                        std::vector<size_t> const& sizes,
+                                        std::vector<size_t> const& strides,
+                                        size_t                     tensorIndex)
+            {
+                if constexpr(std::is_same_v<T, double> || std::is_same_v<T, float>
+                             || std::is_same_v<T, Half> || std::is_same_v<T, BFloat16>
+                             || std::is_same_v<T, Float8> || std::is_same_v<T, BFloat8>
+                             || std::is_same_v<T, Float8_fnuz> || std::is_same_v<T, BFloat8_fnuz>)
+                {
+                    bool const isScale = tensorIndex == ContractionProblemGemm::TENSOR::SCALEA
+                                         || tensorIndex == ContractionProblemGemm::TENSOR::SCALEB;
+                    bool const   useCos = tensorIndex != ContractionProblemGemm::TENSOR::A;
+                    size_t const count  = CoordCount(sizes.begin(), sizes.end());
+                    // Nonzero strides that overlap (in stride order, a stride below the span of
+                    // the smaller ones, e.g. sizes {3, 4, 2} with strides {1, 3, 6}) map several
+                    // indices to one element. Fill those serially in logical order so the last
+                    // index wins every time, as hipBLASLt's maf1_0 fill does.
+                    std::vector<std::pair<size_t, size_t>> dims; // (stride, size)
+                    for(size_t d = 0; d < sizes.size(); d++)
+                        if(sizes[d] > 1 && strides[d] != 0)
+                            dims.emplace_back(strides[d], sizes[d]);
+                    std::sort(dims.begin(), dims.end());
+                    bool   overlap = false;
+                    size_t span    = 1;
+                    for(auto const& [stride, size] : dims)
+                    {
+                        overlap = overlap || stride < span;
+                        span    = std::max(span, stride * size);
+                    }
+#pragma omp parallel for schedule(static) if(!overlap)
+                    for(size_t idx = 0; idx < count; idx++)
+                    {
+                        size_t offset    = 0;
+                        size_t rest      = idx;
+                        bool   broadcast = false;
+                        for(size_t d = 0; d < sizes.size(); d++)
+                        {
+                            size_t const c = rest % sizes[d];
+                            broadcast      = broadcast || (strides[d] == 0 && c != 0);
+                            offset += c * strides[d];
+                            rest /= sizes[d];
+                        }
+                        if(broadcast)
+                            continue;
+                        double const x = static_cast<double>(idx);
+                        array[offset]  = roundMaf1_0<T>(isScale  ? 0.5
+                                                       : useCos ? std::cos(x)
+                                                                : std::sin(x));
+                    }
+                }
+                else
+                {
+                    throw std::runtime_error(
+                        "Maf1_0 init is not supported for this data type yet.");
+                }
+            }
+
+            // Rounds once from double to nearest even, saturating finite values to the largest
+            // finite one (Float, Half and the FP8 types convert straight from double). The
+            // BFloat16 constructor rounds to float first, so BFloat16 rounds the double to its 8
+            // significant bits here and converts the exact result.
+            template <typename T>
+            static T roundMaf1_0(double v)
+            {
+                if constexpr(std::is_same_v<T, BFloat16>)
+                {
+                    int e = 0;
+                    std::frexp(v, &e); // |v| < 2^e
+                    // ULP of the BF16 value: 2^(e-8), but not below the subnormal ULP 2^-133.
+                    int const    q       = std::max(e - 8, -133);
+                    double const r       = std::ldexp(std::nearbyint(std::ldexp(v, -q)), q);
+                    double const maxBf16 = std::ldexp(255.0, 120); // 0x7F7F
+                    return static_cast<BFloat16>(
+                        static_cast<float>(std::clamp(r, -maxBf16, maxBf16)));
+                }
+                else
+                {
+                    return static_cast<T>(v);
+                }
+            }
+
+            // Maf2_0 seeding mirrors mxDataGenerator (DataGenerator.hpp) so data is reproducible:
+            // one std::mt19937 per OpenMP thread seeded seed + tid, using
+            // min(32, omp_get_max_threads()) threads that each fill a contiguous chunk. Each tensor
+            // and pointer-array batch gets its own seed range, seed + 32 * seedIndex with seedIndex
+            // = tensorIndex + 3 * batch (batch 0 when strided), matching hipBLASLt's maf2_0.
+            template <typename T>
+            static void initArrayMaf2_0(T* array, size_t elements, size_t seedIndex)
+            {
+                // Draws in double and rounds each draw once to nearest even (roundMaf1_0; FP8
+                // saturates finite values to the largest finite one).
+                if constexpr(std::is_same_v<T, double> || std::is_same_v<T, float>
+                             || std::is_same_v<T, Half> || std::is_same_v<T, BFloat16>
+                             || std::is_same_v<T, Float8> || std::is_same_v<T, BFloat8>
+                             || std::is_same_v<T, Float8_fnuz> || std::is_same_v<T, BFloat8_fnuz>)
+                {
+                    constexpr uint32_t baseSeed = 1713573849u; // generateMXInput's fixed seed
+                    constexpr int      maxThreads = 32;
+                    const uint32_t     seed
+                        = baseSeed + maxThreads * static_cast<uint32_t>(seedIndex);
+                    const int numThreads = std::min(maxThreads, omp_get_max_threads());
+#pragma omp parallel num_threads(numThreads)
+                    {
+                        std::mt19937 gen(seed + static_cast<uint32_t>(omp_get_thread_num()));
+                        std::normal_distribution<double> dist(0.0, 1.0);
+#pragma omp for schedule(static)
+                        for(size_t i = 0; i < elements; i++)
+                            array[i] = roundMaf1_0<T>(dist(gen));
+                    }
+                }
+                else
+                {
+                    throw std::runtime_error(
+                        "Maf2_0 init is not supported for this data type yet.");
+                }
+            }
+
+            template <typename T>
+            static void initArrayConvert(T* array, size_t elements)
             {
                 const size_t numPacks = elements / TypeInfo<T>::Packing;
-#pragma omp parallel for shared(array) firstprivate(numPacks)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array) firstprivate(numPacks)
                 for(size_t i = 0; i < numPacks; i++)
                 {
                     array[i] = ConvertTo<T>(i);
@@ -840,11 +1077,11 @@ namespace TensileLite
             }
 
             template <typename T>
-            void initArraySerialIdx(T* array, TensorDescriptor const& tensor)
+            static void initArraySerialIdx(T* array, TensorDescriptor const& tensor)
             {
                 const auto& sizes = tensor.sizes();
                 const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array, tensor, sizes, count)
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -855,11 +1092,11 @@ namespace TensileLite
             }
 
             template <typename T>
-            void initArraySerialDim(T* array, int dim, TensorDescriptor const& tensor)
+            static void initArraySerialDim(T* array, int dim, TensorDescriptor const& tensor)
             {
                 const auto& sizes = tensor.sizes();
                 const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count, dim)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array, tensor, sizes, count, dim)
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -874,7 +1111,7 @@ namespace TensileLite
             {
                 const auto& sizes = tensor.sizes();
                 const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count, dim)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array, tensor, sizes, count, dim)
                 for(size_t idx = 0; idx < count; idx++)
                 {
                     union
@@ -890,11 +1127,11 @@ namespace TensileLite
             }
 
             template <typename T>
-            void initArrayIdentity(T* array, TensorDescriptor const& tensor)
+            static void initArrayIdentity(T* array, TensorDescriptor const& tensor)
             {
                 const auto& sizes = tensor.sizes();
                 const auto  count = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, count)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array, tensor, sizes, count)
                 for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
@@ -904,6 +1141,10 @@ namespace TensileLite
                 }
             }
 
+            // The value of each element depends only on its logical (column-major) index idx.
+            // With the default (packed) strides idx is also the element's offset in the array,
+            // so the flat loop below is used; other strides map idx to an offset through its
+            // coordinate.
             // A zero-stride (broadcast) dimension is filled from its coordinate 0 only, so shared
             // storage is written once rather than raced by elements with different values.
             template <typename T, bool useCos, bool useAbs>
@@ -912,25 +1153,42 @@ namespace TensileLite
                 const auto& sizes   = tensor.sizes();
                 const auto& strides = tensor.strides();
                 const auto  count   = CoordCount(sizes.begin(), sizes.end());
-#pragma omp parallel for shared(array, tensor, sizes, strides, count)
-                for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
+
+                bool   packed       = true;
+                size_t packedStride = 1;
+                for(size_t d = 0; d < sizes.size(); d++)
+                {
+                    packed = packed && strides[d] == packedStride;
+                    packedStride *= sizes[d];
+                }
+                if(packed)
+                {
+                    initArrayTrig<T, useCos, useAbs>(array, count);
+                    return;
+                }
+
+#pragma omp parallel shared(array, tensor, sizes, strides, count)
                 {
                     std::vector<size_t> coord(tensor.dimensions(), 0);
-                    CoordNumbered(idx, coord.begin(), coord.end(), sizes.begin(), sizes.end());
-                    bool broadcast = false;
-                    for(size_t d = 0; d < coord.size(); d++)
-                        broadcast = broadcast || (strides[d] == 0 && coord[d] != 0);
-                    if(broadcast)
-                        continue;
-                    size_t tensorIndex = tensor.index(coord) / TypeInfo<T>::Packing;
-                    array[tensorIndex] = getTrigValue<T>(idx, useCos, useAbs);
+#pragma omp for schedule(dynamic, initLoopChunk)
+                    for(size_t idx = 0; idx < count; idx += TypeInfo<T>::Packing)
+                    {
+                        CoordNumbered(idx, coord.begin(), coord.end(), sizes.begin(), sizes.end());
+                        bool broadcast = false;
+                        for(size_t d = 0; d < coord.size(); d++)
+                            broadcast = broadcast || (strides[d] == 0 && coord[d] != 0);
+                        if(broadcast)
+                            continue;
+                        size_t tensorIndex = tensor.index(coord) / TypeInfo<T>::Packing;
+                        array[tensorIndex] = getTrigValue<T>(idx, useCos, useAbs);
+                    }
                 }
             }
 
             template <typename T, bool useCos, bool useAbs>
             static void initArrayTrig(T* array, size_t elements)
             {
-#pragma omp parallel for shared(array) firstprivate(elements)
+#pragma omp parallel for schedule(dynamic, initLoopChunk) shared(array) firstprivate(elements)
                 for(size_t i = 0; i < elements; i += TypeInfo<T>::Packing)
                 {
                     array[i / TypeInfo<T>::Packing] = getTrigValue<T>(i, useCos, useAbs);
@@ -953,10 +1211,21 @@ namespace TensileLite
             }
             virtual void preBenchmarkRun() override {}
             virtual void postBenchmarkRun() override {}
+            // --split-devices: this instance serves one device, which runs its slice of the
+            // problem the listeners are given.
+            void setSlice(ClientProblemFactory const* fullFactory, size_t device)
+            {
+                m_sliceFactory = fullFactory;
+                m_sliceDevice  = device;
+            }
+
             virtual void preProblem(ContractionProblem* const problem) override
             {
+                ContractionProblem* current = problem;
+                if(m_sliceFactory)
+                    current = m_sliceFactory->sliceProblem(problem, m_sliceDevice);
                 m_currentGemmProblem
-                    = dynamic_cast<ContractionProblemGemm const*>(problem);
+                    = dynamic_cast<ContractionProblemGemm const*>(current);
                 m_currentSolution          = nullptr;
                 m_mxPreswizzleMiK          = -1;
                 m_cpuInputsReadyForProblem = false;
@@ -984,16 +1253,25 @@ namespace TensileLite
                     ScopedDevice device(m_deviceId);
                     m_mxPreswizzleMiK
                         = static_cast<int>(m_currentSolution->sizeMapping.matrixInstruction[2]);
+                    // The steps below run for every solution that passes the gate above. Report
+                    // them separately depending on whether initializeMXData rewrote the canonical
+                    // host inputs; GPU-only swizzle rebuilding does not advance the epoch.
+                    InputEpoch const epochBefore = m_inputEpoch;
                     {
                         ScopedTimer timer("pre_solution_mx_init_data");
                         initializeMXData(*m_currentGemmProblem);
                     }
+                    bool const regenerated = m_inputEpoch != epochBefore;
                     {
-                        ScopedTimer timer("pre_solution_mx_copy_valid_to_gpu");
+                        ScopedTimer timer(regenerated
+                                              ? "pre_solution_mx_copy_valid_to_gpu_after_regen"
+                                              : "pre_solution_mx_copy_valid_to_gpu_no_regen");
                         copyValidToGPUBuffer(*m_currentGemmProblem);
                     }
                     {
-                        ScopedTimer timer("pre_solution_mx_copy_inputs_d2d");
+                        ScopedTimer timer(regenerated
+                                              ? "pre_solution_mx_copy_inputs_d2d_after_regen"
+                                              : "pre_solution_mx_copy_inputs_d2d_no_regen");
                         copyInputs(m_gpuPtrs,
                                    m_gpuBatchPtrs,
                                    m_maxElements,
@@ -1002,7 +1280,8 @@ namespace TensileLite
                                    hipMemcpyDeviceToDevice);
                     }
                     // Sync CPU current buffers so the reference matches GPU data.
-                    ScopedTimer cpuSyncTimer("pre_solution_mx_cpu_sync");
+                    ScopedTimer cpuSyncTimer(regenerated ? "pre_solution_mx_cpu_sync_after_regen"
+                                                         : "pre_solution_mx_cpu_sync_no_regen");
                     for(int ti : {ContractionProblemGemm::TENSOR::A,
                                   ContractionProblemGemm::TENSOR::B,
                                   ContractionProblemGemm::TENSOR::MXSA,
@@ -1080,7 +1359,16 @@ namespace TensileLite
             {
             }
 
-            virtual void finalizeReport() override {}
+            virtual void finalizeReport() override
+            {
+                if(m_verifyUploadSkip)
+                {
+                    std::cout << "Verified " << m_verifiedUploadSkips
+                              << " skipped GPU input uploads against the host data." << std::endl;
+                    std::cout << "Verified " << m_verifiedBatchedPointerSkips
+                              << " skipped GPU batched-pointer uploads." << std::endl;
+                }
+            }
 
             virtual int error() const override
             {
@@ -1097,6 +1385,19 @@ namespace TensileLite
                 std::shared_ptr<void*> batch;
             };
 
+            // Everything a batched-pointer array (gpuInput.batch) is built from: the start
+            // pointer of batch 0 (the current buffer plus the bounds-check padding) and the
+            // tensor's batch sizes, strides and element size.
+            struct BatchedPointersKey
+            {
+                uint8_t*            base = nullptr;
+                std::vector<size_t> batchSizes;
+                std::vector<size_t> batchStrides;
+                size_t              elementBytes = 0;
+
+                bool operator==(BatchedPointersKey const&) const = default;
+            };
+
             // Pristine unit for each allocated memory
             struct PristineUnit
             {
@@ -1105,6 +1406,16 @@ namespace TensileLite
                 std::vector<TensorDescriptor> initDescriptor;
                 MemoryInput                   cpuInput;
                 MemoryInput                   gpuInput;
+
+                // What gpuInput.valid holds: the first gpuValidElements elements of
+                // cpuInput.valid as of input epoch gpuValidEpoch. 0 elements means unknown (not
+                // written yet, or last written with another layout, e.g. a swizzled copy).
+                InputEpoch gpuValidEpoch    = 0;
+                size_t     gpuValidElements = 0;
+
+                // What gpuInput.batch holds: the pointers built from this key. Empty means
+                // unknown (not written yet).
+                std::optional<BatchedPointersKey> gpuBatchKey;
 
                 MemoryInput& getInputByKind(hipMemcpyKind kind)
                 {
@@ -1140,7 +1451,31 @@ namespace TensileLite
 
             void copySwizzledToGPUBuffer(ContractionProblemGemm const& problem);
 
+            // Uploads the first `elements` elements of p.cpuInput.valid to p.gpuInput.valid
+            // unless gpuInput.valid already holds them for the current input epoch (then, with
+            // m_verifyUploadSkip, reads them back and throws if they differ). Returns
+            // gpuInput.valid.
+            void* uploadValidToGPU(TensorDescriptor const& desc, PristineUnit& p, size_t elements);
+
+            // Every writer of gpuInput.valid other than uploadValidToGPU calls this (or sets the
+            // tag to what it wrote).
+            static void invalidateGPUValid(PristineUnit& p)
+            {
+                p.gpuValidElements = 0;
+            }
+
             void initializeGPUBatchedInputs(ContractionProblemGemm const& problem);
+
+            // The start pointer of each batch of the tensor described by key.
+            static std::vector<uint8_t*> batchedPointers(BatchedPointersKey const& key);
+
+            // Uploads to p.gpuInput.batch the start pointer of each batch of `tensor`, whose
+            // batch 0 starts at `base`, unless p.gpuBatchKey says it already holds them (then,
+            // with m_verifyUploadSkip, reads them back and throws if they differ).
+            void uploadBatchedPointers(PristineUnit&              p,
+                                       uint8_t*                   base,
+                                       TensorDescriptor const&    tensor,
+                                       std::vector<size_t> const& batchIdx);
 
             void initializeCPUInputs(ContractionProblemGroupedGemm const& problem);
             void initializeCPUInputs(ContractionProblemGemm const& problem);
@@ -1148,6 +1483,14 @@ namespace TensileLite
             void initializeConstantInputs(ContractionProblemGemm const& problem);
 
             void initializeMXData(ContractionProblemGemm const& problem);
+
+            // initArray for tensor i of problem. In pointer-array batch mode Maf2_0 fills A, B and
+            // C one batch at a time with seed index i + 3 * batch, as hipBLASLt does.
+            void initProblemTensor(ContractionProblemGemm const& problem,
+                                   rocisa::DataType              dataType,
+                                   InitMode                      initMode,
+                                   void*                         array,
+                                   size_t                        i);
 
             void initNonMXSideWithMXGenerator(int                     dataTensorEnum,
                                               int                     scaleTensorEnum,
@@ -1160,18 +1503,34 @@ namespace TensileLite
                 ContractionProblemGemm const& problem,
                 ContractionSolution const*    solution) const
             {
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
                 return isMXProblem(problem) && m_mxScaleFormat > 0
                        && m_mxScaleLayout == MXScaleLayout::GFX950
                        && solution != nullptr
                        && solution->problemType.mxScaleFormat == 1;
+#else
+                (void)problem;
+                (void)solution;
+                return false;
+#endif
             }
 
+            // Number of elements of pristine unit p (tensor i) that hold the current problem's
+            // data, i.e. what a copy of its buffers must cover.
+            size_t problemExtentElements(ContractionProblemGemm const& problem,
+                                         size_t                        i,
+                                         PristineUnit const&           p) const;
+
+            // Copies each tensor's valid data to its current buffer. Disable mode (and the
+            // GuardPageFront run, which shares its layout) copies the current problem's extent,
+            // or the whole buffers with copyWholeBuffers.
             void copyInputs(std::vector<void*>&               ptrs,
                             std::vector<void**>&              batchPtrs,
                             std::vector<size_t>&              maxElements,
                             std::vector<std::vector<size_t>>& offsets,
                             ContractionProblemGemm const&     problem,
-                            hipMemcpyKind                     kind);
+                            hipMemcpyKind                     kind,
+                            bool                              copyWholeBuffers = false);
 
             void resetOutput(std::vector<void*>&               ptrs,
                              std::vector<void**>&              batchPtrs,
@@ -1263,10 +1622,24 @@ namespace TensileLite
 
             int m_deviceId = 0;
 
+            ClientProblemFactory const* m_sliceFactory = nullptr;
+            size_t                      m_sliceDevice  = 0;
+
             ContractionSolution const*  m_currentSolution   = nullptr;
             ContractionProblemGemm const* m_currentGemmProblem = nullptr;
             int                           m_mxPreswizzleMiK          = -1;
             bool                          m_cpuInputsReadyForProblem = false;
+
+            // True when this device swizzles MX scales (gfx950 or gfx1250 layout).
+            bool mxScalesSwizzledByArch() const
+            {
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
+                return m_mxScaleLayout == MXScaleLayout::GFX1250
+                       || m_mxScaleLayout == MXScaleLayout::GFX950;
+#else
+                return false;
+#endif
+            }
 
             int m_mxScaleFormat = 0;
             /// A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator
@@ -1274,7 +1647,9 @@ namespace TensileLite
             /// MX scales from init-mx-a/b (MX FP8/BF8/FP4 data). 1 and 0 give F8 and MXF8
             /// runs identical A/B bytes.
             int m_mxDataGenerator = -1;
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
             MXScaleLayout m_mxScaleLayout = MXScaleLayout::None;
+#endif
             // Set by initializeMXData when a preswizzled scale was uploaded
             // straight into gpuInput.valid (i.e. copySwizzledToGPUBuffer can
             // hand back gpuInput.valid as-is rather than re-swizzling).
@@ -1284,6 +1659,14 @@ namespace TensileLite
             // Scale descriptor most recently swizzled into gpuInput.valid, per
             // tensor index. The MX equivalent of g_swizzleCache.
             std::map<size_t, TensorDescriptor> m_mxSwizzledDescriptor;
+            InputEpoch                         m_inputEpoch = 0;
+
+            // Debug mode (--verify-upload-skip / TENSILELITE_VERIFY_UPLOAD_SKIP=1): every upload
+            // skipped by uploadValidToGPU is checked against the host data, every one skipped by
+            // uploadBatchedPointers against the pointers it would upload.
+            bool   m_verifyUploadSkip            = false;
+            size_t m_verifiedUploadSkips         = 0;
+            size_t m_verifiedBatchedPointerSkips = 0;
         };
 
         template <>
@@ -2981,7 +3364,10 @@ namespace TensileLite
         template <>
         inline bool DataInitialization::isBadOutput<Float8>(Float8 value)
         {
-            return std::isinf(static_cast<float>(value));
+            // OCP fp8 has no Inf, so the BadOutput guard is a NaN, which std::isinf does not match and which
+            // compares unequal to itself: an untouched guard is recognised by its bits.
+            Float8 guard = DataInitialization::getValue<Float8, InitMode::BadOutput>();
+            return std::memcmp(&value, &guard, sizeof(value)) == 0;
         }
 
         template <>
@@ -2993,13 +3379,17 @@ namespace TensileLite
         template <>
         inline bool DataInitialization::isBadOutput<Float8_fnuz>(Float8_fnuz value)
         {
-            return std::isinf(static_cast<float>(value));
+            // fnuz fp8 has no Inf either: its BadOutput guard is the NaN 0x80, recognised by its bits.
+            Float8_fnuz guard = DataInitialization::getValue<Float8_fnuz, InitMode::BadOutput>();
+            return std::memcmp(&value, &guard, sizeof(value)) == 0;
         }
 
         template <>
         inline bool DataInitialization::isBadOutput<BFloat8_fnuz>(BFloat8_fnuz value)
         {
-            return std::isinf(static_cast<float>(value));
+            // fnuz bf8 has no Inf either: its BadOutput guard is the NaN 0x80, recognised by its bits.
+            BFloat8_fnuz guard = DataInitialization::getValue<BFloat8_fnuz, InitMode::BadOutput>();
+            return std::memcmp(&value, &guard, sizeof(value)) == 0;
         }
 
         template <>

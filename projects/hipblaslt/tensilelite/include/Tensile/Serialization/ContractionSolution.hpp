@@ -57,6 +57,7 @@ namespace TensileLite
                 iot::mapRequired(io, "name", s.solutionName);
                 iot::mapRequired(io, "kernelName", s.kernelName);
                 iot::mapRequired(io, "index", s.index);
+                iot::mapOptional(io, "solutionUid", s.solutionUid);
 
                 iot::mapRequired(io, "hardwarePredicate", s.hardwarePredicate);
                 iot::mapRequired(io, "problemPredicate", s.problemPredicate);
@@ -97,7 +98,9 @@ namespace TensileLite
                 iot::mapOptional(io, "workspaceSizePerElemC", s.workspaceSizePerElemC);
                 iot::mapOptional(io, "workspaceSizePerElemBias", s.workspaceSizePerElemBias);
                 iot::mapOptional(io, "generated", s.generated);
+                iot::mapOptional(io, "occupancy", s.occupancy);
                 iot::mapOptional(io, "uniformSummationOrder", s.uniformSummationOrder);
+                iot::mapOptional(io, "unroll", s.unroll);
             }
 
             const static bool flow = false;
@@ -176,8 +179,8 @@ namespace TensileLite
                             throw std::runtime_error("StreamKForceDPOnly requires StreamK=3");
                         auto expectedStrategy = legacyDP ? TileProcessingStrategy::DataParallel
                             : legacyMode ? TileProcessingStrategy::StreamK : TileProcessingStrategy::None;
-                        auto expectedAssignment = legacyMode == 4 ? WorkAssignment::DynamicWorkQueue
-                            : legacyMode == 5 ? WorkAssignment::Hybrid : WorkAssignment::StaticGrid;
+                        auto expectedAssignment = legacyMode == 4 ? StreamK::WorkAssignment::DynamicWorkQueue
+                            : legacyMode == 5 ? StreamK::WorkAssignment::Hybrid : StreamK::WorkAssignment::StaticGrid;
                         if((hasStrategy && parsedStrategy != expectedStrategy)
                            || (hasAssignment && expectedStrategy != TileProcessingStrategy::None
                                && parsedAssignment != expectedAssignment))
@@ -191,7 +194,7 @@ namespace TensileLite
                     }
                     s.tileProcessingStrategy = parsedStrategy;
                     s.workAssignment = parsedStrategy == TileProcessingStrategy::None
-                        ? WorkAssignment::StaticGrid : parsedAssignment;
+                        ? StreamK::WorkAssignment::StaticGrid : parsedAssignment;
                     s.validateExecutionPolicy();
                 }
                 iot::mapOptional(io, "prefetchAcrossPersistent", s.prefetchAcrossPersistent);
@@ -255,7 +258,9 @@ namespace TensileLite
                 iot::mapOptional(io, "HalfPLR", s.HalfPLR);
                 iot::mapOptional(io, "PrefetchGL2", s.PrefetchGL2);
                 iot::mapOptional(io, "TDMInst", s.TDMInst);
+                iot::mapOptional(io, "TDMFuse", s.TDMFuse);
                 iot::mapOptional(io, "Multicast", s.Multicast);
+                iot::mapOptional(io, "a2aSubRounds", s.a2aSubRounds);
             }
 
             const static bool flow = false;
@@ -275,7 +280,11 @@ namespace TensileLite
                 // Optional so older logic files that omit the field deserialize
                 // as false (no per-tile extra-iters capability).
                 iot::mapOptional(io, "perTileExtraIters", s.perTileExtraIters);
+                // Optional so older logic files deserialize as false.
+                iot::mapOptional(io, "arrivalFixup", s.arrivalFixup);
+                iot::mapOptional(io, "dynamicUnevenParts", s.dynamicUnevenParts);
                 iot::mapOptional(io, "occupancyProbe", s.occupancyProbe);
+                iot::mapOptional(io, "pureGemmArgBit", s.pureGemmArgBit);
                 iot::mapRequired(io, "useUniversalArgs", s.useUniversalArgs);
                 iot::mapRequired(io, "useSFC", s.useSFC);
             }
@@ -310,6 +319,7 @@ namespace TensileLite
                 iot::mapOptional(io, "useScaleCD", s.useScaleCD);
                 iot::mapOptional(io, "useScaleAlphaVec", s.useScaleAlphaVec);
                 iot::mapOptional(io, "outputAmaxD", s.outputAmaxD);
+                iot::mapOptional(io, "outputPeerD", s.outputPeerD);
                 iot::mapRequired(io, "highPrecisionAccumulate", s.highPrecisionAccumulate);
                 iot::mapOptional(io, "useInitialStridesAB", s.useInitialStridesAB);
                 iot::mapOptional(io, "useInitialStridesCD", s.useInitialStridesCD);
@@ -333,7 +343,7 @@ namespace TensileLite
                 iot::mapOptional(io, "mxTypeB", s.mxTypeB);
                 iot::mapOptional(io, "swizzleTensorA", s.swizzleTensorA);
                 iot::mapOptional(io, "swizzleTensorB", s.swizzleTensorB);
-                iot::mapOptional(io, "fusedGemmA2A", s.fusedGemmA2A);
+                iot::mapOptional(io, "fusedA2A", s.fusedA2A);
                 iot::mapOptional(io, "stochasticRounding", s.stochasticRounding);
                 iot::mapOptional(io, "metadataLayout", s.metadataLayout);
                 // mxScaleFormat is mapped as optional so logic files that omit it

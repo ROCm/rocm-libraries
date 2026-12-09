@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_test_sdk/utilities/FileUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
@@ -112,12 +113,45 @@ protected:
                           gap);
     }
 
+    // Runs TestBody() on the FP8_E4M3-output bundle, whose golden y is all zero, with a
+    // host-memory reference that writes `value` into every element of y.
+    void runFp8Reference(float value, ::testing::TestPartResultArray* results)
+    {
+        using ::testing::_;
+        using ::testing::Return;
+
+        ON_CALL(_gpuExecutor, requiresDeviceMemory()).WillByDefault(Return(false));
+        ON_CALL(_gpuExecutor, execute(_, _, _))
+            .WillByDefault([value](void*, size_t, const VariantPack& variantPack) {
+                auto* ptr = static_cast<hipdnn_data_sdk::types::fp8_e4m3*>(
+                    variantPack.at(fixtures::K_OUTPUT_UID));
+                std::fill(
+                    ptr, ptr + fixtures::K_OUTPUT_ELEMS, hipdnn_data_sdk::types::fp8_e4m3(value));
+            });
+
+        BundleReferenceValidationHarness harness(
+            ReferenceExecutorType::GPU, /*requiresDevice=*/true, executors());
+        harness.setBundle(fixtures::loadBundle(_tempDir, "Bundle", true, "fp8_e4m3"),
+                          _tempDir / "Bundle",
+                          /*expectedGap=*/std::nullopt);
+
+        const ::testing::ScopedFakeTestPartResultReporter reporter(
+            ::testing::ScopedFakeTestPartResultReporter::INTERCEPT_ALL_THREADS, results);
+        harness.TestBody();
+    }
+
     // A GPU gap entry. The harness asserts whatever entry it is handed and looks nothing
     // up, so a fixture entry exercises the path even when the live table is empty.
     static KnownReferenceGap aKnownGpuGap()
     {
         return {ReferenceExecutorType::GPU, "fixture_gap.Small", "fixture GPU gap"};
     }
+};
+
+// The cases that reach a real device live in their own suite so the device boundary
+// shows in the suite name; SetUp()/TearDown() are the host fixture's.
+class TestBundleReferenceValidationHarnessDevice : public TestBundleReferenceValidationHarness
+{
 };
 
 } // namespace
@@ -127,7 +161,7 @@ protected:
 // registration bug, not a property worth skipping over.
 TEST_F(TestBundleReferenceValidationHarness, SetUpFailsForABundleRegisteredWithNoGoldenData)
 {
-    auto bundle = fixtures::loadBundle(_tempDir, "Bundle", /*includeGoldenOutput=*/false);
+    const auto bundle = fixtures::loadBundle(_tempDir, "Bundle", /*includeGoldenOutput=*/false);
     BundleReferenceValidationHarness harness(
         ReferenceExecutorType::CPU, /*requiresDevice=*/false, executors());
     harness.setBundle(bundle, _tempDir / "Bundle", /*expectedGap=*/std::nullopt);
@@ -145,7 +179,7 @@ TEST_F(TestBundleReferenceValidationHarness, SetUpFailsForABundleRegisteredWithN
 // hand rather than through fixtures::loadBundle.
 TEST_F(TestBundleReferenceValidationHarness, SetUpFailsForABundleRegisteredWithNoTensorData)
 {
-    auto bundle = std::make_shared<IntegrationTestBundle>();
+    const auto bundle = std::make_shared<IntegrationTestBundle>();
     bundle->hasGoldenOutputs = true; // clears the first guard so the second one fires
 
     BundleReferenceValidationHarness harness(
@@ -165,7 +199,7 @@ TEST_F(TestBundleReferenceValidationHarness, SetUpFailsForABundleRegisteredWithN
 // test above reaches the neighboring no-tensor-data guard.
 TEST_F(TestBundleReferenceValidationHarness, BodyFailsForABundleWithAnAliasAndGoldenData)
 {
-    auto bundle = std::make_shared<IntegrationTestBundle>();
+    const auto bundle = std::make_shared<IntegrationTestBundle>();
     bundle->hasGoldenOutputs = true; // clears SetUp()'s first guard
     bundle->blobs.emplace(); // clears SetUp()'s second guard
     bundle->metadata.aliases.push_back(TensorAlias{1, 0, 0});
@@ -206,7 +240,7 @@ TEST_F(TestBundleReferenceValidationHarness,
             std::fill(ptr, ptr + fixtures::K_OUTPUT_ELEMS, fixtures::K_OUTPUT_VALUE);
         });
 
-    auto bundle = fixtures::loadBundle(_tempDir, "Bundle", /*includeGoldenOutput=*/true);
+    const auto bundle = fixtures::loadBundle(_tempDir, "Bundle", /*includeGoldenOutput=*/true);
     BundleReferenceValidationHarness harness(
         ReferenceExecutorType::GPU, /*requiresDevice=*/true, executors());
     harness.setBundle(bundle, _tempDir / "Bundle", /*expectedGap=*/std::nullopt);
@@ -231,7 +265,7 @@ TEST_F(TestBundleReferenceValidationHarness,
 // values back off the device needs a real device (ITensor::rawDeviceData()
 // hipMallocs lazily), so this is gated the same way every GPU-path case in this
 // binary is; on a deviceless machine it skips rather than requiring a GPU.
-TEST_F(TestBundleReferenceValidationHarness,
+TEST_F(TestBundleReferenceValidationHarnessDevice,
        UseDeviceReachesTheDeviceWhenBothTheRegistrationAndTheExecutorWantIt)
 {
     SKIP_IF_NO_DEVICES();
@@ -244,7 +278,7 @@ TEST_F(TestBundleReferenceValidationHarness,
         .Times(AtLeast(1))
         .WillRepeatedly(Return(true));
 
-    auto bundle = fixtures::loadBundle(_tempDir, "Bundle", /*includeGoldenOutput=*/true);
+    const auto bundle = fixtures::loadBundle(_tempDir, "Bundle", /*includeGoldenOutput=*/true);
     BundleReferenceValidationHarness harness(
         ReferenceExecutorType::GPU, /*requiresDevice=*/true, executors());
     harness.setBundle(bundle, _tempDir / "Bundle", /*expectedGap=*/std::nullopt);
@@ -406,7 +440,7 @@ TEST_F(TestBundleReferenceValidationHarness, ReferenceThatThrowsIsReportedWithIt
 // bundle, instead of the bundle having been dropped quietly at registration.
 TEST_F(TestBundleReferenceValidationHarness, UnreadableGoldenBlobFailsTheRunWithTheReason)
 {
-    auto bundle = fixtures::loadBundle(_tempDir, "Bundle", /*includeGoldenOutput=*/true);
+    const auto bundle = fixtures::loadBundle(_tempDir, "Bundle", /*includeGoldenOutput=*/true);
     ASSERT_TRUE(bundle->blobs.has_value());
     ASSERT_FALSE(bundle->blobs->inputUids.empty());
     std::ofstream(bundle->blobs->pathForUid(bundle->blobs->inputUids.front()),
@@ -621,6 +655,22 @@ TEST_F(TestBundleReferenceValidationHarness, LiveRowLengthPastTheExtentFailsTheV
     EXPECT_NE(messages.find("live_rows cannot be applied"), std::string::npos) << messages;
     EXPECT_NE(messages.find("length 5 of batch 0 is not in the range 0 to 4"), std::string::npos)
         << messages;
+}
+
+// An fp8 output is graded at one step of its format. Near zero that step is the
+// subnormal step 2^-9 of FP8_E4M3, so one step from the zero golden passes and two fail.
+TEST_F(TestBundleReferenceValidationHarness, Fp8OutputOneStepFromGoldenPasses)
+{
+    ::testing::TestPartResultArray results;
+    runFp8Reference(0x1p-9f, &results);
+    EXPECT_FALSE(testing_support::anyFailed(results));
+}
+
+TEST_F(TestBundleReferenceValidationHarness, Fp8OutputTwoStepsFromGoldenFails)
+{
+    ::testing::TestPartResultArray results;
+    runFp8Reference(0x1p-8f, &results);
+    EXPECT_TRUE(testing_support::anyFailed(results));
 }
 
 // NOLINTEND(readability-identifier-naming)
