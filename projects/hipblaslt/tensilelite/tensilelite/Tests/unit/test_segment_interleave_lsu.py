@@ -70,12 +70,29 @@ def test_lsu_needs_four_waves(wg, lsu):
 
 @pytest.mark.parametrize("ovr,reason", [
     (dict(TDMSplit=1), "TDMSplit"),
-    (dict(TileProcessingStrategy="StreamK"), "persistent"),
-    (dict(TileProcessingStrategy="DataParallel"), "persistent"),
+    (dict(TileProcessingStrategy="StreamK", WorkAssignment="DynamicWorkQueue"), "StaticGrid"),
+    (dict(TileProcessingStrategy="StreamK", WorkAssignment="Hybrid"), "StaticGrid"),
+    (dict(TileProcessingStrategy="StreamK", PrefetchAcrossPersistent=1),
+     "PrefetchAcrossPersistent"),
+    (dict(TileProcessingStrategy="DataParallel", PrefetchAcrossPersistent=1),
+     "PrefetchAcrossPersistent"),
 ])
 def test_lsu_out_of_scope_rejects(ovr, reason):
     r = evaluate(_lsu_state((2, 1), 2, (4, 8), (4, 4), **ovr))
     assert r["applicable"] is False and "LocalSplitU>1" in r["reason"] and reason in r["reason"]
+
+
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
+@pytest.mark.parametrize("wg,lsu,tile,vw", [((2, 1), 2, (4, 8), (4, 4)),
+                                            ((1, 2), 2, (8, 4), (4, 4)),
+                                            ((1, 1), 4, (4, 4), (2, 2))])
+def test_lsu_static_grid_persistent_matches_non_persistent(strategy, wg, lsu, tile, vw):
+    # The oracle places the components the same way whether or not the kernel is persistent.
+    reference = evaluate(_lsu_state(wg, lsu, tile, vw))
+    assert reference["applicable"] is True, reference["reason"]
+    for assignment in ({}, dict(WorkAssignment="StaticGrid")):
+        r = evaluate(_lsu_state(wg, lsu, tile, vw, TileProcessingStrategy=strategy, **assignment))
+        assert r == reference
 
 
 def test_lsu_keeps_two_components():
