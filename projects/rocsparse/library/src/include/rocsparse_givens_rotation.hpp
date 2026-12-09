@@ -35,20 +35,23 @@ namespace rocsparse
     // cos = conj(f) / hypot(|f|, |g|) and sin = conj(g) / hypot(|f|, |g|), for real and complex T.
     // Divide by the largest component first so the hypotenuse lies in [1, 2].
     // Forming |z|^2 directly overflows or underflows when f and g are scaled far from 1.
-    // If f and g are both zero there is nothing to eliminate: cos = 1, sin = 0.
+    // If g is zero there is nothing to eliminate: cos = 1, sin = 0, and f is left alone. That
+    // includes f = g = 0. Rotating a nonzero f onto the real axis instead would change its
+    // modulus by rounding and, for a complex f whose components are both near the largest finite
+    // value, overflow it (|f| = sqrt(2) * |Re f|).
     template <typename T>
     __device__ __forceinline__ void givens_rotation(T f, T g, T& cos_theta, T& sin_theta)
     {
         if constexpr(std::is_same<T, float>() || std::is_same<T, double>())
         {
-            T scale = rocsparse::max(rocsparse::abs(f), rocsparse::abs(g));
-
-            if(scale == static_cast<T>(0))
+            if(g == static_cast<T>(0))
             {
                 cos_theta = static_cast<T>(1);
                 sin_theta = static_cast<T>(0);
                 return;
             }
+
+            T scale = rocsparse::max(rocsparse::abs(f), rocsparse::abs(g));
 
             f /= scale;
             g /= scale;
@@ -67,15 +70,15 @@ namespace rocsparse
 
             using real_t = decltype(fr);
 
-            real_t scale = rocsparse::max(rocsparse::max(rocsparse::abs(fr), rocsparse::abs(fi)),
-                                          rocsparse::max(rocsparse::abs(gr), rocsparse::abs(gi)));
-
-            if(scale == static_cast<real_t>(0))
+            if(gr == static_cast<real_t>(0) && gi == static_cast<real_t>(0))
             {
                 cos_theta = static_cast<T>(1);
                 sin_theta = static_cast<T>(0);
                 return;
             }
+
+            real_t scale = rocsparse::max(rocsparse::max(rocsparse::abs(fr), rocsparse::abs(fi)),
+                                          rocsparse::max(rocsparse::abs(gr), rocsparse::abs(gi)));
 
             fr /= scale;
             fi /= scale;

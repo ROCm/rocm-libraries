@@ -755,6 +755,15 @@ namespace
                   rocsparse_status_success);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
+        // The routine updates d and du in place, so the sentinels around them must be
+        // unchanged as well, not only the ones around x. dl is read only.
+        {
+            SCOPED_TRACE("band sentinels");
+            expect_padding_untouched(to_host(ddl));
+            expect_padding_untouched(to_host(dd));
+            expect_padding_untouched(to_host(ddu));
+        }
+
         const auto got = to_host(dx);
         ASSERT_EQ(got.size(), static_cast<size_t>(m) + 2);
         expect_padding_untouched(got);
@@ -824,7 +833,126 @@ namespace
         std::vector<T> x;
         solve_interleaved_padded<T>(handle, alg, dl, d, du, rhs, x);
         if(!x.empty())
-            expect_close_near_largest_finite(x, want);
+            expect_large_quotient_solution(x, want);
+    }
+
+    // rhs = A * want for the tridiagonal matrix of dl, d and du.
+    template <typename T>
+    std::vector<T> tridiagonal_rhs(const std::vector<T>& dl,
+                                   const std::vector<T>& d,
+                                   const std::vector<T>& du,
+                                   const std::vector<T>& want)
+    {
+        const int32_t  m = static_cast<int32_t>(d.size());
+        std::vector<T> rhs(m);
+        for(int32_t j = 0; j < m; ++j)
+        {
+            std::complex<double> b = to_cd(d[j]) * to_cd(want[j]);
+            if(j >= 1)
+                b += to_cd(dl[j]) * to_cd(want[j - 1]);
+            if(j + 1 < m)
+                b += to_cd(du[j]) * to_cd(want[j + 1]);
+            rhs[j] = from_cd<T>(b);
+        }
+        return rhs;
+    }
+
+    // A nonsingular system with a zero first diagonal entry and a nonzero entry below it: the
+    // leading block is [[0, 1], [2, 1]] * scale, followed by two identity rows * scale.
+    // Dropping bands from the system of run_qr_uniform_scale never gives a zero first pivot.
+    // The first Givens rotation has cos = 0.
+    template <typename T>
+    void
+        run_qr_zero_pivot(rocsparse_handle handle, rocsparse_gtsv_interleaved_alg alg, double scale)
+    {
+        std::ostringstream trace;
+        trace << "qr zero pivot alg=" << static_cast<int>(alg) << " scale=" << std::scientific
+              << scale;
+        SCOPED_TRACE(trace.str());
+
+        const int32_t  m = 4;
+        std::vector<T> dl(m, make_value<T>(0.0)), d(m, make_value<T>(scale)), du = dl, want(m);
+        d[0]  = make_value<T>(0.0);
+        du[0] = make_value<T>(scale);
+        dl[1] = make_value<T>(2.0 * scale);
+        for(int32_t j = 0; j < m; ++j)
+        {
+            want[j] = make_value<T>(static_cast<double>(j + 1) / 7.0,
+                                    0.2 * static_cast<double>(j + 1) / 7.0);
+        }
+
+        std::vector<T> x;
+        solve_interleaved_padded<T>(handle, alg, dl, d, du, tridiagonal_rhs(dl, d, du, want), x);
+        if(!x.empty())
+            expect_solution(x, want, "solution");
+    }
+
+    // 2^127 and 2^1023, the largest powers of two of float and double, and a power of two far
+    // enough below them that dividing it by them leaves the range of the format: 2^-157 and
+    // 2^-1083 are below the smallest subnormal.
+    template <typename T>
+    double big_component()
+    {
+        return std::ldexp(1.0, is_single_precision<T> ? 127 : 1023);
+    }
+
+    template <typename T>
+    double small_component()
+    {
+        return std::ldexp(1.0, is_single_precision<T> ? -30 : -60);
+    }
+
+    // The right-hand side of the last equation has a real part of 2^127 and an imaginary part of
+    // 2^-30 (2^1023 and 2^-60 for double). The solution of the diagonal system is that
+    // right-hand side, with its small imaginary part. With `coupling`, row 2 reads
+    // small * x2 + x3 = big, so x2 = (big - x3) / small = -i, which exists only if x3 keeps its
+    // small imaginary part. The components are compared one by one.
+    template <typename T>
+    void run_small_component(rocsparse_handle               handle,
+                             rocsparse_gtsv_interleaved_alg alg,
+                             bool                           coupling)
+    {
+        SCOPED_TRACE("small component alg=" + std::to_string(static_cast<int>(alg))
+                     + (coupling ? " coupled" : " diagonal"));
+
+        const int32_t  m = 4;
+        std::vector<T> dl(m, make_value<T>(0.0));
+        std::vector<T> d(m, make_value<T>(1.0));
+        std::vector<T> du = dl;
+        std::vector<T> want(m, make_value<T>(1.0));
+        want[3] = make_value<T>(big_component<T>(), small_component<T>());
+        if(coupling)
+        {
+            d[2]    = make_value<T>(small_component<T>());
+            du[2]   = make_value<T>(1.0);
+            want[2] = make_value<T>(0.0, -1.0);
+        }
+
+        std::vector<T> x;
+        solve_interleaved_padded<T>(handle, alg, dl, d, du, tridiagonal_rhs(dl, d, du, want), x);
+        if(!x.empty())
+            expect_equal_components(x, want, "solution");
+    }
+
+    // The diagonal matrix (1 + i) * 0.75 * largest * I and the right-hand side diag(A) / 4. Every
+    // component fits, and the solution is 1/4. Rotating the pivot of a row with nothing to
+    // eliminate onto the real axis gives a modulus of sqrt(2) * 0.75 * largest, which does not.
+    template <typename T>
+    void run_large_pivot(rocsparse_handle handle, rocsparse_gtsv_interleaved_alg alg)
+    {
+        SCOPED_TRACE("large pivot alg=" + std::to_string(static_cast<int>(alg)));
+
+        const int32_t  m   = 4;
+        const double   big = 0.75 * largest_finite<T>();
+        std::vector<T> dl(m, make_value<T>(0.0));
+        std::vector<T> d(m, make_value<T>(big, big));
+        std::vector<T> du = dl;
+        std::vector<T> want(m, make_value<T>(0.25));
+
+        std::vector<T> x;
+        solve_interleaved_padded<T>(handle, alg, dl, d, du, tridiagonal_rhs(dl, d, du, want), x);
+        if(!x.empty())
+            expect_solution(x, want, "solution");
     }
 }
 
@@ -883,6 +1011,48 @@ TEST_F(PrecondTridiagonal, interleaved_qr_uniform_scale_keeps_solution)
                     handle, alg, 4, scale, zero_dl, zero_du);
             }
         }
+    }
+
+    // A zero first pivot with a nonzero entry below it, at scale 1 and at the extreme scales.
+    for(const auto alg : algs)
+    {
+        for(const double scale : {1.0, 1.0e20, 1.0e-25})
+        {
+            run_qr_zero_pivot<float>(handle, alg, scale);
+            run_qr_zero_pivot<rocsparse_float_complex>(handle, alg, scale);
+        }
+        for(const double scale : {1.0, 1.0e200, 1.0e-200})
+        {
+            run_qr_zero_pivot<double>(handle, alg, scale);
+            run_qr_zero_pivot<rocsparse_double_complex>(handle, alg, scale);
+        }
+    }
+}
+
+// Dividing by 1, or by a pivot on the real axis, keeps a component that is far below the other.
+TEST_F(PrecondTridiagonal, interleaved_qr_complex_division_keeps_small_component)
+{
+    const rocsparse_gtsv_interleaved_alg algs[]
+        = {rocsparse_gtsv_interleaved_alg_default, rocsparse_gtsv_interleaved_alg_qr};
+    for(const auto alg : algs)
+    {
+        for(const bool coupling : {false, true})
+        {
+            run_small_component<rocsparse_float_complex>(handle, alg, coupling);
+            run_small_component<rocsparse_double_complex>(handle, alg, coupling);
+        }
+    }
+}
+
+// A row with nothing to eliminate keeps its pivot: the pivot is not rotated onto the real axis.
+TEST_F(PrecondTridiagonal, interleaved_qr_complex_pivot_near_largest_finite_is_not_rotated)
+{
+    const rocsparse_gtsv_interleaved_alg algs[]
+        = {rocsparse_gtsv_interleaved_alg_default, rocsparse_gtsv_interleaved_alg_qr};
+    for(const auto alg : algs)
+    {
+        run_large_pivot<rocsparse_float_complex>(handle, alg);
+        run_large_pivot<rocsparse_double_complex>(handle, alg);
     }
 }
 

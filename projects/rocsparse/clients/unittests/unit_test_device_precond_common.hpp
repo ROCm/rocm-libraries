@@ -209,7 +209,7 @@ namespace precond_ut
 
     // The last equation d * x = b of a diagonal complex system, for the tests of the complex
     // division. b is given in units of the largest finite value of the real type. The quotient
-    // b / d is finite in every case, but only just: its larger component is between 0.6 and 0.95
+    // b / d is finite in every case, but only just: its larger component is between 0.6 and 1
     // of that value. A division that forms an intermediate larger than the quotient overflows
     // on some of the cases. The cases point in different directions because the intermediates
     // of a division depend on the direction of b relative to d, not only on their sizes.
@@ -230,6 +230,12 @@ namespace precond_ut
             {0.5, 0.5, 0.0, 0.6},
             // Neither b nor d points along an axis: b / d is about (-0.884 + 0.948i).
             {0.25, -0.75, 0.49, 0.9},
+            // b = round(k * largest) for k = 31 / 32. The exact quotient b / k is 1/31 ulp
+            // below the largest finite value, so it rounds to it, and a quotient whose
+            // rounding errors take it a few ulps higher overflows. d is real, then on the
+            // diagonal.
+            {31.0 / 32.0, 0.0, 31.0 / 32.0, 0.0},
+            {31.0 / 32.0, 31.0 / 32.0, 31.0 / 32.0, 31.0 / 32.0},
         };
         return cases;
     }
@@ -397,6 +403,39 @@ namespace precond_ut
             err = std::max(err, std::abs(im(got[i]) - im(want[i])));
         }
         EXPECT_LT(err, tol) << what;
+    }
+
+    // The solution of a diagonal system whose last unknown is near the largest finite value
+    // (large_quotient_cases). The last entry sets the scale of expect_close_near_largest_finite,
+    // so it alone is compared that way: the other entries are of order one and would pass
+    // against any value there (0, 0, 0, q for 1, 1, 1, q). They are compared with
+    // expect_solution.
+    template <typename T>
+    void expect_large_quotient_solution(const std::vector<T>& got, const std::vector<T>& want)
+    {
+        ASSERT_EQ(got.size(), want.size());
+        ASSERT_GE(got.size(), size_t(2));
+        const size_t last = got.size() - 1;
+        expect_solution(std::vector<T>(got.begin(), got.begin() + last),
+                        std::vector<T>(want.begin(), want.begin() + last),
+                        "leading entries");
+        expect_close_near_largest_finite(std::vector<T>{got[last]}, std::vector<T>{want[last]});
+    }
+
+    // The real and the imaginary part of every entry of `got` equal the ones of `want`,
+    // compared one by one. For solutions whose entries mix components of very different size,
+    // where an absolute tolerance on the entry would accept a lost small component.
+    template <typename T>
+    void expect_equal_components(const std::vector<T>& got,
+                                 const std::vector<T>& want,
+                                 const std::string&    what)
+    {
+        ASSERT_EQ(got.size(), want.size()) << what;
+        for(size_t i = 0; i < got.size(); ++i)
+        {
+            EXPECT_EQ(re(got[i]), re(want[i])) << what << " entry " << i << " real part";
+            EXPECT_EQ(im(got[i]), im(want[i])) << what << " entry " << i << " imaginary part";
+        }
     }
 
     // Value of the entries placed around an array handed to a solver, to see whether the

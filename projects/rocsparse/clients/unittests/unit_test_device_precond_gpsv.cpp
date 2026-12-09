@@ -69,6 +69,44 @@ namespace
         bool dw;
     };
 
+    // rhs = A * want for the bands and the solution of s.
+    template <typename T>
+    void compute_rhs(scaled_system_t<T>& s)
+    {
+        const int32_t m = static_cast<int32_t>(s.d.size());
+        s.rhs.resize(m);
+        for(int32_t j = 0; j < m; ++j)
+        {
+            std::complex<double> b = to_cd(s.d[j]) * to_cd(s.want[j]);
+            if(j >= 1)
+                b += to_cd(s.dl[j]) * to_cd(s.want[j - 1]);
+            if(j >= 2)
+                b += to_cd(s.ds[j]) * to_cd(s.want[j - 2]);
+            if(j + 1 < m)
+                b += to_cd(s.du[j]) * to_cd(s.want[j + 1]);
+            if(j + 2 < m)
+                b += to_cd(s.dw[j]) * to_cd(s.want[j + 2]);
+            s.rhs[j] = from_cd<T>(b);
+        }
+    }
+
+    // All five bands zero and the solution of make_scaled_system. The caller sets the entries
+    // it needs and calls compute_rhs.
+    template <typename T>
+    scaled_system_t<T> make_empty_system(int32_t m)
+    {
+        scaled_system_t<T> s;
+        s.ds.assign(m, make_value<T>(0.0));
+        s.dl = s.d = s.du = s.dw = s.ds;
+        s.want.resize(m);
+        for(int32_t j = 0; j < m; ++j)
+        {
+            s.want[j] = make_value<T>(static_cast<double>(j + 1) / 7.0,
+                                      0.2 * static_cast<double>(j + 1) / 7.0);
+        }
+        return s;
+    }
+
     template <typename T>
     scaled_system_t<T> make_scaled_system(int32_t m, double scale, zero_bands_t zero = {})
     {
@@ -94,19 +132,7 @@ namespace
             s.want[j] = make_value<T>(static_cast<double>(j + 1) / 7.0,
                                       0.2 * static_cast<double>(j + 1) / 7.0);
         }
-        for(int32_t j = 0; j < m; ++j)
-        {
-            std::complex<double> b = to_cd(s.d[j]) * to_cd(s.want[j]);
-            if(j >= 1)
-                b += to_cd(s.dl[j]) * to_cd(s.want[j - 1]);
-            if(j >= 2)
-                b += to_cd(s.ds[j]) * to_cd(s.want[j - 2]);
-            if(j + 1 < m)
-                b += to_cd(s.du[j]) * to_cd(s.want[j + 1]);
-            if(j + 2 < m)
-                b += to_cd(s.dw[j]) * to_cd(s.want[j + 2]);
-            s.rhs[j] = from_cd<T>(b);
-        }
+        compute_rhs(s);
         return s;
     }
 
@@ -181,6 +207,17 @@ namespace
                   rocsparse_status_success);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
+        // The routine updates the five bands in place, so the sentinels around each of them
+        // must be unchanged as well, not only the ones around x.
+        {
+            SCOPED_TRACE("band sentinels");
+            expect_padding_untouched(to_host(dds));
+            expect_padding_untouched(to_host(ddl));
+            expect_padding_untouched(to_host(dd));
+            expect_padding_untouched(to_host(ddu));
+            expect_padding_untouched(to_host(ddw));
+        }
+
         got_padded = to_host(dx);
     }
 
@@ -218,6 +255,34 @@ namespace
         SCOPED_TRACE(trace.str());
 
         solve_public<T>(handle, alg, make_scaled_system<T>(m, scale, zero));
+    }
+
+    // A nonsingular system with a zero first diagonal entry and a nonzero entry below it: the
+    // leading block is [[0, 1], [2, 1]] * scale, followed by two identity rows * scale.
+    // Dropping bands from make_scaled_system never gives a zero first pivot. The real
+    // Householder reflector takes its `sd - val` branch with the lower entry setting the scale,
+    // and the first Givens rotation of the complex kernel has cos = 0.
+    template <typename T>
+    scaled_system_t<T> make_zero_pivot_system(double scale)
+    {
+        scaled_system_t<T> s = make_empty_system<T>(4);
+        s.d                  = {
+            make_value<T>(0.0), make_value<T>(scale), make_value<T>(scale), make_value<T>(scale)};
+        s.du[0] = make_value<T>(scale);
+        s.dl[1] = make_value<T>(2.0 * scale);
+        compute_rhs(s);
+        return s;
+    }
+
+    template <typename T>
+    void run_zero_pivot(rocsparse_handle handle, rocsparse_gpsv_interleaved_alg alg, double scale)
+    {
+        std::ostringstream trace;
+        trace << "zero pivot api alg=" << static_cast<int>(alg) << " scale=" << std::scientific
+              << scale;
+        SCOPED_TRACE(trace.str());
+
+        solve_public<T>(handle, alg, make_zero_pivot_system<T>(scale));
     }
 
     // Launches the Givens kernel directly, whatever T is.
@@ -258,6 +323,15 @@ namespace
                            dx.ptr + 1);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        {
+            SCOPED_TRACE("band sentinels");
+            expect_padding_untouched(to_host(dds));
+            expect_padding_untouched(to_host(ddl));
+            expect_padding_untouched(to_host(dd));
+            expect_padding_untouched(to_host(ddu));
+            expect_padding_untouched(to_host(ddw));
+        }
 
         expect_scaled_solution(to_host(dx), s.want);
     }
@@ -517,6 +591,21 @@ TEST_F(PrecondGpsvInterleaved, uniform_scale_keeps_solution)
             }
         }
     }
+
+    // A zero first pivot with a nonzero entry below it, at scale 1 and at the extreme scales.
+    for(const auto alg : algs)
+    {
+        for(const double scale : {1.0, 1.0e20, 1.0e-25})
+        {
+            run_zero_pivot<float>(handle, alg, scale);
+            run_zero_pivot<rocsparse_float_complex>(handle, alg, scale);
+        }
+        for(const double scale : {1.0, 1.0e200, 1.0e-200})
+        {
+            run_zero_pivot<double>(handle, alg, scale);
+            run_zero_pivot<rocsparse_double_complex>(handle, alg, scale);
+        }
+    }
 }
 
 // The scales sit outside sqrt(FLT_MAX) ~ 1.8e19 and sqrt(FLT_MIN) ~ 1.1e-19 for the
@@ -596,7 +685,105 @@ namespace
         solve_public_padded<T>(handle, alg, s, got);
         ASSERT_EQ(got.size(), size_t(6));
         expect_padding_untouched(got);
-        expect_close_near_largest_finite(std::vector<T>(got.begin() + 1, got.end() - 1), s.want);
+        expect_large_quotient_solution(std::vector<T>(got.begin() + 1, got.end() - 1), s.want);
+    }
+
+    // 2^127 and 2^1023, the largest powers of two of float and double, and a power of two far
+    // enough below them that dividing it by them leaves the range of the format: 2^-157 and
+    // 2^-1083 are below the smallest subnormal.
+    template <typename T>
+    double big_component()
+    {
+        return std::ldexp(1.0, is_single_precision<T> ? 127 : 1023);
+    }
+
+    template <typename T>
+    double small_component()
+    {
+        return std::ldexp(1.0, is_single_precision<T> ? -30 : -60);
+    }
+
+    // The right-hand side of the last equation has a real part of 2^127 and an imaginary part of
+    // 2^-30 (2^1023 and 2^-60 for double). The solution of the diagonal system is that
+    // right-hand side, with its small imaginary part. With `coupling`, row 2 reads
+    // small * x2 + x3 = big, so x2 = (big - x3) / small = -i, which exists only if x3 keeps its
+    // small imaginary part.
+    template <typename T>
+    scaled_system_t<T> make_small_component_system(bool coupling)
+    {
+        scaled_system_t<T> s = make_empty_system<T>(4);
+        s.d                  = std::vector<T>(4, make_value<T>(1.0));
+        s.want               = std::vector<T>(4, make_value<T>(1.0));
+        s.want[3]            = make_value<T>(big_component<T>(), small_component<T>());
+        if(coupling)
+        {
+            s.d[2]    = make_value<T>(small_component<T>());
+            s.du[2]   = make_value<T>(1.0);
+            s.want[2] = make_value<T>(0.0, -1.0);
+        }
+        compute_rhs(s);
+        return s;
+    }
+
+    template <typename T>
+    void run_small_component(rocsparse_handle               handle,
+                             rocsparse_gpsv_interleaved_alg alg,
+                             bool                           coupling)
+    {
+        SCOPED_TRACE("small component api alg=" + std::to_string(static_cast<int>(alg))
+                     + (coupling ? " coupled" : " diagonal"));
+
+        const scaled_system_t<T> s = make_small_component_system<T>(coupling);
+
+        std::vector<T> got;
+        solve_public_padded<T>(handle, alg, s, got);
+        ASSERT_EQ(got.size(), size_t(6));
+        expect_padding_untouched(got);
+        expect_equal_components(std::vector<T>(got.begin() + 1, got.end() - 1), s.want, "solution");
+    }
+
+    // The diagonal matrix (1 + i) * 0.75 * largest * I and the right-hand side diag(A) / 4. Every
+    // component fits, and the solution is 1/4. Rotating the pivot of a row with nothing to
+    // eliminate onto the real axis gives a modulus of sqrt(2) * 0.75 * largest, which does not.
+    template <typename T>
+    scaled_system_t<T> make_large_pivot_system()
+    {
+        scaled_system_t<T> s   = make_empty_system<T>(4);
+        const double       big = 0.75 * largest_finite<T>();
+        s.d                    = std::vector<T>(4, make_value<T>(big, big));
+        s.want                 = std::vector<T>(4, make_value<T>(0.25));
+        compute_rhs(s);
+        return s;
+    }
+
+    // Real types only. All diagonal entries are `scale`, the bands that are not listed are zero.
+    // The first column of the first reflector is (scale, scale / 4, 0). Both updates of the
+    // reflector have terms that do not fit in the format although the updated entries do: the
+    // right-hand side for `rhs_system` (fs is about 4.55 * scale for scale near 2^126, the
+    // updated entries -2.55 * scale and 1.94 * scale), and the bands for `band_system` (d2 is
+    // about 2.61 * scale for scale near 2^127, the updated diagonal entry 0.84 * scale).
+    // The solution is all twos for `rhs_system` and all quarters for `band_system`.
+    template <typename T>
+    scaled_system_t<T> make_reflector_rhs_system(double scale)
+    {
+        scaled_system_t<T> s = make_empty_system<T>(4);
+        s.d                  = std::vector<T>(4, make_value<T>(scale));
+        s.dl[1]              = make_value<T>(scale / 4.0);
+        s.want               = std::vector<T>(4, make_value<T>(2.0));
+        compute_rhs(s);
+        return s;
+    }
+
+    template <typename T>
+    scaled_system_t<T> make_reflector_band_system(double scale)
+    {
+        scaled_system_t<T> s = make_empty_system<T>(4);
+        s.d                  = std::vector<T>(4, make_value<T>(scale));
+        s.dl[1]              = make_value<T>(scale / 8.0);
+        s.du[0]              = make_value<T>(1.25 * scale);
+        s.want               = std::vector<T>(4, make_value<T>(0.25));
+        compute_rhs(s);
+        return s;
     }
 }
 
@@ -629,6 +816,62 @@ TEST_F(PrecondGpsvInterleaved, complex_division_keeps_large_finite_quotient)
             SCOPED_TRACE("alg=" + std::to_string(static_cast<int>(alg)) + " " + describe(c));
             run_large_quotient<rocsparse_float_complex>(handle, alg, c);
             run_large_quotient<rocsparse_double_complex>(handle, alg, c);
+        }
+    }
+}
+
+// Dividing by 1, or by a pivot on the real axis, keeps a component that is far below the other.
+TEST_F(PrecondGpsvInterleaved, complex_division_keeps_small_component)
+{
+    const rocsparse_gpsv_interleaved_alg algs[]
+        = {rocsparse_gpsv_interleaved_alg_default, rocsparse_gpsv_interleaved_alg_qr};
+    for(const auto alg : algs)
+    {
+        for(const bool coupling : {false, true})
+        {
+            run_small_component<rocsparse_float_complex>(handle, alg, coupling);
+            run_small_component<rocsparse_double_complex>(handle, alg, coupling);
+        }
+    }
+}
+
+// A row with nothing to eliminate keeps its pivot: the pivot is not rotated onto the real axis.
+TEST_F(PrecondGpsvInterleaved, complex_pivot_near_largest_finite_is_not_rotated)
+{
+    const rocsparse_gpsv_interleaved_alg algs[]
+        = {rocsparse_gpsv_interleaved_alg_default, rocsparse_gpsv_interleaved_alg_qr};
+    for(const auto alg : algs)
+    {
+        SCOPED_TRACE("alg=" + std::to_string(static_cast<int>(alg)));
+        solve_public<rocsparse_float_complex>(
+            handle, alg, make_large_pivot_system<rocsparse_float_complex>());
+        solve_public<rocsparse_double_complex>(
+            handle, alg, make_large_pivot_system<rocsparse_double_complex>());
+    }
+}
+
+// The updates of the real Householder reflector do not leave the range of the format when the
+// updated entries fit, for the right-hand side and for the bands.
+TEST_F(PrecondGpsvInterleaved, real_reflector_updates_stay_in_range)
+{
+    const rocsparse_gpsv_interleaved_alg algs[]
+        = {rocsparse_gpsv_interleaved_alg_default, rocsparse_gpsv_interleaved_alg_qr};
+    for(const auto alg : algs)
+    {
+        SCOPED_TRACE("alg=" + std::to_string(static_cast<int>(alg)));
+        {
+            SCOPED_TRACE("rhs update");
+            solve_public<float>(
+                handle, alg, make_reflector_rhs_system<float>(std::ldexp(1.0, 126)));
+            solve_public<double>(
+                handle, alg, make_reflector_rhs_system<double>(std::ldexp(1.0, 1022)));
+        }
+        {
+            SCOPED_TRACE("band update");
+            solve_public<float>(
+                handle, alg, make_reflector_band_system<float>(std::ldexp(1.0, 127)));
+            solve_public<double>(
+                handle, alg, make_reflector_band_system<double>(std::ldexp(1.0, 1023)));
         }
     }
 }
