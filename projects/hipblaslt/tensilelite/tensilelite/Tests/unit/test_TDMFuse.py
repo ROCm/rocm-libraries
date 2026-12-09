@@ -250,6 +250,25 @@ def test_solution_accepts_stagger(_gp_gfx1250, gfx1250_iim, assembler, capsys, f
     assert "requires StaggerU=0" not in out
 
 
+@pytest.mark.parametrize("scheduleIterAlg, kept", [(4, 1), (0, 0)])
+def test_solution_keeps_three_lds_buffers_only_under_the_frame_contract(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, scheduleIterAlg, kept):
+    # The contract needs StinkyTofu's O3 pipeline (SIA4); elsewhere the kernel keeps 2 buffers.
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMPlusLdsBuf=1,
+                       ScheduleIterAlg=scheduleIterAlg)
+    assert sol.get("Valid") is True, out
+    assert (sol["TDMPlusLdsBuf"], sol["NumLdsBlk"]) == (kept, 2 + kept)
+
+
+def test_solution_auto_lds_buffers_give_way_to_requested_segment_interleave(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    # LDSSegmentInterleave=1 pairs 2 buffers; auto TDMPlusLdsBuf must not reject it with a third.
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMPlusLdsBuf=-1, ScheduleIterAlg=4,
+                       LDSSegmentInterleave=1)
+    assert "requires paired LDS placement" not in out, out
+    assert sol["TDMPlusLdsBuf"] == 0
+
+
 @pytest.mark.parametrize(
     "fuse, overrides, clause",
     [

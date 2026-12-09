@@ -68,6 +68,7 @@ from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileR
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition
+from .GirContract import girFrameApplies, finalizeGirContract, girNamesStorage
 from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
@@ -572,6 +573,8 @@ class StateValues:
   # releasing WaveIdx; named ArgType comparisons must mask 0xFF.
   tdmParityPackedInArgType: bool         = False
   dcpTokenGate: bool                     = False
+  # Main-loop LDS accesses carry GIR frame-contract records (GirContract.py).
+  useGirFrame: bool                      = False
   # Number of WaveIdx bits packed from ArgType bit 8.
   tdmWaveIdBitsInArgType: int            = 0
   # The host selects the pure-gemm store pass through ArgType bit 29
@@ -7106,6 +7109,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module.add(loopComponent.openPersistentLoop(self, kernel))
     pack = loopComponent.compute(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM)
 
+    if kernel["TDMPlusLdsBuf"] == 1 and not self.girContractActive():
+      # Memory tokens cannot order a 3-buffer rotation. Solution keeps 3 buffers only where
+      # the frame contract applies, so a parameter settled after that check (1LDSBuffer)
+      # took this kernel out of its reach.
+      self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
 
     if self.states.actualSummationLoops>1 and self.states.staggerUCode:
@@ -7942,6 +7950,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if kernel["HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
+      girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk,
+                                        self.girEdges) \
+        if self.girContractActive() else None
+      if girContract is not None:
+        stinky_module_options["EnableGirFramePipeline"] = True
+        stinky_module_options["EnableGirFrameWaitCntInsertion"] = True
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
       applyStinkyTofuOverrides(stinky_module_options,
                                globalParameters.get("StinkyTofuModuleOptions") or {},
@@ -7961,6 +7975,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
+      if girContract is not None:
+        stModule.setGirFrameContract(girContract)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
 
@@ -8617,6 +8633,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.ldsDirectToLDSTokenIdx = self.states.memTokenLdsBuffer0
     self.states.ldsWriteTokenIdx = self.states.memTokenLdsBuffer0
     self.states.lockLdsReadTokenSwap = False
+    self.states.useGirFrame = girFrameApplies(kernel, self.states.numLDSBlk,
+                                              self.states.dcpTokenGate)
+    # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
+    self.girEdges = []
 
     # NamedTuple is immutable
     class intermediateTPValues(NamedTuple):
@@ -12358,6 +12378,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     earlier; a prefetch of it would reach up to DepthU - 1 elements past K."""
     return kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
 
+  def girContractActive(self) -> bool:
+    """Whether StinkyTofu, not the token planner, orders the accesses tagged for the frame contract."""
+    # Several loop bodies per trip advance the ring more than once; not modeled yet.
+    return self.states.useGirFrame and self.states.unrollLoopCopies == 1
+
   def _tailLoopBarrierTokens(self, kernel):
     # Explicit tail barriers must list every token; the auto-barrier pass doesn't cover them.
     tokens = [self.states.memTokenLdsBuffer0]
@@ -12451,7 +12476,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           keptItems.append(item)
         elif isinstance(item, SBarrier) and not clusterHandoff \
              and "-3" not in str(item).split("//", 1)[0] \
-             and "PGR bypass sync" not in item.comment \
+             and ("PGR bypass sync" not in item.comment or self.girContractActive()) \
              and "SDMA handshake sync" not in item.comment:
           # Pass-2 rebuilds only workgroup-scope barriers from token-state
           # transitions, so only those are cleared here. Cluster-scope split
@@ -12460,6 +12485,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           # carry no LDS token, so preserve them rather than dropping a half of
           # a cluster handshake. The PGR bypass and SDMA handshake syncs are matched
           # on the comment attribute: str() drops comments under --disable-asm-comments.
+          # Under the GIR frame contract StinkyTofu fences the skip edges too, and
+          # its fence placement cannot credit a barrier it did not place.
           removedCount += 1
           continue
         else:
@@ -12485,6 +12512,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     def _getTokenList(inst: Instruction):
       # This pass only relies on the existing mem-token API.
+      if self.girContractActive() and girNamesStorage(inst):
+        # StinkyTofu places the barriers for accesses the frame contract names.
+        return []
       if hasattr(inst, "getMemToken"):
         memTokenObj = inst.getMemToken()
         if memTokenObj is not None and hasattr(memTokenObj, "tokens"):
