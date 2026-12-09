@@ -2770,12 +2770,20 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
         expect_bijection(mapped_96, 2, 8, 32);
         EXPECT_EQ(mapped_96[0].batch, 0);
         EXPECT_EQ(mapped_96[256].batch, 1); // Path::Grid: L=256 advances z=batch from 0 to 1
+        // 96-CU / 3-XCC falls back from GroupWgpL2 to plain Path::Grid (independent 3-XCC pow2
+        // swizzle suppression without narrow-head masking is verified in htd_gqa_96 below).
+        for(int l = 0; l < 8; ++l)
+            EXPECT_EQ(mapped_96[l].head, l);
 
         auto win_args             = base_args;
         win_args.window_size_left = 128;
         const auto mapped_win     = run_probe(Kernel{}, win_args, 256u, 8u);
         EXPECT_EQ(mapped_win[0].batch, 0);
         EXPECT_EQ(mapped_win[256].batch, 1);
+        // 8-XCC finite window on D64 THD (OHeadBytes = 128 < 256 B) with HKV=2 < 8 falls back from
+        // GroupWgpL2 to plain Path::Grid without kv_head swizzle to avoid cross-XCD false sharing.
+        for(int l = 0; l < 8; ++l)
+            EXPECT_EQ(mapped_win[l].head, l);
     }
 
     // 3. Multi-wave 1024-WG D128 M128xN128 (D128SingleTileGqa: B=64, H=16, HKV=2, T=1) and
@@ -2795,6 +2803,14 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
             EXPECT_EQ(mapped_128[l].head / 8, mapped_128[l + 256].head / 8);
             EXPECT_EQ(mapped_128[l + 256].head - mapped_128[l].head, 4);
         }
+        // Finite window on D128 THD (OHeadBytes = 256 >= 256 B) with HKV=2 falls back from
+        // GroupWgpL2 to Path::Grid + kv_head swizzle.
+        auto d128_win_args             = d128_args;
+        d128_win_args.window_size_left = 128;
+        const auto mapped_128_win      = run_probe(D128Kernel{}, d128_win_args, 256u, 8u);
+        expect_bijection(mapped_128_win, 64, 16, 1);
+        for(int l = 0; l < 16; ++l)
+            EXPECT_EQ(mapped_128_win[l].head / 8, l % 2);
 
         using D192N96Prob =
             typename ck_tile::test::Model<192, true, true, false, Data, 96, 128, 128>::Problem;
@@ -2840,11 +2856,56 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
             typename ck_tile::test::Model<64, true, true, false, Data, 64, 64, 128>::Problem;
         using D64N64Kernel =
             ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<D64N64Prob>, Epilogue>;
+        // D64 THD (OHeadBytes = 128 < 256 B GL2C line) with HKV=2 < 8 keeps plain Path::Grid so
+        // adjacent 128 B output heads do not trigger cross-XCD 256 B false sharing.
         const auto d64_n64 = run_probe(
             D64N64Kernel{}, make_group_args(64, 2, 16, 2, 2048, 4096), 256u, 8u); // 2*16*16 = 512
         expect_bijection(d64_n64, 2, 16, 16);
         EXPECT_EQ(d64_n64[0].batch, 0);
         EXPECT_EQ(d64_n64[256].batch, 1);
+        for(int l = 0; l < 16; ++l)
+            EXPECT_EQ(d64_n64[l].head, l);
+
+        // D64 THD with HKV=8 >= 8 activates kv_head swizzle: XCD x owns kv_head == x and both
+        // adjacent heads (2k, 2k + 1) of every 256 B output line land on the same XCD.
+        const auto d64_n64_kv8 = run_probe(
+            D64N64Kernel{}, make_group_args(64, 1, 32, 8, 2048, 2048), 256u, 8u); // 1*32*16 = 512
+        expect_bijection(d64_n64_kv8, 1, 32, 16);
+        std::array<int, 32> d64_kv8_xcd{};
+        d64_kv8_xcd.fill(-1);
+        for(int l = 0; l < 32; ++l)
+        {
+            EXPECT_EQ(d64_n64_kv8[l].head / 4, l % 8);
+            d64_kv8_xcd[static_cast<std::size_t>(d64_n64_kv8[l].head)] = l % 8;
+        }
+        for(std::size_t h = 0; h < 32; h += 2)
+        {
+            EXPECT_GE(d64_kv8_xcd[h], 0);
+            EXPECT_EQ(d64_kv8_xcd[h], d64_kv8_xcd[h + 1]);
+        }
+
+        // 4-XCC (128-CU) runtime XCC count check: D64 THD with HKV=4 >= 4 activates kv_head
+        // swizzle on 4-XCC (unlike 8-XCC), while HKV=2 < 4 stays on plain Path::Grid.
+        const auto d64_4xcc_kv4 =
+            run_probe(D64N64Kernel{}, make_group_args(64, 2, 16, 4, 2048, 4096), 128u, 4u);
+        expect_bijection(d64_4xcc_kv4, 2, 16, 16);
+        std::array<int, 16> d64_4xcc_xcd{};
+        d64_4xcc_xcd.fill(-1);
+        for(int l = 0; l < 16; ++l)
+        {
+            EXPECT_EQ(d64_4xcc_kv4[l].head / 4, l % 4);
+            d64_4xcc_xcd[static_cast<std::size_t>(d64_4xcc_kv4[l].head)] = l % 4;
+        }
+        for(std::size_t h = 0; h < 16; h += 2)
+        {
+            EXPECT_GE(d64_4xcc_xcd[h], 0);
+            EXPECT_EQ(d64_4xcc_xcd[h], d64_4xcc_xcd[h + 1]);
+        }
+        const auto d64_4xcc_kv2 =
+            run_probe(D64N64Kernel{}, make_group_args(64, 2, 16, 2, 2048, 4096), 128u, 4u);
+        expect_bijection(d64_4xcc_kv2, 2, 16, 16);
+        for(int l = 0; l < 16; ++l)
+            EXPECT_EQ(d64_4xcc_kv2[l].head, l);
 
         using D192N128Prob =
             typename ck_tile::test::Model<192, true, true, false, Data, 128, 128, 128>::Problem;
@@ -2856,6 +2917,390 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
         expect_bijection(d192_n128, 2, 16, 16);
         EXPECT_EQ(d192_n128[0].batch, 0);
         EXPECT_EQ(d192_n128[256].batch, 1);
+        // Excluded from GroupWgpL2 (172 KiB LDS), yet still gets Path::Grid + KV-head swizzle
+        // (H=16, HKV=2 -> even L maps to kv=0, odd L maps to kv=1).
+        for(int l = 0; l < 16; ++l)
+            EXPECT_EQ(d192_n128[l].head / 8, l % 2);
+
+        // 5. Large (>1024-WG) group-mode HTD (is_bhsd=true) fallback must bypass un-remapped
+        //    Path::HeadMajor (which aliases tile % 8 with XCD = L % 8) and keep Path::Grid +
+        //    GQA kv_head swizzle for both MHA (B=32, H=8, Q=16 -> 4096 WGs) and GQA (B=2,
+        //    H=32/8, Q=32 -> 2048 WGs).
+        auto make_group_htd_args = [&](int dim, int b, int h, int hkv, int max_q, int total_k) {
+            auto a           = make_group_args(dim, b, h, hkv, max_q, total_k);
+            const int dv     = dim == 192 ? 128 : dim;
+            a.stride_q       = dim;
+            a.stride_k       = dim;
+            a.stride_v       = dv;
+            a.stride_o       = dv;
+            a.nhead_stride_q = b * max_q * dim;
+            a.nhead_stride_k = total_k * dim;
+            a.nhead_stride_v = total_k * dv;
+            a.nhead_stride_o = b * max_q * dv;
+            return a;
+        };
+        // D64 HTD (is_bhsd = true) with HKV=2 still activates kv_head swizzle because output heads
+        // are separated by total_q * 128 B and never share a 256 B GL2C line.
+        const auto d64_n64_htd =
+            run_probe(D64N64Kernel{}, make_group_htd_args(64, 2, 16, 2, 2048, 4096), 256u, 8u);
+        expect_bijection(d64_n64_htd, 2, 16, 16);
+        for(int l = 0; l < 16; ++l)
+        {
+            EXPECT_EQ(d64_n64_htd[l].q_tile, 15);
+            EXPECT_EQ(d64_n64_htd[l].head / 8, l % 2);
+        }
+
+        // 192-CU / 6-XCC HTD launch: bypasses Path::HeadMajor (q_tile=15) while disabling swizzle.
+        const auto d64_n64_htd_6xcc =
+            run_probe(D64N64Kernel{}, make_group_htd_args(64, 2, 16, 2, 2048, 4096), 192u, 6u);
+        expect_bijection(d64_n64_htd_6xcc, 2, 16, 16);
+        for(int l = 0; l < 16; ++l)
+        {
+            EXPECT_EQ(d64_n64_htd_6xcc[l].q_tile, 15);
+            EXPECT_EQ(d64_n64_htd_6xcc[l].head, l);
+        }
+
+        // Single-XCD (group_num_xcds == 1) and unknown/disabled (group_num_xcds == 0 via
+        // non-gfx125 override) HTD launches must retain Path::HeadMajor rather than taking
+        // MapFmhaFwdWorkgroup's multi-XCD Path::Grid bypass (for T=16, HeadMajor assigns l=1 to
+        // q_tile=14, head=0).
+        {
+            const auto d64_n64_htd_1xcc =
+                run_probe(D64N64Kernel{}, make_group_htd_args(64, 2, 16, 2, 2048, 4096), 32u, 1u);
+            expect_bijection(d64_n64_htd_1xcc, 2, 16, 16);
+            EXPECT_EQ(d64_n64_htd_1xcc[0].q_tile, 15);
+            EXPECT_EQ(d64_n64_htd_1xcc[0].head, 0);
+            EXPECT_EQ(d64_n64_htd_1xcc[1].q_tile, 14);
+            EXPECT_EQ(d64_n64_htd_1xcc[1].head, 0);
+
+            using Probe = GroupWgpL2KernelProbe<D64N64Kernel>;
+            ck_tile::ScopedFmhaFwdTestTopologyOverride non_gfx125_guard{256u, 8u, false};
+            auto [k0, g0] = fmha_fwd_create_kargs_and_grids<D64N64Kernel>(
+                make_group_htd_args(64, 2, 16, 2, 2048, 4096));
+            EXPECT_EQ(k0.group_num_xcds, 0u);
+            const std::size_t total0 = static_cast<std::size_t>(g0.x) * g0.y * g0.z;
+            const typename Probe::Args pargs0{
+                static_cast<ck_tile::FmhaFwdTileIndex*>(out_dev.GetDeviceBuffer()), k0};
+            ck_tile::launch_kernel(
+                ck_tile::stream_config{nullptr, false, 0},
+                ck_tile::make_kernel<1, ck_tile::gfx125_t>(Probe{}, g0, dim3(32), 0, pargs0));
+            EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+            std::vector<ck_tile::FmhaFwdTileIndex> host_zero(total0);
+            out_dev.FromDevice(host_zero.data(), total0 * sizeof(ck_tile::FmhaFwdTileIndex));
+            expect_bijection(host_zero, 2, 16, 16);
+            EXPECT_EQ(host_zero[0].q_tile, 15);
+            EXPECT_EQ(host_zero[1].q_tile, 14);
+            EXPECT_EQ(host_zero[1].head, 0);
+        }
+
+        // Mixed Q/O permutations (-iperm != -operm) on 8-XCC D64:
+        // - Q=HTD, O=THD (-iperm=1 -operm=0) with HKV=4 bypasses Path::HeadMajor (q_tile=15) while
+        //   suppressing kv_head swizzle (head=l) because O heads are interleaved 128 B THD.
+        // - Q=THD, O=HTD (-iperm=0 -operm=1) with HKV=2 activates kv_head swizzle because O heads
+        //   are separated across 256 B GL2C lines.
+        // - Discriminate both conjuncts and sizeof(ODataType) scaling in o_heads_line_isolated:
+        //   (a) stride_o=64, nhead_stride_o=64 (1-row HTD, 128 B < 256 B) -> suppressed;
+        //   (b) stride_o=64, nhead_stride_o=128 (2-row HTD, 256 B >= 256 B) -> swizzled;
+        //   (c) stride_o=16*128, nhead_stride_o=128 (padded THD, stride_o != hdim_v) -> suppressed.
+        {
+            auto q_htd_o_thd_args           = make_group_htd_args(64, 2, 16, 4, 2048, 4096);
+            q_htd_o_thd_args.stride_o       = 16 * 64;
+            q_htd_o_thd_args.nhead_stride_o = 64;
+            const auto d64_qhtd_othd        = run_probe(D64N64Kernel{}, q_htd_o_thd_args, 256u, 8u);
+            expect_bijection(d64_qhtd_othd, 2, 16, 16);
+            for(int l = 0; l < 16; ++l)
+            {
+                EXPECT_EQ(d64_qhtd_othd[l].q_tile, 15);
+                EXPECT_EQ(d64_qhtd_othd[l].head, l);
+            }
+
+            auto q_thd_o_htd_args           = make_group_args(64, 2, 16, 2, 2048, 4096);
+            q_thd_o_htd_args.stride_o       = 64;
+            q_thd_o_htd_args.nhead_stride_o = 2 * 2048 * 64;
+            const auto d64_qthd_ohtd        = run_probe(D64N64Kernel{}, q_thd_o_htd_args, 256u, 8u);
+            expect_bijection(d64_qthd_ohtd, 2, 16, 16);
+            for(int l = 0; l < 16; ++l)
+                EXPECT_EQ(d64_qthd_ohtd[l].head / 8, l % 2);
+
+            auto o_1row_htd           = make_group_args(64, 2, 16, 2, 2048, 4096);
+            o_1row_htd.stride_o       = 64;
+            o_1row_htd.nhead_stride_o = 64; // 128 B < 256 B
+            const auto p_1row         = run_probe(D64N64Kernel{}, o_1row_htd, 256u, 8u);
+            for(int l = 0; l < 16; ++l)
+                EXPECT_EQ(p_1row[l].head, l);
+
+            auto o_2row_htd           = make_group_args(64, 2, 16, 2, 2048, 4096);
+            o_2row_htd.stride_o       = 64;
+            o_2row_htd.nhead_stride_o = 128; // 256 B >= 256 B (elements=128 < 256)
+            const auto p_2row         = run_probe(D64N64Kernel{}, o_2row_htd, 256u, 8u);
+            for(int l = 0; l < 16; ++l)
+                EXPECT_EQ(p_2row[l].head / 8, l % 2);
+
+            auto o_padded_thd           = make_group_args(64, 2, 16, 2, 2048, 4096);
+            o_padded_thd.stride_o       = 16 * 128; // stride_o != hdim_v
+            o_padded_thd.nhead_stride_o = 128;      // 256 B
+            const auto p_padded_thd     = run_probe(D64N64Kernel{}, o_padded_thd, 256u, 8u);
+            for(int l = 0; l < 16; ++l)
+                EXPECT_EQ(p_padded_thd[l].head, l);
+        }
+
+        // B=32, H=8, Q=16 (4096 WGs, HTD): L=0..7 must all map to q_tile=15 across XCDs 0..7.
+        {
+            ck_tile::DeviceMem large_out_dev(4096 * sizeof(ck_tile::FmhaFwdTileIndex));
+            auto run_large_probe = [&](fmha_fwd_args a, std::uint32_t cus, std::uint32_t xccs) {
+                using Probe = GroupWgpL2KernelProbe<D128Kernel>;
+                ck_tile::ScopedFmhaFwdTestTopologyOverride guard{cus, xccs};
+                auto [kargs, grids]     = fmha_fwd_create_kargs_and_grids<D128Kernel>(a);
+                const std::size_t total = static_cast<std::size_t>(grids.x) * grids.y * grids.z;
+                EXPECT_LE(total, 4096u);
+                if(total > 4096u)
+                    return std::vector<ck_tile::FmhaFwdTileIndex>{};
+                const typename Probe::Args pargs{
+                    static_cast<ck_tile::FmhaFwdTileIndex*>(large_out_dev.GetDeviceBuffer()),
+                    kargs};
+                ck_tile::launch_kernel(
+                    ck_tile::stream_config{nullptr, false, 0},
+                    ck_tile::make_kernel<1, ck_tile::gfx125_t>(Probe{}, grids, dim3(32), 0, pargs));
+                EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+                std::vector<ck_tile::FmhaFwdTileIndex> host_out(total);
+                large_out_dev.FromDevice(host_out.data(),
+                                         total * sizeof(ck_tile::FmhaFwdTileIndex));
+                return host_out;
+            };
+
+            const auto htd_mha =
+                run_large_probe(make_group_htd_args(128, 32, 8, 8, 2048, 32 * 2048), 256u, 8u);
+            expect_bijection(htd_mha, 32, 8, 16);
+            for(int l = 0; l < 8; ++l)
+            {
+                EXPECT_EQ(htd_mha[l].q_tile, 15);
+                EXPECT_EQ(htd_mha[l].head, l);
+                EXPECT_EQ(htd_mha[l].batch, 0);
+            }
+
+            // B=2, H=32/8, Q=32 (2048 WGs, HTD): XCD x owns kv_head == x exclusively.
+            const auto htd_gqa =
+                run_large_probe(make_group_htd_args(128, 2, 32, 8, 4096, 2 * 4096), 256u, 8u);
+            expect_bijection(htd_gqa, 2, 32, 32);
+            for(int l = 0; l < 32; ++l)
+            {
+                EXPECT_EQ(htd_gqa[l].q_tile, 31);
+                EXPECT_EQ(htd_gqa[l].head / 4, l % 8);
+            }
+
+            // Same 2048-WG HTD GQA launch on 96-CU / 3-XCC: bypasses Path::HeadMajor (q_tile=31)
+            // while disabling kv_head swizzle so plain Path::Grid head ordering is preserved.
+            const auto htd_gqa_96 =
+                run_large_probe(make_group_htd_args(128, 2, 32, 8, 4096, 2 * 4096), 96u, 3u);
+            expect_bijection(htd_gqa_96, 2, 32, 32);
+            for(int l = 0; l < 32; ++l)
+            {
+                EXPECT_EQ(htd_gqa_96[l].q_tile, 31);
+                EXPECT_EQ(htd_gqa_96[l].head, l);
+            }
+        }
+    }
+}
+
+TEST_F(QrTdmSchedWgpL2AndDualQ, GroupHtdGqaFallbackSampledReference)
+{
+    // End-to-end sampled-row FP32-reference verification (plus full-output finiteness and stray-O
+    // guard) of group-mode masked HTD (is_bhsd=true) + GQA fallback outside GroupWgpL2
+    // (2*16*8 = 256 WGs) under both 256-CU/8-XCC (swizzled Path::Grid) and 96-CU/3-XCC (plain
+    // Path::Grid), covering both nlse and lse.
+    constexpr int kDim    = 128;
+    constexpr int kHeadsQ = 16;
+    constexpr int kHeadsK = 2;
+    const std::vector<int32_t> q_lengths{1024, 900};
+    const std::vector<int32_t> k_lengths{1024, 1024};
+    const int batch           = static_cast<int>(q_lengths.size());
+    const auto q_starts       = Starts(q_lengths);
+    const auto k_starts       = Starts(k_lengths);
+    const int physical_q_rows = q_starts.back();
+    const int physical_k_rows = k_starts.back();
+
+    const Layout q_layout(batch, kHeadsQ, physical_q_rows, kDim, true, true);
+    const Layout k_layout(batch, kHeadsK, physical_k_rows, kDim, true, true);
+    const Layout v_layout(batch, kHeadsK, physical_k_rows, kDim, true, true);
+    const Layout o_layout(batch, kHeadsQ, physical_q_rows + 128, kDim, true, true);
+    const Layout lse_layout(batch, kHeadsQ, physical_q_rows, 1, true, true);
+
+    const auto q       = MakeInput(q_layout, q_lengths, q_starts, kHeadsQ, kDim, true, 10);
+    const auto k       = MakeInput(k_layout, k_lengths, k_starts, kHeadsK, kDim, true, 11);
+    const auto v       = MakeInput(v_layout, k_lengths, k_starts, kHeadsK, kDim, true, 12);
+    const auto q_float = Decode(q);
+    const auto k_float = Decode(k);
+    const auto v_float = Decode(v);
+    const float nan    = std::numeric_limits<float>::quiet_NaN();
+
+    std::vector<reference::Sequence> reference_sequences;
+    for(int seq = 0; seq < batch; ++seq)
+    {
+        reference::Sequence input;
+        input.q = q_layout.View(q_float, q_layout.SequenceOffset(seq, q_starts[seq], true));
+        input.k = k_layout.View(k_float, k_layout.SequenceOffset(seq, k_starts[seq], true));
+        input.v = v_layout.View(v_float, v_layout.SequenceOffset(seq, k_starts[seq], true));
+        input.query_length    = q_lengths[seq];
+        input.key_length      = k_lengths[seq];
+        input.query_heads     = kHeadsQ;
+        input.kv_heads        = kHeadsK;
+        input.query_dimension = kDim;
+        input.value_dimension = kDim;
+        input.score_scale     = 0.125f;
+        const int alignment   = k_lengths[seq] - q_lengths[seq];
+        input.is_masked       = [alignment](std::size_t query, std::size_t key) {
+            return static_cast<int64_t>(key) > static_cast<int64_t>(query) + alignment;
+        };
+        for(int row = 0; row < q_lengths[seq]; row += 128)
+            for(int off : {0, 16, 32, 48, 64, 80, 96, 112, 127})
+                if(row + off < q_lengths[seq])
+                    input.sampled_query_rows.push_back(static_cast<std::size_t>(row + off));
+        input.sampled_query_rows.push_back(static_cast<std::size_t>(q_lengths[seq] - 1));
+        std::sort(input.sampled_query_rows.begin(), input.sampled_query_rows.end());
+        input.sampled_query_rows.erase(
+            std::unique(input.sampled_query_rows.begin(), input.sampled_query_rows.end()),
+            input.sampled_query_rows.end());
+        reference_sequences.push_back(std::move(input));
+    }
+    const auto expected = reference::Compute(reference_sequences);
+
+    std::vector<bool> logical_o(o_layout.elements, false);
+    for(int seq = 0; seq < batch; ++seq)
+    {
+        const auto offset = o_layout.SequenceOffset(seq, q_starts[seq], true);
+        for(int head = 0; head < kHeadsQ; ++head)
+            for(int row = 0; row < q_lengths[seq]; ++row)
+                for(int dim = 0; dim < kDim; ++dim)
+                    logical_o[offset + head * o_layout.head_stride + row * o_layout.row_stride +
+                              dim] = true;
+    }
+
+    ck_tile::DeviceMem q_dev(q.size() * sizeof(Data)), k_dev(k.size() * sizeof(Data)),
+        v_dev(v.size() * sizeof(Data)), o_dev(o_layout.elements * sizeof(Data)),
+        lse_dev(lse_layout.elements * sizeof(float)),
+        q_starts_dev(q_starts.size() * sizeof(int32_t)),
+        k_starts_dev(k_starts.size() * sizeof(int32_t));
+    q_dev.ToDevice(q.data());
+    k_dev.ToDevice(k.data());
+    v_dev.ToDevice(v.data());
+    q_starts_dev.ToDevice(q_starts.data());
+    k_starts_dev.ToDevice(k_starts.data());
+
+    using Epilogue =
+        ck_tile::Default2DEpilogue<ck_tile::Default2DEpilogueProblem<float, Data, true, true>>;
+    using D128Prob =
+        typename ck_tile::test::Model<128, true, true, false, Data, 128, 128, 128>::Problem;
+    using D128Kernel =
+        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<D128Prob>, Epilogue>;
+
+    for(bool lse : {false, true})
+    {
+        for(auto [cus, xccs, expect_swizzle] :
+            std::array<std::tuple<std::uint32_t, std::uint32_t, bool>, 2>{
+                {{256u, 8u, true}, {96u, 3u, false}}})
+        {
+            SCOPED_TRACE(std::string{lse ? "lse_" : "nlse_"} + std::to_string(cus) + "cu");
+            std::vector<Data> o(o_layout.elements, ck_tile::type_convert<Data>(nan));
+            std::vector<float> lse_data(lse_layout.elements, nan);
+            o_dev.ToDevice(o.data());
+            lse_dev.ToDevice(lse_data.data());
+
+            std::string selected_kernel;
+            fmha_fwd_args args{};
+            args.selected_kernel_name = &selected_kernel;
+            args.q_ptr                = q_dev.GetDeviceBuffer();
+            args.k_ptr                = k_dev.GetDeviceBuffer();
+            args.v_ptr                = v_dev.GetDeviceBuffer();
+            args.o_ptr                = o_dev.GetDeviceBuffer();
+            args.lse_ptr              = lse ? lse_dev.GetDeviceBuffer() : nullptr;
+            args.seqstart_q_ptr       = q_starts_dev.GetDeviceBuffer();
+            args.seqstart_k_ptr       = k_starts_dev.GetDeviceBuffer();
+            args.batch                = batch;
+            args.nhead_q              = kHeadsQ;
+            args.nhead_k              = kHeadsK;
+            args.hdim_q               = kDim;
+            args.hdim_v               = kDim;
+            args.seqlen_q             = physical_q_rows;
+            args.seqlen_k             = physical_k_rows;
+            args.max_seqlen_q         = 1024;
+            args.scale_s              = 0.125f;
+            args.stride_q             = q_layout.row_stride;
+            args.stride_k             = k_layout.row_stride;
+            args.stride_v             = v_layout.row_stride;
+            args.stride_o             = o_layout.row_stride;
+            args.nhead_stride_q       = q_layout.head_stride;
+            args.nhead_stride_k       = k_layout.head_stride;
+            args.nhead_stride_v       = v_layout.head_stride;
+            args.nhead_stride_o       = o_layout.head_stride;
+            args.nhead_stride_lse     = lse_layout.head_stride;
+            args.mask_type            = static_cast<int>(mask_enum::mask_bottom_right);
+            args.window_size_left     = -1;
+            args.window_size_right    = 0;
+
+            fmha_fwd_traits traits{};
+            traits.hdim_q        = kDim;
+            traits.hdim_v        = kDim;
+            traits.data_type     = kDataType;
+            traits.is_group_mode = true;
+            traits.is_v_rowmajor = true;
+            traits.mask_type     = mask_enum::mask_bottom_right;
+            traits.bias_type     = bias_enum::no_bias;
+            traits.has_lse       = lse;
+            traits.qscale_type   = quant_scale_enum::no_scale;
+
+            ck_tile::ScopedFmhaFwdTestTopologyOverride guard{cus, xccs};
+            auto [kargs_probe, grids_probe] = fmha_fwd_create_kargs_and_grids<D128Kernel>(args);
+            EXPECT_EQ(kargs_probe.group_num_xcds, static_cast<std::uint8_t>(xccs));
+            EXPECT_EQ((kargs_probe.group_num_xcds > 1u) &&
+                          ck_tile::FmhaFwdIsPow2U32(kargs_probe.group_num_xcds),
+                      expect_swizzle);
+            EXPECT_EQ(args.stride_q, kDim);
+            EXPECT_GT(args.nhead_stride_q, kDim);
+
+            const float elapsed =
+                fmha_fwd(traits, args, ck_tile::stream_config{nullptr, false, 1, 0, 1});
+            ASSERT_GE(elapsed, 0.0f);
+            ASSERT_EQ(hipGetLastError(), hipSuccess);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_NE(selected_kernel.find("qr_tdm_sched"), std::string::npos);
+            EXPECT_NE(selected_kernel.find("b128x128"), std::string::npos);
+
+            o_dev.FromDevice(o.data());
+            if(lse)
+                lse_dev.FromDevice(lse_data.data());
+            const auto o_float = Decode(o);
+            std::vector<reference::Output> outputs;
+            for(int seq = 0; seq < batch; ++seq)
+            {
+                reference::Output out{
+                    o_layout.View(o_float, o_layout.SequenceOffset(seq, q_starts[seq], true)),
+                    std::nullopt};
+                if(lse)
+                    out.lse = lse_layout.View(lse_data,
+                                              lse_layout.SequenceOffset(seq, q_starts[seq], true));
+                outputs.push_back(out);
+            }
+            const std::size_t key_tile = ParseSelectedKeyTileSize(selected_kernel);
+            ASSERT_GT(key_tile, 0u) << selected_kernel;
+            const reference::AccuracyContract contract{
+                std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, key_tile};
+            const auto metrics =
+                reference::Compare(reference_sequences, expected, outputs, {}, contract);
+            EXPECT_TRUE(metrics.passed);
+            std::size_t expected_checked_rows = 0;
+            for(const auto& seq_ref : reference_sequences)
+                expected_checked_rows +=
+                    seq_ref.sampled_query_rows.size() * static_cast<std::size_t>(kHeadsQ);
+            EXPECT_EQ(metrics.checked_rows, expected_checked_rows);
+            EXPECT_EQ(metrics.scanned_output_elements,
+                      static_cast<std::size_t>(physical_q_rows) *
+                          static_cast<std::size_t>(kHeadsQ) * static_cast<std::size_t>(kDim));
+            std::size_t stray_o = 0;
+            for(std::size_t i = 0; i < o_float.size(); ++i)
+                if(!logical_o[i] && !std::isnan(o_float[i]))
+                    ++stray_o;
+            EXPECT_EQ(stray_o, 0u);
+        }
     }
 }
 

@@ -624,30 +624,561 @@ TEST(FmhaFwdWorkgroupMapping, GroupWgpL2SingleAndMultiWaveBijectionsAndFallbacks
     ExpectGroupWgpL2Bijection<FmhaFwdGroupWgpL2MultiWaveKind::D128SingleTileGqa>(64, 16, 2, 1);
     ExpectGroupWgpL2Bijection<FmhaFwdGroupWgpL2MultiWaveKind::D192M128MultiTile>(4, 16, 16, 16);
 
-    // Non-256-CU topologies (e.g. 96-CU / 3-XCC) and finite windows must fall back to Path::Grid.
+    // Non-256-CU topologies (e.g. 96-CU / 3-XCC) fall back to plain Path::Grid (no swizzle), while
+    // 8-XCC finite windows fall back from GroupWgpL2 to Path::Grid + KV-head swizzle; both
+    // bypassing un-remapped Path::HeadMajor even on HTD (is_bhsd=true) layouts.
     const FmhaFwdWorkgroupGrid grid{16, 32, 1, 1, false};
     FmhaFwdWorkgroupFeatures disabled{};
-    disabled.enable_256cu_wgp_l2 = false;
-    disabled.unrestricted_causal = true;
+    disabled.is_bhsd               = true;
+    disabled.o_heads_line_isolated = true;
+    disabled.enable_256cu_wgp_l2   = false;
+    disabled.unrestricted_causal   = true;
     FmhaFwdWorkgroupFeatures windowed{};
-    windowed.enable_256cu_wgp_l2 = true;
-    windowed.unrestricted_causal = false;
+    windowed.is_bhsd               = true;
+    windowed.o_heads_line_isolated = true;
+    windowed.enable_256cu_wgp_l2   = true;
+    windowed.unrestricted_causal   = false;
     for(index_t l : {0, 1, 8, 255, 256, 511})
     {
         const auto block    = PhysicalBlock(l, grid);
         const auto grid_ref = GridMapping<true>(grid, block);
-        const auto out_96cu =
-            MapFmhaFwdWorkgroup<true, false, false, false, false, false, false, true>(
-                disabled, grid, block, 3, 8);
-        const auto out_win =
-            MapFmhaFwdWorkgroup<true, false, false, false, false, false, false, true>(
-                windowed, grid, block, 8, 8);
+        const auto out_96cu = MapFmhaFwdWorkgroup<true,
+                                                  true,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  true,
+                                                  FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                  true,
+                                                  256>(disabled, grid, block, 3, 8);
+        const auto out_win  = MapFmhaFwdWorkgroup<true,
+                                                  true,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  true,
+                                                  FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                  true,
+                                                  256>(windowed, grid, block, 8, 8);
         EXPECT_EQ(out_96cu.q_tile, grid_ref.q_tile);
         EXPECT_EQ(out_96cu.head, grid_ref.head);
         EXPECT_EQ(out_96cu.batch, grid_ref.batch);
         EXPECT_EQ(out_win.q_tile, grid_ref.q_tile);
-        EXPECT_EQ(out_win.head, grid_ref.head);
+        EXPECT_EQ(out_win.head / 8, (l % 8) % 2);
         EXPECT_EQ(out_win.batch, grid_ref.batch);
+    }
+}
+
+TEST(FmhaFwdWorkgroupMapping, GroupKvHeadSwizzleBijectionAndXcdLocality)
+{
+    FmhaFwdWorkgroupFeatures htd_swizzle{};
+    htd_swizzle.is_bhsd               = true;
+    htd_swizzle.o_heads_line_isolated = true;
+    htd_swizzle.uniform_lengths       = false;
+
+    // Verify bijection across power-of-two and non-power-of-two GQA/MHA grids, padded and
+    // unpadded layouts, and multi-V tiles with EnableHeadMajor=true and is_bhsd=true (verifying
+    // MapFmhaFwdWorkgroup itself owns the multi-XCD group-mode HeadMajor bypass).
+    for(index_t batch : {1, 2, 6, 32})
+        for(auto [heads, hkv] : std::array<std::pair<index_t, index_t>, 7>{
+                {{8, 8}, {16, 2}, {32, 8}, {64, 8}, {128, 8}, {24, 8}, {12, 3}}})
+            for(index_t qtiles : {1, 4, 16})
+                for(index_t vtiles : {1, 2})
+                    for(bool padded : {false, true})
+                    {
+                        const FmhaFwdWorkgroupGrid g{heads, qtiles * vtiles, batch, vtiles, padded};
+                        const index_t ratio = heads / hkv;
+                        CheckCoverage(g, [&](auto grid, auto block) {
+                            return MapFmhaFwdWorkgroup<true,
+                                                       true,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                       true,
+                                                       256>(htd_swizzle, grid, block, 8, ratio);
+                        });
+                    }
+
+    // 32/8 GQA (R=4, HKV=8) on 8 XCDs: XCD x owns kv_head == x exclusively, and every XCD gets
+    // identical causal work across all Q tiles (no mod-8 HeadMajor aliasing, even with HTD).
+    {
+        const FmhaFwdWorkgroupGrid g{32, 32, 2, 1, false};
+        std::array<int, 8> xcd_costs{};
+        for(index_t l = 0; l < 2 * 32 * 32; ++l)
+        {
+            const auto out    = MapFmhaFwdWorkgroup<true,
+                                                    true,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                    true,
+                                                    256>(htd_swizzle, g, PhysicalBlock(l, g), 8, 4);
+            const index_t xcd = l % 8;
+            EXPECT_EQ(out.head / 4, xcd);
+            xcd_costs[xcd] += out.q_tile + 1;
+        }
+        for(int cost : xcd_costs)
+            EXPECT_EQ(cost, 2 * 4 * (32 * 33 / 2));
+    }
+
+    // 16/2 GQA (R=8, HKV=2) on 8 XCDs: even XCDs own kv_head=0, odd XCDs own kv_head=1.
+    {
+        const FmhaFwdWorkgroupGrid g{16, 16, 2, 1, false};
+        for(index_t l = 0; l < 2 * 16 * 16; ++l)
+        {
+            const auto out = MapFmhaFwdWorkgroup<true,
+                                                 true,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                 true,
+                                                 256>(htd_swizzle, g, PhysicalBlock(l, g), 8, 8);
+            EXPECT_EQ(out.head / 8, (l % 8) % 2);
+        }
+    }
+
+    // Unknown/disabled runtime topology (num_xcds == 0), single-XCD (num_xcds == 1, retaining
+    // Path::HeadMajor on HTD), non-power-of-two multi-XCD (3, 6, which bypass HeadMajor to plain
+    // Path::Grid without swizzling), MHA (ratio == 1), MQA (hkv == 1), non-power-of-two ratio
+    // (R=3), non-power-of-two hkv (HKV=3), and non-divisible H=17 (R=4) keep unswizzled order.
+    {
+        const FmhaFwdWorkgroupGrid g_gqa{32, 4, 1, 1, false};
+        const FmhaFwdWorkgroupGrid g_r3{24, 4, 1, 1, false};
+        const FmhaFwdWorkgroupGrid g_hkv3{12, 4, 1, 1, false};
+        const FmhaFwdWorkgroupGrid g_mqa{8, 4, 1, 1, false};
+        const FmhaFwdWorkgroupGrid g_ndiv{17, 4, 1, 1, false};
+        FmhaFwdWorkgroupFeatures thd_swizzle{};
+        for(index_t h = 0; h < 32; ++h)
+        {
+            const auto single_xcd = MapFmhaFwdWorkgroup<true,
+                                                        false,
+                                                        false,
+                                                        false,
+                                                        false,
+                                                        false,
+                                                        false,
+                                                        false,
+                                                        FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                        true,
+                                                        256>(thd_swizzle, g_gqa, {h, 0, 0}, 1, 4);
+            EXPECT_EQ(single_xcd.head, h);
+            // Single-XCD (num_xcds=1) and unknown/disabled (num_xcds=0) HTD retain Path::HeadMajor
+            // without multi-XCD bypass or kv_head swizzle.
+            const auto single_xcd_htd_ref = HeadMajorMapping<true>(g_gqa, {h, 0, 0}, 0);
+            const auto single_xcd_htd =
+                MapFmhaFwdWorkgroup<true,
+                                    true,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                    true,
+                                    256>(htd_swizzle, g_gqa, {h, 0, 0}, 1, 4);
+            EXPECT_EQ(single_xcd_htd.q_tile, single_xcd_htd_ref.q_tile);
+            EXPECT_EQ(single_xcd_htd.head, single_xcd_htd_ref.head);
+            EXPECT_EQ(single_xcd_htd.batch, single_xcd_htd_ref.batch);
+            const auto zero_xcd_htd = MapFmhaFwdWorkgroup<true,
+                                                          true,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                          true,
+                                                          256>(htd_swizzle, g_gqa, {h, 0, 0}, 0, 4);
+            EXPECT_EQ(zero_xcd_htd.q_tile, single_xcd_htd_ref.q_tile);
+            EXPECT_EQ(zero_xcd_htd.head, single_xcd_htd_ref.head);
+            EXPECT_EQ(zero_xcd_htd.batch, single_xcd_htd_ref.batch);
+            const auto three_xcd = MapFmhaFwdWorkgroup<true,
+                                                       true,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                       true,
+                                                       256>(htd_swizzle, g_gqa, {h, 0, 0}, 3, 4);
+            EXPECT_EQ(three_xcd.q_tile, 3);
+            EXPECT_EQ(three_xcd.head, h);
+            const auto six_xcd = MapFmhaFwdWorkgroup<true,
+                                                     true,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                     true,
+                                                     256>(htd_swizzle, g_gqa, {h, 0, 0}, 6, 4);
+            EXPECT_EQ(six_xcd.q_tile, 3);
+            EXPECT_EQ(six_xcd.head, h);
+            const auto mha = MapFmhaFwdWorkgroup<true,
+                                                 true,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                 true,
+                                                 256>(htd_swizzle, g_gqa, {h, 0, 0}, 8, 1);
+            EXPECT_EQ(mha.q_tile, 3);
+            EXPECT_EQ(mha.head, h);
+        }
+        for(index_t h = 0; h < 24; ++h)
+        {
+            const auto r3 = MapFmhaFwdWorkgroup<true,
+                                                true,
+                                                false,
+                                                false,
+                                                false,
+                                                false,
+                                                false,
+                                                false,
+                                                FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                true,
+                                                256>(htd_swizzle, g_r3, {h, 0, 0}, 8, 3);
+            EXPECT_EQ(r3.q_tile, 3);
+            EXPECT_EQ(r3.head, h);
+        }
+        for(index_t h = 0; h < 12; ++h)
+        {
+            const auto hkv3 = MapFmhaFwdWorkgroup<true,
+                                                  true,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                  true,
+                                                  256>(htd_swizzle, g_hkv3, {h, 0, 0}, 8, 4);
+            EXPECT_EQ(hkv3.head, h);
+        }
+        for(index_t h = 0; h < 8; ++h)
+        {
+            const auto mqa = MapFmhaFwdWorkgroup<true,
+                                                 true,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 false,
+                                                 FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                 true,
+                                                 256>(htd_swizzle, g_mqa, {h, 0, 0}, 8, 8);
+            EXPECT_EQ(mqa.head, h);
+        }
+        for(index_t h = 0; h < 17; ++h)
+        {
+            const auto ndiv = MapFmhaFwdWorkgroup<true,
+                                                  true,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  false,
+                                                  FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                  true,
+                                                  256>(htd_swizzle, g_ndiv, {h, 0, 0}, 8, 4);
+            EXPECT_EQ(ndiv.head, h);
+        }
+        // Uniform-length batch launches still take Path::BhsdXcd rather than Grid bypass.
+        // Probe blocks {8, 0, 0} and {0, 1, 0} (where Path::BhsdXcd diverges from swizzled
+        // Path::Grid) in addition to {1, 0, 0}.
+        FmhaFwdWorkgroupFeatures batch_bhsd = htd_swizzle;
+        batch_bhsd.uniform_lengths          = true;
+        for(const FmhaFwdWorkgroup blk :
+            std::array<FmhaFwdWorkgroup, 3>{{{1, 0, 0}, {8, 0, 0}, {0, 1, 0}}})
+        {
+            const auto bhsd_ref = HeadMajorMapping<true>(g_gqa, blk, 8);
+            const auto bhsd_out = MapFmhaFwdWorkgroup<true,
+                                                      true,
+                                                      false,
+                                                      false,
+                                                      false,
+                                                      false,
+                                                      false,
+                                                      false,
+                                                      FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                      true,
+                                                      256>(batch_bhsd, g_gqa, blk, 8, 4);
+            EXPECT_EQ(bhsd_out.q_tile, bhsd_ref.q_tile);
+            EXPECT_EQ(bhsd_out.head, bhsd_ref.head);
+            EXPECT_EQ(bhsd_out.batch, bhsd_ref.batch);
+        }
+
+        // Narrow output heads (OHeadBytes = 128 < 256 B GL2C cache line, e.g. 16-bit D64):
+        // - THD (!is_bhsd) with HKV < num_xcds (HKV=2, HKV=4 on 8-XCC) keeps plain Path::Grid to
+        //   avoid cross-XCD/cross-die 256 B output false sharing.
+        // - THD with HKV >= num_xcds (HKV=8 on 8-XCC) activates swizzle so adjacent output heads
+        //   (2k, 2k + 1) sharing each 256 B GL2C line map to the exact same XCD.
+        // - HTD (is_bhsd) with HKV=2 keeps swizzle active because heads are separated by
+        //   total_q * OHeadBytes and never share a 256 B output line.
+        // - Mixed Q/O permutations (-iperm != -operm): Q=HTD + O=THD bypasses HeadMajor to
+        //   Path::Grid while suppressing swizzle (o_heads_line_isolated=false); Q=THD + O=HTD
+        //   activates swizzle (o_heads_line_isolated=true).
+        // - On 4-XCC (num_xcds=4), THD HKV=4 satisfies hkv >= 4 and activates swizzle, whereas
+        //   THD HKV=2 fails 2 >= 4 and keeps plain Path::Grid.
+        // - Wide output heads (OHeadBytes = 256, e.g. 16-bit D128) keep swizzle active for THD
+        //   HKV=2 because each head fills a full 256 B line.
+        const FmhaFwdWorkgroupGrid g_h16{16, 4, 1, 1, false};
+        FmhaFwdWorkgroupFeatures q_htd_o_thd{};
+        q_htd_o_thd.is_bhsd               = true;
+        q_htd_o_thd.o_heads_line_isolated = false;
+        FmhaFwdWorkgroupFeatures q_thd_o_htd{};
+        q_thd_o_htd.is_bhsd               = false;
+        q_thd_o_htd.o_heads_line_isolated = true;
+        std::array<index_t, 16> d64_4xcc_kv4_xcd{};
+        d64_4xcc_kv4_xcd.fill(-1);
+        for(index_t h = 0; h < 16; ++h)
+        {
+            const auto d64_thd_kv2 = MapFmhaFwdWorkgroup<true,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                         true,
+                                                         128>(thd_swizzle, g_h16, {h, 0, 0}, 8, 8);
+            EXPECT_EQ(d64_thd_kv2.head, h);
+
+            const auto d64_thd_kv4 = MapFmhaFwdWorkgroup<true,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                         true,
+                                                         128>(thd_swizzle, g_h16, {h, 0, 0}, 8, 4);
+            EXPECT_EQ(d64_thd_kv4.head, h);
+
+            const auto d64_htd_kv2 = MapFmhaFwdWorkgroup<true,
+                                                         true,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                         true,
+                                                         128>(htd_swizzle, g_h16, {h, 0, 0}, 8, 8);
+            EXPECT_EQ(d64_htd_kv2.q_tile, 3);
+            EXPECT_EQ(d64_htd_kv2.head / 8, h % 2);
+
+            const auto d128_thd_kv2 = MapFmhaFwdWorkgroup<true,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                          true,
+                                                          256>(thd_swizzle, g_h16, {h, 0, 0}, 8, 8);
+            EXPECT_EQ(d128_thd_kv2.head / 8, h % 2);
+
+            // Mixed Q=HTD, O=THD (-iperm=1 -operm=0) on D64 HKV=4: Path::Grid bypass runs
+            // (q_tile=3), while o_heads_line_isolated=false blocks swizzle (head=h).
+            const auto d64_qhtd_othd =
+                MapFmhaFwdWorkgroup<true,
+                                    true,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                    true,
+                                    128>(q_htd_o_thd, g_h16, {h, 0, 0}, 8, 4);
+            EXPECT_EQ(d64_qhtd_othd.q_tile, 3);
+            EXPECT_EQ(d64_qhtd_othd.head, h);
+
+            // Mixed Q=THD, O=HTD (-iperm=0 -operm=1) on D64 HKV=2: o_heads_line_isolated=true
+            // activates swizzle.
+            const auto d64_qthd_ohtd =
+                MapFmhaFwdWorkgroup<true,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                    true,
+                                    128>(q_thd_o_htd, g_h16, {h, 0, 0}, 8, 8);
+            EXPECT_EQ(d64_qthd_ohtd.head / 8, h % 2);
+
+            // 4-XCC (num_xcds=4): THD HKV=2 stays unswizzled, while THD HKV=4 activates swizzle
+            // with both halves of every 256 B line on the same XCD (L % 4).
+            const auto d64_4xcc_kv2 = MapFmhaFwdWorkgroup<true,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                          true,
+                                                          128>(thd_swizzle, g_h16, {h, 0, 0}, 4, 8);
+            EXPECT_EQ(d64_4xcc_kv2.head, h);
+
+            const auto d64_4xcc_kv4 = MapFmhaFwdWorkgroup<true,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          false,
+                                                          FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                          true,
+                                                          128>(thd_swizzle, g_h16, {h, 0, 0}, 4, 4);
+            EXPECT_EQ(d64_4xcc_kv4.head / 4, h % 4);
+            d64_4xcc_kv4_xcd[static_cast<std::size_t>(d64_4xcc_kv4.head)] = h % 4;
+        }
+        for(std::size_t h = 0; h < 16; h += 2)
+        {
+            EXPECT_GE(d64_4xcc_kv4_xcd[h], 0);
+            EXPECT_EQ(d64_4xcc_kv4_xcd[h], d64_4xcc_kv4_xcd[h + 1]);
+        }
+
+        std::array<index_t, 32> d64_kv8_head_xcd{};
+        d64_kv8_head_xcd.fill(-1);
+        for(index_t h = 0; h < 32; ++h)
+        {
+            const auto d64_thd_kv4_h32 =
+                MapFmhaFwdWorkgroup<true,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                    true,
+                                    128>(thd_swizzle, g_gqa, {h, 0, 0}, 8, 8);
+            EXPECT_EQ(d64_thd_kv4_h32.head, h);
+
+            const auto d64_thd_kv8 = MapFmhaFwdWorkgroup<true,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         false,
+                                                         FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                         true,
+                                                         128>(thd_swizzle, g_gqa, {h, 0, 0}, 8, 4);
+            EXPECT_EQ(d64_thd_kv8.head / 4, h % 8);
+            d64_kv8_head_xcd[static_cast<std::size_t>(d64_thd_kv8.head)] = h % 8;
+        }
+        for(std::size_t h = 0; h < 32; h += 2)
+        {
+            EXPECT_GE(d64_kv8_head_xcd[h], 0);
+            EXPECT_EQ(d64_kv8_head_xcd[h], d64_kv8_head_xcd[h + 1]);
+        }
+
+        // Sub-128 B (64 B, 4 heads per 256 B line) and non-divisor (192 B) narrow-head THD guards:
+        // - 64 B with HKV=8, R=2 (2 * 64 = 128 B < 256 B): suppressed (would share 256 B line
+        //   across KV groups on different XCDs).
+        // - 64 B with HKV=8, R=4 (4 * 64 = 256 B >= 256 B): enabled, and all 4 heads of each 256 B
+        //   line map to the exact same XCD.
+        // - 192 B (256 % 192 != 0) with HKV=8, R=4: suppressed.
+        for(index_t h = 0; h < 16; ++h)
+        {
+            const auto o64_r2 = MapFmhaFwdWorkgroup<true,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                    true,
+                                                    64>(thd_swizzle, g_h16, {h, 0, 0}, 8, 2);
+            EXPECT_EQ(o64_r2.head, h);
+        }
+        std::array<index_t, 32> o64_r4_xcd{};
+        o64_r4_xcd.fill(-1);
+        for(index_t h = 0; h < 32; ++h)
+        {
+            const auto o64_r4 = MapFmhaFwdWorkgroup<true,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                    true,
+                                                    64>(thd_swizzle, g_gqa, {h, 0, 0}, 8, 4);
+            EXPECT_EQ(o64_r4.head / 4, h % 8);
+            o64_r4_xcd[static_cast<std::size_t>(o64_r4.head)] = h % 8;
+
+            const auto o192_r4 = MapFmhaFwdWorkgroup<true,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     false,
+                                                     FmhaFwdGroupWgpL2MultiWaveKind::None,
+                                                     true,
+                                                     192>(thd_swizzle, g_gqa, {h, 0, 0}, 8, 4);
+            EXPECT_EQ(o192_r4.head, h);
+        }
+        for(std::size_t h = 0; h < 32; h += 4)
+        {
+            EXPECT_GE(o64_r4_xcd[h], 0);
+            EXPECT_EQ(o64_r4_xcd[h], o64_r4_xcd[h + 1]);
+            EXPECT_EQ(o64_r4_xcd[h], o64_r4_xcd[h + 2]);
+            EXPECT_EQ(o64_r4_xcd[h], o64_r4_xcd[h + 3]);
+        }
     }
 }
 

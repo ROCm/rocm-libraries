@@ -169,7 +169,8 @@ Larger sequences and other cases retain the existing mapping. The opt-in paired-
 including its fallback order, takes precedence over this grouping.
 
 On 256-CU / 8-XCC `gfx125` devices (`FmhaFwdKernel::MakeKargs` sets
-`enable_256cu_wgp_l2` and `double_q_tiles`, paired with `FmhaFwdKernel::GridSize`),
+`enable_256cu_wgp_l2`, `double_q_tiles`, and `group_num_xcds`, paired with
+`FmhaFwdKernel::GridSize`),
 group-mode masked `qr_tdm_sched` tiles that fit two co-resident workgroups in the 320 KiB LDS
 arena (`<= 160 KiB` per workgroup, excluding short-K read-first D64 `128x64`)
 take `MapFmhaFwdGroupWgpL2Workgroup()` inside `MapFmhaFwdWorkgroup()` for
@@ -180,8 +181,24 @@ domain pinning, and `B >= 2` multi-wave pinning on D128 `128x128` `T == 1` and
 D192 `128x64` / `128x96`), while `CanUseFmhaFwdPersistentDoubleQ()`
 compresses eligible 1024-WG high-skew causal launches on D128 `128x128` and D192
 `128x64` / `128x96` into 512 persistent two-Q-tile workgroups (`double_q_tiles`).
-Other topologies (such as 96-CU / 3-XCC partitions) leave both flags false and
-retain `Path::Grid`. The non-causal XCD path is unchanged. The BHSD and
+On multi-XCD `gfx125` topologies (`group_num_xcds > 1`, including 8-XCC, 6-XCC,
+4-XCC, and 3-XCC partitions), group-mode masked `qr_tdm_sched` fallbacks outside
+`MapFmhaFwdGroupWgpL2Workgroup()` (including `>1024`-WG, non-power-of-two,
+`>160 KiB`-LDS, finite-window, and non-256-CU launches) bypass un-remapped
+`Path::HeadMajor` inside `MapFmhaFwdWorkgroup()` (preventing `tile % num_xcds`
+causal aliasing on HTD Q layouts). On runtime power-of-two multi-XCC `gfx125`
+topologies (`group_num_xcds` a power of two `> 1`, e.g. 8-XCC or 4-XCC),
+`Path::Grid` additionally applies zero-division power-of-two `kv_head`
+swizzling so distinct KV heads map to distinct XCDs while remaining jagged-safe;
+when the per-head output width is narrower than one 256 B `GL2C` cache line
+(such as 16-bit D64 at 128 B/head) and `O` is not head-major isolated across
+256 B lines (`stride_o == hdim_v` with `nhead_stride_o * sizeof(ODataType) >= 256 B`),
+the swizzle requires `nhead_k >= group_num_xcds` so adjacent output heads
+sharing a 256 B line stay on the same XCD and avoid cross-XCD false sharing.
+Non-power-of-two multi-XCC topologies (such as 96-CU / 3-XCC and 192-CU / 6-XCC)
+retain plain `Path::Grid`, while single-XCD topologies (`group_num_xcds == 1`)
+disable both the multi-XCD HTD bypass and `kv_head` swizzling. The non-causal XCD
+path is unchanged. The BHSD and
 general-grid XCD fallbacks have the same logical head-major order. They retain
 separate batch-first and tile-first arithmetic forms because merging them
 measured slower in the early gfx1250 standalone experiment. Both share the
@@ -189,8 +206,8 @@ corrected Q/V decoding: masking reverses the Q dimension only. Unit tests check
 the complete mapping and sweep host dual-Q eligibility against device mapping
 coverage; GPU tests exercise `GetTileIndex()` thresholds and FMHA topology
 overrides. Batch-mode `Kargs` is
-unchanged; group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles` and
-`enable_256cu_wgp_l2`.
+unchanged; group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles`,
+`enable_256cu_wgp_l2`, and `group_num_xcds`.
 
 The mapper's coordinate coverage does not expand a pipeline's supported head
 dimensions. In particular, the QR TDM paths still assume a single V tile when
