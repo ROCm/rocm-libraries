@@ -996,12 +996,21 @@ if(ROCKE_INSTALL_TESTS)
     # LLVM IR at each LLVM flavor (the flavor is a lowering argument, so one host
     # checks all of them) and canonical IR. tests/instances/differential/golden/README.md.
     set(_ROCKE_RUN_DIFF "${ROCKE_TEST_CTEST_REL}tests/instances/differential/run_diff.py")
-    # The dense gfx950 matrix runs in rocke_library_gfx950_dense_builder_pytest
-    # when its native emitter is installed. That standard entry compares both
-    # engines and checks these same golden hashes, one sharded item per config.
-    set(_rocke_standard_goldens "")
+    # The dense gfx950 and gfx942 matrices run in their own sharded builder
+    # pytest entries when their native emitters are installed. Those standard
+    # entries compare both engines and check these same golden hashes, one
+    # sharded item per config.
+    set(_rocke_standard_exclude_list "")
     if(TARGET rocke_gfx950_dense_parity_emit)
-      set(_rocke_standard_goldens " --exclude attention_dense_gfx950")
+      list(APPEND _rocke_standard_exclude_list attention_dense_gfx950)
+    endif()
+    if(TARGET rocke_gfx942_dense_parity_emit)
+      list(APPEND _rocke_standard_exclude_list attention_dense_gfx942)
+    endif()
+    set(_rocke_standard_goldens "")
+    if(_rocke_standard_exclude_list)
+      string(JOIN "," _rocke_standard_exclude_csv ${_rocke_standard_exclude_list})
+      set(_rocke_standard_goldens " --exclude ${_rocke_standard_exclude_csv}")
     endif()
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(rocke_differential_golden_ll python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")

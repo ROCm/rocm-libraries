@@ -15,6 +15,13 @@ target_link_libraries(rocke_gfx950_dense_parity_emit PRIVATE rocke_library_core)
 rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx950_dense_parity_emit)
 set_target_properties(rocke_gfx950_dense_parity_emit PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
 install(TARGETS rocke_gfx950_dense_parity_emit RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+add_executable(rocke_gfx942_dense_parity_emit ../../tests/parity/attention_dense_gfx942_emit.c)
+target_compile_features(rocke_gfx942_dense_parity_emit PRIVATE c_std_11)
+target_include_directories(rocke_gfx942_dense_parity_emit PRIVATE "${ROCKE_PARITY_STDIO_DIR}")
+target_link_libraries(rocke_gfx942_dense_parity_emit PRIVATE rocke_library_core)
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx942_dense_parity_emit)
+set_target_properties(rocke_gfx942_dense_parity_emit PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx942_dense_parity_emit RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
 
 # Stream-K wgrad host helpers and validator gates (auto CTA pool per arch,
 # grid, workspace layout, reject reasons): also invisible to the byte-identity
