@@ -6268,7 +6268,8 @@ class LogicalScheduler:
             checkEntryScaleUses, checkScaleLoadsRetireBeforeEntryReads,
             lateScaleReadsPrecedeSecondHalf)
         from .WaitAluInsertion import (
-            insertLRSwapRawWaitAlu, setMatrixReuse, insertLRSwapWarWaitAlu)
+            insertLRSwapRawWaitAlu, setMatrixReuse, insertLRSwapWarWaitAlu,
+            insertScaleFixMfmaWait)
         from rocisa.code import Module, Label
         from rocisa.container import sgpr
         from rocisa.instruction import SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SMovB32
@@ -6635,8 +6636,12 @@ class LogicalScheduler:
             # the final order of this section: every scale register is read,
             # waited for and fixed before it is used
             scaleInfo = self._emitter.tileInfoMap
-            checkScaleFixOrder(module, {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors},
-                               "%s: %s" % (writer.states.kernelName, label))
+            selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
+            # gfx950: a fix-up is a VALU write and needs two instructions
+            # before the MFMA that reads the register (gfx1250 waits otherwise)
+            if not isGfx1250:
+                module = insertScaleFixMfmaWait(module, selectors)
+            checkScaleFixOrder(module, selectors, "%s: %s" % (writer.states.kernelName, label))
         return module
 
     def _followsLoopTail(self, label) -> bool:
