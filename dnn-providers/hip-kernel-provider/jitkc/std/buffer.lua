@@ -116,7 +116,10 @@ function Resource:load_partial(off, t, soff)
   local nd = eb * n // 4
   if nd == 1 then return self:load(off, t, soff) end
   local d = {}
-  for i = 0, nd - 1 do d[i + 1] = self:load(off + 4 * i, "i32", soff) end
+  if type(off) == "number" then off = jitkc.const("i32", off) end
+  -- Opaque offsets, as in :store_partial: LLVM's load/store optimizer may otherwise merge the adjacent dword loads
+  -- back into one straddling vector load.
+  for i = 0, nd - 1 do d[i + 1] = self:load(jitkc.opaque(off + 4 * i), "i32", soff) end
   return jitkc.vec(table.unpack(d)):bitcast(t)
 end
 

@@ -5,6 +5,8 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] buffer: `Resource:load_partial`'s dword loads take opaque offsets (as `store_partial`), so LLVM cannot merge
+  them back into one straddling vector load on gfx1250. Other targets' code objects are unchanged.
 - [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource
   with its in-range dwords needed: dword by dword on targets whose range check covers the whole vector (gfx1250,
   `buffer_whole_vector_range`; for stores UNVERIFIED, the sources state it for loads), one store elsewhere. Code objects that do
