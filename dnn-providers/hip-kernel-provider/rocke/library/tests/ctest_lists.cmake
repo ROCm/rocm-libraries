@@ -137,6 +137,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_run_conv_shards.py"
     "test_convolution_backward_data_aot_packaging.py"
     "test_conv_abi.py"
+    "test_conv_direct_runtime_pad.py"
     "test_conv_batch_and_miopen_parse.py"
     "test_conv_dgrad_patch.py"
     "test_conv_dgrad_uniform_k_decode.py"
