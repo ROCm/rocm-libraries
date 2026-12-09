@@ -7707,15 +7707,16 @@ Tests:
     matmul: *f8_precision_dst_bf16
   matrix_size:
     - { M:  16,  N:  16,  K:  128 }
-    - { M:  64,  N:  64,  K:  256 }
+    - { M:  64,  N:  64,  K:  129 }
     - { M:  128, N:  128, K:  512 }
     - { M:  255, N:  255, K:  256 }
+    - { M:  64,  N:  64,  K:  256 }
   transA_transB: *transA_transB_range
-  grouped_gemm: [1, 3]
+  grouped_gemm: [1, 5]
   use_user_args: 1
   algo_method: [2]
-  alpha: 1
-  beta: 0.0
+  alpha: 2
+  beta: 1.0
   scaleA: 1
   scaleB: 1
   activation_type: none
@@ -7730,15 +7731,18 @@ Tests:
     matmul: *f8_precision_dst_f8
   matrix_size:
     - { M:  16,  N:  16,  K:  128 }
-    - { M:  64,  N:  64,  K:  256 }
+    - { M:  64,  N:  64,  K:  129 }
     - { M:  128, N:  128, K:  512 }
     - { M:  255, N:  255, K:  256 }
+    - { M:  64,  N:  64,  K:  256 }
   transA_transB: *transA_transB_range
-  grouped_gemm: [1, 3]
+  grouped_gemm: [1, 5]
   use_user_args: 1
   algo_method: [2]
-  alpha: 1
-  beta: 0.0
+  alpha: 2
+  beta: 1.0
+  scaleA: 1
+  scaleB: 1
   activation_type: none
   unit_check: 0
   norm_check: 1
@@ -7751,11 +7755,12 @@ Tests:
     matmul: *hpa_bf16_precision
   matrix_size:
     - { M:  16,  N:  16,  K:  128 }
-    - { M:  64,  N:  64,  K:  256 }
+    - { M:  64,  N:  64,  K:  129 }
     - { M:  128, N:  128, K:  512 }
     - { M:  255, N:  255, K:  256 }
+    - { M:  64,  N:  64,  K:  256 }
   transA_transB: *transA_transB_range
-  grouped_gemm: [1, 3]
+  grouped_gemm: [1, 5]
   use_user_args: 1
   algo_method: [2]
   alpha: 2
@@ -7770,11 +7775,12 @@ Tests:
     matmul: *hpa_half_bf16_fp32dst_precision
   matrix_size:
     - { M:  16,  N:  16,  K:  128 }
-    - { M:  64,  N:  64,  K:  256 }
+    - { M:  64,  N:  64,  K:  129 }
     - { M:  128, N:  128, K:  512 }
     - { M:  255, N:  255, K:  256 }
+    - { M:  64,  N:  64,  K:  256 }
   transA_transB: *transA_transB_range
-  grouped_gemm: [1, 3]
+  grouped_gemm: [1, 5]
   use_user_args: 1
   algo_method: [2]
   alpha: 2
@@ -7789,11 +7795,12 @@ Tests:
     matmul: *hpa_half_precision
   matrix_size:
     - { M:  16,  N:  16,  K:  128 }
-    - { M:  64,  N:  64,  K:  256 }
+    - { M:  64,  N:  64,  K:  129 }
     - { M:  128, N:  128, K:  512 }
     - { M:  255, N:  255, K:  256 }
+    - { M:  64,  N:  64,  K:  256 }
   transA_transB: *transA_transB_range
-  grouped_gemm: [1, 3]
+  grouped_gemm: [1, 5]
   use_user_args: 1
   algo_method: [2]
   alpha: 2
@@ -7808,11 +7815,12 @@ Tests:
     matmul: *hpa_half_fp32dst_precision
   matrix_size:
     - { M:  16,  N:  16,  K:  128 }
-    - { M:  64,  N:  64,  K:  256 }
+    - { M:  64,  N:  64,  K:  129 }
     - { M:  128, N:  128, K:  512 }
     - { M:  255, N:  255, K:  256 }
+    - { M:  64,  N:  64,  K:  256 }
   transA_transB: *transA_transB_range
-  grouped_gemm: [1, 3]
+  grouped_gemm: [1, 5]
   use_user_args: 1
   algo_method: [2]
   alpha: 2
