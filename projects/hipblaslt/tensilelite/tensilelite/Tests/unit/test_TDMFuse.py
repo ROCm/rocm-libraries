@@ -1049,7 +1049,7 @@ _ONE_SCALE = {"mx_a": _MXSA_ONLY, "mx_b": _MXSB_ONLY}
 _ONE_SIDED_MX = "MX scales on one tensor only"
 # The rows a lone scale leaves distinct; 2-4 give row 1's two sets on a block wave layout.
 _ONE_SIDED_FUSES = [0, 1]
-_STREAMK = {"StreamK": 3, "StreamKForceDPOnly": 1}
+_DATA_PARALLEL = {"StreamK": 3, "StreamKForceDPOnly": 1}
 
 
 @pytest.mark.parametrize("fuse, numWaves, subtile, shared", [
@@ -1126,8 +1126,8 @@ def test_solution_on_one_mx_scale_for_every_grouping_and_wave_count(
 @pytest.mark.parametrize("overrides, found", [
     ({"UseSubtileImpl": True, "MatrixInstruction": [16, 16, 128, 1, 1, 2, 2, 2, 2]},
      "are not implemented with UseSubtileImpl:"),
-    (dict(_STREAMK, PrefetchAcrossPersistent=1), "PrefetchAcrossPersistent=1"),
-    (dict(_STREAMK, ReuseAcrossPersistent=1), "ReuseAcrossPersistent=1"),
+    (dict(_DATA_PARALLEL, PrefetchAcrossPersistent=1), "PrefetchAcrossPersistent=1"),
+    (dict(_DATA_PARALLEL, ReuseAcrossPersistent=1), "ReuseAcrossPersistent=1"),
     ({"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2}, "PGRA=1, PGRB=2"),
     ({"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 1}, "PGRA=2, PGRB=1"),
 ], ids=["subtile", "pap", "rap", "divergent_pair", "divergent_pair_ba"])
@@ -2660,7 +2660,7 @@ def test_solution_refuses_reuse_across_persistent_with_one_mx_scale_by_name(
     """ReuseAcrossPersistent needs a persistent kernel; there one scale is refused by name and
     two scales are not refused for being one-sided."""
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0, ProblemType=_MX_PROBLEMS[mx],
-                       ReuseAcrossPersistent=1, **_STREAMK)
+                       ReuseAcrossPersistent=1, **_DATA_PARALLEL)
     if mx == "mx":
         assert _ONE_SIDED_MX not in out, out
     else:
@@ -2709,12 +2709,12 @@ _LIMIT_MESSAGES = {
                                     "(NumWaves=4): a set with one live member rides every wave, while "
                                     "the divergent-pair late fill re-slots a set by wave parity. Use an "
                                     "equal pair"),
-    "r24_pap": (0, dict(_STREAMK, ProblemType=_MXSA_ONLY, PrefetchAcrossPersistent=1),
+    "r24_pap": (0, dict(_DATA_PARALLEL, ProblemType=_MXSA_ONLY, PrefetchAcrossPersistent=1),
                 _HEAD["mx_a"] + " are not implemented with PrefetchAcrossPersistent=1 on a persistent "
                 "kernel: the persistent descriptor refresh, the PAP tail reset and the RAP null handle "
                 "MX scales only as a pair. Put MX scales on both tensors or on neither, or use "
                 "PrefetchAcrossPersistent=0"),
-    "r24_rap": (2, dict(_STREAMK, ProblemType=_MXSB_ONLY, ReuseAcrossPersistent=1),
+    "r24_rap": (2, dict(_DATA_PARALLEL, ProblemType=_MXSB_ONLY, ReuseAcrossPersistent=1),
                 _HEAD["mx_b"] + " are not implemented with ReuseAcrossPersistent=1 on a persistent "
                 "kernel: the persistent descriptor refresh, the PAP tail reset and the RAP null handle "
                 "MX scales only as a pair. Put MX scales on both tensors or on neither, or use "
@@ -3205,7 +3205,7 @@ def test_each_persistent_tile_rebuilds_mxsb_disabled_on_wave_0(gfx1250_iim, tmp_
     assert any(min(starts) <= index < begin for index in disables), (starts, disables, begin)
 
 
-@pytest.mark.parametrize("policy", [_STREAMK, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
+@pytest.mark.parametrize("policy", [_DATA_PARALLEL, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
 @pytest.mark.parametrize("mx", sorted(_ONE_SCALE))
 @pytest.mark.parametrize("fuse", _ONE_SIDED_FUSES)
 def test_solution_accepts_one_mx_scale_with_streamk_and_data_parallel(
@@ -3217,7 +3217,7 @@ def test_solution_accepts_one_mx_scale_with_streamk_and_data_parallel(
     assert _ONE_SIDED_MX not in out, out
 
 
-@pytest.mark.parametrize("policy", [_STREAMK, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
+@pytest.mark.parametrize("policy", [_DATA_PARALLEL, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
 @pytest.mark.parametrize("fuse", [1, 2, 3])
 def test_solution_accepts_rows_one_to_three_without_scales_with_streamk_and_data_parallel(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, policy):
@@ -3227,7 +3227,7 @@ def test_solution_accepts_rows_one_to_three_without_scales_with_streamk_and_data
     assert sol._state["TDMFuse"] == fuse
 
 
-@pytest.mark.parametrize("policy", [_STREAMK, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
+@pytest.mark.parametrize("policy", [_DATA_PARALLEL, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
 @pytest.mark.parametrize("fuse", [2, 3])
 def test_solution_accepts_both_scales_on_two_waves_with_streamk_and_data_parallel(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, policy):

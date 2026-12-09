@@ -1726,7 +1726,7 @@ def _descriptorTile0(lines):
   return tile0
 
 
-@pytest.mark.parametrize("policy", [{}, dict(_DATA_PARALLEL, mi=_MT128)], ids=["gsu1", "sk3"])
+@pytest.mark.parametrize("policy", [{}, dict(_DATA_PARALLEL, mi=_MT128)], ids=["gsu1", "dp"])
 def test_pad_lays_out_the_staged_tile_at_the_padded_pitch(gp_gfx1250, gfx1250_iim, assembler, capsys, policy):
   """With the pad it derives a bf16 kernel stages D and reads C back at a pitch of MacroTile0 + pad elements: the
   thread's base and every wave's LDS address at that pitch, every element below 64 KiB at DS offset

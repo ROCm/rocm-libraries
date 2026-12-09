@@ -15,8 +15,9 @@ import re
 
 import pytest
 
-from test_tail_folding import _assemble, _check_borrow_pairs, _config, _dim1_config, _emit_one, \
-  _kernel_name, _mx_config, _next_free_sgpr
+from persistent_mode_helpers import DATA_PARALLEL, STREAMK, STREAMK_DYNAMIC, STREAMK_HYBRID, assemble, \
+  assert_sgpr_peak, emit_one, kernel_name, mode_config, with_mode
+from test_tail_folding import _check_borrow_pairs, _config, _dim1_config, _mx_config
 
 
 pytestmark = pytest.mark.unit
@@ -25,18 +26,20 @@ SK_START = "// TailFolding: split start = start k-tile * DU, in the K dim field"
 SK_CLAMP = "// TailFolding: an empty work unit runs no iteration"
 TAIL = "label_TailLoopBeginL"
 
-_POLICIES = {
-    "dp": [("TileProcessingStrategy", "DataParallel"), ("WorkAssignment", "StaticGrid")],
-    "sk_static": [("TileProcessingStrategy", "StreamK"), ("WorkAssignment", "StaticGrid")],
-    "sk_dwq": [("TileProcessingStrategy", "StreamK"), ("WorkAssignment", "DynamicWorkQueue")],
-    "sk_hybrid": [("TileProcessingStrategy", "StreamK"), ("WorkAssignment", "Hybrid")],
-}
+_MODES = [DATA_PARALLEL, STREAMK, STREAMK_DYNAMIC, STREAMK_HYBRID]
+_NO_PAP = [("PrefetchAcrossPersistent", 0), ("ClusterDim", [1, 1])]
 
 
-def _persistent(policy, extra=(), cluster=(1, 1), **kw):
-    base = _POLICIES[policy] + [("GlobalSplitU", 0), ("PrefetchAcrossPersistent", 0), ("ClusterDim", list(cluster))]
-    keys = {k for k, _ in extra}
-    return _config([p for p in base if p[0] not in keys] + list(extra), **kw)
+def _persistent(mode, extra=(), cluster=(1, 1), **kw):
+    return mode_config(_config(**kw), mode, [("PrefetchAcrossPersistent", 0), ("ClusterDim", list(cluster))] + list(extra))
+
+
+def _streamk_fork(config):
+    # the first size group of a non-persistent config as StreamK on the static grid, its GSU and cluster forks dropped
+    drop = {"GlobalSplitUAlgorithm", "StaggerU"}
+    group = config["BenchmarkProblems"][0][1]
+    group["ForkParameters"] = with_mode([p for p in group["ForkParameters"] if next(iter(p)) not in drop], STREAMK, _NO_PAP)
+    return config
 
 
 def _unfolded(monkeypatch):
@@ -69,51 +72,51 @@ def _check_sk_start(asm):
     assert "sgprGSU" not in "\n".join(l for l in asm.split("\n") if "TailFolding" in l)
 
 
-@pytest.mark.parametrize("policy", list(_POLICIES))
+@pytest.mark.parametrize("policy", _MODES)
 def test_fold_persistent_codegen(tmp_path, policy):
     # no tail loop and no ordinary ceil count (the persistent count is ItersPerTile or LocalEnd - LocalStart);
     # a K dim shrink at every address step; StreamK takes its work unit's start k-tile and clamps the count
-    asm = _emit_one(tmp_path, _persistent(policy), "tfp_%s.yaml" % policy)
+    asm = emit_one(tmp_path, _persistent(policy), "tfp_%s.yaml" % policy)
     assert TAIL not in asm and "// TailFolding: loop count = ceil(K / DU)" not in asm
     assert _steps(asm) and len(_shrinks(asm)) == _steps(asm)
     _check_borrow_pairs(asm)
-    if policy == "dp":
+    if policy == DATA_PARALLEL:
         assert SK_START not in asm and SK_CLAMP not in asm and not _sk_start_lines(asm)
     else:
         _check_sk_start(asm)
         assert SK_START in asm and asm.count(SK_CLAMP) == 1
         clamp = asm.index(SK_CLAMP)
         assert asm.rindex("// StreamK loop counter = localEnd - localStart", 0, clamp) < clamp
-    _assemble(tmp_path, asm)
+    assemble(asm)
 
 
-@pytest.mark.parametrize("policy", ["dp", "sk_static", "sk_dwq"])
+@pytest.mark.parametrize("policy", [DATA_PARALLEL, STREAMK, STREAMK_DYNAMIC])
 def test_fold_persistent_stagger(tmp_path, policy):
     # StaggerU (no cluster): the stagger start and the wrap step shrink the K dim as for a GSU split
-    asm = _emit_one(tmp_path, _persistent(policy, [("StaggerU", 32)]), "tfp_su_%s.yaml" % policy)
+    asm = emit_one(tmp_path, _persistent(policy, [("StaggerU", 32)]), "tfp_su_%s.yaml" % policy)
     assert TAIL not in asm
     for tag in ("// TailFolding: K dim -= stagger start (low half)", "// TailFolding: K dim step = (wrapIter ? WrapU : inc) << 15"):
         assert tag in asm, tag
     _check_borrow_pairs(asm)
-    if policy != "dp":
+    if policy != DATA_PARALLEL:
         _check_sk_start(asm)
-    _assemble(tmp_path, asm)
+    assemble(asm)
 
 
-@pytest.mark.parametrize("policy", ["dp", "sk_static"])
+@pytest.mark.parametrize("policy", [DATA_PARALLEL, STREAMK])
 def test_fold_persistent_cluster_gl2(tmp_path, policy):
     # cluster 2x2 (StreamK: spatial cluster workers share the K range) with a GL2 prefetch: the prefetch K index
     # is clamped from the work unit's start
-    asm = _emit_one(tmp_path, _persistent(policy, [("PrefetchGL2", 1)], cluster=(2, 2)), "tfp_cl_%s.yaml" % policy)
+    asm = emit_one(tmp_path, _persistent(policy, [("PrefetchGL2", 1)], cluster=(2, 2)), "tfp_cl_%s.yaml" % policy)
     assert TAIL not in asm and "// TailFolding: past K?" in asm
     assert re.search(r"^s_addc_u32 (s\d+), 3, 0 +// TailFolding: GL2 threshold = PGR\+GL2 \(\+1 if K tail\)", asm, re.M)
     gl2start = re.search(r"^s_lshl_b32 s\d+, s\[sgprStreamKLocalStart\], 0x7 +// TailFolding: split start = start k-tile \* DU", asm, re.M)
-    if policy == "dp":
+    if policy == DATA_PARALLEL:
         assert not gl2start and SK_START not in asm
     else:
         assert gl2start and "// TailFolding: last K index from the split start" in asm
         _check_sk_start(asm)
-    _assemble(tmp_path, asm)
+    assemble(asm)
 
 
 @pytest.mark.parametrize("transpose", ["NN", "TT"])
@@ -121,11 +124,7 @@ def test_fold_persistent_k_in_dim1(tmp_path, transpose):
     # K in dim1 rows: the step is one k-tile (DU rows, a constant), the work unit start StreamKLocalStart * DU rows,
     # clamped at zero; no GSU decode
     config = _dim1_config(transpose, 2, "cluster")
-    fork = config["BenchmarkProblems"][0][1]["ForkParameters"]
-    drop = {"GlobalSplitU", "GlobalSplitUAlgorithm", "ClusterDim", "StaggerU"}
-    fork[:] = [p for p in fork if next(iter(p)) not in drop] + [{k: [v]} for k, v in
-              _POLICIES["sk_static"] + [("GlobalSplitU", 0), ("PrefetchAcrossPersistent", 0), ("ClusterDim", [1, 1])]]
-    asm = _emit_one(tmp_path, config, "tfp_dim1_%s.yaml" % transpose)
+    asm = emit_one(tmp_path, _streamk_fork(config), "tfp_dim1_%s.yaml" % transpose)
     assert TAIL not in asm
     tf = "\n".join(l for l in asm.split("\n") if "TailFolding" in l)
     assert "sgprGSU" not in tf
@@ -133,7 +132,7 @@ def test_fold_persistent_k_in_dim1(tmp_path, transpose):
     assert "// TailFolding: scale K dim -= split start" in asm
     assert re.search(r"^s_lshl_b32 s\d+, s\[sgprStreamKLocalStart\], 0x7 +// TailFolding: \* DU\(128\) K rows", asm, re.M)
     _check_sk_start(asm)
-    _assemble(tmp_path, asm)
+    assemble(asm)
 
 
 _MX_F8 = [("LocalReadVectorWidth", 16), ("GlobalReadVectorWidthA", 16), ("GlobalReadVectorWidthB", 16)]
@@ -143,44 +142,40 @@ _MX_F8 = [("LocalReadVectorWidth", 16), ("GlobalReadVectorWidthA", 16), ("Global
 def test_fold_persistent_mx(tmp_path, dtype):
     # MX on StreamK: the scale K dim steps one k-tile of MatrixInstK groups and starts StreamKLocalStart k-tiles in
     config = _mx_config(dtype, "AB", extra=_MX_F8 if dtype == "F8" else ())
-    fork = config["BenchmarkProblems"][0][1]["ForkParameters"]
-    drop = {"GlobalSplitU", "GlobalSplitUAlgorithm", "ClusterDim", "StaggerU"}
-    fork[:] = [p for p in fork if next(iter(p)) not in drop] + [{k: [v]} for k, v in
-              _POLICIES["sk_static"] + [("GlobalSplitU", 0), ("PrefetchAcrossPersistent", 0), ("ClusterDim", [1, 1])]]
-    asm = _emit_one(tmp_path, config, "tfp_mx_%s.yaml" % dtype)
+    asm = emit_one(tmp_path, _streamk_fork(config), "tfp_mx_%s.yaml" % dtype)
     assert TAIL not in asm and "scale K dim = step result" in asm and "scale K dim = split start result" in asm
     assert "sgprGSU" not in "\n".join(l for l in asm.split("\n") if "TailFolding" in l)
     _check_sk_start(asm)
-    _assemble(tmp_path, asm)
+    assemble(asm)
 
 
 def test_fold_persistent_pap_skips_empty_unit_loads(tmp_path):
     # PrefetchAcrossPersistent: the next work unit's first PGR group is skipped when the unit runs no iteration,
     # whose K dim would be negative
-    asm = _emit_one(tmp_path, _persistent("sk_static", [("PrefetchAcrossPersistent", 1), ("StaggerU", 0)]), "tfp_pap.yaml")
+    asm = emit_one(tmp_path, _persistent(STREAMK, [("PrefetchAcrossPersistent", 1), ("StaggerU", 0)]), "tfp_pap.yaml")
     assert TAIL not in asm and "PAP: skip loads past the next range's K extent" in asm
     _check_sk_start(asm)
-    _assemble(tmp_path, asm)
+    assemble(asm)
 
 
 _SGPR_CASES = {
-    "dp": lambda: _persistent("dp"),
-    "sk_static": lambda: _persistent("sk_static"),
-    "sk_dwq_stagger": lambda: _persistent("sk_dwq", [("StaggerU", 32)]),
-    "sk_cluster_gl2": lambda: _persistent("sk_static", [("PrefetchGL2", 1)], cluster=(2, 2)),
+    "dp": lambda: _persistent(DATA_PARALLEL),
+    "sk_static": lambda: _persistent(STREAMK),
+    "sk_dwq_stagger": lambda: _persistent(STREAMK_DYNAMIC, [("StaggerU", 32)]),
+    "sk_cluster_gl2": lambda: _persistent(STREAMK, [("PrefetchGL2", 1)], cluster=(2, 2)),
 }
 
 
 @pytest.mark.parametrize("case", list(_SGPR_CASES))
 def test_fold_persistent_sgprs_not_above_tail_loop_kernel(tmp_path, monkeypatch, case):
     # folding keeps no SGPR across the loop
-    fold = _emit_one(tmp_path, _SGPR_CASES[case](), "tfp_sgpr_fold.yaml")
+    fold = emit_one(tmp_path, _SGPR_CASES[case](), "tfp_sgpr_fold.yaml")
     assert TAIL not in fold
     _unfolded(monkeypatch)
-    dev = _emit_one(tmp_path, _SGPR_CASES[case](), "tfp_sgpr_dev.yaml")
+    dev = emit_one(tmp_path, _SGPR_CASES[case](), "tfp_sgpr_dev.yaml")
     assert TAIL in dev and "TailFolding" not in dev
-    assert _kernel_name(fold) == _kernel_name(dev)
-    assert _next_free_sgpr(fold) <= _next_free_sgpr(dev)
+    assert kernel_name(fold) == kernel_name(dev)
+    assert_sgpr_peak(fold, at_most=dev)
 
 
 def _simulate_units(K, DU, units):
@@ -264,11 +259,11 @@ def _empty_unit_loads(asm):
 
 
 _EMPTY_UNIT_CASES = {
-    "sk_static": lambda: _persistent("sk_static"),
-    "sk_dwq": lambda: _persistent("sk_dwq"),
-    "sk_hybrid": lambda: _persistent("sk_hybrid"),
-    "sk_cluster_gl2": lambda: _persistent("sk_static", [("PrefetchGL2", 1)], cluster=(2, 2)),
-    "sk_pap": lambda: _persistent("sk_static", [("PrefetchAcrossPersistent", 1), ("StaggerU", 0)]),
+    "sk_static": lambda: _persistent(STREAMK),
+    "sk_dwq": lambda: _persistent(STREAMK_DYNAMIC),
+    "sk_hybrid": lambda: _persistent(STREAMK_HYBRID),
+    "sk_cluster_gl2": lambda: _persistent(STREAMK, [("PrefetchGL2", 1)], cluster=(2, 2)),
+    "sk_pap": lambda: _persistent(STREAMK, [("PrefetchAcrossPersistent", 1), ("StaggerU", 0)]),
 }
 
 
@@ -277,7 +272,7 @@ def test_fold_empty_streamk_unit_issues_no_tdm_load(tmp_path, case):
     # An empty StreamK unit (StreamKLocalStart * DU >= K) leaves the K-contiguous K dim negative, its borrow in the next
     # field (_tailFoldApplySplitStart does not clamp). That is safe only while no TDM load runs at loop count 0 before
     # the next unit re-initializes the descriptor: walk the code from the count clamp with the count at 0.
-    asm = _emit_one(tmp_path, _EMPTY_UNIT_CASES[case](), "tfp_empty_%s.yaml" % case)
+    asm = emit_one(tmp_path, _EMPTY_UNIT_CASES[case](), "tfp_empty_%s.yaml" % case)
     assert _empty_unit_loads(asm) == []
     # the walk does find a load the zero-iteration skip would have guarded
     unguarded = "\n".join(l for l in asm.split("\n") if "b/c numIter==0" not in l)
