@@ -396,7 +396,8 @@ class SchedulerConfig:
     partitionSizeM: Union[int, List[int]] = 0  # partition size(s) in M dimension (0 = full dim)
     partitionSizeN: Union[int, List[int]] = 0  # partition size(s) in N dimension (0 = full dim)
     pgr: int = 2              # Prefetch Global Read
-    # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
+    # Prefetch Local Read: local-read lookahead distance, in chunk slots between
+    # issuing a read and its consumer; it sets the operand (A/B/scale) VGPR set count.
     #   plr=1 -> double-buffered local reads (two operand sets).
     #   plr=0 -> single operand set (no local-read prefetch).
     # -1 (default) auto-derives from pgr (0 when pgr==0, else 1) to preserve
@@ -655,7 +656,7 @@ class SchedulerConfig:
             assert self.numPartitions == 1, "pgr=0 requires numPartitions=1"
         # A single operand set (plr=0) uses the single-partition LR placement
         # (_place_LRs_PLR0), so it requires one partition regardless of pgr.
-        if self.plr == 0 and not self.prefetchNextPartition:
+        if self.lrLookahead == 0:
             assert self.numPartitions == 1, "plr=0 requires numPartitions=1"
         if self.prefetchNextPartition:
             assert self.numPartitions > 1, \
@@ -677,11 +678,17 @@ class SchedulerConfig:
             assert {'A', 'B'} <= set(self.doubleBufferTensors), \
                 "prefetchNextPartition requires double-buffered A and B"
 
+    @property
+    def lrLookahead(self) -> int:
+        """Slots ahead of its consumer that a local read is issued; 0 reads in the consumer's own slot."""
+        # Partition-directed prefetch with plr==0 still reads one chunk ahead.
+        return 0 if self.plr == 0 and not self.prefetchNextPartition else max(self.plr, 1)
+
     def _num_operand_sets(self, tensor: str) -> int:
         """Operand VGPR sets for a tensor: 2 when double-buffered, else plr-based."""
         if tensor in self.doubleBufferTensors:
             return 2
-        return 1 if self.plr == 0 else 2
+        return 1 if self.plr == 0 else self.plr + 1
 
     @property
     def spanNgllMerge(self) -> bool:
@@ -1378,7 +1385,7 @@ class LogicalScheduler:
           placed so far across partitions. Skips redundant K-prefetch when
           the same data was already loaded by an earlier partition.
         """
-        if self.config.plr == 0 and not self.config.prefetchNextPartition:
+        if self.config.lrLookahead == 0:
             return self._place_LRs_PLR0()
 
         cfg = self.config
@@ -1745,7 +1752,8 @@ class LogicalScheduler:
 
         Two sets is one per k chunk of a single unroll iteration, which is all
         the mainloop ever needs: chunk c lands in set c % 2 and an iteration
-        never collides with itself.
+        never collides with itself. The set index repeats every
+        sets / gcd(num_k_groups, sets) unroll iterations.
 
         The merged tail breaks that assumption for a tensor every partition
         reads. It runs the NGLL's unroll iteration and the NLL's back to back
@@ -1756,7 +1764,7 @@ class LogicalScheduler:
         [0, nkg) and i+1 takes [nkg, 2*nkg).
 
         Scaling with nkg rather than pinning 4 keeps the set index's period in
-        unroll_iter at exactly 2 for every tensor. A flat 4 would give the
+        unroll_iter at exactly 2 for every tensor at plr=1. A flat 4 would give the
         nkg=1 scale tensors a period of 4 and force unroll_factor to 4, which
         emits four mainloop copies to buy separation they already had at 2.
 
@@ -1767,11 +1775,13 @@ class LogicalScheduler:
         """
         if self.config.pgr == 0:
             return 1
+        # plr=0 under pgr>0 still keeps two sets.
+        sets = max(self.config.plr, 1) + 1
         if not self._span_ngll_merge_enabled():
-            return 2
+            return sets
         if tensor is not None and self._varies_across_partitions(tensor):
-            return 2
-        return 2 * num_k_groups
+            return sets
+        return sets * num_k_groups
 
     def _varies_across_partitions(self, tensor: str) -> bool:
         """Does this tensor's slice change from one partition to the next?
@@ -1846,7 +1856,10 @@ class LogicalScheduler:
                                   current_pi: int,
                                   next_pi: int,
                                   retained: set = frozenset()) -> List[SubIterKSlot]:
-        """Place MFMAs and LRs for one partition."""
+        """Place MFMAs and LRs for one partition.
+
+        Each LR prefetches lrLookahead chunks ahead of its consumer.
+        """
         cfg = self.config
         numK = cfg.numSubIterK
         multi_part = cfg.numPartitions > 1
@@ -1859,6 +1872,7 @@ class LogicalScheduler:
         slot_mt = {}  # slot_k → lr_mt string, for MT-homogeneity enforcement
 
         all_tensors = self._lr_tensors()
+        lookahead = cfg.lrLookahead
 
         # Place LRs grouped by k_gran.
         # - Non-wrapping (K-prefetch): all tensors, deduped by placed set.
@@ -1867,8 +1881,9 @@ class LogicalScheduler:
             group_all = [(t, g) for t, g in all_tensors if g.k == k_gran]
             num_chunks = numK // k_gran
             for chunk_idx in range(num_chunks):
-                next_chunk = (chunk_idx + 1) % num_chunks
-                is_wrap = (next_chunk == 0)
+                target = chunk_idx + lookahead
+                next_chunk = target % num_chunks
+                is_wrap = target >= num_chunks
                 lr_mt = 1 if is_last and is_wrap else 0
                 lr_k_start = next_chunk * k_gran
                 lr_k_end = lr_k_start + k_gran
@@ -2282,13 +2297,13 @@ class LogicalScheduler:
         num_sets_for = {t: cfg._num_operand_sets(t) for t in self.tensors}
         plr0 = cfg.plr == 0
 
+        # Multi-set tensors need loop unrolling until their operand set
+        # assignment repeats across iterations.
         unroll_factor = 1
         for tensor in self.tensors:
-            # Only double-buffered (2-set) tensors need loop unrolling to
-            # alternate their operand set across iterations.
-            if num_sets_for[tensor] == 2 and num_k_groups[tensor] % 2 != 0:
-                unroll_factor = 2
-                break
+            sets = num_sets_for[tensor]
+            unroll_factor = math.lcm(unroll_factor,
+                                     sets // math.gcd(num_k_groups[tensor], sets))
 
         if self._span_ngll_merge_enabled():
             # A merging tensor holds sets [0, nkg) for one unroll iteration and
@@ -3737,7 +3752,7 @@ class LogicalScheduler:
         # plr>=1 (double-buffered reads): the swap happens BEFORE the read
         #   (preOp on the first LR) so the read prefetches the next buffer while
         #   MFMA consumes the operands read in the previous iteration.
-        if self.config.plr == 0 and not self.config.prefetchNextPartition:
+        if self.config.lrLookahead == 0:
             for tensor in self._LR_GR_ORDER:
                 if tensor not in last_lr or tensor not in last_lr_mt:
                     continue
@@ -4384,6 +4399,7 @@ class LogicalScheduler:
         it (NGLL, NLL) keep them.
         """
         _, epi, eslot, mt, k0, k1 = event
+        # The plr==0 / plr==1 rule below is the lookahead d=0 / d=1 case.
         plr = self.config.plr
         consumers = []
         for pi, slots in enumerate(self._partitions):
