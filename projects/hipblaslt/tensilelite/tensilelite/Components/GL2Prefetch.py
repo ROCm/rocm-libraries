@@ -6,13 +6,14 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     VAddCCOU32, VAddNCU64, VLShiftRightB32, VMulLOU32, VMulHIU32, GlobalPrefetchB8, \
     VCmpGtU32, VCndMaskB32, SSubI32, SMovB32, SMovB64, SAddU32, SAddCU32, SAndB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64, SCmpEQU32, SLShiftRightB32, SLoadB64, \
-    SMulHIU32, SWaitCnt
+    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32
 from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
     scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
 from rocisa.enum import TemporalHint, CacheScope
 from math import log2, ceil
 from ..Common.MxScaleLayout import mxFreeTile, mxGl2CoalescedDim
+from ..Common.Utilities import SWIZZLE_BLOCK_ROWS
 
 # Bit 15 of the packed GSU kernel argument selects how the summation loop is cut
 # up between the GSU groups, and the two layouts need different start offsets and
@@ -61,6 +62,22 @@ class GL2PrefetchLoad(GL2Prefetch):
             # Convert the cluster free-dimension extent to MX scale-row units.
             coalescedDim = mxGl2CoalescedDim(mt, numTileWGs, mxUnit, mxTile)
             perpendicularDim = kernel["DepthU"] // kernel["MatrixInstK"]
+        elif tp.get("isSwizzledTDM"):
+            # gfx1250 pre-swizzled A/B is laid out as a sequence of free-dimension
+            # MI rows. One row's DepthU slice is contiguous, while consecutive rows
+            # are separated by MI*paddedK. Treat each row as the perpendicular
+            # dimension and its cache regions as the coalesced dimension.
+            du: int = kernel["_DepthU%s" % subTc]
+            swizzleMi: int = SWIZZLE_BLOCK_ROWS
+            rowSliceBytes: int = round(swizzleMi * du * bpe)
+            assert mt % swizzleMi == 0, "swizzled-TDM MacroTile must contain whole MI rows"
+            assert du % tp["swizzleK"] == 0, \
+                "swizzled-TDM DepthU must contain whole swizzle-K blocks"
+            assert rowSliceBytes % globalPrefetchSize == 0, \
+                "swizzled-TDM DepthU row slice must contain whole GL2 cache regions"
+            tp["gl2SwizzleMi"] = swizzleMi
+            coalescedDim = swizzleMi * du
+            perpendicularDim = mt * numTileWGs // swizzleMi
         else:
             du: int = kernel["_DepthU%s" % subTc]
             coalescedDim, perpendicularDim = (mt * numTileWGs, du) if tp["tlu"] else (du, mt * numTileWGs)
@@ -72,6 +89,44 @@ class GL2PrefetchLoad(GL2Prefetch):
         tp["gl2ncc"] = max(1, (coalescedBytes + globalPrefetchSize - 1) // globalPrefetchSize)
         tp["gl2nc"] = tp["gl2ncp"] * tp["gl2ncc"]
         tp["gl2nl"] = max(1, ceil(tp["gl2nc"] / numCooperativeThreads))
+
+    # Prefetch lead model for a multi-stage (HalfPLR) loop. A workgroup's GL2 prefetch requests
+    # (one per GlobalPrefetchSize chunk) leave through the same request path as the tensor_load
+    # that follows them. A tensor_load issued while prefetch chunks are still queued starts late
+    # by their drain time, and the wave waits for it at s_wait_tensorcnt. The lead is the time
+    # the group needs to drain before the load, plus a fixed margin.
+    # Both values were measured on one gfx1250 part; they are not hardware constants.
+    LEAD_CHUNKS_PER_CYCLE = 1   # request-path drain rate (microbenchmark: 1 chunk per cycle)
+    LEAD_MARGIN_CYCLES = 75     # fixed margin chosen from GPU measurements: without it some
+                                # kernels stayed slightly slower than with the constant lead
+
+    @staticmethod
+    def chunksPerInst(kernel: Mapping, tp: Mapping) -> list:
+        """Prefetch chunks one workgroup issues, per instruction of tp.
+
+        Instruction i covers chunks [i * ncPerInst, (i + 1) * ncPerInst) of the cluster's
+        block (calculateStartAddr), shared evenly by the cluster's workgroups.
+        """
+        numCooperativeWGs: int = kernel["ClusterDim"][0] * kernel["ClusterDim"][1]
+        nc: int = tp["gl2nc"]
+        nl: int = tp["gl2nl"]
+        ncPerInst: int = ceil(nc / nl)
+        return [ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs) for i in range(nl)]
+
+    @classmethod
+    def leadCycles(cls, kernel: Mapping, tpList) -> int:
+        """Cycles the prefetch group of one tensor_load needs ahead of it (PrefetchLeadCycles).
+
+        The scheduler staggers the n prefetches over the lead in issue order (the j-th at
+        lead * (n - j) / n), so every suffix j of the group must drain in its share of it.
+        With the largest prefetches first the whole group (j = 0) binds.
+        """
+        chunks = [c for tp in tpList for c in cls.chunksPerInst(kernel, tp)]
+        n = len(chunks)
+        drain = 0.0
+        for j in range(n):
+            drain = max(drain, sum(chunks[j:]) / cls.LEAD_CHUNKS_PER_CYCLE * n / (n - j))
+        return ceil(drain + cls.LEAD_MARGIN_CYCLES)
 
     @staticmethod
     def numIncSgpr(kernel: Mapping) -> int:
@@ -127,8 +182,15 @@ class GL2PrefetchLoad(GL2Prefetch):
             comment="interleaved chunks: startIter = GSUSumIdx"))
         mod.add(SBranch(gsucLabelEnd.getLabelName()))
         mod.add(gsucLabel)
-        mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr("SizesSum"), \
-            comment="numIter = SizesSum / DepthU(%u)" % depthU))
+        if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+            # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+            mod.add(SAddU32(dst=sgpr(dstSgprIdx), src0=sgpr("SizesSum"), src1=depthU - 1, \
+                comment="TailFolding: SizesSum + DepthU - 1"))
+            mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr(dstSgprIdx), \
+                comment="TailFolding: numIter = ceil(SizesSum / DepthU(%u))" % depthU))
+        else:
+            mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr("SizesSum"), \
+                comment="numIter = SizesSum / DepthU(%u)" % depthU))
         mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, dstSgprIdx, tmpSgprRes))
         mod.add(SMovB32(dst=sgpr(dstSgprIdx), src=sgpr(tmpSgprRes.idx), \
             comment="contiguous chunks: startIter = accumulated iters of lower groups"))
@@ -207,6 +269,14 @@ class GL2PrefetchLoad(GL2Prefetch):
                 src0, src1 = sgpr(incName), kBytes
             else:
                 src0, src1 = sgpr("Size%s"%INDEX_CHARS[tIdx]), kBytes
+        elif tp.get("isSwizzledTDM"):
+            # One DepthU step of a swizzled tensor spans MI*DepthU contiguous elements.
+            swizzleMi: int = tp["gl2SwizzleMi"]
+            mod.add(SMovB32(dst=sgpr(incName), src=round(swizzleMi * du * bpe), \
+                comment=f"swizzled-TDM addr increment = MI({swizzleMi}) * DepthU({du}) * bpe({bpe})"))
+            if is64:
+                mod.add(SMovB32(dst=sgpr(f"{incName}+1"), src=0, comment="addr increment hi"))
+            return mod
         elif tp["tlu"]:
             src0, src1 = writer.strideRef(subTc, 3), round(du * bpe)
         else:
@@ -222,11 +292,14 @@ class GL2PrefetchLoad(GL2Prefetch):
         return mod
 
     def calculateStartAddr(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping, \
-                           gsuIterSgpr: Optional[int] = None) -> Module:
+                           gsuIterSgpr: Optional[int] = None, \
+                           kStartSgprName: Optional[str] = None) -> Module:
         """Compute this workgroup's prefetch start addresses.
 
         gsuIterSgpr holds the shared GSU chunk start iteration from
         calculateGSUIterOffset, or None when the kernel has no GSU paths.
+        kStartSgprName names the SGPR holding a StreamK work item's start
+        iteration within its tile, or None when the work item starts at K=0.
         """
         mod = Module()
         globalPrefetchSize: int = writer.states.regCaps["GlobalPrefetchSize"]
@@ -234,6 +307,7 @@ class GL2PrefetchLoad(GL2Prefetch):
         tIdx: int = tp['idx']
         tlu: bool = tp["tlu"]
         isMX: bool = tc.startswith("MX")
+        isSwizzledTDM: bool = bool(tp.get("isSwizzledTDM"))
         isM: bool = tp.get("isM", False)
         subTc: str = tc if isM else tc[-1]
         mt: int = kernel["MacroTile%s" % subTc]
@@ -260,6 +334,10 @@ class GL2PrefetchLoad(GL2Prefetch):
         inactiveShiftBits: int = int(log2(numCooperativeThreads // ncPerInst))
         useSAddr: bool = self.useSAddr(kernel)
         numTmpSgpr = 4
+        # TailFolding's K-index clamp: an MX scale keeps its perp stride in idx2, so its clamp limit goes to idx3
+        # (the cluster-local tile index, recomputed for the MT offset after the address loop) and its scratch to
+        # idx0 (the MT offset, also rebuilt there)
+        foldKClampMX: bool = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and isMX
         tmpVgprIdx = writer.vgprPool.checkOutAligned(2, 2)
         tmpVgprCoalIdx = writer.vgprPool.checkOutAligned(1, 1)
         if isMX:
@@ -272,6 +350,8 @@ class GL2PrefetchLoad(GL2Prefetch):
             tmpSgprIdx1 = tmpSgprRes.idx + 1
             tmpSgprIdx2 = tmpSgprRes.idx + 2
             tmpSgprIdx3 = tmpSgprRes.idx + 3
+            # K-index clamp limit and scratch (MX: idx3 / idx0, see foldKClampMX above)
+            kLimIdx, kTmpIdx = (tmpSgprIdx3, tmpSgprIdx0) if foldKClampMX else (tmpSgprIdx2, tmpSgprIdx3)
             # Cooperative thread index over the whole cluster. Flatten this
             # workgroup's cluster-local (tile, share) position into a single index
             # and offset the wave's Serial by it, so the cluster's threads jointly
@@ -339,13 +419,43 @@ class GL2PrefetchLoad(GL2Prefetch):
                     mod.add(SSubI32(sgpr(tmpSgprIdx1), sgpr(sgprSizeFreeName), 1))
                     mod.add(SMulI32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx1), mxUnit))
                     mod.add(SSubI32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx0), comment="max offset inside cluster tiles"))
+            elif isSwizzledTDM:
+                # Convert the cluster's base macro-tile and the free-dimension edge
+                # from elements to outer MI-row coordinates. The host pads the free
+                # dimension to a whole MI row, so the last partially populated row
+                # is a valid prefetch target.
+                swizzleMi: int = tp["gl2SwizzleMi"]
+                assert swizzleMi > 0 and (swizzleMi & (swizzleMi - 1)) == 0, \
+                    "swizzled-TDM MI free dimension must be a power of two"
+                mod.add(SMulI32(sgpr(tmpSgprIdx0), sgpr(tmpSgprIdx0), mt // swizzleMi, \
+                    comment=f"clusterBaseTile * MT({mt}) / MI({swizzleMi})"))
+                mod.add(SSubI32(sgpr(tmpSgprIdx1), sgpr(sgprSizeFreeName), 1))
+                mod.add(SLShiftRightB32(sgpr(tmpSgprIdx1), int(log2(swizzleMi)), sgpr(tmpSgprIdx1), \
+                    comment=f"last valid outer MI({swizzleMi}) row"))
+                mod.add(SSubI32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx0), \
+                    comment="max outer MI row inside cluster tiles"))
             else:
                 mod.add(SMulI32(sgpr(tmpSgprIdx0), sgpr(tmpSgprIdx0), mt, comment=f"clusterBaseTile * MT({mt})"))
                 mod.add(SSubI32(sgpr(tmpSgprIdx1), sgpr(sgprSizeFreeName), 1))
                 mod.add(SSubI32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx0), comment="max offset inside cluster tiles"))
 
+            # Swizzled A/B rows are separated by MI*paddedK elements. Compute that
+            # physical stride directly in bytes so fractional element sizes do not
+            # lose precision by scaling the row coordinate before multiplication.
+            if isSwizzledTDM:
+                padK: int = tp["swizzlePadK"]
+                swizzleMi: int = tp["gl2SwizzleMi"]
+                assert padK > 0 and (padK & (padK - 1)) == 0, \
+                    "swizzled-TDM K padding must be a power of two"
+                perpStride = sgpr(tmpSgprIdx2)
+                mod.add(SAddU32(perpStride, sgpr("SizeL"), padK - 1, \
+                    comment=f"paddedK = SizeL + padK({padK}) - 1"))
+                mod.add(SAndB32(perpStride, perpStride, hex(0xFFFFFFFF & ~(padK - 1)), \
+                    comment="paddedK = alignUp(SizeL, padK)"))
+                mod.add(SMulI32(perpStride, perpStride, round(swizzleMi * bpe), \
+                    comment=f"swizzled row stride bytes = MI({swizzleMi}) * paddedK * bpe({bpe})"))
             # will we have MX stride later?
-            if isMX:
+            elif isMX:
                 perpStride = sgpr(tmpSgprIdx2)
                 if mxTile > 1:
                     # Host 2D is [K_blocks][scale_rows]; pitch to the next K-block
@@ -358,6 +468,27 @@ class GL2PrefetchLoad(GL2Prefetch):
                         mod.add(SMulI32(perpStride, perpStride, mxUnit, "MX perp stride * mxUnit"))
                 else:
                     mod.add(SMulI32(perpStride, sgpr(sgprSizeFreeName), mxUnit, f"MX perp stride"))
+            # TailFolding runs the unroll loop once even for K < DepthU, and that iteration prefetches
+            # k-tile 0: keep its K index inside K (a no-op once K >= DepthU).
+            foldKClamp: bool = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
+            if foldKClamp:
+                mod.add(SSubU32(sgpr(kLimIdx), sgpr("SizesSum+%u" % writer.states.unrollIdx), 1, comment="TailFolding: last K index"))
+                # an MX scale's K index (its perp index) counts MatrixInstK groups
+                kUnitShift: int = int(log2(kernel["MatrixInstK"])) if isMX else 0
+                if isMX:
+                    mod.add(SLShiftRightB32(dst=sgpr(kLimIdx), shiftHex=hex(kUnitShift), src=sgpr(kLimIdx),
+                                            comment="TailFolding: last scale K group = (K-1) / MatrixInstK(%u)" % kernel["MatrixInstK"]))
+                if writer.tailFoldGsu(kernel) or kStartSgprName is not None:
+                    # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU, or
+                    # the StreamK work unit's first k-tile (StreamKLocalStart, added to the base after this clamp)
+                    startSgpr = sgpr(kStartSgprName) if kStartSgprName is not None else None
+                    if startSgpr is None:
+                        assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
+                        startSgpr = sgpr(gsuIterSgpr)
+                    mod.add(SLShiftLeftB32(dst=sgpr(kTmpIdx), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=startSgpr,
+                                           comment="TailFolding: split start = start k-tile * DU" + (" / MatrixInstK" if isMX else "")))
+                    mod.add(SSubI32(sgpr(kLimIdx), sgpr(kLimIdx), sgpr(kTmpIdx), comment="TailFolding: last K index from the split start"))
+                    mod.add(SMaxI32(dst=sgpr(kLimIdx), src0=sgpr(kLimIdx), src1=0, comment="TailFolding: >= 0"))
             for i in range(nl):
                 vgprAddrName = f"{vgprAddrBaseName}_{i}"
                 vgprAddrNameHi = vgprAddrName + "+1"
@@ -365,23 +496,30 @@ class GL2PrefetchLoad(GL2Prefetch):
                     mod.add(VMovB32(vgpr(tmpVgprCoalIdx), vgpr(vgprAddrName)))
                     mod.add(vectorStaticDivideAndRemainder(vgprAddrName, tmpVgprCoalIdx, tmpVgprCoalIdx, \
                         ncc, ContinuousRegister(tmpVgprIdx, 2), comment="coal/perp index calc"))
-                    mod.add(VMulLOU32(vgpr(tmpVgprCoalIdx), vgpr(tmpVgprCoalIdx), round(globalPrefetchSize / bpe), \
-                        comment="coal * globalPrefetchSize / bpe"))
+                    # Swizzled addresses are built directly in bytes (no trailing bpe scale).
+                    coalScale = globalPrefetchSize if isSwizzledTDM else round(globalPrefetchSize / bpe)
+                    mod.add(VMulLOU32(vgpr(tmpVgprCoalIdx), vgpr(tmpVgprCoalIdx), coalScale, \
+                        comment="cache-region byte offset" if isSwizzledTDM else "coal * globalPrefetchSize / bpe"))
                 else:
                     mod.add(VMovB32(vgpr(tmpVgprCoalIdx), 0, comment="coalesced index"))
                 
-                # edge protection
-                if isMX or tlu:
+                # edge protection (swizzled: clamp the outer MI-row index)
+                if (isMX or tlu) and not isSwizzledTDM:
                     mod.add(VCmpGtU32(VCC(), vgpr(tmpVgprCoalIdx), sgpr(tmpSgprIdx1), comment="> edge limit?"))
                     mod.add(VCndMaskB32(vgpr(tmpVgprCoalIdx), vgpr(tmpVgprCoalIdx), sgpr(tmpSgprIdx1), VCC()))
                 else:
                     mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrName), sgpr(tmpSgprIdx1), comment="> edge limit?"))
                     mod.add(VCndMaskB32(vgpr(vgprAddrName), vgpr(vgprAddrName), sgpr(tmpSgprIdx1), VCC()))
+                if foldKClamp:
+                    kIdx = vgprAddrName if (tlu or isMX) else tmpVgprCoalIdx
+                    mod.add(VCmpGtU32(VCC(), vgpr(kIdx), sgpr(kLimIdx), comment="TailFolding: past K?"))
+                    mod.add(VCndMaskB32(vgpr(kIdx), vgpr(kIdx), sgpr(kLimIdx), VCC()))
                 if useSAddr:
                     # the per-lane byte offset must fit in 32 bits
                     mod.add(VMulLOU32(vgpr(vgprAddrName), vgpr(vgprAddrName), perpStride, comment="perp *= stride"))
                     mod.add(VAddU32(vgpr(vgprAddrName), vgpr(vgprAddrName), vgpr(tmpVgprCoalIdx), comment="coal + perp"))
-                    mod.add(vectorMultiplyBpe(vgprAddrName, vgprAddrName, bpe, comment="scale by bpe"))
+                    if not isSwizzledTDM:
+                        mod.add(vectorMultiplyBpe(vgprAddrName, vgprAddrName, bpe, comment="scale by bpe"))
                     continue
                 # perp stride
                 mod.add(VMulHIU32(vgpr(vgprAddrNameHi), vgpr(vgprAddrName), perpStride, comment="perp *= stride"))
@@ -389,12 +527,17 @@ class GL2PrefetchLoad(GL2Prefetch):
                 # coal + perp
                 mod.add(VAddCOU32(vgpr(vgprAddrName), VCC(), vgpr(vgprAddrName), vgpr(tmpVgprCoalIdx), comment="coal + perp"))
                 mod.add(VAddCCOU32(vgpr(vgprAddrNameHi), VCC(), vgpr(vgprAddrNameHi), 0, VCC()))
-                mod.add(vectorMultiply64Bpe(vgprAddrName, vgprAddrName, bpe, tmpVgprIdx, comment="scale by bpe"))
+                if not isSwizzledTDM:
+                    mod.add(vectorMultiply64Bpe(vgprAddrName, vgprAddrName, bpe, tmpVgprIdx, comment="scale by bpe"))
 
             # MT offset (in units of bytes). Moved out of the tmp sgprs here because
             # resolving a pointer-array base below needs all four of them. SAddr
             # parks it in the scalar base, which the base is added to at the end.
             if isMX:
+                if foldKClampMX:
+                    # the K-index clamp limit took idx3: recompute the cluster-local tile index
+                    mod.add(scalarStaticRemainder(tmpSgprIdx0, tmpSgprIdx3, sgprTileWgName, numTileWGs, \
+                        tmpSgprRes, comment="cluster-local tile idx"))
                 # The 32-bit scale-unit offset above only feeds the edge limit; it
                 # wraps once Size * mxUnit reaches 2^32. Rebuild it in 64 bits from
                 # the tile's start element, which fits.
@@ -412,6 +555,12 @@ class GL2PrefetchLoad(GL2Prefetch):
                 else:
                     mod.add(SMovB32(sgpr(tmpSgprIdx1), 0, comment="MT offset hi"))
                 mod.add(scalarMultiply64Bpe(tmpSgprIdx0, tmpSgprIdx0, bpe, tmpSgprIdx2))
+            elif isSwizzledTDM:
+                # tmpSgprIdx0 is an outer MI-row index; perpStride is already in bytes.
+                mod.addModuleAsFlatItems(writer.s_mul_u64_u32(
+                    sgpr(tmpSgprIdx0), sgpr(tmpSgprIdx1),
+                    sgpr(tmpSgprIdx0), perpStride,
+                    tmpVgprIdx, comment="MI row * swizzled row stride bytes"))
             elif tlu:
                 mod.add(SMovB32(sgpr(tmpSgprIdx1), 0, comment="MT offset hi"))
                 mod.add(scalarMultiply64Bpe(tmpSgprIdx0, tmpSgprIdx0, bpe, tmpSgprIdx2))
@@ -455,6 +604,18 @@ class GL2PrefetchLoad(GL2Prefetch):
             if gsuIterSgpr is not None:
                 mod.add(self.applyGSUChunk(writer, kernel, tp, gsuIterSgpr, \
                     tmpSgprIdx0, tmpSgprIdx2, tmpVgprIdx))
+            if kStartSgprName is not None:
+                incName: str = f"GL2PrefetchInc{tc}"
+                mod.addModuleAsFlatItems(writer.s_mul_u64_u32(
+                    sgpr(tmpSgprIdx2), sgpr(tmpSgprIdx3),
+                    sgpr(kStartSgprName), sgpr(incName),
+                    tmpVgprIdx, comment="kOffset = kStart * inc"))
+                mod.add(SAddU64(sgpr(tmpSgprIdx0, 2), sgpr(tmpSgprIdx0, 2), sgpr(tmpSgprIdx2, 2), \
+                    comment="skip to this work item's K start"))
+                if self.numIncSgpr(kernel) == 2:
+                    mod.add(SMulI32(sgpr(tmpSgprIdx2), sgpr(kStartSgprName), sgpr(f"{incName}+1"), \
+                        comment="kOffset.hi = kStart * inc.hi"))
+                    mod.add(SAddU32(sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx1), sgpr(tmpSgprIdx2)))
 
             # add all together
             if useSAddr:

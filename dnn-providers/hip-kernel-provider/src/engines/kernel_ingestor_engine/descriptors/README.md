@@ -7,6 +7,7 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 
 | Bundle | Engine | Native pack |
 |---|---|---|
+| [`hip/standalone_pointwise/`](hip/standalone_pointwise/README.md) | `hipkernel:StandalonePointwise` | `packs/StandalonePointwiseNative.cpp` |
 | `rocKE/gfx950_attention_dense/` | `hipkernel:Gfx950AttentionDense` | `packs/Gfx950AttentionDenseNative.cpp` |
 | `rocKE/gfx950_attention_unified_2d/` | `hipkernel:Gfx950AttentionUnified2D` | `packs/Gfx950AttentionUnified2DNative.cpp` |
 | `rocKE/gfx950_attention_unified_3d/` | `hipkernel:Gfx950AttentionUnified3D` | `packs/Gfx950AttentionUnified3DNative.cpp` |
@@ -25,7 +26,14 @@ The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_u
 DVC (see [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare
 gfx950, gfx942 or gfx1250 only; `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`
 KDPs are in
-git and declare the gfx11 and gfx12 RDNA targets. Each bundle packs for a build that has
+git and declare the gfx11 and gfx12 RDNA targets. The two conv dgrad bundles also carry
+a small KDP in git, `<arch>_conv_dgrad_aot_table_upload.kdp.json`. It holds one `hip`
+kernel built from the bundle's own `ConvDgradTableUpload.cpp`, which
+writes an implicit-GEMM plan's record tables into the caller's workspace. The kernel and its
+launch contract (`ConvDgradTableUploadContract.hpp`) are copied into both bundles, so that
+each bundle packs on its own (the UHD pipeline packs one engine's folder alone); the copies
+must stay byte-identical (`test_conv_dgrad_table_upload_copies.py`), and
+`packs/ConvDgradAotNative.cpp` includes the gfx950 copy. Each bundle packs for a build that has
 rocKE enabled (`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, which keeps the `rocKE/` folder in the
 walk) and whose GPU targets include an arch its KDP declares; for gfx950, gfx942 and
 gfx1250 the DVC KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s heuristic model is
@@ -48,8 +56,9 @@ packs for a build whose GPU targets include one of its arches and that has FlyDS
 enabled (`HIPKERNELPROVIDER_ENABLE_FLYDSL`, OFF by default; TheRock turns it on). The objects and descriptors are
 generated, not hand-written: see `flydsl/REGEN.md` in the provider tree.
 
-For any other build the root has nothing to pack and production packaging is dormant,
-unless the cache variable below is pointed elsewhere.
+The standalone pointwise HIP pack emits one shape-dynamic code object per configured
+architecture, so production packaging remains active without rocKE or FlyDSL unless
+the cache variable below points at a different source root.
 
 ## Authoring a bundle
 
