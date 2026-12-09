@@ -65,6 +65,143 @@ class Check(NamedTuple):
     All: bool
 
 
+def _validateParsedSolutions(
+    file: Path,
+    rel: Path,
+    problemType,
+    fileDefaults,
+    all_solutions: list,
+    isaInfoMap: Dict[IsaVersion, IsaInfo],
+    check: Check,
+    known_bugs: FrozenSet[KnownBugKey],
+    *,
+    copy_solutions: bool = False,
+) -> Tuple[int, int, int, int]:
+    """Validate parsed solutions for one logic file.
+
+    Returns ``(keep, total, known_bug_skips, stale_known_bugs)``. When
+    ``copy_solutions`` is True, each solution dict is shallow-copied before
+    applying defaults or custom-kernel normalization so callers reusing the
+    parsed YAML data (such as ``create-library``) see the unmodified dicts.
+    """
+    if check.OnlyCustomKernels and hasCustomKernel(file):
+        print2(f">> {rel}")
+        solutions = all_solutions
+    elif check.All:
+        print2(f">> {rel}")
+        solutions = all_solutions
+    else:
+        solutions = []
+
+    keep, total, known_bug_skips, stale_known_bugs = 0, 0, 0, 0
+    for raw_s in solutions:
+        s = dict(raw_s) if copy_solutions else raw_s
+        if fileDefaults is not None:
+            for key, val in fileDefaults.items():
+                if key not in s:
+                    s[key] = val
+            for key, val in defaultSolution.items():
+                if key not in s:
+                    s[key] = val
+
+        s, isCustom = handleCustomKernel(s, isaInfoMap)
+        if check.OnlyCustomKernels and not isCustom:
+            continue
+
+        s["ProblemType"] = problemType
+        sol_name = s.get("SolutionNameMin")
+
+        if known_bugs and is_known_bug(known_bugs, rel, sol_name):
+            # Re-validate documented known bugs so a landed fix is detected
+            # rather than silently skipped forever. A still-failing known bug
+            # is expected, so suppress the validators' own error output; only
+            # a now-passing solution is worth surfacing. XCC gets report=False
+            # so this expected re-failure does not bump its per-file dedup
+            # counter and swallow a later *real* XCC failure's message.
+            with contextlib.redirect_stdout(io.StringIO()):
+                now_valid = all(
+                    [
+                        _validateMatrixInstruction(s, isaInfoMap, rel),
+                        _validateWorkGroup(s, rel),
+                        _validateWorkGroupMappingXCC(s, rel, report=False),
+                    ]
+                )
+            keep += 1
+            total += 1
+            if now_valid:
+                stale_known_bugs += 1
+                print(
+                    "WARNING: known-bugs entry no longer fails validation: "
+                    f"{normalize_logic_relative_path(rel)} :: {sol_name} "
+                    "-- fix confirmed; remove this entry from the known-bugs YAML."
+                )
+            else:
+                known_bug_skips += 1
+            continue
+        if all(
+            [
+                _validateMatrixInstruction(s, isaInfoMap, rel),
+                _validateWorkGroup(s, rel),
+                _validateWorkGroupMappingXCC(s, rel),
+            ]
+        ):
+            keep += 1
+        total += 1
+
+    return keep, total, known_bug_skips, stale_known_bugs
+
+
+def validateLogicFileData(
+    file: Path,
+    logicPath: Path,
+    raw_data,
+    isaInfoMap: Dict[IsaVersion, IsaInfo],
+    known_bugs: FrozenSet[KnownBugKey],
+    *,
+    rocIsaData=None,
+) -> Tuple[int, int, int, int, int]:
+    """Validate one already-parsed logic YAML file without re-reading disk.
+
+    Returns ``(keep, total, known_bug_skips, chip_id_failures, stale_known_bugs)``.
+    """
+    if "Experimental" in file.parts:
+        return 0, 0, 0, 0, 0
+
+    if rocIsaData is not None:
+        rocisa.rocIsa.getInstance().setData(rocIsaData)
+
+    rel = file.relative_to(logicPath)
+    chip_id_path = file if rel == Path(".") else rel
+    if not _validateChipId(
+        file,
+        logic_relative_path=chip_id_path,
+        report_path=chip_id_path,
+    ):
+        return 0, 0, 0, 1, 0
+
+    if isinstance(raw_data, dict):
+        problemType = raw_data.get("ProblemType")
+        fileDefaults = raw_data.get("DefaultSolution") or {}
+        all_solutions = raw_data.get("Solutions") or []
+    else:
+        problemType = raw_data[4]
+        fileDefaults = None
+        all_solutions = raw_data[5] or []
+
+    keep, total, known_bug_skips, stale_known_bugs = _validateParsedSolutions(
+        file,
+        rel,
+        problemType,
+        fileDefaults,
+        all_solutions,
+        isaInfoMap,
+        Check(OnlyCustomKernels=False, All=True),
+        known_bugs,
+        copy_solutions=True,
+    )
+    return keep, total, known_bug_skips, 0, stale_known_bugs
+
+
 def _runChecks(
     logicPath: Path,
     isaInfoMap: Dict[IsaVersion, IsaInfo],
@@ -125,70 +262,24 @@ def _runChecks(
             continue
 
         # --- Solution level validation ---
-        solutions = []
         problemType, fileDefaults, all_solutions = load_logic_solutions_section(
             file, StrictTypeLoader
         )
-        if fileDefaults is not None:
-            # Per-file defaults: fill missing solution keys from this first, then defaultSolution.
-            for solution in all_solutions:
-                for key, val in fileDefaults.items():
-                    if key not in solution:
-                        solution[key] = val
-                for key, val in defaultSolution.items():
-                    if key not in solution:
-                        solution[key] = val
-        if check.OnlyCustomKernels and hasCustomKernel(file):
-            print2(f">> {rel}")
-            solutions = all_solutions
-        elif check.All:
-            print2(f">> {rel}")
-            solutions = all_solutions
-
-        for list_idx, s in enumerate(solutions):
-            s, isCustom = handleCustomKernel(s, isaInfoMap)
-            if check.OnlyCustomKernels and not isCustom:
-                continue
-
-            s["ProblemType"] = problemType
-            sol_name = s.get("SolutionNameMin")
-
-            if known_bugs and is_known_bug(known_bugs, rel, sol_name):
-                # Re-validate documented known bugs so a landed fix is detected
-                # rather than silently skipped forever. A still-failing known bug
-                # is expected, so suppress the validators' own error output; only
-                # a now-passing solution is worth surfacing. XCC gets report=False
-                # so this expected re-failure does not bump its per-file dedup
-                # counter and swallow a later *real* XCC failure's message.
-                with contextlib.redirect_stdout(io.StringIO()):
-                    now_valid = all(
-                        [
-                            _validateMatrixInstruction(s, isaInfoMap, rel),
-                            _validateWorkGroup(s, rel),
-                            _validateWorkGroupMappingXCC(s, rel, report=False),
-                        ]
-                    )
-                keep += 1
-                total += 1
-                if now_valid:
-                    stale_known_bugs += 1
-                    print(
-                        "WARNING: known-bugs entry no longer fails validation: "
-                        f"{normalize_logic_relative_path(rel)} :: {sol_name} "
-                        "-- fix confirmed; remove this entry from the known-bugs YAML."
-                    )
-                else:
-                    known_bug_skips += 1
-                continue
-            if all(
-                [
-                    _validateMatrixInstruction(s, isaInfoMap, rel),
-                    _validateWorkGroup(s, rel),
-                    _validateWorkGroupMappingXCC(s, rel),
-                ]
-            ):
-                keep += 1
-            total += 1
+        f_keep, f_total, f_kb, f_stale = _validateParsedSolutions(
+            file,
+            rel,
+            problemType,
+            fileDefaults,
+            all_solutions,
+            isaInfoMap,
+            check,
+            known_bugs,
+            copy_solutions=False,
+        )
+        keep += f_keep
+        total += f_total
+        known_bug_skips += f_kb
+        stale_known_bugs += f_stale
 
     return keep, total, known_bug_skips, chip_id_failures, stale_known_bugs
 

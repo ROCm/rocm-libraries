@@ -313,17 +313,8 @@ function(create_device_library)
     if(_cdl_EMIT_OCCUPANCY_PROBE)
         list(APPEND _opts_list "--emit-occupancy-probe")
     endif()
+    list(APPEND _opts_list "--validate-logic")
 
-    set(_tensile_logic_args
-        "${_cdl_LOGIC_PATH}"
-        --architecture
-        "${_arches_semi}"
-        --use-bundled-known-bugs
-        --check-all
-    )
-    if(_cdl_LOGIC_FILTER)
-        list(APPEND _tensile_logic_args "--logic-filter=**/${_cdl_LOGIC_FILTER}.yaml")
-    endif()
     set(_codegen_dependencies "${_known_bugs_resource}")
     if(TARGET _rocisa)
         list(APPEND _codegen_dependencies _rocisa)
@@ -360,18 +351,6 @@ function(create_device_library)
     file(CONFIGURE OUTPUT "${_manifest}" CONTENT "${_manifest_content}\n" @ONLY)
     list(APPEND _codegen_dependencies "${_manifest}")
 
-    set(_logic_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_cdl_TARGET}-TensileLogic.stamp")
-    add_custom_command(
-        OUTPUT "${_logic_stamp}"
-        COMMENT "Validating library logic (tensilelite logic --check-all) for ${_cdl_TARGET} ..."
-        COMMAND ${_python_command} -m tensilelite logic
-            ${_tensile_logic_args}
-        COMMAND ${CMAKE_COMMAND} -E touch "${_logic_stamp}"
-        DEPENDS ${_codegen_dependencies}
-        VERBATIM
-        USES_TERMINAL
-    )
-
     # All architectures go to this one command, a stepping included. Covering a
     # stepping and the architecture it steps from takes more than one run, since
     # a run names its target by the ISA and the two spell one ISA -- but that
@@ -390,7 +369,7 @@ function(create_device_library)
         COMMENT "Building device libraries to ${_cdl_OUTPUT_DIR} ..."
         COMMAND ${_tcl_command}
         COMMAND ${CMAKE_COMMAND} -E touch "${_output_stamp}"
-        DEPENDS ${_logic_stamp}
+        DEPENDS ${_codegen_dependencies}
         VERBATIM
         USES_TERMINAL
     )

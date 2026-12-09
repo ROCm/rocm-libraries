@@ -51,6 +51,7 @@ def test_defaults(monkeypatch):
     assert a["LogicFilter"] == "*"
     assert a["Experimental"] is False
     assert a["GenSolTable"] is True
+    assert a["ValidateLogic"] is False
 
 def test_explicit_input_takes_precedence(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["prog", "/real", "/realout", "HIP"])
@@ -78,6 +79,7 @@ def test_no_argument_uses_sys_argv(monkeypatch):
         ("--address-sanitizer", "AsanBuild"),
         ("--keep-build-tmp", "KeepBuildTmp"),
         ("--disable-asm-comments", "DisableAsmComments"),
+        ("--validate-logic", "ValidateLogic"),
     ],
 )
 def test_store_true_flags(monkeypatch, flag, key):

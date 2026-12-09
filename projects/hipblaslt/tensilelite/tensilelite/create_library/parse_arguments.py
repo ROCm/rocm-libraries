@@ -213,6 +213,14 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         help="Emit the CU-occupancy probe (ProbeAddr/ProbeEpoch/ProbeGrid kernel args) "
         "in StreamK hybrid-assignment kernels"
     )
+    argParser.add_argument(
+        "--validate-logic",
+        dest="ValidateLogic",
+        action="store_true",
+        default=False,
+        help="Validate logic files (corpus invariants, chip-ID, matrix instruction, "
+        "workgroup, and XCC checks) during YAML loading",
+    )
 
     args = argParser.parse_args(input)
 
@@ -245,5 +253,6 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
     arguments["OutputPath"] = args.OutputPath
     arguments["Experimental"] = args.Experimental
     arguments["GenSolTable"] = args.GenSolTable
+    arguments["ValidateLogic"] = args.ValidateLogic
 
     return arguments

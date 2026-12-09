@@ -104,6 +104,12 @@ from ..Toolchain.Validators import (
 from ..Toolchain.Component import Assembler
 from ..Utilities.Decorators.Profile import profile
 from ..Utilities.Decorators.Timing import timing
+from ..logic.known_bugs import load_bundled_known_bugs
+from ..logic.run import validateLogicFileData
+from ..logic.valid_corpus_consistency import (
+    check_corpus_invariants,
+    report_corpus_invariant_violations,
+)
 
 from .parse_arguments import parseArguments
 
@@ -120,6 +126,48 @@ def _parseLogicFileForLibrary(*args) -> LibraryIO.LibraryLogic:
         # and compressed generator state. splitGSU is the third positional argument.
         compactLibrarySolutions(logic.library, args[2], kernelObjectNameCallables())
     return logic._replace(solutions=None, exactLogic=None)
+
+
+def _parseAndValidateLogicFileForLibrary(
+    filename,
+    assembler,
+    splitGSU,
+    printSolutionRejectionReason,
+    printIndexAssignmentInfo,
+    isaInfoMap,
+    lazyLibraryLoading,
+    logicPath,
+    knownBugs,
+    rocIsaData,
+):
+    """Read one logic file once, validate it, and parse its library data."""
+    rawData = LibraryIO.read(filename, True)
+    validation = validateLogicFileData(
+        Path(filename),
+        logicPath,
+        rawData,
+        isaInfoMap,
+        knownBugs,
+        rocIsaData=rocIsaData,
+    )
+    keep, total, _, chip_id_failures, _ = validation
+    if (total - keep) > 0 or chip_id_failures > 0:
+        return None, validation
+    logic = LibraryIO.LibraryLogic._make(
+        LibraryIO.parseLibraryLogicData(
+            rawData,
+            filename,
+            assembler,
+            splitGSU,
+            printSolutionRejectionReason,
+            printIndexAssignmentInfo,
+            isaInfoMap,
+            lazyLibraryLoading,
+        )
+    )
+    if isinstance(logic.library, MasterSolutionLibrary):
+        compactLibrarySolutions(logic.library, splitGSU, kernelObjectNameCallables())
+    return logic._replace(solutions=None, exactLogic=None), validation
 
 
 def libraryRoot(outputPath: Union[str, Path]) -> Path:
@@ -1453,16 +1501,45 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
     splitGSU = False
     printSolutionRejectionReason = True
     printIndexAssignmentInfo = False
+    validateLogic = bool(args.get("ValidateLogic", False))
+    logicPath = Path(args["LogicPath"]) if "LogicPath" in args else None
 
-    fIter = zip(
-        logicFiles,
-        itertools.repeat(assembler),
-        itertools.repeat(splitGSU),
-        itertools.repeat(printSolutionRejectionReason),
-        itertools.repeat(printIndexAssignmentInfo),
-        itertools.repeat(isaInfoMap),
-        itertools.repeat(args["LazyLibraryLoading"]),
-    )
+    if validateLogic and logicFiles:
+        corpusFiles = [Path(f) for f in logicFiles if "Experimental" not in Path(f).parts]
+        corpusViolations = check_corpus_invariants(logicPath, corpusFiles)
+        report_corpus_invariant_violations(corpusViolations)
+        if corpusViolations:
+            print(
+                f"Error: Corpus invariants: {len(corpusViolations)} violations",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        knownBugs = load_bundled_known_bugs()
+        rocIsaData = rocisa.rocIsa.getInstance().getData()
+        fIter = zip(
+            logicFiles,
+            itertools.repeat(assembler),
+            itertools.repeat(splitGSU),
+            itertools.repeat(printSolutionRejectionReason),
+            itertools.repeat(printIndexAssignmentInfo),
+            itertools.repeat(isaInfoMap),
+            itertools.repeat(args["LazyLibraryLoading"]),
+            itertools.repeat(logicPath),
+            itertools.repeat(knownBugs),
+            itertools.repeat(rocIsaData),
+        )
+        parseFn = _parseAndValidateLogicFileForLibrary
+    else:
+        fIter = zip(
+            logicFiles,
+            itertools.repeat(assembler),
+            itertools.repeat(splitGSU),
+            itertools.repeat(printSolutionRejectionReason),
+            itertools.repeat(printIndexAssignmentInfo),
+            itertools.repeat(isaInfoMap),
+            itertools.repeat(args["LazyLibraryLoading"]),
+        )
+        parseFn = _parseLogicFileForLibrary
 
     def libraryIter(lib: MasterSolutionLibrary):
         if len(lib.solutions):
@@ -1510,11 +1587,24 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
     # Every library pulled out of the generator below is retained for the rest
     # of the run, which makes the cyclic collector the dominant cost of this
     # phase (5x) if left running. See deferCyclicGC.
+    valKeep = valTotal = valKnownBugSkips = valChipIdFailures = valStaleKnownBugs = 0
     with deferCyclicGC():
         parsedLibraries = ParallelMap2(
-            _parseLogicFileForLibrary, fIter, "Loading Logics...", return_as="generator"
+            parseFn, fIter, "Loading Logics...", return_as="generator"
         )
-        for library in parsedLibraries:
+        for item in parsedLibraries:
+            if validateLogic:
+                library, validation = item
+                v_keep, v_total, v_kb, v_cid, v_stale = validation
+                valKeep += v_keep
+                valTotal += v_total
+                valKnownBugSkips += v_kb
+                valChipIdFailures += v_cid
+                valStaleKnownBugs += v_stale
+                if library is None:
+                    continue
+            else:
+                library = item
             _, architectureName, _, _, _, newLibrary, typeMismatches = library
             mergeTypeMismatchSnapshot(typeMismatchAggregate, typeMismatches)
 
@@ -1526,6 +1616,23 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
             else:
                 masterLibraries[architectureName] = newLibrary
                 masterLibraries[architectureName].version = args["CodeObjectVersion"]
+
+    if validateLogic and logicFiles:
+        valRejects = valTotal - valKeep
+        print(f"Total  {valTotal} solutions")
+        print(f"Keep   {valKeep} solutions")
+        print(f"Reject {valRejects} solutions")
+        if valKnownBugSkips > 0:
+            print(f"Known-bugs skip  {valKnownBugSkips} solutions (see --known-bugs YAML)")
+        if valChipIdFailures > 0:
+            print(f"Chip-ID failures  {valChipIdFailures} files")
+        if valStaleKnownBugs > 0:
+            print(
+                f"Stale known-bugs  {valStaleKnownBugs} entries now pass validation "
+                "(remove them from the known-bugs YAML)"
+            )
+        if valRejects > 0 or valChipIdFailures > 0:
+            raise SystemExit(1)
 
     # After all YAML files have been parsed and Solution objects created,
     # fail on any type mismatches that were collected.

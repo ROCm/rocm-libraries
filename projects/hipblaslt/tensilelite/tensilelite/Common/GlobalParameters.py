@@ -996,6 +996,7 @@ _GLOBAL_PARAMETER_IGNORE_KEYS = [
     "OutputPath",         # positional output dir arg in run.py / retune_library.py
     "Experimental",       # --experimental toggle in logic/parse_arguments.py
     "GenSolTable",        # --gen-sol-table toggle in create_library/parse_arguments.py
+    "ValidateLogic",      # --validate-logic toggle in create_library/parse_arguments.py
     # Keys with a sanctioned opt-out from the strict gate:
     #   - Live but read via DebugConfig (makeDebugConfig in
     #     tensilelite/Common/Types.py) directly from the raw config dict
