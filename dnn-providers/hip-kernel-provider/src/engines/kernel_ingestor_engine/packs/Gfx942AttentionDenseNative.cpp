@@ -70,10 +70,12 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx942_attention_dense.d
 // the persistent grid's fast-division kernargs. lds_num_buffers, v_reg_prefetch,
 // causal_diag_split, o_store_width, pv_loop_order, use_cfvst, use_exp2_fast and
 // lds_k_group_pad are body-only and enter only the cold ranking. waves_per_eu and the other
-// gfx942 levers are absent: every catalog variant holds them at the kernel's own policy. A
-// variant that moved any of them would have to add it to the KMD first, or the candidates
-// collide on the catalog key and the state manager throws (this engine has no slots), so the
-// loader drops the whole engine.
+// gfx942 levers are absent: each catalog variant carries them at the kernel's own policy
+// (waves_per_eu 4 for bf16 head size 64, else 2; the two D64 bf16 causal bias kernels of the
+// `also` section carry rocKE's 2 for a bias graph), and no two variants differ in them alone. A
+// variant that did would have to add the lever to the KMD first, or the candidates collide on
+// the catalog key and the state manager throws (this engine has no slots), so the loader drops
+// the whole engine.
 constexpr std::string_view LDS_ROW_PAD_FIELD = "lds_row_pad";
 constexpr std::string_view PV_PRIORITY_FIELD = "pv_priority";
 constexpr std::string_view EMIT_LSE_FIELD = "emit_lse";
