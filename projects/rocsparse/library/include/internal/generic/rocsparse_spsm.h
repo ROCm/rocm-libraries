@@ -132,8 +132,10 @@ extern "C" {
 *  alg          SpSM algorithm for the SpSM computation.
 *  @param[in]
 *  stage        SpSM stage for the SpSM computation.
-*  @param[out]
-*  buffer_size  number of bytes of the temporary storage buffer.
+*  @param[inout]
+*  buffer_size  number of bytes of the temporary storage buffer. The buffer-size stage writes it. The compute stage
+*               reads it and rejects a size smaller than the buffer-size stage reports for the same arguments. It may be
+*               null, which skips that check.
 *  @param[in]
 *  temp_buffer  temporary storage buffer allocated by the user. When the
 *               \ref rocsparse_spsm_stage_buffer_size stage is passed in,
@@ -145,8 +147,10 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p matA, \p matB, \p matC, \p descr, or
 *               \p buffer_size pointer is invalid.
 *  \retval      rocsparse_status_invalid_size a size computed from the dimensions of \p matA, \p matB, or \p matC is not representable,
-*               or the solve grid exceeds the device grid.x limit. The check happens before any write to \p matC or the
-*               temporary buffer.
+*               or the solve grid exceeds the device grid.x limit. In the \ref rocsparse_spsm_stage_compute stage, when
+*               \p buffer_size is not null, the size it points to is smaller than the size that
+*               \ref rocsparse_spsm_stage_buffer_size reports for the same arguments. These checks happen before any write
+*               to \p matC or the temporary buffer.
 *  \retval      rocsparse_status_not_implemented \p trans_A, \p trans_B, \p compute_type, \p stage, or \p alg is
 *               currently not supported.
 *

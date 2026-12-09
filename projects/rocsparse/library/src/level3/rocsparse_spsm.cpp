@@ -345,6 +345,19 @@ namespace rocsparse
                                                       &required_buffer_size,
                                                       nullptr));
 
+            // The caller's buffer must hold every byte the compute path writes into it. The
+            // buffer-size stage reports the size the compute path needs, so a buffer of that size always
+            // passes.
+            // The solve below does not check its own workspace on every path, so the check is made
+            // here, before the first write. The caller passes the size through buffer_size; when it
+            // is null, the size is not known and the check is skipped.
+            if(buffer_size != nullptr)
+            {
+                RETURN_IF_ROCSPARSE_ERROR((required_buffer_size <= *buffer_size)
+                                              ? rocsparse_status_success
+                                              : rocsparse_status_invalid_size);
+            }
+
             const bool is_B_row_order    = (matB->order == rocsparse_order_row);
             const bool is_B_op_transpose = (trans_B != rocsparse_operation_none);
 

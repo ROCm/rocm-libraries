@@ -1143,3 +1143,190 @@ TEST(csrsm_size_pre_checkin, SpsmComputeGridRejectionLeavesCUntouched)
     rocsparse_destroy_spmat_descr(A);
     rocsparse_destroy_handle(handle);
 }
+
+// Compute stage of rocsparse_spsm with a caller buffer one byte shorter than the buffer-size stage
+// reports. The compute call must reject it before it writes C or the buffer, so C and the buffer keep
+// their sentinel values, and no HIP error is left behind. The exact size is then accepted and solves
+// the diagonal system (2 x = 1). Both orders of B and C are covered, with one and several right-hand
+// sides. A column-major C, or a column-major B, makes the compute stage copy B into the buffer. The
+// last part checks that a null buffer_size skips the check and still solves.
+TEST(csrsm_size_pre_checkin_spsm, ComputeStageRejectsUndersizedBufferBeforeWrite)
+{
+    using namespace grid_clamp_before_write;
+
+    const int64_t m = 23;
+
+    for(const rocsparse_order order_B : {rocsparse_order_row, rocsparse_order_column})
+    {
+        for(const rocsparse_order order_C : {rocsparse_order_row, rocsparse_order_column})
+        {
+            for(const int64_t nrhs : {int64_t{1}, int64_t{5}})
+            {
+                SCOPED_TRACE(::testing::Message()
+                             << "order_B=" << (order_B == rocsparse_order_row ? "row" : "column")
+                             << " order_C=" << (order_C == rocsparse_order_row ? "row" : "column")
+                             << " nrhs=" << nrhs);
+
+                std::vector<int32_t> h_row_ptr, h_col_ind;
+                std::vector<double>  h_val;
+                diagonal_csr(m, h_row_ptr, h_col_ind, h_val);
+                const std::vector<double> h_B(m * nrhs, 1.0);
+                const std::vector<double> h_C(m * nrhs, -7.0);
+
+                DeviceBuffer<int32_t> d_row(h_row_ptr);
+                DeviceBuffer<int32_t> d_col(h_col_ind);
+                DeviceBuffer<double>  d_val(h_val);
+                DeviceBuffer<double>  d_B(h_B);
+                DeviceBuffer<double>  d_C(h_C);
+
+                rocsparse_handle handle = nullptr;
+                ASSERT_EQ(rocsparse_create_handle(&handle), rocsparse_status_success);
+
+                rocsparse_spmat_descr A = nullptr;
+                rocsparse_dnmat_descr B = nullptr;
+                rocsparse_dnmat_descr C = nullptr;
+                ASSERT_EQ(rocsparse_create_csr_descr(&A,
+                                                     m,
+                                                     m,
+                                                     m,
+                                                     d_row.ptr,
+                                                     d_col.ptr,
+                                                     d_val.ptr,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_index_base_zero,
+                                                     rocsparse_datatype_f64_r),
+                          rocsparse_status_success);
+                const int64_t ldb = (order_B == rocsparse_order_row) ? nrhs : m;
+                ASSERT_EQ(rocsparse_create_dnmat_descr(
+                              &B, m, nrhs, ldb, d_B.ptr, rocsparse_datatype_f64_r, order_B),
+                          rocsparse_status_success);
+                const int64_t ldc = (order_C == rocsparse_order_row) ? nrhs : m;
+                ASSERT_EQ(rocsparse_create_dnmat_descr(
+                              &C, m, nrhs, ldc, d_C.ptr, rocsparse_datatype_f64_r, order_C),
+                          rocsparse_status_success);
+
+                const double alpha    = 1.0;
+                size_t       required = 0;
+                ASSERT_EQ(rocsparse_spsm(handle,
+                                         rocsparse_operation_none,
+                                         rocsparse_operation_none,
+                                         &alpha,
+                                         A,
+                                         B,
+                                         C,
+                                         rocsparse_datatype_f64_r,
+                                         rocsparse_spsm_alg_default,
+                                         rocsparse_spsm_stage_buffer_size,
+                                         &required,
+                                         nullptr),
+                          rocsparse_status_success);
+                ASSERT_GT(required, size_t{0});
+
+                DeviceBuffer<char> d_temp(std::vector<char>(required, 0));
+                size_t             preprocess_size = required;
+                ASSERT_EQ(rocsparse_spsm(handle,
+                                         rocsparse_operation_none,
+                                         rocsparse_operation_none,
+                                         &alpha,
+                                         A,
+                                         B,
+                                         C,
+                                         rocsparse_datatype_f64_r,
+                                         rocsparse_spsm_alg_default,
+                                         rocsparse_spsm_stage_preprocess,
+                                         &preprocess_size,
+                                         d_temp.ptr),
+                          rocsparse_status_success);
+
+                // The buffer that is one byte short holds a pattern, which the rejected call must not
+                // change.
+                const std::vector<char> pattern(required - 1, 0x5A);
+                DeviceBuffer<char>      d_short(pattern);
+                size_t                  short_size = required - 1;
+                rocsparse_status        status     = rocsparse_status_success;
+                status                             = rocsparse_spsm(handle,
+                                        rocsparse_operation_none,
+                                        rocsparse_operation_none,
+                                        &alpha,
+                                        A,
+                                        B,
+                                        C,
+                                        rocsparse_datatype_f64_r,
+                                        rocsparse_spsm_alg_default,
+                                        rocsparse_spsm_stage_compute,
+                                        &short_size,
+                                        d_short.ptr);
+                EXPECT_EQ(status, rocsparse_status_invalid_size);
+                EXPECT_EQ(hipGetLastError(), hipSuccess);
+                ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+                std::vector<double> h_out(m * nrhs);
+                ASSERT_EQ(hipMemcpy(h_out.data(),
+                                    d_C.ptr,
+                                    h_out.size() * sizeof(double),
+                                    hipMemcpyDeviceToHost),
+                          hipSuccess);
+                EXPECT_EQ(h_out, h_C);
+
+                std::vector<char> h_bytes(pattern.size());
+                ASSERT_EQ(
+                    hipMemcpy(h_bytes.data(), d_short.ptr, h_bytes.size(), hipMemcpyDeviceToHost),
+                    hipSuccess);
+                EXPECT_EQ(h_bytes, pattern);
+
+                // The exact size is accepted and gives the solution of the diagonal system.
+                size_t exact_size = required;
+                ASSERT_EQ(rocsparse_spsm(handle,
+                                         rocsparse_operation_none,
+                                         rocsparse_operation_none,
+                                         &alpha,
+                                         A,
+                                         B,
+                                         C,
+                                         rocsparse_datatype_f64_r,
+                                         rocsparse_spsm_alg_default,
+                                         rocsparse_spsm_stage_compute,
+                                         &exact_size,
+                                         d_temp.ptr),
+                          rocsparse_status_success);
+                ASSERT_EQ(hipMemcpy(h_out.data(),
+                                    d_C.ptr,
+                                    h_out.size() * sizeof(double),
+                                    hipMemcpyDeviceToHost),
+                          hipSuccess);
+                EXPECT_EQ(h_out, std::vector<double>(m * nrhs, 0.5));
+
+                // A null buffer_size skips the size check. Reset C, then solve with the exact buffer.
+                ASSERT_EQ(
+                    hipMemcpy(
+                        d_C.ptr, h_C.data(), h_C.size() * sizeof(double), hipMemcpyHostToDevice),
+                    hipSuccess);
+                ASSERT_EQ(rocsparse_spsm(handle,
+                                         rocsparse_operation_none,
+                                         rocsparse_operation_none,
+                                         &alpha,
+                                         A,
+                                         B,
+                                         C,
+                                         rocsparse_datatype_f64_r,
+                                         rocsparse_spsm_alg_default,
+                                         rocsparse_spsm_stage_compute,
+                                         nullptr,
+                                         d_temp.ptr),
+                          rocsparse_status_success);
+                ASSERT_EQ(hipMemcpy(h_out.data(),
+                                    d_C.ptr,
+                                    h_out.size() * sizeof(double),
+                                    hipMemcpyDeviceToHost),
+                          hipSuccess);
+                EXPECT_EQ(h_out, std::vector<double>(m * nrhs, 0.5));
+
+                rocsparse_destroy_dnmat_descr(C);
+                rocsparse_destroy_dnmat_descr(B);
+                rocsparse_destroy_spmat_descr(A);
+                rocsparse_destroy_handle(handle);
+            }
+        }
+    }
+}
