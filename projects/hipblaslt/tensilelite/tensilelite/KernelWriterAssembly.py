@@ -25601,7 +25601,7 @@ class KernelWriterAssembly(KernelWriter):
     mod = Module("swizzled-TDM remaining rows")
     tile01 = tP["tile01Idx"]
     mi = tP["swzGeom"].mi                       # rows of one nO tile (the host block), not the WMMA's rows
-    size, wg = ("SizeI", "WorkGroup0") if tile01 == 0 else ("SizeJ", "WorkGroup1")
+    size, wg = ("SizeI", self.tileReg("WorkGroup0")) if tile01 == 0 else ("SizeJ", self.tileReg("WorkGroup1"))
     assert mi & (mi - 1) == 0 and mt % mi == 0
     mod.add(SAddU32(sgpr(dstSgpr), sgpr(size), mi - 1, f"swizzled dim1: {size} + MI({mi})-1"))
     mod.add(SLShiftRightB32(sgpr(dstSgpr), int(log2(mi)), sgpr(dstSgpr), "swizzled dim1: padded MI rows"))
@@ -25877,7 +25877,7 @@ class KernelWriterAssembly(KernelWriter):
                         kernel["WavefrontSize"]))
 
     mod.add(SMulI32(dst=sgpr(tmpSgpr),
-                   src0=sgpr("WorkGroup2"),
+                   src0=sgpr(self.tileReg("WorkGroup2")),
                    src1=8,
                    comment=f"offset of {tc} pointer-array entry"))
     mod.add(SAddU32(dst=sgpr(tmpSgpr),
@@ -26091,7 +26091,7 @@ class KernelWriterAssembly(KernelWriter):
       applyMNEdge = not isMetadata and not isTdmIter
       with self.allocTmpSgpr(1, tag="initTDMDescriptor_tmpMNEdge") as tmpMN:
         if applyMNEdge:
-          mod.add(SMulI32(sgpr(tmpMN.idx), mt, sgpr(f"WorkGroup{ti}"), f"MT{ti}({mt}) * wgId"))
+          mod.add(SMulI32(sgpr(tmpMN.idx), mt, sgpr(self.tileReg(f"WorkGroup{ti}")), f"MT{ti}({mt}) * wgId"))
           mod.add(SSubI32(sgpr(tmpMN.idx), sgpr(sizeRefName(ti)), sgpr(tmpMN.idx), f"remaining M/N = Size{INDEX_CHARS[ti]} - MT*wgId"))
         dim0Src = tmpMN.idx if (applyMNEdge and not dim0IsK) else sizeRefName(dim0Idx)
         dim1Src = tmpMN.idx if (applyMNEdge and dim0IsK) else sizeRefName(dim1Idx)
@@ -26156,7 +26156,7 @@ class KernelWriterAssembly(KernelWriter):
       # tile still has so a walk step cannot read past the end.
       with self.allocTmpSgpr(1, tag="initTDMDescriptor_tmpRemainRows") as remainRes:
         remainRowsSgpr = remainRes.idx
-        mod.add(SMulI32(sgpr(remainRowsSgpr), mt, sgpr(f"WorkGroup{ti}")))
+        mod.add(SMulI32(sgpr(remainRowsSgpr), mt, sgpr(self.tileReg(f"WorkGroup{ti}"))))
         mod.add(SSubI32(sgpr(remainRowsSgpr), sgpr(sizeRefName(ti)), sgpr(remainRowsSgpr)))
         mod.add(comp.setTensorDim1(descSgprName(1), remainRowsSgpr, self, 0, False))
         self._emitTdmIterateInit(mod, kernel, tc, dtype, du, mt,
@@ -26423,7 +26423,7 @@ class KernelWriterAssembly(KernelWriter):
     sizeShifter += ceil(log2(duScale))
     isSparseTrack: bool = (kernel["ProblemType"]["Sparse"] == 1 and tP["isA"]) or (kernel["ProblemType"]["Sparse"] == 2 and tP["isB"])
     isMetadata: bool = tc == "Metadata"
-    size, wgIdx = ("SizeI", "WorkGroup0") if tc[-1] == "A" else ("SizeJ", "WorkGroup1")
+    size, wgIdx = ("SizeI", self.tileReg("WorkGroup0")) if tc[-1] == "A" else ("SizeJ", self.tileReg("WorkGroup1"))
 
     with self.allocTmpSgpr(1, tag="initTDMDescriptorWaveSeparatedImpl_tmpSgprRes2") as tmpSgprRes:
       tmpSgprIdx: int = tmpSgprRes.idx
@@ -26620,7 +26620,7 @@ class KernelWriterAssembly(KernelWriter):
     """TailFolding with GSU: tc's K dim -= its split's start k-tile, skipped when K % DU == 0.
     StreamK: tc's K dim -= the work unit's start k-tile (StreamKLocalStart), always (exact for K % DU == 0 too)."""
     if self.tailFoldSkStart(kernel):
-      return self._tailFoldApplySplitStart(kernel, group1, field, tc, "StreamKLocalStart")
+      return self._tailFoldApplySplitStart(kernel, group1, field, tc, self.tileReg("StreamKLocalStart"))
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     mod = Module("TailFolding: split start %s (inline)" % tc)
     splitDone = Label(self.labels.getNameInc("TailFoldSplitKDone"), "")
@@ -26685,7 +26685,7 @@ class KernelWriterAssembly(KernelWriter):
     if self.tailFoldSkStart(kernel):
       # StreamK: every set starts at the work unit's start k-tile
       for group1, field, tc in pend:
-        mod.add(self._tailFoldApplySplitStart(kernel, group1, field, tc, "StreamKLocalStart"))
+        mod.add(self._tailFoldApplySplitStart(kernel, group1, field, tc, self.tileReg("StreamKLocalStart")))
       return mod
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     splitDone = Label(self.labels.getNameInc("TailFoldSplitKDone"), "")
@@ -26724,7 +26724,7 @@ class KernelWriterAssembly(KernelWriter):
     numMxKGroups = du // mxUnit
     kSplit = numMxKGroups >= numComp
     dtype = kernel["ProblemType"][f"DataType{tc}"]
-    return {"size": "Size%s" % INDEX_CHARS[ti], "wg": "WorkGroup%d" % ti, "mt": mt,
+    return {"size": "Size%s" % INDEX_CHARS[ti], "wg": self.tileReg("WorkGroup%d" % ti), "mt": mt,
             "shift": ceil(log2(mxUnit)), "dtype": dtype,
             "tile0": sizeTile1 * mxUnit if kSplit else sizeTile1 * mxUnit // numComp,
             "tile0Shift": 1 if dtype.isFloat4() else 0,
@@ -27042,9 +27042,9 @@ class KernelWriterAssembly(KernelWriter):
         with self.allocTmpSgpr(2, tag="tdmApplyTileOffsetOwnInc_tmpSgprRes") as tmpSgprRes:
           tmpSgpr = tmpSgprRes.idx
           group0 = f"tdm{tc}Group0"
-          mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr("StreamKLocalStart"),
+          mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr(self.tileReg("StreamKLocalStart")),
                             src1=sgpr(f"GlobalReadIncs{tc}"), comment="StreamK K-offset high word"))
-          mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr("StreamKLocalStart"),
+          mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(self.tileReg("StreamKLocalStart")),
                           src1=sgpr(f"GlobalReadIncs{tc}"),
                           comment=f"StreamK K-offset for {group0} = localStart * increment"))
           mod.add(SAddU32(dst=sgpr(f"{group0}+2"), src0=sgpr(f"{group0}+2"), src1=sgpr(tmpSgpr),
@@ -27066,9 +27066,9 @@ class KernelWriterAssembly(KernelWriter):
           with self.allocTmpSgpr(2, tag="tdmApplyTileOffsetOwnScaleSet_tmpSgprRes") as tmpSgprRes:
             tmpSgpr = tmpSgprRes.idx
             group0 = f"tdm{tc}Group0"
-            mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr("StreamKLocalStart"),
+            mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr(self.tileReg("StreamKLocalStart")),
                               src1=sgpr(f"GlobalReadIncs{tc}"), comment="StreamK K-offset high word"))
-            mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr("StreamKLocalStart"),
+            mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(self.tileReg("StreamKLocalStart")),
                              src1=sgpr(f"GlobalReadIncs{tc}"),
                              comment=f"StreamK K-offset for {group0} = localStart * increment"))
             mod.add(SAddU32(dst=sgpr(f"{group0}+2"), src0=sgpr(f"{group0}+2"), src1=sgpr(tmpSgpr),
@@ -27082,9 +27082,9 @@ class KernelWriterAssembly(KernelWriter):
         for group0, incs in ((f"tdm{tcShared}Group0", incSgprName),
                              (f"tdm{tcSep}Group0", sgpr(f"GlobalReadIncs{tcSep}"))):
           src1 = incs if isinstance(incs, RegisterContainer) else sgpr(incs)
-          mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr("StreamKLocalStart"), src1=src1,
+          mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr(self.tileReg("StreamKLocalStart")), src1=src1,
                             comment="StreamK K-offset high word"))
-          mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr("StreamKLocalStart"), src1=src1,
+          mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(self.tileReg("StreamKLocalStart")), src1=src1,
                            comment=f"StreamK K-offset for {group0} = localStart * increment"))
           mod.add(SAddU32(dst=sgpr(f"{group0}+2"), src0=sgpr(f"{group0}+2"), src1=sgpr(tmpSgpr),
                            comment=f"Apply StreamK K-offset to TDM {group0}"))
@@ -27096,9 +27096,9 @@ class KernelWriterAssembly(KernelWriter):
     with self.allocTmpSgpr(2, tag="tdmApplyTileOffsetWaveSeparated_tmpSgprRes") as tmpSgprRes:
       tmpSgpr = tmpSgprRes.idx
       # Keep both the product high word and the carry from adding its low word.
-      mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr("StreamKLocalStart"), src1=sgpr(incSgprName),
+      mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr(self.tileReg("StreamKLocalStart")), src1=sgpr(incSgprName),
                         comment="StreamK K-offset high word"))
-      mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr("StreamKLocalStart"), src1=sgpr(incSgprName),
+      mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(self.tileReg("StreamKLocalStart")), src1=sgpr(incSgprName),
                        comment="StreamK K-offset = localStart * increment"))
       mod.add(SAddU32(dst=sgpr(f"{group0Name}+2"), src0=sgpr(f"{group0Name}+2"), src1=sgpr(tmpSgpr),
                        comment="Apply StreamK K-offset to TDM global addr"))
@@ -27125,9 +27125,9 @@ class KernelWriterAssembly(KernelWriter):
         tc = tP["tensorChar"]
         group0 = f"tdm{tc}Group0"
         inc = self.globalReadIncsOperand(tc, self.states.unrollIdx)
-        mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr("StreamKLocalStart"), src1=inc,
+        mod.add(SMulHIU32(dst=sgpr(tmpSgpr+1), src0=sgpr(self.tileReg("StreamKLocalStart")), src1=inc,
                           comment="StreamK K-offset high word"))
-        mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr("StreamKLocalStart"), src1=inc,
+        mod.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(self.tileReg("StreamKLocalStart")), src1=inc,
                         comment=f"StreamK K-offset for {group0} = localStart * increment"))
         mod.add(SAddU32(dst=sgpr(f"{group0}+2"), src0=sgpr(f"{group0}+2"), src1=sgpr(tmpSgpr),
                         comment=f"Apply StreamK K-offset to TDM {group0}"))

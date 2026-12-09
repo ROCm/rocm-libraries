@@ -15,7 +15,7 @@ import abc
 from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 from .WorkAssignment import StaticPartition
 from .ClusterTileMapping import ClusterTileMapping
-from .TileDecode import execFreeDecode, udiv32
+from .TileDecode import execFreeDecode, udiv32, udivz
 
 @dataclass(frozen=True)
 class TileWork:
@@ -71,6 +71,16 @@ class TileProcessingStrategy(Component):
             module.add(SMulI32(dst=sgpr(dstSgpr), src0=sgpr(dstSgpr), src1=sgpr('SizesFree+%u' % batchIdx), comment='totalTiles *= batch dim %u' % i))
         return module
 
+    def decodeTileInto(self, writer, kernel, sTmp, dst, rcp=None):
+        """The next assignment's tile into dst = record names (wg0, wg1, batch[, kStart, kEnd]),
+        before the WGM remap. Reads only the cursor and kernel constants: no branch, no EXEC
+        write, no memory access. sTmp..sTmp+2 are scratch; rcp as for
+        tileIndexToWorkGroup."""
+        module = Module("Persistent decode next tile")
+        module.add(SMovB32(dst=sgpr(sTmp), src=sgpr(self.staticPartition().cursor), comment="next assigned tile"))
+        module.add(self.tileIndexToWorkGroup(writer, kernel, sTmp, dst[:3], rcp))
+        return module
+
     def remapWorkGroups(self, writer, kernel):
         """The runtime WGM (or space-filling) remap of WorkGroup0/1 after tileIndexToWorkGroup."""
         from .WorkGroupMappingAlgos import DefaultWGM, SpaceFillingCurveWalk
@@ -95,11 +105,19 @@ class TileProcessingStrategy(Component):
         module.add(writer.localReadResetOffsets(kernel, tPB))
         return module
 
-    def tileIndexToWorkGroup(self, writer, kernel, sTmp):
+    def tileIndexToWorkGroup(self, writer, kernel, sTmp, dst=("WorkGroup0", "WorkGroup1", "WorkGroup2"), rcp=None):
+        """Tile index in sTmp -> dst (wg0, wg1, batch); sTmp+1/+2 are scratch.
+
+        With rcp = (1/(nWG0*nWG1), 1/nWG0) from TileDecode.tileReciprocals the
+        divides are SALU only and no VGPR is used.
+        """
+        wg0, wg1, wg2 = dst
         module = Module('Persistent tileIndexToWorkGroup')
         module.addComment0('Map persistent tile index to wg0/1/2')
         module.add(SMulI32(dst=sgpr(sTmp + 1), src0=sgpr('NumWorkGroups0'), src1=sgpr('NumWorkGroups1'), comment='Total tiles'))
         if not execFreeDecode(kernel):
+            # Only the default destination: a PAP record (gfx1250 TDM) takes the decode elsewhere.
+            assert dst == ("WorkGroup0", "WorkGroup1", "WorkGroup2") and rcp is None
             tmpVgpr = writer.vgprPool.checkOut(2, 'div')
             tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
             module.add(scalarUInt32DivideAndRemainder(qReg='WorkGroup2', dReg=sTmp, divReg=sTmp + 1, rReg=sTmp + 2, tmpVgprRes=tmpVgprRes, wavewidth=kernel['WavefrontSize'], doRemainder=True, comment='TileID // nWG0*nWG1'))
@@ -110,12 +128,20 @@ class TileProcessingStrategy(Component):
             writer.vgprPool.checkIn(tmpVgpr)
             module.addSpaceLine()
             return module
+        # SGPR scratch: wg1, then the dead tile index; both are rewritten here.
+        if rcp is not None:
+            z1, z2 = rcp
+            assert not kernel['SpaceFillingAlgo']
+            module.add(udivz(wg2, sTmp + 2, sTmp, sTmp + 1, z1, wg1, comment='TileID // nWG0*nWG1'))
+            module.add(udivz(wg1, wg0, sTmp + 2, 'NumWorkGroups0', z2, sTmp, comment='TileID // nWG0'))
+            module.addSpaceLine()
+            return module
         vTmp = writer.vgprPool.checkOut(2, 'udiv32')
-        # SGPR scratch: WorkGroup1, then the dead tile index; both are rewritten here.
-        module.add(udiv32('WorkGroup2', sTmp + 2, sTmp, sTmp + 1, vTmp, 'WorkGroup1', comment='TileID // nWG0*nWG1'))
+        module.add(udiv32(wg2, sTmp + 2, sTmp, sTmp + 1, vTmp, wg1, comment='TileID // nWG0*nWG1'))
         if kernel['SpaceFillingAlgo']:
+            assert wg2 == 'WorkGroup2', 'space-filling curves keep their tile ID in place'
             module.add(SMovB32(dst=sgpr('PersistentTileID'), src=sgpr(sTmp + 2), comment=''))
-        module.add(udiv32('WorkGroup1', 'WorkGroup0', sTmp + 2, 'NumWorkGroups0', vTmp, sTmp, comment='TileID // nWG0'))
+        module.add(udiv32(wg1, wg0, sTmp + 2, 'NumWorkGroups0', vTmp, sTmp, comment='TileID // nWG0'))
         writer.vgprPool.checkIn(vTmp)
         module.addSpaceLine()
         return module
@@ -147,10 +173,11 @@ class DataParallel(TileProcessingStrategy):
             return ClusterTileMapping.blockCount(writer, kernel, dstSgpr, paddedPeers=True)
         return super().computeTotalTiles(writer, kernel, dstSgpr)
 
-    def tileIndexToWorkGroup(self, writer, kernel, sTmp):
+    def tileIndexToWorkGroup(self, writer, kernel, sTmp, dst=("WorkGroup0", "WorkGroup1", "WorkGroup2"), rcp=None):
         if persistentSpatialCluster(kernel):
+            assert dst[0] == "WorkGroup0", "cluster mapping writes the tile identity in place"
             return ClusterTileMapping.materialize(writer, kernel, sTmp)
-        return super().tileIndexToWorkGroup(writer, kernel, sTmp)
+        return super().tileIndexToWorkGroup(writer, kernel, sTmp, dst, rcp)
 
     def skipPhantomTileStore(self, writer, kernel):
         return ClusterTileMapping.skipPhantomCompletion(writer, kernel)

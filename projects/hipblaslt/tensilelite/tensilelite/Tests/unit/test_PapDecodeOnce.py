@@ -8,14 +8,15 @@ path writes the PapNext* record, it survives to the next head, and a primed head
 copies it instead of decoding (no divide, no WGM remap on that path).
 """
 
+import collections
 import re
 
 import pytest
 
 from tensilelite.Component import Component
 from tensilelite.Components.PersistentLoop import PersistentKernelState
-from tensilelite.Components.TileProcessingStrategy import DataParallel, TileWork
-from tensilelite.Components.StreamK import StreamKTwoTileDPFirst
+from tensilelite.Components.TileProcessingStrategy import DataParallel
+from tensilelite.Components.StreamK import StreamKKernelState, StreamKTwoTileDPFirst
 
 from test_PrefetchAcrossPersistent import _NO_MX_EMIT, _emit_asm, _gp_gfx1250  # noqa: F401  (fixture)
 
@@ -46,7 +47,6 @@ def test_record_holds_the_borrowed_identity(monkeypatch, processing, kernel, exp
     kernel = dict(dict(PrefetchAcrossPersistent=1, SpaceFillingAlgo=[], ClusterDim=[1, 1],
                        enableTDMA=True, enableTDMB=True), **kernel)
     monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: processing)
-    monkeypatch.setattr(TileWork, "borrowedIdentity", TileWork.borrowedIdentity)
     writer = _RecordWriter(processing)
     names = writer.papRecordNames(kernel)
     assert [n for _, n in names] == expected
@@ -123,18 +123,51 @@ def test_primed_head_copies_the_record_and_skips_the_decode(
         assert cold < wgm < head.index(decoded + ":")
 
 
+# ---------------------------------------------------------------------------
+# The NGLL decode leaf and the issue from the record.
+
+def _ngll(asm):
+    return _region(asm, "label_LoopEndL:", "label_toPGR1:")
+
+
 @pytest.mark.parametrize("kind", sorted(_KINDS))
-def test_pap_writes_every_record_field_and_the_store_path_keeps_it(
+def test_ngll_leaf_writes_the_record_and_is_pure(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, emitted, kind):
     asm = _emit(emitted, gfx1250_iim, assembler, capsys, kind, PrefetchAcrossPersistent=1, **_KINDS[kind])
+    ngll = _lines(_ngll(asm))
     records = _record_regs(asm)
+    written = {m.group(1) for l in ngll for m in [re.match(r"\S+ s\[sgpr(PapNext\w+)\]", l)] if m}
+    assert written == set(records)
+    assert "s_or_b32 s[sgprPersistentPrefetchState], s[sgprPersistentPrefetchState], 4" in ngll
+    assert not [l for l in ngll if l.startswith(("s_cbranch", "s_branch")) or " exec" in l.split(",")[0]]
+    # It shares the NGLL's basic block with the WMMAs, so the scheduler may move
+    # it among them (this tile's NGLL is too short to cover it; the census measures
+    # placement on the shipped kernels).
+    raw = [l for l in _ngll(asm).splitlines() if l.split("//", 1)[0].strip()]
+    wmma = [i for i, l in enumerate(raw) if l.startswith("v_wmma")]
+    first = min(i for i, l in enumerate(raw) if "WGM < 0" in l or "1/(nWG0*nWG1)" in l)
+    assert wmma and first < wmma[-1]
+
+
+@pytest.mark.parametrize("kind", sorted(_KINDS))
+def test_issue_reads_the_record_not_the_current_tile(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, emitted, kind):
+    asm = _emit(emitted, gfx1250_iim, assembler, capsys, kind, PrefetchAcrossPersistent=1, **_KINDS[kind])
     pap = _region(asm, "label_toPGR1:", "label_PersistentSkipPrefetch:")
-    written = {re.match(r"\S+ s\[sgpr(PapNext\w+)\]", l).group(1)
-               for l in _lines(pap) if re.match(r"\S+ s\[sgpr(PapNext\w+)\]", l)}
-    assert records and written == set(records)
+    lines = _lines(pap)
+    assert not [l for l in lines if re.search(r"s\[sgpr(WorkGroup[012]|StreamKLocal\w+)\]", l)]
+    assert "checkpoint" not in pap and "restore current" not in pap
+    assert not [l for l in lines if re.match(r"\S+ s\[sgpr(LoopCounterL|OrigLoopCounter)\]", l)]
+    assert "Next assignment data already issued?" not in pap
+    # The NGLL bypass decodes here, into the record, before the ready label.
+    ready = pap.index("label_PapRecordReady:")
+    assert "s_bitcmp1_b32 s[sgprPersistentPrefetchState], 2" in pap[:ready]
+    records = _record_regs(asm)
+    serial = {m.group(1) for l in _lines(pap[:ready]) for m in [re.match(r"\S+ s\[sgpr(PapNext\w+)\]", l)] if m}
+    assert records and serial == set(records)
     # Released nowhere: the record crosses the store path to the next head.
-    for reg in records:
-        assert not re.search(r"\.set sgpr%s, UNDEF" % reg, asm)
+    assert not [reg for reg in records if re.search(r"\.set sgpr%s, UNDEF" % reg, asm)]
+    assert pap.index("tensor_load_to_lds") > ready
 
 
 def test_record_that_overflows_the_sgprs_falls_back_to_no_record(monkeypatch, tmp_path):
@@ -165,3 +198,184 @@ def test_record_that_overflows_the_sgprs_falls_back_to_no_record(monkeypatch, tm
     assert "PapNext" not in fallback
     monkeypatch.setattr(PersistentKernelState, "papRecordPossible", lambda self, kernel: False)
     assert emit() == fallback, "the fallback differs from the kernel generated without a record"
+
+
+@pytest.mark.parametrize("kind", sorted(_KINDS))
+def test_borrowing_issue_writes_every_record_field(_gp_gfx1250, gfx1250_iim, assembler, capsys, emitted, kind):
+    """PGR1 has no NGLL to decode in: the issue borrows the tile identity and swaps the
+    next tile into the record as it restores the current one."""
+    asm = _emit(emitted, gfx1250_iim, assembler, capsys, "pgr1-" + kind, PrefetchAcrossPersistent=1,
+                PrefetchGlobalRead=1, **_KINDS[kind])
+    pap = asm[:asm.index("label_PersistentSkipPrefetch:")]
+    written = re.findall(r"^\S+ s\[sgpr(PapNext\w+)\],[^\n]*// PAP record: next ", pap, re.M)
+    assert written and sorted(written) == _record_regs(asm)
+
+
+class _LeafWriter(PersistentKernelState):
+    """Enough writer for papDecodeLeaf: pools, scratch and the StreamK constants in SGPRs."""
+
+    def __init__(self, kernel):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from rocisa.enum import RegisterType
+        from rocisa.register import RegisterPool
+        self.states = SimpleNamespace(kernel=kernel)
+        self.db = {"AssertOnSgprOverflow": False}
+        self.papRecordDisabled = False
+        self.vgprPool = RegisterPool(0, RegisterType.Vgpr, defaultPreventOverflow=False)
+        self.sgprPool = RegisterPool(0, RegisterType.Sgpr, defaultPreventOverflow=False)
+        self.sgprPool.add(60, 40, "test")
+
+        @contextmanager
+        def alloc(size, alignment=1, tag=""):
+            idx = self.sgprPool.checkOutAligned(size, alignment or 1, tag)
+            try:
+                yield SimpleNamespace(idx=idx, size=size)
+            finally:
+                self.sgprPool.checkIn(idx)
+        self.allocTmpSgpr = alloc
+
+    def isPrefetchAcrossPersistentEnabled(self, kernel):
+        return True
+
+    def isPersistentConstantsToVgprEnabled(self, kernel, name=None):
+        return False
+
+    def acquirePersistentConstSgpr(self, kernel, name):
+        return name
+
+    def releasePersistentConstSgpr(self, name):
+        pass
+
+
+@pytest.mark.parametrize("change,reason", [
+    (dict(PrefetchGlobalRead=1), "no no-global-load loop"),
+    (dict(ClusterDim=[2, 1]), "cluster"),
+    (dict(SpaceFillingAlgo=[1]), "space-filling"),
+    (dict(enableTDMA=False, enableTDMB=False), "buffer-load"),
+    (dict(WorkAssignment="DynamicWorkQueue"), "no next-tile record"),
+])
+def test_ngll_decode_reasons(monkeypatch, change, reason):
+    processing, strategy = DataParallel(), "DataParallel"
+    base = dict(PrefetchAcrossPersistent=1, SpaceFillingAlgo=[], ClusterDim=[1, 1], WorkAssignment="StaticGrid",
+                TileProcessingStrategy=strategy, PrefetchGlobalRead=2, SuppressNoLoadLoop=0,
+                enableTDMA=True, enableTDMB=True,
+                NoTailLoop=0, TDMFuse=1, WorkGroupMapping=0, ClusterBarrier=True, Multicast=0)
+    monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: processing)
+    writer = _RecordWriter(processing)
+    assert writer.papNgllDecodeUnsupportedReason(base) is None
+    got = writer.papNgllDecodeUnsupportedReason(dict(base, **change))
+    assert got and reason in got, got
+
+
+def test_a_leaf_that_does_not_fit_falls_back_to_the_serial_decode(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """MX f8f4 DataParallel on two waves with TDMFuse 2 has no SGPRs to spare in its NGLL."""
+    from test_PrefetchAcrossPersistent import _MI_W2
+    sol, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1, TDMFuse=2, mi=_MI_W2)
+    out = capsys.readouterr().out
+    assert asm, "rejected or not emitted: %r" % out
+    assert "overflowed" not in out
+    assert "PAP record holds the next tile" not in asm
+    pap = _region(asm, "label_toPGR1:", "label_PersistentSkipPrefetch:")
+    assert "NGLL decoded the next tile?" not in pap and "label_PapRecordReady" not in pap
+    written = {m.group(1) for l in _lines(pap) for m in [re.match(r"\S+ s\[sgpr(PapNext\w+)\]", l)] if m}
+    assert written == set(_record_regs(asm)) and written
+
+
+class _ParkedLeafWriter(StreamKKernelState, _LeafWriter):
+    """The leaf writer with StreamK's constants parked in VGPRs, as on gfx1250: each one
+    is read back into a fresh SGPR (StreamKKernelState.acquirePersistentConstSgpr)."""
+
+    def __init__(self, kernel, maxSgpr):
+        super().__init__(kernel)
+        self.states.regCaps = {"MaxSgpr": maxSgpr, "MaxVgpr": 256}
+        self.states.persistentConstVgprs = collections.defaultdict(
+            int, MagicNumberItersPerTile=10, MagicShiftItersPerTile=11)
+
+    def isPersistentConstantsToVgprEnabled(self, kernel, name=None):
+        return True
+
+    def setOverflowedResources(self, kernel, code):
+        self.states.overflowedResources = code
+        raise RuntimeError("kernel rejected: overflowedResources %d" % code)
+
+
+_SK_LEAF_KERNEL = dict(PrefetchAcrossPersistent=1, SpaceFillingAlgo=[], ClusterDim=[1, 1],
+                       enableTDMA=True, enableTDMB=True, ISA=(12, 5, 0),
+                       WorkAssignment="StaticGrid", TileProcessingStrategy="StreamK",
+                       WorkGroupMappingXCC=-1, WavefrontSize=32)
+
+
+def test_a_leaf_whose_constant_readback_passes_max_sgpr_falls_back(monkeypatch):
+    """The StreamK decode reads its parked constants back into fresh SGPRs. One past MaxSgpr
+    drops the leaf (the issue decodes serially), not the kernel."""
+    kernel = _SK_LEAF_KERNEL
+    monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: StreamKTwoTileDPFirst())
+    assert _ParkedLeafWriter(kernel, maxSgpr=256).papDecodeLeafIfItFits(kernel) is not None
+    # Every SGPR the pool hands out is past MaxSgpr: the first readback overflows.
+    tight = _ParkedLeafWriter(kernel, maxSgpr=60)
+    size = tight.sgprPool.size()
+    assert tight.papDecodeLeafIfItFits(kernel) is None
+    assert tight.sgprPool.size() == size and not hasattr(tight.states, "overflowedResources")
+
+
+def test_a_leaf_that_grows_the_vgprs_past_max_vgpr_falls_back(monkeypatch):
+    """The leaf's reciprocals take VGPRs. Growing the pool past MaxVgpr drops the leaf, not
+    the kernel; a pool already past it (a proposal allocation settles) fails only by growing."""
+    kernel = _SK_LEAF_KERNEL
+    monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: StreamKTwoTileDPFirst())
+    tight = _ParkedLeafWriter(kernel, maxSgpr=256)
+    tight.states.regCaps["MaxVgpr"] = 0
+    assert tight.papDecodeLeafIfItFits(kernel) is None
+    assert tight.vgprPool.size() == 0 and not hasattr(tight.states, "overflowedResources")
+    over = _ParkedLeafWriter(kernel, maxSgpr=256)
+    over.states.regCaps["MaxVgpr"] = 0
+    over.vgprPool.add(0, 8, "already past MaxVgpr")
+    assert over.papDecodeLeafIfItFits(kernel) is not None and over.vgprPool.size() == 8
+
+
+class _TmpOverflowLeafWriter(_ParkedLeafWriter):
+    """The leaf writer with the kernel writer's own scratch allocator and its overflow report."""
+
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly as _KWA
+    allocTmpSgpr = _KWA.allocTmpSgpr
+    _reportTmpSgprOverflow = _KWA._reportTmpSgprOverflow
+
+    def __init__(self, kernel, maxSgpr):
+        super().__init__(kernel, maxSgpr)
+        del self.allocTmpSgpr
+
+    def isPersistentConstantsToVgprEnabled(self, kernel, name=None):
+        return False
+
+    def stopOnOverflowedResources(self, kernel, mkb=None, afterAllocation=False):
+        if getattr(self.states, "overflowedResources", 0):
+            raise RuntimeError("kernel rejected: overflowedResources %d" % self.states.overflowedResources)
+
+
+def test_a_leaf_whose_scratch_overflows_falls_back_under_assert_on_sgpr_overflow(monkeypatch):
+    """AssertOnSgprOverflow raises from the scratch allocator; inside the trial the leaf is
+    dropped instead, the pools are restored and the setting is kept."""
+    kernel = _SK_LEAF_KERNEL
+    monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: StreamKTwoTileDPFirst())
+    assert _TmpOverflowLeafWriter(kernel, maxSgpr=256).papDecodeLeafIfItFits(kernel) is not None
+    tight = _TmpOverflowLeafWriter(kernel, maxSgpr=60)
+    tight.db["AssertOnSgprOverflow"] = True
+    sizes = (tight.sgprPool.size(), tight.vgprPool.size())
+    assert tight.papDecodeLeafIfItFits(kernel) is None
+    assert (tight.sgprPool.size(), tight.vgprPool.size()) == sizes
+    assert tight.db["AssertOnSgprOverflow"] and not hasattr(tight.states, "overflowedResources")
+
+
+def test_serial_streamk_decode_reads_the_parked_magic_number_and_shift_apart(monkeypatch):
+    """skTileIndex reads a parked magic shift back into its fourth temp, so the serial decode
+    reserves four: with three, the pool hands that register out again for the magic number."""
+    import tensilelite.Components.WorkGroupMappingAlgos as wgm
+    from rocisa.code import Module
+    kernel = _SK_LEAF_KERNEL
+    monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: StreamKTwoTileDPFirst())
+    monkeypatch.setattr(wgm, "DefaultWGM", lambda *args, **kwargs: Module("DefaultWGM"))
+    lines = _lines(str(_ParkedLeafWriter(kernel, maxSgpr=256).papDecodeSerial(kernel)))
+    reads = dict(reversed(re.match(r"v_readfirstlane_b32 (\S+), (v\d+)$", l).groups())
+                 for l in lines if l.startswith("v_readfirstlane_b32") and l.endswith(("v10", "v11")))
+    assert set(reads) == {"v10", "v11"} and reads["v10"] != reads["v11"], reads

@@ -511,7 +511,7 @@ class Stub:
                      "tdmPairOnEveryWave", "removeStaggerCopies", "tdmHalfPlrReenableSgprs",
                      "removeStaggerIncs", "graIncrementMask", "releaseGlobalReadIncsSgprsAfterTdmWaveSep",
                      "hplrMasksLoopIncrement", "hplrLastIterCompare",
-                     "_emitTdmWaveSetSkipSCC"):
+                     "_emitTdmWaveSetSkipSCC", "tileReg"):
             fn = getattr(KernelWriterAssembly, name, None)
             if fn is not None:
                 setattr(self, name, fn.__get__(self, Stub))
@@ -2642,7 +2642,7 @@ class _TmpSgprs:
 
 def _kOffsetText(writerClass, state, tcA, tcB):
     """tdmApplyTileKOffsetWaveSeparated's emission on a writer stub; None is an absent scale."""
-    writer = Stub(allocTmpSgpr=_TmpSgprs)
+    writer = Stub(allocTmpSgpr=_TmpSgprs, states=types.SimpleNamespace(tileRegOverride={}))
     for name in ("tdmApplyTileKOffsetWaveSeparated", "_tdmPairedParityOrder"):
         setattr(writer, name, getattr(writerClass, name).__get__(writer, Stub))
     tP = lambda tc: None if tc is None else {"tensorChar": tc}
