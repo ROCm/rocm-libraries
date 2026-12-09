@@ -10,6 +10,7 @@
   ],
   "features_hash": "sha256:59b371fae0fa0bbd",
   "trained_against": {
+    "feature_semantics_revision": 2,
     "ued": {
       "id": "13ab344f-4818-4772-bb8e-8e1441fec82c",
       "revision": "1.0"
