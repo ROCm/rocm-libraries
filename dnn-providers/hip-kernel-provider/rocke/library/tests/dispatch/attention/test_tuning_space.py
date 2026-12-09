@@ -1519,6 +1519,39 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                 self.assertEqual("scalar_dma_offset" in axes, want_dma)
                 self.assertEqual("scalar_mask_key" in axes, want_mask)
 
+    def test_dispatch_attention_pinned_tuning_id_resolves_scalar_knobs(self):
+        req = _dense_request()
+        for algorithm, spec_id in (
+            (DENSE_GRID_ALGORITHM, "gfx950_dense_grid"),
+            (DENSE_PERSIST_ALGORITHM, "gfx950_dense_persist"),
+        ):
+            base_res = dispatch_attention(
+                replace(req, algorithm=algorithm, spec_id=spec_id)
+            )
+            base_ks = base_res.spec.kernel_spec
+            self.assertIsInstance(base_ks, Gfx950AttentionDenseSpec)
+            self.assertFalse(base_ks.scalar_dma_offset)
+            self.assertFalse(base_ks.scalar_mask_key)
+            for knobs, use_tuning_knobs in (
+                ({"scalar_dma_offset": True}, False),
+                ({"scalar_mask_key": True}, False),
+                ({"scalar_dma_offset": True, "scalar_mask_key": True}, True),
+            ):
+                with self.subTest(spec_id=spec_id, **knobs):
+                    expected_tuning = tuning_spec_with_knobs(req, spec_id, knobs)
+                    expected_ks = replace(base_ks, **knobs)
+                    pin_kw = {"tuning_id": expected_tuning.tuning_id}
+                    if use_tuning_knobs:
+                        pin_kw["tuning_knobs"] = expected_tuning.knobs
+                    dispatched = dispatch_attention(
+                        replace(req, algorithm=algorithm, spec_id=spec_id, **pin_kw)
+                    )
+                    self.assertEqual(dispatched.spec, expected_tuning)
+                    self.assertEqual(dispatched.spec.kernel_spec, expected_ks)
+                    self.assertNotEqual(
+                        dispatched.spec.kernel_name(), base_res.spec.kernel_name()
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

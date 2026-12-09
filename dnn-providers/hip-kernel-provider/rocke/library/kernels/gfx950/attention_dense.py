@@ -424,6 +424,23 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 raise ValueError(
                     "wide_lds_dma requires K/V slab padding of 8/32 elements"
                 )
+        if self.scalar_dma_offset:
+            if self.paged:
+                raise ValueError(
+                    "scalar_dma_offset is not supported with paged=True: "
+                    "paged K/V uses per-page indirect block offsets instead of "
+                    "a contiguous wave-rebased buffer descriptor"
+                )
+            if self.wide_lds_dma:
+                raise ValueError(
+                    "scalar_dma_offset is not supported with wide_lds_dma=True: "
+                    "wide LDS DMA uses its own 16-byte contiguous loader"
+                )
+            if self.kv_storage_dtype == "fp8e4m3":
+                raise ValueError(
+                    "scalar_dma_offset is not supported with kv_storage_dtype='fp8e4m3': "
+                    "fp8 KV uses the sync-dequant loader instead of async DMA"
+                )
 
     def _validate_codegen_knobs(self) -> None:
         if self.lds_k_row_pad < 0 or self.lds_k_row_pad % 8 != 0:
@@ -922,8 +939,8 @@ def build_attention_dense(
     PV_FENCE_MASK = int(spec.pv_sched_fence_mask)
     PV_PRIORITY = int(spec.pv_priority)
     IGLP = spec.resolved_iglp_mode()
-    SCALAR_DMA_OFFSET = bool(spec.scalar_dma_offset)
-    SCALAR_MASK_KEY = bool(spec.scalar_mask_key)
+    SCALAR_DMA_OFFSET = spec.scalar_dma_offset
+    SCALAR_MASK_KEY = spec.scalar_mask_key
     gqa = Hq // Hkv
     stride_q_tok = Hq * D
     stride_k_tok = Hkv * D
@@ -1295,7 +1312,7 @@ def build_attention_dense(
                 spec.block_size,
             )
         if ROWS_PER_INSTR == 1:
-            if SCALAR_DMA_OFFSET and not spec.paged:
+            if SCALAR_DMA_OFFSET:
                 _wave_s = b.to_sgpr_u32(wave)
                 voff_bytes = b.mul(b.mul(lane, b.const_i32(2)), b.const_i32(2))
                 wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
@@ -1343,7 +1360,7 @@ def build_attention_dense(
             sub_row = b.div(lane, b.const_i32(lanes_per_row))
             col = b.mul(b.mod(lane, b.const_i32(lanes_per_row)), b.const_i32(2))
             groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
-            if SCALAR_DMA_OFFSET and not spec.paged:
+            if SCALAR_DMA_OFFSET:
                 _wave_s = b.to_sgpr_u32(wave)
                 voff_bytes = b.mul(
                     b.add(b.mul(sub_row, _stride_k()), col), b.const_i32(2)
@@ -2169,8 +2186,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     PV_FENCE_MASK = int(spec.pv_sched_fence_mask)
     PV_PRIORITY = int(spec.pv_priority)
     IGLP = spec.resolved_iglp_mode()
-    SCALAR_DMA_OFFSET = bool(spec.scalar_dma_offset)
-    SCALAR_MASK_KEY = bool(spec.scalar_mask_key)
+    SCALAR_DMA_OFFSET = spec.scalar_dma_offset
+    SCALAR_MASK_KEY = spec.scalar_mask_key
     LAZY_THRESHOLD = float(spec.lazy_rescale_threshold)
     gqa = Hq // Hkv
     stride_q_tok = Hq * D

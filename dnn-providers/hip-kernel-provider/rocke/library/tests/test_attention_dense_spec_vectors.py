@@ -1258,6 +1258,16 @@ def _gfx950_cases():
         "scalar_mask_key": (True,),
     }.items():
         cases.extend({key: v} for v in values)
+    cases += [
+        dict(scalar_dma_offset=True, paged=True, block_size=16, num_kv_blocks=64),
+        dict(
+            scalar_dma_offset=True,
+            persistent=True,
+            num_persistent=16,
+            wide_lds_dma=True,
+        ),
+        dict(scalar_dma_offset=True, kv_storage_dtype="fp8e4m3"),
+    ]
     for dtype in ("bf16", "fp16"):
         for d in (64, 128):
             for bm in (128, 256):

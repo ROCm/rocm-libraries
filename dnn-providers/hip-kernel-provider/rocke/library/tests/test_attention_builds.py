@@ -3856,16 +3856,21 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                     )
                     self.assertIn("getelementptr i8, ptr addrspace(1)", on_ir)
 
-        # Paged K/V stays on the voffset path even when scalar_dma_offset=True.
-        paged_base = dict(self._GRID, paged=True, block_size=16, num_kv_blocks=64)
-        paged_off = self._spec(paged_base)
-        paged_on = self._spec(paged_base, scalar_dma_offset=True)
-        self.assertEqual(
-            self._lower(paged_on).replace(
-                paged_on.kernel_name(), paged_off.kernel_name()
+        # Incompatible loaders must be rejected at spec construction rather than
+        # silently ignored.
+        incompatible = (
+            (
+                "paged",
+                dict(self._GRID, paged=True, block_size=16, num_kv_blocks=64),
+                "paged=True",
             ),
-            self._lower(paged_off),
+            ("wide_lds_dma", self._WIDE, "wide_lds_dma=True"),
+            ("fp8e4m3", dict(self._GRID, kv_storage_dtype="fp8e4m3"), "fp8e4m3"),
         )
+        for label, base, needle in incompatible:
+            with self.subTest(incompatible=label):
+                with self.assertRaisesRegex(ValueError, needle):
+                    self._spec(base, scalar_dma_offset=True)
 
     def test_scalar_mask_key_covers_causal_window_and_ragged_kbound(self):
         from rocke.core.verify import verify

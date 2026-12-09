@@ -181,7 +181,7 @@ void Grid::load_tile(V buf_val, V tile_idx)
             sub_row = DENSE_OP(div, lane, c(D / 2));
             packed_col = DENSE_OP(mul, DENSE_OP(mod, lane, c(D / 2)), c(2));
         }
-        if(spec.scalar_dma_offset && !spec.base.paged)
+        if(spec.scalar_dma_offset)
         {
             V wave_s = DENSE_OP(to_sgpr_u32, wave);
             if(!packed)

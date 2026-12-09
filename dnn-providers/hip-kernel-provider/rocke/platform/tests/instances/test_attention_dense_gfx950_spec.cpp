@@ -407,6 +407,50 @@ void check_vectors(const char* text)
         }
     rocke_arena_destroy(&arena);
 }
+void check_scalar_dma_offset_rejections()
+{
+    auto make_base = []() {
+        Spec s = rocke_gfx950_attention_dense_spec_default();
+        s.base.batch = 1;
+        s.base.seqlen_q = 512;
+        s.base.seqlen_kv = 512;
+        s.base.num_query_heads = 8;
+        s.base.num_kv_heads = 2;
+        s.base.head_size = 128;
+        s.scalar_dma_offset = true;
+        return s;
+    };
+    auto expect_reject = [](const char* label, const Spec& s, const char* expected_needle) {
+        where = std::string("scalar_dma_offset reject: ") + label;
+        char reason[512] = {};
+        CHECK(!rocke_gfx950_attention_dense_spec_validate(&s, reason, sizeof(reason)));
+        CHECK(std::strstr(reason, "scalar_dma_offset") != nullptr);
+        CHECK(std::strstr(reason, expected_needle) != nullptr);
+        char support_reason[512] = {};
+        CHECK(!rocke_gfx950_supports_attention_dense(
+            &s, "gfx950", support_reason, sizeof(support_reason)));
+    };
+
+    {
+        Spec s = make_base();
+        s.base.paged = true;
+        s.base.block_size = 16;
+        s.base.num_kv_blocks = 64;
+        expect_reject("paged", s, "paged=True");
+    }
+    {
+        Spec s = make_base();
+        s.base.persistent = true;
+        s.base.num_persistent = 16;
+        s.wide_lds_dma = true;
+        expect_reject("wide_lds_dma", s, "wide_lds_dma=True");
+    }
+    {
+        Spec s = make_base();
+        s.kv_storage_dtype = "fp8e4m3";
+        expect_reject("fp8e4m3", s, "fp8e4m3");
+    }
+}
 } // namespace
 int main(int argc, char** argv)
 {
@@ -427,6 +471,8 @@ int main(int argc, char** argv)
         return 2;
     }
     check_vectors(input.empty() ? vectors : input.c_str());
+    if(input.empty())
+        check_scalar_dma_offset_rejections();
     if(failures)
     {
         std::fprintf(stderr, "gfx950 spec: %d failures\n", failures);

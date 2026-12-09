@@ -189,6 +189,25 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
         if(b.lds_k_group_pad != 8 || s->lds_k_row_pad != 8 || s->lds_v_row_pad != 32)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires K/V slab padding of 8/32 elements");
     }
+    if(s->scalar_dma_offset)
+    {
+        if(b.paged)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "scalar_dma_offset is not supported with paged=True: "
+                            "paged K/V uses per-page indirect block offsets instead of "
+                            "a contiguous wave-rebased buffer descriptor");
+        if(s->wide_lds_dma)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "scalar_dma_offset is not supported with wide_lds_dma=True: "
+                            "wide LDS DMA uses its own 16-byte contiguous loader");
+        if(fp8_kv(*s))
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "scalar_dma_offset is not supported with kv_storage_dtype='fp8e4m3': "
+                            "fp8 KV uses the sync-dequant loader instead of async DMA");
+    }
     clear_reason(reason, cap);
     return true;
 }
