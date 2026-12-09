@@ -76,6 +76,7 @@ namespace
         template <uint32_t BLOCKSIZE, bool CONJ>
         ROCSPARSE_KERNEL(BLOCKSIZE)
         void kernel_inverse_diagonal(J m,
+                                     const I* __restrict__ ptr,
                                      const J* __restrict__ ind,
                                      const T* __restrict__ val,
                                      rocsparse_index_base base,
@@ -88,9 +89,10 @@ namespace
             for(J tid = rocsparse::csritsv_grid_index<BLOCKSIZE>(); tid < m;
                 tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
             {
+                // The candidate must lie in row tid: an empty row would borrow from its neighbor.
                 const I k = ptr_diag[tid] - ptr_diag_base + ptr_shift;
-                const J j = ind[k] - base;
-                if(j == tid)
+                const bool in_row = (k >= ptr[tid] - base) && (k < ptr[tid + 1] - base);
+                if(in_row && ((ind[k] - base) == tid))
                 {
                     const T local_val = (!CONJ) ? val[k] : rocsparse::conj(val[k]);
                     if(local_val != static_cast<T>(0))
@@ -115,6 +117,7 @@ namespace
                                           rocsparse_operation trans,
                                           J                   m,
                                           I                   nnz,
+                                          const I* __restrict__ csr_ptr,
                                           const J* __restrict__ csr_ind,
                                           const T* __restrict__ csr_val,
                                           rocsparse_index_base csr_base,
@@ -143,6 +146,7 @@ namespace
                                                    0,
                                                    handle->stream,
                                                    m,
+                                                   csr_ptr,
                                                    csr_ind,
                                                    csr_val,
                                                    csr_base,
@@ -161,6 +165,7 @@ namespace
                                                    0,
                                                    handle->stream,
                                                    m,
+                                                   csr_ptr,
                                                    csr_ind,
                                                    csr_val,
                                                    csr_base,
@@ -419,21 +424,20 @@ rocsparse_status rocsparse::csritsv_solve_ex_template(rocsparse_handle handle,
         //
         // Compute the inverse of the diagonal.
         //
-        RETURN_IF_ROCSPARSE_ERROR(
-            (calculator_inverse_diagonal_t<T, I, J>::calculate)(handle,
-                                                                trans,
-                                                                m,
-                                                                nnz,
-                                                                csr_col_ind,
-                                                                csr_val,
-                                                                descr->base,
-                                                                invdiag,
-                                                                ptr_diag,
-                                                                ptr_diag_shift,
-                                                                descr->base,
-                                                                reinterpret_cast<J*>(
-                                                                    info->csritsv_info
-                                                                        ->get_position())));
+        RETURN_IF_ROCSPARSE_ERROR((calculator_inverse_diagonal_t<T, I, J>::calculate)(
+            handle,
+            trans,
+            m,
+            nnz,
+            csr_row_ptr,
+            csr_col_ind,
+            csr_val,
+            descr->base,
+            invdiag,
+            ptr_diag,
+            ptr_diag_shift,
+            descr->base,
+            reinterpret_cast<J*>(info->csritsv_info->get_position())));
 
         int64_t zero_pivot;
         auto    csritsv_info = info->csritsv_info;
