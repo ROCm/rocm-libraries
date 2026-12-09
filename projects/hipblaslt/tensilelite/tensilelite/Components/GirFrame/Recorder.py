@@ -99,11 +99,13 @@ OTHER = "other"    # an LDS instruction StinkyTofu realizes no access for: tenso
 
 class ActionRecord(NamedTuple):
     """What the recorder notes about one action, by its provisional id: the stream an access
-    belongs to and whether its storage rotates, or the stream and operands a swap moves."""
+    belongs to, the kind of storage it touches and whether that rotates, or the stream and
+    operands a swap moves."""
     kind: str
     stream: str = ""
     rotating: bool = False
     members: tuple = ()
+    storage: str = ""
 
 
 class Stamp(NamedTuple):
@@ -518,7 +520,8 @@ class GirFrameRecorder:
                           "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
                           "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
                          for member in members for token in tokens)
-        action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating))
+        action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating,
+                                              storage=storage.kind))
         return Stamp(action, "Tensor" if role == FILL else "Ds", accesses)
 
     def _otherStamp(self):
