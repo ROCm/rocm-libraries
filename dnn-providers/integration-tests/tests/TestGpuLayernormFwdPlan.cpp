@@ -263,6 +263,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsNotApplicableForRuntimePassByValueStatist
     constexpr int64_t EPSILON_UID = 14;
     constexpr int64_t MEAN_UID = 15;
     constexpr int64_t INV_VARIANCE_UID = 16;
+    const double epsilon = LAYERNORM_DEFAULT_EPSILON;
 
     const auto graphBuilder = createLayernormFwdGraph(X_UID,
                                                       Y_UID,
@@ -273,7 +274,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsNotApplicableForRuntimePassByValueStatist
                                                       INV_VARIANCE_UID,
                                                       {2, 3, 4, 5},
                                                       TensorLayout::NCHW,
-                                                      LAYERNORM_DEFAULT_EPSILON,
+                                                      epsilon,
                                                       2,
                                                       DataType::FLOAT,
                                                       DataType::FLOAT,
