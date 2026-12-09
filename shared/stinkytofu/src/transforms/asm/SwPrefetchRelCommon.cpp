@@ -43,6 +43,43 @@ bool needsSwPrefetchXcntWait(BasicBlock& bb, IRList::iterator insertBefore, bool
     return gfx1250::smemReplayGroupOpenBefore(bb, insertBefore);
 }
 
+/// Gfx1250XnackHazardPass runs before this pass and leaves an `s_set_vgpr_msb` that follows
+/// an open replay group undrained only when a memory instruction comes right after it. A
+/// prefetch between the two would make that setter run before the group drains, so place
+/// it in front of the setter instead: "mem; prefetch; setter; mem". The prefetch then joins
+/// or ends the group as anywhere else, and the setter no longer follows open memory. Only
+/// nodes the hazard pass also treats as adjacency-preserving (`gfx1250::isZeroByteNonLabel`)
+/// may sit between the setter and \p insertBefore, so the move shifts no label and keeps
+/// the byte walk exact.
+IRList::iterator swPrefetchInsertPoint(IRList::iterator insertBefore, bool emitXnackWait) {
+    if (!emitXnackWait) return insertBefore;
+    auto realInst = [](IRBase* node) -> StinkyInstruction* {
+        if (node == nullptr || node->getType() != IRBase::IRType::StinkyTofu) return nullptr;
+        return cast<StinkyInstruction>(node);
+    };
+    auto isReplayMemory = [](const StinkyInstruction& inst) {
+        const auto kind = gfx1250::getReplayGroupKind(inst, gfx1250::ReplayMode::SingleGroup);
+        return !gfx1250::isScalarPrefetch(inst) &&
+               (kind == gfx1250::ReplayGroupKind::VMEM || kind == gfx1250::ReplayGroupKind::SMEM);
+    };
+    StinkyInstruction* anchor = realInst(insertBefore.getNodePtr());
+    if (anchor == nullptr ||
+        gfx1250::getReplayGroupKind(*anchor, gfx1250::ReplayMode::SingleGroup) ==
+            gfx1250::ReplayGroupKind::None)
+        return insertBefore;
+    IRBase* node = insertBefore.getNodePtr()->getPrev();
+    while (node != nullptr && gfx1250::isZeroByteNonLabel(*node)) node = node->getPrev();
+    StinkyInstruction* setter = realInst(node);
+    if (setter == nullptr || setter->getUnifiedOpcode() != GFX::s_set_vgpr_msb) return insertBefore;
+    // The hazard pass ignores pseudos and directives when it tracks the open group.
+    for (IRBase* prev = node->getPrev(); prev != nullptr; prev = prev->getPrev()) {
+        StinkyInstruction* p = realInst(prev);
+        if (p == nullptr || isPseudoInst(p)) continue;
+        return isReplayMemory(*p) ? IRList::iterator(node) : insertBefore;
+    }
+    return insertBefore;
+}
+
 /// **PC-rel chain after `s_getpc_b64`.**  The instruction records the address
 /// of the *next* in-stream instruction in an SGPR pair.  Downstream scalars
 /// (often `s_add_i32` / `s_add_u32` / `s_addc_u32` with label relocations)
@@ -113,9 +150,13 @@ int64_t insertSwPrefetchInstPcRelBefore(
     BasicBlock& bb, IRList::iterator anchorIt, GfxArchID archId, AsmIRBuilder& builder,
     std::unordered_map<std::string, int64_t>* labelOff, int64_t blockGlobalByteOffset,
     int64_t blockLocalByteOffsetWherePrefetchStarts, int64_t& walkTotalBytes,
-    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXcntWait) {
+    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait) {
     const HwInstDesc* pfMc = getMCIDByUOp(GFX::s_prefetch_inst_pc_rel, archId);
     if (pfMc == nullptr) return 0;
+    // The prefetch and its wait carry no literal, so moving them over the 4-byte setter
+    // leaves every size and every later offset unchanged.
+    anchorIt = swPrefetchInsertPoint(anchorIt, emitXnackWait);
+    const bool emitXcntWait = needsSwPrefetchXcntWait(bb, anchorIt, emitXnackWait);
 
     // XNACK safety: emit a wait only when an SMEM replay group reaches the insertion site.
     // Its bytes must join the walk so downstream placement and PC-relative offsets stay aligned.
@@ -156,10 +197,9 @@ void insertPrefetchBeforeGetpcAndRewalkWindow(
     int64_t& totalBytes, std::ostream* dbgOut, const char* debugPassTag,
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait) {
     int64_t dummyWalk = 0;
-    const bool emitXcntWait = needsSwPrefetchXcntWait(bb, anchorIt, emitXnackWait);
     const int64_t d = insertSwPrefetchInstPcRelBefore(bb, anchorIt, archId, builder, &labelOff,
                                                       blockGlobalByteOffset, nextPrefetchLocal,
-                                                      dummyWalk, asmSetSymbols, emitXcntWait);
+                                                      dummyWalk, asmSetSymbols, emitXnackWait);
     nextPrefetchLocal += d;
     // Block-local offset at start of s_getpc_b64 after stacked prefetches.
     totalBytes = nextPrefetchLocal;
@@ -569,11 +609,9 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
                                 insertDbgOut, debugPassTag, asmSetSymbols, emitXnackWait);
                             redirectRewalkAbsorbedCurrentInstSizes = true;
                         } else {
-                            const bool emitXcntWait =
-                                needsSwPrefetchXcntWait(bb, it, emitXnackWait);
                             (void)insertSwPrefetchInstPcRelBefore(
                                 bb, it, archId, *builder, &labelOff, blockGlobalByteOffset,
-                                walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXcntWait);
+                                walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXnackWait);
                         }
                         ++result.insertCount;
                     }
@@ -810,11 +848,9 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                                 insertDbgOut, debugPassTag, asmSetSymbols, emitXnackWait);
                             redirectRewalkAbsorbedCurrentInstSizes = true;
                         } else {
-                            const bool emitXcntWait =
-                                needsSwPrefetchXcntWait(bb, it, emitXnackWait);
                             (void)insertSwPrefetchInstPcRelBefore(
                                 bb, it, archId, *builder, &labelOff, blockGlobalByteOffset,
-                                walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXcntWait);
+                                walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXnackWait);
                         }
                         ++result.insertCount;
                     }
@@ -1178,10 +1214,9 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
                     // bb.insertIR(it, lbl);
                     labelOff[name] = globalPcAfter;
                     if (getpcPcRelChainGuardRemaining == 0u) {
-                        const bool emitXcntWait = needsSwPrefetchXcntWait(bb, it, emitXnackWait);
                         (void)insertSwPrefetchInstPcRelBefore(
                             bb, it, archId, builder, &labelOff, blockGlobalByteOffset,
-                            walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXcntWait);
+                            walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXnackWait);
                     } else if (!getpcWindowIters.empty()) {
                         insertPrefetchBeforeGetpcAndRewalkWindow(
                             bb, getpcWindowIters.front(), getpcWindowIters, totalBytesAtGetpcStart,
