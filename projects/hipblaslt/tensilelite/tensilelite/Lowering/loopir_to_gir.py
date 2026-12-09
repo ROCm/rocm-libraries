@@ -1562,7 +1562,7 @@ def lower_to_gir(
     )
 
 
-def gir_text(program) -> str:
+def gir_text(program, contract=True) -> str:
     """Render an already-built GIR Program for diagnostics."""
     if program is None:
         return "# GIR unavailable: this kernel has no GIR program\n"
@@ -1570,7 +1570,7 @@ def gir_text(program) -> str:
         return (
             "# GIR dump (observability; finalized layer-2 program)\n"
             f"# counts = {gir_counts(program)}\n"
-            + render_gir(program)
+            + render_gir(program, contract=contract)
             + "\n"
         )
     except Exception as error:

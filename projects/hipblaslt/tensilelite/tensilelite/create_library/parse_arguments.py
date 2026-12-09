@@ -186,7 +186,8 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         dest="OutputLoopIR",
         action="store_true",
         default=False,
-        help="Also dump the LoopModel theta-IR for each kernel to a sibling ir/ directory",
+        help=("Also dump the LoopModel theta-IR and GIR of each kernel to a sibling ir/ directory, "
+              "and the GIR view of the frame of each kernel the GIR frame recorder describes"),
     )
     scheduleGroup = argParser.add_mutually_exclusive_group()
     scheduleGroup.add_argument(
