@@ -200,9 +200,8 @@ message("-- ${Cyan}     -D CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} [Select RPP buil
 message("-- ${Cyan}     -D CODE_COVERAGE=${CODE_COVERAGE} [Select RPP code coverage instrumentation [options:ON/OFF](default:OFF)]${ColourReset}")
 message("-- ${Cyan}     -D RPP_HIP_FATBIN_LAYOUT=${RPP_HIP_FATBIN_LAYOUT} [Select RPP HIP fat binary section placement [options:ON/OFF](default:ON)]${ColourReset}")
 
-# OpenMP
+# OpenMP (private to rpp; linked per target so consumers and tests do not pick up -fopenmp)
 find_package(OpenMP COMPONENTS CXX REQUIRED)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
 
 # STD Filesystem (private to rpp; not part of the link interface)
 set(RPP_PRIVATE_LINK_LIBS "")
@@ -383,6 +382,8 @@ endif()
 message("-- ${White}${PROJECT_NAME} -- Using Compiler - Path:" ${CMAKE_CXX_COMPILER} "\tVersion:" ${CMAKE_CXX_COMPILER_VERSION} "\tCompiler:" ${CMAKE_CXX_COMPILER_ID}${ColourReset})
 message("-- ${White}${PROJECT_NAME} -- CMAKE_CXX_FLAGS:${CMAKE_CXX_FLAGS}${ColourReset}")
 target_link_libraries(${PROJECT_NAME} PRIVATE OpenMP::OpenMP_CXX)
+# Driver flag on the link too: amdclang then adds an rpath to its libomp directory.
+target_link_options(${PROJECT_NAME} PRIVATE ${OpenMP_CXX_FLAGS})
 target_include_directories(${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${HALF_INCLUDE_DIRS}>)
 
 if(RPP_HIP_HOST_TARGET)
