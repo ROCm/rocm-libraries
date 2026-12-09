@@ -40,8 +40,8 @@ from ..Common import CPUThreadCount, IsaInfo, IsaVersion, ParallelMap2, print1, 
 from ..Common.Architectures import SUPPORTED_ISA
 from ..Common.Capabilities import makeIsaInfoMap
 from ..Common.GlobalParameters import assignGlobalParameters, defaultSolution
-from ..CustomYamlLoader import archMatch, load_logic_gfx_arch
-from ..LibraryIO import readYAML
+from ..CustomYamlLoader import archMatch, load_logic_gfx_arch, load_yaml_stream
+from ..LibraryIO import StrictTypeLoader
 from ..Toolchain.Validators import validateToolchain
 
 from .handle_custom_kernel import handleCustomKernel, hasCustomKernel
@@ -126,7 +126,7 @@ def _runChecks(
 
         # --- Solution level validation ---
         solutions = []
-        data = readYAML(file)
+        data = load_yaml_stream(file, StrictTypeLoader)
         if isinstance(data, dict):
             problemType = data.get("ProblemType")
             all_solutions = data.get("Solutions") or []
