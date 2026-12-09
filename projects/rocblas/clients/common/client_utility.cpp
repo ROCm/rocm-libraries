@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -190,6 +190,31 @@ void print_rocblas_client_commit_hashes()
 
 #undef TOSTR
 #undef TOSTR2
+
+bool rocblas_client_tensile_available()
+{
+#ifdef BUILD_WITH_TENSILE
+#ifndef ROCBLAS_TENSILE_ARCH_SKIPLIST_C_LITERALS
+#define ROCBLAS_TENSILE_ARCH_SKIPLIST_C_LITERALS
+#endif
+    // Same matching as the library: an entry matches when its part before the first ':'
+    // equals the arch's part before the first ':'.
+    static constexpr const char* const skiplist[]
+        = {ROCBLAS_TENSILE_ARCH_SKIPLIST_C_LITERALS nullptr};
+
+    const std::string arch      = rocblas_internal_get_arch_name();
+    const std::string arch_base = arch.substr(0, arch.find(':'));
+    for(const char* const* p = skiplist; *p != nullptr; ++p)
+    {
+        const std::string pat(*p);
+        if(pat.substr(0, pat.find(':')) == arch_base)
+            return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool rocblas_file_exists(const char* path)
 {

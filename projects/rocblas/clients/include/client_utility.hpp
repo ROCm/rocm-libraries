@@ -96,11 +96,8 @@ void print_rocblas_version_string();
 void print_rocblas_client_commit_hashes();
 
 // Whether Tensile can run GEMMs on the current device. False when rocBLAS is built without
-// Tensile or the device's arch is in the library's ROCBLAS_TENSILE_ARCH_SKIPLIST.
-inline bool rocblas_client_tensile_available()
-{
-    return !rocblas_internal_tensile_arch_skipped_for_device();
-}
+// Tensile or the device's arch is in ROCBLAS_TENSILE_ARCH_SKIPLIST.
+bool rocblas_client_tensile_available();
 
 /*!
  * Initialize rocBLAS for the requested number of  HIP devices
