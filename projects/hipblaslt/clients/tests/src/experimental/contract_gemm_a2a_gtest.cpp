@@ -224,15 +224,15 @@ TEST_F(pre_checkin_gemm_a2a_contract_builder, PeerBPtrsAreSizedAndBoundedLikeThe
     EXPECT_EQ(setPeerBPtrs(tooMany), HIPBLAS_STATUS_INVALID_VALUE);
 }
 
-TEST_F(pre_checkin_gemm_a2a_contract_builder, GatherBufferMustBe128ByteAligned)
+TEST_F(pre_checkin_gemm_a2a_contract_builder, StagingBufferMustBe128ByteAligned)
 {
-    EXPECT_EQ(setGatherBuffer(0x1000), HIPBLAS_STATUS_SUCCESS);
-    EXPECT_EQ(setGatherBuffer(0x1080), HIPBLAS_STATUS_SUCCESS);
-    EXPECT_EQ(setGatherBuffer(0x1040), HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_EQ(setStagingBuffer(0x1000), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(setStagingBuffer(0x1080), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(setStagingBuffer(0x1040), HIPBLAS_STATUS_INVALID_VALUE);
 
     void* buffer = reinterpret_cast<void*>(0x1000);
     EXPECT_EQ(hipblasLtExperimentalFusionSetAttribute(
-                  fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER, &buffer, 4),
+                  fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER, &buffer, 4),
               HIPBLAS_STATUS_INVALID_VALUE);
 }
 
@@ -765,7 +765,7 @@ TEST_F(pre_checkin_gemm_a2a_contract_prologue, MissingQueuesReturnNoAlgo)
 {
     registerOneRank();
     ASSERT_EQ(setPeerBPtrs({reinterpret_cast<void*>(0x100000)}), HIPBLAS_STATUS_SUCCESS);
-    ASSERT_EQ(setGatherBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(setStagingBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
     ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
               HIPBLAS_STATUS_SUCCESS);
 
@@ -793,7 +793,7 @@ TEST_F(pre_checkin_gemm_a2a_contract_prologue, RejectsQueuesThatDoNotMatchWorld)
 TEST_F(pre_checkin_gemm_a2a_contract_prologue, RejectsPeerBPtrsThatDoNotMatchWorld)
 {
     registerOneRank();
-    ASSERT_EQ(setGatherBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(setStagingBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
     ASSERT_EQ(setQueues({fakeQueue(0x2000)}), HIPBLAS_STATUS_SUCCESS);
     ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
               HIPBLAS_STATUS_SUCCESS);
@@ -812,7 +812,7 @@ TEST_F(pre_checkin_gemm_a2a_contract_prologue, OwnPeerBEntryMayBeNull)
     EXPECT_EQ(heuristic(), HIPBLAS_STATUS_SUCCESS);
 }
 
-TEST_F(pre_checkin_gemm_a2a_contract_prologue, RejectsMissingGatherBuffer)
+TEST_F(pre_checkin_gemm_a2a_contract_prologue, RejectsMissingStagingBuffer)
 {
     registerOneRank();
     ASSERT_EQ(setPeerBPtrs({reinterpret_cast<void*>(0x100000)}), HIPBLAS_STATUS_SUCCESS);

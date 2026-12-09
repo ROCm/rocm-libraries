@@ -605,7 +605,7 @@ namespace
 
         if(desc->a2a_gather_buffer == nullptr)
         {
-            log_error(__func__, "all-to-all prologue is missing its gather buffer");
+            log_error(__func__, "all-to-all prologue is missing its staging buffer");
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
@@ -1322,11 +1322,11 @@ try
         memcpy(desc->a2a_peer_b_ptrs.data(), buf, sizeInBytes);
         break;
     }
-    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER:
     {
         if(sizeInBytes < sizeof(void*))
         {
-            log_error(__func__, "invalid all-to-all gather buffer buf size", sizeInBytes);
+            log_error(__func__, "invalid all-to-all staging buffer buf size", sizeInBytes);
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }
@@ -1334,7 +1334,7 @@ try
         memcpy(&buffer, buf, sizeof(buffer));
         if(reinterpret_cast<uintptr_t>(buffer) % 128 != 0)
         {
-            log_error(__func__, "all-to-all gather buffer must be 128-byte aligned");
+            log_error(__func__, "all-to-all staging buffer must be 128-byte aligned");
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }

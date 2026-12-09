@@ -251,7 +251,7 @@ namespace hipblaslt_bench
     }
 
     // Writes this rank's B for the launch, and C when beta is nonzero, and poisons
-    // the gather buffer.
+    // the staging buffer.
     inline bool a2a_gemm_write_input(const LauncherEnv& env,
                                      const Arguments&   arg,
                                      RankResources&     res,
@@ -590,7 +590,7 @@ namespace hipblaslt_bench
                 arg.a2a_world * sizeof(res.peerB[0])));
             CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
                 res.fused,
-                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER,
+                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER,
                 &res.dGather,
                 sizeof(res.dGather)));
         }

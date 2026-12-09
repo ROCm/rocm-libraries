@@ -21,7 +21,7 @@
  *  type replaced by a renamed version, a retired enumerator, or a changed contract test.
  *  Additions do not increment it. tools/scripts/check_experimental_api.py enforces this.
  */
-#define HIPBLASLT_EXPERIMENTAL_GEMM_A2A 2
+#define HIPBLASLT_EXPERIMENTAL_GEMM_A2A 3
 
 #ifdef __cplusplus
 extern "C" {
@@ -104,7 +104,7 @@ typedef enum {
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE = 10, /**<Optional. How receive completion is established. ``HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL`` is the only accepted value in this release, and the default. Data type: ``hipblasLtExperimentalA2ACompletionMode_t``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_COMM_CHANNEL = 11, /**<Optional, default ``0``. Which of the communicator's ``nChannels`` flag channels this operation uses. Concurrent operations need distinct channels and disjoint queue sets; those on different streams additionally need separate handles, since a ``hipblasLtHandle_t`` is not safe for concurrent use across multiple HIP streams. Reuse requires every rank's previous operation on the channel to have retired, which a stream sync does not establish; recv buffers carry the same requirement. Epilogue and prologue operations share the channels, so the reuse rule applies across both. Every rank of one launch group must pass the same channel, which the library cannot verify. Data type: ``uint32_t``.*/
   HIPBLASLT_EXPERIMENTAL_FUSION_A2A_PEER_B_PTRS = 12, /**<Required on a prologue. Host array of ``world`` pointers in rank order; entry ``j`` is the address, in this process, of rank ``j``'s B. The entry ``j == rank`` is not used and may be null; this rank's B is the one passed to ``hipblasLtMatmul``, and it must be the allocation every peer holds as its entry ``rank``, which the library does not check. Each rank's B holds ``world * N * (K / world)`` elements of B's type laid out ``[destination, token, k]`` with k contiguous; block ``d`` is the part rank ``d`` consumes. The B layout passed to the matmul is nominal (``K x N``, column-major, ``ldb == K``) and does not describe this memory. This is the layout of an epilogue's receive buffer with ``AM == K``, so B can be allocated and IPC-mapped the same way. Every rank's B must be written and visible to its peers before any rank launches, which the library does not establish: for example, each rank synchronizes the stream that writes its B and then joins a host barrier. Once this rank's stream is synchronized after the call, its B may be overwritten. Data type: ``void* const*``.*/
-  HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER = 13, /**<Required on a prologue. Device buffer of at least ``N * K`` elements of B's type that receives the blocks gathered from the other ranks. Its base must be 128-byte aligned and it must not overlap A, B, C, or D. Its contents after the call are undefined. Data type: ``void*``.*/
+  HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER = 18, /**<Required on a prologue. Device buffer of at least ``N * K`` elements of B's type that receives the blocks gathered from the other ranks. Its base must be 128-byte aligned and it must not overlap A, B, C, or D. Its contents after the call are undefined. Data type: ``void*``.*/
 } hipblasLtExperimentalFusionAttribute_t;
 
 /*! \ingroup experimental_module
