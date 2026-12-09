@@ -6,6 +6,12 @@
 // first and last tile of rows and random ones) or, for B, on its first and last N tiles. Needs a
 // gfx1250 device with about 5 GB free.
 
+#include <algorithm>
+#include <cstring>
+#include <random>
+#include <set>
+#include <vector>
+
 #include "test_mx_gemm_tdm_ring_util.hpp"
 
 namespace {

@@ -43,6 +43,8 @@ struct BlockGemmMxARegBRegCRegTDM
     static constexpr bool kRegisterScales = RegisterScales_;
     static constexpr index_t kScaleWordsA = Policy::template GetScaleWords<Problem, true>();
     static constexpr index_t kScaleWordsB = Policy::template GetScaleWords<Problem, false>();
+    // Protects Run's indexing: it takes V1's fragments in PackMNIter order (mIter, nIter) with one
+    // K step per sub-tile, and issues the WMMAs itself rather than through V1's scheduler.
     static_assert(Base::PackMNIter && Base::KPerSubTile == 1 && !Base::UseDefaultScheduler,
                   "MX TDM block GEMM: V1 with PackMNIter, one K step per sub-tile");
     // Protects Run's register scale operands: the pipeline places the words by the policy's
@@ -62,6 +64,8 @@ struct BlockGemmMxARegBRegCRegTDM
     /// and columns.
     using CBlockTile = decltype(make_static_distributed_tensor<float>(
         Policy::template MakeCBlockTileDistribution<Problem>()));
+    // Protects ToCBlockTile, which copies the accumulators' whole thread buffer into the C block
+    // tile: both buffers hold the same values in the same order.
     static_assert(std::is_same_v<remove_cvref_t<decltype(AccTile{}.get_thread_buffer())>,
                                  remove_cvref_t<decltype(CBlockTile{}.get_thread_buffer())>>,
                   "MX TDM block GEMM: the C block tile holds the C fragments of every repeat");
@@ -90,13 +94,16 @@ struct BlockGemmMxARegBRegCRegTDM
                                       array<ext_vector_t<int32_t, 4>, Words / 4>>;
     using AFrag  = FragOf<sizeof(typename WarpGemm::AWarpTensor) / 4>;
     using BFrag  = FragOf<sizeof(typename WarpGemm::BWarpTensor) / 4>;
-    // Protects the whole-fragment copies (set_as and get_as of AFrag / BFrag in Run and
-    // LdsFragment): a fragment is exactly its warp tensor's words, so one copy moves all of them.
+    // Protects the whole-fragment copies (set_as and get_as of AFrag / BFrag in Run, and the
+    // readers' fills: BlockGemmMxAsmemBsmemCRegTDMScheduled::LdsFragment, comp_tdm_ring's
+    // Fragment): a fragment is exactly its warp tensor's words, so one copy moves all of them.
     static_assert(sizeof(AFrag) == sizeof(typename WarpGemm::AWarpTensor) &&
                       sizeof(BFrag) == sizeof(typename WarpGemm::BWarpTensor),
                   "MX TDM block GEMM: a fragment holds exactly its warp tensor's words");
     /// One WMMA's accumulators: slot mIter * kRn + nIter of the accumulators' thread buffer.
     using CVec = ext_vector_t<float, WarpGemm::CWarpTensor::get_thread_buffer_size()>;
+    // Protects Run's accumulator slots mIter * kRn + nIter: the thread buffer is exactly one CVec
+    // per WMMA of the K step.
     static_assert(AccTile::get_thread_buffer_size() == kRm * kRn * sizeof(CVec) / sizeof(float),
                   "MX TDM block GEMM: the accumulators are one C fragment per WMMA");
     /// A K step's A fragments and the A and B scales: as read from LDS, or the lane's words
@@ -104,8 +111,8 @@ struct BlockGemmMxARegBRegCRegTDM
     struct ATile
     {
         AFrag a[kRm];
-        std::conditional_t<kRegisterScales, AScaleWords, AScaleTile> as;
-        std::conditional_t<kRegisterScales, BScaleWords, BScaleTile> bs;
+        std::conditional_t<kRegisterScales, AScaleWords, AScaleTile> a_scales;
+        std::conditional_t<kRegisterScales, BScaleWords, BScaleTile> b_scales;
     };
     /// A K step's B fragments: all of them, or two halves with half-B.
     struct BTile
@@ -126,6 +133,7 @@ struct BlockGemmMxARegBRegCRegTDM
               bool LOrder = false>
     CK_TILE_DEVICE void Run(AccTile& c, const ATile& a, const BTile& b) const
     {
+        // Protects the static_for over the issue range: it stays within the kRm x NCount WMMAs.
         static_assert(0 <= IssueBegin && IssueBegin <= IssueEnd && IssueEnd <= kRm * NCount,
                       "MX TDM block GEMM: the WMMA range is within the B fragments' WMMAs");
         // Protects the L order's indices: they span every B fragment of the K step, in their own
@@ -175,8 +183,8 @@ struct BlockGemmMxARegBRegCRegTDM
                                          OpSelB<b_place.half>>(c_warp_tensor,
                                                                a_warp_tensor,
                                                                b_warp_tensor,
-                                                               a.as[a_place.word],
-                                                               a.bs[b_place.word]);
+                                                               a.a_scales[a_place.word],
+                                                               a.b_scales[b_place.word]);
             }
             else
             {
@@ -185,8 +193,8 @@ struct BlockGemmMxARegBRegCRegTDM
                     c_warp_tensor,
                     a_warp_tensor,
                     b_warp_tensor,
-                    a.as.get_thread_buffer()[number<mIter>{}],
-                    a.bs.get_thread_buffer()[number<nIter>{}]);
+                    a.a_scales.get_thread_buffer()[number<mIter>{}],
+                    a.b_scales.get_thread_buffer()[number<nIter>{}]);
             }
 
             c_vec = c_warp_tensor.get_thread_buffer().template get_as<CVec>()[number<0>{}];

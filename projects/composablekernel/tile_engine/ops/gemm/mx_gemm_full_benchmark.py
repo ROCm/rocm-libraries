@@ -15,8 +15,9 @@ reuses:
 
 A sweep JSON's "tuning_config" (comp_tdm_scheduled's knobs and shape traits) is
 built as configured, and every kernel runs on every problem. A
-"pipeline_tuning_config" ({pipeline: section}, no shape traits) is fitted per
-problem and needs --shape-specialize, which a tuning_config sweep cannot take.
+"pipeline_tuning_config" ({pipeline: section}, none of the keys its pipeline's
+fitting sets, the extension's shape_keys) is fitted per problem and needs
+--shape-specialize, which a tuning_config sweep cannot take.
 
 The sweep JSON is the one the Old-TE mx_gemm CMake build reads
 (mx_gemm/configs/, tile_config/trait_config schema). The kernel list comes from
@@ -142,8 +143,8 @@ def main():
         default="fp16",
         choices=C_DTYPES,
         help="C type of the kernels (default fp16); the kernels of pipelines that do not "
-        "write it are left out (comp_tdm_scheduled writes every one; comp_tdm and "
-        "comp_tdm_v2 write bf16 from fp6)",
+        "write it are left out (comp_tdm_scheduled and comp_tdm_ring write every one; "
+        "comp_tdm and comp_tdm_v2 write bf16 from fp6)",
     )
     parser.add_argument(
         "--problems",

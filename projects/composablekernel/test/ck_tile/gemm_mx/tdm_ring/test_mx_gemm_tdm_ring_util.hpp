@@ -6,13 +6,25 @@
 // position of a period. The device run and the bitwise check against
 // reference_mx_gemm_tdm_scheduled are comp_tdm_scheduled's.
 
+#include <algorithm>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
 #include "tdm_scheduled/test_mx_gemm_tdm_scheduled_util.hpp"
 
 namespace mx_tdm_ring_test {
 
 using ck_tile::index_t;
 using ck_tile::long_index_t;
-using namespace mx_tdm_scheduled_test;
+using mx_tdm_scheduled_test::first_mismatch;
+using mx_tdm_scheduled_test::Inputs;
+using mx_tdm_scheduled_test::kernel_args;
+using mx_tdm_scheduled_test::KernelOf;
+using mx_tdm_scheduled_test::kSparseScaleShift;
+using mx_tdm_scheduled_test::run_device;
+using mx_tdm_scheduled_test::run_reference;
 
 using ck_tile::MxTdmRingGemmTraits;
 
@@ -71,6 +83,7 @@ Inputs make_inputs_at(index_t M,
                       std::mt19937& rng,
                       int scale_shift = kSparseScaleShift)
 {
+    namespace sched = mx_tdm_scheduled_test::sched;
     Inputs in;
     auto operand = [&](auto type, index_t rows) {
         using T                      = decltype(type);

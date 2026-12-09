@@ -51,8 +51,9 @@ T256X256 = _tile(256, 256)
 T256X128 = _tile(256, 128)
 T128X128 = _tile(128, 128)
 T128X256 = _tile(128, 256)
-#: The tunings of example 56's MAF instance (4x4 cluster), a 2x4 cluster and one without a cluster.
-MAF = {"cluster_dim": (4, 4)}
+#: The tunings of a 4x4 cluster (example 56's MAF instance), a 2x4 cluster and one without a
+#: cluster.
+C4X4 = {"cluster_dim": (4, 4)}
 C2X4 = {"cluster_dim": (2, 4)}
 NO_CLUSTER = {"cluster_dim": (1, 1)}
 TAIL = {**NO_CLUSTER, "tail_steps": 1}
@@ -88,13 +89,13 @@ def _row(
 PARITY_CASES = [
     # Instances: each ring tile, each E type, the traits and a GL2 prefetch distance the ring
     # takes, then one instance per rule of GetReason.
-    _row("t256x256_c4x4", T256X256, "ok", tuning=MAF),
+    _row("t256x256_c4x4", T256X256, "ok", tuning=C4X4),
     _row("t256x128_c2x4", T256X128, "ok", tuning=C2X4),
     _row("t128x128_fp16", T128X128, "ok", out="fp16"),
     _row("t128x256_fp8", T128X256, "ok", out="fp8e4m3"),
     _row("tail", T256X256, "ok", tuning=TAIL),
-    _row("wide", T256X256, "ok", tuning={**MAF, "wide": True}),
-    _row("gl2_2", T256X256, "ok", tuning={**MAF, "gl2_prefetch_distance": 2}),
+    _row("wide", T256X256, "ok", tuning={**C4X4, "wide": True}),
+    _row("gl2_2", T256X256, "ok", tuning={**C4X4, "gl2_prefetch_distance": 2}),
     _row("in_fp8", T256X256, "dtype", a="fp8"),
     _row("fp6_x_fp4", T256X256, "dtype", b="fp4"),
     _row("out_f32", T256X256, "out_dtype", out="fp32"),
@@ -109,8 +110,8 @@ PARITY_CASES = [
     _row("cluster_8x4", T256X256, "cluster_size", tuning={"cluster_dim": (8, 4)}),
     # Problems: the MAF shapes on their instance and 2048 x 2048 x 65536 on the 2x4 cluster,
     # then one problem per rule of GetUnsupportedReason, and each rule a trait lifts.
-    _row("maf_3072", T256X256, "ok", tuning=MAF, mnk=(3072, 4096, 65536)),
-    _row("maf_4096", T256X256, "ok", tuning=MAF, mnk=(4096, 4096, 65536)),
+    _row("maf_3072", T256X256, "ok", tuning=C4X4, mnk=(3072, 4096, 65536)),
+    _row("maf_4096", T256X256, "ok", tuning=C4X4, mnk=(4096, 4096, 65536)),
     _row("c2x4_2048", T256X256, "ok", tuning=C2X4, mnk=(2048, 2048, 65536)),
     _row("t128_256x256x2048", T128X128, "ok", tuning=NO_CLUSTER, mnk=(256, 256, 2048)),
     _row("m_0", T256X256, "shape", tuning=NO_CLUSTER, mnk=(0, 256, 2048)),
@@ -123,8 +124,15 @@ PARITY_CASES = [
     _row("tail_k_16", T256X256, "ok", tuning=TAIL, mnk=(256, 256, 16)),
     _row("tail_k_2064", T256X256, "ok", tuning=TAIL, mnk=(256, 256, 2048 + 16)),
     _row("tail_k_2056", T256X256, "k_multiple", tuning=TAIL, mnk=(256, 256, 2048 + 8)),
-    _row("grid_2x2_c4x4", T256X256, "cluster_grid", tuning=MAF, mnk=(512, 512, 2048)),
-    _row("grid_4x2_c4x4", T256X256, "cluster_grid", tuning=MAF, mnk=(1024, 512, 2048)),
+    # A K tail instance also runs whole periods.
+    _row("tail_k_2048", T256X256, "ok", tuning=TAIL, mnk=(256, 256, 2048)),
+    _row("grid_2x2_c4x4", T256X256, "cluster_grid", tuning=C4X4, mnk=(512, 512, 2048)),
+    _row("grid_4x2_c4x4", T256X256, "cluster_grid", tuning=C4X4, mnk=(1024, 512, 2048)),
+    # The 2x4 cluster is 2 N tiles by 4 M tiles: a grid of 2 M tiles by 4 N tiles takes it the
+    # other way round only.
+    _row(
+        "grid_c2x4_m2_n4", T256X256, "cluster_grid", tuning=C2X4, mnk=(512, 1024, 2048)
+    ),
     # A of 11008 rows: just under 2^31 bytes at 127 periods of K, past it at 128.
     _row(
         "a_11008_k127", T256X256, "ok", tuning=NO_CLUSTER, mnk=(11008, 256, 2048 * 127)
@@ -163,13 +171,21 @@ PARITY_CASES = [
         tuning={**NO_CLUSTER, "wide_d": True},
         mnk=(46592, 46592, 2048),
     ),
-    # 48 GiB of A on a WideA instance: its scales pass 2^31 bytes.
+    # 52.5 GiB of A on a WideA instance: its scales pass 2^31 bytes. At 262144 rows they are
+    # exactly 2^31 bytes at K = 262144 (48 GiB of A), which runs.
     _row(
         "a_262144_scales",
         T256X256,
         "scale_span",
         tuning=WIDE_A,
         mnk=(262144, 256, 2048 * 140),
+    ),
+    _row(
+        "a_262144_scales_2e31",
+        T256X256,
+        "ok",
+        tuning=WIDE_A,
+        mnk=(262144, 256, 2048 * 128),
     ),
 ]
 

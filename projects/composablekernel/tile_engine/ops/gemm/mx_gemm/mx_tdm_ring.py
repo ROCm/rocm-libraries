@@ -9,11 +9,12 @@ pipeline's shape rules (MxGemmPipelineAgBgCrCompTDMRing::GetUnsupportedReason, i
 mx_gemm_pipeline_ag_bg_cr_comp_tdm_ring.hpp); the two must agree.
 
 The ring runs FP6 A and B on 2x2 waves of 16x16x128 WMMAs, with tile_m and tile_n of 128 or 256
-and tile_k 256, on comp_tdm_scheduled's Problem and kernel. Its tuning knobs (TUNING_DEFAULTS) are
-the cluster and the policy's one template parameter, the GL2 prefetch distance; its shape traits
-(SHAPE_DEFAULTS) are its MxTdmRingGemmTraits (comp_tdm_scheduled's traits without edge paths).
-tile_engine's ``tuning_config`` section and the dispatcher's config carry both; the rest comes from
-the tile config and the data types.
+and tile_k 256, on the shared MxGemmTdmProblem and MxGemmKernel. Its tuning knobs
+(TUNING_DEFAULTS) are the cluster and the policy's one template parameter, the GL2 prefetch
+distance; its shape traits (SHAPE_DEFAULTS) are its MxTdmRingGemmTraits (MxTdmGemmTraits without
+edge paths). tile_engine's ``pipeline_tuning_config.comp_tdm_ring`` section carries the knobs and
+tail_steps, and fitting to each problem sets the wide traits (FITTED_KEYS); the dispatcher's config
+carries both. The rest comes from the tile config and the data types.
 """
 
 from __future__ import annotations
@@ -52,7 +53,6 @@ PERIOD_K = 2048
 #: K values of an FP6 pack (the policy's kTailKMultiple): the K of a K tail instance is a
 #: multiple of it.
 FP6_PACK_K = 16
-I32_SPAN = _common.I32_SPAN
 LDS_CAPACITY_BYTES = 327680
 # The LDS layout (the policy's Layout): two 256-byte line slots per row, 16 bytes of pad after
 # every group of a part's rows, 16 groups per part; per part a scale ring of 2 tiles of 8 K steps,
@@ -91,14 +91,14 @@ SHAPE_DEFAULTS: Dict[str, object] = {
     "wide_d": False,
 }
 
-#: Keys that set several shape traits at once; a trait's own key, if given, wins.
-SHAPE_SHORTHANDS: Dict[str, Tuple[str, ...]] = {
+#: Keys that set several shape traits at once; an alias next to one of its traits is an error.
+SHAPE_ALIASES: Dict[str, Tuple[str, ...]] = {
     "wide": ("wide_a", "wide_b", "wide_d"),
 }
 
-#: The shape traits fitting a tuning to a problem sets (shape_tuning): the wide traits. A K tail
-#: kernel also runs K a multiple of the period, so tail_steps stays a tuning choice.
-FITTED_KEYS: Tuple[str, ...] = ("wide_a", "wide_b", "wide_d", "wide")
+#: The keys fitting a tuning to a problem sets (shape_tuning): the wide traits and their alias. A
+#: K tail kernel also runs K a multiple of the period, so tail_steps stays a tuning choice.
+FITTED_KEYS: Tuple[str, ...] = (*SHAPE_ALIASES["wide"], "wide")
 
 # The short reason codes, in the order of MxTdmRingReason (mx_tdm_ring_reason_code).
 REASONS = (
@@ -125,9 +125,6 @@ REASONS = (
     "wide_d",
     "scale_span",
 )
-
-
-_ceil_div = _common.ceil_div
 
 
 @dataclass(frozen=True)
@@ -205,23 +202,6 @@ class MxTdmRingSpec:
     def has_tail(self) -> bool:
         """Whether the instance runs a K tail (the traits' kHasTail)."""
         return self.tail_steps != 0
-
-    def run_k(self, k: int) -> int:
-        """The smallest K' >= k the instance's K rules take: a multiple of FP6_PACK_K with a K
-        tail, else of PERIOD_K (as the library's dispatcher_mx_run_k finds; the other rules only
-        tighten as K grows)."""
-        step = FP6_PACK_K if self.has_tail else PERIOD_K
-        return _ceil_div(k, step) * step
-
-    @staticmethod
-    def k_bytes(k: int) -> int:
-        """Bytes of k FP6 K values of a row: 3 bytes per 4 values."""
-        return _common.packed_k(k, 6)
-
-    @property
-    def grid(self) -> Tuple[int, int]:
-        """Workgroups along x (N tiles) and y (M tiles)."""
-        return self.N // self.tile_n, self.M // self.tile_m
 
     def layout(self) -> RingLayout:
         return make_layout(self.tile_m, self.tile_n)
@@ -315,46 +295,26 @@ class MxTdmRingSpec:
 # tile_engine / dispatcher configs.
 
 
-def _integer(key: str, value) -> int:
-    if isinstance(value, bool) or int(value) != value:
-        raise ValueError(f"comp_tdm_ring {key} must be an integer: {value!r}")
-    return int(value)
-
-
 def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
-    """A complete tuning dict: the defaults for missing keys, the shorthands spread over their
-    traits; unknown keys are an error."""
+    """A complete tuning dict: the defaults for missing keys; unknown keys are an error. An alias
+    (SHAPE_ALIASES: wide) sets every trait it stands for, and is an error next to one of them."""
     tuning = dict(tuning or {})
     unknown = (
-        set(tuning) - set(TUNING_DEFAULTS) - set(SHAPE_DEFAULTS) - set(SHAPE_SHORTHANDS)
+        set(tuning) - set(TUNING_DEFAULTS) - set(SHAPE_DEFAULTS) - set(SHAPE_ALIASES)
     )
     if unknown:
         raise ValueError(f"unknown comp_tdm_ring tuning keys: {sorted(unknown)}")
     out = dict(TUNING_DEFAULTS)
     out.update(SHAPE_DEFAULTS)
-    for shorthand, traits in SHAPE_SHORTHANDS.items():
-        if shorthand in tuning:
-            # With every trait given (a normalized tuning, say) the shorthand would set nothing.
-            if all(trait in tuning for trait in traits):
-                raise ValueError(
-                    f"comp_tdm_ring tuning key {shorthand!r} given with all of "
-                    f"{list(traits)}: give one or the other"
-                )
-            value = tuning.pop(shorthand)
-            out.update({trait: value for trait in traits})
-    out.update(tuning)
-    out["cluster_dim"] = tuple(out["cluster_dim"])
-    if len(out["cluster_dim"]) == 2:
-        out["cluster_dim"] = (*out["cluster_dim"], 1)
-    out["gl2_prefetch_distance"] = _integer(
-        "gl2_prefetch_distance", out["gl2_prefetch_distance"]
-    )
-    out["tail_steps"] = _integer("tail_steps", out["tail_steps"])
+    out.update(_common.spread_aliases("comp_tdm_ring", tuning, SHAPE_ALIASES))
+    out["cluster_dim"] = _common.cluster_dim("comp_tdm_ring", out["cluster_dim"])
+    for key in ("gl2_prefetch_distance", "tail_steps"):
+        out[key] = _common.integer("comp_tdm_ring", key, out[key])
     if out["tail_steps"] < 0:
         raise ValueError(
             f"comp_tdm_ring tail_steps must not be negative: {out['tail_steps']}"
         )
-    for trait in SHAPE_SHORTHANDS["wide"]:
+    for trait in SHAPE_ALIASES["wide"]:
         out[trait] = bool(out[trait])
     return out
 
@@ -364,8 +324,11 @@ def is_default_tuning(tuning: Optional[Dict]) -> bool:
 
 
 def expand_tuning_config(tuning_config: Optional[Dict]) -> List[Dict[str, object]]:
-    """The product of a ``tuning_config`` section ({"key": {"values": [...]}}), normalized."""
-    return _common.expand_tuning_config(tuning_config, normalize_tuning)
+    """The product of a sweep's ``pipeline_tuning_config.comp_tdm_ring`` section
+    ({"key": {"values": [...]}}), normalized."""
+    return _common.expand_tuning_config(
+        tuning_config, normalize_tuning, label="comp_tdm_ring tuning "
+    )
 
 
 #: tile_engine / dispatcher output datatype names to the spec's.
@@ -424,7 +387,7 @@ def instance_name_suffix(spec: MxTdmRingSpec, tuning: Optional[Dict] = None) -> 
     if spec.has_tail:
         suffix += "_tail"
     flags = {"wide_a": spec.wide_a, "wide_b": spec.wide_b, "wide_d": spec.wide_d}
-    wide = "".join(name[-1] for name in SHAPE_SHORTHANDS["wide"] if flags[name])
+    wide = "".join(name[-1] for name in SHAPE_ALIASES["wide"] if flags[name])
     if wide:
         suffix += "_wide" if wide == "abd" else f"_wide{wide}"
     return suffix
@@ -436,7 +399,7 @@ def shape_tuning(spec: MxTdmRingSpec, tuning: Optional[Dict]) -> Dict[str, objec
     the problem at all is spec.validate()'s (k_period without a K tail, cluster_grid, ...)."""
     t = normalize_tuning(tuning)
     need = _common.spans(spec.M, spec.N, spec.K, spec.tile_m, spec.tile_n, 6)
-    t.update(wide_a=need.wide_a(), wide_b=need.wide_b(), wide_d=need.wide_d())
+    t.update({trait: getattr(need, trait)() for trait in SHAPE_ALIASES["wide"]})
     return t
 
 
@@ -476,8 +439,8 @@ __all__ = [
     "MxTdmRingSpec",
     "REASONS",
     "RingLayout",
+    "SHAPE_ALIASES",
     "SHAPE_DEFAULTS",
-    "SHAPE_SHORTHANDS",
     "TUNING_DEFAULTS",
     "cpp_cluster_sequence",
     "cpp_kernel_traits",

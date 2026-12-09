@@ -99,9 +99,9 @@ TUNING_DEFAULTS: Dict[str, object] = {
 
 #: Shape-dependent code paths of an instance (the Problem's MxTdmGemmTraits<EdgeM, EdgeN, WideA,
 #: WideB, WideD, TailSteps>): an instance fixes them and runs every problem they cover. The
-#: defaults run any M and N (edge on, as the earlier single edge trait), narrow offsets and no K
-#: tail; they are not MxTdmGemmTraits<>'s, whose edge is off. shape_tuning sets them from a
-#: problem. Every instance runs any tile count (the pipeline's TailNumber picks the variant).
+#: defaults run any M and N (edge on), narrow offsets and no K tail; they are not
+#: MxTdmGemmTraits<>'s, whose edge is off. shape_tuning sets them from a problem. Every instance
+#: runs any tile count (the pipeline's TailNumber picks the variant).
 SHAPE_DEFAULTS: Dict[str, object] = {
     "edge_m": True,
     "edge_n": True,
@@ -814,22 +814,11 @@ def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
     )
     if unknown:
         raise ValueError(f"unknown comp_tdm_scheduled tuning keys: {sorted(unknown)}")
-    for alias, keys in SHAPE_ALIASES.items():
-        if alias not in tuning:
-            continue
-        both = [k for k in keys if k in tuning]
-        if both:
-            raise ValueError(
-                f"comp_tdm_scheduled tuning sets {alias!r} and {both}; set one or the other"
-            )
-        value = tuning.pop(alias)
-        tuning.update(dict.fromkeys(keys, value))
+    tuning = _common.spread_aliases("comp_tdm_scheduled", tuning, SHAPE_ALIASES)
     out = dict(TUNING_DEFAULTS)
     out.update(SHAPE_DEFAULTS)
     out.update(tuning)
-    out["cluster_dim"] = tuple(out["cluster_dim"])
-    if len(out["cluster_dim"]) == 2:
-        out["cluster_dim"] = (*out["cluster_dim"], 1)
+    out["cluster_dim"] = _common.cluster_dim("comp_tdm_scheduled", out["cluster_dim"])
     for key in (
         "prefetch_lds_read",
         "split_b_lds_read",

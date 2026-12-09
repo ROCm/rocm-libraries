@@ -21,8 +21,8 @@ if(TARGET test_ck_tile_mx_gemm_tdm_ring_host)
     target_include_directories(test_ck_tile_mx_gemm_tdm_ring_host
                                PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 endif()
-# On a gfx1250 device, bitwise against the reference on the sparse check inputs: a few small
-# problems in the smoke test, the rest a regression test (test/CMakeLists.txt).
+# On a gfx1250 device, bitwise against the reference on the sparse check inputs: a few problems of
+# several tiles and periods in the smoke test, the rest a regression test (test/CMakeLists.txt).
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_smoke test_mx_gemm_tdm_ring_smoke.cpp)
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring test_mx_gemm_tdm_ring.cpp)
 # Every regression case compiled for gfx1250 and checked as a problem its instance runs, without a

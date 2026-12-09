@@ -42,10 +42,10 @@ struct InvalidTuning<MxTdmRingReason::Ok>
  * the next K step's reads, the cluster signal once a slot's last reads have landed, and the refill
  * of the slot in the next K step.
  *
- * The WMMAs and accumulators are the tile pipeline's block GEMM; the ring replaces its LDS
- * buffers and reads. Each K step is a sequence of scheduling regions (Step): the reads of a region
- * issue together and land while the next region's WMMAs run; fences pin the barriers and TDM
- * loads.
+ * The WMMAs and accumulators are the MX TDM compute part (BlockGemmMxARegBRegCRegTDM), whose
+ * fragments and scales the ring reads from its line slots and scale rings. Each K step is a
+ * sequence of scheduling regions (Step): the reads of a region issue together and land while the
+ * next region's WMMAs run; fences pin the barriers and TDM loads.
  */
 template <typename Problem_, typename Policy_ = MxGemmPipelineAgBgCrCompTDMRingPolicy<>>
 struct MxGemmPipelineAgBgCrCompTDMRing
@@ -72,6 +72,12 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     // Protects every instance from a Problem the ring's layout, walk and reads do not cover.
     static_assert(mx_tdm_ring::InvalidTuning<Policy::template GetReason<Problem>()>::value,
                   "comp_tdm_ring: the Problem breaks a rule of the policy's GetReason");
+    /// Whether the Problem passes the policy's GetReason. The checks below assume it, so that a
+    /// rejected Problem fails only the check above, which names the rule.
+    static constexpr bool kValid = Policy::template GetReason<Problem>() == MxTdmRingReason::Ok;
+    // Protects TailHandler, which launches every tile count on the Problem's one loop variant.
+    static_assert(Problem::TailNum == TailNumber::Full,
+                  "comp_tdm_ring: the loop has one variant, TailNumber::Full");
 
     /// This pipeline with Problem::TailNum T: the loop has one variant, which every tile count
     /// takes (TailNumber::Full).
@@ -144,21 +150,23 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     static constexpr auto kLayout              = Policy::template GetLayout<Problem>();
     // Protects the part and lane maps: a wave reads one A part and one B part, each its kRm
     // (kRn) repeats of one group per lane.
-    static_assert(kRm == kLayout.group_rows[0] && kRn == kLayout.group_rows[1] &&
-                      kTileM == 2 * kLayout.part_rows[0] && kTileN == 2 * kLayout.part_rows[1],
+    static_assert(!kValid ||
+                      (kRm == kLayout.group_rows[0] && kRn == kLayout.group_rows[1] &&
+                       kTileM == 2 * kLayout.part_rows[0] && kTileN == 2 * kLayout.part_rows[1]),
                   "comp_tdm_ring: each wave's repeats are the rows of its groups");
 
     /// A K step's ds_loads: scales and A (the head), and half of B's fragments.
     static constexpr index_t kHeadReads =
         kLayout.scale_reads(true) + kLayout.scale_reads(false) + kRm * Policy::kReadsPerFragment;
     static constexpr auto kTdmWaits = Policy::GetTdmWaits();
-    // Protects the loop, whose K steps wait GetTdmWaits' counts in every period: the counts repeat
-    // from the first period on, operator() issues the prologue in GetTdmWaits' order (line 0,
-    // scale tile 0, line 1, scale tile 1), and the last K step's signal pairs with the next
-    // period's first refill.
-    static_assert(kTdmWaits.periodic && Policy::GetLineFirstStep(1) > 0 &&
-                      Policy::GetLineFirstStep(1) < Policy::kScaleSteps &&
-                      Policy::HasRefill(kPeriod) == Policy::HasRefill(0),
+    // Protects the loop, whose K steps wait GetTdmWaits' counts in every period: every load a
+    // K step reads first is issued before it, the counts repeat from the first period on,
+    // operator() issues the prologue in GetTdmWaits' order (line 0, scale tile 0, line 1, scale
+    // tile 1), and a period's first K step refills nothing: the refill of K step q waits for the
+    // cluster signal of K step q - 1, which the first period's first K step would lack.
+    static_assert(kTdmWaits.valid && kTdmWaits.periodic && Policy::GetLineFirstStep(1) > 0 &&
+                      Policy::GetLineFirstStep(1) < Policy::kScaleSteps && !Policy::HasRefill(0) &&
+                      !Policy::HasRefill(kPeriod),
                   "comp_tdm_ring: the walk repeats every period");
 
     static constexpr int32_t kAluMayCross =
@@ -174,13 +182,16 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     using BFrag      = typename BlockGemm::BFrag;
     using Vec4       = ext_vector_t<int32_t, 4>;
     // Protects Fragment: its kReadsPerFragment 16-byte reads fill exactly one WMMA operand.
-    static_assert(sizeof(AFrag) == Policy::kReadsPerFragment * sizeof(Vec4) &&
-                      sizeof(BFrag) == Policy::kReadsPerFragment * sizeof(Vec4),
+    static_assert(!kValid || (sizeof(AFrag) == Policy::kReadsPerFragment * sizeof(Vec4) &&
+                              sizeof(BFrag) == Policy::kReadsPerFragment * sizeof(Vec4)),
                   "comp_tdm_ring: a fragment is its lane's three 16-byte reads");
     // Protects ReadHead and SwapScales: a K step's A and B scales are one word per repeat.
     static_assert(
-        remove_cvref_t<decltype(std::declval<ATile&>().as)>::get_thread_buffer_size() == kRm &&
-            remove_cvref_t<decltype(std::declval<ATile&>().bs)>::get_thread_buffer_size() == kRn,
+        !kValid ||
+            (remove_cvref_t<decltype(std::declval<ATile&>().a_scales)>::get_thread_buffer_size() ==
+                 kRm &&
+             remove_cvref_t<decltype(std::declval<ATile&>().b_scales)>::get_thread_buffer_size() ==
+                 kRn),
         "comp_tdm_ring: the scales are a word per repeat");
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
@@ -194,7 +205,8 @@ struct MxGemmPipelineAgBgCrCompTDMRing
                Policy::template GetTuningName<Problem>();
     }
 
-    /// The name of an MxGemmKernel of this pipeline: data type, tile, tuning and E type.
+    /// The name of an MxGemmKernel of this pipeline: data type, tile, tuning and E type, then
+    /// _wide with any wide trait and _tail with a K tail.
     [[nodiscard]] CK_TILE_HOST static std::string GetKernelName()
     {
         std::string name = "mx_gemm_tdm_ring_mxfp6_t" + std::to_string(kTileM) + "x" +
@@ -209,10 +221,12 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         return name;
     }
 
-    /// nullptr if this instance runs an M x N x K problem, else why not. The byte offsets of A and
-    /// B and the element offsets of E are 32-bit unless Traits widen them (WideA, WideB, WideD);
-    /// the scales' byte offsets always are.
-    CK_TILE_HOST static const char* GetUnsupportedReason(index_t M, index_t N, index_t K)
+    /// Ok if this instance runs an M x N x K problem, else the first rule of the problem's shape
+    /// it breaks (the others hold at compile time). The byte offsets of A and B and the element
+    /// offsets of E are 32-bit unless Traits widen them (WideA, WideB, WideD); the scales' byte
+    /// offsets always are. The ScaleSpan rule also bounds K: with tiles of at least 128 rows it
+    /// takes only K up to 2^29, so the K loop's 32-bit K arithmetic does not overflow.
+    CK_TILE_HOST static MxTdmRingReason GetUnsupportedReasonCode(index_t M, index_t N, index_t K)
     {
         using R         = MxTdmRingReason;
         R reason        = R::Ok;
@@ -237,7 +251,15 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             reason = R::WideD;
         else if(MxTdmSpans<Problem>(M, N, K).scale_span())
             reason = R::ScaleSpan;
-        return reason == R::Ok ? nullptr : mx_tdm_ring_reason_message(reason);
+        return reason;
+    }
+
+    /// nullptr if this instance runs an M x N x K problem, else the message of
+    /// GetUnsupportedReasonCode's reason.
+    CK_TILE_HOST static const char* GetUnsupportedReason(index_t M, index_t N, index_t K)
+    {
+        const MxTdmRingReason reason = GetUnsupportedReasonCode(M, N, K);
+        return reason == MxTdmRingReason::Ok ? nullptr : mx_tdm_ring_reason_message(reason);
     }
 
     template <typename ADramWindow,
@@ -279,12 +301,12 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         index_t a_scale_stride;
         index_t b_scale_stride;
         // The lane's read bases (RingReader): A and B, their split bases, and the scales.
-        index_t a_base  = 0;
-        index_t a_split = 0;
-        index_t b_base  = 0;
-        index_t b_split = 0;
-        index_t as_base = 0;
-        index_t bs_base = 0;
+        index_t a_base       = 0;
+        index_t a_split      = 0;
+        index_t b_base       = 0;
+        index_t b_split      = 0;
+        index_t a_scale_base = 0;
+        index_t b_scale_base = 0;
 
         template <typename Window>
         CK_TILE_DEVICE static const uint8_t* Bytes(const Window& window)
@@ -456,17 +478,19 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         }
 
         /// Scale tile `tile` of the period at k0 into its slot; past the end one of the last two
-        /// tiles again, or with a K tail zeros (as IssueLine).
+        /// tiles again, or with a K tail zeros (as IssueLine). A tile wholly past the end is then a
+        /// load of extent zero from the last K step's scales, so its address stays in the tensor.
         CK_TILE_DEVICE void IssueScales(index_t k0, index_t tile) const
         {
             constexpr index_t steps = Policy::kScaleSteps;
             const index_t k_step    = integer_divide_nonnegative<Policy::kAtomK>(k0) + tile * steps;
             const index_t again     = k_atoms - steps * (Policy::kScaleSlots - tile % 2);
-            const index_t at = k_step < k_atoms ? k_step : (Traits::kHasTail ? k_atoms : again);
-            TDMGroups g      = scale;
-            g.g0             = TDM_GROUP0{
+            const index_t at   = k_step < k_atoms ? k_step : (Traits::kHasTail ? k_atoms : again);
+            const index_t base = Traits::kHasTail ? min(at, k_atoms - 1) : at;
+            TDMGroups g        = scale;
+            g.g0               = TDM_GROUP0{
                 scale_lds + static_cast<uint32_t>(tile % Policy::kScaleSlots * scale_tile_bytes),
-                scale_global + static_cast<uint32_t>(at) * static_cast<uint32_t>(scale_stride),
+                scale_global + static_cast<uint32_t>(base) * static_cast<uint32_t>(scale_stride),
                 0,
                 0};
             g.g1.tensorDim1(static_cast<uint32_t>(k_atoms - at));
@@ -531,15 +555,15 @@ struct MxGemmPipelineAgBgCrCompTDMRing
                     constexpr index_t lines_per_row = (is_a ? a_rows : b_rows) * 4 / kLine;
                     const index_t row_bytes         = is_a ? a_scale_stride : b_scale_stride;
                     const index_t mn0               = is_a ? cluster_m0 : cluster_n0;
-                    const index_t row = k_step + integer_divide_nonnegative<lines_per_row>(index);
+                    index_t row = k_step + integer_divide_nonnegative<lines_per_row>(index);
+                    // A scale tile past the last K step (fewer K steps than a tile): its rows
+                    // past the end are clamped to the last K step's.
+                    if constexpr(Traits::kHasTail)
+                        row = min(row, k_atoms - 1);
                     const index_t offset =
                         mn0 * 4 + integer_modulo_nonnegative<lines_per_row>(index) * kLine;
-                    index_t element = row * row_bytes + offset;
-                    // A scale tile past the last K step (fewer K steps than a tile): its lines
-                    // past the end are clamped to the last byte of the scales.
-                    if constexpr(Traits::kHasTail)
-                        element = min(element, k_atoms * row_bytes - 1);
-                    return (is_a ? a_scale_bytes : b_scale_bytes) + static_cast<uint32_t>(element);
+                    return (is_a ? a_scale_bytes : b_scale_bytes) +
+                           static_cast<uint32_t>(row * row_bytes + offset);
                 }
             };
 
@@ -584,14 +608,14 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             const index_t col   = integer_modulo_nonnegative<16>(lane);
             const index_t group = integer_divide_nonnegative<16>(lane);
             const index_t half  = group * Policy::kLaneGroupBytes;
-            a_base  = kLayout.data_base(true, wave_m) + col * kLayout.group_bytes[0] + half;
-            a_split = a_base - group * Policy::kPitch;
-            b_base  = kLayout.data_base(false, wave_n) + col * kLayout.group_bytes[1] + half;
-            b_split = b_base - group * Policy::kPitch;
-            as_base = kLayout.scale_base(true, wave_m) +
-                      Policy::GetScaleRowOffset(col * kLayout.group_rows[0]);
-            bs_base = kLayout.scale_base(false, wave_n) +
-                      Policy::GetScaleRowOffset(col * kLayout.group_rows[1]);
+            a_base       = kLayout.data_base(true, wave_m) + col * kLayout.group_bytes[0] + half;
+            a_split      = a_base - group * Policy::kPitch;
+            b_base       = kLayout.data_base(false, wave_n) + col * kLayout.group_bytes[1] + half;
+            b_split      = b_base - group * Policy::kPitch;
+            a_scale_base = kLayout.scale_base(true, wave_m) +
+                           Policy::GetScaleRowOffset(col * kLayout.group_rows[0]);
+            b_scale_base = kLayout.scale_base(false, wave_n) +
+                           Policy::GetScaleRowOffset(col * kLayout.group_rows[1]);
         }
 
         CK_TILE_DEVICE Vec4 Read16(index_t base, index_t offset) const
@@ -623,18 +647,18 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             constexpr index_t b_step = Policy::GetScaleStepOffset(Q, kLayout.scale_step_bytes[1]);
             static_for<0, kLayout.scale_reads(true), 1>{}([&](auto i) {
                 constexpr index_t w = decltype(i)::value * 4;
-                const Vec4 as       = Read16(as_base, a_step + w * 4);
+                const Vec4 words    = Read16(a_scale_base, a_step + w * 4);
                 static_for<0, 4, 1>{}([&](auto e) {
-                    h.as.get_thread_buffer()(number<w + decltype(e)::value>{}) =
-                        as[decltype(e)::value];
+                    h.a_scales.get_thread_buffer()(number<w + decltype(e)::value>{}) =
+                        words[decltype(e)::value];
                 });
             });
             static_for<0, kLayout.scale_reads(false), 1>{}([&](auto i) {
                 constexpr index_t w = decltype(i)::value * 4;
-                const Vec4 bs       = Read16(bs_base, b_step + w * 4);
+                const Vec4 words    = Read16(b_scale_base, b_step + w * 4);
                 static_for<0, 4, 1>{}([&](auto e) {
-                    h.bs.get_thread_buffer()(number<w + decltype(e)::value>{}) =
-                        bs[decltype(e)::value];
+                    h.b_scales.get_thread_buffer()(number<w + decltype(e)::value>{}) =
+                        words[decltype(e)::value];
                 });
             });
             static_for<0, kRm, 1>{}(
@@ -654,15 +678,15 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         {
             ATile s = h;
             static_for<0, kRm, 1>{}([&](auto r) {
-                s.as.get_thread_buffer()(r) = static_cast<int32_t>(
-                    __builtin_amdgcn_perm(static_cast<uint32_t>(h.as.get_thread_buffer()[r]),
-                                          static_cast<uint32_t>(h.as.get_thread_buffer()[r]),
+                s.a_scales.get_thread_buffer()(r) = static_cast<int32_t>(
+                    __builtin_amdgcn_perm(static_cast<uint32_t>(h.a_scales.get_thread_buffer()[r]),
+                                          static_cast<uint32_t>(h.a_scales.get_thread_buffer()[r]),
                                           Policy::GetScaleSwapSelector()));
             });
             static_for<0, kRn, 1>{}([&](auto r) {
-                s.bs.get_thread_buffer()(r) = static_cast<int32_t>(
-                    __builtin_amdgcn_perm(static_cast<uint32_t>(h.bs.get_thread_buffer()[r]),
-                                          static_cast<uint32_t>(h.bs.get_thread_buffer()[r]),
+                s.b_scales.get_thread_buffer()(r) = static_cast<int32_t>(
+                    __builtin_amdgcn_perm(static_cast<uint32_t>(h.b_scales.get_thread_buffer()[r]),
+                                          static_cast<uint32_t>(h.b_scales.get_thread_buffer()[r]),
                                           Policy::GetScaleSwapSelector()));
             });
             return s;

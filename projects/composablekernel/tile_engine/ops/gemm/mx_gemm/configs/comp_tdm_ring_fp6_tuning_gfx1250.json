@@ -23,7 +23,7 @@
         "comp_tdm_ring": {
             "cluster_dim": {"values": [[1, 1], [2, 1], [4, 1], [8, 1], [1, 2], [2, 2], [4, 2], [8, 2], [1, 4], [2, 4], [4, 4]]},
             "gl2_prefetch_distance": {"values": [0, 2, 4]},
-            "tail_steps": {"values": [0, 1]}
+            "tail_steps": {"values": [1]}
         }
     },
     "k_block_per_cu": 1

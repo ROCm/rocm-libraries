@@ -13,6 +13,7 @@ is required.
 """
 
 import contextlib
+import importlib.util
 import itertools
 import json
 import re
@@ -38,14 +39,30 @@ _POLICY_HPP = (
     / "pipeline"
     / "mx_gemm_pipeline_ag_bg_cr_comp_tdm_ring_policy.hpp"
 )
-for _p in (_DISP / "python", _DISP / "codegen", _GEMM, _MX, _HOST_TEST):
+for _p in (_DISP / "python", _DISP / "codegen", _GEMM, _MX):
     sys.path.insert(0, str(_p))
 
 import gemm_validation_utils as vu  # noqa: E402
 import mx_gemm_shape_fit as shape_fit  # noqa: E402
 import mx_gemm_utils as mx  # noqa: E402
-import parity_cases  # noqa: E402
 import unified_mx_gemm_codegen as codegen  # noqa: E402
+
+
+def _load_parity_cases():
+    """The ring's parity_cases.py, by its path under its own name: comp_tdm_scheduled's host
+    tests have a parity_cases.py too, which its suite imports by that name."""
+    name = "tdm_ring_parity_cases"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, _HOST_TEST / "parity_cases.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+parity_cases = _load_parity_cases()
 
 ring = vu.load_mx_pipeline_extensions().mx_tdm_ring
 EXT = vu.mx_pipeline_extension("comp_tdm_ring")
@@ -65,8 +82,8 @@ BASE = (
     "mx_gemm_fp6_rcr_comp_tdm_ring_tdm_intrawave_False_False_False_False_"
     "256x256x256_2x2x1_16x16x128"
 )
-#: The FP6 problems of the tuning work: 256 x 2048 x 2048, the two MAB, 2048 x 2048 x 65536 and
-#: the two MAF.
+#: The FP6 problems of the sweep driver tests: 256 x 2048 x 2048, the two MAB,
+#: 2048 x 2048 x 65536 and the two MAF.
 FP6_PROBLEMS = [
     {"M": 256, "N": 2048, "K": 2048},
     {"M": 49152, "N": 16, "K": 32768},
@@ -75,7 +92,7 @@ FP6_PROBLEMS = [
     {"M": 3072, "N": 4096, "K": 65536},
     {"M": 4096, "N": 4096, "K": 65536},
 ]
-#: The tile pipeline's FP6 kernels for compute-bound and memory-bound problems.
+#: comp_tdm_scheduled's FP6 kernels for compute-bound and memory-bound problems.
 FP6_COMP = _CONFIGS / "comp_tdm_scheduled_fp6_comp_gfx1250.json"
 FP6_MEM = _CONFIGS / "comp_tdm_scheduled_fp6_mem_gfx1250.json"
 
@@ -271,14 +288,19 @@ class TestTuning(unittest.TestCase):
         for key in ("edge", "edge_m", "edge_n"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 ring.normalize_tuning({key: False})
-        t = ring.normalize_tuning({"cluster_dim": [2, 4], "wide": True, "wide_b": 0})
+        t = ring.normalize_tuning({"cluster_dim": [2, 4], "wide": True})
         self.assertEqual(t["cluster_dim"], (2, 4, 1))
         self.assertEqual(
-            [t[k] for k in ("wide_a", "wide_b", "wide_d")], [True, False, True]
+            [t[k] for k in ("wide_a", "wide_b", "wide_d")], [True, True, True]
         )
         self.assertNotIn("wide", t)
-        with self.assertRaisesRegex(ValueError, "give one or the other"):
-            ring.normalize_tuning({**ring.normalize_tuning({}), "wide": True})
+        # The alias next to one of its traits is an error, as in comp_tdm_scheduled.
+        for extra in ({"wide_b": False}, ring.normalize_tuning({})):
+            with self.subTest(extra=extra), self.assertRaisesRegex(
+                ValueError,
+                "comp_tdm_ring tuning sets 'wide' and .*set one or the other",
+            ):
+                ring.normalize_tuning({**extra, "wide": True})
         self.assertTrue(ring.is_default_tuning(None))
         self.assertTrue(ring.is_default_tuning({"cluster_dim": [4, 4]}))
         self.assertFalse(ring.is_default_tuning({"tail_steps": 1}))
@@ -291,9 +313,21 @@ class TestTuning(unittest.TestCase):
             ("tail_steps", -1),
             ("gl2_prefetch_distance", "4"),
             ("gl2_prefetch_distance", 2.5),
+            ("cluster_dim", [2.5, 2]),
+            ("cluster_dim", [True, True]),
+            ("cluster_dim", ["2", "2"]),
+            ("cluster_dim", [2]),
+            ("cluster_dim", [1, 1, 1, 1]),
+            ("cluster_dim", "22"),
+            ("cluster_dim", 4),
         ):
-            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(
+                ValueError, f"comp_tdm_ring {key} must "
+            ):
                 ring.normalize_tuning({key: value})
+        self.assertEqual(
+            ring.normalize_tuning({"cluster_dim": [2.0, 4.0]})["cluster_dim"], (2, 4, 1)
+        )
 
     def test_names_and_spelling(self):
         for tuning, suffix, policy, traits in (
@@ -357,7 +391,9 @@ class TestTuning(unittest.TestCase):
             {(t["cluster_dim"], t["tail_steps"]) for t in tunings},
             {((4, 4, 1), 0), ((4, 4, 1), 1), ((2, 4, 1), 0), ((2, 4, 1), 1)},
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(
+            ValueError, "comp_tdm_ring tuning tail_steps must be"
+        ):
             ring.expand_tuning_config({"tail_steps": {"values": []}})
 
 
@@ -548,6 +584,11 @@ class TestTileEngine(unittest.TestCase):
             clusters(config),
             [("comp_tdm_ring", (4, 4)), ("comp_tdm_scheduled", (2, 2))],
         )
+        # Without comp_tdm_scheduled in the sweep, a flat tuning_config would tune nothing.
+        config["trait_config"]["pipeline"]["values"] = ["comp_tdm_ring"]
+        config["tuning_config"] = {"cluster_dim": {"values": [[2, 4]]}}
+        with self.assertRaisesRegex(ValueError, "the sweep does not build"):
+            clusters(config)
 
     def test_ring_takes_fp6_only(self):
         reason = codegen.mx_datatype_pipeline_reject_reason
@@ -601,7 +642,14 @@ class TestDispatcher(unittest.TestCase):
             (_cfg(datatype="fp4"), "comp_tdm_ring runs fp6 only"),
             (_cfg(tail_steps=2), "traits"),
             (_cfg(cluster_dim=[8, 4]), "cluster_size"),
-            (_cfg(pad_m=True), "takes no padding"),
+            (_cfg(pad_m=True), "comp_tdm_ring takes no padding$"),
+            # comp_tdm_scheduled's tuning keys are not the ring's.
+            (
+                _cfg(lds_buffers=3),
+                r"comp_tdm_ring takes no tuning keys \['lds_buffers'\]",
+            ),
+            (_cfg(edge_m=False), r"comp_tdm_ring takes no tuning keys \['edge_m'\]"),
+            (_cfg(register_scales=True), "comp_tdm_ring takes no tuning keys"),
             (_cfg(epilogue="cshuffle"), "epilogue"),
             (_cfg(gpu_target="gfx950"), "gfx950"),
             (_cfg(c_datatype="fp32"), "c_datatype must be one of"),
@@ -647,7 +695,9 @@ class TestDispatcher(unittest.TestCase):
         self.assertIn("ck_tile::MxGemmTdmProblem<", header)
         self.assertIn("ck_tile::MxTdmStoreEpilogue<P>", header)
         self.assertIn(
-            "return Pipeline::GetUnsupportedReason(m, n, k) == nullptr;", header
+            "return Pipeline::GetUnsupportedReasonCode(m, n, k) == "
+            "ck_tile::MxTdmRingReason::Ok;",
+            header,
         )
         self.assertIn("KMajorScales = true", header)
         self.assertIn("using ADataType = ck_tile::pk_fp6x16_t;", header)
@@ -708,6 +758,24 @@ class TestDispatcher(unittest.TestCase):
         tail = _kernel_config(tuning={"cluster_dim": (1, 1), "tail_steps": 1})
         self.assertEqual(fit(tail, 256, 2048, 2048 + 16)["tail_steps"], 1)
         self.assertEqual(fit(tail, 256, 2048, 2048)["tail_steps"], 1)
+        # Fitting sets exactly the wide traits a problem needs: it narrows a wide tuning too.
+        narrowed = fit(_kernel_config(tuning={"wide": True}), 3072, 4096, 65536)
+        self.assertEqual(
+            (narrowed["wide_a"], narrowed["wide_b"], narrowed["wide_d"]),
+            (False, False, False),
+        )
+        c1 = _kernel_config(tuning={"cluster_dim": (1, 1)})
+        self.assertIsNone(fit(c1, 250, 256, 2048))  # M is not a whole tile
+        self.assertIsNone(
+            fit(c1, 262144, 256, 2048 * 140)
+        )  # the scales pass 2^31 bytes
+        # A tuning the rules reject runs no problem; an invalid tuning is an error.
+        bad = _kernel_config(tuning={"cluster_dim": (1, 1), "tail_steps": 2})
+        self.assertIsNone(fit(bad, 256, 256, 2048))
+        with self.assertRaisesRegex(ValueError, "unknown comp_tdm_ring tuning keys"):
+            EXT.fit_to_problem(TILE, {"gl2_distance": 2}, "fp6", 256, 256, 2048)
+        with self.assertRaisesRegex(ValueError, "cluster_dim must be"):
+            EXT.fit_to_problem(TILE, {"cluster_dim": [2.5, 2]}, "fp6", 256, 256, 2048)
 
     def test_compile_flags(self):
         run_result = mock.Mock(returncode=0, stderr="")
@@ -721,23 +789,25 @@ class TestDispatcher(unittest.TestCase):
                     )
                 )
         cmd = run.call_args.args[0]
+        self.assertIn("-amdgpu-expert-scheduling-mode", cmd)
         for flag in EXT.compile_flags[1::2]:
             self.assertIn(flag, cmd)
 
 
 class TestConfigs(unittest.TestCase):
     def test_tuned_instance_in_tuning_config(self):
-        # The tuning sweep holds example 56's ring instance (MAF), here with a bf16 C.
+        # The tuning sweep holds example 56's ring instance (MAF) with a K tail, here with a
+        # bf16 C.
         path = _CONFIGS / "comp_tdm_ring_fp6_tuning_gfx1250.json"
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
-        [cfg] = [c for c in cfgs if c.name == BASE + "_cbf16_c4x4"]
+        [cfg] = [c for c in cfgs if c.name == BASE + "_cbf16_c4x4_tail"]
         with tempfile.TemporaryDirectory() as out:
             header = codegen.generate_kernel(
                 Path(out), cfg.to_codegen_config()
             ).read_text()
         self.assertIn("using Cluster = ck_tile::sequence<4, 4, 1>;", header)
         self.assertIn("CompTDMRingPolicy<4>;", header)
-        self.assertIn("MxTdmRingGemmTraits<false, false, false, false>;", header)
+        self.assertIn("MxTdmRingGemmTraits<false, false, false, true>;", header)
 
     def test_tuning_config(self):
         path = _CONFIGS / "comp_tdm_ring_fp6_tuning_gfx1250.json"
@@ -759,6 +829,9 @@ class TestConfigs(unittest.TestCase):
         for entry in tuning_config.values():
             product *= len(entry["values"])
         self.assertEqual(len(cfgs), len(tiles) * product)
+        # 4 tiles, 11 clusters, 3 GL2 prefetch distances, every kernel with a K tail.
+        self.assertEqual(len(cfgs), 132)
+        self.assertEqual({c.tuning["tail_steps"] for c in cfgs}, {1})
         for key, entry in tuning_config.items():
             with self.subTest(key=key):
                 want = {ring.normalize_tuning({key: v})[key] for v in entry["values"]}
@@ -789,7 +862,7 @@ class TestConfigs(unittest.TestCase):
 
 class TestSweepDriver(unittest.TestCase):
     """mx_gemm_full_benchmark.py --shape-specialize with the builds and the measurements
-    replaced: the ring's kernels, fitted to each problem, run beside the tile pipeline's on the
+    replaced: the ring's kernels, fitted to each problem, run beside comp_tdm_scheduled's on the
     problems the ring's rules take, and a ring kernel that runs none of the problems is not
     built."""
 
@@ -803,7 +876,7 @@ class TestSweepDriver(unittest.TestCase):
         cls.fp6_problems.write_text(json.dumps({"problems": FP6_PROBLEMS}))
         # Two ring kernels: clusters 4 x 4 (example 56's MAF instance) and 2 x 4.
         cls.ring_config = _write_ring_config(cls._tmp.name, ((4, 4), (2, 4)))
-        # The tile pipeline's compute-bound FP6 kernels, fitted per problem as the ring's are.
+        # comp_tdm_scheduled's compute-bound FP6 kernels, fitted per problem as the ring's are.
         cls.fp6_comp = _write_fitted_config(FP6_COMP, cls._tmp.name)
 
     @classmethod

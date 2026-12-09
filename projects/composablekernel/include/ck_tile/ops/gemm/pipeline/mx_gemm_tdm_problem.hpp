@@ -22,13 +22,12 @@ namespace ck_tile {
  * LargeTensors: the kernel's views stay i32. TailSteps: the K steps of a last, partial tile of
  * fewer K steps than a whole one, run after the loop (0 without one); a partial tile of every K
  * step (K mod tile_k above tile_k - 128) runs in the loop as a whole tile, zero-filled past K.
- * The edge and wide paths are
- * supersets of the ones they replace (an edge kernel runs whole tiles, a wide one narrow offsets),
- * so one instance serves every problem its traits cover; TailSteps must be the problem's. The
- * loop's tile count modulo the LDS buffer count (its parity with 2 buffers) is the pipeline's
- * TailNumber, chosen at run time.
- * MxTdmSelectTraits gives the values an M x N x K problem needs. A pipeline may take a subset:
- * comp_tdm_ring has no edges and reads TailSteps as a flag (MxTdmRingGemmTraits).
+ * The edge and wide paths are supersets of the ones they replace (an edge kernel runs whole tiles,
+ * a wide one narrow offsets), so one instance serves every problem its traits cover; TailSteps
+ * must be the problem's. In comp_tdm_scheduled the loop's tile count modulo the LDS buffer count
+ * (its parity with 2 buffers) is the TailNumber, chosen at run time; comp_tdm_ring's loop has one
+ * variant. MxTdmSelectTraits gives the values an M x N x K problem needs. A pipeline may take a
+ * subset: comp_tdm_ring has no edges and reads TailSteps as a flag (MxTdmRingGemmTraits).
  */
 template <bool EdgeM_        = false,
           bool EdgeN_        = false,
@@ -229,6 +228,7 @@ struct MxGemmTdmProblem
     using AccDataType = float;
 
     static constexpr auto TailNum = TailNum_;
+    // Protects the pipelines' TailHandler and WithTailNum, which handle these variants only.
     static_assert(TailNum == TailNumber::One || TailNum == TailNumber::Two ||
                       TailNum == TailNumber::Three || TailNum == TailNumber::Full,
                   "MX TDM GEMM: TailNum is TailNumber::One, Two, Three (3 LDS buffers) or Full");
@@ -242,6 +242,8 @@ struct MxGemmTdmProblem
                                          Scheduler_,
                                          T>;
 
+    // Protects the TDM descriptors and the host reference, which read A and B rows of K values
+    // and write E rows of N values.
     static_assert(
         std::is_same_v<typename MxGemmTdmProblem::ALayout, tensor_layout::gemm::RowMajor> &&
             std::is_same_v<typename MxGemmTdmProblem::BLayout, tensor_layout::gemm::ColumnMajor> &&

@@ -37,7 +37,8 @@ using MxTdmStoreEpilogueBase =
                                          element_wise::PassThrough>>;
 
 /**
- * @brief TdmEpilogue for MxGemmPipelineAgBgCrCompTDMScheduled: E = acc staged in LDS
+ * @brief TdmEpilogue for the MX TDM pipelines (MxGemmPipelineAgBgCrCompTDMScheduled,
+ *        MxGemmPipelineAgBgCrCompTDMRing): E = acc staged in LDS
  *        (kTileM * kTileN * sizeof(E) bytes) and stored by TDM. E is row-major and there are no
  *        Ds tensors. An FP8 E saturates: SaturateFp8E4M3 maps each accumulator before the cast.
  *        With WideD, E's view is rebased at the tile's first row, as the pipeline's A and B

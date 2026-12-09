@@ -145,8 +145,8 @@ never name it; pipelines without an extension take no tuning. `comp_tdm_schedule
 
 
 The first eight are the tuning knobs; the rest are shape traits fixed at compile time
-(`MxTdmScheduledGemmTraits`), one key per trait. Two aliases, the earlier single traits,
-set several at once: `edge` sets `edge_m` and `edge_n`, and `wide` sets `wide_a`, `wide_b`
+(`MxTdmGemmTraits`, which `MxTdmScheduledGemmTraits` aliases), one key per trait. Two
+aliases set several at once: `edge` sets `edge_m` and `edge_n`, and `wide` sets `wide_a`, `wide_b`
 and `wide_d`. Setting `edge` or `wide` together with one of its own traits is an error. An
 edge or wide kernel also runs problems without partial tiles or with narrow offsets;
 `tail_steps` must be the problem's. Every kernel runs any K tile count: the pipeline picks
@@ -184,8 +184,9 @@ tried with every tile, and invalid combinations are dropped by the policy's rule
   }
   ```
 
-- `pipeline_tuning_config` holds one section per tuned pipeline and no shape traits: the
-  sweep driver's `--shape-specialize` fits them to each problem (below).
+- `pipeline_tuning_config` holds one section per tuned pipeline, without the keys fitting
+  sets (the extension's `shape_keys`: `comp_tdm_scheduled`'s shape traits, `comp_tdm_ring`'s
+  wide traits): the sweep driver's `--shape-specialize` fits them to each problem (below).
 
   ```json
   "pipeline_tuning_config": {
@@ -197,8 +198,9 @@ tried with every tile, and invalid combinations are dropped by the policy's rule
   ```
 
 Only `comp_tdm_scheduled` and `comp_tdm_ring` take a tuning, and a flat `tuning_config` is
-`comp_tdm_scheduled`'s: a `pipeline_tuning_config` section for another pipeline, or a JSON
-with both sections, is an error, and other pipelines reject tuning keys.
+`comp_tdm_scheduled`'s: a `pipeline_tuning_config` section for another pipeline, a JSON with
+both sections, or a flat `tuning_config` in a sweep without `comp_tdm_scheduled` is an error,
+and other pipelines reject tuning keys, as each pipeline rejects the other's.
 
 With `--shape-specialize`, the sweep driver sets the shape traits from each problem
 (`specialize_configs` and `fit_to_problem` in `python/mx_gemm_shape_fit.py`, calling the
@@ -217,7 +219,7 @@ section must agree, and the driver stops before the build otherwise:
 | Sweep JSON | Without `--shape-specialize` | With `--shape-specialize` |
 | --- | --- | --- |
 | `tuning_config` | Built as configured | Error: convert it or drop the flag |
-| `pipeline_tuning_config` | Error: pass the flag | Fitted per problem; a shape trait in it is an error |
+| `pipeline_tuning_config` | Error: pass the flag | Fitted per problem; a key fitting sets is an error |
 | Neither | Built with the defaults | Fitted per problem |
 
 `mx_gemm/configs/comp_tdm_scheduled_tuning_gfx1250.json` lists every key above in its
@@ -297,7 +299,7 @@ instance runs one K tail (`tail_steps`), and its cluster must divide the problem
 | `register_scales` | `true`, `false` | needs `prefetch_lds_read` off and wave repeats of at most 8: at 16 a lane holds the scale words of two tiles beside the fragments and accumulators, and the K loop spills |
 | `edge_m`, `edge_n` | `true`, `false` | |
 | `tail_steps` | 0 to `tile_k` / 128 - 1 | ceil((K mod `tile_k`) / 128), or 0 when K mod `tile_k` exceeds `tile_k` - 128 |
-| `wide_a`, `wide_b`, `wide_d` | `true`, `false` | needed past 2^31 bytes |
+| `wide_a`, `wide_b`, `wide_d` | `true`, `false` | needed for A or B past 2^31 bytes, or D past 2^31 elements |
 
 Three configs build the FP6 kernels that are fastest on the problems they serve, each as
 the product of the values those kernels use, so they build some neighbours of them too:
@@ -344,9 +346,9 @@ writes them), and the reference and `flops` stay those of K = 24. A runner's
 ## comp_tdm_ring
 
 `comp_tdm_ring` (`MxGemmPipelineAgBgCrCompTDMRing`) is a gfx1250 FP6 MX GEMM: `E = A @ B^T`
-with FP6 A and B (`pk_fp6x16_t`) and an FP8, FP16 or BF16 E, on `comp_tdm_scheduled`'s
-problem, kernel (`MxGemmKernel`), `tdm` epilogue and K-major scales, so the bridge passes it
-the same buffers. Each wave's A or B rows keep two 256-byte line slots per row in LDS, and
+with FP6 A and B (`pk_fp6x16_t`) and an FP8, FP16 or BF16 E, on the problem
+(`MxGemmTdmProblem`), kernel (`MxGemmKernel`), `tdm` epilogue and K-major scales of
+`comp_tdm_scheduled`, so the bridge passes it the same buffers. Each wave's A or B rows keep two 256-byte line slots per row in LDS, and
 the K loop runs whole periods of 16 K steps (2048 K values) over them, refilling a slot as
 the cluster finishes reading it. The bridge builds it with FP6 only; the Tile Engine CMake
 build rejects it. Example 56 and the C++ tests (`test/ck_tile/gemm_mx/tdm_ring`) cover the
@@ -364,9 +366,10 @@ fitting sets the wide traits, so the section does not list them):
 | `tail_steps` | `0` | 0, 1 | `1`: any K that is a multiple of 16 (the last period zero-filled past K); `0`: K a multiple of 2048 |
 | `wide_a`, `wide_b`, `wide_d` | `false` | `true`, `false` | 64-bit offsets for A or B past 2^31 bytes, or E past 2^31 elements |
 
-`wide` sets `wide_a`, `wide_b` and `wide_d`; a trait's own key, if given, wins. There are
-no edge keys: M must be a multiple of `tile_m` and N of `tile_n`. The kernel checks every
-problem (`GetUnsupportedReason`), in this order: M, N and K positive; M a multiple of
+`wide` sets `wide_a`, `wide_b` and `wide_d`; setting it together with one of them is an
+error. There are no edge keys: M must be a multiple of `tile_m` and N of `tile_n`. After
+`MxGemmKernel`'s checks of the arguments (k_batch 1, packed strides), the pipeline checks
+every problem (`GetUnsupportedReasonCode`), in this order: M, N and K positive; M a multiple of
 `tile_m`; N a multiple of `tile_n`; K a multiple of 16 with `tail_steps` 1, else of 2048;
 the cluster dividing the grid of N and M tiles; A and B under 2^31 bytes and E under 2^31
 elements unless their `wide_*` trait is on; the K-major scales of A and B under 2^31 bytes.
@@ -388,14 +391,20 @@ The sweep driver fits a ring config to each problem (`--shape-specialize`): it b
 kernel that runs none of the problems, and times each ring kernel on its problems beside the
 other kernels, so a search over a problem's kernels sees the ring wherever it runs. The
 config `comp_tdm_ring_fp6_tuning_gfx1250.json` sweeps the four tiles, the 11
-clusters of x 1, 2, 4 or 8 by y 1, 2 or 4 workgroups (at most 16), GL2 prefetch distances 0,
-2 and 4, and K tails (264 kernels); it holds the ring instance example 56 times on 3072 x 4096
-x 65536, 4096 x 4096 x 65536 and 2048 x 2048 x 65536 (256 x 256 x 256, cluster 4 x 4, GL2
-prefetch distance 4). The ring and the tile pipeline side by side take the tile pipeline's
-configs fitted as well (their tuning as a `pipeline_tuning_config` section, as the unused
-`_pipeline_tuning_config` of `comp_tdm_scheduled_tuning_gfx1250.json` shows). The ring's
-kernels, with `ring_problems.json` holding `{"problems": [{"M": 3072, "N": 4096, "K": 65536}, {"M":
-4096, "N": 4096, "K": 65536}, {"M": 2048, "N": 2048, "K": 65536}]}`:
+clusters of x 1, 2, 4 or 8 by y 1, 2 or 4 workgroups (at most 16) and GL2 prefetch distances
+0, 2 and 4, every kernel with a K tail, which also runs whole periods (132 kernels). It holds
+the ring instance example 56 times on 3072 x 4096 x 65536, 4096 x 4096 x 65536 and 2048 x 2048
+x 65536 (256 x 256 x 256, cluster 4 x 4, GL2 prefetch distance 4) with a K tail. To sweep the
+ring beside `comp_tdm_scheduled`, give `comp_tdm_scheduled`'s tuning as a
+`pipeline_tuning_config` section too (`--shape-specialize` rejects a flat `tuning_config`), as
+the unused `_pipeline_tuning_config` of `comp_tdm_scheduled_tuning_gfx1250.json` shows. The
+ring's kernels, with `ring_problems.json` holding
+
+```json
+{"problems": [{"M": 3072, "N": 4096, "K": 65536},
+              {"M": 4096, "N": 4096, "K": 65536},
+              {"M": 2048, "N": 2048, "K": 65536}]}
+```
 
 ```bash
 python3 mx_gemm_full_benchmark.py comp_tdm_ring_fp6_tuning_gfx1250.json \
@@ -459,8 +468,9 @@ The driver runs in three phases:
    one into its own `.so` in parallel. No GPU is used.
 2. Phase 2 loads the problem shapes.
 3. Phase 3 benchmarks every kernel on every problem across all visible GPUs. With
-   `--shape-specialize`, Phase 1 already reads the problems to fit the
-   `comp_tdm_scheduled` configs, and each problem runs only its fitted kernels.
+   `--shape-specialize`, Phase 1 already reads the problems to fit the configs
+   whose pipeline has shape traits (`comp_tdm_scheduled`, `comp_tdm_ring`), and
+   each problem runs only its fitted kernels.
    Each batch of kernels runs in a disposable worker process
    (`run_one_mx_gemm_kernel.py`), so a GPU fault loses only that batch.
 
@@ -501,7 +511,7 @@ used as given.
 | `comp_tdm_scheduled_tuning_gfx1250.json` | `comp_tdm_scheduled` with every tuning key listed: a product of the tuning knobs (405 FP4 kernels). |
 | `comp_tdm_scheduled_{maf,medium,mab}_gfx1250.json` | The tuned `comp_tdm_scheduled` instance of each problem (1 FP4 kernel each). |
 | `comp_tdm_scheduled_fp6_{comp,mem,small}_gfx1250.json` | FP6 `comp_tdm_scheduled` kernels for compute-bound, memory-bound and small problems (44, 10 and 4,128 kernels; see [FP6](#fp6)). |
-| `comp_tdm_ring_fp6_tuning_gfx1250.json` | `comp_tdm_ring` with every tuning key listed (264 FP6 kernels). |
+| `comp_tdm_ring_fp6_tuning_gfx1250.json` | `comp_tdm_ring`: the four tiles, 11 clusters and GL2 prefetch distances 0, 2 and 4, each with a K tail (132 FP6 kernels, fitted per problem). |
 | `default_ci_config.json` | Old-TE CI sweep: `comp_async`, with and without persistence. |
 | `default_config.json` | Old-TE full gfx950 sweep (194 FP4 / 150 FP8 kernels). |
 | `default_config_gfx1250.json` | Old-TE full gfx1250 sweep (64 kernels per input type). |
@@ -547,7 +557,7 @@ bridge generator:
 | `weight_preshuffle` | gfx950, gfx1250 | `1 × 4 × 1` warps; block tiles divisible by `32 × 128 × 256`; FP4 also needs block N divisible by 512 |
 | `comp_tdm`, `comp_tdm_v2` | gfx1250 | `2 × 2 × 1` warps; `tdm` epilogue |
 | `comp_tdm_scheduled` | gfx1250 | `2 × 2 × 1`, `4 × 1 × 1` or `1 × 4 × 1` warps; warp tile `32 × 16 × 128` (FP4) or `16 × 16 × 128`; `tdm` epilogue; the policy's rules for each tuning |
-| `comp_tdm_ring` | gfx1250 | FP6; `2 x 2 x 1` warps; warp tile `16 x 16 x 128`; block tile 128 or 256 by 128 or 256 by 256; `tdm` epilogue |
+| `comp_tdm_ring` | gfx1250 | FP6; `2 × 2 × 1` warps; warp tile `16 × 16 × 128`; block tile 128 or 256 by 128 or 256 by 256; `tdm` epilogue |
 
 gfx950 uses the 16 × 16 × 128 warp tile. gfx1250 does not support `pad_k` or
 `persistent`. Phase 1 prints `Expanded configs: N`, the number of kernels left

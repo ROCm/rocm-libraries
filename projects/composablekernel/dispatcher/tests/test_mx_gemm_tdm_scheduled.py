@@ -1360,6 +1360,20 @@ class TestDispatcher(unittest.TestCase):
         self.assertIn("KMajorScales = true", header)
         self.assertIn("_comp_tdm_scheduled_tdm_", path.name)
         self.assertIn("ck_tile::MxTdmStoreEpilogue<P>", header)
+        # The TDM extensions share the instance template: this pipeline's class and checks.
+        self.assertIn(
+            "// comp_tdm_scheduled (MxGemmPipelineAgBgCrCompTDMScheduled): K-major scales",
+            header,
+        )
+        self.assertIn(
+            "using Pipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduled<", header
+        )
+        self.assertIn("ck_tile::MxGemmTdmProblem<", header)
+        self.assertIn(
+            "return Pipeline::GetUnsupportedReasonCode(m, n, k) == "
+            "ck_tile::MxTdmScheduledReason::Ok;",
+            header,
+        )
 
     def test_three_lds_buffers(self):
         # The top-level lds_buffers key reaches the name (_lb3) and the policy's fifth argument;

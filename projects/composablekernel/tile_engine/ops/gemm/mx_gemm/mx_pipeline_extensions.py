@@ -233,17 +233,13 @@ struct SelectedKernel {{
 """
 
 
-class TdmScheduledExtension(MxPipelineExtension):
-    """comp_tdm_scheduled (MxGemmPipelineAgBgCrCompTDMScheduled): K-major scales, the TDM
-    epilogue (MxTdmStoreEpilogue: TdmEpilogue, E through LDS), the cluster and policy knobs as
-    a tuning, and shape traits (MxTdmGemmTraits) fixed at compile time. The rules are
-    mx_tdm_scheduled.py's, which mirrors the C++ GetUnsupportedReasonCode."""
+class _TdmExtension(MxPipelineExtension):
+    """What the K-major-scale TDM pipelines' extensions share: the TDM epilogue, the explicitly
+    scheduled loop's compile flags, dispatcher-only builds, shape traits fitted per problem, and
+    no persistence or padding."""
 
-    pipeline = "comp_tdm_scheduled"
     epilogues = ("tdm",)
-    datatypes = ("fp4", "fp6", "fp8")
-    c_datatypes = tuple(mx_tdm_scheduled.TE_OUT_DTYPES)
-    # As its CMake targets (example 56, tests, tile_engine).
+    # As their CMake targets (example 56, tests, tile_engine).
     compile_flags = (
         "-mllvm",
         "-amdgpu-expert-scheduling-mode",
@@ -252,20 +248,10 @@ class TdmScheduledExtension(MxPipelineExtension):
         "-mllvm",
         "-greedy-regclass-priority-trumps-globalness",
     )
-    tuning_keys = (
-        *mx_tdm_scheduled.TUNING_DEFAULTS,
-        *mx_tdm_scheduled.SHAPE_DEFAULTS,
-        *mx_tdm_scheduled.SHAPE_ALIASES,
-    )
     dispatcher_only = True
     shape_traits = True
-    shape_keys = (*mx_tdm_scheduled.SHAPE_DEFAULTS, *mx_tdm_scheduled.SHAPE_ALIASES)
-
-    def normalize_tuning(self, tuning):
-        return mx_tdm_scheduled.normalize_tuning(tuning)
-
-    def expand_tuning(self, section):
-        return mx_tdm_scheduled.expand_tuning_config(section)
+    #: What the padding error adds: the tuning keys that take a partial tile, if any.
+    pad_hint = ""
 
     def trait_reject_reason(self, epilogue, persistent, pads):
         if epilogue not in self.epilogues:
@@ -273,8 +259,32 @@ class TdmScheduledExtension(MxPipelineExtension):
         if persistent:
             return f"{self.pipeline} takes no persistence"
         if any(pads):
-            return f"{self.pipeline} takes no padding (edge_m/edge_n)"
+            return f"{self.pipeline} takes no padding{self.pad_hint}"
         return ""
+
+
+class TdmScheduledExtension(_TdmExtension):
+    """comp_tdm_scheduled (MxGemmPipelineAgBgCrCompTDMScheduled): K-major scales, the TDM
+    epilogue (MxTdmStoreEpilogue: TdmEpilogue, E through LDS), the cluster and policy knobs as
+    a tuning, and shape traits (MxTdmGemmTraits) fixed at compile time. The rules are
+    mx_tdm_scheduled.py's, which mirrors the C++ GetUnsupportedReasonCode."""
+
+    pipeline = "comp_tdm_scheduled"
+    datatypes = ("fp4", "fp6", "fp8")
+    c_datatypes = tuple(mx_tdm_scheduled.TE_OUT_DTYPES)
+    tuning_keys = (
+        *mx_tdm_scheduled.TUNING_DEFAULTS,
+        *mx_tdm_scheduled.SHAPE_DEFAULTS,
+        *mx_tdm_scheduled.SHAPE_ALIASES,
+    )
+    shape_keys = (*mx_tdm_scheduled.SHAPE_DEFAULTS, *mx_tdm_scheduled.SHAPE_ALIASES)
+    pad_hint = " (edge_m/edge_n)"
+
+    def normalize_tuning(self, tuning):
+        return mx_tdm_scheduled.normalize_tuning(tuning)
+
+    def expand_tuning(self, section):
+        return mx_tdm_scheduled.expand_tuning_config(section)
 
     def _spec(self, tile_config, tuning, a_dtype, b_dtype, c_dtype, **problem):
         out = mx_tdm_scheduled.TE_OUT_DTYPES[c_dtype]
@@ -316,7 +326,9 @@ class TdmScheduledExtension(MxPipelineExtension):
         """None if the instance cannot run the problem (a tile or a compile-time rule the
         spec rejects whatever the shape, or a rule of GetUnsupportedReason that needs M, N
         and K, e.g. tile_k > K or a cluster that does not divide the tile grid), else the
-        tuning with exactly the problem's shape traits (mx_tdm_scheduled.shape_tuning)."""
+        tuning with exactly the problem's shape traits (mx_tdm_scheduled.shape_tuning). An
+        invalid tuning (an unknown key, a value of the wrong type) raises ValueError."""
+        tuning = self.normalize_tuning(tuning)
         try:
             spec = mx_tdm_scheduled.spec_from_tile(
                 tile_config, tuning, a_dtype, M=M, N=N, K=K
@@ -355,25 +367,21 @@ class TdmScheduledExtension(MxPipelineExtension):
         )
 
 
-class TdmRingExtension(MxPipelineExtension):
-    """comp_tdm_ring (MxGemmPipelineAgBgCrCompTDMRing): the FP6 ring on comp_tdm_scheduled's
-    problem, kernel and TDM epilogue, the cluster, the GL2 prefetch distance and the K tail as a
-    tuning, and the wide traits (MxTdmRingGemmTraits) fitted to each problem. A K tail kernel also
-    runs K a multiple of the ring's period, so tail_steps stays a tuning choice. The rules are
-    mx_tdm_ring.py's, which mirrors the C++ GetReason and GetUnsupportedReason."""
+class TdmRingExtension(_TdmExtension):
+    """comp_tdm_ring (MxGemmPipelineAgBgCrCompTDMRing): the FP6 ring on the shared
+    MxGemmTdmProblem, MxGemmKernel and TDM epilogue, the cluster, the GL2 prefetch distance and the
+    K tail as a tuning, and the wide traits (MxTdmRingGemmTraits) fitted to each problem. A K tail
+    kernel also runs K a multiple of the ring's period, so tail_steps stays a tuning choice. The
+    rules are mx_tdm_ring.py's, which mirrors the C++ GetReason and GetUnsupportedReasonCode."""
 
     pipeline = "comp_tdm_ring"
-    epilogues = ("tdm",)
     datatypes = tuple(mx_tdm_ring.MX_DTYPES)
     c_datatypes = tuple(mx_tdm_ring.TE_OUT_DTYPES)
-    compile_flags = TdmScheduledExtension.compile_flags
     tuning_keys = (
         *mx_tdm_ring.TUNING_DEFAULTS,
         *mx_tdm_ring.SHAPE_DEFAULTS,
-        *mx_tdm_ring.SHAPE_SHORTHANDS,
+        *mx_tdm_ring.SHAPE_ALIASES,
     )
-    dispatcher_only = True
-    shape_traits = True
     shape_keys = mx_tdm_ring.FITTED_KEYS
 
     def normalize_tuning(self, tuning):
@@ -381,11 +389,6 @@ class TdmRingExtension(MxPipelineExtension):
 
     def expand_tuning(self, section):
         return mx_tdm_ring.expand_tuning_config(section)
-
-    def trait_reject_reason(self, epilogue, persistent, pads):
-        return TdmScheduledExtension.trait_reject_reason(
-            self, epilogue, persistent, pads
-        )
 
     def _spec(self, tile_config, tuning, a_dtype, b_dtype, c_dtype, **problem):
         out = mx_tdm_ring.TE_OUT_DTYPES[c_dtype]
@@ -416,7 +419,9 @@ class TdmRingExtension(MxPipelineExtension):
         """None if the instance cannot run the problem (a rule of GetReason, or of
         GetUnsupportedReason that needs M, N and K: M or N not a multiple of the tile, K not a
         multiple of the period without a K tail, a cluster that does not divide the tile grid),
-        else the tuning with exactly the problem's wide traits (mx_tdm_ring.shape_tuning)."""
+        else the tuning with exactly the problem's wide traits (mx_tdm_ring.shape_tuning). An
+        invalid tuning (an unknown key, a value of the wrong type) raises ValueError."""
+        tuning = self.normalize_tuning(tuning)
         try:
             spec = mx_tdm_ring.spec_from_tile(
                 tile_config, tuning, a_dtype, M=M, N=N, K=K
@@ -447,7 +452,8 @@ class TdmRingExtension(MxPipelineExtension):
             policy=mx_tdm_ring.cpp_policy_type(tuning),
             traits=mx_tdm_ring.cpp_kernel_traits(spec, tuning),
             # The pipeline's checks of the problem's shape and of the instance's traits.
-            is_supported="Pipeline::GetUnsupportedReason(m, n, k) == nullptr",
+            is_supported="Pipeline::GetUnsupportedReasonCode(m, n, k) == "
+            "ck_tile::MxTdmRingReason::Ok",
         )
 
 

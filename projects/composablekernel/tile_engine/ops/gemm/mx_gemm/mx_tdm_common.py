@@ -5,14 +5,15 @@
 
 The problem extents that bound an instance's offsets and the cluster's tile grid rule, as the C++
 side's MxTdmProblemSpans and MxTdmClusterDividesGrid (include/ck_tile/ops/gemm/pipeline/
-mx_gemm_tdm_problem.hpp), and the expansion of a ``tuning_config`` section. Each module loads this
-file by its path, as the dispatcher and the parity generators load the modules.
+mx_gemm_tdm_problem.hpp), the checks of a tuning's values and aliases, and the expansion of a
+tuning section. Each module loads this file by its path, as the dispatcher and the parity
+generators load the modules.
 """
 
 from __future__ import annotations
 
 import itertools
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 #: Offsets past this are not 32-bit.
 I32_SPAN = 1 << 31
@@ -80,10 +81,49 @@ def cluster_divides_grid(
     return ceil_div(N, tile_n) % cx == 0 and ceil_div(M, tile_m) % cy == 0
 
 
+def integer(pipeline: str, key: str, value) -> int:
+    """A tuning value that must be an integer (not a bool, a float with a fraction or a string)."""
+    try:
+        whole = not isinstance(value, (bool, str)) and int(value) == value
+    except (TypeError, ValueError):
+        whole = False
+    if not whole:
+        raise ValueError(f"{pipeline} {key} must be an integer: {value!r}")
+    return int(value)
+
+
+def cluster_dim(pipeline: str, value) -> Tuple[int, int, int]:
+    """A tuning's cluster_dim, (x, y) or (x, y, z) integers, as (x, y, z) (z 1 when omitted)."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise ValueError(f"{pipeline} cluster_dim must be 2 or 3 integers: {value!r}")
+    if len(value) not in (2, 3):
+        raise ValueError(f"{pipeline} cluster_dim must be 2 or 3 integers: {value!r}")
+    dims = tuple(integer(pipeline, "cluster_dim", v) for v in value)
+    return dims if len(dims) == 3 else (*dims, 1)
+
+
+def spread_aliases(
+    pipeline: str, tuning: Dict, aliases: Dict[str, Tuple[str, ...]]
+) -> Dict:
+    """The tuning with each alias replaced by the keys it stands for; an alias given next to one
+    of its keys is an error."""
+    tuning = dict(tuning)
+    for alias, keys in aliases.items():
+        if alias not in tuning:
+            continue
+        both = [k for k in keys if k in tuning]
+        if both:
+            raise ValueError(
+                f"{pipeline} tuning sets {alias!r} and {both}; set one or the other"
+            )
+        tuning.update(dict.fromkeys(keys, tuning.pop(alias)))
+    return tuning
+
+
 def expand_tuning_config(
     tuning_config: Optional[Dict],
     normalize: Callable[[Dict], Dict[str, object]],
-    label: str = "tuning_config.",
+    label: str,
 ) -> List[Dict[str, object]]:
     """The product of a tuning section ({"key": {"values": [...]}}), each combination normalized
     by the pipeline's normalize; label prefixes a key in the error of a key without values."""
@@ -109,10 +149,13 @@ __all__ = [
     "SCALE_K_STEP",
     "Spans",
     "ceil_div",
+    "cluster_dim",
     "cluster_divides_grid",
     "cpp_cluster_sequence",
     "expand_tuning_config",
+    "integer",
     "packed_k",
     "round_up",
     "spans",
+    "spread_aliases",
 ]

@@ -162,24 +162,24 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
             !kRegisterScales,
             "comp_tdm_scheduled: with RegisterScales the pipeline passes the scale words");
         ATile h;
-        h.as = LdsScales<true>(buffer, step);
-        h.bs = LdsScales<false>(buffer, step);
+        h.a_scales = LdsScales<true>(buffer, step);
+        h.b_scales = LdsScales<false>(buffer, step);
         static_for<0, kRm, 1>{}([&](auto rm) { h.a[rm] = LdsFragment<true>(buffer, rm, step); });
         return h;
     }
 
     /// With RegisterScales, a K step's A fragments in LDS buffer `buffer` (a byte offset) and its
-    /// scale words `as` and `bs`, which the pipeline loads (ScaleRegisters).
+    /// scale words `a_scales` and `b_scales`, which the pipeline loads (ScaleRegisters).
     CK_TILE_DEVICE ATile LocalPrefetchA(index_t buffer,
                                         index_t step,
-                                        const AScaleWords& as,
-                                        const BScaleWords& bs) const
+                                        const AScaleWords& a_scales,
+                                        const BScaleWords& b_scales) const
     {
         // Protects ATile's scale members: they are words only with RegisterScales.
         static_assert(kRegisterScales, "comp_tdm_scheduled: scale words need RegisterScales");
         ATile h;
-        h.as = as;
-        h.bs = bs;
+        h.a_scales = a_scales;
+        h.b_scales = b_scales;
         static_for<0, kRm, 1>{}([&](auto rm) { h.a[rm] = LdsFragment<true>(buffer, rm, step); });
         return h;
     }
@@ -199,8 +199,8 @@ struct BlockGemmMxAsmemBsmemCRegTDMScheduled
         static_assert(
             !kRegisterScales,
             "comp_tdm_scheduled: with RegisterScales the pipeline passes the scale words");
-        a.as = LdsScales<true>(buffer, step);
-        a.bs = LdsScales<false>(buffer, step);
+        a.a_scales = LdsScales<true>(buffer, step);
+        a.b_scales = LdsScales<false>(buffer, step);
     }
 
     /// A rows First .. First + Count - 1 of a K step into a's repeats First ...

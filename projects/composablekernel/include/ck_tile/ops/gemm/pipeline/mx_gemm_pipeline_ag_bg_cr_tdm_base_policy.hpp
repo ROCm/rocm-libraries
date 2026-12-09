@@ -261,8 +261,9 @@ struct MxGemmPipelineAgBgCrTDMBasePolicy
     template <MultiCastDirection Direction, typename Problem>
     CK_TILE_DEVICE static uint16_t GetTDMWorkgroupMask(dim3 block_id_in_cluster)
     {
+        // Protects the mask selection below, which has a branch for kM and kN only.
         static_assert(Direction != MultiCastDirection::kMN,
-                      "MX TDM GEMM multicasts A along M and B along N");
+                      "MX TDM GEMM: A multicasts along M and B along N");
         using Shape   = typename Problem::BlockGemmShape;
         uint32_t mask = 0;
         if constexpr(!HasCluster<Problem>())

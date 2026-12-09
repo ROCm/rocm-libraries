@@ -138,7 +138,9 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_ring_reason_message(MxTdmRingRe
  * multiple of 16, the last period zero-filled past K (the TDM fills the bytes and scale steps past
  * the end with zeros), 0 only whole periods. EdgeM and EdgeN are not supported.
  *
- * Gl2PrefetchDistance: lines (one scale tile) ahead of each refill that go to GL2 with it.
+ * Gl2PrefetchDistance d: the refill of line L also prefetches line L + d into GL2 for the whole
+ * cluster, and a refill of scale tile t also scale tile t + 1 (the prologue prefetches the lines
+ * after its two and the scale tile after its two); d = 0 prefetches nothing.
  *
  * The WMMA atom, the waves and their repeats, the scale and C distributions and the cluster's
  * multicast masks are MxGemmPipelineAgBgCrTDMBasePolicy's.
@@ -314,12 +316,14 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
     /// The s_wait_tensorcnt counts of the walk: `prologue` before K step 0's reads, and step[q] in
     /// K step q of a period, before the reads of K step q + 1 (-1: nothing new to wait for). Each
     /// wave issues the same loads for its part, so the counts hold for every wave. `periodic`:
-    /// the first three periods wait the same counts.
+    /// the first three periods wait the same counts. `valid`: every load a K step reads first is
+    /// issued before that K step (else its count could not wait for it).
     struct TdmWaits
     {
         index_t prologue = -1;
         index_t step[kPeriod]{};
         bool periodic = true;
+        bool valid    = true;
     };
     CK_TILE_HOST_DEVICE static constexpr TdmWaits GetTdmWaits()
     {
@@ -356,17 +360,23 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
                     return i;
             return index_t{-1};
         };
+        TdmWaits w{};
         // The wait before the reads of K step q: the loads it reads first have landed.
         const auto count = [&](index_t q) {
-            index_t last       = -1;
+            index_t last     = -1;
+            const auto first = [&](Load l) {
+                const index_t at = find(l);
+                if(at < 0)
+                    w.valid = false;
+                last = max(last, at);
+            };
             const index_t line = GetLastLine(q);
             if(GetLineFirstStep(line) == q)
-                last = max(last, find(Load{0, line}));
+                first(Load{0, line});
             if(q % kScaleSteps == 0)
-                last = max(last, find(Load{1, q / kScaleSteps}));
+                first(Load{1, q / kScaleSteps});
             return last < 0 ? index_t{-1} : n - 1 - last;
         };
-        TdmWaits w{};
         w.prologue = count(0);
         for(index_t q = 0; q < 3 * kPeriod; ++q)
         {
