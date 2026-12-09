@@ -207,6 +207,8 @@ private:
                            hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode)
     {
         using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
+        // Unqualified abs: half and bfloat16 have no std::abs, their abs is found through ADL.
+        using std::abs;
         switch(mode)
         {
         case ReductionMode::ADD:
@@ -223,10 +225,10 @@ private:
             acc = std::max(acc, val);
             break;
         case ReductionMode::AMAX:
-            acc = std::max(acc, std::abs(val));
+            acc = std::max(acc, abs(val));
             break;
         case ReductionMode::NORM1:
-            acc += std::abs(val);
+            acc += abs(val);
             break;
         case ReductionMode::NORM2:
             acc += val * val;
@@ -248,12 +250,14 @@ private:
                                     hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode)
     {
         using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
+        // Unqualified sqrt for half and bfloat16, as abs above.
+        using std::sqrt;
         switch(mode)
         {
         case ReductionMode::AVG:
             return acc / static_cast<ComputeDataType>(count);
         case ReductionMode::NORM2:
-            return std::sqrt(acc);
+            return sqrt(acc);
         default:
             return acc;
         }
