@@ -844,6 +844,11 @@ rocke_value_t* rocke_dense_band_row_has_key(const rocke_dense_band_t* self,
     return rocke_b_cmp_le(b, lower, upper);
 }
 
+bool rocke_dense_band_keyless_rows(const rocke_dense_band_t* self, int sq, int skv)
+{
+    return self->window > 0 && sq > skv + self->window - 1;
+}
+
 void rocke_dense_band_score_limits(const rocke_dense_band_t* self,
                                    rocke_value_t* qpos,
                                    bool lower,

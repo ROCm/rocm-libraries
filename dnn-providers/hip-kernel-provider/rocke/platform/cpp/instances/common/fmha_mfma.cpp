@@ -13,6 +13,7 @@
 
 #include "rocke/instance_fmha_mfma.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -84,6 +85,19 @@ static bool fmha_mask_band(rocke_dense_band_t* band,
         return rocke_dense_band_init(band, b, false, 0, common->sliding_window) == ROCKE_OK;
     }
     return false;
+}
+
+/* _keyless_fill: true -inf when the band leaves some row of the spec's shape with
+ * no key, so the body zeroes that row instead of averaging V; NULL otherwise. */
+static rocke_value_t* fmha_keyless_fill(rocke_ir_builder_t* b,
+                                        const rocke_dense_band_t* band,
+                                        const rocke_fmha_mfma_spec_t* spec)
+{
+    if(band == NULL || !rocke_dense_band_keyless_rows(band, spec->seqlen_q, spec->seqlen_k))
+    {
+        return NULL;
+    }
+    return rocke_b_const_f32(b, -INFINITY);
 }
 
 static rocke_fmha_common_spec_t fmha_mfma_common(const rocke_fmha_mfma_spec_t* spec)
@@ -382,6 +396,7 @@ rocke_kernel_def_t* rocke_build_fmha_fwd_mfma(rocke_ir_builder_t* b_unused,
             bool masked;
             bool has_band;
             rocke_dense_band_t band;
+            rocke_value_t* mask_neg_inf;
             rocke_mfma_attn_params_t p;
             rocke_status_t st;
             rocke_kernel_def_t* kernel;
@@ -459,6 +474,7 @@ rocke_kernel_def_t* rocke_build_fmha_fwd_mfma(rocke_ir_builder_t* b_unused,
             /* Self-attention: no cache offset. The band reads the row position as is. */
             has_band = fmha_mask_band(&band, b, &common, wave_size);
             causal_ctx = has_band ? NULL : rocke_b_const_i32(b, 0);
+            mask_neg_inf = fmha_keyless_fill(b, has_band ? &band : NULL, spec);
 
             /* 6. q_pos_base = q_tile_local if masked else None. */
             masked = (common.mask_mode == ROCKE_FMHA_MASK_CAUSAL
@@ -494,6 +510,7 @@ rocke_kernel_def_t* rocke_build_fmha_fwd_mfma(rocke_ir_builder_t* b_unused,
             p.k_token_offset_elems = k_batch_offset;
             p.v_token_offset_elems = v_batch_offset;
             p.arch = arch;
+            p.mask_neg_inf = mask_neg_inf;
             p.band = has_band ? &band : NULL;
 
             (void)rocke_mfma_attention_fwd_inner_body(b, &p);
@@ -590,6 +607,7 @@ rocke_status_t rocke_fmha_fwd_mfma_lower_to_llvm(const rocke_fmha_mfma_spec_t* s
     bool masked;
     bool has_band;
     rocke_dense_band_t band;
+    rocke_value_t* mask_neg_inf;
     rocke_mfma_attn_params_t p;
     rocke_kernel_def_t* kernel;
     rocke_status_t st;
@@ -652,6 +670,7 @@ rocke_status_t rocke_fmha_fwd_mfma_lower_to_llvm(const rocke_fmha_mfma_spec_t* s
                                  rocke_fmha_kernel_builder_stride_token(&kb, "v"));
     has_band = fmha_mask_band(&band, b, &common, wave_size);
     causal_ctx = has_band ? NULL : rocke_b_const_i32(b, 0);
+    mask_neg_inf = fmha_keyless_fill(b, has_band ? &band : NULL, spec);
 
     masked = (common.mask_mode == ROCKE_FMHA_MASK_CAUSAL
               || common.mask_mode == ROCKE_FMHA_MASK_SLIDING_WINDOW);
@@ -683,6 +702,7 @@ rocke_status_t rocke_fmha_fwd_mfma_lower_to_llvm(const rocke_fmha_mfma_spec_t* s
     p.k_token_offset_elems = k_batch_offset;
     p.v_token_offset_elems = v_batch_offset;
     p.arch = arch;
+    p.mask_neg_inf = mask_neg_inf;
     p.band = has_band ? &band : NULL;
 
     (void)rocke_mfma_attention_fwd_inner_body(b, &p);

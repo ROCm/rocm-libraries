@@ -279,8 +279,8 @@ rocke_status_t rocke_tiled_band_interior_tile_range(const rocke_tiled_band_t* se
                                                     rocke_value_t** out_c);
 
 /* DenseBand (frozen dataclass): the build-time band of a dense body. The C
- * callers are the dense LSE store (row_has_key) and the MFMA forward body
- * (score_limits, mask_score); the rest of the class is Python-only, like the
+ * callers are the dense LSE store (row_has_key) and the MFMA forward path
+ * (keyless_rows, score_limits, mask_score); the rest of the class is Python-only, like the
  * dense bodies. */
 typedef struct rocke_dense_band
 {
@@ -302,6 +302,9 @@ rocke_value_t* rocke_dense_band_row_has_key(const rocke_dense_band_t* self,
                                             rocke_value_t* query_row,
                                             rocke_value_t* kv_length,
                                             int diagonal);
+
+/* keyless_rows(Sq, Skv): some row of an Sq x Skv window band sees no key. */
+bool rocke_dense_band_keyless_rows(const rocke_dense_band_t* self, int sq, int skv);
 
 /* score_limits(qpos, *, lower) -> (floor, upper): *floor = qpos - W when lower,
  * else NULL; *upper = qpos + right_bound (qpos itself at right_bound 0). */
