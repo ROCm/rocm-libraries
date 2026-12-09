@@ -25,11 +25,11 @@ test_categories:
     labels:
       - "standard"
 
-  # Sized to TheRock's 2-hour comprehensive budget (total test time on one
-  # shard) on Windows gfx110X, the slowest platform. The math-ci precheckin
-  # job uses 0.1.
+  # comprehensive and full share this set. TheRock budgets the comprehensive
+  # level at under 2 hours of total test time on one shard; test_prob is sized
+  # to fit that on every platform TheRock CI tests hipFFT on.
   comprehensive:
-    description: "Nightly and full - hipfft-test --test_prob 0.06"
+    description: "Nightly and full - hipfft-test --test_prob 0.04"
     test_patterns:
       - "*"
     exclude:
@@ -37,7 +37,7 @@ test_categories:
       - "hipfftXtSuite*"
     extra_args:
       - "--test_prob"
-      - "0.06"
+      - "0.04"
     labels:
       - "comprehensive"
       - "full"
@@ -74,6 +74,8 @@ test_categories:
 
 execution_settings:
   timeout_multiplier: 1
+  # CTest per-test limits. TheRock CI also enforces its own, shorter step
+  # timeout per shard.
   category_timeouts:
     quick: 600           # 10 min
     standard: 3600       # 1 hour
