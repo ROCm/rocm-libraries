@@ -13,6 +13,7 @@
 #include <array>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -37,6 +38,15 @@ std::string CaseName(const std::string& prefix, Direction direction)
 }
 
 template <class T>
+std::tuple<tensor<T>, tensor<T>, tensor<T>>
+MakeDirectionArgs(Direction direction, const tensor<T>& x, const tensor<T>& w, const tensor<T>& y)
+{
+    return {direction == Direction::BackwardData ? tensor<T>{x.desc} : x,
+            direction == Direction::BackwardWeights ? tensor<T>{w.desc} : w,
+            direction == Direction::Forward ? tensor<T>{y.desc} : y};
+}
+
+template <class T>
 void CheckDirectionMatchesCpu(Direction direction,
                               const tensor<T>& x,
                               const tensor<T>& w,
@@ -51,189 +61,26 @@ void CheckDirectionMatchesCpu(Direction direction,
     }
 }
 
-template <class T>
-void RunSingleDirection(Direction direction,
-                        miopenHandle_t handle,
-                        miopenConvolutionDescriptor_t conv,
-                        tensor<T>& x,
-                        tensor<T>& w,
-                        tensor<T>& y,
-                        miopen::Allocator::ManageDataPtr& x_dev,
-                        miopen::Allocator::ManageDataPtr& w_dev,
-                        miopen::Allocator::ManageDataPtr& y_dev,
-                        const miopenConvAlgoPerf_t& perf,
-                        Workspace& wspace)
-{
-    auto& handle_deref = get_handle();
-    CallResult result;
-    switch(direction)
-    {
-    case Direction::Forward:
-        y_dev  = handle_deref.Write(std::vector<T>(y.data.size(), T(0)));
-        result = CaptureCall([&] {
-            return miopenConvolutionForward(handle,
-                                            &kOne,
-                                            &x.desc,
-                                            x_dev.get(),
-                                            &w.desc,
-                                            w_dev.get(),
-                                            conv,
-                                            perf.fwd_algo,
-                                            &kZero,
-                                            &y.desc,
-                                            y_dev.get(),
-                                            wspace.ptr(),
-                                            wspace.size());
-        });
-        ASSERT_EQ(result.status, miopenStatusSuccess) << result.message << '\n' << result.logged;
-        y.data = handle_deref.Read<T>(y_dev, y.data.size());
-        break;
-    case Direction::BackwardData:
-        x_dev  = handle_deref.Write(std::vector<T>(x.data.size(), T(0)));
-        result = CaptureCall([&] {
-            return miopenConvolutionBackwardData(handle,
-                                                 &kOne,
-                                                 &y.desc,
-                                                 y_dev.get(),
-                                                 &w.desc,
-                                                 w_dev.get(),
-                                                 conv,
-                                                 perf.bwd_data_algo,
-                                                 &kZero,
-                                                 &x.desc,
-                                                 x_dev.get(),
-                                                 wspace.ptr(),
-                                                 wspace.size());
-        });
-        ASSERT_EQ(result.status, miopenStatusSuccess) << result.message << '\n' << result.logged;
-        x.data = handle_deref.Read<T>(x_dev, x.data.size());
-        break;
-    case Direction::BackwardWeights:
-        w_dev  = handle_deref.Write(std::vector<T>(w.data.size(), T(0)));
-        result = CaptureCall([&] {
-            return miopenConvolutionBackwardWeights(handle,
-                                                    &kOne,
-                                                    &y.desc,
-                                                    y_dev.get(),
-                                                    &x.desc,
-                                                    x_dev.get(),
-                                                    conv,
-                                                    perf.bwd_weights_algo,
-                                                    &kZero,
-                                                    &w.desc,
-                                                    w_dev.get(),
-                                                    wspace.ptr(),
-                                                    wspace.size());
-        });
-        ASSERT_EQ(result.status, miopenStatusSuccess) << result.message << '\n' << result.logged;
-        w.data = handle_deref.Read<T>(w_dev, w.data.size());
-        break;
-    }
-}
-
 void RunDeterministicRepeats(Direction direction,
-                             const tensor<float>& x_init,
-                             const tensor<float>& w_init,
-                             const tensor<float>& y_init,
+                             const tensor<float>& x,
+                             const tensor<float>& w,
+                             const tensor<float>& y,
                              miopenConvolutionDescriptor_t conv)
 {
-    auto& handle_deref    = get_handle();
-    miopenHandle_t handle = &handle_deref;
-
-    tensor<float> x = x_init;
-    tensor<float> w = w_init;
-    tensor<float> y = y_init;
-
-    auto x_dev = handle_deref.Write(x.data);
-    auto w_dev = handle_deref.Write(w.data);
-    auto y_dev = handle_deref.Write(y.data);
-
-    std::size_t workspace_size = 0;
-    int algo_count             = 0;
-    miopenConvAlgoPerf_t perf{};
-    Workspace wspace;
-
-    switch(direction)
-    {
-    case Direction::Forward:
-        ASSERT_EQ(miopenConvolutionForwardGetWorkSpaceSize(
-                      handle, &w.desc, &x.desc, conv, &y.desc, &workspace_size),
-                  miopenStatusSuccess);
-        wspace.resize(workspace_size);
-        ASSERT_EQ(miopenFindConvolutionForwardAlgorithm(handle,
-                                                        &x.desc,
-                                                        x_dev.get(),
-                                                        &w.desc,
-                                                        w_dev.get(),
-                                                        conv,
-                                                        &y.desc,
-                                                        y_dev.get(),
-                                                        1,
-                                                        &algo_count,
-                                                        &perf,
-                                                        wspace.ptr(),
-                                                        wspace.size(),
-                                                        false),
-                  miopenStatusSuccess);
-        break;
-    case Direction::BackwardData:
-        ASSERT_EQ(miopenConvolutionBackwardDataGetWorkSpaceSize(
-                      handle, &y.desc, &w.desc, conv, &x.desc, &workspace_size),
-                  miopenStatusSuccess);
-        wspace.resize(workspace_size);
-        ASSERT_EQ(miopenFindConvolutionBackwardDataAlgorithm(handle,
-                                                             &y.desc,
-                                                             y_dev.get(),
-                                                             &w.desc,
-                                                             w_dev.get(),
-                                                             conv,
-                                                             &x.desc,
-                                                             x_dev.get(),
-                                                             1,
-                                                             &algo_count,
-                                                             &perf,
-                                                             wspace.ptr(),
-                                                             wspace.size(),
-                                                             false),
-                  miopenStatusSuccess);
-        break;
-    case Direction::BackwardWeights:
-        ASSERT_EQ(miopenConvolutionBackwardWeightsGetWorkSpaceSize(
-                      handle, &y.desc, &x.desc, conv, &w.desc, &workspace_size),
-                  miopenStatusSuccess);
-        wspace.resize(workspace_size);
-        ASSERT_EQ(miopenFindConvolutionBackwardWeightsAlgorithm(handle,
-                                                                &y.desc,
-                                                                y_dev.get(),
-                                                                &x.desc,
-                                                                x_dev.get(),
-                                                                conv,
-                                                                &w.desc,
-                                                                w_dev.get(),
-                                                                1,
-                                                                &algo_count,
-                                                                &perf,
-                                                                wspace.ptr(),
-                                                                wspace.size(),
-                                                                false),
-                  miopenStatusSuccess);
-        break;
-    }
-    ASSERT_GT(algo_count, 0);
-    wspace.resize(std::max(workspace_size, perf.memory));
-
     constexpr int kRepeats = 5;
     std::vector<float> first;
     for(int run = 0; run < kRepeats; ++run)
     {
-        ASSERT_NO_FATAL_FAILURE(RunSingleDirection(
-            direction, handle, conv, x, w, y, x_dev, w_dev, y_dev, perf, wspace));
-        const std::vector<float>& got = direction == Direction::Forward        ? y.data
-                                        : direction == Direction::BackwardData ? x.data
-                                                                               : w.data;
+        auto [x_arg, w_arg, y_arg] = MakeDirectionArgs(direction, x, w, y);
+        const auto result          = FindAndRun(direction, conv, x_arg, w_arg, y_arg);
+        ASSERT_NO_FATAL_FAILURE(AssertServed(result));
+
+        const std::vector<float>& got = direction == Direction::Forward        ? y_arg.data
+                                        : direction == Direction::BackwardData ? x_arg.data
+                                                                               : w_arg.data;
         if(run == 0)
         {
-            CheckDirectionMatchesCpu(direction, x, w, y);
+            CheckDirectionMatchesCpu(direction, x_arg, w_arg, y_arg);
             first = got;
         }
         else
@@ -350,12 +197,9 @@ void RunFp8Parity(const std::string& type_name)
         const std::string case_name = CaseName(type_name, direction);
         SCOPED_TRACE(case_name);
 
-        tensor<T> x_arg = direction == Direction::BackwardData ? tensor<T>{x.desc} : x;
-        tensor<T> w_arg = direction == Direction::BackwardWeights ? tensor<T>{w.desc} : w;
-        tensor<T> y_arg = direction == Direction::Forward ? tensor<T>{y.desc} : y;
-
-        const auto result = FindAndRun(direction, conv.handle, x_arg, w_arg, y_arg);
-        const bool served = RecordGapOutcome(case_name, result, nullptr, true);
+        auto [x_arg, w_arg, y_arg] = MakeDirectionArgs(direction, x, w, y);
+        const auto result          = FindAndRun(direction, conv.handle, x_arg, w_arg, y_arg);
+        const bool served          = RecordGapOutcome(case_name, result, nullptr, true);
         if(!served)
         {
             if(ForwardingEnabled())
@@ -403,11 +247,8 @@ void RunAttributeGapCases(const std::string& case_prefix,
         const std::string case_name = CaseName(case_prefix, direction);
         SCOPED_TRACE(case_name);
 
-        tensor<T> x_arg = direction == Direction::BackwardData ? tensor<T>{x.desc} : x;
-        tensor<T> w_arg = direction == Direction::BackwardWeights ? tensor<T>{w.desc} : w;
-        tensor<T> y_arg = direction == Direction::Forward ? tensor<T>{y.desc} : y;
-
-        const auto result = FindAndRun(direction, conv.handle, x_arg, w_arg, y_arg);
+        auto [x_arg, w_arg, y_arg] = MakeDirectionArgs(direction, x, w, y);
+        const auto result          = FindAndRun(direction, conv.handle, x_arg, w_arg, y_arg);
         if(!RecordGapOutcome(case_name, result, decline_reason))
             continue;
         CheckDirectionMatchesCpu(direction, x_arg, w_arg, y_arg);
@@ -439,9 +280,7 @@ TEST(GPU_HipdnnShimConvDeterministic_FP32, MatchesCpuReferenceAndRepeatsBitIdent
 
         // Run default mode first on the same handle and shape so a plan cache that omitted
         // deterministic from its key would reuse the non-deterministic plan below.
-        tensor<float> x_def   = direction == Direction::BackwardData ? tensor<float>{x.desc} : x;
-        tensor<float> w_def   = direction == Direction::BackwardWeights ? tensor<float>{w.desc} : w;
-        tensor<float> y_def   = direction == Direction::Forward ? tensor<float>{y.desc} : y;
+        auto [x_def, w_def, y_def] = MakeDirectionArgs(direction, x, w, y);
         const auto def_result = FindAndRun(direction, default_conv.handle, x_def, w_def, y_def);
         ASSERT_NO_FATAL_FAILURE(AssertServed(def_result));
         CheckDirectionMatchesCpu(direction, x_def, w_def, y_def);
@@ -458,10 +297,12 @@ TEST(GPU_HipdnnShimConvDeterministicFused_FP16, FusedForwardMatchesCpuReference)
     miopenHandle_t handle = &handle_deref;
 
     const ConvGeometry geometry{{1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
-    OwnedConvDescriptor conv;
-    ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(conv, miopenConvolution, geometry));
+    OwnedConvDescriptor default_conv;
+    ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(default_conv, miopenConvolution, geometry));
+    OwnedConvDescriptor det_conv;
+    ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(det_conv, miopenConvolution, geometry));
     ASSERT_EQ(
-        miopenSetConvolutionAttribute(conv.handle, MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC, 1),
+        miopenSetConvolutionAttribute(det_conv.handle, MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC, 1),
         miopenStatusSuccess);
 
     auto gen = [](auto...) { return static_cast<FusedType>(prng::gen_A_to_B(-4, 5)); };
@@ -471,7 +312,7 @@ TEST(GPU_HipdnnShimConvDeterministicFused_FP16, FusedForwardMatchesCpuReference)
     w.generate(gen);
 
     std::vector<std::size_t> out_lengths;
-    ASSERT_NO_FATAL_FAILURE(OutputLengths(conv.handle, x, w, out_lengths));
+    ASSERT_NO_FATAL_FAILURE(OutputLengths(det_conv.handle, x, w, out_lengths));
     tensor<FusedType> y{miopenTensorNDHWC, out_lengths};
     tensor<FusedType> z{miopenTensorNDHWC, out_lengths};
     tensor<FusedType> bias{miopenTensorNDHWC,
@@ -490,7 +331,7 @@ TEST(GPU_HipdnnShimConvDeterministicFused_FP16, FusedForwardMatchesCpuReference)
     auto y_dev    = handle_deref.Write(y.data);
     auto z_dev    = handle_deref.Write(z.data);
 
-    const auto run_fused = [&] {
+    const auto run_fused = [&](miopenConvolutionDescriptor_t conv) {
         return CaptureCall([&] {
             return miopenConvolutionBiasActivationForward(handle,
                                                           &kOne,
@@ -498,7 +339,7 @@ TEST(GPU_HipdnnShimConvDeterministicFused_FP16, FusedForwardMatchesCpuReference)
                                                           x_dev.get(),
                                                           &w.desc,
                                                           w_dev.get(),
-                                                          conv.handle,
+                                                          conv,
                                                           miopenConvolutionFwdAlgoImplicitGEMM,
                                                           nullptr,
                                                           0ull,
@@ -513,7 +354,17 @@ TEST(GPU_HipdnnShimConvDeterministicFused_FP16, FusedForwardMatchesCpuReference)
         });
     };
 
-    const auto result = run_fused();
+    // Prime the handle's plan cache with default mode on the same shape. On architectures that
+    // serve non-deterministic 3D fused conv (such as gfx942 and gfx950), omitting deterministic
+    // from MakePlanKey would reuse that cached plan and serve the deterministic call below instead
+    // of declining it.
+    const auto warmup = run_fused(default_conv.handle);
+    EXPECT_TRUE(warmup.status == miopenStatusSuccess || warmup.status == miopenStatusUnsupportedOp)
+        << warmup.message << '\n'
+        << warmup.logged;
+    y_dev = handle_deref.Write(std::vector<FusedType>(y.data.size(), FusedType(0)));
+
+    const auto result = run_fused(det_conv.handle);
     if(!RecordGapOutcome("3d-ndhwc-deterministic", result))
         return;
 
@@ -537,7 +388,7 @@ TEST(GPU_HipdnnShimConvDeterministicFused_FP16, FusedForwardMatchesCpuReference)
 
     const auto first = y.data;
     y_dev            = handle_deref.Write(std::vector<FusedType>(y.data.size(), FusedType(0)));
-    const auto again = run_fused();
+    const auto again = run_fused(det_conv.handle);
     ASSERT_EQ(again.status, miopenStatusSuccess) << again.message << '\n' << again.logged;
     y.data = handle_deref.Read<FusedType>(y_dev, y.data.size());
     EXPECT_EQ(y.data, first) << "deterministic fused repeat differed from first run";
@@ -583,11 +434,8 @@ TEST(GPU_HipdnnShimConvAttributes_FP32, NonDefaultAttributesMatchOrDecline)
     {
         const std::string case_name = CaseName("math-default", direction);
         SCOPED_TRACE(case_name);
-        tensor<float> x_arg = direction == Direction::BackwardData ? tensor<float>{x.desc} : x;
-        tensor<float> w_arg = direction == Direction::BackwardWeights ? tensor<float>{w.desc} : w;
-        tensor<float> y_arg = direction == Direction::Forward ? tensor<float>{y.desc} : y;
-
-        const auto result = FindAndRun(direction, math_conv.handle, x_arg, w_arg, y_arg);
+        auto [x_arg, w_arg, y_arg] = MakeDirectionArgs(direction, x, w, y);
+        const auto result          = FindAndRun(direction, math_conv.handle, x_arg, w_arg, y_arg);
         ASSERT_NO_FATAL_FAILURE(AssertServed(result));
         CheckDirectionMatchesCpu(direction, x_arg, w_arg, y_arg);
     }
@@ -595,21 +443,21 @@ TEST(GPU_HipdnnShimConvAttributes_FP32, NonDefaultAttributesMatchOrDecline)
 
 TEST(GPU_HipdnnShimConvAttributes_FP16, Fp16AltImplMatchOrDecline)
 {
-    const std::vector<Direction> all_dirs = {
-        Direction::Forward, Direction::BackwardData, Direction::BackwardWeights};
-    ASSERT_NO_FATAL_FAILURE(RunAttributeGapCases<half_float::half>(
-        "fp16-alt-0",
-        MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
-        0,
-        "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL",
-        all_dirs,
-        5));
+    // Test the non-default flip for each direction on gfx90a, where -1 defaults to alt off on
+    // forward and alt on for backward data and backward weights.
     ASSERT_NO_FATAL_FAILURE(RunAttributeGapCases<half_float::half>(
         "fp16-alt-1",
         MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
         1,
         "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL",
-        all_dirs,
+        {Direction::Forward},
+        5));
+    ASSERT_NO_FATAL_FAILURE(RunAttributeGapCases<half_float::half>(
+        "fp16-alt-0",
+        MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
+        0,
+        "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL",
+        {Direction::BackwardData, Direction::BackwardWeights},
         5));
 }
 
