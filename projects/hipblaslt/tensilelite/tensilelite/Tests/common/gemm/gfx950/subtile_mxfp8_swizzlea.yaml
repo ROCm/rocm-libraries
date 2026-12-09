@@ -27,8 +27,8 @@ GlobalParameters:
   Device: 0
   CMakeBuildType: Release
   KernelTime: True
-  DataInitTypeA: 3
-  DataInitTypeB: 3
+  DataInitTypeA: 16
+  DataInitTypeB: 16
   DataInitTypeC: 0
   DataInitTypeMXSA: 3
   DataInitTypeMXSB: 3
