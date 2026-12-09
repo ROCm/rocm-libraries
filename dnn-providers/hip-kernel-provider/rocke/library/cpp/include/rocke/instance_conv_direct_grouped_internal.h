@@ -98,6 +98,9 @@ typedef struct rocke_dconv_params
     rocke_value_t* p_B_stride_n;
     rocke_value_t* p_B_stride_hi;
     rocke_value_t* p_B_stride_wi;
+    /* Forward runtime-pad kernargs (runtime_pad specs only). */
+    rocke_value_t* p_pH;
+    rocke_value_t* p_pW;
 } rocke_dconv_params_t;
 
 /* Declare the block. direction is "fwd", "dgrad" or "wgrad"; io_type is the
@@ -107,6 +110,14 @@ void rocke_dconv_emit_params(rocke_ir_builder_t* b,
                              rocke_dconv_params_t* params,
                              const char* direction,
                              const rocke_type_t* io_type);
+
+/* rocke_dconv_emit_params with the forward runtime-pad kernargs p_pH / p_pW
+ * appended when runtime_pad is true (Python emit_direct_params(runtime_pad=)). */
+void rocke_dconv_emit_params_ex(rocke_ir_builder_t* b,
+                                rocke_dconv_params_t* params,
+                                const char* direction,
+                                const rocke_type_t* io_type,
+                                bool runtime_pad);
 
 /* A[N,H,W,total_c] with runtime extents + the two conv-spatial embeds.
  * w_upper_0 / w_upper_1 name the column pair ("q_pos"/"W_lds_pos" for the

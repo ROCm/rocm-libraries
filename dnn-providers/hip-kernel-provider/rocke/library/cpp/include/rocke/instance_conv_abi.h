@@ -86,6 +86,12 @@ bool rocke_conv_arg_names_ex(const char* direction,
  * direction. */
 bool rocke_conv_direct_arg_names(const char* direction, rocke_conv_arg_list_t* out);
 
+/* The same list; runtime_pad appends the p_pH / p_pW kernargs (forward only,
+ * false for any other direction). */
+bool rocke_conv_direct_arg_names_ex(const char* direction,
+                                    bool runtime_pad,
+                                    rocke_conv_arg_list_t* out);
+
 /* The forward problem block without the leading pointer/byte-size six, for a
  * fused kernel that keeps its own pointer convention (deep_fused_conv_pool). */
 void rocke_conv_fwd_problem_block(bool is_3d, rocke_conv_arg_list_t* out);

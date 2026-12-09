@@ -326,10 +326,19 @@ bool rocke_conv_arg_names_ex(const char* direction,
 
 bool rocke_conv_direct_arg_names(const char* direction, rocke_conv_arg_list_t* out)
 {
+    return rocke_conv_direct_arg_names_ex(direction, false, out);
+}
+
+bool rocke_conv_direct_arg_names_ex(const char* direction,
+                                    bool runtime_pad,
+                                    rocke_conv_arg_list_t* out)
+{
     out->count = 0;
     const bool is_dgrad = direction != NULL && strcmp(direction, "dgrad") == 0;
     const bool is_wgrad = direction != NULL && strcmp(direction, "wgrad") == 0;
     if(direction == NULL || (!is_dgrad && !is_wgrad && strcmp(direction, "fwd") != 0))
+        return false;
+    if(runtime_pad && strcmp(direction, "fwd") != 0)
         return false;
     leading(out, "A", "B", "D");
     push_i32(out, "p_N");
@@ -369,6 +378,12 @@ bool rocke_conv_direct_arg_names(const char* direction, rocke_conv_arg_list_t* o
         push_i32(out, "p_D_stride_n");
         push_i32(out, "p_D_stride_ho");
         push_i32(out, "p_D_stride_wo");
+    }
+    if(runtime_pad)
+    {
+        /* The padding the kernel would otherwise bake into its input origin. */
+        push_i32(out, "p_pH");
+        push_i32(out, "p_pW");
     }
     return true;
 }
