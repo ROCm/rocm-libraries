@@ -9,6 +9,7 @@
 #include "ck/tensor_description/multi_index_transform_helper.hpp"
 #include "ck/tensor_operation/gpu/device/tensor_layout.hpp"
 #include "ck/tensor_operation/gpu/device/convolution_forward_specialization.hpp"
+#include "ck/tensor_operation/operator_transform/conv_custom_input_descriptor.hpp"
 
 namespace ck {
 namespace tensor_operation {
@@ -1402,71 +1403,55 @@ struct TransformConvFwdToGemm
         static_assert(UseCustomTransformA);
         if constexpr(NDimSpatial == 1)
         {
-            const index_t m_padded    = math::integer_least_multiple(N_ * Wo_, m_per_block);
-            const index_t k_padded    = math::integer_least_multiple(X_ * C_, k_per_block);
-            const auto in_n_wi_c_desc = make_naive_tensor_descriptor(
-                make_tuple(N_, Wi_, C_), make_tuple(NStrideTensorA_, WiStride_, CStrideTensorA_));
-            return transform_tensor_descriptor(
-                in_n_wi_c_desc,
-                make_tuple(make_conv_fwd_data_in_transform<1>(N_,
-                                                              C_,
-                                                              make_multi_index(Wi_),
-                                                              make_multi_index(X_),
-                                                              make_multi_index(Wo_),
-                                                              make_multi_index(ConvStrideW_),
-                                                              make_multi_index(ConvDilationW_),
-                                                              make_multi_index(InLeftPadW_),
-                                                              m_padded,
-                                                              k_padded)),
-                make_tuple(Sequence<0, 1, 2>{}),
-                make_tuple(Sequence<0, 1>{}));
+            return make_conv_custom_input_m_k_descriptor<1>(
+                N_,
+                C_,
+                make_multi_index(Wi_),
+                make_multi_index(X_),
+                make_multi_index(Wo_),
+                make_multi_index(ConvStrideW_),
+                make_multi_index(ConvDilationW_),
+                make_multi_index(InLeftPadW_),
+                NStrideTensorA_,
+                make_multi_index(WiStride_),
+                CStrideTensorA_,
+                math::integer_least_multiple(N_ * Wo_, m_per_block),
+                math::integer_least_multiple(X_ * C_, k_per_block));
         }
         else if constexpr(NDimSpatial == 2)
         {
-            const index_t m_padded = math::integer_least_multiple(N_ * Ho_ * Wo_, m_per_block);
-            const index_t k_padded = math::integer_least_multiple(Y_ * X_ * C_, k_per_block);
-            const auto in_n_hi_wi_c_desc = make_naive_tensor_descriptor(
-                make_tuple(N_, Hi_, Wi_, C_),
-                make_tuple(NStrideTensorA_, HiStride_, WiStride_, CStrideTensorA_));
-            return transform_tensor_descriptor(in_n_hi_wi_c_desc,
-                                               make_tuple(make_conv_fwd_data_in_transform<2>(
-                                                   N_,
-                                                   C_,
-                                                   make_multi_index(Hi_, Wi_),
-                                                   make_multi_index(Y_, X_),
-                                                   make_multi_index(Ho_, Wo_),
-                                                   make_multi_index(ConvStrideH_, ConvStrideW_),
-                                                   make_multi_index(ConvDilationH_, ConvDilationW_),
-                                                   make_multi_index(InLeftPadH_, InLeftPadW_),
-                                                   m_padded,
-                                                   k_padded)),
-                                               make_tuple(Sequence<0, 1, 2, 3>{}),
-                                               make_tuple(Sequence<0, 1>{}));
+            return make_conv_custom_input_m_k_descriptor<2>(
+                N_,
+                C_,
+                make_multi_index(Hi_, Wi_),
+                make_multi_index(Y_, X_),
+                make_multi_index(Ho_, Wo_),
+                make_multi_index(ConvStrideH_, ConvStrideW_),
+                make_multi_index(ConvDilationH_, ConvDilationW_),
+                make_multi_index(InLeftPadH_, InLeftPadW_),
+                NStrideTensorA_,
+                make_multi_index(HiStride_, WiStride_),
+                CStrideTensorA_,
+                math::integer_least_multiple(N_ * Ho_ * Wo_, m_per_block),
+                math::integer_least_multiple(Y_ * X_ * C_, k_per_block));
         }
         else
         {
             static_assert(NDimSpatial == 3);
-            const index_t m_padded =
-                math::integer_least_multiple(N_ * Do_ * Ho_ * Wo_, m_per_block);
-            const index_t k_padded = math::integer_least_multiple(Z_ * Y_ * X_ * C_, k_per_block);
-            const auto in_n_di_hi_wi_c_desc = make_naive_tensor_descriptor(
-                make_tuple(N_, Di_, Hi_, Wi_, C_),
-                make_tuple(NStrideTensorA_, DiStride_, HiStride_, WiStride_, CStrideTensorA_));
-            return transform_tensor_descriptor(
-                in_n_di_hi_wi_c_desc,
-                make_tuple(make_conv_fwd_data_in_transform<3>(
-                    N_,
-                    C_,
-                    make_multi_index(Di_, Hi_, Wi_),
-                    make_multi_index(Z_, Y_, X_),
-                    make_multi_index(Do_, Ho_, Wo_),
-                    make_multi_index(ConvStrideD_, ConvStrideH_, ConvStrideW_),
-                    make_multi_index(ConvDilationD_, ConvDilationH_, ConvDilationW_),
-                    make_multi_index(InLeftPadD_, InLeftPadH_, InLeftPadW_),
-                    m_padded,
-                    k_padded)),
-                make_tuple(Sequence<0, 1, 2, 3, 4>{}),
-                make_tuple(Sequence<0, 1>{}));
+            return make_conv_custom_input_m_k_descriptor<3>(
+                N_,
+                C_,
+                make_multi_index(Di_, Hi_, Wi_),
+                make_multi_index(Z_, Y_, X_),
+                make_multi_index(Do_, Ho_, Wo_),
+                make_multi_index(ConvStrideD_, ConvStrideH_, ConvStrideW_),
+                make_multi_index(ConvDilationD_, ConvDilationH_, ConvDilationW_),
+                make_multi_index(InLeftPadD_, InLeftPadH_, InLeftPadW_),
+                NStrideTensorA_,
+                make_multi_index(DiStride_, HiStride_, WiStride_),
+                CStrideTensorA_,
+                math::integer_least_multiple(N_ * Do_ * Ho_ * Wo_, m_per_block),
+                math::integer_least_multiple(Z_ * Y_ * X_ * C_, k_per_block));
         }
     }
 

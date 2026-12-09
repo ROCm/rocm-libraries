@@ -9,6 +9,7 @@
 #include "ck/tensor_description/tensor_descriptor_helper.hpp"
 #include "ck/tensor_operation/gpu/device/tensor_layout.hpp"
 #include "ck/tensor_operation/gpu/device/convolution_backward_weight_specialization.hpp"
+#include "ck/tensor_operation/operator_transform/conv_custom_input_descriptor.hpp"
 
 namespace ck {
 namespace tensor_operation {
@@ -121,62 +122,35 @@ struct TransformConvBwdWeightToGemmV2
         const std::array<IndexType, NDimSpatial>& conv_filter_dilations,
         const std::array<IndexType, NDimSpatial>& input_left_pads,
         const IndexType gemm_k_pad,
-        const IndexType gemm_n_padded,
-        const IndexType gemm_k0)
+        const IndexType gemm_n_padded)
     {
         static_assert(UseCustomTransformB);
+        // GemmKPad = gemm_k0 * K1: the K0 of the B descriptor of all the K batches
+        const IndexType gemm_k0 = gemm_k_pad / GemmK1Number;
 
         const auto to_multi_index = [](const std::array<IndexType, NDimSpatial>& a) {
             MultiIndex<NDimSpatial> idx;
             static_for<0, NDimSpatial, 1>{}([&](auto d) { idx(d) = a[d]; });
             return idx;
         };
+        MultiIndex<NDimSpatial> spatial_strides;
+        static_for<0, NDimSpatial, 1>{}([&](auto d) { spatial_strides(d) = input_strides[3 + d]; });
 
         // (N, I_0.., C) with the strides of the input tensor (the group is a pointer offset)
-        const auto in_n_spatial_c_desc = [&]() {
-            if constexpr(NDimSpatial == 1)
-            {
-                return make_naive_tensor_descriptor(
-                    make_tuple(N, input_spatial_lengths[0], C),
-                    make_tuple(input_strides[1], input_strides[3], input_strides[2]));
-            }
-            else if constexpr(NDimSpatial == 2)
-            {
-                return make_naive_tensor_descriptor(
-                    make_tuple(N, input_spatial_lengths[0], input_spatial_lengths[1], C),
-                    make_tuple(
-                        input_strides[1], input_strides[3], input_strides[4], input_strides[2]));
-            }
-            else
-            {
-                return make_naive_tensor_descriptor(make_tuple(N,
-                                                               input_spatial_lengths[0],
-                                                               input_spatial_lengths[1],
-                                                               input_spatial_lengths[2],
-                                                               C),
-                                                    make_tuple(input_strides[1],
-                                                               input_strides[3],
-                                                               input_strides[4],
-                                                               input_strides[5],
-                                                               input_strides[2]));
-            }
-        }();
-
-        const auto in_gemmkpad_gemmn_grid_desc = transform_tensor_descriptor(
-            in_n_spatial_c_desc,
-            make_tuple(
-                make_conv_fwd_data_in_transform<NDimSpatial>(N,
-                                                             C,
-                                                             to_multi_index(input_spatial_lengths),
-                                                             to_multi_index(filter_spatial_lengths),
-                                                             to_multi_index(output_spatial_lengths),
-                                                             to_multi_index(conv_filter_strides),
-                                                             to_multi_index(conv_filter_dilations),
-                                                             to_multi_index(input_left_pads),
-                                                             gemm_k_pad,
-                                                             gemm_n_padded)),
-            make_tuple(typename arithmetic_sequence_gen<0, NDimSpatial + 2, 1>::type{}),
-            make_tuple(Sequence<0, 1>{}));
+        const auto in_gemmkpad_gemmn_grid_desc = make_conv_custom_input_m_k_descriptor<NDimSpatial>(
+            N,
+            C,
+            to_multi_index(input_spatial_lengths),
+            to_multi_index(filter_spatial_lengths),
+            to_multi_index(output_spatial_lengths),
+            to_multi_index(conv_filter_strides),
+            to_multi_index(conv_filter_dilations),
+            to_multi_index(input_left_pads),
+            input_strides[1],
+            spatial_strides,
+            input_strides[2],
+            gemm_k_pad,
+            gemm_n_padded);
 
         return transform_tensor_descriptor(
             in_gemmkpad_gemmn_grid_desc,
@@ -628,8 +602,7 @@ struct TransformConvBwdWeightToGemmV2
                                                               conv_filter_dilations,
                                                               input_left_pads,
                                                               GemmKPad,
-                                                              GemmN + PadGemmN,
-                                                              KBatchDim * GemmK0);
+                                                              GemmN + PadGemmN);
                 }
                 else
                 {
@@ -870,8 +843,7 @@ struct TransformConvBwdWeightToGemmV2
                                                               conv_filter_dilations,
                                                               input_left_pads,
                                                               GemmKPad,
-                                                              GemmN + PadGemmN,
-                                                              KBatchDim * GemmK0);
+                                                              GemmN + PadGemmN);
                 }
                 else
                 {
@@ -1137,8 +1109,7 @@ struct TransformConvBwdWeightToGemmV2
                                                               conv_filter_dilations,
                                                               input_left_pads,
                                                               GemmKPad,
-                                                              GemmN + PadGemmN,
-                                                              KBatchDim * GemmK0);
+                                                              GemmN + PadGemmN);
                 }
                 else
                 {
