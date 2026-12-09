@@ -298,8 +298,8 @@ static uint32_t maf2_1_seed(ABC_dims abc, size_t batch_index)
 // Fills every element up to the last one used, ld padding between columns and batches included:
 // M + lda*(N-1) + (batch_count-1)*stride (stride 0 broadcasts one matrix; a stride below lda
 // interleaves the batches). This is the extent TensileLite fills, so both projects draw the same
-// data. Values are U[-1, 1] drawn in double precision on the host and converted as in
-// maf2_0_fill_normal, then copied to the device.
+// data; only the part the caller allocated is copied (maf_copy_elements). Values are U[-1, 1]
+// drawn in double precision on the host, rounded once to T (maf_round) and copied to the device.
 template <typename T>
 static void maf2_1_fill_uniform(
     T* A, size_t M, size_t N, size_t lda, size_t stride, size_t batch_count, uint32_t seed)
@@ -315,9 +315,13 @@ static void maf2_1_fill_uniform(
         std::uniform_real_distribution<double> dist(-1.0, 1.0);
 #pragma omp for schedule(static)
         for(size_t i = 0; i < size_64; i++)
-            h[i] = T(dist(gen));
+            h[i] = maf_round<T>(dist(gen));
     }
-    CHECK_HIP_ERROR(hipMemcpy(A, h.data(), size_64 * sizeof(T), hipMemcpyHostToDevice));
+    const size_t batches = stride != 0 ? batch_count : 1;
+    CHECK_HIP_ERROR(hipMemcpy(A,
+                              h.data(),
+                              maf_copy_elements(size_64, lda, N, batches, stride) * sizeof(T),
+                              hipMemcpyHostToDevice));
 }
 
 __host__ __device__ uint32_t pseudo_random_device(size_t idx)
