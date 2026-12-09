@@ -220,10 +220,6 @@ namespace
             {HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT,
              {Kind::I32, "hipblasLtStreamKTileSchedulingMode_t", "StreamKTileSchedulingMode"}},
             {HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT, {Kind::I32}},
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-            {HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE, {Kind::PTR}},
-            {HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE, {Kind::PTR}},
-#endif
             {HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT,
              {Kind::I32, "hipblasLtInt4Encoding_t", "Int4Encoding"}},
             {HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR,
