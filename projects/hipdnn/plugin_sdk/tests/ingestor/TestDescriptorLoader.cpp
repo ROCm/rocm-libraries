@@ -7595,10 +7595,43 @@ void buildNestedLevels(const std::filesystem::path& root)
     }
 }
 
-/// Lowers the soft descriptor limit to the handles open now plus 30, walks @p root, then
-/// restores the limit. Returns 0 only if every level's file was found: 1 when some were found
-/// but not all of them, 2 when the walk stopped short of WALK_DEPTH files, 3 when the limit
-/// could not be read or set.
+/// Lowers the soft RLIMIT_NOFILE to @p softLimit, keeping the hard limit so the soft limit can
+/// be raised again, and restores the original limit on scope exit.
+class ScopedSoftDescriptorLimit
+{
+    rlimit _original{};
+    bool _lowered = false;
+
+public:
+    explicit ScopedSoftDescriptorLimit(rlim_t softLimit)
+    {
+        if(getrlimit(RLIMIT_NOFILE, &_original) != 0)
+        {
+            return;
+        }
+        const rlimit limit{softLimit, _original.rlim_max};
+        _lowered = setrlimit(RLIMIT_NOFILE, &limit) == 0;
+    }
+    ~ScopedSoftDescriptorLimit()
+    {
+        if(_lowered)
+        {
+            setrlimit(RLIMIT_NOFILE, &_original);
+        }
+    }
+    ScopedSoftDescriptorLimit(const ScopedSoftDescriptorLimit&) = delete;
+    ScopedSoftDescriptorLimit& operator=(const ScopedSoftDescriptorLimit&) = delete;
+
+    bool lowered() const
+    {
+        return _lowered;
+    }
+};
+
+/// Lowers the soft descriptor limit to the handles open now plus 30 and walks @p root; the
+/// limit is restored when the walk returns or throws. Returns 0 only if every level's file was
+/// found: 1 when some were found but not all of them, 2 when the walk stopped short of
+/// WALK_DEPTH files, 3 when the limit could not be read or set.
 int walkWithTightHandleLimit(const std::filesystem::path& root)
 {
     // Counting /proc/self/fd opens a handle of its own, which is gone by the time the limit
@@ -7614,14 +7647,8 @@ int walkWithTightHandleLimit(const std::filesystem::path& root)
         }
         --openHandles;
     }
-    rlimit original{};
-    if(getrlimit(RLIMIT_NOFILE, &original) != 0)
-    {
-        return 3;
-    }
-    // Only the soft limit drops, so it can be raised again for the tree's removal.
-    const rlimit limit{openHandles + 30, original.rlim_max};
-    if(setrlimit(RLIMIT_NOFILE, &limit) != 0)
+    const ScopedSoftDescriptorLimit limit(openHandles + 30);
+    if(!limit.lowered())
     {
         return 3;
     }
@@ -7639,7 +7666,6 @@ int walkWithTightHandleLimit(const std::filesystem::path& root)
     {
         expected.insert(levelFilename(i));
     }
-    setrlimit(RLIMIT_NOFILE, &original);
     if(names == expected && files.size() == expected.size())
     {
         return 0;
