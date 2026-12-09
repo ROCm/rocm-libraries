@@ -24,7 +24,8 @@ HipKernelEngine
 ### Key Components
 
 - **Engines** (`src/engines/`): High-level operation orchestration
-    - **HIP MLops engine** (`src/engines/hip_mlops_engine/`): Kernel-specific execution logic. Enabled via the compile flag `ENABLE_HIP_MLOPS_ENGINE` (on by default)
+    - **HIP MLops operations**: served by the kernel ingestor, one engine per operation: `hipkernel:ResampleFwd`, `hipkernel:ResampleBwd`, `hipkernel:LayernormFwd`, `hipkernel:LayernormBwd`, `hipkernel:RmsNormFwd`, `hipkernel:RmsNormBwd`, `hipkernel:BatchnormInference`, `hipkernel:BatchnormTraining` and `hipkernel:BatchnormBackward` (descriptors under `src/engines/kernel_ingestor_engine/descriptors/HipMlops/`, pack and shared applicability checks, compile options and launches under `src/engines/kernel_ingestor_engine/packs/hip_mlops/`). Each has its own external integration lane (`hip-kernel-provider-mlops-<operation>-external-integration-check`) and `config/hipkernel_<engine>.toml`. They are built whenever `HIPDNN_ENABLE_KERNEL_INGESTOR` is on (the default); with it off the provider serves none of these operations
+        - The hand-written HIP MLops engine (`HIP_MLOPS_ENGINE`) that served them was removed. Its name and id stay registered in `EngineNames.hpp`, but no engine is offered under them: pin the `hipkernel:<Op>` engine instead
     - **ASM SDPA engine** (`src/engines/asm_sdpa_engine/`): Assembly kernels to do scaled dot-product attention (SDPA). Enabled via `ENABLE_ASM_SDPA_ENGINE` (on by default). Data-type contract: [asm_kernels/README.md](src/engines/asm_sdpa_engine/asm/asm_kernels/README.md#data-type-contract)
     - **HIP Flash2 engine** (`src/engines/hip_flash2_engine/`): Flash-Attention 2 V7 SDPA kernel using precompiled `.co` files for gfx942/gfx950 (FP16). Enabled via `ENABLE_HIP_FLASH2_ENGINE` (off by default)
     - **Packaged gfx950 convolution** (`hipkernel:Gfx950ConvFwdAot`): rocKE forward convolution with FP16/BF16 channels-last storage. See the [integration guide](docs/gfx950_conv_fwd/README.md) for catalog scope, packaging, and tests.
@@ -34,8 +35,9 @@ HipKernelEngine
 
 ### HIP MLops normalization fusion
 
-The HIP MLops batch normalization and RMS normalization plans support
-ReLU, clipped ReLU, and clamp with
+The HIP MLops batch normalization and RMS normalization engines support
+ReLU, clipped ReLU, and clamp (including lower-clip-only ReLU, mapped to
+`CLAMP(lower_clip, std::numeric_limits<float>::max())`) with
 `RELU_FWD` for forward plans or `RELU_BWD` for backward plans. Batch normalization
 forward plans, including training, also accept a fused `IDENTITY` node.
 RMS normalization accepts unary `IDENTITY` in either direction; backward
@@ -53,7 +55,7 @@ silently produce incorrect results.
 
 Layer normalization supports only a single normalization node, not fused
 pointwise graphs (including `IDENTITY`, ReLU, and leaky ReLU). These restrictions
-describe the HIP MLops engine, not kernel-ingestor descriptor support.
+describe the HIP MLops engines, not the kernel ingestor's other descriptor engines.
 
 ## Building
 
@@ -79,6 +81,7 @@ The [hipDNN developer image](../../projects/hipdnn/dockerfiles/README.md) suppli
 1. Navigate to the `dnn-providers/hip-kernel-provider` directory.
 2. Make a build directory using `mkdir build && cd build`.
 3. Configure the build using `cmake -GNinja -DCMAKE_CXX_COMPILER=<path to amdclang>/clang++ ..`.
+    - The kernel ingestor is built by default and packs kernels for the architectures in `GPU_TARGETS`. On a machine without an AMD GPU for `find_package(hip)` to detect, add `-DGPU_TARGETS=<gfx arch>` (example: `-DGPU_TARGETS=gfx942`). See [Build Requirements](#build-requirements) for what else it needs, or add `-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF` to build without it
     - If you would like to enable/disable a specific engine, add the argument `-DENABLE_<engine>=0` (example: `-DENABLE_ASM_SDPA_ENGINE=0`)
 4. Finally, run `ninja` to build the plugin.
 
@@ -100,7 +103,7 @@ Beyond the shared third-party set, the prefixes must provide HIP/HIPRTC, `hipdnn
 - C++17 compatible compiler (amdclang++ recommended)
 - GoogleTest including GoogleMock for tests (see [Third-Party Libraries](../../projects/hipdnn/docs/Building.md#third-party-libraries))
 
-Descriptor packaging (`HIPDNN_ENABLE_KERNEL_INGESTOR=ON`) additionally requires a supplied `Python3_EXECUTABLE` with `msgpack` and `zstandard`, and a kpack source tree. With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` it also requires pip in that interpreter and local rocKE wheels. The `hkp_rocke_wheel_python_interp` target installs those wheels only into build-owned storage with no index access or dependency resolution, then uses the supplied interpreter with a subprocess-scoped private import path. It does not install rocKE into the parent Python environment. With `HIPKERNELPROVIDER_ENABLE_ROCKE=OFF` no wheel is needed: the hip producer packs alone, the `rocKE/` family folder is excluded from every root and any other `rocke` UKD is pruned like an arch-pruned one. See [Kernel packing](../../projects/hipdnn/docs/Building.md#kernel-packing-rocm_kpack) for wheel supply modes and prerequisites.
+The kernel ingestor and its descriptor packaging (`HIPDNN_ENABLE_KERNEL_INGESTOR`, on by default) additionally require a hipDNN SDK built with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (also its default), at least one concrete gfx architecture in `GPU_TARGETS` (`find_package(hip)` sets it only when it detects a GPU), the `rocm-kpack` CMake package, a supplied `Python3_EXECUTABLE` with `msgpack` and `zstandard`, and a kpack source tree (`HIPKERNELPROVIDER_KPACK_PYTHON_DIR`, or `HIPKERNELPROVIDER_KPACK_ALLOW_FETCH=ON`). Configure fails naming whichever is missing; `-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF` builds without all of them, but then the provider serves none of the HIP MLops operations. With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` it also requires pip in that interpreter and local rocKE wheels. The `hkp_rocke_wheel_python_interp` target installs those wheels only into build-owned storage with no index access or dependency resolution, then uses the supplied interpreter with a subprocess-scoped private import path. It does not install rocKE into the parent Python environment. With `HIPKERNELPROVIDER_ENABLE_ROCKE=OFF` no wheel is needed: the hip producer packs alone, the `rocKE/` family folder is excluded from every root and any other `rocke` UKD is pruned like an arch-pruned one. See [Kernel packing](../../projects/hipdnn/docs/Building.md#kernel-packing-rocm_kpack) for wheel supply modes and prerequisites.
 
 Packaging probes pack descriptors with the real packer for one explicit architecture, independent of the build's `GPU_TARGETS`, and assert the output. Every architecture named by an explicit `arch` on a production KDP or UKD gets an automatic probe in each build that does not target it; wildcard descriptors (no `arch`) are excluded, since every build's own pack covers them. An automatic probe packs, per compile group, one UKD, or for rocKE enough UKDs that each value of each varying `spec` field is packed once (value combinations are not guaranteed). An integration that needs specific UKDs packed adds a named probe, `hkp_add_packaging_probe(ARCH <gfx> NAME <integration> UKDS <ukd-name>...)`, in `descriptor-packaging/probes/probes.cmake`. Probes are superbuild-only: the `HIPKERNELPROVIDER_ENABLE_PACKAGING_PROBES` option is `OFF` by default. They do not cover device behavior, install staging, or standalone-UKD references (probe derive fails configure on those). See the [descriptor-packaging README](descriptor-packaging/README.md#packaging-probes).
 
@@ -132,7 +135,7 @@ You can save a built execution plan to bytes and load it later, in the same proc
 
 ### Supported Engines
 
-Only kernel ingestor engines support saving and loading plans, and only when every kernel of the engine is a single-launch kpack code object. A multi-launch kernel cannot be saved yet, and an engine that declares slots (RFC 0021) does not advertise plan serialization, whatever its kernels are. Every dispatch handler of the engine must also support saving. The kernel ingestor needs a build with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (off by default). A supported engine reports the behavior note `SUPPORTS_EXECUTION_PLAN_SERIALIZATION`. To check the engine of a built plan:
+Only kernel ingestor engines support saving and loading plans, and only when every launch of every kernel of the engine is a kpack code object. Every dispatch handler of the engine must also support saving. A handler for a kernel with several launches (RFC 0017 section 15.1), or one that launches a second kernel from the code object of a one-launch kernel, must also save and restore every launch (`supportsSavingAllLaunches()`, `restoreLaunches` and `SavedKernelCode::launchName`). A plan of an engine that declares slots (RFC 0021) is saved as a multi-kernel plan, one stage for each slot. See RFC 0009 for the opt-in contract and the payload. The kernel ingestor needs a build with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (on by default). A supported engine reports the behavior note `SUPPORTS_EXECUTION_PLAN_SERIALIZATION`. To check the engine of a built plan:
 
 ```cpp
 #include <algorithm>
@@ -234,6 +237,12 @@ policies are maintained in hipDNN:
 - [Contributing Guidelines](../../projects/hipdnn/CONTRIBUTING.md)
 - [Security Policy](../../projects/hipdnn/SECURITY.md)
 
+## Acknowledgements
+
+hip-kernel-provider uses kernels and code from the AITER, AOTriton and FlyDSL teams, and LekKit's SHA-256. See [ACKNOWLEDGEMENTS.md](./ACKNOWLEDGEMENTS.md).
+
 ## License
 
 This project is licensed under the terms described in [LICENSE](./LICENSE).
+
+It bundles third-party code and kernels from AITER, AOTriton, FlyDSL and LekKit; their license notices are in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md), [flydsl/THIRD_PARTY_LICENSES.md](./flydsl/THIRD_PARTY_LICENSES.md) and [src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md](./src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md).

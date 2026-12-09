@@ -95,7 +95,7 @@ kernel objects on gfx11-generic and 461 on gfx12-generic (gfx11's prefill engine
 the 16-bit dropout objects and the pair tiers' bias objects; gfx12 serves those graphs on the
 aiw objects) -- plus, on gfx12-generic only, AOTriton's gfx1201 attention kernel as a fifth
 (256 more), and on both two helper ops, the RNG dump's keep-mask writer and the head-dim padding
-copy (one object each; 583 and 719 in all; SDPA backward adds 501 to gfx11-generic and 666 to gfx12-generic, below: 1,084 and 1,385),
+copy (one object each; 583 and 719 in all; SDPA backward adds 525 to gfx11-generic and 666 to gfx12-generic, below: 1,108 and 1,385),
 built once for each of two LLVM generic targets and shipped to every part each covers:
 
 - **`gfx11-generic`** -- RDNA3 / RDNA3.5: gfx1100, gfx1101, gfx1102, gfx1103,
@@ -205,12 +205,12 @@ these kernels through the whole path -- generation, packing, selection and
 launch -- and is verified on all three arches; the order in which it widens is in
 [COVERAGE.md §7](COVERAGE.md). The RDNA SDPA kernels stay RDNA-only.
 
-**SDPA backward** (**gfx950**: split and merged, 2,707 object files; **gfx942**, **gfx90a** and
-**gfx11-generic**: split only, 509 object files each; **gfx12-generic**: split only, 674): two engines over one graph
+**SDPA backward** (**gfx950**: split and merged, 2,700 object files; **gfx942**, **gfx90a** and
+**gfx11-generic**: split only, 509 object files each on gfx942 and gfx90a, 533 on gfx11-generic; **gfx12-generic**: split only, 674): two engines over one graph
 matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
-computing dK, dV, dQ and, on a bias graph, dBias; its plans are not serializable (no plan
-saving in its dispatch handler). `hipkernel:flydsl_sdpa_bwd_split` is
-slotted, three launches in order -- prep, dK/dV, dQ -- and so is not plan-serializable either. The
+computing dK, dV, dQ and, on a bias graph, dBias. `hipkernel:flydsl_sdpa_bwd_split` is
+slotted, three launches in order -- prep, dK/dV, dQ. Plans of both engines can be saved
+and loaded (RFC 0009 multi-kernel plans). The
 split engine's slot ops are `sdpa_bwd_prep`, `sdpa_bwd_dkdv` and `sdpa_bwd_dq`;
 `sdpa_bwd_split` is descriptor-only (no objects): its UED, and its engine estimate, which is
 engine-level (it models the whole program); trained estimates install under
@@ -310,8 +310,9 @@ family folder, which the packer excludes with the option OFF
 (`HKP_DESCRIPTOR_FAMILIES`). No other integration's flag changes
 anything FlyDSL compiles, registers or asserts, and no FlyDSL suite names another
 engine. That isolation is a property to preserve, not an accident. No build or CI
-job checks it; to check it by hand, build with `ENABLE_HIP_MLOPS_ENGINE=OFF` and diff
-the FlyDSL case list, which must come out empty.
+job checks it; to check it by hand, build once from the default production root and
+once from one without the HipMlops bundles (as the superbuild CI's Linux lane does) and
+diff the FlyDSL case lists: the diff must come out empty.
 
 ## File map
 
@@ -405,7 +406,7 @@ Each link is checkable by a command, and [REGEN.md](REGEN.md) gives each command
 upstream FlyDSL @ 89ad52fbbb9e, AITER @ 8253efc40595
    │  tools/diff_upstream.py          — vendored copy == upstream, but for recorded modifications
 kernels_src/
-   │  gen_<op>.py (flydsl 0.3.4)      — byte-reproducible: 1,084/1,084 gfx11-generic, 1,385/1,385 gfx12-generic, 3,155/3,155 gfx950,
+   │  gen_<op>.py (flydsl 0.3.4)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,150/3,150 gfx950,
    │                                    958/958 gfx942, 966/966 gfx90a (SDPA backward rows that ship a pin: REGEN.md)
 <content>/<op>/<arch>/*.hsaco + manifest.json
    │  gen_descriptors.py --check      — objects match manifest SHA256 and target; descriptors agree

@@ -450,13 +450,18 @@ struct radix_key_codec
     ROCPRIM_TRAITS_GENERATE_IS_DEFINE(radix_key_codec);
     template<typename Destination, typename Source>
     static ROCPRIM_HOST_DEVICE
+#if defined(__has_builtin) && __has_builtin(__builtin_bit_cast)
+    constexpr
+#endif
     auto bit_cast(const Source& source)
         -> std::enable_if_t<rocprim::detail::is_valid_bit_cast<Destination, Source>, Destination>
     {
     #if defined(__has_builtin) && __has_builtin(__builtin_bit_cast)
         return __builtin_bit_cast(Destination, source);
     #else
-        static_assert(std::is_trivially_constructable<Destination>::value,
+        // Not constexpr: memcpy is only constexpr since C++20, which rocprim does not target.
+        // Constant-expression use of bit_cast requires __builtin_bit_cast.
+        static_assert(std::is_trivially_constructible<Destination>::value,
                       "Fallback implementation of bit_cast requires Destination to be trivially "
                       "constructible");
         Destination dest;
@@ -521,6 +526,13 @@ struct radix_key_codec
             unsigned int mask = (1u << length) - 1;
             return static_cast<unsigned int>(bit_key >> start) & mask;
         }
+
+        template<bool KillNegativeZeros>
+        ROCPRIM_HOST_DEVICE ROCPRIM_FORCE_INLINE
+        static constexpr Key twiddle_in(Key bit_key)
+        {
+            return bit_key;
+        }
     };
 
     /// \brief For signed integral types
@@ -556,6 +568,18 @@ struct radix_key_codec
         {
             unsigned int mask = (1u << length) - 1;
             return static_cast<unsigned int>(bit_key >> start) & mask;
+        }
+
+        template<bool KillNegativeZeros>
+        ROCPRIM_HOST_DEVICE ROCPRIM_FORCE_INLINE
+        static constexpr Key twiddle_in(Key bit_key)
+        {
+            // Flip the sign bit, going through bit casts (like encode()) so that
+            // custom integer types work even without arithmetic operators.
+            const auto twiddled = bit_cast<bit_key_type>(bit_key) ^ sign_bit;
+            // XOR promotes small types like unsigned char to int, so cast back
+            // before the final bit cast to Key, which requires an exact size match.
+            return bit_cast<Key>(static_cast<bit_key_type>(twiddled));
         }
     };
 
@@ -611,6 +635,54 @@ struct radix_key_codec
             }
             return static_cast<unsigned int>(bit_key >> start) & mask;
         }
+
+        template<bool KillNegativeZeros>
+        ROCPRIM_HOST_DEVICE ROCPRIM_FORCE_INLINE
+        static constexpr Key twiddle_in(Key bit_key)
+        {
+            static_assert(!std::is_same<bit_key_type, void>::value, "Input type not supported");
+            static_assert(sizeof(Key) == sizeof(bit_key_type),
+                          "Size of Key is not the same as bit_key_type");
+            // Might have undefined behavior, kill negative zeros
+            if constexpr(KillNegativeZeros)
+            {
+#if __HIP_NO_HALF_OPERATORS__ || __HIP_NO_HALF_CONVERSIONS__
+                // There are cases where downstream users compile with '__HIP_NO_HALF_OPERATORS__' or
+                // '__HIP_NO_HALF_CONVERSIONS__' set. This means that comparing or assigning
+                // '__half' does not work and we must fall back to a bit masking method.
+                //
+                // Ideally we would use C++20 concepts to check if operator== is valid for this type.
+                // Alternatively we could use some utility provided by libhipcxx. That way, we can
+                // catch other weird cases.
+                constexpr bool can_use_operators = !std::is_same<Key, __half>::value;
+#else
+                constexpr bool can_use_operators = true;
+#endif
+                if constexpr(can_use_operators)
+                {
+                    bit_key = bit_key == static_cast<Key>(-0.0) ? static_cast<Key>(+0.0) : bit_key;
+                }
+                else
+                {
+                    // Convert -0.0 to +0.0 without using any '__half' operators:
+                    // if the bit pattern is just the sign bit, the value is -0.0.
+                    // input           : bits     : result
+                    // 0...0000 : +0.0 : 0...0000 : 0...0000 : +0.0
+                    // 1...0000 : -0.0 : 1...0000 : 0...0000 : +0.0
+                    // 1...1111 : -x.y : 1...1111 : 1...1111 : -x.y
+                    const auto bits = traits::radix_key_codec::bit_cast<bit_key_type>(bit_key);
+                    bit_key         = traits::radix_key_codec::bit_cast<Key>(
+                        bits == sign_bit ? bit_key_type{0} : bits);
+                }
+            }
+            // Cast to integral type, so we can flip the two’s complement
+            const auto bits = traits::radix_key_codec::bit_cast<bit_key_type>(bit_key);
+            // For negative values, flip the whole number
+            // For positive values, flip only two’s complement
+            // Cast back when passing bits into extract_digit, in order to let extract_digit know that this is a floating point type
+            return traits::radix_key_codec::bit_cast<Key, bit_key_type>(
+                bits & sign_bit ? ~bits : bits ^ sign_bit);
+        }
     };
 
     /// \brief For bool
@@ -638,6 +710,13 @@ struct radix_key_codec
         {
             unsigned int mask = (1u << length) - 1;
             return static_cast<unsigned int>(bit_key >> start) & mask;
+        }
+
+        template<bool KillNegativeZeros>
+        ROCPRIM_HOST_DEVICE ROCPRIM_FORCE_INLINE
+        static constexpr bool twiddle_in(bool bit_key)
+        {
+            return bit_key;
         }
     };
 
