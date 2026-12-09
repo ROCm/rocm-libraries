@@ -22,7 +22,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ]]
 
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.18)
 
 project(rpp-test CXX)
 
@@ -87,7 +87,7 @@ target_link_libraries(rpp_tests PRIVATE ${RPP_TEST_LINK_LIB} GTest::gtest)
 option(RPP_TEST_CTEST_PER_CASE "Register one CTest test per GTest case (slow: one process each)" OFF)
 
 if(RPP_TEST_CTEST_PER_CASE)
-    gtest_discover_tests(rpp_tests)
+    gtest_discover_tests(rpp_tests DISCOVERY_MODE PRE_TEST)
 else()
     rpp_discover_grouped_tests(rpp_tests)
 endif()
