@@ -241,6 +241,23 @@ TEST_CASE("OLC library: diff decisions", "[nn][olc]") {
     CHECK(d.added == 1);
     CHECK(d.affected == std::vector<std::string>{"K0"});
   }
+  SECTION("a training kernel whose ungated values changed is still present") {
+    auto lib                    = train;
+    lib[0].config.cache_hints_d = 4;
+    lib[1].config.occupancy     = 2;
+    const auto d                = decide(lib);
+    CHECK(d.decision == library_decision_t::accept);
+    CHECK(d.kept == 8);
+    CHECK(d.removed == 0);
+    CHECK(d.added == 0);
+    CHECK(d.changed == 2);
+    CHECK(d.new_ungated_values.at("cache_hints") == std::set<std::string>{"0,0,4"});
+    CHECK(d.new_ungated_values.at("occupancy") == std::set<std::string>{"2"});
+    CHECK(
+        d.summary().rfind("ACCEPT: 8 of 8 training kernels present, 0 removed, 0 added, 2 present "
+                          "with other ungated values; new ungated values: ",
+                          0) == 0);
+  }
   SECTION("summary and JSON name the new values") {
     auto lib = train;
     lib.push_back(kernel({"DTL", 256, 256, 64, 16, 16, 32, true}, 950));
@@ -254,6 +271,98 @@ TEST_CASE("OLC library: diff decisions", "[nn][olc]") {
     CHECK(j.find("\"new_structural_values\": {\"dtl\": [\"10\"], \"mi\": [\"32x32x16\"], \"mt_k\": [\"32\"]}") !=
           std::string::npos);
     CHECK(j.find("\"affected_kernels\": [\"DTL\", \"MI32\"]") != std::string::npos);
+  }
+}
+
+TEST_CASE("OLC library: coverage and the build's verdict", "[nn][olc]") {
+  if (!fs::is_regular_file(kData / "olc_model_bf16.orr"))
+    FAIL("OLC fixtures not found at " << kData);
+  const auto train    = training_kernels();
+  const auto model    = model_on(train);
+  const auto hardware = nominal_hardware("gfx950");
+  REQUIRE_THROWS(nominal_hardware("gfx000"));
+
+  problem_t problem;
+  problem.a_dtype = problem.b_dtype = problem.c_dtype = problem.d_dtype = data_type_t::BFloat16;
+  problem.mi_dtype                                                      = data_type_t::BFloat16;
+
+  // The training kernels under other names: the same structure, kernels the model never saw.
+  auto renamed = train;
+  for (auto& k : renamed) k.name = "NEW_" + k.name;
+
+  SECTION("the training library is covered") {
+    const auto c = check_library(*model, hardware, {{"row", problem, train}});
+    INFO(c.summary());
+    CHECK(c.coverage.calls == 64);
+    CHECK(c.coverage.window == 1.0);
+    CHECK(c.coverage.top1 == 1.0);
+    CHECK(c.diff.decision == library_decision_t::accept);
+    CHECK_FALSE(c.retrain);
+    CHECK(c.summary().rfind("OK: ACCEPT: 8 of 8 training kernels present", 0) == 0);
+  }
+  SECTION("removed kernels do not lower the coverage") {
+    auto fewer = train;
+    fewer.resize(5);
+    const auto c = check_library(*model, hardware, {{"row", problem, fewer}});
+    CHECK(c.coverage.window == 1.0);
+    CHECK(c.diff.removed == 3);
+    CHECK_FALSE(c.retrain);
+  }
+  SECTION("a library of kernels the model never saw needs a retrain, whatever the diff says") {
+    const auto c = check_library(*model, hardware, {{"row", problem, renamed}});
+    INFO(c.summary());
+    CHECK(c.diff.decision == library_decision_t::accept_with_additions);
+    CHECK(c.coverage.window == 0.0);
+    CHECK(c.coverage.top1 == 0.0);
+    CHECK(c.retrain);
+    CHECK(c.summary().rfind("RETRAIN: ", 0) == 0);
+    CHECK(c.summary().find("candidates below the minimum 95.0%") != std::string::npos);
+    CHECK(c.summary().find("first picks below the minimum 95.0%") != std::string::npos);
+  }
+  SECTION("a mixed row is measured where the model is given the new kernels") {
+    auto mixed = train;
+    mixed.insert(mixed.end(), renamed.begin(), renamed.end());
+    const auto c = library_coverage(*model, hardware, {{"row", problem, mixed}});
+    CHECK(c.calls == 64);
+    CHECK(c.window > 0.0);
+    CHECK(c.window < 1.0);
+  }
+  SECTION("each row is its own call: a covered row and an uncovered one average") {
+    const auto c =
+        library_coverage(*model, hardware, {{"a", problem, train}, {"b", problem, renamed}});
+    CHECK(c.calls == 128);
+    CHECK(c.window == 0.5);
+    CHECK(c.top1 == 0.5);
+  }
+  SECTION("a row the model does not rank is not measured") {
+    const auto c =
+        library_coverage(*model, hardware, {{"a", problem, train}, {"b", problem, renamed, false}});
+    CHECK(c.calls == 64);
+    CHECK(c.window == 1.0);
+    CHECK(c.top1 == 1.0);
+  }
+  SECTION("ungated values that moved leave a training kernel a training kernel") {
+    auto moved = train;
+    for (auto& k : moved) k.config.cache_hints_d = 4;
+    const auto c = check_library(*model, hardware, {{"row", problem, moved}});
+    INFO(c.summary());
+    CHECK(c.coverage.window == 1.0);
+    CHECK(c.coverage.top1 == 1.0);
+    CHECK(c.diff.changed == 8);
+    CHECK_FALSE(c.retrain);
+  }
+  SECTION("a row of one kernel is no call") {
+    const auto c = library_coverage(*model, hardware, {{"row", problem, {renamed[0]}}});
+    CHECK(c.calls == 0);
+    CHECK(c.window == 1.0);
+    CHECK(c.top1 == 1.0);
+  }
+  SECTION("a new gated value still decides alone") {
+    auto lib = train;
+    lib.push_back(kernel({"MI32", 256, 256, 64, 32, 32, 16}, 951));
+    const auto c = check_library(*model, hardware, {{"row", problem, lib}});
+    CHECK(c.diff.decision == library_decision_t::retrain_required);
+    CHECK(c.retrain);
   }
 }
 

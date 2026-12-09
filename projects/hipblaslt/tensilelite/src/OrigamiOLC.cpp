@@ -110,6 +110,24 @@ namespace TensileLite
                        && t.cType == DataType::Float && t.dType == DataType::Float
                        && t.f32XdlMathOp == DataType::XFloat32;
             }
+
+            // The transposes and data types of a row's problems, as findTopSolutions gives
+            // them to Origami (uniform summation order on, the default).
+            origami::problem_t rowProblem(ContractionSolution::ProblemType const& t)
+            {
+                origami::problem_t p;
+                p.a_transpose = t.transA ? origami::transpose_t::T : origami::transpose_t::N;
+                p.b_transpose = t.transB ? origami::transpose_t::T : origami::transpose_t::N;
+                p.a_dtype     = datatypeToAnalyticalDatatype(t.aType);
+                p.b_dtype     = datatypeToAnalyticalDatatype(t.bType);
+                p.c_dtype     = datatypeToAnalyticalDatatype(t.cType);
+                p.d_dtype     = datatypeToAnalyticalDatatype(t.dType);
+                p.mi_dtype    = t.f32XdlMathOp == rocisa::DataType::XFloat32
+                                    ? origami::data_type_t::XFloat32
+                                    : datatypeToAnalyticalDatatype(t.computeInputTypeA);
+                p.uniform_summation_order = true;
+                return p;
+            }
         } // namespace
 
         bool enabled()
@@ -175,6 +193,25 @@ namespace TensileLite
                              std::string&                                       error)
         {
             namespace olc = origami::nn::olc;
+            std::vector<olc::library_row_t> rows;
+            if(!libraryRows(libdir, arch, dtype, rows, error))
+                return false;
+            std::vector<olc::library_kernel_t> kernels;
+            for(auto& row : rows)
+                kernels.insert(kernels.end(),
+                               std::make_move_iterator(row.kernels.begin()),
+                               std::make_move_iterator(row.kernels.end()));
+            out = olc::canonical_manifest(kernels);
+            return true;
+        }
+
+        bool libraryRows(std::string const&                            libdir,
+                         std::string const&                            arch,
+                         std::string const&                            dtype,
+                         std::vector<origami::nn::olc::library_row_t>& out,
+                         std::string&                                  error)
+        {
+            namespace olc = origami::nn::olc;
             namespace fs = std::filesystem;
             char const* token = fileToken(dtype);
             if(token == nullptr)
@@ -210,23 +247,29 @@ namespace TensileLite
             // Files load on a few threads; each observes the rows it deserializes on its own
             // thread (the observer is thread-local). Every loaded file is alive until its rows
             // are collected, so the thread count also bounds the extra memory.
-            using Row     = ProblemPredictionLibrary<ContractionProblemGemm, ContractionSolution>;
-            using Kernels = std::vector<olc::library_kernel_t>;
-            auto loadOne  = [&](std::string const& path, Kernels& found) {
+            using Row    = ProblemPredictionLibrary<ContractionProblemGemm, ContractionSolution>;
+            using Rows   = std::vector<olc::library_row_t>;
+            auto loadOne = [&](std::string const& path, Rows& found) {
                 const std::function<void(Row const&)> collect = [&](Row const& row) {
+                    olc::library_row_t r;
+                    r.name = fs::path(path).filename().string();
                     for(std::size_t i = 0; i < row.solution_list.size(); ++i)
                     {
                         auto const& solution = row.solution_list[i].second;
                         if(!inClass(solution->problemType, dtype))
                             continue;
+                        if(r.kernels.empty())
+                            r.problem = rowProblem(solution->problemType);
                         olc::library_kernel_t k;
                         k.name   = solution->name();
                         k.index  = row.solution_list[i].first;
                         k.config = row.origami_config_list[i];
                         k.fields.num_loads_coalesced_a = solution->sizeMapping.NumLoadsCoalescedA;
                         k.fields.num_loads_coalesced_b = solution->sizeMapping.NumLoadsCoalescedB;
-                        found.push_back(std::move(k));
+                        r.kernels.push_back(std::move(k));
                     }
+                    if(!r.kernels.empty())
+                        found.push_back(std::move(r));
                 };
                 Row::deserializeObserver = &collect;
                 bool ok                  = false;
@@ -246,7 +289,7 @@ namespace TensileLite
                 {files.size(),
                  std::max<std::size_t>(1, std::thread::hardware_concurrency()),
                  kMaxLoadThreads});
-            std::vector<Kernels>     found(files.size());
+            std::vector<Rows>        found(files.size());
             std::vector<char>        loadedOk(files.size(), 0);
             std::atomic<std::size_t> next{0};
             auto                     work = [&] {
@@ -277,7 +320,7 @@ namespace TensileLite
             work();
             for(auto& t : pool.threads)
                 t.join();
-            std::vector<olc::library_kernel_t> kernels;
+            out.clear();
             for(std::size_t f = 0; f < files.size(); ++f)
             {
                 if(!loadedOk[f])
@@ -285,14 +328,15 @@ namespace TensileLite
                     error = "cannot load " + (fs::path(libdir) / files[f]).string();
                     return false;
                 }
-                kernels.insert(kernels.end(), found[f].begin(), found[f].end());
+                out.insert(out.end(),
+                           std::make_move_iterator(found[f].begin()),
+                           std::make_move_iterator(found[f].end()));
             }
-            if(kernels.empty())
+            if(out.empty())
             {
                 error = "no " + dtype + " prediction-row kernels in " + libdir;
                 return false;
             }
-            out = olc::canonical_manifest(kernels);
             return true;
         }
 

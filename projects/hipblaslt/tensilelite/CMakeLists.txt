@@ -284,6 +284,14 @@ if(TENSILELITE_ENABLE_HOST)
             INSTALL_RPATH "$ORIGIN;$ORIGIN/../llvm/lib")
     endif()
 
+    # Build-time check of the OLC models against the kernel library just built
+    # (device-library/CMakeLists.txt runs it per arch).
+    if(ORIGAMI_ENABLE_OLC)
+        add_executable(origami-olc-library-check
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/origami_olc_library_check.cpp")
+        target_link_libraries(origami-olc-library-check PRIVATE tensilelite-host)
+    endif()
+
     if(TENSILELITE_ENABLE_CLIENT)
         add_subdirectory(client)
     endif()

@@ -493,15 +493,6 @@ TEST(OrigamiOLCLibrary, ShippedModelsAcceptBuiltLibrary)
     if(lib.empty())
         GTEST_SKIP() << "no built kernel library (set HIPBLASLT_ORIGAMI_OLC_TEST_LIBRARY to a "
                         "library directory holding <arch>/)";
-    // Deserializing the library's predicates asks the current device for its CU count.
-    try
-    {
-        TensileLite::hip::GetCurrentDevice();
-    }
-    catch(std::exception const& e)
-    {
-        GTEST_SKIP() << "no HIP device to deserialize the kernel library with: " << e.what();
-    }
     const fs::path shipped     = ORIGAMI_OLC_SHIPPED_MODELS;
     const bool     fromSources = fs::is_directory(shipped);
     const fs::path modelRoot   = fromSources ? shipped : lib;

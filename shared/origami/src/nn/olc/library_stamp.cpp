@@ -7,7 +7,10 @@
 // (origami_olc_manifest.py) mirrors this file; its check CLI must reach the same decision.
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -16,6 +19,7 @@
 #include "origami/nn/olc/load_limits.hpp"
 #include "origami/nn/olc/loaded_model.hpp"
 #include "origami/nn/olc/sha256.hpp"
+#include "origami/origami.hpp"
 
 namespace origami::nn::olc {
 
@@ -238,22 +242,48 @@ const char* to_string(library_decision_t decision) {
   return "?";
 }
 
+namespace {
+
+using key_t = std::pair<std::string, std::vector<std::string>>;
+
+// A kernel's identity: its name digest and gated values.
+key_t kernel_key(const std::string& digest, const std::vector<std::string>& values) {
+  key_t key{digest, {}};
+  for (std::size_t f = 0; f < kNumFields && f < values.size(); ++f)
+    if (kFields[f].field.gate) key.second.push_back(values[f]);
+  return key;
+}
+
+std::set<key_t> training_keys(const ensemble_t& model) {
+  std::set<key_t> keys;
+  for (const auto& e : model.library_manifest()) keys.insert(kernel_key(e.digest, e.values));
+  return keys;
+}
+
+}  // namespace
+
 library_diff_t diff_library(const ensemble_t& model, const std::vector<manifest_entry_t>& library) {
   library_diff_t d;
   d.dtype = model.head_string("dtype");
 
-  using key_t = std::pair<std::string, std::vector<std::string>>;
-  std::set<key_t> trained;
-  for (const auto& e : model.library_manifest()) trained.insert({e.digest, e.values});
-  std::set<key_t> present;
+  const std::set<key_t> trained = training_keys(model);
+  std::set<key_t> exact;
+  for (const auto& e : model.library_manifest()) exact.insert({e.digest, e.values});
+  std::set<key_t> seen, kept, added;
   std::set<std::string> affected;
   for (const auto& e : library) {
-    if (e.values.size() != kNumFields || !present.insert({e.digest, e.values}).second) continue;
-    if (trained.count({e.digest, e.values})) {
-      ++d.kept;
+    if (e.values.size() != kNumFields || !seen.insert({e.digest, e.values}).second) continue;
+    const key_t key = kernel_key(e.digest, e.values);
+    if (exact.count({e.digest, e.values})) {
+      kept.insert(key);
       continue;
     }
-    ++d.added;
+    if (trained.count(key)) {
+      kept.insert(key);
+      ++d.changed;
+    } else {
+      added.insert(key);
+    }
     for (std::size_t f = 0; f < kNumFields; ++f) {
       if (model.seen_values()[f].count(e.values[f])) continue;
       if (kFields[f].field.gate) {
@@ -265,7 +295,9 @@ library_diff_t diff_library(const ensemble_t& model, const std::vector<manifest_
     }
   }
   d.model_kernels   = trained.size();
-  d.library_kernels = present.size();
+  d.kept            = kept.size();
+  d.added           = added.size();
+  d.library_kernels = d.kept + d.added;
   d.removed         = d.model_kernels - d.kept;
   d.affected.assign(affected.begin(), affected.end());
   d.decision = !d.new_values.empty() ? library_decision_t::retrain_required
@@ -279,6 +311,7 @@ std::string library_diff_t::summary() const {
   s += ": " + std::to_string(kept) + " of " + std::to_string(model_kernels) +
        " training kernels present, " + std::to_string(removed) + " removed, " +
        std::to_string(added) + " added";
+  if (changed > 0) s += ", " + std::to_string(changed) + " present with other ungated values";
   if (decision == library_decision_t::retrain_required)
     s += "; " + std::to_string(affected.size()) +
          " added kernels carry structural values never seen in training: " + set_text(new_values);
@@ -292,13 +325,138 @@ std::string library_diff_t::json() const {
     affected_json += (i ? ", " : "") + json_str(affected[i]);
   affected_json += "]";
   return std::string("{\"decision\": ") + json_str(to_string(decision)) +
-         ", \"dtype\": " + json_str(dtype) + ", \"model_kernels\": " + std::to_string(model_kernels) +
+         ", \"dtype\": " + json_str(dtype) +
+         ", \"model_kernels\": " + std::to_string(model_kernels) +
          ", \"library_kernels\": " + std::to_string(library_kernels) +
          ", \"kept\": " + std::to_string(kept) + ", \"removed\": " + std::to_string(removed) +
-         ", \"added\": " + std::to_string(added) +
+         ", \"added\": " + std::to_string(added) + ", \"changed\": " + std::to_string(changed) +
          ", \"new_structural_values\": " + json_sets(new_values) +
          ", \"new_ungated_values\": " + json_sets(new_ungated_values) +
          ", \"affected_kernels\": " + affected_json + ", \"summary\": " + json_str(summary()) + "}";
+}
+
+namespace {
+
+// Sizes per dimension: the eighths 1, 3, 5 and 7 of the training range in log scale.
+constexpr int kCoveragePoints = 4;
+
+std::vector<std::size_t> coverage_sizes(const ensemble_t& model, const char* dim) {
+  double lo = 64.0, hi = 8192.0;
+  for (const auto& rg : model.ranges())
+    if (rg.name == dim) {
+      lo = std::max(1.0, rg.min);
+      hi = std::max(lo, rg.max);
+    }
+  std::vector<std::size_t> out;
+  for (int i = 0; i < kCoveragePoints; ++i) {
+    const double t = (2.0 * i + 1.0) / (2.0 * kCoveragePoints);
+    out.push_back(
+        static_cast<std::size_t>(std::llround(std::exp(std::log(lo) + t * std::log(hi / lo)))));
+  }
+  return out;
+}
+
+std::string percent(double share) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.1f%%", 100.0 * share);
+  return buf;
+}
+
+}  // namespace
+
+library_coverage_t library_coverage(const ensemble_t& model,
+                                    const hardware_t& hardware,
+                                    const std::vector<library_row_t>& rows) {
+  const std::set<key_t> trained = training_keys(model);
+
+  const auto ms           = coverage_sizes(model, "M");
+  const auto ns           = coverage_sizes(model, "N");
+  const auto ks           = coverage_sizes(model, "K");
+  const std::size_t top_n = model.top_n();
+
+  rank_options_t options;
+  options.inference = inference_mode_t::analytical;
+
+  library_coverage_t c;
+  double window    = 0.0;
+  std::size_t top1 = 0;
+  for (const auto& row : rows) {
+    if (!row.ranked || row.kernels.size() < 2) continue;
+    std::vector<config_t> configs;
+    std::vector<char> known;
+    configs.reserve(row.kernels.size());
+    for (std::size_t i = 0; i < row.kernels.size(); ++i) {
+      const auto& k = row.kernels[i];
+      configs.push_back(k.config);
+      configs.back().index = i;
+      known.push_back(trained.count(kernel_key(name_digest(k.name),
+                                               structural_values(k.config, k.fields))) != 0);
+    }
+    memoize_non_temporal_availability(configs);
+
+    problem_t problem = row.problem;
+    problem.batch     = 1;
+    for (const std::size_t m : ms)
+      for (const std::size_t n : ns)
+        for (const std::size_t k : ks) {
+          problem.size = {m, n, k};
+          std::set<std::string> names;
+          std::size_t taken = 0, hits = 0;
+          bool first = false;
+          for (const auto& r : rank_configs(problem, hardware, configs, options)) {
+            if (taken == top_n) break;
+            if (!std::isfinite(r.latency) || r.config.index >= row.kernels.size()) continue;
+            if (!names.insert(row.kernels[r.config.index].name).second) continue;
+            if (taken == 0) first = known[r.config.index];
+            hits += known[r.config.index];
+            ++taken;
+          }
+          if (taken == 0) continue;
+          ++c.calls;
+          window += static_cast<double>(hits) / static_cast<double>(taken);
+          top1 += first;
+        }
+  }
+  if (c.calls > 0) {
+    c.window = window / static_cast<double>(c.calls);
+    c.top1   = static_cast<double>(top1) / static_cast<double>(c.calls);
+  }
+  return c;
+}
+
+std::string library_coverage_t::summary() const {
+  return "training kernels are " + percent(window) + " of the model's candidates and " +
+         percent(top1) + " of Origami's first picks over " + std::to_string(calls) + " calls";
+}
+
+hardware_t nominal_hardware(const std::string& arch) {
+  const auto a = hardware_t::arch_name_to_enum(arch);
+  if (a == hardware_t::architecture_t::Count) throw std::runtime_error("unknown arch " + arch);
+  return hardware_t::get_hardware_for_arch(a, 256, 163840, 512 * 1024, 4 * 1024 * 1024, 2'400'000);
+}
+
+library_check_t check_library(const ensemble_t& model,
+                              const hardware_t& hardware,
+                              const std::vector<library_row_t>& rows) {
+  std::vector<library_kernel_t> kernels;
+  for (const auto& row : rows)
+    kernels.insert(kernels.end(), row.kernels.begin(), row.kernels.end());
+  library_check_t check;
+  check.diff     = diff_library(model, canonical_manifest(kernels));
+  check.coverage = library_coverage(model, hardware, rows);
+  check.retrain  = check.diff.decision == library_decision_t::retrain_required ||
+                  check.coverage.window < kMinWindowCoverage ||
+                  check.coverage.top1 < kMinTop1Coverage;
+  return check;
+}
+
+std::string library_check_t::summary() const {
+  std::string s = diff.summary() + "; " + coverage.summary();
+  if (coverage.window < kMinWindowCoverage)
+    s += " (candidates below the minimum " + percent(kMinWindowCoverage) + ")";
+  if (coverage.top1 < kMinTop1Coverage)
+    s += " (first picks below the minimum " + percent(kMinTop1Coverage) + ")";
+  return (retrain ? "RETRAIN: " : "OK: ") + s;
 }
 
 std::string manifest_section_text(const std::string&                       dtype,

@@ -89,6 +89,25 @@ if(ORIGAMI_ENABLE_NN OR ORIGAMI_ENABLE_OLC)
     endforeach()
 endif()
 
+# Every OLC model must fit the kernel library this build made (the manifest diff hipBLASLt runs
+# at load, and the share of the model's candidates it was trained on): a library change that
+# needs a retrain fails the build here, on the host, without a device.
+if(ORIGAMI_ENABLE_OLC AND TARGET origami-olc-library-check AND NOT CMAKE_CROSSCOMPILING)
+    foreach(_arch IN LISTS GPU_TARGETS)
+        if(NOT EXISTS "${_origami_nn_root}/olc/${_arch}/origami_nn_index")
+            continue()
+        endif()
+        add_custom_target(origami-olc-library-check-${_arch} ALL
+            COMMAND origami-olc-library-check
+                "${HIPBLASLT_TENSILE_LIBPATH}/library/${_arch}" "${_arch}"
+            COMMENT "Checking the OLC models against the ${_arch} kernel library"
+            VERBATIM
+        )
+        add_dependencies(origami-olc-library-check-${_arch}
+            tensilelite-device-libraries origami-nn-colocate-${_arch})
+    endforeach()
+endif()
+
 if(HIPBLASLT_ENABLE_EXTOPS)
     add_subdirectory(extops)
 endif()

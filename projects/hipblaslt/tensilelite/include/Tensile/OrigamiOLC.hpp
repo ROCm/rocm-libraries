@@ -112,6 +112,19 @@ namespace TensileLite
                             std::vector<origami::nn::olc::manifest_entry_t>& out,
                             std::string&                                       error);
 
+        /**
+         * The PredictionMatching rows libraryManifest reads, each with its kernels in the
+         * class and the transposes and data types of its problems (the row's first kernel in
+         * the class): what origami::nn::olc::check_library measures a library's coverage on.
+         * Needs no device.
+         * @return false with @p error set if a file cannot be read or nothing is found.
+         */
+        TENSILELITEHOST_EXPORT bool libraryRows(std::string const& libdir,
+                                                std::string const& arch,
+                                                std::string const& dtype,
+                                                std::vector<origami::nn::olc::library_row_t>& out,
+                                                std::string& error);
+
         /// Per entry of a prediction row's solution list, the position of the first entry with
         /// the same solutionName.
         template <typename SolutionList>
