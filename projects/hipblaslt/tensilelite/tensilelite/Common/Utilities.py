@@ -161,9 +161,9 @@ def halfDisjointLdsForWaveTile(miWaveTile) -> bool:
     whatever unrelated changes develop has made to it since: the
     half-disjoint plan, its passes and its checks do not know an odd tile.
 
-    An MX subtile kernel with an odd MIWaveTile does not validate today, so
-    every kernel that builds takes the even side; the odd side is reached
-    once odd wave tiles validate.
+    The odd side is taken by the odd-MIWaveTile MXFP8 kernels (gfx950,
+    "perm" / "modtile" scale schemes, SubtileScaleEmit.oddScaleScheme): they
+    are the only MX subtile kernels with an odd MIWaveTile that validate.
     """
     return all(int(tiles) % 2 == 0 for tiles in miWaveTile[:2])
 
