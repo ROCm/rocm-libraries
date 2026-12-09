@@ -295,6 +295,9 @@ struct FmhaFwdKernel
         !kMergeNumHeadGroupsSeqLenQ &&
         (FmhaPipeline::GetSmemSize() <= FmhaFwdGroupWgpL2Config::kMaxSmemTwoWgsPerCu) &&
         !(FmhaPipeline::kQKHeaddim == 64 && FmhaPipeline::kN0 == 64);
+    static constexpr bool kSupportsGroupKvHeadSwizzle = kIsGroupMode && kHasMask &&
+                                                        kPipelineName == "qr_tdm_sched" &&
+                                                        !kHasDropout && !kMergeNumHeadGroupsSeqLenQ;
     static constexpr bool kAllowPersistentDoubleQ =
         kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 128 &&
         ((FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN0 == 128) ||
@@ -631,6 +634,7 @@ struct FmhaFwdKernel
         const int32_t* cu_seqlen_k_ptr = nullptr;
         bool double_q_tiles            = false;
         bool enable_256cu_wgp_l2       = false;
+        uint8_t group_num_xcds         = 0;
     };
 
     using Kargs = std::conditional_t<kIsGroupMode, FmhaFwdGroupModeKargs, FmhaFwdBatchModeKargs>;
@@ -1333,12 +1337,28 @@ struct FmhaFwdKernel
         kargs.cu_seqlen_q_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_q_ptr);
         kargs.cu_seqlen_k_ptr = reinterpret_cast<const int32_t*>(cu_seqlen_k_ptr);
 #if !defined(__HIPCC_RTC__)
-        if constexpr(kSupportsGroupWgpL2)
+        if constexpr(kSupportsGroupWgpL2 || kSupportsGroupKvHeadSwizzle)
         {
             const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology();
-            kargs.enable_256cu_wgp_l2        = ck_tile::IsFmhaFwdGfx125Supported() &&
-                                        (topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
-                                         topo_xccs == FmhaFwdGroupWgpL2Config::kTargetXccs);
+            const bool want_wgp_l2 =
+                kSupportsGroupWgpL2 && (topo_cus == FmhaFwdGroupWgpL2Config::kTargetCus &&
+                                        topo_xccs == FmhaFwdGroupWgpL2Config::kTargetXccs);
+            const bool want_group_xcds =
+                kSupportsGroupKvHeadSwizzle && (topo_xccs >= 1u && topo_xccs <= 255u);
+            if(want_wgp_l2 || want_group_xcds)
+            {
+                const bool is_gfx125 = ck_tile::IsFmhaFwdGfx125Supported();
+                if constexpr(kSupportsGroupWgpL2)
+                {
+                    kargs.enable_256cu_wgp_l2 = is_gfx125 && want_wgp_l2;
+                }
+                if constexpr(kSupportsGroupKvHeadSwizzle)
+                {
+                    kargs.group_num_xcds = (is_gfx125 && want_group_xcds)
+                                               ? static_cast<uint8_t>(topo_xccs)
+                                               : uint8_t{0};
+                }
+            }
         }
         if constexpr(kAllowPersistentDoubleQ)
         {
@@ -1994,15 +2014,6 @@ struct FmhaFwdKernel
 #else
         constexpr bool kEnablePaired = false;
 #endif
-        if constexpr(kIsGroupMode)
-        {
-            features.enable_256cu_wgp_l2 = kargs.enable_256cu_wgp_l2;
-            if constexpr(kHasMask)
-            {
-                features.unrestricted_causal =
-                    (kargs.window_size_left < 0 && kargs.window_size_right == 0);
-            }
-        }
 #if defined(__gfx1250__)
         constexpr bool kEnableXcdCausal = kSupportsXcdCausalOrder;
 #else
@@ -2011,9 +2022,11 @@ struct FmhaFwdKernel
 #if defined(__gfx125__)
         // Use __gfx125__ (covering gfx1250, gfx1250-strict, and gfx1251) so device GroupWgpL2
         // matches host IsFmhaFwdGfx125Supported() and persistent dual-Q grid compression.
-        constexpr bool kEnableGroupWgpL2 = kSupportsGroupWgpL2;
+        constexpr bool kEnableGroupWgpL2         = kSupportsGroupWgpL2;
+        constexpr bool kEnableGroupKvHeadSwizzle = kSupportsGroupKvHeadSwizzle;
 #else
-        constexpr bool kEnableGroupWgpL2 = false;
+        constexpr bool kEnableGroupWgpL2         = false;
+        constexpr bool kEnableGroupKvHeadSwizzle = false;
 #endif
 #if defined(__HIP_DEVICE_COMPILE__)
         static_assert(!kAllowPersistentDoubleQ || kEnableGroupWgpL2,
@@ -2030,6 +2043,35 @@ struct FmhaFwdKernel
             kv_bytes_per_token = kargs.hdim_q * static_cast<index_t>(sizeof(KDataType)) +
                                  kargs.hdim_v * static_cast<index_t>(sizeof(VDataType));
         }
+        constexpr index_t kGroupKvHeadSwizzleOHeadBytes =
+            static_cast<index_t>(FmhaPipeline::kN1 * sizeof(ODataType));
+        index_t active_num_xcds = CK_TILE_XCD_REMAP_NUM_XCDS;
+        if constexpr(kIsGroupMode)
+        {
+            features.enable_256cu_wgp_l2 = kargs.enable_256cu_wgp_l2;
+            if constexpr(kHasMask)
+            {
+                features.unrestricted_causal =
+                    (kargs.window_size_left < 0 && kargs.window_size_right == 0);
+                if constexpr(kEnableGroupKvHeadSwizzle)
+                {
+                    // Pass raw runtime XCC count (0 when unknown/disabled) so MapFmhaFwdWorkgroup
+                    // is the sole evaluator of both num_xcds > 1 and pow2 swizzle eligibility.
+                    // In group mode uniform_lengths is always false, so no other mapper branch
+                    // reads num_xcds.
+                    active_num_xcds = FmhaFwdFirstLane(static_cast<index_t>(kargs.group_num_xcds));
+                    if constexpr(kGroupKvHeadSwizzleOHeadBytes <
+                                 FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)
+                    {
+                        features.o_heads_line_isolated =
+                            (kargs.stride_o == kargs.hdim_v) &&
+                            (static_cast<long_index_t>(kargs.nhead_stride_o) *
+                                 static_cast<long_index_t>(sizeof(ODataType)) >=
+                             FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes);
+                    }
+                }
+            }
+        }
         const auto tile = MapFmhaFwdWorkgroup<kHasMask,
                                               kEnableHeadMajor,
                                               kEnableBatchCausal,
@@ -2038,13 +2080,15 @@ struct FmhaFwdKernel
                                               kEnableGlobalCausal,
                                               kMergeNumHeadGroupsSeqLenQ,
                                               kEnableGroupWgpL2,
-                                              kGroupMultiWave>(features,
-                                                               grid,
-                                                               block,
-                                                               CK_TILE_XCD_REMAP_NUM_XCDS,
-                                                               kargs.nhead_ratio_qk,
-                                                               seqlen_k,
-                                                               kv_bytes_per_token);
+                                              kGroupMultiWave,
+                                              kEnableGroupKvHeadSwizzle,
+                                              kGroupKvHeadSwizzleOHeadBytes>(features,
+                                                                             grid,
+                                                                             block,
+                                                                             active_num_xcds,
+                                                                             kargs.nhead_ratio_qk,
+                                                                             seqlen_k,
+                                                                             kv_bytes_per_token);
         return ck_tile::make_tuple(tile.q_tile, tile.v_tile, tile.head, tile.batch);
     }
 

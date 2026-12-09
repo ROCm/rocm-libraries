@@ -42,8 +42,9 @@ struct FmhaFwdWorkgroupFeatures
     bool is_bhsd         = false;
     bool uniform_lengths = false;
     bool square_causal   = false; // right window 0; finite left unless mask_type is MASK_GENERIC
-    bool enable_256cu_wgp_l2 = false;
-    bool unrestricted_causal = false; // window_size_left < 0 && window_size_right == 0
+    bool enable_256cu_wgp_l2   = false;
+    bool unrestricted_causal   = false; // window_size_left < 0 && window_size_right == 0
+    bool o_heads_line_isolated = false; // O heads separated across 256 B GL2C lines
 };
 
 enum class FmhaFwdGroupWgpL2MultiWaveKind
@@ -97,6 +98,7 @@ struct FmhaFwdGroupWgpL2Config
     static constexpr uint32_t kSecondSlotShift   = FmhaFwdCtzU32(kTargetCus);
     static constexpr uint32_t kSuperGroupShift   = FmhaFwdCtzU32(kSingleWaveWgs);
     static constexpr uint32_t kWgsPerDomShift    = FmhaFwdCtzU32(kWgsPerDomain);
+    static constexpr index_t kGl2cCacheLineBytes = 256;
     static constexpr index_t kGfx1250LdsArenaB   = 320 * 1024;
     static constexpr index_t kMaxSmemTwoWgsPerCu = kGfx1250LdsArenaB / 2; // 163,840 B
 
@@ -531,7 +533,9 @@ template <bool HasMask,
           bool EnableGlobalCausal                       = false,
           bool GlobalCausalAssumeSingleQTile            = false,
           bool EnableGroupWgpL2                         = false,
-          FmhaFwdGroupWgpL2MultiWaveKind GroupMultiWave = FmhaFwdGroupWgpL2MultiWaveKind::None>
+          FmhaFwdGroupWgpL2MultiWaveKind GroupMultiWave = FmhaFwdGroupWgpL2MultiWaveKind::None,
+          bool EnableGroupKvHeadSwizzle                 = false,
+          index_t GroupKvHeadSwizzleOHeadBytes          = 0>
 CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex
 MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                     const FmhaFwdWorkgroupGrid& grid,
@@ -541,6 +545,9 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                     index_t seqlen_k           = 0,
                     index_t kv_bytes_per_token = 0)
 {
+    static_assert(
+        !EnableGroupKvHeadSwizzle || GroupKvHeadSwizzleOHeadBytes > 0,
+        "EnableGroupKvHeadSwizzle requires explicit positive GroupKvHeadSwizzleOHeadBytes");
     if constexpr(HasMask && EnableHeadMajor && EnableGlobalCausal)
     {
         // Square causal: visit the longest tiles across all batches and heads first,
@@ -620,6 +627,14 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                         if(features.square_causal && grid.num_v_tiles == 1)
                             return Path::BatchCausal;
                     }
+                    if constexpr(HasMask && EnableGroupKvHeadSwizzle)
+                    {
+                        // On multi-XCD group-mode masked launches, uniform_lengths is false so
+                        // Path::HeadMajor would run without remap_xcd and alias tile % num_xcds
+                        // with XCD = L % num_xcds (up to 2.4x causal skew at Q=16 on 8 XCDs).
+                        if(num_xcds > 1 && !features.uniform_lengths)
+                            return Path::Grid;
+                    }
                     return num_xcds > 0 && features.uniform_lengths ? Path::BhsdXcd
                                                                     : Path::HeadMajor;
                 }
@@ -688,6 +703,79 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         tile                    = linear_id - rest * grid.num_qv_tiles;
         batch                   = rest / grid.num_heads;
         head                    = rest - batch * grid.num_heads;
+    }
+    else if constexpr(HasMask && EnableGroupKvHeadSwizzle)
+    {
+        // Keep Path::Grid's jagged-safe XCD balance (head fastest; batch outermost for unpadded K,
+        // tile outermost for padded K) while placing kv_head in the low bits of head on
+        // power-of-two multi-XCD topologies (e.g. 8-XCC, 4-XCC; disabled on non-pow2 6-XCC/3-XCC
+        // and single-XCD/unknown num_xcds <= 1) so round-robin dispatch maps distinct KV heads to
+        // distinct XCDs and reduces per-XCD KV duplication.
+        //
+        // Coherence gate for narrow output heads (OHeadBytes < 256 B, e.g. 16-bit D64 = 128 B):
+        // gfx1250 GL2C operates on 256 B cache lines. In interleaved THD output layouts
+        // (!features.o_heads_line_isolated), adjacent output heads (kv, 2k) and (kv, 2k + 1) share
+        // a single 256 B GL2C line. Under head = (kv << r_sh) | gqa, their pre-swizzle head indices
+        // satisfy h_raw(kv, 2k + 1) - h_raw(kv, 2k) = hkv; with round-robin XCD = L % num_xcds
+        // (where num_xcds is the runtime XCC count passed via Kargs) and both hkv and num_xcds
+        // powers of two, all heads sharing a 256 B output line stay on the same XCD when
+        // (256 % OHeadBytes == 0), (r * OHeadBytes >= 256), and (hkv >= num_xcds) (e.g. hkv >= 8
+        // on 8-XCC, hkv >= 4 on 4-XCC for 128 B heads).
+        //
+        // Measured on gfx1250 (ROCm 10.1 / clang 24, BF16, 2026-12-08..09):
+        //   - 256-CU / 8-XCC D64 THD (128 B/head): HKV=4 (H=16/32, cross-die XCD k vs k+4) raised
+        //     rocprofv3 GL2C_MISS by +56.7%..+97.3% (+58%..+89% HIP-graph latency on B=64/32
+        //     Q=128); HKV=2 (H=16) raised GL2C_MISS by +5.6%..+9.6% (up to +78% on B=64 Q=128);
+        //     HKV=8 (H=32) cut GL2C_MISS by -93.1%..-94.5% (-13.0% latency on B=32 Q=128).
+        //   - 96-CU / 3-XCC (single MALL): forcing swizzle ON regressed short-Q latency by
+        //     +0.9%..+1.7% across HKV=2/4/8; keeping swizzle off for non-pow2 num_xcds preserves
+        //     parity.
+        //   - 4-XCC sub-partitions are verified for bijection and the hkv >= 4 threshold by host
+        //     and topology-override GPU tests (hardware timing was not measured); 2-XCC shares the
+        //     same generic pow2/hkv expressions without a dedicated 2-XCC test case; padded-K
+        //     wide-head bijection is verified by host unit tests (the threshold does not depend on
+        //     has_padded_seqlen_k; no padded-K GPU probe was added).
+        //
+        // Disabling the swizzle when OHeadBytes < 256 B && !o_heads_line_isolated unless the
+        // same-XCD line-ownership guard holds avoids the narrow-head regression while keeping it
+        // active for:
+        //   - OHeadBytes >= 256 B (e.g. 16-bit D128 and D192/V128, where each head fills >=1 line),
+        //   - Head-major O layouts (features.o_heads_line_isolated: stride_o == hdim_v and
+        //     nhead_stride_o * sizeof(ODataType) >= 256 B, independent of Q layout),
+        //   - Narrow-head THD with whole-line same-XCD ownership (256 % OHeadBytes == 0,
+        //     r * OHeadBytes >= 256, and hkv >= num_xcds).
+        if(path == Path::Grid && num_xcds > 1 &&
+           FmhaFwdIsPow2U32(static_cast<uint32_t>(num_xcds)) && grid.num_heads > 0 &&
+           nhead_ratio_qk > 1)
+        {
+            const uint32_t h_total = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_heads));
+            const uint32_t r       = static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk));
+            if(FmhaFwdIsPow2U32(r))
+            {
+                const uint32_t r_sh = FmhaFwdCtzU32(r);
+                const uint32_t hkv  = h_total >> r_sh;
+                constexpr bool kWideOHead =
+                    GroupKvHeadSwizzleOHeadBytes >= FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes;
+                constexpr bool kDividesGl2cLine =
+                    !kWideOHead && (FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes %
+                                    GroupKvHeadSwizzleOHeadBytes) == 0;
+                const bool o_line_safe =
+                    kWideOHead || features.o_heads_line_isolated ||
+                    (kDividesGl2cLine &&
+                     (static_cast<uint64_t>(r) *
+                          static_cast<uint64_t>(GroupKvHeadSwizzleOHeadBytes) >=
+                      static_cast<uint64_t>(FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes)) &&
+                     (hkv >= static_cast<uint32_t>(num_xcds)));
+                if(FmhaFwdIsPow2U32(hkv) && hkv >= 2u && (hkv << r_sh) == h_total && o_line_safe)
+                {
+                    const uint32_t h_raw  = static_cast<uint32_t>(FmhaFwdFirstLane(head));
+                    const uint32_t hkv_sh = FmhaFwdCtzU32(hkv);
+                    const uint32_t kv     = h_raw & (hkv - 1u);
+                    const uint32_t gqa    = h_raw >> hkv_sh;
+                    head                  = static_cast<index_t>((kv << r_sh) | gqa);
+                }
+            }
+        }
     }
 
     index_t q       = tile / grid.num_v_tiles;

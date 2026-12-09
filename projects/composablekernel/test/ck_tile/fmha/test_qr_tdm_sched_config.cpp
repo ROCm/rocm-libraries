@@ -522,6 +522,7 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
         }();
         EXPECT_FALSE(HasFmhaFwdTestTopologyOverride());
         EXPECT_TRUE(m128_kargs.enable_256cu_wgp_l2);
+        EXPECT_EQ(m128_kargs.group_num_xcds, 8u);
         EXPECT_TRUE(m128_kargs.double_q_tiles);
         EXPECT_EQ(m128_grids.y, 8u);
         EXPECT_TRUE(M128Kernel::IsSupportedArgument(m128_kargs));
@@ -674,6 +675,7 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
             const dim3 direct_grids =
                 M128Kernel::GridSize(args.batch, args.max_seqlen_q, direct_kargs);
             EXPECT_TRUE(direct_kargs.enable_256cu_wgp_l2);
+            EXPECT_EQ(direct_kargs.group_num_xcds, 8u);
             EXPECT_TRUE(direct_kargs.double_q_tiles);
             EXPECT_EQ(direct_grids.y, 8u);
             EXPECT_TRUE(M128Kernel::IsSupportedArgument(direct_kargs, direct_grids));
@@ -685,9 +687,73 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
             auto [non_gfx125_kargs, non_gfx125_grids] =
                 fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
             EXPECT_FALSE(non_gfx125_kargs.enable_256cu_wgp_l2);
+            EXPECT_EQ(non_gfx125_kargs.group_num_xcds, 0u);
             EXPECT_FALSE(non_gfx125_kargs.double_q_tiles);
             EXPECT_EQ(non_gfx125_grids.y, 16u);
         }
+
+        // Runtime XCC count transport in group_num_xcds across 6-XCC, 4-XCC, 3-XCC, and 1-XCC
+        // gfx125 topologies (device GetTileIndex enables kv_head swizzle iff pow2 && > 1).
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_6xcc{192u, 6u, true};
+            auto [k6, g6] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k6.enable_256cu_wgp_l2);
+            EXPECT_EQ(k6.group_num_xcds, 6u);
+            EXPECT_FALSE(k6.double_q_tiles);
+            EXPECT_EQ(g6.y, 16u);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_4xcc{128u, 4u, true};
+            auto [k4, g4] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k4.enable_256cu_wgp_l2);
+            EXPECT_EQ(k4.group_num_xcds, 4u);
+            EXPECT_FALSE(k4.double_q_tiles);
+            EXPECT_EQ(g4.y, 16u);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_3xcc{96u, 3u, true};
+            auto [k3, g3] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k3.enable_256cu_wgp_l2);
+            EXPECT_EQ(k3.group_num_xcds, 3u);
+            EXPECT_FALSE(k3.double_q_tiles);
+            EXPECT_EQ(g3.y, 16u);
+        }
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_1xcc{32u, 1u, true};
+            auto [k1, g1] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k1.enable_256cu_wgp_l2);
+            EXPECT_EQ(k1.group_num_xcds, 1u);
+            EXPECT_FALSE(k1.double_q_tiles);
+            EXPECT_EQ(g1.y, 16u);
+        }
+        // Upper-bound uint8_t guard: topo_xccs > 255 must store 0 rather than truncating (258->2).
+        {
+            ScopedFmhaFwdTestTopologyOverride guard_over255{256u, 258u, true};
+            auto [k258, g258] = fmha_fwd_create_kargs_and_grids<M128Kernel>(args);
+            EXPECT_FALSE(k258.enable_256cu_wgp_l2);
+            EXPECT_EQ(k258.group_num_xcds, 0u);
+            EXPECT_FALSE(k258.double_q_tiles);
+            EXPECT_EQ(g258.y, 16u);
+        }
+
+        // Pure device_prop.hpp arch-name matching and topology bit-packing helpers (covers both
+        // is_gfx125 == true and false so bit-62 vs valid bit-63 regressions are observable).
+        EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1250"));
+        EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1251"));
+        EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1250-strict"));
+        EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx942"));
+        EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx950"));
+        EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx1201"));
+        for(bool gfx125_flag : {false, true})
+        {
+            const ck_tile::detail::DeviceTopology orig{256u, 8u, gfx125_flag};
+            const auto unpacked = ck_tile::detail::unpack_device_topology(
+                ck_tile::detail::pack_device_topology(orig));
+            EXPECT_EQ(unpacked.num_cus, 256u);
+            EXPECT_EQ(unpacked.num_xccs, 8u);
+            EXPECT_EQ(unpacked.is_gfx125, gfx125_flag);
+        }
+        EXPECT_EQ(ck_tile::IsFmhaFwdGfx125Supported(), ck_tile::is_gfx125_supported());
 
         auto no_topo                = m128_kargs;
         no_topo.enable_256cu_wgp_l2 = false;
