@@ -71,6 +71,9 @@ ConvWrwPlan::ConvWrwPlan(const HipdnnMiopenHandle& handle,
     : _params(std::move(params))
     , _executionSettings(executionSettings)
 {
+    miopen_utils::setBenchmarkingFindMode(_params.conv().convDescriptor(),
+                                          _executionSettings.benchmarkingEnabled());
+
     // Validate that there are solutions available for this configuration.
     size_t solutionCount;
     THROW_ON_MIOPEN_FAILURE(
@@ -124,11 +127,11 @@ void ConvWrwPlan::execute(const HipdnnMiopenHandle& handle,
                           uint32_t numDeviceBuffers,
                           void* workspace) const
 {
-    auto xBuffer
+    const auto xBuffer
         = hipdnn_plugin_sdk::findDeviceBuffer(_params.x().uid(), deviceBuffers, numDeviceBuffers);
-    auto wBuffer
+    const auto wBuffer
         = hipdnn_plugin_sdk::findDeviceBuffer(_params.dw().uid(), deviceBuffers, numDeviceBuffers);
-    auto yBuffer
+    const auto yBuffer
         = hipdnn_plugin_sdk::findDeviceBuffer(_params.dy().uid(), deviceBuffers, numDeviceBuffers);
 
     size_t workspaceSize = 0;
@@ -137,9 +140,6 @@ void ConvWrwPlan::execute(const HipdnnMiopenHandle& handle,
         // Assume the provided workspace is large enough
         workspaceSize = _workspaceSize;
     }
-
-    const ScopedTuningPolicy tuningGuard(handle.miopenHandle,
-                                         _executionSettings.benchmarkingEnabled());
 
     // Algorithm selection is performed on first execute() call rather than in constructor
     // because miopenFindConvolutionBackwardWeightsAlgorithm requires device memory buffers.
@@ -162,21 +162,21 @@ void ConvWrwPlan::execute(const HipdnnMiopenHandle& handle,
             std::vector<miopenConvAlgoPerf_t> perfResults(static_cast<size_t>(requestCount));
             int returnedAlgoCount;
 
-            THROW_ON_MIOPEN_FAILURE(
-                miopenFindConvolutionBackwardWeightsAlgorithm(handle.miopenHandle,
-                                                              _params.dy().tensorDescriptor(),
-                                                              yBuffer.ptr,
-                                                              _params.x().tensorDescriptor(),
-                                                              xBuffer.ptr,
-                                                              _params.conv().convDescriptor(),
-                                                              _params.dw().tensorDescriptor(),
-                                                              wBuffer.ptr,
-                                                              requestCount,
-                                                              &returnedAlgoCount,
-                                                              perfResults.data(),
-                                                              workspace,
-                                                              workspaceSize,
-                                                              false));
+            THROW_ON_MIOPEN_FAILURE(miopenFindConvolutionBackwardWeightsAlgorithm(
+                handle.miopenHandle,
+                _params.dy().tensorDescriptor(),
+                yBuffer.ptr,
+                _params.x().tensorDescriptor(),
+                xBuffer.ptr,
+                _params.conv().convDescriptor(),
+                _params.dw().tensorDescriptor(),
+                wBuffer.ptr,
+                requestCount,
+                &returnedAlgoCount,
+                perfResults.data(),
+                workspace,
+                workspaceSize,
+                _executionSettings.benchmarkingEnabled()));
 
             if(returnedAlgoCount <= 0)
             {

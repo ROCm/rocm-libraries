@@ -25,12 +25,20 @@
  *******************************************************************************/
 #include "hipblaslt_test.hpp"
 #include "hipblaslt/hipblaslt-ext.hpp"
+#include <gtest/gtest-spi.h>
+
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <csetjmp>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
+#include <future>
+#include <limits>
 #include <regex>
+#include <utility>
+#include <vector>
 #ifdef _WIN32
 #include <windows.h>
 #define strcasecmp(A, B) _stricmp(A, B)
@@ -68,7 +76,7 @@ thread_pool::thread_pool()
     while(thread_count-- > 1);
 }
 
-thread_pool::~thread_pool()
+void thread_pool::shutdown()
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -76,7 +84,8 @@ thread_pool::~thread_pool()
     }
     m_cond.notify_all();
     for(auto& thread : m_threads)
-        thread.join();
+        if(thread.joinable())
+            thread.join();
 }
 
 void thread_pool::submit(std::function<void()> func, std::promise<void> promise)
@@ -88,42 +97,7 @@ void thread_pool::submit(std::function<void()> func, std::promise<void> promise)
     m_cond.notify_one();
 }
 
-/*********************************************
- * stream pool functions
- *********************************************/
-void stream_pool::reset(size_t numDevices, size_t numStreams)
-{
-    for(auto& streamvec : m_streams)
-        for(auto& stream : streamvec)
-            CHECK_HIP_ERROR(hipStreamDestroy(stream));
-
-    m_streams.clear();
-
-    for(size_t i = 0; i < (numDevices > 1 ? numDevices : 1); ++i)
-    {
-        if(numDevices)
-            CHECK_HIP_ERROR(hipSetDevice(i));
-        std::vector<hipStream_t> temp;
-        for(size_t j = 0; j < numStreams; ++j)
-        {
-            hipStream_t stream;
-            CHECK_HIP_ERROR(hipStreamCreate(&stream));
-            temp.push_back(stream);
-        }
-        m_streams.push_back(std::move(temp));
-    }
-}
-
-/*********************************************
- * thread and stream pool variables
- *********************************************/
 thread_pool g_thread_pool;
-stream_pool g_stream_pool;
-
-/*********************************************
- * callback function
- *********************************************/
-thread_local std::unique_ptr<std::function<void(hipblasLtHandle_t)>> t_set_stream_callback;
 
 /*********************************************
  * Signal-handling for detecting test faults *
@@ -208,7 +182,10 @@ void hipblaslt_test_sigaction()
 
 static const unsigned test_timeout = [] {
     // Number of seconds each test is allowed to take before all testing is killed.
-    constexpr unsigned TEST_TIMEOUT = 600;
+    // 1200 s (was 600 s): on MI300A the ROCM31016 store-extent FindAllAlgo case
+    // (about 150 to 190 s when healthy) hit the old limit in math-ci precheckin; see ROCM-33774.
+    // HIPBLASLT_TEST_TIMEOUT overrides this.
+    constexpr unsigned TEST_TIMEOUT = 1200;
     unsigned           timeout;
     const char*        env = getenv("HIPBLASLT_TEST_TIMEOUT");
     return env && sscanf(env, "%u", &timeout) == 1 ? timeout : TEST_TIMEOUT;
@@ -266,42 +243,101 @@ void catch_signals_and_exceptions_as_failures(std::function<void()> test, bool s
     t_handler = old_handler;
 }
 
-void launch_test_on_streams(std::function<void()> test, size_t numStreams, size_t numDevices)
+void run_test_on_devices(const Arguments& arg, std::function<void(const Arguments&)> test)
 {
-    size_t devices = numDevices > 1 ? numDevices : 1;
-    size_t streams = numStreams > 1 ? numStreams : 1;
-    for(size_t i = 0; i < devices; ++i)
+    const int devices   = std::max<int>(1, arg.devices);
+    int       available = 0;
+    CHECK_HIP_ERROR(hipGetDeviceCount(&available));
+    if(devices > available)
+        GTEST_SKIP() << "Requested " << devices << " HIP devices, only " << available
+                     << " available";
+    if(arg.HMM)
     {
-        CHECK_HIP_ERROR(hipSetDevice(i));
-        for(size_t j = 0; j < streams; ++j)
+        for(int i = 0; i < devices; ++i)
         {
-            if(numStreams)
-                t_set_stream_callback.reset(
-                    new std::function<void(hipblasLtHandle_t)>([=](hipblasLtHandle_t handle) {
-                        //TODO tell test to run on a specific stream.
-                    }));
-            catch_signals_and_exceptions_as_failures(test, true);
+            int supported = 0;
+            CHECK_HIP_ERROR(hipDeviceGetAttribute(&supported, hipDeviceAttributeManagedMemory, i));
+            if(!supported)
+                GTEST_SKIP() << "HIP device " << i << " does not support managed memory";
         }
     }
+
+    const auto run = [&arg, devices, test = std::move(test)] {
+        const int repeats = std::max<int>(1, arg.streams);
+        for(int i = 0; i < devices; ++i)
+        {
+            CHECK_HIP_ERROR(hipSetDevice(i));
+            for(int j = 0; j < repeats; ++j)
+                catch_signals_and_exceptions_as_failures([&] { test(arg); }, true);
+        }
+    };
+    if(!arg.threads)
+        return run();
+
+    std::vector<std::future<void>> workers;
+    workers.reserve(arg.threads);
+    for(int i = 0; i < arg.threads; ++i)
+    {
+        std::promise<void> done;
+        workers.push_back(done.get_future());
+        g_thread_pool.submit(run, std::move(done));
+    }
+    for(auto& worker : workers)
+        worker.get();
 }
 
-void launch_test_on_threads(std::function<void()> test,
-                            size_t                numThreads,
-                            size_t                numStreams,
-                            size_t                numDevices)
+TEST(TestExecution, smoke_RepeatsOnEachWorker)
 {
-    auto promise = std::make_unique<std::promise<void>[]>(numThreads);
-    auto future  = std::make_unique<std::future<void>[]>(numThreads);
+    int        deviceCount = 0;
+    const auto status      = hipGetDeviceCount(&deviceCount);
+    if(status == hipErrorNoDevice || (status == hipSuccess && deviceCount == 0))
+        GTEST_SKIP() << "No GPU available";
+    ASSERT_EQ(status, hipSuccess);
 
-    for(size_t i = 0; i < numThreads; ++i)
-        future[i] = promise[i].get_future();
+    for(int devices : {0, std::min(2, deviceCount)})
+        for(int repeats : {0, 1, 3})
+            for(int threads : {0, 3})
+            {
+                SCOPED_TRACE(::testing::Message() << "devices=" << devices << " repeats=" << repeats
+                                                  << " threads=" << threads);
+                Arguments arg{};
+                arg.devices = devices;
+                arg.threads = threads;
+                arg.streams = repeats;
+                std::atomic<int> calls[2]{};
+                run_test_on_devices(arg, [&](const Arguments&) {
+                    int device = -1;
+                    ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+                    ASSERT_GE(device, 0);
+                    ASSERT_LT(device, 2);
+                    ++calls[device];
+                });
+                const int expected = std::max(1, repeats) * std::max(1, threads);
+                EXPECT_EQ(calls[0].load(), expected);
+                EXPECT_EQ(calls[1].load(), devices == 2 ? expected : 0);
+            }
+}
 
-    for(size_t i = 0; i < numThreads; ++i)
-        g_thread_pool.submit([=] { launch_test_on_streams(test, numStreams, numDevices); },
-                             std::move(promise[i]));
+TEST(TestExecution, smoke_TooFewDevicesSkipsBeforeLaunch)
+{
+    int        available = 0;
+    const auto status    = hipGetDeviceCount(&available);
+    if(status == hipErrorNoDevice)
+        GTEST_SKIP() << "No GPU available";
+    ASSERT_EQ(status, hipSuccess);
+    Arguments arg{};
+    if(available >= std::numeric_limits<decltype(arg.devices)>::max())
+        GTEST_SKIP() << "Every representable device count is available";
+    arg.devices = available + 1;
 
-    for(size_t i = 0; i < numThreads; ++i)
-        future[i].get(); //Wait for tasks to complete
+    ::testing::TestPartResultArray results;
+    {
+        ::testing::ScopedFakeTestPartResultReporter capture(
+            ::testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &results);
+        run_test_on_devices(arg, [](const Arguments&) { ADD_FAILURE() << "Unexpected launch"; });
+    }
+    ASSERT_EQ(results.size(), 1);
+    EXPECT_EQ(results.GetTestPartResult(0).type(), ::testing::TestPartResult::kSkip);
 }
 
 // Convert stream to normalized Google Test name
@@ -479,15 +515,24 @@ TEST(aux_handle_test, get_sm_count_target_rejects_null_handle)
     ASSERT_EQ(hipblasLtGetSmCountTarget(nullptr, &value), HIPBLAS_STATUS_NOT_INITIALIZED);
 }
 
-TEST(aux_handle_test, set_uniform_summation_order_default_is_zero)
+TEST(aux_handle_test, set_uniform_summation_order_default_matches_device)
 {
     hipblasLtHandle_t handle = nullptr;
     ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
     ASSERT_NE(handle, nullptr);
 
+    int             device = 0;
+    hipDeviceProp_t props;
+    ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+    ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+    const std::string arch = props.gcnArchName;
+    const bool        default_off = arch.find("gfx11") != std::string::npos
+                             || arch.find("gfx120") != std::string::npos
+                             || arch.find("gfx942") != std::string::npos;
+
     int32_t value = -42;
     ASSERT_EQ(hipblasLtGetUniformSummationOrder(handle, &value), HIPBLAS_STATUS_SUCCESS);
-    ASSERT_EQ(value, 0);
+    ASSERT_EQ(value, default_off ? 0 : 1) << arch;
 
     ASSERT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
 }
@@ -571,7 +616,7 @@ TEST(aux_handle_test, set_uniform_summation_order_does_not_mutate_desc)
                                               sizeof(desc_value),
                                               &sizeWritten),
               HIPBLAS_STATUS_SUCCESS);
-    ASSERT_EQ(desc_value, 0);
+    ASSERT_EQ(desc_value, -1);
 
     ASSERT_EQ(hipblasLtMatmulDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
     ASSERT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
@@ -597,32 +642,32 @@ TEST(aux_ext_test, gemm_preference_streamk_tile_scheduling_mode_round_trip)
     ASSERT_EQ(pref.getStreamKTileSchedulingMode(), HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF);
 }
 
-TEST(aux_ext_test, gemm_preference_uniform_summation_order_default_is_off)
+TEST(aux_ext_test, gemm_preference_uniform_summation_order_default_is_handle_default)
 {
     hipblaslt_ext::GemmPreference pref;
-    ASSERT_FALSE(pref.getUniformSummationOrder());
+    ASSERT_EQ(pref.getUniformSummationOrder(), -1);
 }
 
 TEST(aux_ext_test, gemm_preference_uniform_summation_order_round_trip)
 {
     hipblaslt_ext::GemmPreference pref;
 
-    pref.setUniformSummationOrder(true);
-    ASSERT_TRUE(pref.getUniformSummationOrder());
+    pref.setUniformSummationOrder(1);
+    ASSERT_EQ(pref.getUniformSummationOrder(), 1);
 
     // GemmPreferenceImpl is copied member-wise by the hand-rolled copy
     // constructor and copy assignment, so both have to carry the new member.
     hipblaslt_ext::GemmPreference copy_constructed(pref);
-    ASSERT_TRUE(copy_constructed.getUniformSummationOrder());
+    ASSERT_EQ(copy_constructed.getUniformSummationOrder(), 1);
 
     hipblaslt_ext::GemmPreference copy_assigned;
     copy_assigned = pref;
-    ASSERT_TRUE(copy_assigned.getUniformSummationOrder());
+    ASSERT_EQ(copy_assigned.getUniformSummationOrder(), 1);
 
-    pref.setUniformSummationOrder(false);
-    ASSERT_FALSE(pref.getUniformSummationOrder());
-    ASSERT_TRUE(copy_constructed.getUniformSummationOrder());
-    ASSERT_TRUE(copy_assigned.getUniformSummationOrder());
+    pref.setUniformSummationOrder(0);
+    ASSERT_EQ(pref.getUniformSummationOrder(), 0);
+    ASSERT_EQ(copy_constructed.getUniformSummationOrder(), 1);
+    ASSERT_EQ(copy_assigned.getUniformSummationOrder(), 1);
 }
 
 TEST(aux_attr_test, desc_streamk_tile_scheduling_ext_set_rejects_out_of_range)

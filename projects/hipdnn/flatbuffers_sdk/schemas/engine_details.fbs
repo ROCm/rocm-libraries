@@ -28,6 +28,9 @@ table EngineCandidatePage {
     engine_name: string;
     // The owning UED UUID when this is a descriptor-backed engine.
     engine_descriptor_id: string;
+    // The feature semantics revision (plugin SDK FeatureSemantics.hpp) the plugin computed
+    // problem_features at; 0 when the plugin does not report one. Recorded, never checked.
+    feature_semantics_revision: int64;
 }
 
 table EngineDetails {
@@ -40,6 +43,10 @@ table EngineDetails {
     // load-time admission can reach. See develop-plugins.rst, "Engine names".
     name: string;
     candidate_page: EngineCandidatePage;
+
+    // Absent means the provider did not state its numerical notes. An explicit list,
+    // even an empty one, is the provider's claim. Values are hipdnnBackendNumericalNote_t.
+    numerical_notes: [int32];
 }
 
 root_type EngineDetails;

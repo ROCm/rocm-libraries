@@ -26,17 +26,17 @@ namespace hipdnn_test_sdk::utilities
 struct TensorDiffEntry
 {
     std::vector<int64_t> indices;
-    float refValue;
-    float implValue;
-    float absDiff;
+    double refValue;
+    double implValue;
+    double absDiff;
 };
 
 struct TensorDiffSummary
 {
     size_t totalElements;
     size_t mismatchCount;
-    float maxAbsDiff;
-    float meanAbsDiff;
+    double maxAbsDiff;
+    double meanAbsDiff;
     std::vector<int64_t> maxDiffIndices;
     std::vector<TensorDiffEntry> worstMismatches;
 };
@@ -48,13 +48,11 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
                                     float relativeTolerance,
                                     size_t maxMismatches = 5)
 {
-    using hipdnn_data_sdk::types::fabs;
-
     TensorDiffSummary summary{};
     summary.totalElements = 0;
     summary.mismatchCount = 0;
-    summary.maxAbsDiff = 0.0f;
-    summary.meanAbsDiff = 0.0f;
+    summary.maxAbsDiff = 0.0;
+    summary.meanAbsDiff = 0.0;
 
     const auto raggedLayout = reference.raggedIterationInfo();
     if(reference.elementCount() != implementation.elementCount()
@@ -72,7 +70,8 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
     std::mutex mtx;
     std::atomic<size_t> comparedCount(0);
 
-    auto diffFunc = [&](const std::vector<int64_t>& indices) {
+    const auto diffFunc = [&](const std::vector<int64_t>& indices) {
+        using hipdnn_data_sdk::types::isnan;
         if(isRagged && raggedLayout->isOutOfBlock(indices))
         {
             return;
@@ -84,21 +83,24 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
         // A ragged reference marks the positions it leaves undefined with NaN (RFC 0014).
         if(isRagged)
         {
-            if(std::isnan(static_cast<float>(refValue)))
+            if(isnan(refValue))
             {
                 return;
             }
             comparedCount.fetch_add(1, std::memory_order_relaxed);
         }
 
-        auto absDiff = static_cast<float>(fabs(implValue - refValue));
-        auto threshold = absoluteTolerance + relativeTolerance * fabs(static_cast<float>(refValue));
+        const auto refDouble = static_cast<double>(refValue);
+        const auto implDouble = static_cast<double>(implValue);
+        const double absDiff = std::fabs(implDouble - refDouble);
+        const double threshold = static_cast<double>(absoluteTolerance)
+                                 + static_cast<double>(relativeTolerance) * std::fabs(refDouble);
 
         if(absDiff > threshold)
         {
             const std::lock_guard<std::mutex> lock(mtx);
             ++summary.mismatchCount;
-            sumAbsDiff += static_cast<double>(absDiff);
+            sumAbsDiff += absDiff;
 
             if(absDiff > summary.maxAbsDiff)
             {
@@ -110,14 +112,11 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
             {
                 if(summary.worstMismatches.size() < maxMismatches)
                 {
-                    summary.worstMismatches.push_back({indices,
-                                                       static_cast<float>(refValue),
-                                                       static_cast<float>(implValue),
-                                                       absDiff});
+                    summary.worstMismatches.push_back({indices, refDouble, implDouble, absDiff});
                 }
                 else
                 {
-                    auto minIt
+                    const auto minIt
                         = std::min_element(summary.worstMismatches.begin(),
                                            summary.worstMismatches.end(),
                                            [](const TensorDiffEntry& a, const TensorDiffEntry& b) {
@@ -125,17 +124,14 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
                                            });
                     if(absDiff > minIt->absDiff)
                     {
-                        *minIt = {indices,
-                                  static_cast<float>(refValue),
-                                  static_cast<float>(implValue),
-                                  absDiff};
+                        *minIt = {indices, refDouble, implDouble, absDiff};
                     }
                 }
             }
         }
     };
 
-    auto parallelFunc
+    const auto parallelFunc
         = hipdnn_test_sdk::detail::makeParallelTensorFunctor(diffFunc, reference.dims());
     parallelFunc(std::thread::hardware_concurrency());
 
@@ -143,8 +139,7 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
 
     if(summary.mismatchCount > 0)
     {
-        summary.meanAbsDiff
-            = static_cast<float>(sumAbsDiff / static_cast<double>(summary.mismatchCount));
+        summary.meanAbsDiff = sumAbsDiff / static_cast<double>(summary.mismatchCount);
 
         std::sort(summary.worstMismatches.begin(),
                   summary.worstMismatches.end(),
@@ -197,15 +192,16 @@ inline void printRaggedLayoutMismatch(std::ostream& os,
                                       const hipdnn_data_sdk::utilities::ITensor& reference,
                                       const hipdnn_data_sdk::utilities::ITensor& implementation)
 {
-    auto describeLayout = [](const hipdnn_data_sdk::utilities::ITensor& tensor) {
+    const auto describeLayout = [](const hipdnn_data_sdk::utilities::ITensor& tensor) {
         const auto layout = tensor.raggedIterationInfo();
         if(!layout.has_value())
         {
             return std::string("dense");
         }
         std::ostringstream description;
-        description << "ragged row offsets " << StreamVec(layout->rowOffsets) << " seq axis "
-                    << layout->seqAxis << " seq stride " << layout->seqStride;
+        description << "ragged origins " << StreamVec(layout->origins) << " lengths "
+                    << StreamVec(layout->lengths) << " seq axis " << layout->seqAxis
+                    << " seq stride " << layout->seqStride;
         return description.str();
     };
 
@@ -223,7 +219,7 @@ void printTensorDiff(std::ostream& os,
                      float relativeTolerance,
                      size_t maxMismatches = 5)
 {
-    auto summary = computeTensorDiff<T>(
+    const auto summary = computeTensorDiff<T>(
         reference, implementation, absoluteTolerance, relativeTolerance, maxMismatches);
     printTensorDiffSummary(os, tensorName, summary);
 }

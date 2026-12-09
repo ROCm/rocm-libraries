@@ -1,0 +1,187 @@
+{
+  "aliases": {},
+  "fingerprint": "36ccd2688fbd5a496c6fbeac7685dbabacf941ab55624e968a1297896506328d",
+  "flavors": {
+    "llvm20": {
+      "cases": {
+        "crosslane/gfx1201/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx1201",
+          "bytes": 1600,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx1201",
+          "sha256": "9e24e88eb5d5c1ff5762fb918c0740ba38ed0e2ce3567b51c7006514577f025b",
+          "status": "ok"
+        },
+        "crosslane/gfx942/warp_shuffle_xor_dpp_masks_f32": {
+          "arch": "gfx942",
+          "bytes": 2376,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx942",
+          "sha256": "8453256e9805f10c56da3fd14ceb056038db13d0e5415bb0b5b004af886a8c3b",
+          "status": "ok"
+        },
+        "crosslane/gfx942/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx942",
+          "bytes": 1598,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx942",
+          "sha256": "3745339fd70b147c0de3aac469a899fb4f650f1cc13bd06a7cd02812583e4e7c",
+          "status": "ok"
+        },
+        "crosslane/gfx950/warp_shuffle_xor_dpp_masks_f32": {
+          "arch": "gfx950",
+          "bytes": 2376,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx950",
+          "sha256": "eedaa7735819565a9241602e622905ac8dac40850d09e819a3103b973ec87aa0",
+          "status": "ok"
+        },
+        "crosslane/gfx950/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx950",
+          "bytes": 1598,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx950",
+          "sha256": "89e624ede465b9df11b870680af0440c7489457b70acd0a9c31b9282e596fe59",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm22": {
+      "cases": {
+        "crosslane/gfx1201/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx1201",
+          "bytes": 1607,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx1201",
+          "sha256": "af55c1cd1f8bd85122daaf4e61bc582fbd0bd35801c1c9f05a6ca385f02fc676",
+          "status": "ok"
+        },
+        "crosslane/gfx942/warp_shuffle_xor_dpp_masks_f32": {
+          "arch": "gfx942",
+          "bytes": 2383,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx942",
+          "sha256": "37a935afeb85c5964624bb44d8a32438b9db705a9f1523a58f6be594f77d6dfd",
+          "status": "ok"
+        },
+        "crosslane/gfx942/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx942",
+          "bytes": 1605,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx942",
+          "sha256": "2f4744ffc0c06030e1763b8cbb05f7eb6c7511197b878b4ef9e2fdd5273e2cea",
+          "status": "ok"
+        },
+        "crosslane/gfx950/warp_shuffle_xor_dpp_masks_f32": {
+          "arch": "gfx950",
+          "bytes": 2383,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx950",
+          "sha256": "b94743599dae3482bc2c8dfb9c3c67fce6616df9b17c9f1b9f99f43b84e666a4",
+          "status": "ok"
+        },
+        "crosslane/gfx950/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx950",
+          "bytes": 1605,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx950",
+          "sha256": "b77df1ba7f2ea9c0c129b9560937bcf42d9645ec267d98d4280d3c895580d191",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm23": {
+      "cases": {
+        "crosslane/gfx1201/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx1201",
+          "bytes": 1671,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx1201",
+          "sha256": "76b2387bdbb86f9c441564ec6f0c8bcabeada12495560097e8024c20d91a890a",
+          "status": "ok"
+        },
+        "crosslane/gfx942/warp_shuffle_xor_dpp_masks_f32": {
+          "arch": "gfx942",
+          "bytes": 2447,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx942",
+          "sha256": "54c86290f20ff38fa8d7148d3dc4fbcc7158d3e8c65fb4be037d8aa240a19a9e",
+          "status": "ok"
+        },
+        "crosslane/gfx942/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx942",
+          "bytes": 1669,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx942",
+          "sha256": "2da9e66dc54aad24f84b7460eb5fcec7c4bb26acb48710da74a61d4913733803",
+          "status": "ok"
+        },
+        "crosslane/gfx950/warp_shuffle_xor_dpp_masks_f32": {
+          "arch": "gfx950",
+          "bytes": 2447,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx950",
+          "sha256": "b885a3ba31e04c887bc7d8567c29ad568b8f1f1397edf8459a1c876fd552af0a",
+          "status": "ok"
+        },
+        "crosslane/gfx950/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx950",
+          "bytes": 1669,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx950",
+          "sha256": "b48a07467e2a89fb516c31e2bb1a90ff9bd8a2b2517ce6640853f3bcddc78d11",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm24": {
+      "cases": {
+        "crosslane/gfx1201/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx1201",
+          "bytes": 1671,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx1201",
+          "sha256": "76b2387bdbb86f9c441564ec6f0c8bcabeada12495560097e8024c20d91a890a",
+          "status": "ok"
+        },
+        "crosslane/gfx942/warp_shuffle_xor_dpp_masks_f32": {
+          "arch": "gfx942",
+          "bytes": 2447,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx942",
+          "sha256": "54c86290f20ff38fa8d7148d3dc4fbcc7158d3e8c65fb4be037d8aa240a19a9e",
+          "status": "ok"
+        },
+        "crosslane/gfx942/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx942",
+          "bytes": 1669,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx942",
+          "sha256": "2da9e66dc54aad24f84b7460eb5fcec7c4bb26acb48710da74a61d4913733803",
+          "status": "ok"
+        },
+        "crosslane/gfx950/warp_shuffle_xor_dpp_masks_f32": {
+          "arch": "gfx950",
+          "bytes": 2447,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx950",
+          "sha256": "b885a3ba31e04c887bc7d8567c29ad568b8f1f1397edf8459a1c876fd552af0a",
+          "status": "ok"
+        },
+        "crosslane/gfx950/warp_shuffle_xor_dpp_reduce_i32": {
+          "arch": "gfx950",
+          "bytes": 1669,
+          "family": "crosslane",
+          "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx950",
+          "sha256": "b48a07467e2a89fb516c31e2bb1a90ff9bd8a2b2517ce6640853f3bcddc78d11",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    }
+  },
+  "schema": "ck.dsl.ir_golden_sha256/v2"
+}

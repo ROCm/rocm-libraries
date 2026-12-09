@@ -584,11 +584,15 @@ therefore matches a graph once. The compiled pattern and criteria are built once
 every graph; only the binding result is per-problem.
 
 A non-empty catalog commits the engine to producing a launchable kernel, because the catalog is
-settled during applicability. A later failure surfaces as a failed plan build, not a fallback to
-another engine. This is RFC 0017 §8.6's base-path invariant, and it is what makes match semantics
-load-bearing. A pattern or criteria set that accepts a graph its kernel cannot serve turns a decline
-into a user-visible error rather than a retry. That is the reason every quantity a kernel bakes must
-be pinned by a `$kernel.*` criterion ([§3](#3-criteria-vocabulary)).
+settled during applicability. A later failure is a bug in the engine, not a legal way to decline.
+This is RFC 0017 §8.6's base-path invariant, and it is what makes match semantics load-bearing.
+The frontend's default plan build does tolerate such a failure, logging a WARN and trying the other
+ranked engines, but that is a safety net and not a substitute for matching
+([RFC 0017 §8.6](0017_UniversalKernelDescriptor.md#86-the-base-path-invariant)). A pattern or
+criteria set that accepts a graph its kernel cannot serve turns a decline into a user-visible
+warning and a fallback, or into an error when no other engine can run the graph. That is the reason
+every quantity a kernel bakes must be pinned by a `$kernel.*` criterion
+([§3](#3-criteria-vocabulary)).
 
 Device properties are constant per stream, so a `$device.<field>` sub-expression (for example
 `$device.lds_size`) is evaluated once per graph. Architecture is not a match-time criterion at all
@@ -602,7 +606,7 @@ for the ahead-of-time (AOT) path: it is a pack property gated at selection
 ## 9. Arbitration
 
 In the hand-written mlops engine, the first applicable plan builder wins, which is a documented
-latent bug when more than one matches (`HipMlopsEngine.cpp:71`). Descriptor-driven matching makes
+latent bug when more than one matches (`HipMlopsEngine.cpp:71`, since removed). Descriptor-driven matching makes
 overlap explicit and resolves it deterministically, reusing the rule from RFC 0017 §5.
 `IKernelHeuristic::rank()` (`IKernelHeuristic.hpp`) implements this order. A NaN score ranks last.
 
@@ -844,7 +848,7 @@ relations, and cross-tensor dim relations) in one node, with its two non-declara
 paired native matcher. It splits cleanly: the single `sdpa_fwd` node and its operands are the
 engine's pattern, and every gate is criteria. Its match-equivalence
 test ([§13](#13-testing-and-performance)) gates the cutover. The mlops builders follow, reusing the
-`IValidator` primitives (`dnn-providers/hip-kernel-provider/src/engines/hip_mlops_engine/plans/ApplicabilityChecks.cpp`) as the reference for their criteria
+`IValidator` primitives (`dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/hip_mlops/ApplicabilityChecks.cpp`, formerly under `src/engines/hip_mlops_engine/plans/`) as the reference for their criteria
 lowering. The kernel-table lookups dissolve into the KDP as described in
 [§6](#6-the-native-matcher-escape-hatch).
 

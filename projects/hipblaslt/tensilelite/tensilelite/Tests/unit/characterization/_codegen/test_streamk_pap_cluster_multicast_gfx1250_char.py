@@ -61,6 +61,15 @@ _SHAPES = [((4, 1), False), ((2, 2), True)]
 _SHAPE_IDS = ["cs4_ck1", "cs2_ck2"]
 
 
+def _assert_pap_handoff(src):
+    # All waves drain and the cluster completes a phase before PAP multicasts
+    # into a peer's LDS bank.
+    region = src[src.index("Do not prefetch a reservation twice"):]
+    region = region[:region.index("checkpoint WorkGroup0 for PAP restore")]
+    assert re.findall(r"s_barrier_(?:signal|wait)\s+-[13]", region) == [
+        "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3", "s_barrier_wait -3"]
+
+
 def _max_sgpr(src):
     return max((int(m.group(1)) for m in _NEXT_FREE_SGPR.finditer(src)), default=0)
 
@@ -75,7 +84,8 @@ def _emit(cluster_dim):
                                     cluster_dim=cluster_dim)
 
 
-@pytest.mark.parametrize("cluster_dim, a_has_peers", _SHAPES, ids=_SHAPE_IDS)
+@pytest.mark.parametrize("cluster_dim, a_has_peers", _SHAPES + [((1, 4), True)],
+                         ids=_SHAPE_IDS + ["cs1_ck4"])
 def test_streamk_pap_cluster_multicast_gfx1250_mask_liveness(cluster_dim, a_has_peers):
     """PAP keeps every mask that carries real peers live across the persistent
     refresh, and only frees the A mask when Ck == 1 makes it self-only."""
@@ -84,6 +94,7 @@ def test_streamk_pap_cluster_multicast_gfx1250_mask_liveness(cluster_dim, a_has_
     for base, src, _err in results:
         assert_assembles(src, base)
         src = with_symbol_names(src)
+        _assert_pap_handoff(src)
         # B broadcasts along Cs in both shapes, so it is always re-applied.
         assert _B_ATTACH in src, (
             f"Kernel {base!r} dropped the B-multicast mask (MulticastMaskB)"

@@ -168,6 +168,13 @@ struct Arguments
     // bytes
     uint8_t devices;
     uint8_t a2a_world;
+    // Run one GEMM as slices on this many devices (hipblaslt_experimental::PartitionedGemm); 1 = off.
+    uint8_t partitions;
+    // Dimension the slices split: M, N or B (the batch).
+    char split_dim;
+    // Placement of A, B, C, D with --partitions, one letter each: S = shared (one copy in the
+    // device 0 buffers), R = replicated (a copy per partition device).
+    char part_place[8];
 
     int8_t norm_check;
     int8_t allclose_check;
@@ -183,10 +190,17 @@ struct Arguments
     int32_t fast_check_repeat;
     int32_t fast_check_inject;
     int8_t  requires_streamk;
+    // Self-test of the checks of D across solutions: the position in the solution list of a
+    // solution that is never launched, which the allclose check must report (-1 = none)
+    int32_t skip_launch_solution;
     // integer_exact value pattern: '' (standard), ternary or sparse_k (hipblaslt_init.hpp)
     char    integer_exact_pattern[16];
     // skip, rather than fail, when the library offers no solution (size-threshold sweeps)
     int8_t  allow_no_solution;
+    // PCI chip IDs on which allow_no_solution does not apply, so no solution fails (0 = unused)
+    int32_t require_solution_chip_ids[4];
+    // pass only when the library offers no solution; fail if it offers one
+    int8_t  expect_no_solution;
     int8_t  timing;
 
     char transA;
@@ -210,6 +224,7 @@ struct Arguments
     bool                     scaleD;
     bool                     scaleE;
     bool                     scaleAlpha_vector;
+    bool                     device_scalar_alpha;
     bool                     amaxScaleA;
     bool                     amaxScaleB;
     bool                     amaxD;
@@ -226,11 +241,17 @@ struct Arguments
     bool    use_ext;
     bool    use_ext_setproblem;
     int     algo_method; // 0 for getheuristic, 1 for get all algos, 2 for algo index
-    int     api_method; // 0 for c, 1 for mix, 2 for cpp
+    int     api_method; // 0 for c, 1 for mix, 2 for cpp, 3 for the grouped C API
     bool    use_user_args;
     int32_t rotating;
     bool    use_gpu_timer;
     float   skip_slow_solution_ratio;
+    // Uniform-order request for the client handle: -1=unspecified, 0=off, 1=on.
+    int32_t uniform_summation_order;
+    // Directions in which the inputs are made uniform and D is checked to be bitwise uniform.
+    hipblaslt_uniform_check uniform_check;
+    // Self-test of uniform_check: flips one bit of one element of D for the check, which must fail
+    int8_t uniform_check_inject;
     // tuning
     int32_t gsu_vector[MAX_SUPPORTED_NUM_PROBLEMS]; // This is for client
     int32_t wgm_vector[MAX_SUPPORTED_NUM_PROBLEMS]; // This is for client
@@ -249,6 +270,11 @@ struct Arguments
     // we don't have a constructor as the python generated data is used for memory initializer for testing
     // thus this is for other use where we want defaults to match those specified in hipblaslt_common.yaml
     void init();
+
+    // Raise each problem's leading dimensions, and its batch strides when
+    // `strides` is set, to at least those of packed column-major storage.
+    // An operation other than 'N' transposes its operand.
+    void raise_to_packed_layout(bool strides);
 
     // clang-format off
 
@@ -316,6 +342,9 @@ struct Arguments
     OPER(streams) SEP                \
     OPER(devices) SEP                \
     OPER(a2a_world) SEP              \
+    OPER(partitions) SEP             \
+    OPER(split_dim) SEP              \
+    OPER(part_place) SEP             \
     OPER(norm_check) SEP             \
     OPER(allclose_check) SEP         \
     OPER(unit_check) SEP             \
@@ -326,8 +355,11 @@ struct Arguments
     OPER(fast_check_repeat) SEP      \
     OPER(fast_check_inject) SEP      \
     OPER(requires_streamk) SEP       \
+    OPER(skip_launch_solution) SEP   \
     OPER(integer_exact_pattern) SEP  \
     OPER(allow_no_solution) SEP      \
+    OPER(require_solution_chip_ids) SEP \
+    OPER(expect_no_solution) SEP     \
     OPER(timing) SEP                 \
     OPER(transA) SEP                 \
     OPER(transB) SEP                 \
@@ -346,6 +378,7 @@ struct Arguments
     OPER(scaleD) SEP                 \
     OPER(scaleE) SEP                 \
     OPER(scaleAlpha_vector) SEP      \
+    OPER(device_scalar_alpha) SEP    \
     OPER(amaxScaleA) SEP             \
     OPER(amaxScaleB) SEP             \
     OPER(amaxD) SEP                  \
@@ -365,6 +398,9 @@ struct Arguments
     OPER(rotating) SEP               \
     OPER(use_gpu_timer) SEP          \
     OPER(skip_slow_solution_ratio) SEP\
+    OPER(uniform_summation_order) SEP\
+    OPER(uniform_check) SEP          \
+    OPER(uniform_check_inject) SEP   \
     OPER(gsu_vector) SEP             \
     OPER(wgm_vector) SEP             \
     OPER(print_solution_found) SEP   \
@@ -629,7 +665,6 @@ inline void set_computeInterface(computeTypeInterface& src, double value, hipDat
         return;
     }
 
-
     switch(typeCompute)
     {
     case HIP_R_32F:
@@ -737,8 +772,6 @@ enum hipblaslt_argument : int
 // the FOR_EACH_ARGUMENT loop. Those out-of-range enum values are not used except here, and are
 // only used so that the FOR_EACH_ARGUMENT loop can be used to loop over all of the arguments.
 
-#if __cplusplus >= 201703L
-// C++17
 // ArgumentsHelper contains a templated lambda apply<> where there is a template
 // specialization for each line in the CPP macro FOR_EACH_ARGUMENT. For example,
 // the first lambda is:  apply<e_M> = [](auto&& func, const Arguments& arg, auto){func("M", arg.m)}
@@ -1050,8 +1083,11 @@ namespace ArgumentsHelper
 };
 // clang-format on
 
-#else
-#error "Unsupported C++ version"
-#endif
-
 #undef APPLY
+
+// Validate explicit operand compute types and derive unset ones from compute_type.
+std::tuple<hipDataType, hipDataType> derive_unset_compute_input_type(const Arguments& arg);
+
+// Derive an unset bias type using the client defaults. Validate the resulting
+// type only when bias_vector is enabled.
+hipDataType derive_unset_bias_type(const Arguments& arg);

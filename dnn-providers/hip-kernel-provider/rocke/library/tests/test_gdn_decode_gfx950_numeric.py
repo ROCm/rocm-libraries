@@ -3,7 +3,7 @@
 
 """On-device numeric checks for the GDN decode kernel (gfx950).
 
-Compares the kernel against a whole-tensor fp32 reference that shares no
+Compares the kernel against a whole-array float64 reference that shares no
 algebra with it -- no tiling, no warp structure, no cross-lane reductions -- so
 agreement is evidence about the algorithm rather than a restatement of the
 implementation.
@@ -13,102 +13,137 @@ recurrent state in place; checking only the output would let a corrupted state
 write ship silently, because nothing reads the state back until the next decode
 step.
 
-These lanes need a real gfx950 and ROCm torch, so they are marked ``gpu`` and
-skipped elsewhere. The spec rules, emission and dispatch selection are covered
+These lanes need a real gfx950, so they are marked ``gpu`` and skipped
+elsewhere. The spec rules, emission and dispatch selection are covered
 by CPU-only tests so this family still contributes coverage without a device.
 """
 
 from __future__ import annotations
 
 import dataclasses as dc
+import gc
 
+import numpy as np
 import pytest
+from rocke.numeric import storage
+from rocke.runtime.device_array import DeviceArray
+from rocke.tests.gpu import probe_device_arch, skip_without_device_memory
+from rocke.tests.lanes import arch_skip_reason
 
 ARCH = "gfx950"
 
-torch = pytest.importorskip("torch", reason="ROCm torch required")
-
 pytestmark = pytest.mark.gpu
 
-
-def _device_is_gfx950() -> bool:
-    # rocke's own query, not torch's: `hip_module.get_device_arch` goes through
-    # hipDeviceGetAttribute and already strips the feature flags, returning
-    # "gfx950" rather than "gfx950:sramecc+:xnack-". Asking torch would mean a
-    # substring test against torch's formatting of the same string.
-    if not torch.cuda.is_available():
-        return False
-    try:
-        from rocke.runtime.hip_module import get_device_arch
-
-        return get_device_arch() == ARCH
-    except Exception:
-        return False
-
-
 requires_gfx950 = pytest.mark.skipif(
-    not _device_is_gfx950(), reason=f"needs a {ARCH} device"
+    probe_device_arch()[0] != ARCH,
+    reason=arch_skip_reason(("gfx950",), f"needs a {ARCH} device"),
 )
 
 
 @pytest.fixture(scope="module")
 def harness():
-    from builders.gfx950.gdn.gdn_decode import TOL, check, launch, launcher_for
-    from builders.gfx950.gdn.gdn_decode import make_inputs, prepare, ref_fp32
+    from builders.gfx950.gdn.gdn_decode import (
+        TOL,
+        check,
+        drain,
+        gate,
+        gate_launch,
+        input_dtypes,
+        launch,
+        launcher_for,
+        make_inputs,
+        prepare,
+        read_back,
+        ref_decode_step,
+        reference,
+        run_values,
+    )
 
     return {
         "TOL": TOL,
         "check": check,
+        "drain": drain,
+        "gate": gate,
+        "gate_launch": gate_launch,
+        "input_dtypes": input_dtypes,
         "launch": launch,
         "launcher_for": launcher_for,
         "make_inputs": make_inputs,
         "prepare": prepare,
-        "ref_fp32": ref_fp32,
+        "read_back": read_back,
+        "ref_decode_step": ref_decode_step,
+        "reference": reference,
+        "run_values": run_values,
     }
+
+
+def _launched(harness, spec, inp, batch, launcher=None, launch_cfg=None):
+    """Prepare ``inp``, launch once (``launch_cfg`` overrides the driver's
+    geometry), drain, and return the arrays the launch wrote, on the host."""
+    values, cfg = harness["prepare"](spec, inp, batch)
+    harness["launch"](
+        launcher or harness["launcher_for"](spec), values, launch_cfg or cfg
+    )
+    harness["drain"]()
+    return harness["read_back"](spec, values)
+
+
+def _same_bits(got, want):
+    return np.array_equal(got.view(np.uint8), want.view(np.uint8))
 
 
 @requires_gfx950
 def test_the_tolerance_gate_can_actually_fail(harness):
-    """Prove the comparison fires, by handing it a deliberately wrong result.
+    """Prove the shared gate says no, by handing it deliberately wrong launches.
 
-    Every other lane in this file asserts ``err <= TOL``. None of them shows
-    that the comparison can say no -- so a gate that compared the wrong tensor,
-    or carried a tolerance nothing could exceed, would look exactly like a
-    passing suite. This arm perturbs a real result and asserts both halves of
-    the gate reject it: the output error AND the state error, since the state
-    is the half a decode step can get wrong for every token that follows.
+    Every other lane in this file asserts ``gate(...).passed``. None of them
+    shows that the gate can fail -- so one that compared the wrong tensor, or
+    carried a tolerance nothing could exceed, would look exactly like a passing
+    suite. This builds the values a correct kernel would leave (reference
+    output, written slots updated, every other slot untouched), checks the
+    gate accepts them, then perturbs them one way at a time and asserts
+    ``gate(...).passed`` is False for each: a wrong output, a wrong written
+    state, and a write into a slot adjacent to the written ones (below any
+    tolerance, still a misplaced write).
     """
-    import torch
-
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     spec = GdnDecodeSpec()
     batch = 4
     inp = harness["make_inputs"](spec, batch)
-    ref_out, ref_state = harness["ref_fp32"](spec, inp)
+    ref = harness["reference"](spec, inp)
+    written = inp["write_indices"]
+    values = {"out": storage.encode(ref[0], "bf16"), "state": inp["state"].copy()}
+    values["state"][written] = storage.encode(ref[1], "bf16")
+    gate = harness["gate"]
+    assert gate(spec, inp, values, ref).passed, "the exact launch must pass"
 
-    # A perturbation far above TOL, applied to one element of each tensor.
-    bad_out = ref_out.clone()
-    bad_out[0, 0, 0, 0] += 1.0
-    bad_state = ref_state.clone()
-    bad_state[0, 0, 0] += 1.0
+    def plus_one(array, index):
+        """``array`` with 1.0 added at ``index`` (an element or a slot)."""
+        out = array.copy()
+        out[index] = storage.encode(storage.decode(array[index], "bf16") + 1.0, "bf16")
+        return out
 
-    out_err = (bad_out.float() - ref_out).abs().max().item()
-    state_err = (bad_state.float() - ref_state).abs().max().item()
-    assert out_err > harness["TOL"], "a wrong output slipped under the tolerance"
-    assert state_err > harness["TOL"], "a wrong state slipped under the tolerance"
+    bad_out = dict(values, out=plus_one(values["out"], (0, 0, 0, 0)))
+    assert not gate(spec, inp, bad_out, ref).passed, "a wrong output slipped through"
 
-    # And the untouched-page half of check(): scribbling on a page the kernel
-    # was never told to write must register, or a misplaced write is invisible.
-    written = inp["write_indices"].long()
-    untouched = torch.ones(
-        inp["state"].shape[0], dtype=torch.bool, device=inp["state"].device
-    )
+    bad_state = dict(values, state=plus_one(values["state"], written[0]))
+    assert not gate(spec, inp, bad_state, ref).passed, "a wrong state slipped through"
+
+    # One ulp in a slot the kernel was not told to write (the first spare
+    # slot). The pool must be deeper than the write set, or there is no such
+    # slot and the spill check would be vacuous.
+    untouched = np.ones(inp["state"].shape[0], dtype=bool)
     untouched[written] = False
     assert untouched.any(), (
         "make_inputs must leave spare pool pages, or the misplaced-write "
-        "detector in check() has nothing to compare"
+        "detector in the gate has nothing to compare"
     )
+    spare = int(np.flatnonzero(untouched)[0])
+    spilled = dict(values, state=values["state"].copy())
+    spilled["state"][spare].reshape(-1)[0] ^= 1  # the lowest mantissa bit
+    verdict = gate(spec, inp, spilled, ref)
+    assert verdict.spill and not verdict.passed, "a misplaced write slipped through"
 
 
 @requires_gfx950
@@ -117,9 +152,8 @@ def test_matches_fp32_reference(harness, batch):
     """Output and updated state both agree with the reference."""
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
-    out_err, state_err = harness["check"](GdnDecodeSpec(), batch)
-    assert out_err <= harness["TOL"], f"output error {out_err:.3e}"
-    assert state_err <= harness["TOL"], f"state error {state_err:.3e}"
+    verdict = harness["check"](GdnDecodeSpec(), batch)
+    assert verdict.passed, verdict
 
 
 @requires_gfx950
@@ -127,21 +161,31 @@ def test_simple_reference_path_matches(harness):
     """The one-thread-per-row path is a correctness baseline; keep it working."""
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
-    out_err, state_err = harness["check"](GdnDecodeSpec(simple=True), 4)
-    assert max(out_err, state_err) <= harness["TOL"]
+    verdict = harness["check"](GdnDecodeSpec(simple=True), 4)
+    assert verdict.passed, verdict
 
 
-def _assert_dispatch_result_matches_fp32(harness, result, batch, launchers):
-    """Compile and launch one dispatch result, including state-pool safety.
+def _problem(harness, result, batch):
+    """``(inputs, reference)`` of one request at ``batch``. Every configuration
+    a request dispatches takes the same inputs and has the same answer, so its
+    candidates share one (as the sweep's gate does)."""
+    spec = result.spec.kernel_spec
+    inputs = harness["make_inputs"](spec, batch)
+    return inputs, harness["reference"](spec, inputs)
+
+
+def _assert_dispatch_result_matches_fp32(harness, result, batch, launchers, problem):
+    """Compile and launch one dispatch result on ``problem`` (:func:`_problem`
+    of its request), including state-pool safety.
 
     ``launchers`` caches by ``compile_key``: the binary depends on arch, ABI and
     spec only, so every batch that selects the same spec reuses one compile.
     Only the launch grid changes with batch.
     """
     from rocke.helpers.compile import compile_kernel
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig, no_fence
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
-    spec = result.spec
+    spec = result.spec.kernel_spec
     key = result.kernel_id.compile_key
     if key not in launchers:
         artifact = compile_kernel(result.build(), arch=ARCH)
@@ -150,38 +194,26 @@ def _assert_dispatch_result_matches_fp32(harness, result, batch, launchers):
             kernel_name=artifact.kernel_name,
             signature=result.signature,
         )
-    launcher = launchers[key]
-    inputs = harness["make_inputs"](spec, batch)
-    before = inputs["state"].clone()
-    values, _ = harness["prepare"](spec, inputs, batch)
+    inputs, reference = problem
     cfg = LaunchConfig(grid=result.grid, block=result.block, stream=0)
-    with no_fence():
-        launcher(values, config=cfg)
-    torch.cuda.synchronize()
-    written = inputs["write_indices"].long()
-    untouched = torch.ones(
-        values["state"].shape[0], dtype=torch.bool, device=values["state"].device
-    )
-    untouched[written] = False
-    assert untouched.any(), result.candidate.spec_id
-    assert torch.equal(
-        values["state"][untouched], before[untouched]
-    ), result.candidate.spec_id
-    assert torch.isfinite(values["out"]).all(), result.candidate.spec_id
-    assert torch.isfinite(values["state"][written]).all(), result.candidate.spec_id
-    ref_out, ref_state = harness["ref_fp32"](spec, inputs)
-    out_err = (values["out"].float() - ref_out).abs().max().item()
-    state_err = (values["state"].float()[written] - ref_state).abs().max().item()
-    assert max(out_err, state_err) <= harness["TOL"], (
-        f"batch {batch} spec_id={result.candidate.spec_id} "
-        f"out={out_err:.3e} state={state_err:.3e}"
-    )
+    values = _launched(harness, spec, inputs, batch, launchers[key], cfg)
+    # A pool with no spare slot would make the gate's spill check vacuous.
+    assert (
+        values["state"].shape[0] > inputs["write_indices"].size
+    ), f"spec_id={result.candidate.spec_id}: no spare state slot"
+    verdict = harness["gate"](spec, inputs, values, reference)
+    assert (
+        verdict.passed
+    ), f"batch {batch} spec_id={result.candidate.spec_id}: {verdict}"
 
 
 @requires_gfx950
 def test_all_registry_candidates_are_correct(harness, request):
-    """Every legal default-D128 registry candidate matches the FP32 oracle."""
-    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_all
+    """Every legal default-D128 GDN-gate tile's base configuration (no knobs,
+    what ``auto`` runs on it) matches the FP32 oracle. KDA tiles and the knob
+    configurations are covered by the knob suite (every configured tile, both
+    gate kinds) and the pinned-dispatch suite."""
+    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_bases
 
     batches = (
         [request.config.getoption("--gdn-batch")]
@@ -192,7 +224,7 @@ def test_all_registry_candidates_are_correct(harness, request):
     launchers = {}
     owners = {}  # compile_key -> every spec_id that used it, across ALL batches
     for batch in batches:
-        results = dispatch_gdn_decode_all(GdnDecodeRequest(batch=batch, arch=ARCH))
+        results = dispatch_gdn_decode_bases(GdnDecodeRequest(batch=batch, arch=ARCH))
         if selected_id:
             results = tuple(
                 result for result in results if result.candidate.spec_id == selected_id
@@ -200,11 +232,14 @@ def test_all_registry_candidates_are_correct(harness, request):
             assert len(results) == 1, f"unknown or illegal spec ID {selected_id!r}"
         else:
             assert len(results) == 54
+        problem = _problem(harness, results[0], batch)
         for result in results:
             owners.setdefault(result.kernel_id.compile_key, set()).add(
                 result.candidate.spec_id
             )
-            _assert_dispatch_result_matches_fp32(harness, result, batch, launchers)
+            _assert_dispatch_result_matches_fp32(
+                harness, result, batch, launchers, problem
+            )
     # One compile per spec, shared by every batch; the key must not merge specs.
     # Checked per key over every batch seen, so it does not depend on each batch
     # returning the same candidate set.
@@ -215,23 +250,26 @@ def test_all_registry_candidates_are_correct(harness, request):
 
 @requires_gfx950
 def test_all_d64_registry_candidates_are_correct(harness):
-    """Every explicitly selectable D64 tile is proven on device, not only auto."""
-    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_all
+    """Every explicitly selectable D64 tile (base configuration) is proven on
+    device, not only auto."""
+    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_bases
 
-    results = dispatch_gdn_decode_all(
+    results = dispatch_gdn_decode_bases(
         GdnDecodeRequest(batch=1, arch=ARCH, head_k_dim=64, head_v_dim=64)
     )
     assert len(results) == 20
+    problem = _problem(harness, results[0], 1)
     for result in results:
-        _assert_dispatch_result_matches_fp32(harness, result, batch=1, launchers={})
+        _assert_dispatch_result_matches_fp32(harness, result, 1, {}, problem)
 
 
 @requires_gfx950
 def test_dispatcher_auto_smoke(harness):
     """Compile and launch only through the dispatcher-auto DispatchResult."""
-    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
     from rocke.helpers.compile import compile_kernel
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig, no_fence
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
 
     batch = 16
     result = dispatch_gdn_decode(GdnDecodeRequest(batch=batch, arch=ARCH))
@@ -241,25 +279,15 @@ def test_dispatcher_auto_smoke(harness):
         kernel_name=artifact.kernel_name,
         signature=result.signature,
     )
-    inputs = harness["make_inputs"](result.spec, batch)
-    ref_out, ref_state = harness["ref_fp32"](result.spec, inputs)
-    written = inputs["write_indices"].long()
-    untouched = torch.ones(inputs["state"].shape[0], dtype=torch.bool, device="cuda")
-    untouched[written] = False
-    assert untouched.any()
-    before = inputs["state"].clone()
-    values, _ = harness["prepare"](result.spec, inputs, batch)
+    spec = result.spec.kernel_spec
+    inputs = harness["make_inputs"](spec, batch)
     cfg = LaunchConfig(grid=result.grid, block=result.block, stream=0)
-    with no_fence():
-        launcher(values, config=cfg)
-    torch.cuda.synchronize()
-    assert torch.isfinite(values["out"]).all()
-    assert torch.isfinite(values["state"][written]).all()
-    assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
-    assert (values["state"].float()[written] - ref_state).abs().max().item() <= harness[
-        "TOL"
-    ]
-    assert torch.equal(values["state"][untouched], before[untouched])
+    values = _launched(harness, spec, inputs, batch, launcher, cfg)
+    assert (
+        values["state"].shape[0] > inputs["write_indices"].size
+    ), "no spare state slot: the gate's spill check would be vacuous"
+    verdict = harness["gate"](spec, inputs, values, harness["reference"](spec, inputs))
+    assert verdict.passed, verdict
 
 
 @requires_gfx950
@@ -278,14 +306,11 @@ def test_padding_lanes_are_skipped_and_leave_state_untouched(harness):
     inp["read_indices"][1::2] = -1
     inp["write_indices"][1::2] = -1
 
-    before = inp["state"].clone()
-    values, cfg = harness["prepare"](spec, inp, batch)
-    harness["launch"](harness["launcher_for"](spec), values, cfg)
-    torch.cuda.synchronize()
+    values = _launched(harness, spec, inp, batch)
 
-    inactive = torch.arange(1, batch, 2, device=values["state"].device)
-    assert torch.equal(
-        values["state"][inactive], before[inactive]
+    inactive = np.arange(1, batch, 2)
+    assert _same_bits(
+        values["state"][inactive], inp["state"][inactive]
     ), "state of an inactive (negative-index) sequence was modified"
 
 
@@ -301,16 +326,16 @@ def test_mismatched_skip_index_leaves_write_page_untouched(harness):
     target = int(inp["write_indices"][lane])
     inp["read_indices"][lane] = -1
 
-    before = inp["state"].clone()
-    values, cfg = harness["prepare"](spec, inp, batch)
-    harness["launch"](harness["launcher_for"](spec), values, cfg)
-    torch.cuda.synchronize()
+    values = _launched(harness, spec, inp, batch)
 
-    assert torch.equal(
-        values["state"][target], before[target]
+    assert _same_bits(
+        values["state"][target], inp["state"][target]
     ), "a mismatched skip lane modified its write page"
 
 
+# Its state pool takes most of a small device's memory, so it runs with no
+# other test process on the device (rocke.tests.ctest_workers).
+@pytest.mark.rocke_run_alone
 @requires_gfx950
 def test_large_pool_crosses_the_i32_offset_boundary(harness):
     """A pool deep enough that ``slot * S_POOL`` overflows a signed i32 must
@@ -321,6 +346,9 @@ def test_large_pool_crosses_the_i32_offset_boundary(harness):
     pointer by a 64-bit byte offset, so both the read and the rank-1 write land
     in the intended slot rather than a wrapped-around one. A read-only fix would
     pass ``out`` yet corrupt a different slot, so the state write is checked too.
+    The pool (4 GiB of bf16) lives on the device once and on the host twice
+    (the input and the read-back); a device without room for it skips the test
+    (``skip_without_device_memory``).
     """
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
@@ -329,35 +357,37 @@ def test_large_pool_crosses_the_i32_offset_boundary(harness):
     s_pool = hv * dv * dk
     slot = (1 << 31) // s_pool  # first slot whose element base overflows i32
     pool_depth = slot + 1
-    # state pool + its in-place clone in prepare(), 2 bytes/elem, plus slack.
-    need = pool_depth * s_pool * 2 * 3
-    free, _ = torch.cuda.mem_get_info()
-    if free < need:
-        pytest.skip(f"needs ~{need >> 30} GiB device memory for the boundary pool")
+    pool_bytes = pool_depth * s_pool * storage.host_dtype(spec.state_dtype).itemsize
+    skip_without_device_memory(pool_bytes, "the i32 offset boundary pool")
 
     batch = 1
     inp = harness["make_inputs"](spec, batch)
-    dev, dtype = inp["state"].device, inp["state"].dtype
-    inp["state"] = torch.zeros(pool_depth, hv, dv, dk, device=dev, dtype=dtype)
-    inp["state"][slot] = torch.randn(hv, dv, dk, device=dev, dtype=dtype) * 0.01
+    rng = np.random.default_rng(1)
+    inp["state"] = np.zeros((pool_depth, hv, dv, dk), dtype=inp["state"].dtype)
+    inp["state"][slot] = storage.encode(
+        rng.standard_normal((hv, dv, dk)) * 0.01, "bf16"
+    )
     inp["read_indices"][:] = slot
     inp["write_indices"][:] = slot
 
     # Reference from a 1-slot pool holding the same active state: identical math,
-    # tiny memory (avoids a full-pool fp32 copy of the multi-GiB pool).
+    # tiny memory (avoids a full-pool float64 copy of the multi-GiB pool).
     ref_inp = dict(inp)
-    ref_inp["state"] = inp["state"][slot : slot + 1].contiguous()
-    ref_inp["read_indices"] = torch.zeros(batch, dtype=torch.int32, device=dev)
-    ref_out, ref_state = harness["ref_fp32"](spec, ref_inp)
+    ref_inp["state"] = inp["state"][slot : slot + 1].copy()
+    ref_inp["read_indices"] = np.zeros(batch, dtype=np.int32)
+    ref_out, ref_state = harness["ref_decode_step"](spec, ref_inp)
 
-    values, cfg = harness["prepare"](spec, inp, batch)
-    harness["launch"](harness["launcher_for"](spec), values, cfg)
-    torch.cuda.synchronize()
+    values = _launched(harness, spec, inp, batch)
 
-    out_err = (values["out"].float() - ref_out).abs().max().item()
-    state_err = (values["state"].float()[slot] - ref_state[0]).abs().max().item()
+    # Inline: the reference comes from a 1-slot pool and the pool is several
+    # GiB, so the shared gate's whole-pool untouched compare is not affordable.
+    # Both comparisons fail on NaN.
+    out_err = np.abs(storage.decode(values["out"], "bf16") - ref_out).max()
+    state_err = np.abs(
+        storage.decode(values["state"][slot], "bf16") - ref_state[0]
+    ).max()
     assert (
-        max(out_err, state_err) <= harness["TOL"]
+        out_err <= harness["TOL"] and state_err <= harness["TOL"]
     ), f"i32 offset overflow at slot {slot}: out={out_err:.3e} state={state_err:.3e}"
 
 
@@ -383,8 +413,8 @@ def test_state_dtype_variant_is_correct(harness, state_dtype, simple):
     spec = dc.replace(GdnDecodeSpec(), state_dtype=state_dtype, simple=simple)
     ok, why = is_valid_spec(spec, arch=ARCH)
     assert ok, why
-    out_err, state_err = harness["check"](spec, 8)
-    assert max(out_err, state_err) <= harness["TOL"]
+    verdict = harness["check"](spec, 8)
+    assert verdict.passed, verdict
 
 
 @requires_gfx950
@@ -402,8 +432,8 @@ def test_f16_io_variant_is_correct(harness, state_dtype, gate):
     )
     ok, why = is_valid_spec(spec, arch=ARCH)
     assert ok, why
-    out_err, state_err = harness["check"](spec, 8)
-    assert max(out_err, state_err) <= harness["TOL"]
+    verdict = harness["check"](spec, 8)
+    assert verdict.passed, verdict
 
 
 @requires_gfx950
@@ -412,22 +442,8 @@ def test_f16_io_bf16_state_is_correct(harness):
 
     spec = dc.replace(GdnDecodeSpec(), dtype="f16", state_dtype="bf16")
     batch = 8
-    inp = harness["make_inputs"](spec, batch)
-    before = inp["state"].clone()
-    ref_out, ref_state = harness["ref_fp32"](spec, inp)
-    values, cfg = harness["prepare"](spec, inp, batch)
-    harness["launch"](harness["launcher_for"](spec), values, cfg)
-    torch.cuda.synchronize()
-    written = inp["write_indices"].long()
-    untouched = torch.ones(values["state"].shape[0], dtype=torch.bool, device="cuda")
-    untouched[written] = False
-    assert torch.isfinite(values["out"]).all()
-    assert torch.isfinite(values["state"][written]).all()
-    assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
-    assert (values["state"].float()[written] - ref_state).abs().max().item() <= harness[
-        "TOL"
-    ]
-    assert torch.equal(values["state"][untouched], before[untouched])
+    verdict = harness["check"](spec, batch)
+    assert verdict.passed, verdict
 
 
 @requires_gfx950
@@ -441,8 +457,8 @@ def test_use_qk_l2norm_off_matches_reference(harness):
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     spec = dc.replace(GdnDecodeSpec(), use_qk_l2norm=False)
-    out_err, state_err = harness["check"](spec, 8)
-    assert max(out_err, state_err) <= 3.5e-2
+    verdict = harness["check"](spec, 8)
+    assert verdict.worst <= 3.5e-2 and not verdict.spill, verdict
 
 
 @requires_gfx950
@@ -452,10 +468,12 @@ def test_fallback_head_dim_geometry_is_numerically_correct(harness):
     unverified geometry would be out of scope."""
     from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
 
-    spec = dispatch_gdn_decode(GdnDecodeRequest(batch=1, head_k_dim=64, arch=ARCH)).spec
+    spec = dispatch_gdn_decode(
+        GdnDecodeRequest(batch=1, head_k_dim=64, arch=ARCH)
+    ).spec.kernel_spec
     assert spec.head_k_dim == 64
-    out_err, state_err = harness["check"](spec, 1)
-    assert max(out_err, state_err) <= harness["TOL"]
+    verdict = harness["check"](spec, 1)
+    assert verdict.passed, verdict
 
 
 @requires_gfx950
@@ -468,9 +486,10 @@ def test_end_to_end_through_the_dispatch_result(harness):
     dispatcher's launch contract and the kernel it selected shows up as wrong
     numbers rather than passing unnoticed.
     """
-    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
     from rocke.helpers.compile import compile_kernel
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig, no_fence
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
 
     batch = 16
     result = dispatch_gdn_decode(GdnDecodeRequest(batch=batch, arch=ARCH))
@@ -482,21 +501,15 @@ def test_end_to_end_through_the_dispatch_result(harness):
         signature=result.signature,
     )
 
-    inp = harness["make_inputs"](result.spec, batch)
-    ref_out, ref_state = harness["ref_fp32"](result.spec, inp)
-    values, _ = harness["prepare"](result.spec, inp, batch)
+    spec = result.spec.kernel_spec
+    inp = harness["make_inputs"](spec, batch)
     cfg = LaunchConfig(grid=result.grid, block=result.block, stream=0)
-    with no_fence():
-        launcher(values, config=cfg)
-    torch.cuda.synchronize()
+    values = _launched(harness, spec, inp, batch, launcher, cfg)
 
-    written = inp["write_indices"].long()
-    out_err = (values["out"].float() - ref_out).abs().max().item()
-    state_err = (values["state"].float()[written] - ref_state).abs().max().item()
-    assert max(out_err, state_err) <= harness["TOL"], (
-        f"dispatch-driven launch disagreed with the reference: "
-        f"out={out_err:.3e} state={state_err:.3e}"
-    )
+    verdict = harness["gate"](spec, inp, values, harness["reference"](spec, inp))
+    assert (
+        verdict.passed
+    ), f"dispatch-driven launch disagreed with the reference: {verdict}"
 
 
 # (fuse_conv, fuse_out_norm), heads (Hk, Hv). fuse_conv with Hk != Hv is a
@@ -521,57 +534,155 @@ def _check_dispatched_launch(
     ``relative_state`` takes the state error relative to ``max(1, |ref|)``,
     as ``out_error`` does for the fused output, for requests whose state
     grows past the range an absolute ``TOL`` was sized for."""
-    from builders.gfx950.gdn.gdn_decode import out_error, ref_conv_state_after
     from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
-    from rocke.helpers.compile import compile_kernel
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig, no_fence
 
-    tol = harness["TOL"]
     launchers = {}
     for batch in (5, 64):
         result = dispatch_gdn_decode(
             GdnDecodeRequest(batch=batch, arch=ARCH, **request)
         )
-        spec = result.spec
+        spec = result.spec.kernel_spec
         for field, value in request.items():
             assert getattr(spec, field) == value, (field, getattr(spec, field))
         if expect_tile is not None:
             tile = (spec.num_warps, spec.warp_threads_k, spec.blocks_per_v_dim)
             assert tile == expect_tile, tile
-        key = result.kernel_id.compile_key
-        if key not in launchers:
-            artifact = compile_kernel(result.build(), arch=ARCH)
-            launchers[key] = KernelLauncher(
-                hsaco=artifact.hsaco,
-                kernel_name=artifact.kernel_name,
-                signature=result.signature,
-            )
-        launcher = launchers[key]
-        inp = harness["make_inputs"](spec, batch)
-        ref_out, ref_state = harness["ref_fp32"](spec, inp)
-        values, _ = harness["prepare"](spec, inp, batch)
-        cfg = LaunchConfig(grid=result.grid, block=result.block, stream=0)
-        with no_fence():
-            launcher(values, config=cfg)
-        torch.cuda.synchronize()
+        _launch_dispatched(
+            harness, result, batch, launchers, relative_state=relative_state
+        )
 
-        written = inp["write_indices"].long()
-        untouched = torch.ones(inp["state"].shape[0], dtype=torch.bool, device="cuda")
-        untouched[written] = False
-        assert untouched.any()
-        pools = [("state", ref_state)]
-        if spec.fuse_conv:
-            pools.append(("conv_state", ref_conv_state_after(spec, inp)))
-        out_err = out_error(spec, values["out"], ref_out)
-        assert out_err <= tol, (spec.kernel_name(), batch, out_err)
-        for name, want in pools:
-            # prepare() cloned each pool, so inp[name] is the pre-launch copy.
-            diff = (values[name].float()[written] - want).abs()
-            if relative_state and name == "state":
-                diff = diff / want.abs().clamp(min=1.0)
-            err = diff.max().item()
-            assert err <= tol, (spec.kernel_name(), batch, name, err)
-            assert torch.equal(values[name][untouched], inp[name][untouched]), name
+
+def _launch_dispatched(harness, result, batch, launchers, relative_state=False):
+    """Compile (cached by ``compile_key``) and launch one dispatch result from
+    what it hands back, and check the output, the written state and conv
+    state, and every untouched page of both pools against the fp32 reference
+    (``relative_state`` as for :func:`_check_dispatched_launch`).
+    """
+    from rocke.helpers.compile import compile_kernel
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    from builders.gfx950.gdn.gdn_decode import out_error, ref_conv_state_after
+
+    tol = harness["TOL"]
+    spec = result.spec.kernel_spec
+    key = result.kernel_id.compile_key
+    if key not in launchers:
+        kernel = result.build()
+        assert kernel.name == spec.kernel_name()
+        artifact = compile_kernel(kernel, arch=ARCH)
+        launchers[key] = KernelLauncher(
+            hsaco=artifact.hsaco,
+            kernel_name=artifact.kernel_name,
+            signature=result.signature,
+        )
+    inp = harness["make_inputs"](spec, batch)
+    cfg = LaunchConfig(grid=result.grid, block=result.block, stream=0)
+    values = _launched(harness, spec, inp, batch, launchers[key], cfg)
+
+    written = inp["write_indices"]
+    untouched = np.ones(inp["state"].shape[0], dtype=bool)
+    untouched[written] = False
+    assert untouched.any()
+    if not relative_state:
+        verdict = harness["gate"](spec, inp, values, harness["reference"](spec, inp))
+        assert verdict.passed, (spec.kernel_name(), batch, verdict)
+        return
+    # Inline for ``relative_state``: the shared gate's state error is absolute
+    # and cannot take the error relative to ``max(1, |ref|)``. Every comparison
+    # is written so a NaN fails.
+    ref_out, ref_state = harness["ref_decode_step"](spec, inp)
+    pools = [("state", ref_state)]
+    if spec.fuse_conv:
+        pools.append(("conv_state", ref_conv_state_after(spec, inp)))
+    out_err = out_error(spec, values["out"], ref_out)
+    assert out_err <= tol, (spec.kernel_name(), batch, out_err)
+    dtypes = harness["input_dtypes"](spec)
+    for name, want in pools:
+        # The launch ran on device copies, so inp[name] is the pre-launch pool.
+        diff = np.abs(storage.decode(values[name], dtypes[name])[written] - want)
+        if name == "state":
+            diff = diff / np.maximum(np.abs(want), 1.0)
+        err = diff.max()
+        assert err <= tol, (spec.kernel_name(), batch, name, err)
+        assert _same_bits(values[name][untouched], inp[name][untouched]), name
+
+
+def _pinned_samples(results):
+    """A few configurations of one tile's knob space: its base, the one with
+    every in-scope knob on (``waves_per_eu`` 4 included), and two from the
+    middle of the walk."""
+
+    def turned_on(result):
+        return sum(1 for _, value in result.spec.knobs if value not in (False, 0))
+
+    picks = [
+        results[0],
+        max(results, key=turned_on),
+        results[len(results) // 3],
+        results[(2 * len(results)) // 3],
+    ]
+    unique = {}
+    for result in picks:
+        unique.setdefault(result.spec.tuning_id, result)
+    return tuple(unique.values())
+
+
+@requires_gfx950
+@pytest.mark.parametrize("gate", ["gdn", "kda"])
+@pytest.mark.parametrize("state_dtype", ["bf16", "f32"])
+@pytest.mark.parametrize("fused", [False, True], ids=["plain", "cv_rn"])
+def test_pinned_tuning_id_reaches_the_launch(harness, gate, state_dtype, fused):
+    """A stored ``(spec_id, tuning_id, tuning_knobs)`` pin replays its exact
+    configuration through ``dispatch_gdn_decode`` and that kernel is correct.
+
+    Per mode (gate kind x plain / conv + norm x state width), on the auto
+    tile: the base configuration, the configuration with every in-scope knob
+    on, and two more from the knob walk, each pinned from the request its
+    ``dispatch_gdn_decode_all`` result carries, re-dispatched, and launched
+    against the fp32 reference.
+    """
+    from dispatch.gdn import (
+        GdnDecodeRequest,
+        dispatch_gdn_decode,
+        dispatch_gdn_decode_all,
+    )
+
+    batch = 5
+    request = GdnDecodeRequest(
+        batch=batch,
+        arch=ARCH,
+        gate_kind=gate,
+        num_k_heads=16,
+        num_v_heads=16,
+        state_dtype=state_dtype,
+        fuse_conv=fused,
+        fuse_out_norm=fused,
+    )
+    spec_id = dispatch_gdn_decode(request).candidate.spec_id
+    results = tuple(
+        result
+        for result in dispatch_gdn_decode_all(request)
+        if result.candidate.spec_id == spec_id
+    )
+    samples = _pinned_samples(results)
+    assert len(samples) == 4, [s.spec.tuning_id for s in samples]
+    everything = max(
+        samples,
+        key=lambda r: sum(1 for _, v in r.spec.knobs if v not in (False, 0)),
+    )
+    knobs = dict(everything.spec.knobs)
+    assert knobs.get("waves_per_eu") == 4 and knobs.get("dpp_reduce") is True
+    if fused:
+        assert knobs.get("conv_once") and knobs.get("norm_gate_once")
+        assert knobs.get("out_lds")
+    launchers = {}
+    for stored in samples:
+        pin = stored.request
+        assert (pin.spec_id, pin.tuning_id) == (spec_id, stored.spec.tuning_id)
+        replayed = dispatch_gdn_decode(pin)
+        assert replayed.spec == stored.spec
+        assert replayed.spec.kernel_name() == stored.spec.kernel_name()
+        _launch_dispatched(harness, replayed, batch, launchers)
 
 
 @requires_gfx950
@@ -585,13 +696,23 @@ def test_request_fields_reach_the_launch(harness, gate, state_dtype, flags, head
     The request fields must reach the compiled kernel AND the launch: the
     result's signature packs the fused tensors (``mixed_qkv`` in place of
     q/k/v, ``conv_state`` / ``conv_weight``, ``out_gate`` / ``norm_weight``)
-    from the builder's inputs. Two batches, since KDA's unfused work table may
-    pick a different tile for each.
+    from the builder's inputs. ``auto`` runs the case's tile and knob stack.
     """
+    from dispatch.gdn import GdnDecodeRequest
+    from dispatch.gdn.gfx950 import auto_tile
+
     conv, norm = flags
+    case = GdnDecodeRequest(
+        batch=1,
+        arch=ARCH,
+        gate_kind=gate,
+        state_dtype=state_dtype,
+        fuse_conv=conv,
+        fuse_out_norm=norm,
+    )
     _check_dispatched_launch(
         harness,
-        expect_tile=(4, 16, 1) if conv or norm else None,
+        expect_tile=auto_tile(case),
         gate_kind=gate,
         num_k_heads=heads[0],
         num_v_heads=heads[1],
@@ -614,12 +735,24 @@ def test_kda_fused_request_reaches_kimi_head_shape(harness, state_dtype, flags):
     """KDA's real fused-conv deployment shape has Hk == Hv == 32, not 16.
 
     The generic dispatch matrix above proves the fused ABI at a smaller MHA
-    shape; this pins the request-routed KDA/Kimi head count that the docs name.
+    shape; this pins the request-routed KDA/Kimi head count that the docs
+    name, on the tile ``auto`` runs for the case.
     """
+    from dispatch.gdn import GdnDecodeRequest
+    from dispatch.gdn.gfx950 import auto_tile
+
     conv, norm = flags
+    case = GdnDecodeRequest(
+        batch=1,
+        arch=ARCH,
+        gate_kind="kda",
+        state_dtype=state_dtype,
+        fuse_conv=conv,
+        fuse_out_norm=norm,
+    )
     _check_dispatched_launch(
         harness,
-        expect_tile=(4, 16, 1),
+        expect_tile=auto_tile(case),
         gate_kind="kda",
         num_k_heads=32,
         num_v_heads=32,
@@ -633,15 +766,27 @@ def test_kda_fused_request_reaches_kimi_head_shape(harness, state_dtype, flags):
 @pytest.mark.parametrize("gate", ["gdn", "kda"])
 @pytest.mark.parametrize("state_dtype", ["bf16", "f32"])
 def test_request_fields_reach_the_launch_without_qk_l2norm(harness, gate, state_dtype):
-    """A fused request with the q/k L2 norm off runs at the fused default.
+    """A fused request with the q/k L2 norm off runs at the fused case's
+    configuration.
 
     Raw (unnormalized) k lets one update grow the state to |S| ~ 18 at these
     inputs (about 2.5 with the norm on). There one correctly rounded bf16
     store alone moves a value by up to 0.0625, more than ``TOL``, so the state
     error is taken relative to ``max(1, |ref|)``, like ``out_error``'s."""
+    from dispatch.gdn import GdnDecodeRequest
+    from dispatch.gdn.gfx950 import auto_tile
+
+    case = GdnDecodeRequest(
+        batch=1,
+        arch=ARCH,
+        gate_kind=gate,
+        state_dtype=state_dtype,
+        fuse_conv=True,
+        fuse_out_norm=True,
+    )
     _check_dispatched_launch(
         harness,
-        expect_tile=(4, 16, 1),
+        expect_tile=auto_tile(case),
         relative_state=True,
         gate_kind=gate,
         num_k_heads=16,
@@ -658,8 +803,9 @@ def test_request_fields_reach_the_launch_without_qk_l2norm(harness, gate, state_
 def test_request_fields_reach_the_launch_at_the_fused_d64_fallback(
     harness, state_dtype
 ):
-    """GDN D64 cannot run the fused default (it needs head_k_dim % 128 == 0),
-    so dispatch falls back to (1, 1, 1); that tile must still be correct."""
+    """GDN D64 cannot run the fused case's tile (it needs head_k_dim % 128 ==
+    0), so dispatch falls back to (1, 1, 1) at its base configuration; that
+    tile must still be correct."""
     _check_dispatched_launch(
         harness,
         expect_tile=(1, 1, 1),
@@ -675,6 +821,47 @@ def test_request_fields_reach_the_launch_at_the_fused_d64_fallback(
 
 
 @requires_gfx950
+@pytest.mark.parametrize("gate", ["gdn", "kda"])
+@pytest.mark.parametrize("state_dtype", ["bf16", "f16", "f32"])
+@pytest.mark.parametrize("fused", [False, True], ids=["plain", "cv_rn"])
+def test_every_auto_configuration_matches_fp32_through_dispatch(
+    harness, gate, state_dtype, fused
+):
+    """Each case's ``auto`` configuration (the tile and knob stack the golden
+    ``auto_*`` cases pin; f16 runs the bf16 row) is dispatched from a plain
+    request, compiled and launched from the dispatch result alone, and checked
+    against the fp32 reference at batches 1, 5, 64 and 256: output, written
+    state and conv state, and every untouched page."""
+    from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
+    from dispatch.gdn.gfx950 import auto_default
+
+    launchers = {}
+    picks = set()
+    for batch in (1, 5, 64, 256):
+        req = GdnDecodeRequest(
+            batch=batch,
+            arch=ARCH,
+            gate_kind=gate,
+            num_k_heads=16,
+            num_v_heads=16,
+            state_dtype=state_dtype,
+            fuse_conv=fused,
+            fuse_out_norm=fused,
+        )
+        result = dispatch_gdn_decode(req)
+        default = auto_default(req)
+        kernel = result.spec.kernel_spec
+        assert (kernel.num_warps, kernel.warp_threads_k, kernel.blocks_per_v_dim) == (
+            default.tile
+        )
+        assert dict(result.spec.knobs) == dict(default.knobs)
+        assert kernel.state_dtype == state_dtype
+        picks.add(result.spec.tuning_id)
+        _launch_dispatched(harness, result, batch, launchers)
+    assert len(picks) == 1, picks
+
+
+@requires_gfx950
 def test_mismatched_write_skip_leaves_state_untouched(harness):
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
@@ -682,16 +869,15 @@ def test_mismatched_write_skip_leaves_state_untouched(harness):
     inp = harness["make_inputs"](spec, batch)
     skipped_write = int(inp["write_indices"][lane])
     inp["write_indices"][lane] = -1
-    before = inp["state"].clone()
-    values, cfg = harness["prepare"](spec, inp, batch)
-    harness["launch"](harness["launcher_for"](spec), values, cfg)
-    torch.cuda.synchronize()
-    active_writes = inp["write_indices"][inp["write_indices"] >= 0].long()
-    untouched = torch.ones(values["state"].shape[0], dtype=torch.bool, device="cuda")
+    values = _launched(harness, spec, inp, batch)
+    # Inline: a skipped lane leaves its write page untouched, which the shared
+    # gate (it assumes every lane writes) cannot express.
+    active_writes = inp["write_indices"][inp["write_indices"] >= 0]
+    untouched = np.ones(values["state"].shape[0], dtype=bool)
     untouched[active_writes] = False
     assert untouched[skipped_write]
-    assert torch.equal(values["state"][untouched], before[untouched])
-    assert torch.equal(values["out"][lane], torch.zeros_like(values["out"][lane]))
+    assert _same_bits(values["state"][untouched], inp["state"][untouched])
+    assert not values["out"][lane].any()  # all-zero bits: +0.0 everywhere
 
 
 @requires_gfx950
@@ -700,21 +886,10 @@ def test_paged_reorder_matches_reference(harness):
 
     spec, batch = GdnDecodeSpec(), 16
     inp = harness["make_inputs"](spec, batch)
-    inp["read_indices"] = inp["read_indices"].flip(0).contiguous()
-    inp["write_indices"] = inp["write_indices"].roll(3).contiguous()
-    ref_out, ref_state = harness["ref_fp32"](spec, inp)
-    before = inp["state"].clone()
-    values, cfg = harness["prepare"](spec, inp, batch)
-    harness["launch"](harness["launcher_for"](spec), values, cfg)
-    torch.cuda.synchronize()
-    written = inp["write_indices"].long()
-    untouched = torch.ones(values["state"].shape[0], dtype=torch.bool, device="cuda")
-    untouched[written] = False
-    assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
-    assert (values["state"].float()[written] - ref_state).abs().max().item() <= harness[
-        "TOL"
-    ]
-    assert torch.equal(values["state"][untouched], before[untouched])
+    inp["read_indices"] = inp["read_indices"][::-1].copy()
+    inp["write_indices"] = np.roll(inp["write_indices"], 3)
+    verdict = harness["gate_launch"](spec, inp, batch)
+    assert verdict.passed, verdict
 
 
 @requires_gfx950
@@ -723,25 +898,13 @@ def test_two_step_continuation(harness):
 
     spec, batch = GdnDecodeSpec(), 16
     inp = harness["make_inputs"](spec, batch)
-    inp["write_indices"] = inp["read_indices"].clone()
+    inp["write_indices"] = inp["read_indices"].copy()
     launcher = harness["launcher_for"](spec)
     for _ in range(2):
-        ref_out, ref_state = harness["ref_fp32"](spec, inp)
-        before = inp["state"].clone()
-        values, cfg = harness["prepare"](spec, inp, batch)
-        harness["launch"](launcher, values, cfg)
-        torch.cuda.synchronize()
-        written = inp["write_indices"].long()
-        untouched = torch.ones(
-            values["state"].shape[0], dtype=torch.bool, device="cuda"
-        )
-        untouched[written] = False
-        assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
-        assert (
-            values["state"].float()[written] - ref_state
-        ).abs().max().item() <= harness["TOL"]
-        assert torch.equal(values["state"][untouched], before[untouched])
-        inp = dict(inp, state=values["state"].clone())
+        values = harness["run_values"](spec, inp, launcher, batch)
+        verdict = harness["gate"](spec, inp, values, harness["reference"](spec, inp))
+        assert verdict.passed, verdict
+        inp = dict(inp, state=values["state"])
 
 
 @requires_gfx950
@@ -750,46 +913,36 @@ def test_state_reset_is_bit_exact(harness):
 
     spec, batch = GdnDecodeSpec(), 16
     inp = harness["make_inputs"](spec, batch)
-    ref_out, ref_state = harness["ref_fp32"](spec, inp)
+    ref = harness["reference"](spec, inp)
     launcher = harness["launcher_for"](spec)
     outputs = []
     for _ in range(2):
-        before = inp["state"].clone()
-        values, cfg = harness["prepare"](spec, inp, batch)
-        harness["launch"](launcher, values, cfg)
-        torch.cuda.synchronize()
-        written = inp["write_indices"].long()
-        untouched = torch.ones(
-            values["state"].shape[0], dtype=torch.bool, device="cuda"
-        )
-        untouched[written] = False
-        assert torch.isfinite(values["out"]).all()
-        assert torch.isfinite(values["state"][written]).all()
-        assert (values["out"].float() - ref_out).abs().max().item() <= harness["TOL"]
-        assert (
-            values["state"].float()[written] - ref_state
-        ).abs().max().item() <= harness["TOL"]
-        assert torch.equal(values["state"][untouched], before[untouched])
-        outputs.append((values["out"].clone(), values["state"].clone()))
-    assert torch.equal(outputs[0][0], outputs[1][0])
-    assert torch.equal(outputs[0][1], outputs[1][1])
+        values = harness["run_values"](spec, inp, launcher, batch)
+        verdict = harness["gate"](spec, inp, values, ref)
+        assert verdict.passed, verdict
+        outputs.append((values["out"], values["state"]))
+    # Bitwise equality between two launches: the shared gate is a tolerance
+    # check and cannot express it.
+    assert _same_bits(outputs[0][0], outputs[1][0])
+    assert _same_bits(outputs[0][1], outputs[1][1])
 
 
 @requires_gfx950
 def test_repeated_checks_do_not_retain_device_memory(harness):
-    """`launch` enqueues under ``no_fence()``, which keeps every launch's tensors
-    alive until the stream is released. A caller that only synchronizes keeps
-    them all: a full tile sweep ran the device out of memory that way. After
-    ``check`` returns, nothing it launched may still be holding device memory.
-    """
-    import torch
+    """`launch` enqueues under ``no_fence()``, which keeps every launch's device
+    arrays alive until the stream is released. A caller that only synchronizes
+    keeps them all: a full tile sweep ran the device out of memory that way.
+    After ``check`` returns, no device array it allocated may still be alive
+    (each one owns its device memory)."""
     from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
+    def live_device_arrays():
+        gc.collect()
+        return sum(isinstance(obj, DeviceArray) for obj in gc.get_objects())
+
     spec = GdnDecodeSpec()
-    harness["check"](spec, 64)  # compile and allocator warm-up
-    torch.cuda.empty_cache()
-    baseline = torch.cuda.memory_allocated()
+    harness["check"](spec, 64)  # compile warm-up
+    baseline = live_device_arrays()
     for _ in range(5):
         harness["check"](spec, 64)
-    torch.cuda.empty_cache()
-    assert torch.cuda.memory_allocated() <= baseline
+    assert live_device_arrays() <= baseline

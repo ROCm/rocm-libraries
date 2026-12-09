@@ -87,13 +87,14 @@ public:
             HIPDNN_ATTR_EXECUTION_PLAN_HANDLE, HIPDNN_TYPE_HANDLE, 1, &_mockHandle);
     }
 
-    void setEngineConfig()
+    void setEngineConfig(bool isOverrideShapeEnabled = false)
     {
         EXPECT_CALL(*getMockGraph(), getHandle()).WillRepeatedly(Return(_mockHandle.get()));
         EXPECT_CALL(*getMockGraph(), getSerializedGraph()).WillRepeatedly(Invoke([this]() {
             return hipdnnPluginConstData_t{_serializedGraph.data(), _serializedGraph.size()};
         }));
-        EXPECT_CALL(*getMockGraph(), isOverrideShapeEnabled()).WillRepeatedly(Return(false));
+        EXPECT_CALL(*getMockGraph(), isOverrideShapeEnabled())
+            .WillRepeatedly(Return(isOverrideShapeEnabled));
         EXPECT_CALL(*getMockEngine(), getEngineId()).WillOnce(Return(ENGINE_ID));
         EXPECT_CALL(*getMockEngine(), getGraph()).WillOnce(Return(getMockGraph()));
 
@@ -109,10 +110,10 @@ public:
                                                    &_mockEngineConfigWrapper);
     }
 
-    void makeExecutionPlanFinalized()
+    void makeExecutionPlanFinalized(bool isOverrideShapeEnabled = false)
     {
         setHandle();
-        setEngineConfig();
+        setEngineConfig(isOverrideShapeEnabled);
         ASSERT_NO_THROW(getExecutionPlanDescriptor()->finalize());
     }
 
@@ -140,19 +141,19 @@ public:
         }
         if(includePluginPayload)
         {
-            auto pluginPayloadBytes
+            const auto pluginPayloadBytes
                 = emptyPluginPayload ? std::vector<uint8_t>{} : std::vector<uint8_t>{4, 5, 6};
             pluginPayload = builder.CreateVector(pluginPayloadBytes);
         }
         if(includeTensorAlignments)
         {
             // A deliberately short vector exercises the size-mismatch guard.
-            auto alignments
+            const auto alignments
                 = mismatchTensorAlignments ? std::vector<int64_t>{16} : _tensorAlignments;
             tensorAlignments = builder.CreateVector(alignments);
         }
 
-        auto plan = hipdnn_flatbuffers_sdk::data_objects::CreateSerializedExecutionPlan(
+        const auto plan = hipdnn_flatbuffers_sdk::data_objects::CreateSerializedExecutionPlan(
             builder,
             version,
             ENGINE_ID,
@@ -213,7 +214,7 @@ protected:
 
 TEST_F(TestExecutionPlanDescriptor, CreateExecutionPlanDescriptor)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     ASSERT_NE(plan, nullptr);
     ASSERT_FALSE(plan->isFinalized());
     ASSERT_EQ(plan->getType(), HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR);
@@ -221,7 +222,7 @@ TEST_F(TestExecutionPlanDescriptor, CreateExecutionPlanDescriptor)
 
 TEST_F(TestExecutionPlanDescriptor, SetAttrWhenNotFinalized)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     uint64_t dummyWorkspaceSize = 0;
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -239,7 +240,7 @@ TEST_F(TestExecutionPlanDescriptor, SetAttrWhenNotFinalized)
 
 TEST_F(TestExecutionPlanDescriptor, SetHandle)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     hipdnnHandle_t handle = nullptr;
 
     ASSERT_THROW_HIPDNN_STATUS(plan->setAttribute(HIPDNN_ATTR_EXECUTION_PLAN_HANDLE,
@@ -273,8 +274,8 @@ TEST_F(TestExecutionPlanDescriptor, SetHandle)
 
 TEST_F(TestExecutionPlanDescriptor, SetEngineConfig)
 {
-    auto plan = getExecutionPlanDescriptor();
-    auto mockEngineConfig = getMockEngineConfig();
+    const auto plan = getExecutionPlanDescriptor();
+    const auto mockEngineConfig = getMockEngineConfig();
 
     EXPECT_CALL(*getMockEngineConfigBadType(), isFinalized()).Times(1);
     EXPECT_CALL(*mockEngineConfig, isFinalized()).WillOnce(Return(false)).WillOnce(Return(true));
@@ -331,7 +332,7 @@ TEST_F(TestExecutionPlanDescriptor, SetEngineConfig)
 
 TEST_F(TestExecutionPlanDescriptor, Finalize)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(plan->finalize(), HIPDNN_STATUS_BAD_PARAM);
 
     setHandle();
@@ -344,7 +345,7 @@ TEST_F(TestExecutionPlanDescriptor, Finalize)
 
 TEST_F(TestExecutionPlanDescriptor, GetAttrWhenNotFinalized)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     uint64_t dummyWorkspaceSize = 0;
 
     ASSERT_THROW_HIPDNN_STATUS(plan->getAttribute(HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
@@ -357,8 +358,8 @@ TEST_F(TestExecutionPlanDescriptor, GetAttrWhenNotFinalized)
 
 TEST_F(TestExecutionPlanDescriptor, GetWorkspaceSize)
 {
-    auto plan = getExecutionPlanDescriptor();
-    auto mockEngineConfig = getMockEngineConfig();
+    const auto plan = getExecutionPlanDescriptor();
+    const auto mockEngineConfig = getMockEngineConfig();
     int64_t workspaceSize = 0;
 
     makeExecutionPlanFinalized();
@@ -369,7 +370,7 @@ TEST_F(TestExecutionPlanDescriptor, GetWorkspaceSize)
 
 TEST_F(TestExecutionPlanDescriptor, GetEngineGlobalIndexExtReturnsEngineId)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     int64_t engineGlobalIndex = 0;
     int64_t count = 0;
 
@@ -385,7 +386,7 @@ TEST_F(TestExecutionPlanDescriptor, GetEngineGlobalIndexExtReturnsEngineId)
 
 TEST_F(TestExecutionPlanDescriptor, GetTensorUids)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
 
     makeExecutionPlanFinalized();
 
@@ -406,7 +407,7 @@ TEST_F(TestExecutionPlanDescriptor, GetTensorUids)
 
 TEST_F(TestExecutionPlanDescriptor, FinalizeCollectsTensorAlignments)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
 
     ASSERT_THROW_HIPDNN_STATUS(plan->getTensorAlignments(), HIPDNN_STATUS_INTERNAL_ERROR);
 
@@ -419,7 +420,7 @@ TEST_F(TestExecutionPlanDescriptor, FinalizeCollectsTensorAlignments)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsInvalidFlatBuffer)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     std::array<uint8_t, 8> invalidPlan{0, 1, 2, 3, 4, 5, 6, 7};
 
     ASSERT_THROW_HIPDNN_STATUS(plan->deserializeBackendPlan(_mockEnginePluginResourceManager,
@@ -430,7 +431,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsInvalidFlatBuffer)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsUnsupportedVersion)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(99);
 
     ASSERT_THROW_HIPDNN_STATUS(plan->deserializeBackendPlan(_mockEnginePluginResourceManager,
@@ -441,7 +442,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsUnsupportedVersion)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsMissingTensorUids)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(2, 1024, false);
 
     ASSERT_THROW_HIPDNN_STATUS(plan->deserializeBackendPlan(_mockEnginePluginResourceManager,
@@ -452,7 +453,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsMissingTensorUids)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsEmptyTensorUids)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(2, 1024, true, true, true);
 
     ASSERT_THROW_HIPDNN_STATUS(plan->deserializeBackendPlan(_mockEnginePluginResourceManager,
@@ -463,7 +464,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsEmptyTensorUids)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsMissingPluginPayload)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(2, 1024, true, false);
 
     ASSERT_THROW_HIPDNN_STATUS(plan->deserializeBackendPlan(_mockEnginePluginResourceManager,
@@ -474,7 +475,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsMissingPluginPayload)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsEmptyPluginPayload)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(2, 1024, true, true, false, true);
 
     ASSERT_THROW_HIPDNN_STATUS(plan->deserializeBackendPlan(_mockEnginePluginResourceManager,
@@ -485,7 +486,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsEmptyPluginPayload)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsNegativeWorkspaceSize)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(2, -1);
 
     ASSERT_THROW_HIPDNN_STATUS(plan->deserializeBackendPlan(_mockEnginePluginResourceManager,
@@ -496,7 +497,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsNegativeWorkspaceSize)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsMissingTensorAlignments)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(2,
                                              1024,
                                              /*includeTensorUids=*/true,
@@ -514,7 +515,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsMissingTensorAlignments)
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsMismatchedTensorAlignments)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(2,
                                              1024,
                                              /*includeTensorUids=*/true,
@@ -533,7 +534,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRejectsMismatchedTensorAlignments
 
 TEST_F(TestExecutionPlanDescriptor, DeserializeRestoresSerializedExecutionPlan)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan();
 
     EXPECT_CALL(*_mockEnginePluginResourceManager,
@@ -561,7 +562,7 @@ TEST_F(TestExecutionPlanDescriptor, DeserializeRestoresSerializedExecutionPlan)
 
 TEST_F(TestExecutionPlanDescriptor, GetEngineGlobalIndexExtReturnsDeserializedEngineId)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan();
 
     EXPECT_CALL(*_mockEnginePluginResourceManager,
@@ -585,7 +586,7 @@ TEST_F(TestExecutionPlanDescriptor, GetEngineGlobalIndexExtReturnsDeserializedEn
 
 TEST_F(TestExecutionPlanDescriptor, GetIsOverrideShapeEnabledExtReturnsDeserializedFlagFalse)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(1, 1024, true, true, false, false, false);
 
     EXPECT_CALL(*_mockEnginePluginResourceManager,
@@ -609,7 +610,7 @@ TEST_F(TestExecutionPlanDescriptor, GetIsOverrideShapeEnabledExtReturnsDeseriali
 
 TEST_F(TestExecutionPlanDescriptor, GetIsOverrideShapeEnabledExtReturnsDeserializedFlagTrue)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan(1, 1024, true, true, false, false, true);
 
     EXPECT_CALL(*_mockEnginePluginResourceManager,
@@ -633,7 +634,7 @@ TEST_F(TestExecutionPlanDescriptor, GetIsOverrideShapeEnabledExtReturnsDeseriali
 
 TEST_F(TestExecutionPlanDescriptor, SerializeRejectsUnfinalizedPlan)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     size_t planByteSize = 0;
 
     ASSERT_THROW_HIPDNN_STATUS(plan->serializeBackendPlan(0, &planByteSize, nullptr),
@@ -642,18 +643,113 @@ TEST_F(TestExecutionPlanDescriptor, SerializeRejectsUnfinalizedPlan)
 
 TEST_F(TestExecutionPlanDescriptor, SerializeRejectsNullSizePointer)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     makeExecutionPlanFinalized();
 
     ASSERT_THROW_HIPDNN_STATUS(plan->serializeBackendPlan(0, nullptr, nullptr),
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-TEST_F(TestExecutionPlanDescriptor, SerializeRoundTripsFlatBufferEnvelope)
+TEST_F(TestExecutionPlanDescriptor, LoadedPlanSerializesToItsOriginalBytesWithoutCallingPlugin)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
+    // A non-default override-shape flag and distinct payload make a rebuilt envelope differ from
+    // the loaded one.
+    auto serializedPlan
+        = makeSerializedPlan(2, 1024, true, true, false, false, /*isOverrideShapeEnabled=*/true);
+    const std::vector<uint8_t> loadedBytes(serializedPlan.data(),
+                                           serializedPlan.data() + serializedPlan.size());
+
+    EXPECT_CALL(*_mockEnginePluginResourceManager,
+                createExecutionContextFromSerialized(ENGINE_ID, _))
+        .WillOnce(Return(getExecutionContext()));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, serializeExecutionContext(_, _, _)).Times(0);
+    ASSERT_NO_THROW(plan->deserializeBackendPlan(
+        _mockEnginePluginResourceManager, serializedPlan.data(), serializedPlan.size()));
+
+    size_t planByteSize = 0;
+    ASSERT_NO_THROW(plan->serializeBackendPlan(0, &planByteSize, nullptr));
+    ASSERT_EQ(planByteSize, loadedBytes.size());
+
+    std::vector<uint8_t> serializedOutput(planByteSize);
+    ASSERT_NO_THROW(
+        plan->serializeBackendPlan(planByteSize, &planByteSize, serializedOutput.data()));
+    EXPECT_EQ(serializedOutput, loadedBytes);
+
+    // A second save returns the same bytes.
+    std::vector<uint8_t> secondOutput(planByteSize);
+    ASSERT_NO_THROW(plan->serializeBackendPlan(planByteSize, &planByteSize, secondOutput.data()));
+    EXPECT_EQ(secondOutput, loadedBytes);
+}
+
+TEST_F(TestExecutionPlanDescriptor, LoadedVersionOnePlanReSavesIdenticalBytesThatLoadAgain)
+{
+    // A version 1 envelope has no tensor_alignments. Re-saving it must not rewrite it as
+    // version 2 with an empty alignment vector, which the version 2 reader rejects.
+    const auto plan = getExecutionPlanDescriptor();
+    auto serializedPlan = makeSerializedPlan(1,
+                                             1024,
+                                             true,
+                                             true,
+                                             false,
+                                             false,
+                                             false,
+                                             /*includeTensorAlignments=*/false);
+    const std::vector<uint8_t> loadedBytes(serializedPlan.data(),
+                                           serializedPlan.data() + serializedPlan.size());
+
+    EXPECT_CALL(*_mockEnginePluginResourceManager, serializeExecutionContext(_, _, _)).Times(0);
+    EXPECT_CALL(*_mockEnginePluginResourceManager,
+                createExecutionContextFromSerialized(ENGINE_ID, _))
+        .Times(2)
+        .WillRepeatedly(Return(getExecutionContext()));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _)).Times(2);
+    ASSERT_NO_THROW(plan->deserializeBackendPlan(
+        _mockEnginePluginResourceManager, serializedPlan.data(), serializedPlan.size()));
+
+    size_t planByteSize = 0;
+    ASSERT_NO_THROW(plan->serializeBackendPlan(0, &planByteSize, nullptr));
+    std::vector<uint8_t> reSaved(planByteSize);
+    ASSERT_NO_THROW(plan->serializeBackendPlan(planByteSize, &planByteSize, reSaved.data()));
+    ASSERT_EQ(reSaved, loadedBytes);
+
+    const auto freshWrapper = createDescriptor<ExecutionPlanDescriptor>();
+    const auto fresh = freshWrapper->asDescriptor<ExecutionPlanDescriptor>();
+    ASSERT_NO_THROW(fresh->deserializeBackendPlan(
+        _mockEnginePluginResourceManager, reSaved.data(), reSaved.size()));
+    EXPECT_TRUE(fresh->isFinalized());
+    EXPECT_EQ(fresh->getTensorUids(), _tensorUids);
+}
+
+TEST_F(TestExecutionPlanDescriptor, FailedRestoreLeavesPlanUnfinalizedAndUnserializable)
+{
+    const auto plan = getExecutionPlanDescriptor();
     auto serializedPlan = makeSerializedPlan();
-    const std::vector<uint8_t> pluginPayload{9, 8, 7, 6};
+
+    EXPECT_CALL(*_mockEnginePluginResourceManager,
+                createExecutionContextFromSerialized(ENGINE_ID, _))
+        .WillOnce(
+            [](int64_t, const hipdnnPluginConstData_t*) -> hipdnnEnginePluginExecutionContext_t {
+                throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR, "Failed to restore context.");
+            });
+    EXPECT_CALL(*_mockEnginePluginResourceManager, serializeExecutionContext(_, _, _)).Times(0);
+
+    ASSERT_THROW_HIPDNN_STATUS(plan->deserializeBackendPlan(_mockEnginePluginResourceManager,
+                                                            serializedPlan.data(),
+                                                            serializedPlan.size()),
+                               HIPDNN_STATUS_PLUGIN_ERROR);
+    EXPECT_FALSE(plan->isFinalized());
+
+    size_t planByteSize = 0;
+    ASSERT_THROW_HIPDNN_STATUS(plan->serializeBackendPlan(0, &planByteSize, nullptr),
+                               HIPDNN_STATUS_NOT_INITIALIZED);
+}
+
+TEST_F(TestExecutionPlanDescriptor, SerializeRejectsInsufficientBuffer)
+{
+    const auto plan = getExecutionPlanDescriptor();
+    auto serializedPlan = makeSerializedPlan();
 
     EXPECT_CALL(*_mockEnginePluginResourceManager,
                 createExecutionContextFromSerialized(ENGINE_ID, _))
@@ -661,6 +757,19 @@ TEST_F(TestExecutionPlanDescriptor, SerializeRoundTripsFlatBufferEnvelope)
     EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _));
     ASSERT_NO_THROW(plan->deserializeBackendPlan(
         _mockEnginePluginResourceManager, serializedPlan.data(), serializedPlan.size()));
+
+    size_t planByteSize = 0;
+    std::array<uint8_t, 1> serializedOutput{0};
+    ASSERT_THROW_HIPDNN_STATUS(
+        plan->serializeBackendPlan(serializedOutput.size(), &planByteSize, serializedOutput.data()),
+        HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT);
+}
+
+TEST_F(TestExecutionPlanDescriptor, BuiltPlanSerializesEnvelopeFromPluginPayload)
+{
+    const auto plan = getExecutionPlanDescriptor();
+    makeExecutionPlanFinalized();
+    const std::vector<uint8_t> pluginPayload{9, 8, 7, 6};
 
     EXPECT_CALL(*_mockEnginePluginResourceManager,
                 serializeExecutionContext(ENGINE_ID, getExecutionContext(), _))
@@ -674,16 +783,13 @@ TEST_F(TestExecutionPlanDescriptor, SerializeRoundTripsFlatBufferEnvelope)
     size_t planByteSize = 0;
     ASSERT_NO_THROW(plan->serializeBackendPlan(0, &planByteSize, nullptr));
     ASSERT_GT(planByteSize, 0);
-
     std::vector<uint8_t> serializedOutput(planByteSize);
     ASSERT_NO_THROW(
         plan->serializeBackendPlan(planByteSize, &planByteSize, serializedOutput.data()));
-    serializedOutput.resize(planByteSize);
 
     flatbuffers::Verifier verifier(serializedOutput.data(), serializedOutput.size());
     ASSERT_TRUE(
         hipdnn_flatbuffers_sdk::data_objects::VerifySerializedExecutionPlanBuffer(verifier));
-
     auto executionPlan
         = hipdnn_flatbuffers_sdk::data_objects::GetSerializedExecutionPlan(serializedOutput.data());
     ASSERT_EQ(executionPlan->version(), 2);
@@ -702,21 +808,12 @@ TEST_F(TestExecutionPlanDescriptor, SerializeRoundTripsFlatBufferEnvelope)
               pluginPayload);
 }
 
-TEST_F(TestExecutionPlanDescriptor, SerializeCachesPlanAndSerializesContextOnce)
+TEST_F(TestExecutionPlanDescriptor, BuiltPlanCachesSerializedBytesAndCallsPluginOnce)
 {
-    auto plan = getExecutionPlanDescriptor();
-    auto serializedPlan = makeSerializedPlan();
+    const auto plan = getExecutionPlanDescriptor();
+    makeExecutionPlanFinalized();
     const std::vector<uint8_t> pluginPayload{9, 8, 7, 6};
 
-    EXPECT_CALL(*_mockEnginePluginResourceManager,
-                createExecutionContextFromSerialized(ENGINE_ID, _))
-        .WillOnce(Return(getExecutionContext()));
-    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _));
-    ASSERT_NO_THROW(plan->deserializeBackendPlan(
-        _mockEnginePluginResourceManager, serializedPlan.data(), serializedPlan.size()));
-
-    // The descriptor caches the serialized blob after the first build, so the
-    // plugin context is serialized exactly once across all size/fill calls.
     EXPECT_CALL(*_mockEnginePluginResourceManager,
                 serializeExecutionContext(ENGINE_ID, getExecutionContext(), _))
         .Times(1)
@@ -732,8 +829,6 @@ TEST_F(TestExecutionPlanDescriptor, SerializeCachesPlanAndSerializesContextOnce)
     std::vector<uint8_t> firstOutput(firstSize);
     ASSERT_NO_THROW(plan->serializeBackendPlan(firstSize, &firstSize, firstOutput.data()));
 
-    // A second size/fill round-trip must reuse the cache and produce
-    // byte-identical output.
     size_t secondSize = 0;
     ASSERT_NO_THROW(plan->serializeBackendPlan(0, &secondSize, nullptr));
     ASSERT_EQ(secondSize, firstSize);
@@ -743,33 +838,21 @@ TEST_F(TestExecutionPlanDescriptor, SerializeCachesPlanAndSerializesContextOnce)
     EXPECT_EQ(firstOutput, secondOutput);
 }
 
-TEST_F(TestExecutionPlanDescriptor, SerializeRoundTripsOverrideShapeEnabledFlag)
+TEST_F(TestExecutionPlanDescriptor, BuiltPlanSerializesOverrideShapeEnabledFlag)
 {
-    auto plan = getExecutionPlanDescriptor();
-    auto serializedPlan
-        = makeSerializedPlan(2, 1024, true, true, false, false, /*isOverrideShapeEnabled=*/true);
-    const std::vector<uint8_t> pluginPayload{9, 8, 7, 6};
-
-    EXPECT_CALL(*_mockEnginePluginResourceManager,
-                createExecutionContextFromSerialized(ENGINE_ID, _))
-        .WillOnce(Return(getExecutionContext()));
-    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _));
-    ASSERT_NO_THROW(plan->deserializeBackendPlan(
-        _mockEnginePluginResourceManager, serializedPlan.data(), serializedPlan.size()));
+    const auto plan = getExecutionPlanDescriptor();
+    makeExecutionPlanFinalized(/*isOverrideShapeEnabled=*/true);
     ASSERT_TRUE(plan->isOverrideShapeEnabled());
 
     EXPECT_CALL(*_mockEnginePluginResourceManager,
                 serializeExecutionContext(ENGINE_ID, getExecutionContext(), _))
-        .Times(1)
-        .WillOnce([&pluginPayload](int64_t,
-                                   hipdnnEnginePluginExecutionContext_t,
-                                   std::vector<uint8_t>& serializedContext) {
-            serializedContext = pluginPayload;
-        });
+        .WillOnce(
+            [](int64_t,
+               hipdnnEnginePluginExecutionContext_t,
+               std::vector<uint8_t>& serializedContext) { serializedContext = {9, 8, 7, 6}; });
 
     size_t planByteSize = 0;
     ASSERT_NO_THROW(plan->serializeBackendPlan(0, &planByteSize, nullptr));
-
     std::vector<uint8_t> serializedOutput(planByteSize);
     ASSERT_NO_THROW(
         plan->serializeBackendPlan(planByteSize, &planByteSize, serializedOutput.data()));
@@ -779,46 +862,11 @@ TEST_F(TestExecutionPlanDescriptor, SerializeRoundTripsOverrideShapeEnabledFlag)
     EXPECT_TRUE(executionPlan->is_override_shape_enabled());
 }
 
-TEST_F(TestExecutionPlanDescriptor, SerializeRejectsInsufficientBuffer)
-{
-    auto plan = getExecutionPlanDescriptor();
-    auto serializedPlan = makeSerializedPlan();
-    const std::vector<uint8_t> pluginPayload{9, 8, 7, 6};
-
-    EXPECT_CALL(*_mockEnginePluginResourceManager,
-                createExecutionContextFromSerialized(ENGINE_ID, _))
-        .WillOnce(Return(getExecutionContext()));
-    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _));
-    ASSERT_NO_THROW(plan->deserializeBackendPlan(
-        _mockEnginePluginResourceManager, serializedPlan.data(), serializedPlan.size()));
-
-    EXPECT_CALL(*_mockEnginePluginResourceManager,
-                serializeExecutionContext(ENGINE_ID, getExecutionContext(), _))
-        .WillOnce([&pluginPayload](int64_t,
-                                   hipdnnEnginePluginExecutionContext_t,
-                                   std::vector<uint8_t>& serializedContext) {
-            serializedContext = pluginPayload;
-        });
-
-    size_t planByteSize = 0;
-    std::array<uint8_t, 1> serializedOutput{0};
-    ASSERT_THROW_HIPDNN_STATUS(
-        plan->serializeBackendPlan(serializedOutput.size(), &planByteSize, serializedOutput.data()),
-        HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT);
-}
-
 TEST_F(TestExecutionPlanDescriptor, SerializeBackendPlanIsSafeFromManyThreads)
 {
     auto plan = getExecutionPlanDescriptor();
-    auto serializedPlan = makeSerializedPlan();
+    makeExecutionPlanFinalized();
     const std::vector<uint8_t> pluginPayload{9, 8, 7, 6};
-
-    EXPECT_CALL(*_mockEnginePluginResourceManager,
-                createExecutionContextFromSerialized(ENGINE_ID, _))
-        .WillOnce(Return(getExecutionContext()));
-    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _));
-    ASSERT_NO_THROW(plan->deserializeBackendPlan(
-        _mockEnginePluginResourceManager, serializedPlan.data(), serializedPlan.size()));
 
     // The sleep keeps the first fill in progress while the other threads arrive.
     EXPECT_CALL(*_mockEnginePluginResourceManager,
@@ -890,16 +938,9 @@ TEST_F(TestExecutionPlanDescriptor, SerializeBackendPlanIsSafeFromManyThreads)
 
 TEST_F(TestExecutionPlanDescriptor, SerializeBackendPlanRetriesAfterAFailedFill)
 {
-    auto plan = getExecutionPlanDescriptor();
-    auto serializedPlan = makeSerializedPlan();
+    const auto plan = getExecutionPlanDescriptor();
+    makeExecutionPlanFinalized();
     const std::vector<uint8_t> pluginPayload{9, 8, 7, 6};
-
-    EXPECT_CALL(*_mockEnginePluginResourceManager,
-                createExecutionContextFromSerialized(ENGINE_ID, _))
-        .WillOnce(Return(getExecutionContext()));
-    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyExecutionContext(_, _));
-    ASSERT_NO_THROW(plan->deserializeBackendPlan(
-        _mockEnginePluginResourceManager, serializedPlan.data(), serializedPlan.size()));
 
     EXPECT_CALL(*_mockEnginePluginResourceManager,
                 serializeExecutionContext(ENGINE_ID, getExecutionContext(), _))
@@ -939,7 +980,7 @@ TEST_F(TestExecutionPlanDescriptor, SerializeBackendPlanRetriesAfterAFailedFill)
 
 TEST_F(TestExecutionPlanDescriptor, GetEngineConfig)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
 
     ScopedDescriptor returnedEngineConfig;
     ScopedDescriptor nullCountEngineConfig;
@@ -967,7 +1008,7 @@ TEST_F(TestExecutionPlanDescriptor, GetEngineConfig)
 
 TEST_F(TestExecutionPlanDescriptor, GetEngineConfigErrors)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     hipdnnBackendDescriptor_t returnedEngineConfig = nullptr;
     int64_t count = 0;
     void* dummy = static_cast<void*>(&returnedEngineConfig);
@@ -989,7 +1030,7 @@ TEST_F(TestExecutionPlanDescriptor, GetEngineConfigErrors)
 
 TEST_F(TestExecutionPlanDescriptor, GetUnsupportedAttr)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     int64_t count = 0;
     std::array<char, 256> dummyBuffer{};
 
@@ -1005,15 +1046,15 @@ TEST_F(TestExecutionPlanDescriptor, GetUnsupportedAttr)
 
 TEST_F(TestExecutionPlanDescriptor, GetEngineConfigThrowsIfNotFinalized)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(plan->getEngineConfig(), HIPDNN_STATUS_INTERNAL_ERROR);
 }
 
 TEST_F(TestExecutionPlanDescriptor, GetEngineConfigReturnsPointerIfFinalized)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     makeExecutionPlanFinalized();
-    auto engineConfigPtr = plan->getEngineConfig();
+    const auto engineConfigPtr = plan->getEngineConfig();
     ASSERT_NE(engineConfigPtr, nullptr);
     ASSERT_EQ(static_cast<const IBackendDescriptor*>(engineConfigPtr.get()),
               static_cast<const IBackendDescriptor*>(getMockEngineConfig().get()));
@@ -1021,7 +1062,7 @@ TEST_F(TestExecutionPlanDescriptor, GetEngineConfigReturnsPointerIfFinalized)
 
 TEST_F(TestExecutionPlanDescriptor, GetExecutionContext)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     makeExecutionPlanFinalized();
     auto context = plan->getExecutionContext();
     ASSERT_NE(context, nullptr);
@@ -1030,7 +1071,7 @@ TEST_F(TestExecutionPlanDescriptor, GetExecutionContext)
 
 TEST_F(TestExecutionPlanDescriptor, RecordExecutionCountsPerPlan)
 {
-    auto plan = getExecutionPlanDescriptor();
+    const auto plan = getExecutionPlanDescriptor();
     ExecutionPlanDescriptor otherPlan;
 
     EXPECT_EQ(plan->recordExecution(), 1u);

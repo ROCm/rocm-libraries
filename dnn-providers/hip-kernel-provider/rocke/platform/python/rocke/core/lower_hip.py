@@ -15,18 +15,32 @@ IR's `KernelDef.params`. Body locals are named after IR SSA values
 
 from __future__ import annotations
 
+import math
 from typing import List, Optional
 
+from .arch.target import integer_mma_op_ids
 from .arch.wmma_scale import gfx1250_scaled_wmma
 from .dtypes import dtype_info
 from .ir import (
+    BF16,
+    F16,
+    I64,
+    F32,
+    I1,
+    I16,
+    I32,
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
     _FLAG_STORE_ORDERINGS,
-    F32,
+    _ORPHAN_YIELD_ERROR,
     F64,
-    I32,
+    _fcmp_error,
     _int_add_wrap_error,
+    _int_cmp_error,
+    _operand_rules_error,
+    _scf_for_error,
+    _scf_if_error,
+    _vector_cmp_error,
     KernelDef,
     Op,
     PtrType,
@@ -35,21 +49,36 @@ from .ir import (
     Type,
     Value,
     VectorType,
+    _buffer_op_bytes,
+    _global_ptr_offset_op_error,
+    _global_ptr_to_i64_op_error,
+    _gpu_check_failed_op_error,
+    _if_else_yields,
+    _ldexp_op_error,
+    _smem_store_vN_op_error,
+    _smem_store_vN_f32_op_error,
     _refuse_non_u8_source,
     _refuse_unsigned_operands,
     _sync_attr,
+    _type_name_message,
+    _trap_op_error,
+    claimed_align,
     dpp_ctrl_attr,
+    element_type,
     dpp_xor_ctrl,
+    gpu_check_word_symbol,
+    named_mma_op_id,
     require_streaming_arch,
 )
+from .mfma import validate_mfma
+from .wmma import validate_scaled_wmma_sources, validate_unscaled_wmma
 from .isa.backend import backend_for
 from .mma_operand import (
     MmaOperandRole,
     mma_operand_needs_reinterpret,
     mma_operand_value,
 )
-from .tf32 import TF32_MMA, tf32_mma_target_error, tf32_op_error
-
+from .tf32 import TF32_MMA, tf32_op_error
 
 # No packed-only type has an entry: core/ir.py _refuse_packed_only_value
 # keeps its values out of the IR.
@@ -68,6 +97,84 @@ _HIP_TYPE = {
     "fp8e4m3": "fp8e4m3",
     "bf8e5m2": "bf8e5m2",
 }
+
+
+def _escape_hip_asm_string(text: str) -> str:
+    """Preserve assembly bytes inside a C++ string literal, not an LLVM literal."""
+    escapes = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+    return "".join(
+        escapes.get(
+            char, f"\\{ord(char):03o}" if ord(char) < 32 or ord(char) == 127 else char
+        )
+        for char in text
+    )
+
+
+_HIP_ASM_OUTPUT_CONSTRAINTS = ("=v", "=s", "=a", "=&v", "=&s", "=&a")
+_HIP_ASM_INPUT_CONSTRAINTS = ("v", "s", "a", "i", "n", "0")
+_HIP_ASM_CLOBBERS = ("memory", "m0", "scc", "vcc", "exec")
+
+
+def _hip_asm_constraint_error(entry: str) -> ValueError:
+    return ValueError(
+        "HIP inline asm constraint failed - "
+        f'constraint="{_escape_hip_asm_string(entry)}", '
+        "expected a supported output, input, tie, or clobber"
+    )
+
+
+def _parse_hip_asm_constraints(
+    op: Op, raw: str
+) -> tuple[list[str], list[str], list[str]]:
+    """Partition ``raw``, ``op``'s constraints string, into the supported LLVM
+    constraint subset without discarding entries.
+
+    Outputs precede inputs, which precede clobbers. Read/write outputs and
+    alternatives need a separate lowering; do not emit them as uninitialized
+    GCC outputs. Numeric ties currently refer to the sole supported output.
+    """
+    parts = [entry.strip(" \t\r\n\v\f") for entry in raw.split(",")]
+    if op.results and not any(parts):
+        raise ValueError("HIP inline asm requires an output constraint")
+    if len(parts) == 1 and not parts[0]:
+        parts = []
+    outputs: list[str] = []
+    inputs: list[str] = []
+    clobbers: list[str] = []
+    for entry in parts:
+        if not entry:
+            raise _hip_asm_constraint_error(entry)
+        if entry.startswith("="):
+            if inputs or clobbers or entry not in _HIP_ASM_OUTPUT_CONSTRAINTS:
+                raise _hip_asm_constraint_error(entry)
+            outputs.append(entry)
+        elif entry.startswith("~"):
+            if not entry.startswith("~{") or not entry.endswith("}"):
+                raise _hip_asm_constraint_error(entry)
+            name = entry[2:-1]
+            if name not in _HIP_ASM_CLOBBERS:
+                raise _hip_asm_constraint_error(entry)
+            if name not in clobbers:
+                clobbers.append(name)
+        else:
+            if clobbers or entry not in _HIP_ASM_INPUT_CONSTRAINTS:
+                raise _hip_asm_constraint_error(entry)
+            if entry == "0" and (len(outputs) != 1 or entry in inputs):
+                raise _hip_asm_constraint_error(entry)
+            inputs.append(entry)
+    if op.results and not outputs:
+        raise ValueError("HIP inline asm requires an output constraint")
+    if len(outputs) != len(op.results):
+        raise ValueError(
+            "HIP inline asm outputs failed - "
+            f"constraints={len(outputs)}, expected results={len(op.results)}"
+        )
+    if len(inputs) != len(op.operands):
+        raise ValueError(
+            "HIP inline asm inputs failed - "
+            f"constraints={len(inputs)}, expected operands={len(op.operands)}"
+        )
+    return outputs, inputs, clobbers
 
 
 def _hip_scalar_type(type_name: str) -> str:
@@ -97,6 +204,34 @@ _HIP_UNSIGNED_INT_TYPE = {
 }
 
 
+def _hip_unsigned_int_type(op_name: str, type_name: str) -> str:
+    """Return the unsigned HIP type of the width of ``type_name``, or refuse it.
+
+    ``type_name`` is the element type of ``op_name``'s operand: the operand's
+    own type for a scalar op, its lane type for a vector op. Every handler
+    that reads an integer through the unsigned type of its own width asks
+    here, so an element type that is not an integer is refused with one
+    message wherever it is met (the C++ engine's twin is
+    ``rocke_h_require_unsigned_int_type``). The ``nuw`` add and the ``ult``
+    compare check their IR rule first (``_int_add_wrap_error``,
+    ``_int_cmp_error``: i32 or i64 operands), so for them this lookup
+    cannot fail. ``arith.zext`` reads the table itself: its vector source is
+    valid IR that the HIP lowering has not implemented, and it refuses it as
+    such.
+    """
+    try:
+        return _HIP_UNSIGNED_INT_TYPE[type_name]
+    except KeyError:
+        raise TypeError(
+            _type_name_message(
+                f"HIP lowering of {op_name}",
+                "element type",
+                type_name,
+                f"an integer type, one of {tuple(_HIP_UNSIGNED_INT_TYPE)}",
+            )
+        ) from None
+
+
 def _type_to_hip(t) -> str:
     if isinstance(t, PtrType):
         if t.space in ("global", "lds"):
@@ -115,6 +250,8 @@ def _type_to_hip(t) -> str:
             return f"f32x{t.count}"
         if elem == "f64":
             return f"f64x{t.count}"
+        if elem == "i64":
+            return f"i64x{t.count}"
         if elem in ("i32", "tf32"):
             return f"i32x{t.count}"
         if elem == "i16":
@@ -227,12 +364,24 @@ _VEC_PREFIX = {
     "bf16": "bf16x",
     "f32": "f32x",
     "f64": "f64x",
+    "i64": "i64x",
     "i32": "i32x",
     "tf32": "i32x",
     "i16": "i16x",
     "i8": "i8x",
     "fp8e4m3": "i8x",
     "bf8e5m2": "i8x",
+}
+
+
+# One buffer access per width in bytes (core/ir.py _BUFFER_ACCESS_BYTES): the
+# raw buffer builtin's suffix and the integer type it loads or stores.
+_HIP_BUFFER_ACCESS = {
+    1: ("_b8", "unsigned char"),
+    2: ("_b16", "unsigned short"),
+    4: ("_b32", "int"),
+    8: ("_b64", "i32x2"),
+    16: ("_b128", "i32x4"),
 }
 
 
@@ -264,36 +413,42 @@ def _reject_f64(op: Op, tname: str) -> None:
         raise NotImplementedError(f"{op.name} does not support f64")
 
 
-def _f32_literal(val: float) -> str:
-    """Format a Python float for C++ float literal context.
+def _hip_float_literal(val: float, c_type: str, suffix: str) -> str:
+    """Format a Python float as a C++ literal of type ``c_type``.
 
-    Special-cases ``inf`` / ``-inf`` / ``nan`` because Python's
-    ``repr(float('inf'))`` is ``'inf'`` which would emit ``"inff"``
-    (invalid C++). Instead emit the standard ``<math.h>`` macros.
+    Finite values are ``repr(val)`` (the shortest round-trip form) followed by
+    ``suffix``. ``repr`` spells nan and the infinities ``nan`` / ``inf``, which
+    are not C++, so those become the ``<math.h>`` macros cast to ``c_type``.
     """
-    import math
-
     if math.isnan(val):
-        return "((float)NAN)"
+        return f"(({c_type})NAN)"
     if math.isinf(val):
-        return "((float)-INFINITY)" if val < 0 else "((float)INFINITY)"
-    return f"{val}f"
+        return f"(({c_type})-INFINITY)" if val < 0 else f"(({c_type})INFINITY)"
+    return f"{val!r}{suffix}"
+
+
+def _f32_literal(val: float) -> str:
+    """Format a Python float for C++ float literal context (``f`` suffix)."""
+    return _hip_float_literal(val, "float", "f")
 
 
 def _f64_literal(val: float) -> str:
-    """Format a Python float for C++ double literal context.
+    """Format a Python float for C++ double literal context (no suffix)."""
+    return _hip_float_literal(val, "double", "")
 
-    ``repr`` is the shortest round-trip form, so finite values are exact;
-    ``inf`` / ``-inf`` / ``nan`` use the ``<math.h>`` macros as in
-    :func:`_f32_literal`.
+
+def _inline_asm_string_attr(op: Op, key: str) -> str:
+    """String attr ``key`` of the tile.inline_asm ``op``.
+
+    Raises ``KeyError`` when the op has no such attr and ``TypeError`` when it
+    holds something other than a string.
     """
-    import math
-
-    if math.isnan(val):
-        return "((double)NAN)"
-    if math.isinf(val):
-        return "((double)-INFINITY)" if val < 0 else "((double)INFINITY)"
-    return repr(val)
+    if key not in op.attrs:
+        raise KeyError(f"tile.inline_asm: missing '{key}' attr")
+    value = op.attrs[key]
+    if not isinstance(value, str):
+        raise TypeError(f"HIP inline asm {key} must be a string")
+    return value
 
 
 def _encode_waitcnt_gfx9_10(vmcnt: int, expcnt: int, lgkmcnt: int) -> int:
@@ -355,12 +510,27 @@ _HIP_MEMORY_SCOPE = {
 # arch (e.g. the in-tree coverage tests) keep getting exactly that output.
 _DEFAULT_HIP_ARCH = "gfx950"
 
+# The gfx11 integer WMMA builtins, keyed by every op_id of their catalog rows
+# (one per operand signedness, integer_mma_op_ids): the builtin and the number
+# of i32 words in its A and B operands. Each row lowers through the same
+# builtin; only the signedness bools, read from the row, differ.
+_GFX11_INTEGER_WMMA = {
+    row: (builtin, words)
+    for signed, bits, builtin, words in (
+        ("wmma_i32_16x16x16_iu8", 8, "__builtin_amdgcn_wmma_i32_16x16x16_iu8_w32", 4),
+        ("wmma_i32_16x16x16_iu4", 4, "__builtin_amdgcn_wmma_i32_16x16x16_iu4_w32", 2),
+    )
+    for row in integer_mma_op_ids(signed, bits)
+}
+
 
 class _Lowerer:
     def __init__(self, kernel: KernelDef, *, arch: Optional[str] = None) -> None:
         self.kernel = kernel
         self.lines: List[str] = []
         self.smem_decls: List[str] = []
+        # The GPU-check word's symbol once a tile.gpu_check_failed stores to it.
+        self.gpu_check_word: str | None = None
         self._indent = 1
         self._smem_counter = 0
         # Resolve the architecture seam. The HIP path has no separate ISA
@@ -388,8 +558,16 @@ class _Lowerer:
 
         CDNA (gfx9/gfx10) uses the split-VMCNT layout; RDNA gfx11 (gfx1151)
         uses the contiguous layout. Selection keys off the resolved
-        :class:`ArchTarget` ``target_family`` so CDNA output is unchanged.
+        :class:`ArchTarget` ``target_family`` so CDNA output is unchanged. A
+        target whose ISA backend has no monolithic ``s_waitcnt`` (gfx1250) is
+        refused: clang cannot select the builtin there.
         """
+        if not backend_for(self.arch).emits_legacy_s_waitcnt:
+            raise NotImplementedError(
+                f"s_waitcnt is not available on {self.arch.gfx}: the target "
+                "replaced it with split wait counters, which the HIP lowering "
+                "does not emit; lower through the LLVM path"
+            )
         if self.arch.target_family in ("gfx11_rdna", "gfx12_rdna"):
             return _encode_waitcnt_gfx11(vmcnt, expcnt, lgkmcnt)
         return _encode_waitcnt_gfx9_10(vmcnt, expcnt, lgkmcnt)
@@ -407,6 +585,12 @@ class _Lowerer:
         error = tf32_op_error(op)
         if error:
             raise ValueError(error)
+        named_op_id = named_mma_op_id(op.name)
+        if named_op_id is not None:
+            backend_for(self.arch).require_mma_available(named_op_id)
+        operand_error = _operand_rules_error(op)
+        if operand_error is not None:
+            raise operand_error
         if op.name.startswith("tile.") and gfx1250_scaled_wmma(op.name) is not None:
             self._emit_wmma_gfx1250_scaled(op)
             return
@@ -459,7 +643,7 @@ class _Lowerer:
         )
 
     def _op_arith_add(self, op: Op) -> None:
-        wrap_error = _int_add_wrap_error(op.attrs.get("wrap"), op.operands[0].type.name)
+        wrap_error = _int_add_wrap_error(op.attrs, op.operands[0].type.name)
         if wrap_error:
             raise ValueError(wrap_error)
         wrap = op.attrs.get("wrap", "nsw")
@@ -470,7 +654,7 @@ class _Lowerer:
         # maximum is undefined behaviour in C++, which clang emits as ``nsw``.
         a, b = op.operands
         width = op.result.type.name
-        unsigned = _HIP_UNSIGNED_INT_TYPE[width]
+        unsigned = _hip_unsigned_int_type(op.name, width)
         self._emit(
             f"{_type_to_hip(op.result.type)} {_name(op.result)} = "
             f"(int{width[1:]}_t)(({unsigned}){_name(a)} + ({unsigned}){_name(b)});"
@@ -495,10 +679,13 @@ class _Lowerer:
         self._binary(op, "%")
 
     def _op_arith_cmp(self, op: Op) -> None:
-        pred = op.attrs.get("pred", "lt")
         a, b = op.operands
+        refusal = _int_cmp_error(op.attrs, a.type, b.type)
+        if refusal:
+            raise refusal
+        pred = op.attrs["pred"]
         if pred == "ult":
-            unsigned = _HIP_UNSIGNED_INT_TYPE[a.type.name]
+            unsigned = _hip_unsigned_int_type(op.name, a.type.name)
             self._emit(
                 f"bool {_name(op.result)} = ({unsigned}){_name(a)} < ({unsigned}){_name(b)};"
             )
@@ -625,11 +812,7 @@ class _Lowerer:
         elem_name = op.attrs.get("elem_type", "f16")
         prefix = _vec_prefix(elem_name, "global_load_vN")
         byte_count = vec * (dtype_info(elem_name).encoded_bits // 8)
-        align = int(op.attrs.get("align", vec * 2))
-        if align <= 0 or align & (align - 1):
-            raise ValueError(
-                "global_load_vN: alignment must be a positive power of two"
-            )
+        align = claimed_align(op, vec, element_type(op.result.type))
         nontemporal = _nontemporal(op)
         if nontemporal:
             require_streaming_arch(op.name, self.arch.gfx)
@@ -658,13 +841,16 @@ class _Lowerer:
         self._emit(f"{prefix}{vec} {_name(op.result)} = *{src};")
 
     def _op_tile_smem_store_vN(self, op: Op) -> None:
+        lanes_error = _smem_store_vN_op_error(op)
+        if lanes_error:
+            raise ValueError(lanes_error)
         smem = op.operands[0]
         value = op.operands[-1]
         indices = op.operands[1:-1]
         vec = int(op.attrs["vec"])
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("smem store_vN before smem_alloc was lowered")
+            raise ValueError("smem store_vN before smem_alloc was lowered")
         idx_str = "][".join(_name(i) for i in indices)
         elem_name = op.attrs.get("elem_type", "f16")
         prefix = _vec_prefix(elem_name, "smem_store_vN")
@@ -678,15 +864,22 @@ class _Lowerer:
         indices = op.operands[1:-1]
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("smem store before smem_alloc was lowered")
+            raise ValueError("smem store before smem_alloc was lowered")
         idx_str = "][".join(_name(i) for i in indices)
-        self._emit(f"{storage}[{idx_str}] = {_name(value)};")
+        stored = _name(value)
+        if isinstance(value.type, VectorType) and value.type.count == 1:
+            # A one-lane vector (from smem_store_vN with n=1, say) is stored
+            # as its one element, as the LLVM lowering's <1 x T> store does;
+            # HIP has no implicit conversion from a vector to its element, so
+            # read lane 0.
+            stored += "[0]"
+        self._emit(f"{storage}[{idx_str}] = {stored};")
 
     def _op_tile_smem_load_v4(self, op: Op) -> None:
         smem, row, col = op.operands
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("smem load before smem_alloc was lowered")
+            raise ValueError("smem load before smem_alloc was lowered")
         nice = _name(op.result)
         self._emit(f"f16x4 {nice};")
         for i in range(4):
@@ -699,7 +892,10 @@ class _Lowerer:
         directly), so the ``op_id`` is mapped back to the concrete
         ``tile.<op_id>`` op and passed through the shared operation dispatcher.
         This keeps the HIP emission identical to the legacy ISA-named path while
-        the IRBuilder helpers route through :meth:`IRBuilder.mma`.
+        the IRBuilder helpers route through :meth:`IRBuilder.mma`. An op_id the
+        target cannot lower is refused before any handler emits, by the checks
+        the LLVM lowering applies
+        (:meth:`~rocke.core.isa.backend.ISABackend.require_mma_available`).
         """
         op_id = op.attrs["op_id"]
         from .arch.mfma_scale import (
@@ -708,10 +904,9 @@ class _Lowerer:
             MATRIX_FORMATS,
         )
 
+        backend_for(self.arch).require_mma_available(op_id)
         atom = gfx950_scaled_mfma(op_id)
         if atom is not None:
-            if self.arch.gfx != "gfx950":
-                raise NotImplementedError("scaled MFMA requires gfx950")
             error = scaled_mfma_error(op_id, op.operands, op.results)
             if error:
                 raise ValueError(error)
@@ -723,9 +918,7 @@ class _Lowerer:
             )
             return
         if op_id in TF32_MMA:
-            error = tf32_mma_target_error(op_id, self.arch)
-            if error:
-                raise ValueError(error)
+            validate_mfma(op)
             a, b, c = op.operands
             self._emit(
                 f"f32x{TF32_MMA[op_id]} {_name(op.result)} = __builtin_amdgcn_{op_id}("
@@ -743,6 +936,9 @@ class _Lowerer:
                 f"{atom.emulation.physical_op_id}) has no HIP lowering; lower it "
                 f"through the LLVM path"
             )
+        if op_id in _GFX11_INTEGER_WMMA:
+            self._emit_gfx11_integer_wmma(op, op_id)
+            return
         legacy = Op(
             name=f"tile.{op_id}",
             operands=list(op.operands),
@@ -771,6 +967,7 @@ class _Lowerer:
         return _name(value)
 
     def _op_tile_mfma_f64_16x16x4_f64(self, op: Op) -> None:
+        validate_mfma(op)
         op_id = "mfma_f64_16x16x4_f64"
         a = self._mma_operand(op, op_id, "a", F64)
         b = self._mma_operand(op, op_id, "b", F64)
@@ -780,6 +977,7 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f64_4x4x4_f64(self, op: Op) -> None:
+        validate_mfma(op)
         op_id = "mfma_f64_4x4x4_f64"
         a = self._mma_operand(op, op_id, "a", F64)
         b = self._mma_operand(op, op_id, "b", F64)
@@ -789,6 +987,7 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f32_16x16x4_f32(self, op: Op) -> None:
+        validate_mfma(op)
         op_id = "mfma_f32_16x16x4_f32"
         a = self._mma_operand(op, op_id, "a", F32)
         b = self._mma_operand(op, op_id, "b", F32)
@@ -798,6 +997,7 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f32_32x32x2_f32(self, op: Op) -> None:
+        validate_mfma(op)
         op_id = "mfma_f32_32x32x2_f32"
         a = self._mma_operand(op, op_id, "a", F32)
         b = self._mma_operand(op, op_id, "b", F32)
@@ -807,6 +1007,7 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f32_16x16x16_f16(self, op: Op) -> None:
+        validate_mfma(op)
         a, b, c = op.operands
         self._emit(
             f"f32x4 {_name(op.result)} = __builtin_amdgcn_mfma_f32_16x16x16f16("
@@ -814,20 +1015,33 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f32_16x16x32_f16(self, op: Op) -> None:
+        validate_mfma(op)
         a, b, c = op.operands
         self._emit(
             f"f32x4 {_name(op.result)} = __builtin_amdgcn_mfma_f32_16x16x32_f16("
             f"{_name(a)}, {_name(b)}, {_name(c)}, 0, 0, 0);"
         )
 
-    def _op_tile_mfma_f32_32x32x8_bf16(self, op: Op) -> None:
-        a, b, c = op.operands
+    def _emit_bf16_1k_mfma(self, op: Op, op_id: str, *, builtin: str) -> None:
+        """Lower the bf16 MFMA ``op_id`` through its ``_1k`` builtin, which
+        takes A and B as ``i16x4``: each reaches that register type through
+        :meth:`_mma_operand`."""
+        validate_mfma(op)
+        a = self._mma_operand(op, op_id, "a", VectorType(I16, 4))
+        b = self._mma_operand(op, op_id, "b", VectorType(I16, 4))
         self._emit(
-            f"f32x16 {_name(op.result)} = __builtin_amdgcn_mfma_f32_32x32x8bf16_1k("
-            f"{_name(a)}, {_name(b)}, {_name(c)}, 0, 0, 0);"
+            f"{_type_to_hip(op.result.type)} {_name(op.result)} = "
+            f"__builtin_amdgcn_{builtin}("
+            f"{a}, {b}, {_name(op.operands[2])}, 0, 0, 0);"
+        )
+
+    def _op_tile_mfma_f32_32x32x8_bf16(self, op: Op) -> None:
+        self._emit_bf16_1k_mfma(
+            op, "mfma_f32_32x32x8_bf16", builtin="mfma_f32_32x32x8bf16_1k"
         )
 
     def _op_tile_mfma_f32_32x32x8_f16(self, op: Op) -> None:
+        validate_mfma(op)
         a, b, c = op.operands
         self._emit(
             f"f32x16 {_name(op.result)} = __builtin_amdgcn_mfma_f32_32x32x8f16("
@@ -835,6 +1049,7 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f32_32x32x16_f16(self, op: Op) -> None:
+        validate_mfma(op)
         a, b, c = op.operands
         self._emit(
             f"f32x16 {_name(op.result)} = __builtin_amdgcn_mfma_f32_32x32x16_f16("
@@ -842,6 +1057,7 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f32_4x4x4_f16(self, op: Op) -> None:
+        validate_mfma(op)
         a, b, c = op.operands
         self._emit(
             f"f32x4 {_name(op.result)} = __builtin_amdgcn_mfma_f32_4x4x4f16("
@@ -849,17 +1065,15 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f32_4x4x4_bf16(self, op: Op) -> None:
-        a, b, c = op.operands
-        self._emit(
-            f"f32x4 {_name(op.result)} = __builtin_amdgcn_mfma_f32_4x4x4bf16_1k("
-            f"{_name(a)}, {_name(b)}, {_name(c)}, 0, 0, 0);"
+        self._emit_bf16_1k_mfma(
+            op, "mfma_f32_4x4x4_bf16", builtin="mfma_f32_4x4x4bf16_1k"
         )
 
     # ---- WMMA f16 (RDNA3/3.5, gfx11, wave32) ----
     #
     # The RDNA half of the neutral-MMA contract. A WMMA ``op_id`` reaches this
     # handler only through ``_op_tile_mma`` (it rebuilds ``tile.<op_id>``). The
-    # hardware-verified wave32 builtin on gfx1151 (Strix Halo) is
+    # hardware-verified wave32 builtin on gfx1151 is
     # ``__builtin_amdgcn_wmma_f32_16x16x16_f16_w32(<16 x half> a,
     # <16 x half> b, <8 x float> c) -> <8 x float>`` -- the same fragment
     # layout the LLVM WMMA path emits (A/B per-lane ``f16x16``, accumulator
@@ -871,6 +1085,9 @@ class _Lowerer:
 
     def _op_tile_wmma_f32_16x16x16_f16(self, op: Op) -> None:
         self._require_wmma_arch("wmma_f32_16x16x16_f16")
+        validate_unscaled_wmma(
+            op, F32, source_elem=F16, source_count=16, arch=self.arch
+        )
         a, b, c = op.operands
         self._emit(
             f"f32x8 {_name(op.result)} = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32("
@@ -880,6 +1097,7 @@ class _Lowerer:
     def _op_tile_wmma_gfx12_f32_16x16x16_f16(self, op: Op) -> None:
         # RDNA4 builtin: distinct ``_gfx12`` suffix, 8-wide operands.
         self._require_wmma_arch("wmma_gfx12_f32_16x16x16_f16")
+        validate_unscaled_wmma(op, F32, source_elem=F16, source_count=8, arch=self.arch)
         a, b, c = op.operands
         self._emit(
             f"f32x8 {_name(op.result)} = "
@@ -891,6 +1109,9 @@ class _Lowerer:
         # gfx1250 builtin: K=32, 16-wide f16 operands, 8-operand form:
         # (negA, A, negB, B, fmt, C, reuseA, reuseB).
         self._require_wmma_arch("wmma_gfx1250_f32_16x16x32_f16")
+        validate_unscaled_wmma(
+            op, F32, source_elem=F16, source_count=16, arch=self.arch
+        )
         a, b, c = op.operands
         self._emit(
             f"f32x8 {_name(op.result)} = "
@@ -911,16 +1132,23 @@ class _Lowerer:
     def _op_tile_wmma_gfx1250_f32_16x16x64_bf8_bf8(self, op: Op) -> None:
         self._emit_wmma_gfx1250_fp8(op, "bf8_bf8")
 
-    def _emit_wmma_gfx1250_fp8(self, op: Op, ab: str) -> None:
-        # gfx1250 K=64 FP8/BF8 builtin: A/B are passed as i32x8 (32 low-bit
-        # bytes per lane), 6-operand form (A, B, fmt, C, reuseA, reuseB).
-        op_id = f"wmma_gfx1250_f32_16x16x64_{ab}"
+    def _op_tile_wmma_gfx1250_f32_16x16x128_fp8_fp8(self, op: Op) -> None:
+        self._emit_wmma_gfx1250_fp8(op, "fp8_fp8", k=128)
+
+    def _emit_wmma_gfx1250_fp8(self, op: Op, ab: str, k: int = 64) -> None:
+        # gfx1250 K=64 / K=128 FP8/BF8 builtin: A/B are passed as i32x8 / i32x16
+        # (32 / 64 low-bit bytes per lane), 6-operand form
+        # (A, B, modC, C, reuseA, reuseB).
+        op_id = f"wmma_gfx1250_f32_16x16x{k}_{ab}"
         self._require_wmma_arch(op_id)
-        a = self._mma_operand(op, op_id, "a", VectorType(I32, 8))
-        b = self._mma_operand(op, op_id, "b", VectorType(I32, 8))
+        validate_unscaled_wmma(
+            op, F32, source_elem=I32, source_count=k // 8, arch=self.arch
+        )
+        a = self._mma_operand(op, op_id, "a", VectorType(I32, k // 8))
+        b = self._mma_operand(op, op_id, "b", VectorType(I32, k // 8))
         self._emit(
             f"f32x8 {_name(op.result)} = "
-            f"__builtin_amdgcn_wmma_f32_16x16x64_{ab}("
+            f"__builtin_amdgcn_wmma_f32_16x16x{k}_{ab}("
             f"{a}, {b}, (int16_t)0, {_name(op.operands[2])}, false, false);"
         )
 
@@ -931,6 +1159,17 @@ class _Lowerer:
         op_id = spec.op_id
         fmt0, fmt1 = spec.matrix_formats
         self._require_wmma_arch(op_id)
+        if len(op.operands) != 5 or len(op.results) != 1:
+            raise ValueError(f"{op.name} expects 5 operands and 1 result")
+        if op.operands[2].type != VectorType(F32, 8) or op.result.type != VectorType(
+            F32, 8
+        ):
+            raise ValueError("scaled WMMA requires src2 and dst to be vec<f32x8>")
+        validate_scaled_wmma_sources(
+            op,
+            (spec.atom.a_frag_len, spec.atom.b_frag_len),
+            I64 if spec.scale16 else I32,
+        )
         a, b, c, a_scale, b_scale = op.operands
         builtin = (
             "__builtin_amdgcn_wmma_scale16_f32_16x16x128_f8f6f4"
@@ -947,6 +1186,9 @@ class _Lowerer:
     def _op_tile_wmma_gfx1250_f32_16x16x32_bf16(self, op: Op) -> None:
         # Same gfx1250 K=32 ABI as the f16 form, but operands are true bf16 vectors.
         self._require_wmma_arch("wmma_gfx1250_f32_16x16x32_bf16")
+        validate_unscaled_wmma(
+            op, F32, source_elem=BF16, source_count=16, arch=self.arch
+        )
         a, b, c = op.operands
         self._emit(
             f"f32x8 {_name(op.result)} = "
@@ -955,44 +1197,49 @@ class _Lowerer:
             f"{_name(c)}, false, false);"
         )
 
-    # ---- WMMA iu8 (RDNA3/3.5, gfx11, wave32) — integer matrix engine ----
+    # ---- WMMA iu8 / iu4 (RDNA3/3.5, gfx11, wave32) -- integer matrix engine ----
     #
     # The integer twin of the f16 WMMA handler. Per-lane A/B operands are
-    # ``i32x4`` (16 int8 packed 4-per-i32) and the accumulator / result are
-    # ``i32x8``; packed bytes of the same width (``i8x16``) are passed through
-    # one ``__builtin_bit_cast`` (``_mma_operand``). The builtin's two leading
-    # bool flags select each operand's *signedness* (``true`` => signed;
-    # verified on gfx11 -- passing ``false`` makes the unit compute the
-    # *unsigned* dot product), and the trailing bool
-    # is the clamp flag (``false`` => exact i32 wrap). This mirrors the verified
-    # LLVM-IR emission in ``core/isa/backend.py`` (``_emit_wmma_int``):
-    # ``llvm.amdgcn.wmma.i32.16x16x16.iu8(i1 1, A, i1 1, B, C, i1 0)``.
+    # ``i32x4`` (iu8: 16 int8 packed 4 per i32) or ``i32x2`` (iu4: 16 int4
+    # packed 8 per i32) and the accumulator / result are ``i32x8``; packed
+    # values of the same width (``i8x16``, ``u8x16``) are passed through one
+    # ``__builtin_bit_cast`` (``_mma_operand``). The builtin's two leading bool
+    # flags select each operand's *signedness* (``true`` => signed), read from
+    # the selected catalog row (``_signedness_flags``), and the trailing bool is
+    # the clamp flag (``false`` => exact i32 wrap). The LLVM-IR lowering emits
+    # the same call from ``MATRIX_CALLS`` (``core/isa/matrix_calls.py``).
 
-    def _op_tile_wmma_i32_16x16x16_iu8(self, op: Op) -> None:
-        op_id = "wmma_i32_16x16x16_iu8"
+    def _emit_gfx11_integer_wmma(self, op: Op, op_id: str) -> None:
+        builtin, words = _GFX11_INTEGER_WMMA[op_id]
         self._require_wmma_arch(op_id)
-        a = self._mma_operand(op, op_id, "a", VectorType(I32, 4))
-        b = self._mma_operand(op, op_id, "b", VectorType(I32, 4))
+        validate_unscaled_wmma(
+            op, I32, source_elem=I32, source_count=words, arch=self.arch
+        )
+        a = self._mma_operand(op, op_id, "a", VectorType(I32, words))
+        b = self._mma_operand(op, op_id, "b", VectorType(I32, words))
+        signed_a, signed_b = self._signedness_flags(op_id)
         self._emit(
-            f"i32x8 {_name(op.result)} = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32("
-            f"true, {a}, true, {b}, {_name(op.operands[2])}, false);"
+            f"i32x8 {_name(op.result)} = {builtin}("
+            f"{signed_a}, {a}, {signed_b}, {b}, {_name(op.operands[2])}, false);"
         )
 
-    # ---- WMMA iu4 (RDNA3/3.5, gfx11, wave32) — int4 matrix engine ----
-    #
-    # The int4 sibling of the iu8 handler. Per-lane A/B operands are ``i32x2``
-    # (16 signed int4 packed 8-per-i32); accumulator / result are ``i32x8``.
-    # Same flag convention as iu8: leading bools select signed operands, the
-    # trailing bool is the (off) clamp. Mirrors the LLVM emission
-    # ``llvm.amdgcn.wmma.i32.16x16x16.iu4(i1 1, A, i1 1, B, C, i1 0)``.
+    def _op_tile_wmma_i32_16x16x16_iu8(self, op: Op) -> None:
+        self._emit_gfx11_integer_wmma(op, "wmma_i32_16x16x16_iu8")
+
     def _op_tile_wmma_i32_16x16x16_iu4(self, op: Op) -> None:
-        op_id = "wmma_i32_16x16x16_iu4"
-        self._require_wmma_arch(op_id)
-        a = self._mma_operand(op, op_id, "a", VectorType(I32, 2))
-        b = self._mma_operand(op, op_id, "b", VectorType(I32, 2))
-        self._emit(
-            f"i32x8 {_name(op.result)} = __builtin_amdgcn_wmma_i32_16x16x16_iu4_w32("
-            f"true, {a}, true, {b}, {_name(op.operands[2])}, false);"
+        self._emit_gfx11_integer_wmma(op, "wmma_i32_16x16x16_iu4")
+
+    def _signedness_flags(self, op_id: str) -> tuple[str, str]:
+        """The integer WMMA builtin's signedness bools for A and B: ``true`` for
+        a signed operand, ``false`` for an unsigned one, from the operand dtypes
+        of ``op_id``'s catalog row (the rule the LLVM lowering's
+        :class:`~rocke.core.isa.matrix_calls.Signedness` applies)."""
+        from .isa.matrix_calls import MatrixOperand, Signedness
+
+        row = self.arch.mma.by_op_id(op_id)
+        return tuple(
+            "true" if Signedness(operand).flag(row) else "false"
+            for operand in (MatrixOperand.A, MatrixOperand.B)
         )
 
     def _require_wmma_arch(self, op_id: str) -> None:
@@ -1050,21 +1297,25 @@ class _Lowerer:
         )
 
     def _op_tile_mfma_f32_16x16x32_fp8(self, op: Op) -> None:
+        validate_mfma(op)
         self._emit_fp8_mfma(
             op, out_vec=4, builtin="__builtin_amdgcn_mfma_f32_16x16x32_fp8_fp8"
         )
 
     def _op_tile_mfma_f32_16x16x32_bf8(self, op: Op) -> None:
+        validate_mfma(op)
         self._emit_fp8_mfma(
             op, out_vec=4, builtin="__builtin_amdgcn_mfma_f32_16x16x32_bf8_bf8"
         )
 
     def _op_tile_mfma_f32_32x32x16_fp8(self, op: Op) -> None:
+        validate_mfma(op)
         self._emit_fp8_mfma(
             op, out_vec=16, builtin="__builtin_amdgcn_mfma_f32_32x32x16_fp8_fp8"
         )
 
     def _op_tile_mfma_f32_32x32x16_bf8(self, op: Op) -> None:
+        validate_mfma(op)
         self._emit_fp8_mfma(
             op, out_vec=16, builtin="__builtin_amdgcn_mfma_f32_32x32x16_bf8_bf8"
         )
@@ -1117,8 +1368,17 @@ class _Lowerer:
         (smem,) = op.operands
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("smem_addr_of before smem_alloc was lowered")
+            raise ValueError("smem_addr_of before smem_alloc was lowered")
         self._emit(f"int64_t {_name(op.result)} = (int64_t)(&{storage}[0]);")
+
+    def _op_tile_global_addr_of(self, op: Op) -> None:
+        # Integer arithmetic, not &ptr[index]: a clipped TDM fill can point past
+        # the allocation, and pointer arithmetic past an object is undefined.
+        ptr, index = op.operands
+        self._emit(
+            f"int64_t {_name(op.result)} = (int64_t)(uintptr_t){_name(ptr)} "
+            f"+ (int64_t){_name(index)} * (int64_t)sizeof(*{_name(ptr)});"
+        )
 
     def _op_tile_smem_ptr_add(self, op: Op) -> None:
         base, off = op.operands
@@ -1133,6 +1393,29 @@ class _Lowerer:
             f"const char* {_name(op.result)} = "
             f"(const char*){_name(ptr)} + (int64_t){_name(off)};"
         )
+
+    def _op_tile_global_ptr_offset(self, op: Op) -> None:
+        # ptr + byte_off in integer arithmetic: C++ pointer arithmetic that
+        # leaves the allocation is undefined, and clang marks it inbounds.
+        # The result keeps the pointer's element type, so indexing it counts
+        # elements as it does on the operand. byte_off is i64 and may be
+        # negative; the uint64_t sum wraps to the same address.
+        error = _global_ptr_offset_op_error(op)
+        if error:
+            raise ValueError(error)
+        ptr, off = op.operands
+        hip_type = _type_to_hip(op.result.type)
+        self._emit(
+            f"{hip_type} {_name(op.result)} = "
+            f"({hip_type})((uintptr_t){_name(ptr)} + (uint64_t){_name(off)});"
+        )
+
+    def _op_tile_global_ptr_to_i64(self, op: Op) -> None:
+        error = _global_ptr_to_i64_op_error(op)
+        if error:
+            raise ValueError(error)
+        (ptr,) = op.operands
+        self._emit(f"int64_t {_name(op.result)} = (int64_t)(uintptr_t){_name(ptr)};")
 
     def _op_tile_buffer_load_vN_f16(self, op: Op) -> None:
         # Lowers to ``__builtin_amdgcn_raw_buffer_load_b{32,64,128}``,
@@ -1170,26 +1453,33 @@ class _Lowerer:
         )
 
     def _op_tile_buffer_load_vN(self, op: Op) -> None:
-        # Dtype-generic vectorised buffer load.
-        # Loads <dwords x i32> via __builtin_amdgcn_raw_buffer_load_b{32,64,128},
-        # then memcpy-punches to the target vector type (f16xN, bf16xN, f32xN).
+        # Dtype-generic vectorised buffer load: one raw buffer load of the
+        # result's width (_HIP_BUFFER_ACCESS), copied into the result vector.
+        nbytes = _buffer_op_bytes(op)
         rsrc, voffset, soffset = op.operands
-        dwords = int(op.attrs["dwords"])
-        elem_type = op.attrs["elem_type"]
-        n = op.result.type.count
-        # Map our IR elem name → HIP vector typedef prefix
-        _HIP_VEC = {"f16": "f16x", "bf16": "bf16x", "f32": "f32x", "i32": "i32x"}
-        hip_vec_t = f"{_HIP_VEC[elem_type]}{n}"
-        b_suffix = {1: "_b32", 2: "_b64", 4: "_b128"}[dwords]
-        raw_t = "int" if dwords == 1 else f"i32x{dwords}"
+        result_type = op.result.type
+        suffix, raw_t = _HIP_BUFFER_ACCESS[nbytes]
         tmp = f"_blraw_{_name(op.result).lstrip('%')}"
         self._emit(
-            f"{raw_t} {tmp} = __builtin_amdgcn_raw_buffer_load{b_suffix}("
+            f"{raw_t} {tmp} = __builtin_amdgcn_raw_buffer_load{suffix}("
             f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0);"
         )
         self._emit(
-            f"{hip_vec_t} {_name(op.result)}; "
-            f"__builtin_memcpy(&{_name(op.result)}, &{tmp}, {dwords * 4});"
+            f"{_type_to_hip(result_type)} {_name(op.result)}; "
+            f"__builtin_memcpy(&{_name(op.result)}, &{tmp}, {nbytes});"
+        )
+
+    def _op_tile_buffer_store_vN(self, op: Op) -> None:
+        # Dtype-generic vectorised buffer store: the value copied into one
+        # integer of its width (_HIP_BUFFER_ACCESS) and stored. The braces
+        # scope the temporary, so two stores of one value do not redeclare it.
+        nbytes = _buffer_op_bytes(op)
+        rsrc, voffset, soffset, val = op.operands
+        suffix, raw_t = _HIP_BUFFER_ACCESS[nbytes]
+        self._emit(
+            f"{{ {raw_t} _bs; __builtin_memcpy(&_bs, &{_name(val)}, {nbytes}); "
+            f"__builtin_amdgcn_raw_buffer_store{suffix}(_bs, "
+            f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0); }}"
         )
 
     def _op_tile_buffer_load(self, op: Op) -> None:
@@ -1198,6 +1488,8 @@ class _Lowerer:
         # 4-byte types (f32, i32) → __builtin_amdgcn_raw_buffer_load_b32.
         rsrc, voffset, soffset = op.operands
         elem_type = op.attrs["elem_type"]
+        if elem_type not in ("f16", "bf16", "f32", "i32"):
+            raise ValueError(f"tile.buffer_load: unsupported elem_type {elem_type!r}")
         hip_t = _hip_scalar_type(elem_type)
         tmp = f"_bl_{_name(op.result).lstrip('%')}"
         if elem_type in ("f16", "bf16"):
@@ -1421,6 +1713,25 @@ class _Lowerer:
     def _op_tile_sched_barrier(self, op: Op) -> None:
         self._emit(f"__builtin_amdgcn_sched_barrier({int(op.attrs.get('mask', 0))});")
 
+    def _op_tile_trap(self, op: Op) -> None:
+        error = _trap_op_error(op)
+        if error:
+            raise ValueError(error)
+        self._emit("__builtin_trap();")
+
+    def _op_tile_gpu_check_failed(self, op: Op) -> None:
+        """Store 1 to the kernel's GPU-check word, then return from the kernel
+        (the LLVM lowering's ``_op_tile_gpu_check_failed``)."""
+        error = _gpu_check_failed_op_error(op)
+        if error:
+            raise ValueError(error)
+        self.gpu_check_word = gpu_check_word_symbol(self.kernel.name)
+        self._emit(
+            f"__hip_atomic_store(&{self.gpu_check_word}, 1, __ATOMIC_RELAXED, "
+            "__HIP_MEMORY_SCOPE_AGENT);"
+        )
+        self._emit("return;")
+
     def _op_tile_sched_group_barrier(self, op: Op) -> None:
         m = int(op.attrs["mask"])
         c = int(op.attrs["count"])
@@ -1436,10 +1747,10 @@ class _Lowerer:
         Emits GCC-style ``asm volatile("<tmpl>" : <out> : <ins> : <clob>)``.
         rocKE templates use LLVM ``$N`` placeholders (``$0`` = output if any,
         then inputs in operand order); GCC C++ asm uses ``%N`` so we translate.
-        Constraints are the LLVM comma list (``"=v,v"``): leading ``=``/``+``
-        entries are outputs, the rest inputs. A ``"memory"`` clobber is added
-        for side-effecting asm so raw-address ds_reads order against the
-        surrounding LDS writes/barriers.
+        The supported LLVM comma list has outputs, inputs, then ``~{name}``
+        clobbers. Counts must match the IR; unsupported forms are refused.
+        A default ``"memory"`` clobber is added for side-effecting asm so
+        raw-address ds_reads order against surrounding LDS writes/barriers.
         """
         import re as _re
 
@@ -1450,24 +1761,49 @@ class _Lowerer:
                 f"got {len(op.results)} (inline_asm_multi not yet lowered)"
             )
 
-        template = _re.sub(r"\$(\d+)", r"%\1", op.attrs["template"])
-        parts = [c.strip() for c in op.attrs["constraints"].split(",") if c.strip()]
-        side = "volatile " if op.attrs.get("sideeffect", True) else ""
-        in_names = [_name(o) for o in op.operands]
-        clob = op.attrs.get(
-            "clobber", "memory" if op.attrs.get("sideeffect", True) else ""
+        sideeffect = op.attrs.get("sideeffect", True)
+        if not isinstance(sideeffect, bool):
+            raise ValueError("HIP inline asm sideeffect must be a boolean")
+        raw_template = _inline_asm_string_attr(op, "template")
+        constraints = _inline_asm_string_attr(op, "constraints")
+        if (
+            len(op.results) == 1
+            and len(op.operands) == 1
+            and raw_template == ""
+            and constraints == "=v,0"
+            and not sideeffect
+            and "clobber" in op.attrs
+        ):
+            clobber = op.attrs["clobber"]
+            if not isinstance(clobber, str) or clobber != "":
+                raise ValueError(
+                    "HIP optimization barrier clobber must be an empty string"
+                )
+
+        template = _escape_hip_asm_string(_re.sub(r"\$(\d+)", r"%\1", raw_template))
+        clob = op.attrs.get("clobber", "memory" if sideeffect else "")
+        if not isinstance(clob, str):
+            raise ValueError("HIP inline asm clobber must be a string")
+        outputs, inputs, clobbers = _parse_hip_asm_constraints(op, constraints)
+        if clob:
+            if clob not in _HIP_ASM_CLOBBERS:
+                raise _hip_asm_constraint_error(clob)
+            if clob not in clobbers:
+                clobbers.append(clob)
+        clob_str = (
+            " : " + ", ".join(f'"{name}"' for name in clobbers) if clobbers else ""
         )
-        clob_str = f' : "{clob}"' if clob else ""
+        side = "volatile " if sideeffect else ""
+        ins = ", ".join(
+            f'"{constraint}"({_name(op.operands[index])})'
+            for index, constraint in enumerate(inputs)
+        )
         if op.results:
-            out_c = parts[0]
-            in_cs = parts[1:]
             res = op.results[0]
             self._emit(f"{_type_to_hip(res.type)} {_name(res)};")
-            outs = f'"{out_c}"({_name(res)})'
-            ins = ", ".join(f'"{c}"({n})' for c, n in zip(in_cs, in_names))
+            outs = f'"{outputs[0]}"({_name(res)})'
             self._emit(f'asm {side}("{template}" : {outs} : {ins}{clob_str});')
         else:
-            ins = ", ".join(f'"{c}"({n})' for c, n in zip(parts, in_names))
             inner = (" " + ins) if ins else ""
             self._emit(f'asm {side}("{template}" : :{inner}{clob_str});')
 
@@ -1583,8 +1919,11 @@ class _Lowerer:
         )
 
     def _op_arith_fcmp(self, op: Op) -> None:
-        pred = op.attrs["pred"]
         a, b = op.operands
+        refusal = _fcmp_error(op.attrs, a.type, b.type)
+        if refusal:
+            raise refusal
+        pred = op.attrs["pred"]
         # IEEE ordered predicates: ``a OP b`` evaluates to true only when
         # neither operand is NaN AND the relation holds. Ordered comparisons
         # ``< <= > >= == !=`` in C++ on float types return false when either
@@ -1650,6 +1989,15 @@ class _Lowerer:
         # ``__exp2f`` is HIP's device runtime exp2 entry point; for fp16/bf16
         # we promote to f32 first.
         self._math1(op, "exp2f")
+
+    def _op_math_ldexp(self, op: Op) -> None:
+        error = _ldexp_op_error(op)
+        if error:
+            raise ValueError(error)
+        value, exponent = op.operands
+        self._emit(
+            f"float {_name(op.result)} = __builtin_ldexpf({_name(value)}, {_name(exponent)});"
+        )
 
     def _op_math_log2(self, op: Op) -> None:
         # ``log2f`` is HIP's device runtime base-2 log entry point; for
@@ -1799,7 +2147,7 @@ class _Lowerer:
         :func:`_type_to_hip` (``f32x4``) — the historical
         ``vec<f32x4>`` spelling was not a real C++ type and broke
         ``hipcc --genco`` on the attention kernels that consume this
-        cvt (HIP_LOWERINGS_REPORT.md §4a).
+        cvt.
         """
         (v,) = op.operands
         nice = _name(op.result)
@@ -1953,9 +2301,14 @@ class _Lowerer:
     # -------------------- arith: bitwise / int helpers --------------------
 
     def _op_arith_not(self, op: Op) -> None:
-        # ``arith.not`` is bitwise-NOT. For i1 inputs this is logical-not.
+        # ``arith.not`` is bitwise-NOT, which on an i1 is logical NOT. An i1 is
+        # a C++ ``bool``, where ``~`` promotes to int (``~true`` is -2, still
+        # true), so an i1 takes ``!``.
         (v,) = op.operands
-        self._emit(f"{_type_to_hip(op.result.type)} {_name(op.result)} = ~{_name(v)};")
+        negate = "!" if op.result.type == I1 else "~"
+        self._emit(
+            f"{_type_to_hip(op.result.type)} {_name(op.result)} = {negate}{_name(v)};"
+        )
 
     def _op_arith_xor(self, op: Op) -> None:
         self._binary(op, "^")
@@ -1964,12 +2317,16 @@ class _Lowerer:
         self._binary(op, "<<")
 
     def _op_arith_lshr(self, op: Op) -> None:
-        """``a >> b`` with the unsigned-shift cast pair so HIP doesn't
-        emit a signed arithmetic shift.
+        """A logical shift in the operand's own width, as LLVM's ``lshr``:
+        ``a`` is read through the unsigned type of its width, so a negative
+        i8 or i16 shifts in no sign bits and an i64 keeps its high word.
         """
         a, b = op.operands
+        unsigned = _hip_unsigned_int_type(op.name, op.result.type.name)
+        result_type = _type_to_hip(op.result.type)
         self._emit(
-            f"int {_name(op.result)} = (int)((unsigned)({_name(a)}) >> {_name(b)});"
+            f"{result_type} {_name(op.result)} = "
+            f"({result_type})(({unsigned}){_name(a)} >> {_name(b)});"
         )
 
     def _op_arith_umul_hi_i32(self, op: Op) -> None:
@@ -2060,36 +2417,6 @@ class _Lowerer:
             f"{_name(ptr)} + {_name(idx)}, {_name(val)});"
         )
 
-    def _op_tile_mfma_scale_f32_16x16x128_f8f6f4(self, op: Op) -> None:
-        """HIP debug shim for P15 MX MFMA scaled.
-
-        Hipcc 20 does not expose a builtin for the scaled MX MFMA;
-        emit an inline-asm stub that documents the shape so kernel
-        authors can read the HIP source to sanity-check the data
-        flow. Production runs go through the LLVM path which has
-        the real intrinsic.
-        """
-        a, b, c, a_scale, b_scale = op.operands
-        self._emit(
-            f"f32x4 {_name(op.result)} = {_name(c)};  // P15 MX MFMA stub:"
-            f" scale_a={_name(a_scale)} scale_b={_name(b_scale)}"
-            f" mantissa_a={_name(a)} mantissa_b={_name(b)}"
-        )
-
-    def _op_tile_mfma_f32_16x16x128_fp4(self, op: Op) -> None:
-        a, b, c = op.operands
-        self._emit(
-            f"f32x4 {_name(op.result)} = {_name(c)};  // P52 fp4 MFMA stub: "
-            f"a={_name(a)} b={_name(b)}"
-        )
-
-    def _op_tile_mfma_f32_16x16x96_fp6(self, op: Op) -> None:
-        a, b, c = op.operands
-        self._emit(
-            f"f32x4 {_name(op.result)} = {_name(c)};  // P52 fp6 MFMA stub: "
-            f"a={_name(a)} b={_name(b)}"
-        )
-
     def _op_tile_register_p_from_qk_c(self, op: Op) -> None:
         """HIP debug shim for the P13 register permutation."""
         (qk_c,) = op.operands
@@ -2112,7 +2439,7 @@ class _Lowerer:
         smem, values = op.operands
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("smem_store_distributed before smem_alloc was lowered")
+            raise ValueError("smem_store_distributed before smem_alloc was lowered")
         from ..core.ir import VectorType
 
         n = values.type.count if isinstance(values.type, VectorType) else 1
@@ -2125,7 +2452,7 @@ class _Lowerer:
         + the rank-N linear index; ``atomicAdd`` selects the
         ``ds_add_u32`` / ``ds_pk_add_f32`` instruction at codegen.
 
-        HIP_LOWERINGS_REPORT.md §4b: the historical implementation
+        The historical implementation
         passed ``_name(smem)`` (the SSA name like ``lds_hist6``)
         rather than the actual ``__shared__`` array
         (``lds_hist6_storage`` from ``smem.op.attrs["_storage"]``);
@@ -2141,7 +2468,7 @@ class _Lowerer:
         cpp_t = _type_to_hip(val.type)
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("lds_atomic_add before smem_alloc was lowered")
+            raise ValueError("lds_atomic_add before smem_alloc was lowered")
         idx_expr = "][".join(_name(i) for i in indices)
         self._emit(
             f"{cpp_t} {_name(op.result)} = atomicAdd(&{storage}[{idx_expr}], "
@@ -2158,11 +2485,7 @@ class _Lowerer:
         elem_name = op.attrs.get("elem_type", "f16")
         prefix = _vec_prefix(elem_name, "global_store_vN")
         byte_count = n * (dtype_info(elem_name).encoded_bits // 8)
-        align = int(op.attrs.get("align", byte_count))
-        if align <= 0 or align & (align - 1):
-            raise ValueError(
-                "global_store_vN: alignment must be a positive power of two"
-            )
+        align = claimed_align(op, n, element_type(val.type))
         nontemporal = _nontemporal(op)
         if nontemporal:
             require_streaming_arch(op.name, self.arch.gfx)
@@ -2200,7 +2523,7 @@ class _Lowerer:
         prefix = _vec_prefix(elem_name, "smem_load_vN")
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("smem load_vN before smem_alloc was lowered")
+            raise ValueError("smem load_vN before smem_alloc was lowered")
         idx_str = "][".join(_name(i) for i in indices)
         byte_count = n * (dtype_info(elem_name).encoded_bits // 8)
         if byte_count & (byte_count - 1):
@@ -2220,13 +2543,16 @@ class _Lowerer:
         # so we always emit the ``f32xN`` vector store (the prologue
         # provides ``f32x1``). For n>1 the reinterpret-cast lets the
         # backend coalesce into ``ds_write_b{64,128}``.
+        refusal = _smem_store_vN_f32_op_error(op)
+        if refusal:
+            raise refusal
         smem = op.operands[0]
         value = op.operands[-1]
         indices = op.operands[1:-1]
         n = int(op.attrs["vec"])
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("smem store_vN_f32 before smem_alloc was lowered")
+            raise ValueError("smem store_vN_f32 before smem_alloc was lowered")
         idx_str = "][".join(_name(i) for i in indices)
         self._emit(
             f"*reinterpret_cast<f32x{n}*>(&{storage}[{idx_str}]) = {_name(value)};"
@@ -2238,7 +2564,7 @@ class _Lowerer:
         n = int(op.attrs["vec"])
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("smem load_vN_f32 before smem_alloc was lowered")
+            raise ValueError("smem load_vN_f32 before smem_alloc was lowered")
         idx_str = "][".join(_name(i) for i in indices)
         self._emit(
             f"f32x{n} {_name(op.result)} = "
@@ -2255,9 +2581,10 @@ class _Lowerer:
         # ``raw_buffer_load/store`` family takes as its first argument.
         # Using the opaque type keeps the bitcast pun out of the user code.
         #
-        # Signature on ROCm 7 amdclang:
+        # Signature on ROCm 7.1 amdclang:
         # ``__builtin_amdgcn_make_buffer_rsrc(void*, short stride,
-        # int num_records, int flags)``
+        # int num_records, int flags)``; later clang takes a 64-bit
+        # ``num_records``: ``int64_t`` in LLVM 22 and 23, ``uint64_t`` after.
         #
         # The flags word is the rsrc DWORD3. Its format / out-of-bounds
         # encoding is ISA-specific (the gfx9 value makes every raw buffer
@@ -2267,6 +2594,20 @@ class _Lowerer:
         # the right word, out-of-range byte offsets return 0 on load and are
         # dropped on store; without it the compiler can lower buffer loads to
         # unbounded single-dword loads with no bounds check.
+        #
+        # ``num_records`` is cast to ``(int)``, which either signature accepts;
+        # the cast would truncate an i64 byte count, so anything but i32 is
+        # refused.
+        # The C++ engine refuses with the same text. A constant-space ``ptr``
+        # is kept: the HIP signature declares every pointer parameter the same
+        # way whatever its ``addr_space``, and the builtin takes a ``void*``.
+        nb_ty = op.operands[1].type.name
+        if nb_ty != "i32":
+            raise ValueError(
+                f"buffer_rsrc num_bytes must be i32 in the HIP lowering, got "
+                f"{nb_ty}; the HIP lowering casts num_records to (int), so a wider "
+                "byte count would be truncated; pass it as i32"
+            )
         ptr, num_bytes = op.operands
         word3 = backend_for(self.arch).buffer_rsrc_word3
         self._emit(
@@ -2278,23 +2619,28 @@ class _Lowerer:
         )
 
     def _op_tile_async_buffer_load_lds(self, op: Op) -> None:
-        # Typed-LDS variant: the second operand is a ``smem<...>`` value.
-        # Materialise an LDS pointer from the ``__shared__`` storage and
-        # hand it to the same intrinsic as the addr variant.
+        # The second operand is a ``smem<...>`` value, whose LDS pointer is
+        # its ``__shared__`` storage, or an i64 LDS address (from
+        # ``smem_addr_of`` / ``smem_ptr_add``, as the LLVM lowering also
+        # accepts), cast to a pointer as the addr variant does.
         rsrc, lds_val, voff, soff = op.operands
         dwords = int(op.attrs["dwords"])
         aux = int(op.attrs.get("aux", 0))
         size_bytes = dwords * 4
-        storage = lds_val.op.attrs.get("_storage") if lds_val.op else None
-        if storage is None:
-            raise RuntimeError("async_buffer_load_lds before smem_alloc was lowered")
+        if lds_val.type == I64:
+            lds_ptr = f"({_name(lds_val)})"
+        else:
+            storage = lds_val.op.attrs.get("_storage") if lds_val.op else None
+            if storage is None:
+                raise ValueError("async_buffer_load_lds before smem_alloc was lowered")
+            lds_ptr = f"&{storage}[0]"
         # Same builtin-vs-intrinsic distinction as the addr variant above:
         # call the LLVM intrinsic via the prologue's ``_llvm_amdgcn_*``
         # shim so size=12 / size=16 don't trip clang's builtin validator.
         self._emit(
             f"_llvm_amdgcn_raw_ptr_buffer_load_lds("
             f"{_name(rsrc)}, "
-            f"(__attribute__((address_space(3))) void*)&{storage}[0], "
+            f"(__attribute__((address_space(3))) void*){lds_ptr}, "
             f"{size_bytes}, {_name(voff)}, {_name(soff)}, 0, {aux});"
         )
 
@@ -2459,7 +2805,7 @@ class _Lowerer:
         indices = op.operands[1:]
         storage = smem.op.attrs.get("_storage")
         if storage is None:
-            raise RuntimeError("ds_read_tr16_b64 before smem_alloc was lowered")
+            raise ValueError("ds_read_tr16_b64 before smem_alloc was lowered")
         idx_str = "][".join(_name(i) for i in indices)
         elem = op.attrs.get("elem_type", "f16")
         vec_prefix = {"f16": "f16x", "bf16": "bf16x"}.get(elem, "f16x")
@@ -2476,14 +2822,13 @@ class _Lowerer:
         self._emit(f"{vec_prefix}4 {nice}; __builtin_memcpy(&{nice}, &{raw_tmp}, 8);")
 
     def _op_tile_mfma_f32_16x16x16_bf16(self, op: Op) -> None:
-        a, b, c = op.operands
-        self._emit(
-            f"f32x4 {_name(op.result)} = __builtin_amdgcn_mfma_f32_16x16x16bf16_1k("
-            f"{_name(a)}, {_name(b)}, {_name(c)}, 0, 0, 0);"
+        self._emit_bf16_1k_mfma(
+            op, "mfma_f32_16x16x16_bf16", builtin="mfma_f32_16x16x16bf16_1k"
         )
 
     def _op_tile_mfma_f32_16x16x32_bf16(self, op: Op) -> None:
         # gfx950 K-packed bf16 atom.
+        validate_mfma(op)
         a, b, c = op.operands
         self._emit(
             f"f32x4 {_name(op.result)} = __builtin_amdgcn_mfma_f32_16x16x32_bf16("
@@ -2492,6 +2837,7 @@ class _Lowerer:
 
     def _op_tile_mfma_f32_32x32x16_bf16(self, op: Op) -> None:
         # gfx950 long-prefill atom used by CK Tile/Triton.
+        validate_mfma(op)
         a, b, c = op.operands
         self._emit(
             f"f32x16 {_name(op.result)} = __builtin_amdgcn_mfma_f32_32x32x16_bf16("
@@ -2614,14 +2960,23 @@ class _Lowerer:
             self._emit(f"{nice}[{i}] = {_name(a)}[{i}] << {_name(bb)}[{i}];")
 
     def _op_vector_lshr(self, op: Op) -> None:
+        # A logical shift in the element's own width, as LLVM's lshr: each lane
+        # is read through the unsigned type of that width, so no sign bit is
+        # shifted in and no bit above the element is dropped.
         a, bb = op.operands
         n = op.result.type.count if isinstance(op.result.type, VectorType) else 1
         res_t = _type_to_hip(op.result.type)
+        elem = (
+            op.result.type.elem
+            if isinstance(op.result.type, VectorType)
+            else op.result.type
+        )
+        unsigned = _hip_unsigned_int_type(op.name, elem.name)
         nice = _name(op.result)
         self._emit(f"{res_t} {nice};")
         for i in range(n):
             self._emit(
-                f"{nice}[{i}] = ((uint32_t){_name(a)}[{i}]) >> {_name(bb)}[{i}];"
+                f"{nice}[{i}] = (({unsigned}){_name(a)}[{i}]) >> {_name(bb)}[{i}];"
             )
 
     def _op_vector_smax(self, op: Op) -> None:
@@ -2650,6 +3005,9 @@ class _Lowerer:
 
     def _op_vector_cmp(self, op: Op) -> None:
         a, bb = op.operands
+        refusal = _vector_cmp_error(op.attrs, a.type, bb.type)
+        if refusal:
+            raise refusal
         pred = op.attrs.get("pred", "lt")
         cmap = {"lt": "<", "le": "<=", "gt": ">", "ge": ">=", "eq": "==", "ne": "!="}
         n = op.result.type.count if isinstance(op.result.type, VectorType) else 1
@@ -2725,6 +3083,9 @@ class _Lowerer:
     # -------------------- control flow --------------------
 
     def _op_scf_for(self, op: Op) -> None:
+        refusal = _scf_for_error(op)
+        if refusal is not None:
+            raise refusal
         num_iter = op.attrs.get("num_iter_args", 0)
         lower = op.operands[0]
         upper = op.operands[1]
@@ -2768,23 +3129,20 @@ class _Lowerer:
 
     def _op_scf_yield(self, op: Op) -> None:
         # Map each yielded value to the corresponding iter_arg variable.
-        # We find the enclosing scf.for by walking up the lowering's region
-        # stack; here we just rely on positional order in the for op's
-        # iter_args attr captured at parent time. To make this robust, the
-        # builder records iter_args; the lowering matches them positionally.
-        # In practice we assume scf.yield is the last op in the for body.
+        # The lowering matches the yielded values to the for op's iter_args
+        # attr positionally; _scf_for_error has checked that this yield ends
+        # the loop body and gives one value per iter_args entry.
         parent_for = _find_enclosing_for(self.kernel.body, op)
         if parent_for is None:
-            raise RuntimeError("scf.yield without enclosing scf.for")
+            raise ValueError(_ORPHAN_YIELD_ERROR)
         meta = parent_for.attrs.get("iter_args", [])
-        if len(op.operands) != len(meta):
-            raise RuntimeError(
-                f"scf.yield: {len(op.operands)} values vs {len(meta)} iter_args"
-            )
         for m, v in zip(meta, op.operands):
             self._emit(f"{m['name'][1:]} = {_name(v)};")
 
     def _op_scf_if(self, op: Op) -> None:
+        error = _scf_if_error(op)
+        if error is not None:
+            raise ValueError(error)
         (cond,) = op.operands
         self._emit(f"if({_name(cond)}) {{")
         self._push_indent()
@@ -2792,12 +3150,39 @@ class _Lowerer:
         self._pop_indent()
         self._emit("}")
 
+    def _op_scf_if_else(self, op: Op) -> None:
+        # The results are variables declared before the ``if``; the
+        # ``scf.yield`` that ends each branch assigns them.
+        # First: the rule checks the condition and branch counts read below.
+        then_yield, else_yield = _if_else_yields(op)
+        (cond,) = op.operands
+        for result in op.results:
+            self._emit(f"{_type_to_hip(result.type)} {_name(result)};")
+        self._emit(f"if({_name(cond)}) {{")
+        self._lower_if_else_branch(op, op.regions[0], then_yield)
+        self._emit("} else {")
+        self._lower_if_else_branch(op, op.regions[1], else_yield)
+        self._emit("}")
+
+    def _lower_if_else_branch(self, op: Op, region: Region, yld: Optional[Op]) -> None:
+        """Lower one branch of the scf.if_else ``op``; its closing ``yld``
+        (None when ``op`` has no results) becomes assignments to the results."""
+        self._push_indent()
+        if yld is None:
+            self.lower_region(region)
+        else:
+            for body_op in region.ops[:-1]:
+                self.lower_op(body_op)
+            for result, value in zip(op.results, yld.operands):
+                self._emit(f"{_name(result)} = {_name(value)};")
+        self._pop_indent()
+
 
 def _find_enclosing_for(region: Region, target: Op) -> Optional[Op]:
     for op in region.ops:
         if op.name == "scf.for":
             for r in op.regions:
-                if target in r.ops:
+                if any(body_op is target for body_op in r.ops):
                     return op
                 found = _find_enclosing_for(r, target)
                 if found is not None:
@@ -2913,6 +3298,8 @@ def lower_kernel_to_hip(
     if include_prologue:
         parts.append(HIP_PROLOGUE)
     parts.extend(_extra_vector_declarations(kernel))
+    if lowerer.gpu_check_word is not None:
+        parts.append(f"__device__ int {lowerer.gpu_check_word};")
     parts.append(head)
     if smem_block:
         parts.append(smem_block)

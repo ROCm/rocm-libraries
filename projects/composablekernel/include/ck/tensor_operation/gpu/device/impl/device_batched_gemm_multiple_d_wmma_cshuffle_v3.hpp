@@ -38,15 +38,9 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, MinimumOccupancy)
                                               // argument through implicit conversion to base class!
         const ComputePtrOffsetOfStridedBatch compute_ptr_offset_of_batch)
 {
-#if(defined(__gfx11__) || defined(__gfx12__))
-#if defined(__gfx11__)
-    // gfx11 does not support *_atomic_pk_add_f16/bf16 instructions
-    using EDataType = remove_cvref_t<remove_pointer_t<decltype(karg.p_e_grid)>>;
-    if constexpr(!(EGlobalMemoryDataOperation == InMemoryDataOperationEnum::AtomicAdd &&
-                   (std::is_same_v<EDataType, ck::half_t> ||
-                    std::is_same_v<EDataType, ck::bhalf_t>)))
+#if(defined(__gfx11__) || defined(__gfx12__) || defined(__gfx117__))
+    if constexpr(GridwiseGemm::template IsValidInstanceDevice<EGlobalMemoryDataOperation>())
     {
-#endif
         // The normal approach to batching would be to increase the grid size by just stretching out
         // the grid Z dimension (which is the outermost dimension), but this depends on lower level
         // functions not directly using the Z dimension for other calculations. As it turns out, k
@@ -88,9 +82,7 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, MinimumOccupancy)
 
         GridwiseGemm::template Run<HasMainKBlockLoop, EGlobalMemoryDataOperation, TailNum>(
             p_shared, splitk_batch_offset, karg, epilogue_args);
-#if defined(__gfx11__)
     }
-#endif
 #else
     ignore = karg;
     ignore = compute_ptr_offset_of_batch;
@@ -317,7 +309,7 @@ struct DeviceBatchedGemmMultiD_Wmma_CShuffleV3
     {
         ActiveWorkgroupsPerCU()
         {
-            if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported())
+            if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported() && !ck::is_gfx117_supported())
             {
                 return;
             }
@@ -561,7 +553,7 @@ struct DeviceBatchedGemmMultiD_Wmma_CShuffleV3
 
     static bool IsSupportedArgument(const Argument& arg)
     {
-        if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported())
+        if(!ck::is_gfx11_supported() && !ck::is_gfx12_supported() && !ck::is_gfx117_supported())
         {
             if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
             {
@@ -573,13 +565,13 @@ struct DeviceBatchedGemmMultiD_Wmma_CShuffleV3
         if constexpr(std::is_same_v<EDataType, ck::half_t> ||
                      std::is_same_v<EDataType, ck::bhalf_t>)
         {
-            if(arg.KBatch > 1 && ck::is_gfx11_supported())
+            if(arg.KBatch > 1 && (ck::is_gfx11_supported() || ck::is_gfx117_supported()))
             {
                 if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
                 {
                     std::cout << "Unsupported splitK on gfx11." << std::endl;
                 }
-                // gfx11 does not support *_atomic_pk_add_f16/bf16 instructions
+                // gfx11/gfx117 do not support *_atomic_pk_add_f16/bf16 instructions
                 return false;
             }
         }
@@ -587,7 +579,7 @@ struct DeviceBatchedGemmMultiD_Wmma_CShuffleV3
         if constexpr(std::is_same_v<ComputeTypeA, f8_t> || std::is_same_v<ComputeTypeA, bf8_t> ||
                      std::is_same_v<ComputeTypeB, f8_t> || std::is_same_v<ComputeTypeB, bf8_t>)
         {
-            if(ck::is_gfx11_supported())
+            if(ck::is_gfx11_supported() || ck::is_gfx117_supported())
             {
                 if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
                 {

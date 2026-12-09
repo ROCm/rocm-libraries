@@ -1533,8 +1533,8 @@ static void host_csrmv_general(rocsparse_operation  trans,
             int             dev;
             hipDeviceProp_t prop;
 
-            std::ignore = hipGetDevice(&dev);
-            std::ignore = hipGetDeviceProperties(&prop, dev);
+            CHECK_HIP_THROW_ERROR(hipGetDevice(&dev));
+            CHECK_HIP_THROW_ERROR(hipGetDeviceProperties(&prop, dev));
 
             int WF_SIZE;
             J   nnz_per_row = (M == 0) ? 0 : (nnz / M);
@@ -1681,8 +1681,8 @@ static void host_csrmv_symmetric(rocsparse_operation  trans,
         int             dev;
         hipDeviceProp_t prop;
 
-        std::ignore = hipGetDevice(&dev);
-        std::ignore = hipGetDeviceProperties(&prop, dev);
+        CHECK_HIP_THROW_ERROR(hipGetDevice(&dev));
+        CHECK_HIP_THROW_ERROR(hipGetDeviceProperties(&prop, dev));
 
         int WF_SIZE;
         J   nnz_per_row = (M == 0) ? 0 : (nnz / M);
@@ -1972,8 +1972,8 @@ static void host_csr_lsolve(J                    M,
     int             dev;
     hipDeviceProp_t prop;
 
-    std::ignore = hipGetDevice(&dev);
-    std::ignore = hipGetDeviceProperties(&prop, dev);
+    CHECK_HIP_THROW_ERROR(hipGetDevice(&dev));
+    CHECK_HIP_THROW_ERROR(hipGetDeviceProperties(&prop, dev));
 
     std::vector<T> temp(prop.warpSize);
 
@@ -2082,8 +2082,8 @@ static void host_csr_usolve(J                    M,
     int             dev;
     hipDeviceProp_t prop;
 
-    std::ignore = hipGetDevice(&dev);
-    std::ignore = hipGetDeviceProperties(&prop, dev);
+    CHECK_HIP_THROW_ERROR(hipGetDevice(&dev));
+    CHECK_HIP_THROW_ERROR(hipGetDeviceProperties(&prop, dev));
 
     std::vector<T> temp(prop.warpSize);
 
@@ -2705,7 +2705,7 @@ void host_hybmv(rocsparse_operation  trans,
                 rocsparse_int        M,
                 rocsparse_int        N,
                 T                    alpha,
-                rocsparse_int        ell_nnz,
+                int64_t              ell_nnz,
                 const rocsparse_int* ell_col_ind,
                 const T*             ell_val,
                 rocsparse_int        ell_width,
@@ -2787,10 +2787,13 @@ void host_bsrmm(rocsparse_handle     handle,
         return;
     }
 
-    if(transB != rocsparse_operation_none && transB != rocsparse_operation_transpose)
+    if(transB != rocsparse_operation_none && transB != rocsparse_operation_transpose
+       && transB != rocsparse_operation_conjugate_transpose)
     {
         return;
     }
+
+    const bool conj_B = (transB == rocsparse_operation_conjugate_transpose);
 
     J M = Mb * block_dim;
 
@@ -2833,7 +2836,7 @@ void host_bsrmm(rocsparse_handle     handle,
                     }
 
                     sum = std::fma(static_cast<T>(bsr_val_A[idx_A]),
-                                   static_cast<T>(dense_B[idx_B]),
+                                   static_cast<T>(conj_val(dense_B[idx_B], conj_B)),
                                    static_cast<T>(sum));
                 }
             }
@@ -3957,7 +3960,8 @@ void host_csrsm(J                    M,
         std::vector<T> y(M, 0);
         for(size_t i = 0; i < x.size(); i++)
         {
-            x[i] = B[i];
+            x[i]
+                = (transB == rocsparse_operation_conjugate_transpose) ? rocsparse_conj(B[i]) : B[i];
         }
 
         for(J i = 0; i < M; i++)
@@ -6602,7 +6606,7 @@ void host_csric0(rocsparse_int                     M,
                 if(nnz_entries[col_k] != 0)
                 {
                     rocsparse_int idx = nnz_entries[col_k];
-                    local_sum = std::fma(csr_val[k], rocsparse_conj(csr_val[idx]), local_sum);
+                    local_sum = std::fma(csr_val[idx], rocsparse_conj(csr_val[k]), local_sum);
                 }
             }
 
@@ -7610,12 +7614,15 @@ void host_gpsv_interleaved_batch_qr(rocsparse_int m,
                - dw[batch_stride * (m - 3) + j] * x[batch_stride * (m - 1) + j])
               / d[batch_stride * (m - 3) + j];
 
-        x[batch_stride * (m - 4) + j]
-            = (x[batch_stride * (m - 4) + j]
-               - du[batch_stride * (m - 4) + j] * x[batch_stride * (m - 3) + j]
-               - dw[batch_stride * (m - 4) + j] * x[batch_stride * (m - 2) + j]
-               - r3[batch_count * (m - 4) + j] * x[batch_stride * (m - 1) + j])
-              / d[batch_stride * (m - 4) + j];
+        if(m >= 4)
+        {
+            x[batch_stride * (m - 4) + j]
+                = (x[batch_stride * (m - 4) + j]
+                   - du[batch_stride * (m - 4) + j] * x[batch_stride * (m - 3) + j]
+                   - dw[batch_stride * (m - 4) + j] * x[batch_stride * (m - 2) + j]
+                   - r3[batch_count * (m - 4) + j] * x[batch_stride * (m - 1) + j])
+                  / d[batch_stride * (m - 4) + j];
+        }
     }
 
     for(rocsparse_int i = m - 5; i >= 0; i--)
@@ -8952,16 +8959,13 @@ void host_csr_to_ell(J                     M,
     size_t required_memory  = sizeof(J) * ell_nnz + sizeof(T) * ell_nnz;
     size_t total_memory     = 0;
     size_t available_memory = 0;
-    std::ignore             = hipMemGetInfo(&available_memory, &total_memory);
+    CHECK_HIP_THROW_ERROR(hipMemGetInfo(&available_memory, &total_memory));
 
     if(required_memory > available_memory)
     {
-        std::cerr << "Error: Insufficient memory available for conversion from CSR to ELL format. "
-                     "Required: "
-                  << required_memory << " available: " << available_memory << std::endl
-                  << "Skipping matrix. (File: " << __FILE__ << " Line: " << __LINE__ << ")"
-                  << std::endl;
-        exit(1);
+        std::cerr << "Error: insufficient device memory for the CSR to ELL conversion. Required: "
+                  << required_memory << " available: " << available_memory << std::endl;
+        throw rocsparse_status_memory_error;
     }
 
     ell_col_ind.resize(ell_nnz);
@@ -9093,7 +9097,7 @@ void host_csr_to_hyb(rocsparse_int                     M,
                      std::vector<rocsparse_int>&       ell_col_ind,
                      std::vector<T>&                   ell_val,
                      rocsparse_int&                    ell_width,
-                     rocsparse_int&                    ell_nnz,
+                     int64_t&                          ell_nnz,
                      std::vector<rocsparse_int>&       coo_row_ind,
                      std::vector<rocsparse_int>&       coo_col_ind,
                      std::vector<T>&                   coo_val,
@@ -9141,8 +9145,9 @@ void host_csr_to_hyb(rocsparse_int                     M,
         }
     }
 
-    // ELL nnz
-    ell_nnz = ell_width * M;
+    // ELL nnz. The product must be formed in 64-bit: ell_width * M exceeds
+    // the range of rocsparse_int well before either factor does.
+    ell_nnz = static_cast<int64_t>(ell_width) * M;
 
     // Allocate memory for HYB matrix
     if(ell_nnz > 0)
@@ -9171,7 +9176,7 @@ void host_csr_to_hyb(rocsparse_int                     M,
         {
             if(p < ell_width)
             {
-                rocsparse_int idx = p++ * M + i;
+                int64_t idx = static_cast<int64_t>(p++) * M + i;
 
                 ell_col_ind[idx] = csr_col_ind[j];
                 ell_val[idx]     = csr_val[j];
@@ -9186,7 +9191,7 @@ void host_csr_to_hyb(rocsparse_int                     M,
 
         for(rocsparse_int j = row_nnz; j < ell_width; ++j)
         {
-            rocsparse_int idx = p++ * M + i;
+            int64_t idx = static_cast<int64_t>(p++) * M + i;
 
             ell_col_ind[idx] = -1;
             ell_val[idx]     = static_cast<T>(0);
@@ -9438,7 +9443,7 @@ void host_ell_to_csr(rocsparse_int                     M,
     {
         for(rocsparse_int p = 0; p < ell_width; ++p)
         {
-            rocsparse_int idx = p * M + i;
+            int64_t       idx = static_cast<int64_t>(p) * M + i;
             rocsparse_int col = ell_col_ind[idx] - ell_base;
 
             if(col >= 0 && col < N)
@@ -9474,7 +9479,7 @@ void host_ell_to_csr(rocsparse_int                     M,
 
         for(rocsparse_int p = 0; p < ell_width; ++p)
         {
-            rocsparse_int idx = p * M + i;
+            int64_t       idx = static_cast<int64_t>(p) * M + i;
             rocsparse_int col = ell_col_ind[idx] - ell_base;
 
             if(col >= 0 && col < N)
@@ -9562,7 +9567,9 @@ void host_bsrpad_value(rocsparse_int m,
             // then we pad.
             for(rocsparse_int i = start_local_index; i < block_dim; ++i)
             {
-                bsr_val[(end - 1) * block_dim * block_dim + i * block_dim + i] = value;
+                bsr_val[static_cast<int64_t>(end - 1) * block_dim * block_dim
+                        + static_cast<int64_t>(i) * block_dim + i]
+                    = value;
             }
         }
         else
@@ -9575,7 +9582,9 @@ void host_bsrpad_value(rocsparse_int m,
                     // then we pad.
                     for(int i = start_local_index; i < block_dim; ++i)
                     {
-                        bsr_val[index * block_dim * block_dim + i * block_dim + i] = value;
+                        bsr_val[static_cast<int64_t>(index) * block_dim * block_dim
+                                + static_cast<int64_t>(i) * block_dim + i]
+                            = value;
                     }
 
                     break;
@@ -9709,7 +9718,7 @@ template struct rocsparse_host<rocsparse_double_complex,
                                    rocsparse_int        M,                                        \
                                    rocsparse_int        N,                                        \
                                    TYPE                 alpha,                                    \
-                                   rocsparse_int        ell_nnz,                                  \
+                                   int64_t              ell_nnz,                                  \
                                    const rocsparse_int* ell_col_ind,                              \
                                    const TYPE*          ell_val,                                  \
                                    rocsparse_int        ell_width,                                \
@@ -10034,7 +10043,7 @@ template struct rocsparse_host<rocsparse_double_complex,
                                         std::vector<rocsparse_int>&       ell_col_ind,            \
                                         std::vector<TYPE>&                ell_val,                \
                                         rocsparse_int&                    ell_width,              \
-                                        rocsparse_int&                    ell_nnz,                \
+                                        int64_t&                          ell_nnz,                \
                                         std::vector<rocsparse_int>&       coo_row_ind,            \
                                         std::vector<rocsparse_int>&       coo_col_ind,            \
                                         std::vector<TYPE>&                coo_val,                \

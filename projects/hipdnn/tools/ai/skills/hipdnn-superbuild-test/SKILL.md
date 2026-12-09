@@ -34,6 +34,17 @@ Infer options from the user request:
      executable under it.
    - `<installed-ctest-root>`: the CTest root of an *installed* tree, which for this
      provider is `<install-prefix>/bin/hip_kernel_provider`, not the prefix itself.
+   - `<build-ctest-root>`: `<build-dir>/dnn-providers/hip-kernel-provider/src`, the
+     build-tree registration of the categorized engine-pinned suites, with absolute paths.
+     List one engine's with `ctest --test-dir <build-ctest-root> -N -L <engine-label>`,
+     where the label is the engine ID with every character outside `[A-Za-z0-9_.-]` mapped
+     to `_` (for example `hipkernel_Gfx950AttentionDense`). The provider's
+     `install_CTestTestfile.cmake` (or `CTestTestfile.cmake.install`) in the build tree is
+     install-only: CTest does not read it there. The per-arch census shard runs in either
+     tree, at
+     `<build-dir>/lib/hipdnn_plugins/engines/test_arch_content/hip-kernel-provider/census/<arch>`
+     in the build tree (`<build-dir>/bin/...` on Windows) and the same relative path under
+     the install prefix.
    - `<PY>`: for the corpus-sweep command below, the Python interpreter the active
      workspace or repository instructions mandate, otherwise the active venv's
      `python`. Resolve it once and substitute the full path.
@@ -56,7 +67,7 @@ Infer options from the user request:
    ```bash
    python3 <scripts>/discover_test_targets.py --build-dir <build-dir> --component <component> --scope <scope>
    ```
-   The helper prints `<component>:<target>` lines. It also handles the hip-kernel-provider path-qualified target naming. With `--scope external-integration` (or `all`) it emits **one `<component>:<target>` line and one `<component>:command:<cmdline>` line for each registered external suite**. A provider can register several suites. For example, hip-kernel-provider registers one suite for each engine: `hip-kernel-provider-external-integration-check` for `HIP_MLOPS_ENGINE` and `hip-kernel-provider-asm-sdpa-external-integration-check` for `ASM_SDPA_ENGINE`. Do not assume a single line. Each command is the resolved cross-provider `hipdnn_integration_tests` invocation (with `--test-article`/`--test-engine`/`--test-config`) read from the generated `CTestTestfile.cmake`, with any baked-in `--gtest_filter` removed so that you can supply your own. The `--test-engine` value shows which suite a line belongs to.
+   The helper prints `<component>:<target>` lines. It also handles the hip-kernel-provider path-qualified target naming. With `--scope external-integration` (or `all`) it emits **one `<component>:<target>` line and one `<component>:command:<cmdline>` line for each registered external suite**. A provider can register several suites. For example, hip-kernel-provider registers one suite for each engine: `hip-kernel-provider-mlops-layernorm-fwd-external-integration-check` for `hipkernel:LayernormFwd` (one per HIP MLOps operation) and `hip-kernel-provider-asm-sdpa-external-integration-check` for `ASM_SDPA_ENGINE`. Do not assume a single line. Each command is the resolved cross-provider `hipdnn_integration_tests` invocation (with `--test-article`/`--test-engine`/`--test-config`) read from the generated `CTestTestfile.cmake`, with any baked-in `--gtest_filter` removed so that you can supply your own. The `--test-engine` value shows which suite a line belongs to.
    If the helper reports that Ninja target discovery failed, treat that as an invalid or stale build directory and stop with the helper's diagnostic. If discovery succeeds but no targets match, report that the requested component or scope is not present in the existing superbuild.
 
    For an ingestor engine the discovery component is **`hip-kernel`**, not
@@ -116,7 +127,7 @@ Infer options from the user request:
 | `hipdnn` | `hipdnn_backend_tests`, `hipdnn_frontend_tests`, `hipdnn_data_sdk_tests`, `hipdnn_flatbuffers_sdk_tests`, `hipdnn_plugin_sdk_tests`, `hipdnn_test_sdk_tests` | `hipdnn_public_backend_tests`, `hipdnn_public_frontend_tests`, `hipdnn_backend_logging_shutdown_tests` | — |
 | `miopen` | `miopen_plugin_tests` | `miopen_plugin_integration_tests` | `miopen-provider-external-integration-check` (`hipdnn_integration_tests` + `miopen_plugin`, engine `MIOPEN_ENGINE`) |
 | `hipblaslt` | `hipblaslt_plugin_tests` | `hipblaslt_plugin_integration_tests` | `hipblaslt-provider-external-integration-check` (`hipdnn_integration_tests` + `hipblaslt_plugin`, engine `HIPBLASLT_ENGINE`) |
-| `hip-kernel` | `hip_kernel_provider_tests` | `hip_kernel_provider_integration_tests` | `hip-kernel-provider-external-integration-check` when present |
+| `hip-kernel` | `hip_kernel_provider_tests` | `hip_kernel_provider_integration_tests` | one `hip-kernel-provider-<engine stem>-external-integration-check` per engine (`-mlops-<operation>-`, `-asm-sdpa-`, ...) |
 | `integration-tests` | `hipdnn_integration_tests_unit_tests` | `hipdnn_integration_tests`, `hipdnn_gpu_ref_tests` | — |
 
 The exact article/engine/config for the external suite is resolved at build time. Use

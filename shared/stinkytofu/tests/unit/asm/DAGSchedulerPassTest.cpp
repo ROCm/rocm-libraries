@@ -28,15 +28,19 @@
 #include <iostream>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "TestHelpers.hpp"
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/analysis/asm/Layer2BarrierOverlapAnalysis.hpp"
 #include "stinkytofu/core/PassManager.hpp"
+#include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/support/Casting.hpp"
+#include "stinkytofu/transforms/asm/BuildDefUseChain.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
+#include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyMergeBarrierPass.hpp"
 #include "transforms/asm/dag/RegionDAG.hpp"
@@ -182,6 +186,91 @@ class DAGSchedulerPassTest : public ::testing::Test {
         pfc.dagFeatures.dsSpread = dsSpread;
         ctx.setPassFeatureConfig(pfc);
         pass->run(*func, ctx, am);
+    }
+
+    // Queue model on: the depth is the WMMA's own hardware metadata, and it only applies
+    // when the cover is positive.
+    void runPassWithWmmaQueue(int coverCycles) {
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.wmmaQueueCoverCycles = coverCycles;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+    }
+
+    // The WMMA issue queue's depth is hardware metadata (5 for v_wmma_scale*, 8 otherwise).
+    int hardwareWmmaQueueDepth() const {
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr || !isMatrixInstruction(*inst)) continue;
+            const int depth = inst->getHwInstDesc()->wmmaQueueDepth;
+            if (depth > 0) return depth;
+        }
+        return 1;
+    }
+
+    struct LoopHeadBarriers {
+        StinkyInstruction* headSignal = nullptr;
+        StinkyInstruction* headWait = nullptr;
+        StinkyInstruction* laterSignal = nullptr;
+        StinkyInstruction* laterWait = nullptr;
+    };
+
+    // Independent WMMAs, a before-only all-wave pair, ds_loads consuming its LDS token, then
+    // a later pair carrying that same token. This is the A -> ds_load -> B token chain.
+    LoopHeadBarriers buildLoopHeadBarrierCase() {
+        LoopHeadBarriers out;
+        for (int i = 0; i < 12; ++i)
+            createWmmaScaleF8(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+        std::tie(out.headSignal, out.headWait) = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        for (int i = 0; i < 4; ++i)
+            createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/0);
+        for (int i = 0; i < 4; ++i)
+            createWmmaScaleF8(/*destStart=*/500 + i * 16, /*src0Start=*/100 + i * 8);
+        std::tie(out.laterSignal, out.laterWait) =
+            createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/180, /*addrReg=*/820, /*ldsToken=*/1);
+        createWmmaScaleF8(/*destStart=*/700, /*src0Start=*/180);
+        return out;
+    }
+
+    // The first pair is after-only because its matching ds_load precedes it. The second pair is
+    // before-only, but is in the middle of the loop region and must not use the loop-head rule.
+    LoopHeadBarriers buildMidLoopBarrierCase() {
+        LoopHeadBarriers out;
+        for (int i = 0; i < 12; ++i)
+            createWmmaScaleF8(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+        createMovableDsLoad(/*destReg=*/100, /*addrReg=*/800, /*ldsToken=*/9);
+        createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+        // More than one queue depth of them, so the estimator's own placement for the pair
+        // below is distinguishable from the head threshold the pair must not take.
+        for (int i = 0; i < 12; ++i)
+            createWmmaScaleF8(/*destStart=*/500 + i * 16, /*src0Start=*/3400 + i * 16);
+        std::tie(out.headSignal, out.headWait) = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        for (int i = 0; i < 4; ++i)
+            createMovableDsLoad(/*destReg=*/200 + i * 8, /*addrReg=*/820 + i, /*ldsToken=*/0);
+        for (int i = 0; i < 4; ++i)
+            createWmmaScaleF8(/*destStart=*/700 + i * 16, /*src0Start=*/200 + i * 8);
+        return out;
+    }
+
+    // Make bb the header of a reachable single-BB loop. This is the shape the scheduler's
+    // LoopAnalysis uses to attach a Loop* to the ready queue.
+    void makeCurrentBlockLoopHeader() {
+        bb->addSuccessor(bb);
+    }
+
+    static int wmmaCountBefore(const BasicBlock& block, const StinkyInstruction* target) {
+        int count = 0;
+        for (const IRBase& ir : block) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == target) return count;
+            if (isMatrixInstruction(*inst)) ++count;
+        }
+        return -1;
     }
 
     // Run with the tensor_load_to_lds credit-pool throttle enabled.
@@ -419,6 +508,48 @@ class DAGSchedulerPassTest : public ::testing::Test {
         return {signal, wait};
     }
 
+    GirFrameAnalysis::Result syntheticGirFrames() const {
+        GirFrameAnalysis::Result frames;
+        frames.contract.loaded = true;
+        for (BasicBlock& block : *func) {
+            size_t instructionIndex = 0;
+            for (IRBase& ir : block) {
+                auto* inst = dyn_cast<StinkyInstruction>(&ir);
+                if (!inst) continue;
+                const auto* action = inst->getModifier<GirActionData>();
+                if (!action) {
+                    ++instructionIndex;
+                    continue;
+                }
+                frames.actionInstructions[action->actionId].push_back(inst);
+                auto [actionSpec, fresh] = frames.contract.actions.try_emplace(
+                    action->actionId,
+                    GirActionSpec{action->actionId, action->anchorAction, action->kind, {}});
+                if (fresh) {
+                    for (const GirAccessData& access : action->accesses) {
+                        const size_t accessIndex = frames.contract.accesses.size();
+                        actionSpec->second.accesses.push_back(accessIndex);
+                        frames.contract.accesses.push_back(GirAccessSpec{
+                            action->actionId, access.isWrite, access.genId, access.ring,
+                            access.gdelta, access.absolute, access.crossAgent, access.operand});
+                        frames.occurrences.push_back(
+                            {inst, instructionIndex, accessIndex, GirFrame{}, access.operand});
+                    }
+                }
+                ++instructionIndex;
+            }
+        }
+        return frames;
+    }
+
+    void addGirFrameEdges(dag::RegionDAG& regionDag, const GirFrameHazardAnalysis::Result& hazards,
+                          const GirPlanFenceCoverage& coverage) const {
+        const GirFrameAnalysis::Result frames = syntheticGirFrames();
+        const GirFenceWindowConstraints constraints =
+            buildGirFenceWindowConstraints(frames, hazards, coverage);
+        dag::addGirFrameHazardEdges(regionDag, hazards, coverage, constraints);
+    }
+
     // `s_cmp_eq_u32 s<srcSgpr>, 0` with its implicit SCC dest attached (the
     // scheduler test path does not run StinkyBuildImplicitDependencyPass).
     StinkyInstruction* createSCmpWritingScc(BasicBlock* targetBB, int srcSgpr) {
@@ -461,6 +592,33 @@ class DAGSchedulerPassTest : public ::testing::Test {
         inst->addSrcReg(StinkyRegister(0));
         inst->addSrcReg(StinkyRegister::getSCCRegister());
         return inst;
+    }
+
+    struct TwoSccChains {
+        StinkyInstruction* pinnedDef = nullptr;
+        StinkyInstruction* pinnedReader = nullptr;
+        StinkyInstruction* secondDef = nullptr;
+        StinkyInstruction* secondReader = nullptr;
+    };
+
+    // Two SCC chains back to back across a barrier. Chain 1's reader overwrites s40, which the
+    // barrier's tensor_load reads, so it reaches the barrier by that anti-dependency and the
+    // rule pins chain 1 after the wait. Chain 2 is the next SCC writer, so the SCC
+    // anti-dependency on chain 1's reader carries it below the barrier as well.
+    TwoSccChains buildPinPropagatingSccChains(BasicBlock* body) {
+        TwoSccChains out;
+        createWmmaF32_16x16x16_bf16_in(body, /*destStart=*/200, /*src0Start=*/204);
+        for (int i = 0; i < 6; i++)
+            createMovableDsLoad(/*destReg=*/i * 4, /*addrReg=*/300 + i, /*ldsToken=*/i + 10);
+
+        createMovableWorkgroupBarrier(body, /*ldsToken=*/1);
+        createMovableTensorLoad(body, /*s0=*/40, /*s1=*/48, /*ldsToken=*/1);
+
+        out.pinnedDef = createSSubWritingSgprAndScc(body, /*sgpr=*/90);
+        out.pinnedReader = createSCselectReadingScc(body, /*destSgpr=*/40, /*srcSgpr=*/92);
+        out.secondDef = createSCmpWritingScc(body, /*srcSgpr=*/91);
+        out.secondReader = createSCselectReadingScc(body, /*destSgpr=*/93, /*srcSgpr=*/90);
+        return out;
     }
 
     // The invariant the cluster-barrier SCC rule enforces: no workgroup barrier
@@ -783,19 +941,73 @@ TEST_F(DAGSchedulerPassTest, Layer2DoesNotPublishWhenPerWmmaBudgetsSeparateWindo
     EXPECT_EQ(waits, 2);
 }
 
-// A non-overlapping pair stays on one threshold and issues together.
-TEST_F(DAGSchedulerPassTest, NonOverlappingBarrierPairStaysTogether) {
+// A loop-carried A -> ds_load -> B token chain promotes A at wmmaQueueDepth.
+TEST_F(DAGSchedulerPassTest, LoopCarriedWorkgroupBarrierUsesWmmaQueueDepth) {
+    makeCurrentBlockLoopHeader();
+    const LoopHeadBarriers ir = buildLoopHeadBarrierCase();
+    const int kDepth = hardwareWmmaQueueDepth();
+    ASSERT_GT(kDepth, 1);
+
+    runPassWithWmmaQueue(/*coverCycles=*/32);
+
+    EXPECT_EQ(wmmaCountBefore(*bb, ir.headSignal), kDepth) << scheduleOrder(*bb);
+    EXPECT_EQ(positionOf(*bb, ir.headWait), positionOf(*bb, ir.headSignal) + 1)
+        << scheduleOrder(*bb);
+    EXPECT_GT(wmmaCountBefore(*bb, ir.laterSignal), kDepth) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, ir.headSignal), positionOf(*bb, ir.laterSignal))
+        << scheduleOrder(*bb);
+}
+
+// Same token chain with the queue model off (cover 0 => depth 1) keeps its later estimator
+// placement rather than using the queue-depth rule.
+TEST_F(DAGSchedulerPassTest, LoopCarriedWorkgroupBarrierStaysWithEstimatorWithoutWmmaQueue) {
+    makeCurrentBlockLoopHeader();
+    const LoopHeadBarriers ir = buildLoopHeadBarrierCase();
+
+    runPassWithUnrollGemm();
+
+    EXPECT_GT(wmmaCountBefore(*bb, ir.headSignal), 4) << scheduleOrder(*bb);
+    EXPECT_EQ(positionOf(*bb, ir.headWait), positionOf(*bb, ir.headSignal) + 1)
+        << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, ir.headSignal), positionOf(*bb, ir.laterSignal))
+        << scheduleOrder(*bb);
+}
+
+TEST_F(DAGSchedulerPassTest, BeforeOnlyBarrierWithoutLaterTokenPairDoesNotUseHeadThreshold) {
+    makeCurrentBlockLoopHeader();
+    const LoopHeadBarriers ir = buildMidLoopBarrierCase();
+    const int kDepth = hardwareWmmaQueueDepth();
+    ASSERT_GT(kDepth, 1);
+
+    runPassWithWmmaQueue(/*coverCycles=*/32);
+
+    EXPECT_GT(wmmaCountBefore(*bb, ir.headSignal), kDepth) << scheduleOrder(*bb);
+    EXPECT_EQ(positionOf(*bb, ir.headWait), positionOf(*bb, ir.headSignal) + 1)
+        << scheduleOrder(*bb);
+}
+
+// Non-overlapping after/before groups still keep the after token's next
+// tensor_load between them when the after threshold is earlier. The load
+// defines that token, so it is not a register user of the barrier. The before
+// barrier starts ahead of the load, so only the hard edges can move it behind
+// the load. Unrelated ds_loads shrink each claim window to one WMMA, so the
+// pair is not a Layer 2 merge candidate.
+TEST_F(DAGSchedulerPassTest, NonOverlappingBarrierPairKeepsTensorLoadBetweenGroups) {
     bb->addSuccessor(bb);
 
     createMovableDsLoad(/*destReg=*/0, /*addrReg=*/200, /*ldsToken=*/0);
     createWmmaF32_16x16x16_bf16(/*destStart=*/100, /*src0Start=*/0);
     for (int i = 0; i < 22; ++i)
         createWmmaF32_16x16x16_bf16(/*destStart=*/400 + i * 16, /*src0Start=*/64 + i * 16);
-    auto [afterSignal, afterWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
-    createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/0);
     auto [beforeSignal, beforeWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    auto [afterSignal, afterWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+    StinkyInstruction* tensorLoad =
+        createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/0);
     createMovableDsLoad(/*destReg=*/500, /*addrReg=*/204, /*ldsToken=*/1);
     createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+    // 24 ds_loads over 24 WMMAs: one window per ds_load, so the after claim
+    // (window + drain) ends before the before group starts.
+    createUnrelatedDsLoads(22);
 
     runPassWithUnrollGemm();
 
@@ -816,6 +1028,515 @@ TEST_F(DAGSchedulerPassTest, NonOverlappingBarrierPairStaysTogether) {
     EXPECT_EQ(wmmasBetween(afterSignal, afterWait), 0) << scheduleOrder(*bb);
     EXPECT_EQ(positionOf(*bb, beforeWait), positionOf(*bb, beforeSignal) + 1) << scheduleOrder(*bb);
     EXPECT_EQ(wmmasBetween(beforeSignal, beforeWait), 0) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, afterWait), positionOf(*bb, tensorLoad)) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, tensorLoad), positionOf(*bb, beforeSignal)) << scheduleOrder(*bb);
+
+    const auto* overlaps = am.getCachedResult<Layer2BarrierOverlapAnalysis>();
+    ASSERT_NE(overlaps, nullptr);
+    EXPECT_FALSE(overlaps->contains(afterSignal, beforeSignal)) << scheduleOrder(*bb);
+}
+
+// The latest matching ds_load does not overlap any WMMA, so lastOverlap is 0.
+// An earlier ds_load on the same token overwrites a VGPR read by WMMA 12, so
+// that WMMA is its register-DAG parent. The parent index plus the Step 4 drain
+// budget is larger than the overlap threshold, and the barrier
+// stays behind the WMMAs that follow that parent. A second barrier whose ds_load
+// has no WMMA parent keeps the smaller threshold and issues earlier.
+TEST_F(DAGSchedulerPassTest, BarrierAfterUsesParentWmmaWhenItExceedsDrainThreshold) {
+    bb->addSuccessor(bb);
+
+    createMovableDsLoad(/*destReg=*/400, /*addrReg=*/800, /*ldsToken=*/7);
+    auto [earlySignal, earlyWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/7);
+    (void)earlyWait;
+
+    for (int i = 0; i < 12; ++i) {
+        const int src = (i == 11) ? 0 : 3000 + i * 16;
+        createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16, /*src0Start=*/src);
+    }
+    createMovableDsLoad(/*destReg=*/0, /*addrReg=*/810, /*ldsToken=*/3);
+    StinkyInstruction* afterParentWmma =
+        createWmmaF32_16x16x16_bf16(/*destStart=*/1400, /*src0Start=*/4000);
+    for (int i = 0; i < 3; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/1420 + i * 16, /*src0Start=*/4020 + i * 16);
+    createMovableDsLoad(/*destReg=*/64, /*addrReg=*/820, /*ldsToken=*/3);
+    auto [lateSignal, lateWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/3);
+    (void)lateWait;
+    createUnrelatedDsLoads(20);
+
+    runPassWithUnrollGemm(/*dsSpread=*/false);
+
+    EXPECT_LT(positionOf(*bb, earlySignal), positionOf(*bb, afterParentWmma)) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, afterParentWmma), positionOf(*bb, lateSignal)) << scheduleOrder(*bb);
+}
+
+// The matching ds_load's address is a v_add of WMMA 12's dest, so that WMMA is an
+// ancestor and the ds_load's direct parent is the v_add. One matching ds_load among
+// 22 ds_loads and 22 WMMAs needs one window, so the overlap after is 1 + 56/8 + 1
+// = 9. The ancestor index plus that same budget is 12 + 8 = 20, and the barrier
+// keeps 20. DsSpread is off, so the drain is the instruction latency. The trailing
+// compare keeps the loop tail from being a WMMA.
+TEST_F(DAGSchedulerPassTest, BarrierAfterUsesAncestorWmmaThroughValu) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* producerWmma = nullptr;
+    const int producerDest = 1100 + 11 * 16;
+    for (int i = 0; i < 12; ++i) {
+        StinkyInstruction* wmma = createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16,
+                                                              /*src0Start=*/3000 + i * 16);
+        if (i == 11) producerWmma = wmma;
+    }
+    createVAddInBlock(bb, arch, /*destReg=*/200, /*src0Reg=*/producerDest,
+                      /*src1Reg=*/producerDest);
+    StinkyInstruction* preBarrierDs =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/200, /*ldsToken=*/3);
+    for (int i = 0; i < 10; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/4000 + i * 16, /*src0Start=*/5000 + i * 16);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/3);
+    (void)wait;
+    createUnrelatedDsLoads(21);
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    runPassWithUnrollGemm(/*dsSpread=*/false);
+
+    int wmmasBeforeBarrier = 0;
+    for (const IRBase& ir : *bb) {
+        const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        if (inst == signal) break;
+        if (isMatrixInstruction(*inst)) ++wmmasBeforeBarrier;
+    }
+
+    ASSERT_NE(producerWmma, nullptr);
+    EXPECT_LT(positionOf(*bb, producerWmma), positionOf(*bb, preBarrierDs)) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, preBarrierDs), positionOf(*bb, signal)) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmasBeforeBarrier, 20) << scheduleOrder(*bb);
+}
+
+// One stage barrier with ds_loads on both sides is in both threshold maps.
+// The pre-barrier ds_load overwrites a VGPR read by WMMA 16, so the after
+// threshold is that parent plus the single-load drain budget
+// (16 + 56/8 + 1 = 24). The post-barrier ds_load pulls the before threshold
+// below that (the issue window is subtracted from the region), and averaging
+// the two promotes the barrier at 19. One of the twelve competing WMMAs
+// issues before the ds_load, so a threshold of 24 leaves seven WMMAs between
+// the load and the barrier (7 * 8 cycles covers the 56-cycle return). The
+// average leaves two. DsSpread is off so the drain is the instruction
+// latency. The trailing compare keeps the loop tail from being a WMMA, which
+// would otherwise defer the first WMMA and hide the gap.
+TEST_F(DAGSchedulerPassTest, BothSidedBarrierKeepsTheAfterThresholdAsAFloor) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* parentWmma = nullptr;
+    for (int i = 0; i < 16; ++i) {
+        const int src = (i == 15) ? 0 : 3000 + i * 16;
+        StinkyInstruction* wmma =
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16, /*src0Start=*/src);
+        if (i == 15) parentWmma = wmma;
+    }
+    StinkyInstruction* preBarrierDs =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/810, /*ldsToken=*/3);
+    for (int i = 0; i < 12; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/2000 + i * 16, /*src0Start=*/4000 + i * 16);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/3);
+    (void)wait;
+    StinkyInstruction* postBarrierDs =
+        createMovableDsLoad(/*destReg=*/500, /*addrReg=*/820, /*ldsToken=*/3);
+    createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    runPassWithUnrollGemm(/*dsSpread=*/false);
+
+    auto wmmasBetween = [&](const StinkyInstruction* from, const StinkyInstruction* to) {
+        int count = 0;
+        bool started = false;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == to) return started ? count : -1;
+            if (started && isMatrixInstruction(*inst)) ++count;
+            if (inst == from) started = true;
+        }
+        return -1;
+    };
+
+    ASSERT_NE(parentWmma, nullptr);
+    EXPECT_LT(positionOf(*bb, parentWmma), positionOf(*bb, preBarrierDs)) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, signal), positionOf(*bb, postBarrierDs)) << scheduleOrder(*bb);
+    EXPECT_GE(wmmasBetween(preBarrierDs, signal), 7) << scheduleOrder(*bb);
+}
+
+// The overlap after can sit later than the parent-WMMA drain. WMMA 10 reads
+// the VGPR the pre-barrier ds_load overwrites, so depThreshold is 10 + 56/8 + 1
+// = 18. One matching ds_load over 35 WMMAs and 2 ds_loads needs 18 windows, so
+// the overlap after is 18 + 8 = 26. The post-barrier ds_load's before threshold
+// is 4, and (26 + 4) / 2 = 15, which is under the parent drain. The barrier
+// keeps 18: later than the average, earlier than the overlap after. The
+// trailing compare keeps head balance off. The WMMAs after the consumer are
+// the work that would fill a later overlap placement.
+TEST_F(DAGSchedulerPassTest, BothSidedBarrierStopsAtTheParentDependencyNotTheOverlapAfter) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* parentWmma = nullptr;
+    for (int i = 0; i < 10; ++i) {
+        const int src = (i == 9) ? 0 : 3000 + i * 16;
+        StinkyInstruction* wmma =
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16, /*src0Start=*/src);
+        if (i == 9) parentWmma = wmma;
+    }
+    StinkyInstruction* preBarrierDs =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/810, /*ldsToken=*/3);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/3);
+    (void)wait;
+    StinkyInstruction* postBarrierDs =
+        createMovableDsLoad(/*destReg=*/500, /*addrReg=*/820, /*ldsToken=*/3);
+    createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+    for (int i = 0; i < 24; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/5000 + i * 16, /*src0Start=*/6000 + i * 16);
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    runPassWithUnrollGemm(/*dsSpread=*/false);
+
+    int wmmasBeforeBarrier = 0;
+    for (const IRBase& ir : *bb) {
+        const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        if (inst == signal) break;
+        if (isMatrixInstruction(*inst)) ++wmmasBeforeBarrier;
+    }
+
+    ASSERT_NE(parentWmma, nullptr);
+    EXPECT_LT(positionOf(*bb, parentWmma), positionOf(*bb, preBarrierDs)) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, signal), positionOf(*bb, postBarrierDs)) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmasBeforeBarrier, 18) << scheduleOrder(*bb);
+}
+
+// Exclusive after/before windows overlap, so the full parent drain does not
+// fit. Gap placement may pull the after threshold down to maxParentWmmaIdx + 1,
+// and the 9-window separation (1 slack + ceil(64/8) tensor-load gap) that does
+// not fit in front of that index is supplied by pushing before later.
+//
+// 33 WMMAs, 16 ds_loads, dsSpread off. The 16th WMMA reads the token-0 ds dest,
+// so the overlap floor is 17. depThreshold would be 16 + 56/8 + 1 = 24, and one
+// token-0 ds_load needs only 3 issue windows. Eight token-1 ds_loads put the
+// before window across the after window, and demandFits selects gap. before is
+// pushed to min(33, 17 + 9) = 26.
+TEST_F(DAGSchedulerPassTest, OverlapGapStopsAfterAtParentWmmaAndPushesBefore) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* parentWmma = nullptr;
+    for (int i = 0; i < 16; ++i) {
+        const int src = (i == 15) ? 0 : 3000 + i * 16;
+        StinkyInstruction* wmma =
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16, /*src0Start=*/src);
+        if (i == 15) parentWmma = wmma;
+    }
+    StinkyInstruction* preBarrierDs =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/810, /*ldsToken=*/0);
+    createUnrelatedDsLoads(7);
+    auto [afterSignal, afterWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+    auto [beforeSignal, beforeWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    (void)afterWait;
+    (void)beforeWait;
+    createMovableDsLoad(/*destReg=*/500, /*addrReg=*/820, /*ldsToken=*/1);
+    for (int i = 1; i < 8; ++i)
+        createMovableDsLoad(/*destReg=*/8000 + i * 4, /*addrReg=*/830 + i, /*ldsToken=*/1);
+    createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+    for (int i = 0; i < 16; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/4000 + i * 16, /*src0Start=*/5000 + i * 16);
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    runPassWithUnrollGemm(/*dsSpread=*/false);
+
+    auto wmmasBefore = [&](const StinkyInstruction* target) {
+        int count = 0;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == target) break;
+            if (isMatrixInstruction(*inst)) ++count;
+        }
+        return count;
+    };
+
+    ASSERT_NE(parentWmma, nullptr);
+    EXPECT_LT(positionOf(*bb, parentWmma), positionOf(*bb, preBarrierDs)) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, afterSignal), positionOf(*bb, beforeSignal)) << scheduleOrder(*bb);
+    EXPECT_GE(wmmasBefore(afterSignal), 17) << scheduleOrder(*bb);
+    EXPECT_LT(wmmasBefore(afterSignal), 24) << scheduleOrder(*bb);
+    EXPECT_GE(wmmasBefore(beforeSignal), 26) << scheduleOrder(*bb);
+    EXPECT_LT(wmmasBefore(beforeSignal), 33) << scheduleOrder(*bb);
+}
+
+// Two after groups share a window, so the front-overlap push carries the later one (token 2)
+// past the before group's threshold (token 1). The windows that are claimed then overlap, and
+// the pair has to reconcile: reading the estimator end instead of the threshold that places the
+// group hides the push, leaves the pair unresolved, and the before barrier is scheduled behind
+// the pushed after barrier with its own ds_loads crushed into what is left of the region.
+TEST_F(DAGSchedulerPassTest, PushedAfterThresholdStillOverlapsBeforeGroup) {
+    bb->addSuccessor(bb);
+
+    for (int i = 0; i < 12; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+    for (int i = 0; i < 4; ++i)
+        createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/0);
+    auto [afterSignalA, afterWaitA] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+    (void)afterWaitA;
+    for (int i = 0; i < 10; ++i)
+        createMovableDsLoad(/*destReg=*/200 + i * 8, /*addrReg=*/840 + i, /*ldsToken=*/2);
+    auto [afterSignalB, afterWaitB] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    (void)afterWaitB;
+    auto [beforeSignal, beforeWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    (void)beforeWait;
+    for (int i = 0; i < 6; ++i)
+        createMovableDsLoad(/*destReg=*/300 + i * 8, /*addrReg=*/880 + i, /*ldsToken=*/1);
+    for (int i = 0; i < 12; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/5000 + i * 16, /*src0Start=*/6000 + i * 16);
+    createWmmaF32_16x16x16_bf16(/*destStart=*/700, /*src0Start=*/300);
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    runPassWithUnrollGemm(/*dsSpread=*/false);
+
+    auto wmmasBefore = [&](const StinkyInstruction* target) {
+        int count = 0;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == target) break;
+            if (isMatrixInstruction(*inst)) ++count;
+        }
+        return count;
+    };
+
+    // Both pairs reconcile, so both after groups are gap-placed in front of the before group.
+    // On the estimator end the first pair reads overlap=0 and keeps its pushed threshold, which
+    // is the before group's own: 17 for both, and the ds_loads behind the before barrier lose
+    // the windows the threshold reserved for them.
+    const auto* overlaps = am.getCachedResult<Layer2BarrierOverlapAnalysis>();
+    ASSERT_NE(overlaps, nullptr);
+    EXPECT_TRUE(overlaps->contains(afterSignalA, beforeSignal));
+    EXPECT_LT(wmmasBefore(afterSignalA), wmmasBefore(beforeSignal)) << scheduleOrder(*bb);
+    EXPECT_LT(wmmasBefore(afterSignalB), wmmasBefore(beforeSignal)) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmasBefore(beforeSignal), 17) << scheduleOrder(*bb);
+}
+
+// The overlap step separates two after groups' ds_load windows. A tensor_load is not in those
+// windows but waits behind its barrier, so pushing that barrier carries the load with it. The
+// group that gates one keeps its own threshold; the group that does not is still pushed.
+TEST_F(DAGSchedulerPassTest, OverlapPushSkipsAnAfterGroupGatingATensorLoad) {
+    bb->addSuccessor(bb);
+
+    for (int i = 0; i < 30; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+    for (int i = 0; i < 4; ++i)
+        createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/0);
+    auto [afterSignalA, afterWaitA] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+    (void)afterWaitA;
+    StinkyInstruction* tensorLoad =
+        createMovableTensorLoad(bb, /*src0Reg=*/40, /*src1Reg=*/44, /*ldsToken=*/0);
+    for (int i = 0; i < 10; ++i)
+        createMovableDsLoad(/*destReg=*/200 + i * 8, /*addrReg=*/840 + i, /*ldsToken=*/2);
+    auto [afterSignalB, afterWaitB] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    (void)afterWaitB;
+    auto [beforeSignal, beforeWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    (void)beforeSignal;
+    (void)beforeWait;
+    for (int i = 0; i < 6; ++i)
+        createMovableDsLoad(/*destReg=*/300 + i * 8, /*addrReg=*/880 + i, /*ldsToken=*/1);
+    for (int i = 0; i < 30; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/5000 + i * 16, /*src0Start=*/6000 + i * 16);
+    createWmmaF32_16x16x16_bf16(/*destStart=*/700, /*src0Start=*/300);
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    runPassWithUnrollGemm(/*dsSpread=*/false);
+
+    auto wmmasBefore = [&](const StinkyInstruction* target) {
+        int count = 0;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == target) break;
+            if (isMatrixInstruction(*inst)) ++count;
+        }
+        return count;
+    };
+    // Group A claims [8, 21) and group B [9, 40), so the step pushes A to 8 + 13 + 12 = 33.
+    // A gates the tensor_load, so it keeps 21 and the load issues behind it there; B gates none
+    // and is still pushed past A's end.
+    EXPECT_EQ(wmmasBefore(afterSignalA), 21) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmasBefore(tensorLoad), 22) << scheduleOrder(*bb);
+    EXPECT_GT(wmmasBefore(afterSignalB), wmmasBefore(afterSignalA)) << scheduleOrder(*bb);
+}
+
+// A lead walks a prefetch back from its OWN tensor_load. With one load per movement the loads sit
+// at different windows, so a long enough lead carries the group onto another movement's load --
+// two memory issues a window apart. The pin is pushed clear of the loads it does not belong to.
+TEST_F(DAGSchedulerPassTest, PrefetchLeadKeepsClearOfAnotherMovementsTensorLoad) {
+    bb->addSuccessor(bb);
+
+    for (int i = 0; i < 30; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+    for (int i = 0; i < 4; ++i)
+        createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/0);
+    auto [signalA, waitA] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+    (void)signalA;
+    (void)waitA;
+    StinkyInstruction* loadA =
+        createMovableTensorLoad(bb, /*src0Reg=*/40, /*src1Reg=*/44, /*ldsToken=*/0);
+    // After loadA, so the group it joins is loadB's and the lead walks it back across loadA.
+    StinkyInstruction* prefetch = createGlobalPrefetchB8(bb, /*vaddrReg=*/300, /*saddrReg=*/60);
+    for (int i = 0; i < 10; ++i)
+        createMovableDsLoad(/*destReg=*/200 + i * 8, /*addrReg=*/840 + i, /*ldsToken=*/2);
+    auto [signalB, waitB] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    (void)signalB;
+    (void)waitB;
+    StinkyInstruction* loadB =
+        createMovableTensorLoad(bb, /*src0Reg=*/48, /*src1Reg=*/52, /*ldsToken=*/2);
+    for (int i = 0; i < 30; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/5000 + i * 16, /*src0Start=*/6000 + i * 16);
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.distributeGlobalRead = true;
+    pfc.dagFeatures.prefetchLeadWmmas = 20;
+    pfc.dagFeatures.prefetchLeadMinStageWmmas = 0;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+
+    auto wmmasBefore = [&](const StinkyInstruction* target) {
+        int count = 0;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == target) break;
+            if (isMatrixInstruction(*inst)) ++count;
+        }
+        return count;
+    };
+    const int pf = wmmasBefore(prefetch);
+    const int a = wmmasBefore(loadA);
+    const int b = wmmasBefore(loadB);
+    // Its own load is loadB; loadA belongs to the other movement and the lead must not land on it.
+    EXPECT_LT(pf, b) << scheduleOrder(*bb);
+    EXPECT_LE(pf, a - 2) << "prefetch " << pf << " sits on tensor_load " << a << "\n"
+                         << scheduleOrder(*bb);
+}
+
+// PrefetchLeadCycles: windows of the block's first WMMA (after its operand-format override),
+// minus the 2-window placement offset, at least the single-stage threshold 8. Off (0) or a
+// block without WMMAs keeps PrefetchLeadWmmas.
+TEST_F(DAGSchedulerPassTest, PrefetchLeadCyclesUsesFirstWmmaLatency) {
+    dag::StageWmmaCounter f8;
+    f8.add(*createWmmaScaleF8(/*destStart=*/0, /*src0Start=*/100));
+    f8.add(*createWmmaScaleF4(/*destStart=*/8, /*src0Start=*/100));
+    dag::StageWmmaCounter f4;
+    f4.add(*createWmmaScaleF4(/*destStart=*/16, /*src0Start=*/100));
+    const dag::StageWmmaCounter none;
+
+    EXPECT_EQ(f8.requestedLead(25, 0), 25);
+    EXPECT_EQ(f8.requestedLead(25, 401), 49);  // ceil(401 / 8) - 2
+    EXPECT_EQ(f4.requestedLead(25, 401), 99);  // ceil(401 / 4) - 2
+    EXPECT_EQ(f8.requestedLead(25, 40), 8);    // ceil(40 / 8) - 2 = 3, kept multi-stage
+    EXPECT_EQ(none.requestedLead(25, 401), 25);
+}
+
+// Same overlap as above, with DsSpread on. The after barrier lands on the parent WMMA, so the
+// stage anchor must not put the dropped drain back. A restored drain would be the 24th WMMA.
+TEST_F(DAGSchedulerPassTest, StageAnchorLeavesOverlapParentFloorInPlace) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* parentWmma = nullptr;
+    for (int i = 0; i < 16; ++i) {
+        const int src = (i == 15) ? 0 : 3000 + i * 16;
+        StinkyInstruction* wmma =
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16, /*src0Start=*/src);
+        if (i == 15) parentWmma = wmma;
+    }
+    StinkyInstruction* preBarrierDs =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/810, /*ldsToken=*/0);
+    createUnrelatedDsLoads(7);
+    auto [afterSignal, afterWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+    auto [beforeSignal, beforeWait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    (void)afterWait;
+    (void)beforeWait;
+    createMovableDsLoad(/*destReg=*/500, /*addrReg=*/820, /*ldsToken=*/1);
+    for (int i = 1; i < 8; ++i)
+        createMovableDsLoad(/*destReg=*/8000 + i * 4, /*addrReg=*/830 + i, /*ldsToken=*/1);
+    createWmmaF32_16x16x16_bf16(/*destStart=*/800, /*src0Start=*/500);
+    for (int i = 0; i < 16; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/4000 + i * 16, /*src0Start=*/5000 + i * 16);
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    runPassWithUnrollGemm(/*dsSpread=*/true);
+
+    auto wmmasBefore = [&](const StinkyInstruction* target) {
+        int count = 0;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (inst == target) break;
+            if (isMatrixInstruction(*inst)) ++count;
+        }
+        return count;
+    };
+
+    ASSERT_NE(parentWmma, nullptr);
+    EXPECT_LT(positionOf(*bb, parentWmma), positionOf(*bb, preBarrierDs)) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, afterSignal), positionOf(*bb, beforeSignal)) << scheduleOrder(*bb);
+    // The parent floor is the 16th WMMA. The full drain would push the after barrier to 24.
+    EXPECT_GE(wmmasBefore(afterSignal), 16) << scheduleOrder(*bb);
+    EXPECT_LT(wmmasBefore(afterSignal), 24) << scheduleOrder(*bb);
+    EXPECT_LT(wmmasBefore(beforeSignal), 24) << scheduleOrder(*bb);
+}
+
+// Hardware WMMA queue depth 8, and one ds_load every 8 cycles so Step 4's window is the load
+// rate, not the even spread of one load across the region. The ds_load overwrites WMMA 12's
+// source, so Step 4b's base is 12 and the single-load drain makes 20. earliestAt also waits out
+// the queue, 12 + 8, and the stage anchor keeps that drain: 20 + 8 = 28. The trailing compare
+// keeps head balance off.
+TEST_F(DAGSchedulerPassTest, StageAnchorAddsWmmaQueueDelayToTheDrain) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* parentWmma = nullptr;
+    for (int i = 0; i < 12; ++i) {
+        const int src = (i == 11) ? 0 : 3000 + i * 16;
+        StinkyInstruction* wmma =
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1100 + i * 16, /*src0Start=*/src);
+        if (i == 11) parentWmma = wmma;
+    }
+    StinkyInstruction* preBarrierDs =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/810, /*ldsToken=*/3);
+    for (int i = 0; i < 20; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/4000 + i * 16, /*src0Start=*/5000 + i * 16);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/3);
+    (void)wait;
+    createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsSpread = true;
+    pfc.dagFeatures.dsReadCyclesPerLoad = 8;
+    // Cover must be non-zero or effectiveWmmaQueueDepth() stays 1 and the queue delay is 0.
+    pfc.dagFeatures.wmmaQueueCoverCycles = 1;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+
+    int wmmasBeforeBarrier = 0;
+    for (const IRBase& ir : *bb) {
+        const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        if (inst == signal) break;
+        if (isMatrixInstruction(*inst)) ++wmmasBeforeBarrier;
+    }
+
+    ASSERT_NE(parentWmma, nullptr);
+    EXPECT_LT(positionOf(*bb, parentWmma), positionOf(*bb, preBarrierDs)) << scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, preBarrierDs), positionOf(*bb, signal)) << scheduleOrder(*bb);
+    EXPECT_EQ(wmmasBeforeBarrier, 28) << scheduleOrder(*bb);
 }
 
 TEST_F(DAGSchedulerPassTest, Layer2DoesNotPublishWithoutBeforeGroup) {
@@ -926,6 +1647,39 @@ TEST_F(DAGSchedulerPassTest, AllDsLoadsIssueInDsReadPriorityOrder) {
         << "without LockDsReadOrder a ready lower-priority ds_load may issue first";
 }
 
+// DsReadOrder::ProgramOrder is "no reorder (AABB)": the ds_loads keep program
+// order even though the deadline grouping (earliest WMMA consumer) would pair
+// A0 with B0. Same LDS token, so LockDsReadOrder enforces the priorities.
+TEST_F(DAGSchedulerPassTest, ProgramOrderKeepsDsLoadsInProgramOrder) {
+    StinkyInstruction* a0 = createMovableDsLoad(/*destReg=*/200, /*addrReg=*/80, /*ldsToken=*/1);
+    StinkyInstruction* a1 = createMovableDsLoad(/*destReg=*/208, /*addrReg=*/80, /*ldsToken=*/1);
+    StinkyInstruction* b0 = createMovableDsLoad(/*destReg=*/216, /*addrReg=*/80, /*ldsToken=*/1);
+    StinkyInstruction* b1 = createMovableDsLoad(/*destReg=*/224, /*addrReg=*/80, /*ldsToken=*/1);
+    auto wmma = [&](int dest, int srcA, int srcB) {
+        AsmIRBuilder builder(*bb, arch);
+        StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::v_wmma_f32_16x16x16_bf16, arch));
+        inst->addDestReg(StinkyRegister("v", dest, 8));
+        inst->addSrcReg(StinkyRegister("v", srcA, 8));
+        inst->addSrcReg(StinkyRegister("v", srcB, 8));
+        inst->addSrcReg(StinkyRegister("v", dest, 8));
+    };
+    wmma(/*dest=*/100, /*srcA=*/200, /*srcB=*/216);
+    wmma(/*dest=*/116, /*srcA=*/208, /*srcB=*/224);
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsReadOrder = PassFeatureConfig::DsReadOrder::ProgramOrder;
+    pfc.dagFeatures.lockDsReadOrder = true;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+
+    EXPECT_LT(positionOf(*bb, a0), positionOf(*bb, a1));
+    EXPECT_LT(positionOf(*bb, a1), positionOf(*bb, b0)) << "ProgramOrder must not pair A0 with B0";
+    EXPECT_LT(positionOf(*bb, b0), positionOf(*bb, b1));
+}
+
 // Same readiness shape as AllDsLoadsIssueInDsReadPriorityOrder, but the two
 // ds_loads carry different LDS tokens. Priority would still like `high` first.
 // Per-token chaining must not hold the already-ready `low` behind `high`.
@@ -953,6 +1707,149 @@ TEST_F(DAGSchedulerPassTest, LockDsReadOrderDoesNotCrossMemoryTokens) {
 
     EXPECT_LT(positionOf(*bb, low), positionOf(*bb, high))
         << "ds_loads on different memory tokens must not be chained together";
+}
+
+// A loop ds_load prefetches for a later trip when def-use reaches each matrix op it feeds only
+// through the loop header's PHI, across the back edge. A matrix op in this trip, however many
+// VALUs away, rules it out, and so does feeding none at all.
+TEST_F(DAGSchedulerPassTest, FindNextTripPrefetchesFollowsDefUseAcrossBackEdge) {
+    func = std::make_unique<Function>("next_trip_prefetches");
+    setFunctionArch(*func, arch);
+    BasicBlock* preheader = func->createBasicBlock("preheader");
+    bb = func->createBasicBlock("loop_body");
+    func->addEdge(preheader, bb);
+    func->addEdge(bb, bb);
+
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/100, /*src0Start=*/220);
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/116, /*src0Start=*/8);
+    StinkyInstruction* prefetch =
+        createMovableDsLoad(/*destReg=*/220, /*addrReg=*/204, /*ldsToken=*/0);
+    StinkyInstruction* alsoThisTrip =
+        createMovableDsLoad(/*destReg=*/8, /*addrReg=*/200, /*ldsToken=*/1);
+    StinkyInstruction* thisTripViaValus =
+        createMovableDsLoad(/*destReg=*/60, /*addrReg=*/202, /*ldsToken=*/2);
+    StinkyInstruction* unused =
+        createMovableDsLoad(/*destReg=*/70, /*addrReg=*/206, /*ldsToken=*/3);
+    createVAddInBlock(bb, arch, /*dst=*/30, /*src0=*/8, /*src1=*/60);
+    createVAddInBlock(bb, arch, /*dst=*/40, /*src0=*/30, /*src1=*/30);
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/132, /*src0Start=*/40);
+
+    buildUseDefChain(*func, /*clearExisting=*/false);
+    const auto prefetches = dag::findNextTripPrefetches(detectLoops(*func));
+
+    EXPECT_TRUE(prefetches.contains(prefetch)) << "read only by next trip's WMMA via the PHI";
+    EXPECT_FALSE(prefetches.contains(alsoThisTrip)) << "also read by this trip's WMMA";
+    EXPECT_FALSE(prefetches.contains(thisTripViaValus))
+        << "read by this trip's WMMA two VALUs away";
+    EXPECT_FALSE(prefetches.contains(unused)) << "feeds no matrix op";
+}
+
+// Next-trip prefetches also chain across memory tokens. `high` (token 0) comes first in
+// dsReadPriority, but three WMMAs that read its dest keep it unready while `low` (token 1) is
+// free. Both next-trip: `low` waits for `high` across tokens. When `low` feeds no WMMA, or also
+// feeds one in this trip through two VALUs, it is no prefetch and the per-token rule leaves it
+// free to go first.
+TEST_F(DAGSchedulerPassTest, LockDsReadOrderChainsNextTripPrefetchesAcrossTokens) {
+    enum class LowFeeds { NextTrip, Nothing, ThisTripViaValus };
+    auto schedule = [&](LowFeeds lowFeeds) {
+        am.clear();
+        func = std::make_unique<Function>("lock_ds_order_next_trip");
+        setFunctionArch(*func, arch);
+        BasicBlock* preheader = func->createBasicBlock("preheader");
+        bb = func->createBasicBlock("loop_body");
+        func->addEdge(preheader, bb);
+        func->addEdge(bb, bb);
+
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/100, /*src0Start=*/220);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/116,
+                                       /*src0Start=*/lowFeeds == LowFeeds::Nothing ? 240 : 8);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/132, /*src0Start=*/220);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/148, /*src0Start=*/220);
+        StinkyInstruction* high =
+            createMovableDsLoad(/*destReg=*/220, /*addrReg=*/204, /*ldsToken=*/0);
+        StinkyInstruction* low =
+            createMovableDsLoad(/*destReg=*/8, /*addrReg=*/200, /*ldsToken=*/1);
+        if (lowFeeds == LowFeeds::ThisTripViaValus) {
+            createVAddInBlock(bb, arch, /*dst=*/30, /*src0=*/8, /*src1=*/9);
+            createVAddInBlock(bb, arch, /*dst=*/40, /*src0=*/30, /*src1=*/30);
+            createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/164, /*src0Start=*/40);
+        }
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.lockDsReadOrder = true;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        return std::pair{positionOf(*bb, high), positionOf(*bb, low)};
+    };
+
+    const auto [nextTripHigh, nextTripLow] = schedule(LowFeeds::NextTrip);
+    EXPECT_LT(nextTripHigh, nextTripLow)
+        << "next-trip prefetches must issue in dsReadPriority order across memory tokens";
+
+    const auto [unusedHigh, unusedLow] = schedule(LowFeeds::Nothing);
+    EXPECT_LT(unusedLow, unusedHigh) << "a ds_load feeding no WMMA must not join the chain";
+
+    const auto [thisTripHigh, thisTripLow] = schedule(LowFeeds::ThisTripViaValus);
+    EXPECT_LT(thisTripLow, thisTripHigh)
+        << "a ds_load this trip's WMMA reads through VALUs must not join the chain";
+}
+
+// A ds_load's planned window follows dsReadPriority, not DAG id, so the address producer
+// of the ds_load the queue issues first is ranked first. `addrB` has the larger DAG id, but
+// its ds_load feeds the first WMMA and so comes first in dsReadPriority.
+TEST_F(DAGSchedulerPassTest, DsAddressProducerFollowsDsReadPriority) {
+    bb->addSuccessor(bb);
+    StinkyInstruction* addrA = createVAddInBlock(bb, arch, /*dst=*/200, /*src0=*/60, /*src1=*/61);
+    StinkyInstruction* addrB = createVAddInBlock(bb, arch, /*dst=*/204, /*src0=*/62, /*src1=*/63);
+    createMovableDsLoad(/*destReg=*/8, /*addrReg=*/200, /*ldsToken=*/0);
+    createMovableDsLoad(/*destReg=*/220, /*addrReg=*/204, /*ldsToken=*/1);
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/100, /*src0Start=*/220);
+    createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/120, /*src0Start=*/8);
+
+    runPassWithUnrollGemm();
+
+    EXPECT_LT(positionOf(*bb, addrB), positionOf(*bb, addrA))
+        << "the producer of the higher-priority ds_load must issue first";
+}
+
+// A ds_load's planned window follows the order the merged DAG lets it issue in. One token
+// chains the ds_loads in dsReadPriority order. `loadA` overwrites `loadB`'s address register,
+// so B -> A is a data edge. Priority A, B, C: the requested A -> B is dropped as a cycle and
+// B -> C kept, so the order is B, A, C. Priority A, C, B: A -> C is kept and C -> B dropped,
+// so the order is B, A, C again, not C first. Either way B's address producer is ranked first.
+TEST_F(DAGSchedulerPassTest, DsAddressProducerFollowsMergedDsOrder) {
+    auto schedule = [&](bool cBeforeB) {
+        am.clear();
+        func = std::make_unique<Function>("ds_order_dropped_request");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("loop_body");
+        bb->addSuccessor(bb);
+        StinkyInstruction* addrA =
+            createVAddInBlock(bb, arch, /*dst=*/200, /*src0=*/60, /*src1=*/61);
+        StinkyInstruction* addrB =
+            createVAddInBlock(bb, arch, /*dst=*/204, /*src0=*/62, /*src1=*/63);
+        StinkyInstruction* addrC =
+            createVAddInBlock(bb, arch, /*dst=*/208, /*src0=*/64, /*src1=*/65);
+        createMovableDsLoad(/*destReg=*/212, /*addrReg=*/204, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/204, /*addrReg=*/200, /*ldsToken=*/0);
+        createMovableDsLoad(/*destReg=*/220, /*addrReg=*/208, /*ldsToken=*/0);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/100, /*src0Start=*/204);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/116, /*src0Start=*/cBeforeB ? 220 : 212);
+        createWmmaF32_16x16x16_bf16_in(bb, /*destStart=*/132, /*src0Start=*/cBeforeB ? 212 : 220);
+        runPassWithUnrollGemm();
+        return std::tuple{positionOf(*bb, addrA), positionOf(*bb, addrB), positionOf(*bb, addrC)};
+    };
+
+    const auto [abcA, abcB, abcC] = schedule(/*cBeforeB=*/false);
+    EXPECT_LT(abcB, abcA) << "B issues before A, so its address producer must too";
+    EXPECT_LT(abcB, abcC);
+
+    const auto [acbA, acbB, acbC] = schedule(/*cBeforeB=*/true);
+    EXPECT_LT(acbB, acbA);
+    EXPECT_LT(acbB, acbC) << "the kept A -> C puts C after A, so B's address producer leads";
 }
 
 // DS reads + WMMAs: scheduler must not issue WMMAs back-to-back when other
@@ -1062,6 +1959,35 @@ TEST_F(DAGSchedulerPassTest, IndependentWMMAFirst_ThenDsThenVALU) {
         << "DS loads should be prioritized before VALU during WMMA latency";
 }
 
+TEST_F(DAGSchedulerPassTest, GirModeledTensorLoadDoesNotCutSchedulingRegion) {
+    StinkyInstruction* independentRead = createDsReadB128InBlock(bb, arch, 0, 80);
+    independentRead->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Ds, {GirAccessData{false, 1, 1, -1, 0, 0, false}}});
+
+    StinkyInstruction* tensorLoad = createTensorLoadInBlock(bb, arch, 300, 308);
+    ASSERT_TRUE(hasSideEffect(*tensorLoad));
+    tensorLoad->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, false}}});
+
+    StinkyInstruction* dependentRead = createDsReadB128InBlock(bb, arch, 4, 84);
+    dependentRead->addModifier<GirActionData>(
+        GirActionData{2, 0, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+
+    StinkyInstruction* independentWmma = createWmmaF32_16x16x16_bf16(100, 200);
+    ASSERT_NE(independentWmma, nullptr);
+    func->setStringMetaData(kGirFrameContractKey, "gir-frame-contract\n");
+
+    ASSERT_FALSE(hasSideEffect(*independentRead));
+    ASSERT_FALSE(hasSideEffect(*tensorLoad));
+    ASSERT_FALSE(hasSideEffect(*dependentRead));
+
+    runPassWithUnrollGemm();
+
+    const std::string order = scheduleOrder(*bb);
+    EXPECT_LT(positionOf(*bb, independentWmma), positionOf(*bb, independentRead)) << order;
+    EXPECT_LT(positionOf(*bb, tensorLoad), positionOf(*bb, dependentRead)) << order;
+}
+
 // ---------------------------------------------------------------------------
 // Co-execution hazard (regression test for destOverlapsActiveWmmaSrc):
 // a ds_load whose dest VGPRs overlap the in-flight WMMA's src VGPRs must NOT be
@@ -1121,6 +2047,236 @@ TEST_F(DAGSchedulerPassTest, WmmaSrcOverlap_HazardDsLoadDeferredPastWindow) {
         << "hazardous ds_load must be deferred until an independent WMMA (D#100) "
            "has "
            "issued; it must not co-issue inside WMMA D#12's latency window";
+}
+
+// GIR deliberately has no physical fence in the scheduler input. A ds_load whose address is still
+// behind a VALU producer is therefore free to move, but issuing it immediately would make the final
+// InsertWaitAluPass repair the choice with a strict va_vdst. The GIR path should prefer independent
+// WMMAs until the wait either clears or becomes non-strict. Non-GIR scheduling keeps its
+// established order, and the DS load remains the fallback when no independent work exists.
+TEST_F(DAGSchedulerPassTest, GirFreeScheduleDefersDsThatWouldRequireWaitAlu) {
+    auto schedule = [&](bool girFramePipeline) {
+        am.clear();
+        func = std::make_unique<Function>(girFramePipeline ? "gir_wait_aware" : "legacy_order");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("loop_body");
+
+        // One address VALU feeds both the first WMMA and the DS load. Once the WMMA issues, the
+        // load is legally ready but reading v400 immediately still needs va_vdst. Its destination
+        // is disjoint from every WMMA, so the older active-source overlap gate is not involved.
+        createVAddInBlock(bb, arch, /*destReg=*/400, /*src0Reg=*/401, /*src1Reg=*/402);
+        createWmmaScaleF8(/*destStart=*/50, /*src0Start=*/400);
+        StinkyInstruction* ds = createDsReadB128InBlock(bb, arch, /*destReg=*/600, /*addrReg=*/400);
+        ds->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+        // A GIR-modeled op leaves the region cuts only when a contract is loaded.
+        func->setStringMetaData(kGirFrameContractKey, "gir-frame-contract\n");
+        std::vector<StinkyInstruction*> independent;
+        independent.reserve(4);
+        for (int i = 0; i < 4; ++i)
+            independent.push_back(
+                createWmmaScaleF8(/*destStart=*/100 + i * 16, /*src0Start=*/300 + i * 16));
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.waitAluHoldStrictCount = 2;
+        pfc.dagFeatures.girFramePipeline = girFramePipeline;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        WaitAluTracker tracker(ctx, gfx1250InsertWaitAluOptions(/*enableESM2TrackValuVsrc=*/false));
+        WaitAluNeed dsNeed;
+        for (IRBase& ir : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (!inst) continue;
+            if (inst == ds) {
+                dsNeed = tracker.query(*inst);
+                break;
+            }
+            tracker.commit(*inst);
+        }
+        const int dsPos = positionOf(*bb, ds);
+        int independentBeforeDs = 0;
+        for (StinkyInstruction* wmma : independent)
+            independentBeforeDs += positionOf(*bb, wmma) < dsPos;
+        return std::tuple{dsPos, independentBeforeDs, countStinkyInstructions(*bb), dsNeed.vaVdst,
+                          dsNeed.vmVsrc};
+    };
+
+    const auto [legacyDs, legacyWmmasBefore, legacyCount, legacyVa, legacyVm] =
+        schedule(/*girFramePipeline=*/false);
+    EXPECT_TRUE(legacyVa >= 0 || legacyVm >= 0)
+        << "the control schedule must actually require the wait this GIR policy avoids";
+
+    const auto [girDs, girWmmasBefore, girCount, girVa, girVm] =
+        schedule(/*girFramePipeline=*/true);
+    EXPECT_GT(girDs, legacyDs)
+        << "the GIR policy should defer a DS load that would otherwise require s_wait_alu";
+    EXPECT_GT(girWmmasBefore, legacyWmmasBefore)
+        << "GIR should use ready independent WMMAs to advance the scoreboard; predicted va_vdst="
+        << girVa << " vm_vsrc=" << girVm;
+    EXPECT_TRUE((girVa < 0 || girVa > 2) && (girVm < 0 || girVm > 2))
+        << "GIR may retain a weak wait to preserve refill overlap, but must age a strict wait "
+           "before issuing; predicted va_vdst="
+        << girVa << " vm_vsrc=" << girVm;
+    EXPECT_EQ(girCount, legacyCount) << "wait-aware scheduling must not drop instructions";
+}
+
+// A held GIR ds_load is a candidate-specific restriction, not a FIFO-wide one. GIR waitcnt
+// insertion runs after scheduling and derives dscnt ranks from the resulting issue order, so an
+// independent later ds_load remains free to fill the current WMMA window.
+TEST_F(DAGSchedulerPassTest, GirWaitAwareSelectionSkipsHeldDsForIndependentDs) {
+    createVAddInBlock(bb, arch, /*destReg=*/400, /*src0Reg=*/401, /*src1Reg=*/402);
+    createWmmaScaleF8(/*destStart=*/50, /*src0Start=*/400);
+
+    StinkyInstruction* held = createDsReadB128InBlock(bb, arch, /*destReg=*/600, /*addrReg=*/400);
+    held->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+    StinkyInstruction* independent =
+        createDsReadB128InBlock(bb, arch, /*destReg=*/620, /*addrReg=*/500);
+    independent->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+    // A GIR-modeled op leaves the region cuts only when a contract is loaded.
+    func->setStringMetaData(kGirFrameContractKey, "gir-frame-contract\n");
+
+    for (int i = 0; i < 4; ++i)
+        createWmmaScaleF8(/*destStart=*/100 + i * 16, /*src0Start=*/300 + i * 16);
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.waitAluHoldStrictCount = 2;
+    pfc.dagFeatures.girFramePipeline = true;
+    ctx.setPassFeatureConfig(pfc);
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    pass->run(*func, ctx, am);
+
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+    EXPECT_LT(positionOf(*bb, independent), positionOf(*bb, held))
+        << "a wait-free GIR ds_load must not be blocked behind a different candidate's "
+           "wait_alu hold";
+}
+
+// A ds_load whose only matrix consumer is the header, reached through the latch backedge, has
+// no consumer inside this region: the region DAG is linear, so that consumer is a predecessor
+// here and never a successor. It therefore carries no deadline and issues after every load the
+// region does wait on -- the ordering the backedge affinity correction exists to protect, now
+// also guaranteed one level above it by the deadline bucket. Both arms must agree.
+TEST_F(DAGSchedulerPassTest, GirBackedgeLoadCarriesNoRegionDeadline) {
+    auto schedule = [&](bool girFramePipeline) {
+        am.clear();
+        func = std::make_unique<Function>(girFramePipeline ? "gir_backedge" : "flat_indices");
+        setFunctionArch(*func, arch);
+        BasicBlock* preheader = func->createBasicBlock("preheader");
+        BasicBlock* header = func->createBasicBlock("header");
+        BasicBlock* latch = func->createBasicBlock("latch");
+        func->addEdge(preheader, header);
+        func->addEdge(header, latch);
+        func->addEdge(latch, header);
+
+        auto contract = std::make_shared<GirFrameContract>();
+        contract->loaded = true;
+        contract->generations.emplace(0, GirGenerationSpec{0, 2, 0});
+        func->setStructMetaData<GirFrameContract>(kGirFrameContractKey, contract);
+
+        bb = preheader;
+        createVAddInBlock(bb, arch, /*destReg=*/200, /*src0Reg=*/500, /*src1Reg=*/501);
+        bb = header;
+        createWmmaScaleF8(/*destStart=*/12, /*src0Start=*/200);
+
+        bb = latch;
+        StinkyInstruction* backedgeRead =
+            createDsReadB128InBlock(bb, arch, /*destReg=*/200, /*addrReg=*/400);
+        backedgeRead->addModifier<GirActionData>(GirActionData{
+            10, 10, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, false}}});
+        StinkyInstruction* sameFrameRead =
+            createDsReadB128InBlock(bb, arch, /*destReg=*/300, /*addrReg=*/401);
+        sameFrameRead->addModifier<GirActionData>(GirActionData{
+            20, 20, GirActionKind::Ds, {GirAccessData{false, 1, 2, 0, 0, -1, false}}});
+        createWmmaScaleF8(/*destStart=*/40, /*src0Start=*/300);
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.girFramePipeline = girFramePipeline;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        return std::pair{positionOf(*latch, backedgeRead), positionOf(*latch, sameFrameRead)};
+    };
+
+    const auto [flatBackedge, flatSameFrame] = schedule(/*girFramePipeline=*/false);
+    EXPECT_LT(flatSameFrame, flatBackedge)
+        << "the load this region waits on must precede one no consumer here waits on";
+
+    const auto [girBackedge, girSameFrame] = schedule(/*girFramePipeline=*/true);
+    EXPECT_LT(girSameFrame, girBackedge)
+        << "a header consumer reached through the latch backedge belongs to the next frame";
+}
+
+// The same rule where the deadline bucket cannot express it. Both loads feed the SAME latch
+// WMMA, so both carry that deadline and the bucket cannot separate them; only affinity orders
+// them. One of them is also read by the header across the backedge, whose low function index
+// would otherwise win the comparison and drag it ahead of the peer this trip actually waits on.
+TEST_F(DAGSchedulerPassTest, GirBackedgeAffinityDoesNotOutrankItsDeadlinePeer) {
+    auto schedule = [&](bool girFramePipeline) {
+        am.clear();
+        func = std::make_unique<Function>(girFramePipeline ? "gir_peer" : "flat_peer");
+        setFunctionArch(*func, arch);
+        BasicBlock* preheader = func->createBasicBlock("preheader");
+        BasicBlock* header = func->createBasicBlock("header");
+        BasicBlock* latch = func->createBasicBlock("latch");
+        func->addEdge(preheader, header);
+        func->addEdge(header, latch);
+        func->addEdge(latch, header);
+
+        auto contract = std::make_shared<GirFrameContract>();
+        contract->loaded = true;
+        contract->generations.emplace(0, GirGenerationSpec{0, 2, 0});
+        func->setStructMetaData<GirFrameContract>(kGirFrameContractKey, contract);
+
+        bb = preheader;
+        createVAddInBlock(bb, arch, /*destReg=*/200, /*src0Reg=*/500, /*src1Reg=*/501);
+        bb = header;
+        createWmmaScaleF8(/*destStart=*/12, /*src0Start=*/200);
+
+        bb = latch;
+        // Lower dag id, and the only consumer is this trip's WMMA.
+        StinkyInstruction* peerRead =
+            createDsReadB128InBlock(bb, arch, /*destReg=*/300, /*addrReg=*/400);
+        peerRead->addModifier<GirActionData>(GirActionData{
+            20, 20, GirActionKind::Ds, {GirAccessData{false, 1, 2, 0, 0, -1, false}}});
+        // Feeds this trip's WMMA too, but its dest is also the header's source next trip.
+        StinkyInstruction* dualRead =
+            createDsReadB128InBlock(bb, arch, /*destReg=*/200, /*addrReg=*/401);
+        dualRead->addModifier<GirActionData>(GirActionData{
+            10, 10, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, false}}});
+        StinkyInstruction* latchWmma = createWmmaScaleF8(/*destStart=*/40, /*src0Start=*/300);
+        latchWmma->addSrcReg(StinkyRegister("v", 200, 1));
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.girFramePipeline = girFramePipeline;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        return std::pair{positionOf(*latch, peerRead), positionOf(*latch, dualRead)};
+    };
+
+    const auto [flatPeer, flatDual] = schedule(/*girFramePipeline=*/false);
+    EXPECT_LT(flatDual, flatPeer)
+        << "without the correction the header's function index drags the backedge load ahead";
+
+    const auto [girPeer, girDual] = schedule(/*girFramePipeline=*/true);
+    EXPECT_LT(girPeer, girDual)
+        << "inside one deadline the backedge consumer must not outrank this trip's peer";
 }
 
 // ---------------------------------------------------------------------------
@@ -1473,222 +2629,6 @@ TEST_F(DAGSchedulerPassTest, GlobalReadThrottle_Disabled_PreservesAll) {
     EXPECT_EQ(countStinkyInstructions(*body), beforeCount);
 }
 
-// SGPR->tensor_load hazard: a SALU that writes an SGPR a tensor_load reads must
-// be separated from that tensor_load by the fixed hardware gap
-// (kCdna5HazardRules' SaluSgprToMemAddr entry, 8 cycles). Mirrors the real case
-// (wmma/ds fill around the SALU): the scheduler hoists the SALU and/or holds
-// the tensor_load so >= 8 cycles of work sit between them. We assert the cycle
-// invariant, not an exact order. A WMMA counts as its latencyCycles (the
-// co-issue window it opens, 8 here), other ops as issueCycles.
-TEST_F(DAGSchedulerPassTest, SgprToTensorLoadHazard_AtLeast8CycleGap) {
-    BasicBlock* body = bb;
-    body->addSuccessor(body);
-
-    // Movable ds_loads (LDS token -> stay in one region, no side-effect boundary)
-    // as the fill work, a SALU writing s0, and a tensor_load reading s[0:4) so s0
-    // is the hazard register. Enough ds fill (>= hazard) so the gap is filled by
-    // real work, observable in the emitted order rather than an invisible stall.
-    for (int i = 0; i < 12; i++)
-        createMovableDsLoad(/*destReg=*/8 + i * 4, /*addrReg=*/60,
-                            /*ldsToken=*/i + 2);
-
-    AsmIRBuilder builder(*body, arch);
-    StinkyInstruction* salu = builder.create(getMCIDByUOp(GFX::s_mov_b32, arch));
-    salu->addDestReg(StinkyRegister("s", 0, 1));
-    salu->addSrcReg(StinkyRegister(0));
-
-    createMovableTensorLoad(body, /*s0=*/0, /*s1=*/4, /*ldsToken=*/1);
-
-    runPassWithGlobalReadThrottle(/*depth=*/4, /*drainLatency=*/8);
-
-    // Locate the SALU and the tensor_load in the scheduled order, and total the
-    // cycles of the work between them (WMMA -> latency window, else issue
-    // cycles).
-    int saluPos = -1, tensorPos = -1, idx = 0;
-    std::vector<int> cyclesAt;
-    for (const IRBase& ir : *body) {
-        if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
-        const auto* inst = cast<StinkyInstruction>(&ir);
-        cyclesAt.push_back(isMatrixInstruction(*inst) ? inst->latencyCycles : inst->issueCycles);
-        if (inst == salu) saluPos = idx;
-        if (isTensorLoad(*inst)) tensorPos = idx;
-        idx++;
-    }
-    ASSERT_GE(saluPos, 0);
-    ASSERT_GE(tensorPos, 0);
-    ASSERT_LT(saluPos, tensorPos) << "SALU must be scheduled before the tensor_load it feeds";
-
-    int gap = 0;
-    for (int i = saluPos + 1; i < tensorPos; i++) gap += cyclesAt[i];
-    EXPECT_GE(gap, 8) << "tensor_load must be >= 8 cycles after the SALU writing its SGPR";
-}
-
-// Two-instruction SGPR address (e.g. low/high 64-bit split) where a second WMMA
-// becomes ready right as WMMA #0's window closes, stealing the slot the address
-// SALUs needed -- both must still end up >= 8 cycles ahead of the tensor_load.
-TEST_F(DAGSchedulerPassTest, SgprPairToTensorLoadHazard_StolenWindow_AtLeast8CycleGap) {
-    BasicBlock* body = bb;
-    body->addSuccessor(body);
-
-    auto createScalarAdd = [&](int dst, int src0, int src1) {
-        AsmIRBuilder builder(*body, arch);
-        StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_add_u32, arch));
-        inst->addDestReg(StinkyRegister("s", dst, 1));
-        inst->addSrcReg(StinkyRegister("s", src0, 1));
-        inst->addSrcReg(StinkyRegister("s", src1, 1));
-        return inst;
-    };
-
-    // WMMA #0 fires first (Phase B); latency=8 keeps its co-issue window open.
-    createWmmaScaleF8_in(body, /*destStart=*/12, /*src0Start=*/50);
-
-    // RAW chain a0->a1->a2->a3: fills positions 2,4,6,8 exactly, saturating the
-    // window.
-    const int kChain = 4;
-    for (int i = 0; i < kChain; i++) {
-        const int src0 = (i == 0) ? 20 : (100 + i - 1);
-        StinkyInstruction* a = createScalarAdd(/*dst=*/100 + i, src0, /*src1=*/21);
-        a->issueCycles = 1;
-        a->latencyCycles = 2;
-    }
-
-    // Independent WMMA #1: ready the instant WMMA #0's window closes.
-    createWmmaScaleF8_in(body, /*destStart=*/200, /*src0Start=*/220);
-
-    // The hazard pair: address low/high, independently computed (no RAW between
-    // them), both feeding the same tensor_load's 4-SGPR base address s[150:154).
-    StinkyInstruction* addLow = createScalarAdd(/*dst=*/150, /*src0=*/160, /*src1=*/161);
-    StinkyInstruction* addHigh = createScalarAdd(/*dst=*/151, /*src0=*/162, /*src1=*/163);
-
-    createMovableTensorLoad(body, /*s0=*/150, /*s1=*/158, /*ldsToken=*/1);
-
-    int beforeCount = countStinkyInstructions(*body);
-    runPassWithUnrollGemm();
-    EXPECT_EQ(countStinkyInstructions(*body), beforeCount)
-        << "scheduling must not drop instructions";
-
-    int addLowPos = -1, addHighPos = -1, tensorPos = -1, idx = 0;
-    std::vector<int> cyclesAt;
-    for (const IRBase& ir : *body) {
-        if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
-        const auto* inst = cast<StinkyInstruction>(&ir);
-        cyclesAt.push_back(isMatrixInstruction(*inst) ? inst->latencyCycles : inst->issueCycles);
-        if (inst == addLow) addLowPos = idx;
-        if (inst == addHigh) addHighPos = idx;
-        if (isTensorLoad(*inst)) tensorPos = idx;
-        idx++;
-    }
-    ASSERT_GE(addLowPos, 0);
-    ASSERT_GE(addHighPos, 0);
-    ASSERT_GE(tensorPos, 0);
-    ASSERT_LT(addLowPos, tensorPos) << "low-address SALU must precede the tensor_load";
-    ASSERT_LT(addHighPos, tensorPos) << "high-address SALU must precede the tensor_load";
-
-    const int laterProducerPos = std::max(addLowPos, addHighPos);
-    int gap = 0;
-    for (int i = laterProducerPos + 1; i < tensorPos; i++) gap += cyclesAt[i];
-    EXPECT_GE(gap, 8) << "tensor_load must be >= 8 cycles after BOTH address SALUs, "
-                         "including whichever one was scheduled later";
-}
-
-// Forces Phase G to fire while a SaluSgprToMemAddr gate is still live. Phase
-// G's wait is a clock-only advance with no emitted instruction, so this asserts
-// on the PASS_DEBUG trace instead of instruction order.
-TEST_F(DAGSchedulerPassTest, QueueFullDuringHazard_PhaseGPaysHazardWait) {
-    BasicBlock* body = bb;
-    body->addSuccessor(body);
-
-    // Occupies the single global-read credit slot (unrelated address).
-    createMovableTensorLoad(body, /*s0=*/40, /*s1=*/48, /*ldsToken=*/1);
-
-    AsmIRBuilder builder(*body, arch);
-    StinkyInstruction* salu = builder.create(getMCIDByUOp(GFX::s_mov_b32, arch));
-    salu->addDestReg(StinkyRegister("s", 0, 1));
-    salu->addSrcReg(StinkyRegister(0));
-
-    // Hazarded: address s[0:4) written by the SALU above; credit pool still full.
-    createMovableTensorLoad(body, /*s0=*/0, /*s1=*/4, /*ldsToken=*/2);
-
-    PassManagerDebugConfig::addDebugOnly("StinkyDAGSchedulerPass");
-    std::ostringstream captured;
-    std::streambuf* oldBuf = std::cerr.rdbuf(captured.rdbuf());
-    runPassWithGlobalReadThrottle(/*depth=*/1, /*drainLatency=*/6);
-    std::cerr.rdbuf(oldBuf);
-    PassManagerDebugConfig::clearDebugOnly();
-
-    const std::string trace = captured.str();
-    const std::string marker = "Phase G fallback pick";
-    const size_t phaseGPos = trace.find(marker);
-    ASSERT_NE(phaseGPos, std::string::npos)
-        << "expected the credit-pool-exhaustion scenario to force Phase G; "
-           "trace:\n"
-        << trace;
-
-    const std::string waitMarker = "wait=";
-    const size_t waitPos = trace.find(waitMarker, phaseGPos);
-    ASSERT_NE(waitPos, std::string::npos)
-        << "Phase G must record the hazard wait it paid before issuing "
-           "(regression: it used "
-           "to pay only the credit-pool drain wait and skip the hazard gate "
-           "entirely); trace:\n"
-        << trace;
-    const int paidWait = std::stoi(trace.substr(waitPos + waitMarker.size()));
-
-    // Safe clock is >= 9 (gate stamped at clock 1); Phase G is reached at clock
-    // 2, so it must pay >= 7 -- the pre-fix code paid only the credit-pool wait
-    // (6).
-    EXPECT_GE(paidWait, 7) << "Phase G must pay the full outstanding SaluSgprToMemAddr hazard "
-                              "wait, not just the credit-pool drain wait";
-}
-
-// VGPR->global_prefetch_b8 address hazard: a VALU that writes a VGPR the
-// prefetch reads as its vaddr must be separated from that prefetch by the
-// ValuVgprToVmemAddr gap (16 cycles). Same structure as SgprToTensorLoadHazard,
-// but exercises the vgpr-address rule against a global_prefetch_b8 consumer.
-// Regression for the bug where the prefetch was missing IF_GLOBALLoad, so
-// isBufferMemLoad (the rule's consumer predicate) never matched it and the gate
-// was skipped -- the prefetch could sit < 16 cycles after its address VALU.
-TEST_F(DAGSchedulerPassTest, VgprToGlobalPrefetchHazard_AtLeast16CycleGap) {
-    BasicBlock* body = bb;
-    body->addSuccessor(body);
-
-    // Movable ds_loads as fill work so the 16-cycle gap is paid by real
-    // intervening instructions (observable in emitted order rather than an
-    // invisible stall). Each ds_load_b128 is issueCycles=1, so >= 16 are needed
-    // to cover the 16-cycle gate; use the default ds in-flight queue depth (16)
-    // worth so they all pack between.
-    for (int i = 0; i < 16; i++)
-        createMovableDsLoad(/*destReg=*/8 + i * 4, /*addrReg=*/60,
-                            /*ldsToken=*/i + 2);
-
-    // VALU writes v100; prefetch reads v[100:102) as vaddr, so v100 is the hazard
-    // register.
-    StinkyInstruction* valu = createVAddInBlock(body, arch, /*destReg=*/100, /*src0Reg=*/101,
-                                                /*src1Reg=*/102);
-    StinkyInstruction* prefetch = createGlobalPrefetchB8(body, /*vaddrReg=*/100, /*saddrReg=*/0);
-
-    runPassWithGlobalReadThrottle(/*depth=*/4, /*drainLatency=*/8);
-
-    int valuPos = -1, prefetchPos = -1, idx = 0;
-    std::vector<int> cyclesAt;
-    for (const IRBase& ir : *body) {
-        if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
-        const auto* inst = cast<StinkyInstruction>(&ir);
-        cyclesAt.push_back(isMatrixInstruction(*inst) ? inst->latencyCycles : inst->issueCycles);
-        if (inst == valu) valuPos = idx;
-        if (inst == prefetch) prefetchPos = idx;
-        idx++;
-    }
-    ASSERT_GE(valuPos, 0);
-    ASSERT_GE(prefetchPos, 0);
-    ASSERT_LT(valuPos, prefetchPos) << "VALU must be scheduled before the prefetch it feeds";
-
-    int gap = 0;
-    for (int i = valuPos + 1; i < prefetchPos; i++) gap += cyclesAt[i];
-    EXPECT_GE(gap, 16) << "global_prefetch_b8 must be >= 16 cycles after the VALU writing its "
-                          "vaddr VGPR";
-}
-
 // ---------------------------------------------------------------------------
 // dsReadQueueDepth: the ds_load credit queue (analogous to the global-read credit pool).
 // ---------------------------------------------------------------------------
@@ -1776,9 +2716,9 @@ TEST_F(DAGSchedulerPassTest, MsbAffinity_SameBankPreferredAmongEqualPriority) {
     BasicBlock* body = bb;
     body->addSuccessor(body);
 
-    // Anchor establishes currentMsb_=0; then a bank-1 op (smaller id) and a
-    // bank-0 op (larger id). Plain id-order picks bank-1 next; affinity pulls
-    // bank-0 ahead.
+    // Anchor establishes word 0 on the MSB tracker; then a bank-1 op (smaller id)
+    // and a bank-0 op (larger id). Plain id-order picks bank-1 next; affinity
+    // pulls bank-0 ahead.
     createVAddInBlock(body, arch, /*dst=*/10, /*src0=*/11, /*src1=*/12);
     StinkyInstruction* bank1 = createVAddInBlock(body, arch, /*dst=*/260, /*src0=*/261,
                                                  /*src1=*/262);
@@ -1798,10 +2738,122 @@ TEST_F(DAGSchedulerPassTest, MsbAffinity_SameBankPreferredAmongEqualPriority) {
     ASSERT_GE(bank0Pos, 0);
     ASSERT_GE(bank1Pos, 0);
     EXPECT_LT(bank0Pos, bank1Pos)
-        << "same-bank VALU (matching currentMsb_) must be scheduled before the "
+        << "same-bank VALU (served by the word in force) must be scheduled before the "
            "different-bank "
            "VALU despite its larger DAG id, so no s_set_vgpr_msb switch is "
            "inserted between them";
+}
+
+// With unused slots don't-care, the affinity follows the pass: a candidate is
+// preferred when the word in force agrees on the slots it uses, whatever it
+// holds in the others.
+TEST_F(DAGSchedulerPassTest, MsbAffinity_UnusedSlotsDontCarePrefersACandidateTheWordServes) {
+    // The anchor reads src2 from bank 1, so the word in force is src2 = 1. The
+    // all-bank-0 add (larger id) needs 0 in src0, src1 and dst, which that word
+    // holds; its exact word, 0 everywhere, does not match. The other add (smaller
+    // id) writes bank 1, which no word in force serves, and the anchor read dst.
+    const auto order = [&](bool unusedSlotsDontCare) {
+        SetUp();
+        BasicBlock* body = bb;
+        body->addSuccessor(body);
+        AsmIRBuilder builder(*body, arch);
+        StinkyInstruction* anchor = builder.create(getMCIDByUOp(GFX::v_fma_f32, arch));
+        anchor->addDestReg(StinkyRegister("v", 10, 1));
+        anchor->addSrcReg(StinkyRegister("v", 11, 1));
+        anchor->addSrcReg(StinkyRegister("v", 12, 1));
+        anchor->addSrcReg(StinkyRegister("v", 300, 1));
+        StinkyInstruction* other = createVAddInBlock(body, arch, /*dst=*/260, /*src0=*/21,
+                                                     /*src1=*/22);
+        StinkyInstruction* served = createVAddInBlock(body, arch, /*dst=*/20, /*src0=*/23,
+                                                      /*src1=*/24);
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        AsmCapsConfig caps;
+        caps.vgprMsbMode = VgprMsbMode::Msb16;
+        caps.vgprMsbUnusedSlotsDontCare = unusedSlotsDontCare;
+        ctx.setAsmCapsConfig(caps);
+        pass->run(*func, ctx, am);
+
+        int servedPos = -1, otherPos = -1, idx = 0;
+        for (const IRBase& ir : *body) {
+            if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
+            const auto* inst = cast<StinkyInstruction>(&ir);
+            if (inst == served) servedPos = idx;
+            if (inst == other) otherPos = idx;
+            idx++;
+        }
+        return std::make_pair(servedPos, otherPos);
+    };
+
+    const auto [exactServed, exactOther] = order(/*unusedSlotsDontCare=*/false);
+    ASSERT_GE(exactServed, 0);
+    ASSERT_GE(exactOther, 0);
+    EXPECT_LT(exactOther, exactServed) << "under the exact rule neither is served, so id order";
+
+    const auto [dontCareServed, dontCareOther] = order(/*unusedSlotsDontCare=*/true);
+    ASSERT_GE(dontCareServed, 0);
+    ASSERT_GE(dontCareOther, 0);
+    EXPECT_LT(dontCareServed, dontCareOther)
+        << "the add whose used slots the word in force holds goes first";
+}
+
+// A candidate the word in force does not serve still needs no new setter when
+// the last one can take its banks, and the affinity prefers it for that.
+TEST_F(DAGSchedulerPassTest, MsbAffinity_UnusedSlotsDontCarePrefersACandidateTheSetterCanTake) {
+    // The anchor takes src2 from an SGPR, so its setter holds 0 in src0, src1
+    // and dst, and nothing has read src2. The later fma needs src2 in bank 1,
+    // which that setter can take. The earlier one writes bank 1, and the anchor
+    // read dst, so it needs a setter of its own. All three are fmas, so only the
+    // bank tiebreak tells them apart.
+    const auto order = [&](bool unusedSlotsDontCare) {
+        SetUp();
+        BasicBlock* body = bb;
+        body->addSuccessor(body);
+        AsmIRBuilder builder(*body, arch);
+        const auto fma = [&](int dst, int src0, int src1, const StinkyRegister& src2) {
+            StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::v_fma_f32, arch));
+            inst->addDestReg(StinkyRegister("v", dst, 1));
+            inst->addSrcReg(StinkyRegister("v", src0, 1));
+            inst->addSrcReg(StinkyRegister("v", src1, 1));
+            inst->addSrcReg(src2);
+            return inst;
+        };
+        fma(/*dst=*/10, /*src0=*/11, /*src1=*/12, StinkyRegister("s", 5, 1));
+        StinkyInstruction* other =
+            fma(/*dst=*/260, /*src0=*/23, /*src1=*/24, StinkyRegister("v", 25, 1));
+        StinkyInstruction* rewritable =
+            fma(/*dst=*/20, /*src0=*/21, /*src1=*/22, StinkyRegister("v", 300, 1));
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        AsmCapsConfig caps;
+        caps.vgprMsbMode = VgprMsbMode::Msb16;
+        caps.vgprMsbUnusedSlotsDontCare = unusedSlotsDontCare;
+        ctx.setAsmCapsConfig(caps);
+        pass->run(*func, ctx, am);
+
+        int rewritablePos = -1, otherPos = -1, idx = 0;
+        for (const IRBase& ir : *body) {
+            if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
+            const auto* inst = cast<StinkyInstruction>(&ir);
+            if (inst == rewritable) rewritablePos = idx;
+            if (inst == other) otherPos = idx;
+            idx++;
+        }
+        return std::make_pair(rewritablePos, otherPos);
+    };
+
+    const auto [exactRewritable, exactOther] = order(/*unusedSlotsDontCare=*/false);
+    ASSERT_GE(exactRewritable, 0);
+    ASSERT_GE(exactOther, 0);
+    EXPECT_LT(exactOther, exactRewritable) << "under the exact rule neither is served, so id order";
+
+    const auto [dontCareRewritable, dontCareOther] = order(/*unusedSlotsDontCare=*/true);
+    ASSERT_GE(dontCareRewritable, 0);
+    ASSERT_GE(dontCareOther, 0);
+    EXPECT_LT(dontCareRewritable, dontCareOther)
+        << "the fma whose banks the anchor's setter can take goes first";
 }
 
 // --- Cluster-barrier SCC rule (see applyClusterBarrierSccRule) ---
@@ -2291,6 +3343,49 @@ TEST_F(DAGSchedulerPassTest, ClusterBarrierSccRule_DeadSccCarryOutStaysFree) {
         << "the decrement's SCC is dead, so nothing stops it from being hoisted";
 }
 
+// Pinning chain 1 after the wait carries chain 2 past the barrier with it: chain 2's def is
+// the next SCC writer, so the SCC anti-dependency on chain 1's reader keeps it below. Both
+// chains end up whole and below the barrier.
+TEST_F(DAGSchedulerPassTest, ClusterBarrierSccRule_PinCarriesTheNextChainPastTheBarrier) {
+    BasicBlock* body = bb;
+    body->addSuccessor(body);
+    const TwoSccChains ir = buildPinPropagatingSccChains(body);
+    const int before = countStinkyInstructions(*body);
+
+    runPassWithClusterBarrier(/*clusterBarrier=*/true);
+
+    ASSERT_EQ(countStinkyInstructions(*body), before);
+    const int waitPos = lastBarrierWaitPosition(*body);
+    ASSERT_GE(waitPos, 0);
+    EXPECT_GT(positionOf(*body, ir.pinnedDef), waitPos)
+        << "chain 1's reader reaches the barrier through the tensor_load's operand, so the rule "
+           "pins its def after the wait rather than locking the chain"
+        << scheduleOrder(*body);
+    EXPECT_GT(positionOf(*body, ir.secondDef), waitPos) << scheduleOrder(*body);
+    EXPECT_FALSE(barrierSplitsChain(*body, {ir.pinnedDef, ir.pinnedReader}))
+        << scheduleOrder(*body);
+    EXPECT_FALSE(barrierSplitsChain(*body, {ir.secondDef, ir.secondReader}))
+        << scheduleOrder(*body);
+}
+
+// Control for the test above, and the reason the pin is what holds chain 1 together: with the
+// rule off the def is free to hoist, while its reader stays below the barrier either way --
+// the reader overwrites the tensor_load's operand, so it cannot precede that load. The barrier
+// then lands inside the chain.
+TEST_F(DAGSchedulerPassTest, ClusterBarrierSccRule_DisabledLetsBarrierSplitTheFirstChain) {
+    BasicBlock* body = bb;
+    body->addSuccessor(body);
+    const TwoSccChains ir = buildPinPropagatingSccChains(body);
+
+    runPassWithClusterBarrier(/*clusterBarrier=*/false);
+
+    const int signalPos = firstBarrierSignalPosition(*body);
+    ASSERT_GE(signalPos, 0);
+    EXPECT_LT(positionOf(*body, ir.pinnedDef), signalPos) << scheduleOrder(*body);
+    EXPECT_TRUE(barrierSplitsChain(*body, {ir.pinnedDef, ir.pinnedReader}))
+        << "without the rule nothing keeps the handshake out of the chain" << scheduleOrder(*body);
+}
+
 // The same pin with no tensor_load in the region: the live-out def belongs
 // below the barrier either way, since what it has to stay clear of is the
 // handshake, not the load.
@@ -2400,32 +3495,22 @@ std::string wdShape(const std::vector<std::string>& seq) {
 }
 }  // namespace
 
-// The queue model needs depth > 1 and a cover > 0. With either one off the schedule is the
-// original single-window one, whatever the other queue field says.
+// The queue model needs a cover other than 0. With cover 0 the schedule is the original
+// single-window one: while ds_loads are ready each WMMA window is filled, so the first two WMMAs
+// are not adjacent.
 TEST_F(DAGSchedulerPassTest, WmmaQueue_OffIsTheOriginalSchedule) {
-    struct Variant {
-        int depth, cover;
-    };
-    const Variant variants[] = {{0, 0}, {8, 0}, {1, 32}, {1, 0}};
-    std::string shapes[4];
-    for (int v = 0; v < 4; ++v) {
-        SetUp();
-        for (int i = 0; i < 6; i++) createMovableDsLoad(200 + i * 4, 80, i + 1);
-        for (int i = 0; i < 6; i++) createWmmaF32_16x16x16_bf16(8 * i, 100 + 8 * i);
-        PassContext ctx;
-        ctx.setGemmTileConfig(config);
-        PassFeatureConfig pfc;
-        pfc.loopConfig.unrollGemm = true;
-        pfc.dagFeatures.dsReadQueueDepth = 16;
-        pfc.dagFeatures.wmmaQueueDepth = variants[v].depth;
-        pfc.dagFeatures.wmmaQueueCoverCycles = variants[v].cover;
-        ctx.setPassFeatureConfig(pfc);
-        pass->run(*func, ctx, am);
-        shapes[v] = wdShape(mnemonicSequence(*bb));
-    }
-    for (int v = 1; v < 4; ++v) EXPECT_EQ(shapes[0], shapes[v]) << "variant " << v;
-    // While ds_loads are ready each WMMA window is filled, so the first two are not adjacent.
-    EXPECT_NE(shapes[0].substr(0, 2), "WW") << shapes[0];
+    for (int i = 0; i < 6; i++) createMovableDsLoad(200 + i * 4, 80, i + 1);
+    for (int i = 0; i < 6; i++) createWmmaF32_16x16x16_bf16(8 * i, 100 + 8 * i);
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsReadQueueDepth = 16;
+    pfc.dagFeatures.wmmaQueueCoverCycles = 0;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+    const std::string shape = wdShape(mnemonicSequence(*bb));
+    EXPECT_NE(shape.substr(0, 2), "WW") << shape;
 }
 
 // A long queue run (more than 64 cycles of pipe window) keeps every instruction and
@@ -2438,13 +3523,42 @@ TEST_F(DAGSchedulerPassTest, WmmaQueue_LongRunKeepsEveryInstruction) {
     PassFeatureConfig pfc;
     pfc.loopConfig.unrollGemm = true;
     pfc.dagFeatures.dsReadQueueDepth = 16;
-    pfc.dagFeatures.wmmaQueueDepth = 8;
     pfc.dagFeatures.wmmaQueueCoverCycles = 16;
     ctx.setPassFeatureConfig(pfc);
     pass->run(*func, ctx, am);
     const std::string shape = wdShape(mnemonicSequence(*bb));
     EXPECT_EQ(std::count(shape.begin(), shape.end(), 'W'), 24) << shape;
     EXPECT_EQ(std::count(shape.begin(), shape.end(), 'd'), 12) << shape;
+}
+
+// An automatic refill line (cover < 0) is one WMMA short of a full queue: the same schedule as
+// asking for (depth - 1) x the next WMMA's latency by hand. The WMMAs are not scale pairs, so
+// their instruction metadata supplies the regular queue depth.
+TEST_F(DAGSchedulerPassTest, WmmaQueue_AutomaticCoverIsOneWmmaShortOfFull) {
+    std::string shapes[2];
+    for (int v = 0; v < 2; ++v) {
+        SetUp();
+        for (int i = 0; i < 8; i++) createMovableDsLoad(200 + i * 4, 80, i + 1);
+        int latency = 0;
+        int depth = 0;
+        for (int i = 0; i < 8; i++) {
+            StinkyInstruction* wmma = createWmmaF32_16x16x16_bf16(8 * i, 100 + 8 * i);
+            latency = wmma->latencyCycles;
+            depth = wmma->getHwInstDesc()->wmmaQueueDepth;
+        }
+        ASSERT_GT(depth, 0);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.dsReadQueueDepth = 2;
+        pfc.dagFeatures.wmmaQueueCoverCycles = v == 0 ? -1 : (depth - 1) * latency;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        shapes[v] = wdShape(mnemonicSequence(*bb));
+    }
+    EXPECT_EQ(shapes[0], shapes[1]);
 }
 
 // Depth 4, cover 16: ds_loads go while at least 16 cycles of WMMA work are queued, and the
@@ -2458,7 +3572,6 @@ TEST_F(DAGSchedulerPassTest, WmmaQueue_KeepsTheQueueFed) {
     pfc.loopConfig.unrollGemm = true;
     pfc.dagFeatures.dsSpread = false;      // queue / refill mechanics, not the spread
     pfc.dagFeatures.dsReadQueueDepth = 2;  // a credit wait for the refill to hide
-    pfc.dagFeatures.wmmaQueueDepth = 4;
     pfc.dagFeatures.wmmaQueueCoverCycles = 16;
     ctx.setPassFeatureConfig(pfc);
     pass->run(*func, ctx, am);
@@ -2477,13 +3590,248 @@ TEST_F(DAGSchedulerPassTest, WmmaRefill_ReadyDsLoadWithoutAWaitIssuesBeforeTheQu
     pfc.loopConfig.unrollGemm = true;
     pfc.dagFeatures.dsSpread = false;  // queue / refill mechanics, not the spread
     pfc.dagFeatures.dsReadQueueDepth = 16;
-    pfc.dagFeatures.wmmaQueueDepth = 4;
     pfc.dagFeatures.wmmaQueueCoverCycles = 16;
     ctx.setPassFeatureConfig(pfc);
     pass->run(*func, ctx, am);
     const std::string shape = wdShape(mnemonicSequence(*bb));
     EXPECT_EQ(shape.substr(0, 2), "Wd") << shape;
     EXPECT_EQ(shape, "WdddddddWdWWWWWW");
+}
+
+// The loop header's first WMMA region starts with an empty queue: the WMMAs go ahead of the
+// ready ds_loads until the queue depth (8, not scale pairs) are outstanding. The first WMMA has
+// ended as the 9th issues, so 9 go first.
+TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_LoopHeaderFillsTheQueueFirst) {
+    bb->addSuccessor(bb);
+    for (int i = 0; i < 8; i++) createMovableDsLoad(200 + i * 4, 80, i + 1);
+    for (int i = 0; i < 17; i++)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/8 * i,
+                                    /*src0Start=*/1000 + 8 * i);
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsReadQueueDepth = 16;
+    pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+    pfc.dagFeatures.queueFillSafetyMarginCycles = 32;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+    const std::string shape = wdShape(mnemonicSequence(*bb));
+    EXPECT_EQ(shape.substr(0, 10), "WWWWWWWWWd") << shape;
+}
+
+// A ds_load needed by an early WMMA leaves too little distance after the predicted queue-fill
+// burst. Method 1 disables this reset's fill, so the ready ds_load issues after one WMMA.
+TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_CloseDsConsumerUsesBaselineOrdering) {
+    bb->addSuccessor(bb);
+    createMovableDsLoad(/*destReg=*/200, /*addrReg=*/80, /*ldsToken=*/1);
+    for (int i = 0; i < 12; ++i) {
+        const int src = i == 4 ? 200 : 1000 + 16 * i;
+        createWmmaF32_16x16x16_bf16(/*destStart=*/3000 + 16 * i, src);
+    }
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsReadQueueDepth = 16;
+    pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+    pfc.dagFeatures.queueFillSafetyMarginCycles = 32;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+    const std::string shape = wdShape(mnemonicSequence(*bb));
+    EXPECT_EQ(shape, "WdWWWWWWWWWWW");
+}
+
+// A close consumer rejects the loop-header fill. The barrier reset reuses that loop policy even
+// though its own DS is unrelated, so both segments retain baseline ordering. Explicit register
+// edges keep the two WMMA groups on their barrier sides.
+TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_BarrierResetReusesLoopHeadDecision) {
+    bb->addSuccessor(bb);
+    StinkyInstruction* firstDs =
+        createMovableDsLoad(/*destReg=*/200, /*addrReg=*/80, /*ldsToken=*/1);
+    std::vector<StinkyInstruction*> firstWmmas;
+    for (int i = 0; i < 12; ++i) {
+        const int src = i == 4 ? 200 : 1000 + 16 * i;
+        firstWmmas.push_back(createWmmaF32_16x16x16_bf16(/*destStart=*/3000 + 16 * i, src));
+    }
+
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    for (int i = 0; i < 12; ++i)
+        signal->addSrcReg(StinkyRegister("v", /*index=*/3000 + 16 * i, /*size=*/8));
+    wait->addDestReg(StinkyRegister("s", /*index=*/300, /*size=*/1));
+
+    StinkyInstruction* secondDs =
+        createMovableDsLoad(/*destReg=*/800, /*addrReg=*/84, /*ldsToken=*/3);
+    secondDs->addSrcReg(StinkyRegister("s", /*index=*/300, /*size=*/1));
+    for (int i = 0; i < 17; ++i) {
+        StinkyInstruction* wmma = createWmmaF32_16x16x16_bf16(
+            /*destStart=*/4000 + 16 * i, /*src0Start=*/5000 + 16 * i);
+        wmma->addSrcReg(StinkyRegister("s", /*index=*/300, /*size=*/1));
+    }
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsReadQueueDepth = 16;
+    pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+    pfc.dagFeatures.queueFillSafetyMarginCycles = 32;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+
+    int firstResetWmmas = 0;
+    int secondResetWmmas = 0;
+    bool afterWait = false;
+    bool sawFirstDs = false;
+    bool sawSecondDs = false;
+    for (IRBase& ir : *bb) {
+        auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        if (inst == wait) {
+            afterWait = true;
+            continue;
+        }
+        if (inst == firstDs) {
+            sawFirstDs = true;
+            EXPECT_EQ(firstResetWmmas, 1);
+            continue;
+        }
+        if (inst == secondDs) {
+            sawSecondDs = true;
+            EXPECT_TRUE(afterWait);
+            EXPECT_EQ(secondResetWmmas, 4);
+            break;
+        }
+        if (!isMatrixInstruction(*inst)) continue;
+        if (afterWait)
+            ++secondResetWmmas;
+        else
+            ++firstResetWmmas;
+    }
+    EXPECT_TRUE(sawFirstDs);
+    EXPECT_TRUE(sawSecondDs);
+}
+
+// The loop head has no DS consumer, so it admits queue fill. A later barrier reset has a close DS
+// consumer and a deliberately unreachable safety margin, so a new gate calculation would reject
+// it; instead, the reset reuses the admitted loop policy and keeps its filler behind the fill.
+TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_BarrierResetReusesEnabledLoopHeadDecision) {
+    bb->addSuccessor(bb);
+    for (int i = 0; i < 17; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/3000 + 16 * i,
+                                    /*src0Start=*/1000 + 16 * i);
+
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    for (int i = 0; i < 17; ++i)
+        signal->addSrcReg(StinkyRegister("v", /*index=*/3000 + 16 * i, /*size=*/8));
+    wait->addDestReg(StinkyRegister("s", /*index=*/300, /*size=*/1));
+
+    std::vector<StinkyInstruction*> secondDsLoads;
+    for (int i = 0; i < 4; ++i) {
+        StinkyInstruction* ds =
+            createMovableDsLoad(/*destReg=*/800 + 4 * i, /*addrReg=*/84, /*ldsToken=*/3 + i);
+        ds->addSrcReg(StinkyRegister("s", /*index=*/300, /*size=*/1));
+        secondDsLoads.push_back(ds);
+    }
+    StinkyInstruction* filler =
+        createVAddInBlock(bb, arch, /*destReg=*/900, /*src0Reg=*/904, /*src1Reg=*/908);
+    filler->addSrcReg(StinkyRegister("s", /*index=*/300, /*size=*/1));
+    for (int i = 0; i < 17; ++i) {
+        const int src = i == 12 ? 800 : 5000 + 16 * i;
+        StinkyInstruction* wmma = createWmmaF32_16x16x16_bf16(/*destStart=*/4000 + 16 * i, src);
+        wmma->addSrcReg(StinkyRegister("s", /*index=*/300, /*size=*/1));
+    }
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsReadQueueDepth = 16;
+    pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+    pfc.dagFeatures.queueFillSafetyMarginCycles = 1000;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+
+    int secondResetWmmas = 0;
+    int wmmasBeforeFiller = 0;
+    bool afterWait = false;
+    bool sawSecondStage = false;
+    bool sawFiller = false;
+    for (IRBase& ir : *bb) {
+        auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        if (inst == wait) {
+            afterWait = true;
+            continue;
+        }
+        if (std::find(secondDsLoads.begin(), secondDsLoads.end(), inst) != secondDsLoads.end()) {
+            if (!sawSecondStage) {
+                sawSecondStage = true;
+                EXPECT_TRUE(afterWait);
+                EXPECT_EQ(secondResetWmmas, 1);
+            }
+            continue;
+        }
+        if (inst == filler) {
+            sawFiller = true;
+            EXPECT_EQ(wmmasBeforeFiller, 7);
+            continue;
+        }
+        if (afterWait && isMatrixInstruction(*inst)) {
+            ++secondResetWmmas;
+            ++wmmasBeforeFiller;
+        }
+    }
+    EXPECT_TRUE(sawSecondStage);
+    EXPECT_TRUE(sawFiller);
+}
+
+// Tail size does not override an admitted loop-head policy: the queue fills before the unrelated
+// DS even though only three WMMAs remain after the predicted nine-WMMA burst.
+TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_AdmittedShortTailFillsTheQueue) {
+    bb->addSuccessor(bb);
+    createMovableDsLoad(/*destReg=*/200, /*addrReg=*/80, /*ldsToken=*/1);
+    for (int i = 0; i < 12; ++i)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/3000 + 16 * i,
+                                    /*src0Start=*/1000 + 16 * i);
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsReadQueueDepth = 16;
+    pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+    pfc.dagFeatures.queueFillSafetyMarginCycles = 32;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+
+    const std::string shape = wdShape(mnemonicSequence(*bb));
+    EXPECT_EQ(shape, "WWWWWWWWWdWWW");
+}
+
+// A ready tensor_load is placed at the Prefetch level, above the queue fill: it is not held
+// behind the fill's WMMAs.
+TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_TensorLoadIsNotHeld) {
+    bb->addSuccessor(bb);
+    createMovableTensorLoad(bb, /*s0=*/0, /*s1=*/4, /*ldsToken=*/9);
+    for (int i = 0; i < 8; i++) createMovableDsLoad(200 + i * 4, 80, i + 1);
+    for (int i = 0; i < 17; i++)
+        createWmmaF32_16x16x16_bf16(/*destStart=*/8 * i,
+                                    /*src0Start=*/1000 + 8 * i);
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.distributeGlobalRead = true;
+    pfc.dagFeatures.dsReadQueueDepth = 16;
+    pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+    const std::vector<std::string> seq = mnemonicSequence(*bb);
+    const std::string shape = wdShape(seq);
+    const auto tensor = std::find(seq.begin(), seq.end(), "tensor_load_to_lds") - seq.begin();
+    EXPECT_LT(static_cast<size_t>(tensor), shape.find('d')) << shape;
+    EXPECT_EQ(std::count(shape.begin(), shape.begin() + shape.find('d'), 'W'), 9) << shape;
 }
 
 // Refill modes: a refill only hides a stall, so it runs while the next ds_load would wait (here
@@ -2498,13 +3846,14 @@ TEST_F(DAGSchedulerPassTest, WmmaRefill_FixedBatchIssuesBatchSizeWmmasPerRefill)
     pfc.loopConfig.unrollGemm = true;
     pfc.dagFeatures.dsSpread = false;      // queue / refill mechanics, not the spread
     pfc.dagFeatures.dsReadQueueDepth = 2;  // a credit wait for the refill to hide
-    pfc.dagFeatures.wmmaQueueDepth = 8;
     pfc.dagFeatures.wmmaQueueCoverCycles = 16;
     pfc.dagFeatures.wmmaRefillMode = PassFeatureConfig::WmmaRefillMode::Fixed;
     pfc.dagFeatures.wmmaBatchSize = 4;
     ctx.setPassFeatureConfig(pfc);
     pass->run(*func, ctx, am);
-    EXPECT_EQ(wdShape(mnemonicSequence(*bb)), "WddWWWWWWWWWdWdWdddd");
+    // A credit wait is elapsed time and ages the credit queue, so the second load after it no
+    // longer waits and needs no refill WMMA in front of it.
+    EXPECT_EQ(wdShape(mnemonicSequence(*bb)), "WddWWWWWWWWWddWWdddd");
 }
 
 TEST_F(DAGSchedulerPassTest, WmmaRefill_DynamicFillsToTarget) {
@@ -2516,13 +3865,14 @@ TEST_F(DAGSchedulerPassTest, WmmaRefill_DynamicFillsToTarget) {
     pfc.loopConfig.unrollGemm = true;
     pfc.dagFeatures.dsSpread = false;      // queue / refill mechanics, not the spread
     pfc.dagFeatures.dsReadQueueDepth = 2;  // a credit wait for the refill to hide
-    pfc.dagFeatures.wmmaQueueDepth = 8;
     pfc.dagFeatures.wmmaQueueCoverCycles = 16;
     pfc.dagFeatures.wmmaRefillMode = PassFeatureConfig::WmmaRefillMode::Dynamic;
     pfc.dagFeatures.wmmaRefillToCycles = 32;
     ctx.setPassFeatureConfig(pfc);
     pass->run(*func, ctx, am);
-    EXPECT_EQ(wdShape(mnemonicSequence(*bb)), "WddWWWWWWWWWdWdWdddd");
+    // A credit wait is elapsed time and ages the credit queue, so the second load after it no
+    // longer waits and needs no refill WMMA in front of it.
+    EXPECT_EQ(wdShape(mnemonicSequence(*bb)), "WddWWWWWWWWWddWWdddd");
 }
 
 // Even ds_load spread: the ds_loads follow the WMMAs instead of bursting at the start.
@@ -2539,7 +3889,6 @@ TEST_F(DAGSchedulerPassTest, DsSpread_SpreadsLoadsOverTheWmmas) {
         PassFeatureConfig pfc;
         pfc.loopConfig.unrollGemm = true;
         pfc.dagFeatures.dsReadQueueDepth = 16;
-        pfc.dagFeatures.wmmaQueueDepth = 8;
         pfc.dagFeatures.wmmaQueueCoverCycles = 16;
         pfc.dagFeatures.dsSpread = v == 1;
         ctx.setPassFeatureConfig(pfc);
@@ -2576,7 +3925,6 @@ TEST_F(DAGSchedulerPassTest, DsSpread_KeepsTheWmmasInProgramOrder) {
     PassFeatureConfig pfc;
     pfc.loopConfig.unrollGemm = true;
     pfc.dagFeatures.dsReadQueueDepth = 16;
-    pfc.dagFeatures.wmmaQueueDepth = 8;
     pfc.dagFeatures.wmmaQueueCoverCycles = 16;
     pfc.dagFeatures.dsSpread = true;
     ctx.setPassFeatureConfig(pfc);
@@ -2604,7 +3952,6 @@ TEST_F(DAGSchedulerPassTest, WmmaRefill_FixedBatchOfOneMatchesTheDefault) {
         pfc.loopConfig.unrollGemm = true;
         pfc.dagFeatures.dsSpread = false;      // queue / refill mechanics, not the spread
         pfc.dagFeatures.dsReadQueueDepth = 2;  // a credit wait for the refill to hide
-        pfc.dagFeatures.wmmaQueueDepth = 4;
         pfc.dagFeatures.wmmaQueueCoverCycles = 16;
         if (v == 1) pfc.dagFeatures.wmmaBatchSize = 1;
         ctx.setPassFeatureConfig(pfc);
@@ -2613,4 +3960,1010 @@ TEST_F(DAGSchedulerPassTest, WmmaRefill_FixedBatchOfOneMatchesTheDefault) {
     }
     EXPECT_EQ(shapes[0], shapes[1]);
     EXPECT_EQ(shapes[0], "WddWWWWWWWdddddd");
+}
+
+// ---------------------------------------------------------------------------
+// Parent VALUs (feedsWmma) go out one WMMA at a time: the parents of a WMMA,
+// then that WMMA, then the next WMMA's parents. A DAG-only edge from the WMMA
+// two before a parent's first consumer holds the parent back; without it every
+// ready parent VALU issues before the first WMMA (perm0, perm1, wmma0, wmma1).
+// ---------------------------------------------------------------------------
+TEST_F(DAGSchedulerPassTest, ParentValuIssuesOnlyForTargetWmma) {
+    createVAddInBlock(bb, arch, /*destReg=*/10, /*src0Reg=*/11, /*src1Reg=*/13);
+    StinkyInstruction* w0 = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(w0, nullptr);
+    w0->addSrcReg(StinkyRegister("v", 10, 1));
+
+    createVAddInBlock(bb, arch, /*destReg=*/20, /*src0Reg=*/21, /*src1Reg=*/22);
+    StinkyInstruction* w1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(w1, nullptr);
+    w1->addSrcReg(StinkyRegister("v", 20, 1));
+
+    int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount)
+        << "target-parent unlock must not drop instructions";
+
+    std::vector<std::pair<std::string, int>> seq;
+    for (const IRBase& ir : *bb) {
+        if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
+        const auto* inst = cast<StinkyInstruction>(&ir);
+        const HwInstDesc* hw = inst->getHwInstDesc();
+        if (!hw || !hw->mnemonic) continue;
+        std::string_view mnem(hw->mnemonic);
+        std::string kind;
+        if (mnem.find("wmma") != std::string_view::npos)
+            kind = "wmma";
+        else if (mnem.find("v_add") != std::string_view::npos)
+            kind = "valu";
+        else
+            continue;
+        int dst = (!inst->getDestRegs().empty() && inst->getDestRegs()[0].isRegister())
+                      ? static_cast<int>(inst->getDestRegs()[0].reg.idx)
+                      : -1;
+        seq.push_back({kind, dst});
+    }
+
+    const std::vector<std::pair<std::string, int>> expected = {
+        {"valu", 10},
+        {"wmma", 32},
+        {"valu", 20},
+        {"wmma", 100},
+    };
+    EXPECT_EQ(seq, expected) << "parent VALU of WMMA #1 must not issue before WMMA #0";
+}
+
+// ---------------------------------------------------------------------------
+// A parent VALU is an ordinary VALU candidate, so it co-issues in an in-flight
+// WMMA's window like any other VALU. Here wmma2 is independently ready; perm20
+// (which feeds wmma1) must ride wmma0's window instead of waiting until the
+// ready WMMAs drain.
+// ---------------------------------------------------------------------------
+TEST_F(DAGSchedulerPassTest, ParentValuCoIssuesUnderInFlightWmmaInsteadOfWaitingForQueueDrain) {
+    StinkyInstruction* wmma0 = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmma0, nullptr);
+
+    StinkyInstruction* perm20 =
+        createVAddInBlock(bb, arch, /*destReg=*/20, /*src0Reg=*/21, /*src1Reg=*/22);
+    StinkyInstruction* wmma1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmma1, nullptr);
+    wmma1->addSrcReg(StinkyRegister("v", 20, 1));
+
+    StinkyInstruction* wmma2 = createWmmaScaleF8(/*destStart=*/300, /*src0Start=*/400);
+    ASSERT_NE(wmma2, nullptr);
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount)
+        << "co-issued unlock must not drop instructions";
+
+    EXPECT_LT(positionOf(*bb, wmma0), positionOf(*bb, perm20))
+        << "the unlock should be co-issued under an in-flight WMMA, not hoisted before it";
+    EXPECT_LT(positionOf(*bb, perm20), positionOf(*bb, wmma2))
+        << "an already-ready WMMA must not starve the parent VALU of a blocked earlier WMMA";
+    EXPECT_LT(positionOf(*bb, perm20), positionOf(*bb, wmma1))
+        << "the unlocked WMMA still has to follow its parent";
+}
+
+// After the in-flight window, a later WMMA whose sources are ready must not
+// overtake an earlier WMMA that still waits for its splat v_perm / matrix_b_reuse
+// partner (the C+16 then C+32-before-C+24 pattern): the parent issues before the
+// later ready WMMA. Filler ds_loads compete for the hide budget the way B_X2
+// preloads do in the real kernel.
+TEST_F(DAGSchedulerPassTest, ParentValuUnlocksEarlierBlockedWmmaBeforeLaterReadyWmma) {
+    StinkyInstruction* wmma0 = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmma0, nullptr);
+
+    StinkyInstruction* perm20 =
+        createVAddInBlock(bb, arch, /*destReg=*/20, /*src0Reg=*/21, /*src1Reg=*/22);
+    StinkyInstruction* wmma1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmma1, nullptr);
+    wmma1->addSrcReg(StinkyRegister("v", 20, 1));
+
+    StinkyInstruction* wmma2 = createWmmaScaleF8(/*destStart=*/300, /*src0Start=*/400);
+    ASSERT_NE(wmma2, nullptr);
+    StinkyInstruction* wmma3 = createWmmaScaleF8(/*destStart=*/500, /*src0Start=*/600);
+    ASSERT_NE(wmma3, nullptr);
+
+    createMovableDsLoad(/*destReg=*/700, /*addrReg=*/80, /*ldsToken=*/1);
+    createMovableDsLoad(/*destReg=*/704, /*addrReg=*/80, /*ldsToken=*/2);
+    createMovableDsLoad(/*destReg=*/708, /*addrReg=*/80, /*ldsToken=*/3);
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, wmma0), positionOf(*bb, perm20));
+    EXPECT_LT(positionOf(*bb, perm20), positionOf(*bb, wmma1));
+    EXPECT_LT(positionOf(*bb, perm20), positionOf(*bb, wmma2))
+        << "a later already-ready WMMA must not issue before the parent that "
+           "unlocks an earlier blocked WMMA";
+    EXPECT_LT(positionOf(*bb, perm20), positionOf(*bb, wmma3));
+}
+
+// MX128 splat v_perm per WMMA: each parent issues no earlier than the WMMA two
+// before its consumer (kWmmaParentValuLeadWindows): one window of lead still delays the
+// consumer; two hide that without holding the splat VGPR longer.
+TEST_F(DAGSchedulerPassTest, ParentValuWaitsForWmmaTwoBeforeConsumer) {
+    StinkyInstruction* wmma0 = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmma0, nullptr);
+
+    StinkyInstruction* perm20 =
+        createVAddInBlock(bb, arch, /*destReg=*/20, /*src0Reg=*/21, /*src1Reg=*/22);
+    StinkyInstruction* wmma1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmma1, nullptr);
+    wmma1->addSrcReg(StinkyRegister("v", 20, 1));
+
+    StinkyInstruction* perm24 =
+        createVAddInBlock(bb, arch, /*destReg=*/24, /*src0Reg=*/25, /*src1Reg=*/26);
+    StinkyInstruction* wmma2 = createWmmaScaleF8(/*destStart=*/300, /*src0Start=*/400);
+    ASSERT_NE(wmma2, nullptr);
+    wmma2->addSrcReg(StinkyRegister("v", 24, 1));
+
+    StinkyInstruction* perm28 =
+        createVAddInBlock(bb, arch, /*destReg=*/28, /*src0Reg=*/29, /*src1Reg=*/30);
+    StinkyInstruction* wmma3 = createWmmaScaleF8(/*destStart=*/500, /*src0Start=*/600);
+    ASSERT_NE(wmma3, nullptr);
+    wmma3->addSrcReg(StinkyRegister("v", 28, 1));
+
+    createMovableDsLoad(/*destReg=*/700, /*addrReg=*/80, /*ldsToken=*/1);
+    createMovableDsLoad(/*destReg=*/704, /*addrReg=*/80, /*ldsToken=*/2);
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, wmma0), positionOf(*bb, perm24))
+        << "wmma2's parent must wait for wmma0, two WMMAs before its consumer";
+    EXPECT_LT(positionOf(*bb, perm24), positionOf(*bb, wmma2));
+    EXPECT_LT(positionOf(*bb, wmma1), positionOf(*bb, perm28))
+        << "wmma3's parent must wait for wmma1, two WMMAs before its consumer";
+    EXPECT_LT(positionOf(*bb, perm28), positionOf(*bb, wmma3));
+    EXPECT_LT(positionOf(*bb, perm20), positionOf(*bb, wmma1));
+    // A one-WMMA lead would hold perm24 behind wmma1 and perm28 behind wmma2.
+    EXPECT_LT(positionOf(*bb, perm24), positionOf(*bb, wmma1))
+        << "wmma2's parent rides wmma0's window, ahead of wmma1";
+    EXPECT_LT(positionOf(*bb, perm28), positionOf(*bb, wmma2))
+        << "wmma3's parent rides wmma1's window, ahead of wmma2";
+}
+
+// Next-iter / already-consumed ds_loads can get a better dsReadPriority than
+// the load that still unlocks a later WMMA (loop-head affinity via PHI). If
+// those preloads issue first they occupy the LDS queue and the later WMMA
+// waits s_wait_dscnt 0. While any WMMA is still unissued, only loads that
+// still feed a pending WMMA may be picked.
+TEST_F(DAGSchedulerPassTest, PendingWmmaDsLoadBeatsNextIterPreload) {
+    StinkyInstruction* wmma0 = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmma0, nullptr);
+    StinkyInstruction* preload = createMovableDsLoad(/*destReg=*/500, /*addrReg=*/80,
+                                                     /*ldsToken=*/1);
+    StinkyInstruction* needed = createMovableDsLoad(/*destReg=*/200, /*addrReg=*/80,
+                                                    /*ldsToken=*/2);
+    StinkyInstruction* wmma1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmma1, nullptr);
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, needed), positionOf(*bb, preload))
+        << "the ds_load that unlocks a still-pending WMMA must issue before a "
+           "preload that feeds no pending WMMA";
+    EXPECT_LT(positionOf(*bb, needed), positionOf(*bb, wmma1));
+}
+
+// MX128 loop body under LockDsReadOrder. This trip's MXSA/MXSB loads feed one
+// WMMA through splat VALUs; the next trip's MXSA preload overwrites a register
+// an earlier WMMA still reads and waits on the LDS1 barrier. Ordering the
+// parent tier MXSA-before-MXSB chained the current MXSB behind that preload,
+// holding the WMMA back until after the barrier.
+TEST_F(DAGSchedulerPassTest, ParentTierDsLoadOrderFollowsWmmaConsumerNotKind) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* mxsaCur = createMovableDsLoad(/*destReg=*/600, /*addrReg=*/80,
+                                                     /*ldsToken=*/0);
+    StinkyInstruction* mxsbCur = createMovableDsLoad(/*destReg=*/620, /*addrReg=*/81,
+                                                     /*ldsToken=*/0);
+
+    StinkyInstruction* wmmaHead = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmmaHead, nullptr);
+    wmmaHead->addSrcReg(StinkyRegister("v", 652, 1));  // MXSB
+    wmmaHead->addSrcReg(StinkyRegister("v", 640, 1));  // MXSA, loop-carried preload
+
+    createVAddInBlock(bb, arch, /*destReg=*/610, /*src0Reg=*/600, /*src1Reg=*/600);
+    createVAddInBlock(bb, arch, /*destReg=*/611, /*src0Reg=*/620, /*src1Reg=*/620);
+    StinkyInstruction* wmmaCur = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmmaCur, nullptr);
+    wmmaCur->addSrcReg(StinkyRegister("v", 611, 1));  // MXSB
+    wmmaCur->addSrcReg(StinkyRegister("v", 610, 1));  // MXSA
+
+    StinkyInstruction* wait = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1).second;
+    StinkyInstruction* mxsaNext = createMovableDsLoad(/*destReg=*/640, /*addrReg=*/80,
+                                                      /*ldsToken=*/1);
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, mxsaCur), positionOf(*bb, mxsbCur));
+    EXPECT_LT(positionOf(*bb, mxsbCur), positionOf(*bb, mxsaNext))
+        << "the MXSB load of this trip's WMMA must not be chained behind the next "
+           "trip's barrier-gated MXSA preload";
+    EXPECT_LT(positionOf(*bb, wait), positionOf(*bb, mxsaNext));
+}
+
+// MX128 loop body: two WMMAs on the same accumulator read their own buffers
+// (X1, X2). LDS returns in order, so the second WMMA's MXS load chained ahead
+// of the first WMMA's A load would be waited out by the first WMMA. The parent
+// tier leads only among loads with the same deadline.
+TEST_F(DAGSchedulerPassTest, ParentTierDsLoadOrderFollowsDeadline_AccumulatorReuse) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* wmmaHead = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmmaHead, nullptr);
+
+    StinkyInstruction* mxsP1 = createMovableDsLoad(/*destReg=*/600, /*addrReg=*/80,
+                                                   /*ldsToken=*/0);
+    StinkyInstruction* mxsP2 = createMovableDsLoad(/*destReg=*/700, /*addrReg=*/81,
+                                                   /*ldsToken=*/0);
+    StinkyInstruction* aP1 = createMovableDsLoad(/*destReg=*/200, /*addrReg=*/82,
+                                                 /*ldsToken=*/0);
+    StinkyInstruction* aP2 = createMovableDsLoad(/*destReg=*/400, /*addrReg=*/83,
+                                                 /*ldsToken=*/0);
+
+    createVAddInBlock(bb, arch, /*destReg=*/610, /*src0Reg=*/600, /*src1Reg=*/600);
+    StinkyInstruction* wmmaP1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmmaP1, nullptr);
+    wmmaP1->addSrcReg(StinkyRegister("v", 610, 1));
+
+    createVAddInBlock(bb, arch, /*destReg=*/710, /*src0Reg=*/700, /*src1Reg=*/700);
+    // Reuse wmmaP1's accumulator destination.
+    StinkyInstruction* wmmaP2 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/400);
+    ASSERT_NE(wmmaP2, nullptr);
+    wmmaP2->addSrcReg(StinkyRegister("v", 710, 1));
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, mxsP1), positionOf(*bb, aP1))
+        << "the parent tier still leads within its deadline";
+    EXPECT_LT(positionOf(*bb, aP1), positionOf(*bb, mxsP2))
+        << "a later WMMA's MXS load must not issue ahead of an earlier WMMA's "
+           "outstanding A/B load";
+    EXPECT_LT(positionOf(*bb, mxsP2), positionOf(*bb, aP2));
+    EXPECT_LT(positionOf(*bb, wmmaP1), positionOf(*bb, wmmaP2));
+}
+
+// Same loads, but the two WMMAs write disjoint accumulators, as the B tiles of
+// one k-step do when each carries its own MXSB load (MT64x192, MT32x256). The
+// second MXS load is still a parent-tier load, yet its deadline is the second
+// WMMA, so it must not lead the first WMMA's A load.
+TEST_F(DAGSchedulerPassTest, ParentTierDsLoadOrderFollowsDeadline_DisjointAccumulators) {
+    bb->addSuccessor(bb);
+
+    StinkyInstruction* wmmaHead = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmmaHead, nullptr);
+
+    StinkyInstruction* mxsP1 = createMovableDsLoad(/*destReg=*/600, /*addrReg=*/80,
+                                                   /*ldsToken=*/0);
+    StinkyInstruction* mxsP2 = createMovableDsLoad(/*destReg=*/700, /*addrReg=*/81,
+                                                   /*ldsToken=*/0);
+    StinkyInstruction* aP1 = createMovableDsLoad(/*destReg=*/200, /*addrReg=*/82,
+                                                 /*ldsToken=*/0);
+    StinkyInstruction* aP2 = createMovableDsLoad(/*destReg=*/400, /*addrReg=*/83,
+                                                 /*ldsToken=*/0);
+
+    createVAddInBlock(bb, arch, /*destReg=*/610, /*src0Reg=*/600, /*src1Reg=*/600);
+    StinkyInstruction* wmmaP1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmmaP1, nullptr);
+    wmmaP1->addSrcReg(StinkyRegister("v", 610, 1));
+
+    createVAddInBlock(bb, arch, /*destReg=*/710, /*src0Reg=*/700, /*src1Reg=*/700);
+    StinkyInstruction* wmmaP2 = createWmmaScaleF8(/*destStart=*/300, /*src0Start=*/400);
+    ASSERT_NE(wmmaP2, nullptr);
+    wmmaP2->addSrcReg(StinkyRegister("v", 710, 1));
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, mxsP1), positionOf(*bb, aP1))
+        << "the parent tier still leads within its deadline";
+    EXPECT_LT(positionOf(*bb, aP1), positionOf(*bb, mxsP2))
+        << "a parent-tier load for a later WMMA must wait for the earlier WMMA's "
+           "A/B load even when the accumulators are disjoint";
+    EXPECT_LT(positionOf(*bb, mxsP2), positionOf(*bb, aP2));
+}
+
+// Later-consumer loads that are also pending (B_X2+0/+4) must not issue ahead
+// of an earlier consumer's load (B_X1+28): LDS returns in order, so the earlier
+// WMMA would wait them out. Rank by earliest pending WMMA consumer. Outside a
+// steady loop too, once the earlier WMMA has no ds_load left, leftover
+// dsReadPerWmma slots go to the later consumer in DS order.
+TEST_F(DAGSchedulerPassTest, EarliestPendingWmmaDsLoadBeatsLaterConsumerCapFill) {
+    StinkyInstruction* wmma0 = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmma0, nullptr);
+
+    StinkyInstruction* dsLate0 = createMovableDsLoad(/*destReg=*/400, /*addrReg=*/80,
+                                                     /*ldsToken=*/1);
+    StinkyInstruction* dsLate1 = createMovableDsLoad(/*destReg=*/404, /*addrReg=*/80,
+                                                     /*ldsToken=*/2);
+    StinkyInstruction* dsEarly = createMovableDsLoad(/*destReg=*/200, /*addrReg=*/80,
+                                                     /*ldsToken=*/3);
+    StinkyInstruction* wmma1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmma1, nullptr);
+    // Reuse wmma1's accumulator destination.
+    StinkyInstruction* wmma2 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/400);
+    ASSERT_NE(wmma2, nullptr);
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, dsEarly), positionOf(*bb, dsLate0))
+        << "the load that unlocks the earlier WMMA must issue before later-consumer "
+           "loads that only compete on leftover dsReadPerWmma slots";
+    EXPECT_LT(positionOf(*bb, dsEarly), positionOf(*bb, dsLate1));
+    EXPECT_LT(positionOf(*bb, dsEarly), positionOf(*bb, wmma1));
+    EXPECT_LT(positionOf(*bb, dsLate0), positionOf(*bb, wmma1))
+        << "once the earlier consumer's loads are issued, a later consumer's load "
+           "should use the current WMMA window outside a steady loop as well";
+    EXPECT_LT(positionOf(*bb, wmma1), positionOf(*bb, wmma2));
+}
+
+// The same look-ahead in a steady loop. Once the earlier WMMA has no ds_load
+// left to issue, a load for a later, disjoint accumulator tile should use the
+// current WMMA's latency window instead of landing immediately before its own
+// consumer and producing s_wait_dscnt 0.
+TEST_F(DAGSchedulerPassTest, SteadyLoopFutureWmmaDsLoadUsesCurrentWindow) {
+    bb->addSuccessor(bb);
+    StinkyInstruction* wmma0 = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmma0, nullptr);
+    StinkyInstruction* dsEarly = createMovableDsLoad(/*destReg=*/200, /*addrReg=*/80,
+                                                     /*ldsToken=*/1);
+    StinkyInstruction* dsFuture = createMovableDsLoad(/*destReg=*/400, /*addrReg=*/80,
+                                                      /*ldsToken=*/2);
+    StinkyInstruction* wmma1 = createWmmaScaleF8(/*destStart=*/100, /*src0Start=*/200);
+    ASSERT_NE(wmma1, nullptr);
+    StinkyInstruction* wmma2 = createWmmaScaleF8(/*destStart=*/300, /*src0Start=*/400);
+    ASSERT_NE(wmma2, nullptr);
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, dsEarly), positionOf(*bb, dsFuture));
+    EXPECT_LT(positionOf(*bb, dsFuture), positionOf(*bb, wmma1))
+        << "once the earlier consumer's loads are issued, a later consumer's load "
+           "should prefetch in the current WMMA window";
+    EXPECT_LT(positionOf(*bb, wmma1), positionOf(*bb, wmma2));
+}
+
+// Before the region's first WMMA there is no co-issue window, but the WMMA
+// itself stalls on its parent VALU. A RAW-stalled SALU that finishes issuing
+// inside that stall is free, so it must go ahead of the WMMA instead of the WMMA
+// being forced first. When the SALU would delay the WMMA, the WMMA keeps going
+// first.
+static std::vector<StinkyInstruction*> buildFirstWmmaStallCase(BasicBlock* bb, GfxArchID arch,
+                                                               int parentLatency) {
+    StinkyInstruction* parent =
+        createVAddInBlock(bb, arch, /*destReg=*/10, /*src0Reg=*/11, /*src1Reg=*/12);
+    parent->issueCycles = 1;
+    parent->latencyCycles = parentLatency;
+
+    AsmIRBuilder builder(*bb, arch);
+    StinkyInstruction* producer = builder.create(getMCIDByUOp(GFX::s_add_u32, arch));
+    producer->addDestReg(StinkyRegister("s", 100, 1));
+    producer->addSrcReg(StinkyRegister("s", 0, 1));
+    producer->addSrcReg(StinkyRegister("s", 1, 1));
+    producer->issueCycles = 1;
+    producer->latencyCycles = 2;
+
+    StinkyInstruction* stalled = builder.create(getMCIDByUOp(GFX::s_add_u32, arch));
+    stalled->addDestReg(StinkyRegister("s", 101, 1));
+    stalled->addSrcReg(StinkyRegister("s", 100, 1));
+    stalled->addSrcReg(StinkyRegister("s", 1, 1));
+    stalled->issueCycles = 1;
+    stalled->latencyCycles = 1;
+    return {parent, producer, stalled};
+}
+
+TEST_F(DAGSchedulerPassTest, StalledSaluFillsFirstWmmaSourceStall) {
+    const std::vector<StinkyInstruction*> nodes =
+        buildFirstWmmaStallCase(bb, arch, /*parentLatency=*/5);
+    StinkyInstruction* wmma = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmma, nullptr);
+    wmma->addSrcReg(StinkyRegister("v", 10, 1));
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, nodes[0]), positionOf(*bb, wmma));
+    EXPECT_LT(positionOf(*bb, nodes[1]), positionOf(*bb, wmma));
+    EXPECT_LT(positionOf(*bb, nodes[2]), positionOf(*bb, wmma))
+        << "a SALU whose 1-cycle RAW wait ends inside the first WMMA's own source "
+           "stall is free and must not be pushed behind a forced WMMA";
+}
+
+TEST_F(DAGSchedulerPassTest, StalledSaluDoesNotDelayFirstWmma) {
+    const std::vector<StinkyInstruction*> nodes =
+        buildFirstWmmaStallCase(bb, arch, /*parentLatency=*/2);
+    StinkyInstruction* wmma = createWmmaScaleF8(/*destStart=*/32, /*src0Start=*/50);
+    ASSERT_NE(wmma, nullptr);
+    wmma->addSrcReg(StinkyRegister("v", 10, 1));
+
+    const int beforeCount = countStinkyInstructions(*bb);
+    runPassWithUnrollGemm();
+    EXPECT_EQ(countStinkyInstructions(*bb), beforeCount);
+
+    EXPECT_LT(positionOf(*bb, wmma), positionOf(*bb, nodes[2]))
+        << "a stalled SALU that cannot finish before the first WMMA's sources are "
+           "ready would delay it and must stay behind it";
+}
+
+// `owner.anchor` names the fence by its signal, and the token edges all land on the wait, so
+// pinning the anchor alone gives the two halves different windows to drift in. This test calls
+// only addGirFrameHazardEdges: both constraints must exist before scheduler planning.
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
+    StinkyInstruction* producer = createMovableTensorLoad(bb, /*s0=*/40, /*s1=*/48, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    StinkyInstruction* consumer =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazardAnalysis::Result hazards;
+    GirFrameHazard hazard;
+    hazard.kind = GirHazardKind::RAW;
+    hazard.producer = producer;
+    hazard.consumer = consumer;
+    hazard.crossAgent = true;
+    hazards.hazards.push_back(hazard);
+
+    GirPlanFenceCoverage coverage;
+    GirHazardFenceCover cover;
+    cover.hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    cover.owners.push_back(owner);
+    coverage.byHazard.push_back(cover);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        auto from = regionDag.instToId.find(before);
+        auto to = regionDag.instToId.find(after);
+        return from != regionDag.instToId.end() && to != regionDag.instToId.end() &&
+               regionDag.graph[from->second].contains(to->second);
+    };
+    EXPECT_TRUE(ordered(producer, signal));
+    EXPECT_TRUE(ordered(producer, wait));
+    EXPECT_TRUE(ordered(signal, consumer));
+    EXPECT_TRUE(ordered(wait, consumer)) << "the wait needs the consumer pin too";
+}
+
+// Reduced from the ULM SIA4 byte-identity failure: the window-edge result must follow program
+// order even when the allocator gives the two split-fence anchors the opposite address order.
+TEST_F(DAGSchedulerPassTest, GirFenceWindowOrderIgnoresAnchorAddresses) {
+    StinkyInstruction* read = createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/100);
+    auto firstAllocated = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    auto secondAllocated = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    auto lower = std::less<StinkyInstruction*>{}(firstAllocated.first, secondAllocated.first)
+                     ? firstAllocated
+                     : secondAllocated;
+    auto higher = lower == firstAllocated ? secondAllocated : firstAllocated;
+
+    // The supplied order is higher-address pair first. A pointer-keyed map silently reversed it.
+    std::vector<StinkyInstruction*> region{read, higher.first, higher.second, lower.first,
+                                           lower.second};
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    const unsigned readId = regionDag.instToId.at(read);
+    const unsigned higherSignal = regionDag.instToId.at(higher.first);
+    const unsigned higherWait = regionDag.instToId.at(higher.second);
+    const unsigned lowerSignal = regionDag.instToId.at(lower.first);
+    const unsigned lowerWait = regionDag.instToId.at(lower.second);
+    dag::addEdgeById(&regionDag.nodes[higherSignal], &regionDag.nodes[lowerSignal],
+                     regionDag.graph);
+    dag::addEdgeById(&regionDag.nodes[higherWait], &regionDag.nodes[lowerWait], regionDag.graph);
+
+    GirFenceWindowPath path;
+    path.readsBeforeSignal.push_back(read);
+    GirFenceWindowConstraints constraints;
+    constraints.byAnchor[higher.first].push_back(path);
+    constraints.byAnchor[lower.first].push_back(path);
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards.resize(1);
+    hazards.hazards.front().crossAgent = true;
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(1);
+
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage, constraints);
+
+    EXPECT_TRUE(regionDag.graph[readId].contains(higherSignal));
+    EXPECT_TRUE(regionDag.graph[readId].contains(higherWait));
+    EXPECT_FALSE(regionDag.graph[readId].contains(lowerSignal));
+    EXPECT_FALSE(regionDag.graph[readId].contains(lowerWait));
+    EXPECT_TRUE(dag::hasPath(regionDag.graph, readId, lowerSignal));
+    EXPECT_TRUE(dag::hasPath(regionDag.graph, readId, lowerWait));
+}
+
+// A matching WAR relation owned by a neighboring path must not cross this split pair. Exact
+// owner hazards keep their existing handling and unrelated scalar work remains free.
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsMissingWarPathAndLeavesScalarFree) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* priorRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/3);
+    StinkyInstruction* scalar = createSCmpWritingScc(bb, /*srcSgpr=*/90);
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/1);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazardAnalysis::Result hazards;
+    GirFrameHazard owningWar;
+    owningWar.kind = GirHazardKind::WAR;
+    owningWar.producer = priorRead;
+    owningWar.consumer = overwrite;
+    owningWar.crossAgent = true;
+    owningWar.gap = 1;
+    owningWar.storage = 3;
+    hazards.hazards.push_back(owningWar);
+    GirFrameHazard fartherWar = owningWar;
+    fartherWar.producer = laterRead;
+    hazards.hazards.push_back(fartherWar);
+
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        auto from = regionDag.instToId.find(before);
+        auto to = regionDag.instToId.find(after);
+        return from != regionDag.instToId.end() && to != regionDag.instToId.end() &&
+               regionDag.graph[from->second].contains(to->second);
+    };
+    EXPECT_TRUE(ordered(priorRead, signal));
+    EXPECT_TRUE(ordered(priorRead, wait));
+    EXPECT_TRUE(ordered(signal, laterRead));
+    EXPECT_TRUE(ordered(wait, laterRead));
+    EXPECT_FALSE(ordered(signal, scalar));
+    EXPECT_FALSE(ordered(wait, scalar));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsRingAliasedWarRead) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* priorRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/8);
+    priorRead->addModifier<GirActionData>(
+        GirActionData{20, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, -1, -1, false}}});
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+    StinkyInstruction* ownerCopy =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/9);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    ownerRead->addSrcReg(StinkyRegister(RegType::LDS, 9, 1));
+    StinkyInstruction* remoteRead = createDsReadB128InBlock(other, arch, 12, 312);
+    remoteRead->addModifier<GirActionData>(
+        GirActionData{30, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/56, /*src1Reg=*/64, /*ldsToken=*/8);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerRaw;
+    ownerRaw.kind = GirHazardKind::RAW;
+    ownerRaw.producer = ownerCopy;
+    ownerRaw.consumer = ownerRead;
+    ownerRaw.crossAgent = true;
+    ownerRaw.storage = 9;
+    GirFrameHazard aliasedWar;
+    aliasedWar.kind = GirHazardKind::WAR;
+    aliasedWar.producer = remoteRead;
+    aliasedWar.consumer = overwrite;
+    aliasedWar.crossAgent = true;
+    aliasedWar.gap = 1;
+    aliasedWar.storage = 8;
+    aliasedWar.producerAction = 1;
+    aliasedWar.consumerAction = 2;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerRaw, aliasedWar};
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+    EXPECT_TRUE(
+        regionDag.graph[regionDag.instToId.at(priorRead)].contains(regionDag.instToId.at(signal)));
+    EXPECT_TRUE(
+        regionDag.graph[regionDag.instToId.at(priorRead)].contains(regionDag.instToId.at(wait)));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsFollowingForwardRingAlias) {
+    BasicBlock* other = func->createBasicBlock("other");
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/8);
+    laterRead->addModifier<GirActionData>(
+        GirActionData{20, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, -1, -1, false}}});
+    StinkyInstruction* ownerCopy =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/9);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    StinkyInstruction* remoteRead = createDsReadB128InBlock(other, arch, 12, 312);
+    remoteRead->addModifier<GirActionData>(
+        GirActionData{30, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/56, /*src1Reg=*/64, /*ldsToken=*/8);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerRaw;
+    ownerRaw.kind = GirHazardKind::RAW;
+    ownerRaw.producer = ownerCopy;
+    ownerRaw.consumer = ownerRead;
+    ownerRaw.crossAgent = true;
+    ownerRaw.storage = 9;
+    GirFrameHazard aliasedWar;
+    aliasedWar.kind = GirHazardKind::WAR;
+    aliasedWar.producer = remoteRead;
+    aliasedWar.consumer = overwrite;
+    aliasedWar.crossAgent = true;
+    aliasedWar.gap = 1;
+    aliasedWar.storage = 8;
+    aliasedWar.producerAction = 1;
+    aliasedWar.consumerAction = 2;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerRaw, aliasedWar};
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+    EXPECT_TRUE(
+        regionDag.graph[regionDag.instToId.at(signal)].contains(regionDag.instToId.at(laterRead)));
+    EXPECT_TRUE(
+        regionDag.graph[regionDag.instToId.at(wait)].contains(regionDag.instToId.at(laterRead)));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectLoopWrapRingAlias) {
+    BasicBlock* other = func->createBasicBlock("other");
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/8);
+    laterRead->addModifier<GirActionData>(
+        GirActionData{20, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, -1, -1, false}}});
+    StinkyInstruction* ownerCopy =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/9);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    StinkyInstruction* remoteRead = createDsReadB128InBlock(other, arch, 12, 312);
+    remoteRead->addModifier<GirActionData>(
+        GirActionData{30, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/56, /*src1Reg=*/64, /*ldsToken=*/8);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerRaw;
+    ownerRaw.kind = GirHazardKind::RAW;
+    ownerRaw.producer = ownerCopy;
+    ownerRaw.consumer = ownerRead;
+    ownerRaw.crossAgent = true;
+    ownerRaw.storage = 9;
+    GirFrameHazard aliasedWar;
+    aliasedWar.kind = GirHazardKind::WAR;
+    aliasedWar.producer = remoteRead;
+    aliasedWar.consumer = overwrite;
+    aliasedWar.crossAgent = true;
+    aliasedWar.gap = 1;
+    aliasedWar.storage = 8;
+    aliasedWar.producerAction = 2;
+    aliasedWar.consumerAction = 1;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerRaw, aliasedWar};
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+    EXPECT_FALSE(
+        regionDag.graph[regionDag.instToId.at(signal)].contains(regionDag.instToId.at(laterRead)));
+    EXPECT_FALSE(
+        regionDag.graph[regionDag.instToId.at(wait)].contains(regionDag.instToId.at(laterRead)));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsNonNeighborButNotExactNeighborWarRead) {
+    BasicBlock* other = func->createBasicBlock("other");
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+    StinkyInstruction* fartherRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/7);
+    fartherRead->addModifier<GirActionData>(
+        GirActionData{20, 0, GirActionKind::Ds, {GirAccessData{false, 2, 2, 1, 1, -1, false}}});
+    StinkyInstruction* neighborRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/8);
+    neighborRead->addModifier<GirActionData>(
+        GirActionData{21, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* ownerCopy =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/9);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    ownerRead->addSrcReg(StinkyRegister(RegType::LDS, 9, 1));
+    StinkyInstruction* remoteFartherRead = createDsReadB128InBlock(other, arch, 12, 312);
+    remoteFartherRead->addModifier<GirActionData>(
+        GirActionData{30, 0, GirActionKind::Ds, {GirAccessData{false, 2, 2, 1, 1, -1, false}}});
+    StinkyInstruction* remoteNeighborRead = createDsReadB128InBlock(other, arch, 16, 316);
+    remoteNeighborRead->addModifier<GirActionData>(
+        GirActionData{31, 0, GirActionKind::Ds, {GirAccessData{false, 3, 2, 2, 1, -1, false}}});
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/56, /*src1Reg=*/64, /*ldsToken=*/8);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerRaw;
+    ownerRaw.kind = GirHazardKind::RAW;
+    ownerRaw.producer = ownerCopy;
+    ownerRaw.consumer = ownerRead;
+    ownerRaw.crossAgent = true;
+    ownerRaw.storage = 9;
+    GirFrameHazard fartherWar;
+    fartherWar.kind = GirHazardKind::WAR;
+    fartherWar.producer = remoteFartherRead;
+    fartherWar.consumer = overwrite;
+    fartherWar.crossAgent = true;
+    fartherWar.gap = 2;
+    fartherWar.storage = 7;
+    GirFrameHazard neighborWar = fartherWar;
+    neighborWar.producer = remoteNeighborRead;
+    neighborWar.gap = 1;
+    neighborWar.storage = 8;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerRaw, fartherWar, neighborWar};
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(3);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        return regionDag.graph[regionDag.instToId.at(before)].contains(
+            regionDag.instToId.at(after));
+    };
+    EXPECT_TRUE(ordered(signal, fartherRead));
+    EXPECT_TRUE(ordered(wait, fartherRead));
+    EXPECT_FALSE(ordered(signal, neighborRead));
+    EXPECT_FALSE(ordered(wait, neighborRead));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectPrecedingExactWarPath) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* beforeRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/5);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerWar;
+    ownerWar.kind = GirHazardKind::WAR;
+    ownerWar.producer = ownerRead;
+    ownerWar.consumer = overwrite;
+    ownerWar.crossAgent = true;
+    ownerWar.gap = 1;
+    ownerWar.storage = 6;
+    GirFrameHazard beforeWar = ownerWar;
+    beforeWar.producer = beforeRead;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerWar, beforeWar};
+
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        return regionDag.graph[regionDag.instToId.at(before)].contains(
+            regionDag.instToId.at(after));
+    };
+    EXPECT_FALSE(ordered(beforeRead, signal));
+    EXPECT_FALSE(ordered(beforeRead, wait));
+}
+
+TEST_F(DAGSchedulerPassTest, GirFenceWindowDoesNotProjectMixedDirectionWarPaths) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* beforeRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    StinkyInstruction* afterRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/3);
+    StinkyInstruction* ownerRead = createDsReadB128InBlock(other, arch, 8, 308);
+    ownerRead->addSrcReg(StinkyRegister(RegType::LDS, 4, 1));
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/5);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazard ownerWar;
+    ownerWar.kind = GirHazardKind::WAR;
+    ownerWar.producer = ownerRead;
+    ownerWar.consumer = overwrite;
+    ownerWar.crossAgent = true;
+    ownerWar.gap = 1;
+    ownerWar.storage = 6;
+    GirFrameHazard beforeWar = ownerWar;
+    beforeWar.producer = beforeRead;
+    GirFrameHazard afterWar = ownerWar;
+    afterWar.producer = afterRead;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards = {ownerWar, beforeWar, afterWar};
+
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(3);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        return regionDag.graph[regionDag.instToId.at(before)].contains(
+            regionDag.instToId.at(after));
+    };
+    EXPECT_FALSE(ordered(beforeRead, signal));
+    EXPECT_FALSE(ordered(beforeRead, wait));
+    EXPECT_FALSE(ordered(signal, afterRead));
+    EXPECT_FALSE(ordered(wait, afterRead));
+}
+
+// All-path closure is specific to the two physical halves of an all-wave fence. A regular frame
+// fence keeps the exact hazard endpoints that elected it and must not absorb another path merely
+// because that path has an endpoint in the same static block.
+TEST_F(DAGSchedulerPassTest, NonSplitGirFenceKeepsExactOwnerEndpoints) {
+    BasicBlock* other = func->createBasicBlock("other");
+    StinkyInstruction* priorRead =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    StinkyInstruction* anchor = createSCmpWritingScc(bb, /*srcSgpr=*/90);
+    StinkyInstruction* laterRead =
+        createMovableDsLoad(/*destReg=*/4, /*addrReg=*/304, /*ldsToken=*/3);
+    StinkyInstruction* overwrite =
+        createMovableTensorLoad(other, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/1);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazardAnalysis::Result hazards;
+    GirFrameHazard owningWar;
+    owningWar.kind = GirHazardKind::WAR;
+    owningWar.producer = priorRead;
+    owningWar.consumer = overwrite;
+    owningWar.crossAgent = true;
+    owningWar.gap = 1;
+    hazards.hazards.push_back(owningWar);
+
+    GirFrameHazard fartherWar = owningWar;
+    fartherWar.producer = laterRead;
+    hazards.hazards.push_back(fartherWar);
+
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(2);
+    coverage.byHazard[0].hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = anchor;
+    coverage.byHazard[0].owners.push_back(owner);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        auto from = regionDag.instToId.find(before);
+        auto to = regionDag.instToId.find(after);
+        return from != regionDag.instToId.end() && to != regionDag.instToId.end() &&
+               regionDag.graph[from->second].contains(to->second);
+    };
+    EXPECT_TRUE(ordered(priorRead, anchor));
+    EXPECT_FALSE(ordered(anchor, laterRead));
+}
+
+// A loop-carried pair names this trip's producer and the NEXT trip's consumer, so the whole of
+// this trip after the producer precedes that consumer. The in-trip order of the two is therefore
+// free, and the window is held by the one forward edge the fence does get.
+TEST_F(DAGSchedulerPassTest, LoopCarriedGirHazardPinsTheFenceWithoutASameTripEdge) {
+    StinkyInstruction* consumer =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/1);
+    StinkyInstruction* producer = createMovableTensorLoad(bb, /*s0=*/40, /*s1=*/48, /*ldsToken=*/1);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+
+    std::vector<StinkyInstruction*> region;
+    for (IRBase& ir : *bb)
+        if (ir.getType() == IRBase::IRType::StinkyTofu)
+            region.push_back(cast<StinkyInstruction>(&ir));
+
+    GirFrameHazardAnalysis::Result hazards;
+    GirFrameHazard hazard;
+    hazard.kind = GirHazardKind::RAW;
+    hazard.producer = producer;
+    hazard.consumer = consumer;
+    hazard.crossAgent = true;
+    hazard.gap = 1;
+    hazards.hazards.push_back(hazard);
+
+    GirPlanFenceCoverage coverage;
+    GirHazardFenceCover cover;
+    cover.hasHazardPath = true;
+    GirHazardFenceOwner owner;
+    owner.anchor = signal;
+    cover.owners.push_back(owner);
+    coverage.byHazard.push_back(cover);
+
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    addGirFrameEdges(regionDag, hazards, coverage);
+
+    const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+        auto from = regionDag.instToId.find(before);
+        auto to = regionDag.instToId.find(after);
+        return from != regionDag.instToId.end() && to != regionDag.instToId.end() &&
+               regionDag.graph[from->second].contains(to->second);
+    };
+    EXPECT_FALSE(ordered(producer, consumer))
+        << "the consumer this producer feeds is a trip away, not the one in front of it";
+    EXPECT_TRUE(ordered(producer, signal)) << "this trip's fence must follow this trip's producer";
+    EXPECT_TRUE(ordered(producer, wait));
+    EXPECT_FALSE(ordered(signal, consumer))
+        << "that edge names THIS trip's consumer, which the fence does not owe anything to";
+    EXPECT_FALSE(ordered(wait, consumer));
 }

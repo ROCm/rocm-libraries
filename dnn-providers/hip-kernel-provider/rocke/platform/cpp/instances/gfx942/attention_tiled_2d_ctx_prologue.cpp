@@ -37,6 +37,7 @@
 
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_binary_search_seq_idx */
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
+#include "rocke/ir_internal.h" /* rocke_i_type_bits */
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -131,6 +132,14 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     }
     const rocke_type_t* dtype = rocke_attention_tiled_2d_spec_dtype_ir(spec);
     ctx->dtype = dtype;
+
+    /* The gfx942 spec has no lse_layout: refuse rather than write token-major. */
+    if(spec->lse_head_major)
+    {
+        b->status = ROCKE_ERR_NOTIMPL;
+        snprintf(b->err, ROCKE_ERR_MSG_CAP, "lse_layout='head_major' is gfx950-only");
+        return false;
+    }
 
     /* ---- narrow 16x16x16 atom select (lines 1147-1159) ---- */
     const rocke_archtarget_t* target = rocke_archtarget_from_gfx(arch);
@@ -228,7 +237,20 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
                  "ring schedule (not yet ported)");
         return false;
     }
+    /* Reading V straight from global memory is carried in the spec but not
+     * emitted by this engine: the PV body here always reads V_lds. Reject it
+     * under the same contract as the sliced-K ring above. */
+    if(spec->use_v_hbm_direct)
+    {
+        b->status = ROCKE_ERR_NOTIMPL;
+        snprintf(b->err,
+                 ROCKE_ERR_MSG_CAP,
+                 "use_v_hbm_direct: the gfx942 C twin does not emit the direct "
+                 "V reads (not yet ported)");
+        return false;
+    }
     ctx->K_SLICED_RING = K_SLICED_RING;
+    ctx->K_HBM_DIRECT = spec->use_k_hbm_direct;
     ctx->K_SLICED_LDSSEQ = spec->use_k_sliced_ldsseq;
     ctx->USE_IGLP_OPT = spec->use_iglp_opt;
     ctx->USE_GLOBAL_LOAD_LDS_K = spec->use_global_load_lds_k;
@@ -397,7 +419,22 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
         ctx->softcap_p = rocke_b_param(b, "softcap", rocke_f32(), NULL);
         ctx->num_seqs_p = rocke_b_param(b, "num_seqs", rocke_i32(), NULL);
         ctx->bt_stride_p = rocke_b_param(b, "block_table_stride", rocke_i32(), NULL);
-        ctx->qq_bias_stride0_p = rocke_b_param(b, "qq_bias_stride_0", rocke_i32(), NULL);
+        ctx->qq_bias_stride0_p = rocke_b_param(b, "qq_bias_stride0", rocke_i32(), NULL);
+        ctx->num_qh_p = rocke_b_param(b, "num_query_heads", rocke_i32(), NULL);
+        ctx->num_kv_p = rocke_b_param(b, "num_kv_heads", rocke_i32(), NULL);
+        ctx->sliding_window_p = rocke_b_param(b, "sliding_window", rocke_i32(), NULL);
+        /* Appended LAST and only when requested, so the LSE-off ABI is unchanged. */
+        if(spec->emit_lse)
+        {
+            memset(&o, 0, sizeof(o));
+            o.noalias = true;
+            o.noalias_set = true;
+            o.writeonly = true;
+            o.writeonly_set = true;
+            o.align = 4;
+            o.align_set = true;
+            ctx->lse = rocke_b_param(b, "lse_ptr", ptr_f32, &o);
+        }
     }
 
     /* ---- grid ids + wave decomposition (lines 1371-1388) ---- */
@@ -427,14 +464,11 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     }
 
     /* ---- seq lookup + Q-block geometry (lines 1390-1409) ---- */
-    ctx->seq_idx
-        = rocke_binary_search_seq_idx(b,
-                                      ctx->cu_q,
-                                      ctx->q_block_global_idx,
-                                      ctx->num_seqs_p,
-                                      BLOCK_Q,
-                                      rocke_attention_tiled_2d_spec_binary_search_iters(spec),
-                                      false);
+    {
+        rocke_value_t* trip = rocke_binary_search_seq_idx_trip_count(b, ctx->num_seqs_p);
+        ctx->seq_idx = rocke_binary_search_seq_idx_dyn(
+            b, ctx->cu_q, ctx->q_block_global_idx, ctx->num_seqs_p, BLOCK_Q, trip, false);
+    }
     ctx->cu_q_start = rocke_b_global_load_i32(b, ctx->cu_q, ctx->seq_idx, 0);
     ctx->cu_q_stop = rocke_b_global_load_i32(
         b, ctx->cu_q, rocke_b_add(b, ctx->seq_idx, rocke_b_const_i32(b, 1)), 0);
@@ -468,7 +502,6 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->V_LDS_DTYPE = V_LDS_DTYPE;
     ctx->P_LDS_DTYPE = P_LDS_DTYPE;
 
-    const int Q_BYTES = BLOCK_M * HD * 2;
     /* Ring geometry comes from the spec (Python: K_SLICE_HD = spec.k_slice_hd,
      * K_SLICE_SLOTS = RING_DEPTH = spec.ring_depth). Both used to be pinned here
      * at the shipped values, which silently ignored a spec that asked for any
@@ -476,38 +509,51 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     const int K_SLICE_HD = spec->k_slice_hd;
     const int K_SLICE_SLOTS = spec->ring_depth;
     const bool K_SLICED_ACTIVE = K_SLICED_RING && USE_MFMA_32X32X8 && ctx->TRANSPOSED_QK_32X32;
-    const int K_LDS_ELEM_BYTES = rocke_type_eq(K_LDS_DTYPE, rocke_fp8e4m3()) ? 1 : 2;
-    const int K_BUF_BYTES = (K_SLICED_ACTIVE ? (T * K_SLICE_HD) : (T * HD)) * K_LDS_ELEM_BYTES;
     const int K_BUFS = K_SLICED_ACTIVE ? K_SLICE_SLOTS : (ctx->K_SINGLE_BUF ? 1 : 2);
-    const int K_TOTAL_BYTES = K_BUFS * K_BUF_BYTES;
-    ctx->Q_BYTES = Q_BYTES;
+
+    /* The shape K_lds is allocated with. It is the one source for the slot byte
+     * stride and for where Q is staged, so both follow the buffer that actually
+     * exists rather than the logical K tile: the sliced-K ring holds only a
+     * head-dim slice per row, and use_k_hbm_direct allocates a one-element stub
+     * per buffer. */
+    int K_LDS_SHAPE[3] = {K_BUFS, T, HD};
+    const char* K_LDS_NAME = "Klds";
+    if(K_SLICED_ACTIVE)
+    {
+        K_LDS_SHAPE[2] = K_SLICE_HD;
+        K_LDS_NAME = "KldsS";
+    }
+    else if(ctx->K_HBM_DIRECT)
+    {
+        K_LDS_SHAPE[1] = 1;
+        K_LDS_SHAPE[2] = 1;
+        K_LDS_NAME = "KldsStub";
+    }
+    const int K_LDS_ROWS = K_LDS_SHAPE[1];
+    const int K_LDS_ROW_ELEMS = K_LDS_SHAPE[2];
+    /* Bytes of one K_lds slot. */
+    const int K_BUF_BYTES = K_LDS_ROWS * K_LDS_ROW_ELEMS * (rocke_i_type_bits(K_LDS_DTYPE) / 8);
     ctx->K_SLICE_HD = K_SLICE_HD;
     ctx->K_SLICE_SLOTS = K_SLICE_SLOTS;
     ctx->K_SLICED_ACTIVE = K_SLICED_ACTIVE;
-    ctx->K_LDS_ELEM_BYTES = K_LDS_ELEM_BYTES;
     ctx->K_BUF_BYTES = K_BUF_BYTES;
-    ctx->K_BUFS = K_BUFS;
-    ctx->K_TOTAL_BYTES = K_TOTAL_BYTES;
 
-    const bool Q_DIRECT_GLOBAL = K_SLICED_ACTIVE || spec->use_q_direct_global;
-    const bool Q_ALIAS_K
-        = (!Q_DIRECT_GLOBAL) && rocke_type_eq(K_LDS_DTYPE, dtype) && (Q_BYTES <= K_TOTAL_BYTES);
+    /* Q is staged through K_lds only when every slot holds full [T, HD] K rows.
+     * A K_lds without them (the sliced-K ring, the K stub) reads Q straight from
+     * global memory rather than falling back to a Q_lds slab. Q can alias K_lds
+     * when the dtypes match and the K_lds rows of all slots hold the BLOCK_M Q
+     * rows. */
+    const bool K_LDS_HAS_FULL_ROWS = (K_LDS_ROWS == T) && (K_LDS_ROW_ELEMS == HD);
+    const bool Q_DIRECT_GLOBAL = spec->use_q_direct_global || !K_LDS_HAS_FULL_ROWS;
+    const bool Q_ALIAS_K = (!Q_DIRECT_GLOBAL) && rocke_type_eq(K_LDS_DTYPE, dtype)
+                           && (BLOCK_M <= K_BUFS * K_LDS_ROWS);
     const bool Q_USES_DUAL_SLOT = Q_ALIAS_K && (BLOCK_M > T);
     ctx->Q_DIRECT_GLOBAL = Q_DIRECT_GLOBAL;
     ctx->Q_ALIAS_K = Q_ALIAS_K;
     ctx->Q_USES_DUAL_SLOT = Q_USES_DUAL_SLOT;
 
-    /* ---- K_lds smem_alloc (lines 1531-1534) ---- */
-    if(K_SLICED_ACTIVE)
-    {
-        int shp[3] = {K_BUFS, T, K_SLICE_HD};
-        ctx->K_lds = rocke_b_smem_alloc(b, K_LDS_DTYPE, shp, 3, "KldsS");
-    }
-    else
-    {
-        int shp[3] = {K_BUFS, T, HD};
-        ctx->K_lds = rocke_b_smem_alloc(b, K_LDS_DTYPE, shp, 3, "Klds");
-    }
+    /* ---- K_lds smem_alloc (Python: K_LDS_SHAPE / b.smem_alloc) ---- */
+    ctx->K_lds = rocke_b_smem_alloc(b, K_LDS_DTYPE, K_LDS_SHAPE, 3, K_LDS_NAME);
 
     const int V_BUFS = 1;
     ctx->V_BUFS = V_BUFS;
@@ -730,13 +776,9 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
             qk_scale = rocke_b_fmul(b, qk_scale, ctx->k_scale_p);
         ctx->qk_scale_v = qk_scale;
     }
-    /* sw_const = b.const_i32(int(SLIDING_WINDOW)) (line 1910). Python creates
-     * this once here in the constants block and REUSES it in the tile-bound
-     * (line 1994) and mask (lines 4111/4328/4403) regions. The previous port
-     * created an unused i32 0 here and a FRESH const in the loop scaffold,
-     * allocating an extra SSA value that shifted every later %N. Cache it. */
-    ctx->sw_const_v = rocke_b_const_i32(b, ctx->SLIDING_WINDOW);
-    ctx->c0 = ctx->sw_const_v;
+    /* sw_const = rt["sliding_window"]. Python binds it once here in the
+     * constants block and REUSES it in the tile-bound and mask regions. */
+    ctx->sw_const_v = ctx->sliding_window_p;
 
     /* ---- acc geometry the epilogue aliases (lines 2142-2143) ---- */
     ctx->ACC_N_TILES = USE_MFMA_32X32 ? (HD / 32) : PV_N_TILES;
@@ -875,13 +917,13 @@ void rocke_gfx942_attn2d_permute_p_c_to_a16(rocke_gfx942_attn2d_build_ctx_t* ctx
     for(int bit = 0; bit < 2; ++bit)
     {
         rocke_value_t* lane_bit = rocke_gfx942_attn2d_bit2(ctx, lane_col_mod4, bit);
-        int reg_bit = 1 << bit;
+        int reg_bit = 1 << bit; /* 1 or 2: intra-quad -> dpp (quad_perm), no ds_swizzle */
         rocke_value_t* old[4];
         for(i = 0; i < 4; ++i)
             old[i] = vals[i];
         for(int reg = 0; reg < 4; ++reg)
         {
-            rocke_value_t* partner = rocke_b_warp_shuffle_xor(b, old[reg ^ reg_bit], reg_bit);
+            rocke_value_t* partner = rocke_b_warp_shuffle_xor_dpp(b, old[reg ^ reg_bit], reg_bit);
             rocke_value_t* same_bit
                 = rocke_b_cmp_eq(b, lane_bit, rocke_b_const_i32(b, (reg >> bit) & 1));
             vals[reg] = rocke_b_select(b, same_bit, old[reg], partner);
@@ -994,7 +1036,7 @@ void rocke_gfx942_attn2d_emit_licm_hoist(rocke_gfx942_attn2d_build_ctx_t* ctx)
         /* row_ok = (qp_r < q_len) && (qh_r < NUM_QH) [&& (row < VALID_ROWS)].
          * Skip the VALID_ROWS guard when VALID_ROWS == BLOCK_M (NQK divides BLOCK_M). */
         rocke_value_t* row_ok_pos = rocke_b_cmp_lt(b, qp_r, ctx->cur_batch_q_len);
-        rocke_value_t* row_ok_qh = rocke_b_cmp_lt(b, qh_r, rocke_b_const_i32(b, ctx->NUM_QH));
+        rocke_value_t* row_ok_qh = rocke_b_cmp_lt(b, qh_r, ctx->num_qh_p);
         rocke_value_t* row_ok_inner = rocke_b_land(b, row_ok_pos, row_ok_qh);
         rocke_value_t* row_ok;
         if(ctx->VALID_ROWS < ctx->BLOCK_M)
@@ -1022,7 +1064,7 @@ void rocke_gfx942_attn2d_emit_licm_hoist(rocke_gfx942_attn2d_build_ctx_t* ctx)
         for(reg = 0; reg < ctx->REGS_PER_LANE; ++reg)
         {
             rocke_value_t* qh_r = ctx->hoist_q_head[reg];
-            rocke_value_t* qh_ok = rocke_b_cmp_lt(b, qh_r, rocke_b_const_i32(b, ctx->NUM_QH));
+            rocke_value_t* qh_ok = rocke_b_cmp_lt(b, qh_r, ctx->num_qh_p);
             rocke_value_t* slope = rocke_b_masked_global_load(
                 b, ctx->alibi_slopes_ptr, qh_r, qh_ok, rocke_b_const_f32(b, 0.0), f32, 4);
             /* The softmax bucket reads the per-reg slope from hoist_q_head. */

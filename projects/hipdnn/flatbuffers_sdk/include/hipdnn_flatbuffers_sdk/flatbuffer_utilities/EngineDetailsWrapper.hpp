@@ -5,6 +5,7 @@
 
 #include <flatbuffers/flatbuffers.h>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +38,13 @@ public:
     virtual std::string name() const
     {
         return {};
+    }
+
+    /// std::nullopt when the engine details do not state numerical notes; an empty
+    /// vector when the provider explicitly reports none.
+    virtual std::optional<std::vector<int32_t>> numericalNotes() const
+    {
+        return std::nullopt;
     }
 };
 
@@ -124,6 +132,19 @@ public:
         return notes;
     }
 
+    std::optional<std::vector<int32_t>> numericalNotes() const override
+    {
+        throwIfNotValid();
+
+        auto rawNotes = _shallowEngineDetails->numerical_notes();
+        if(rawNotes == nullptr)
+        {
+            return std::nullopt;
+        }
+
+        return std::vector<int32_t>(rawNotes->begin(), rawNotes->end());
+    }
+
     const std::vector<std::unique_ptr<hipdnn_flatbuffers_sdk::flatbuffer_utilities::IKnob>>&
         knobWrappers() const override
     {
@@ -138,7 +159,7 @@ public:
         throwIfNotValid();
         populateKnobWrappers();
 
-        auto it = _knobNameToIndex.find(knobName);
+        const auto it = _knobNameToIndex.find(knobName);
         if(it == _knobNameToIndex.end())
         {
             throw std::out_of_range("Knob with name '" + knobName + "' not found");
@@ -173,7 +194,7 @@ private:
                 auto wrapper
                     = std::make_unique<hipdnn_flatbuffers_sdk::flatbuffer_utilities::KnobWrapper>(
                         knob);
-                auto knobName = wrapper->knobId();
+                const auto knobName = wrapper->knobId();
                 _knobNameToIndex[knobName] = i;
                 _knobWrappers.push_back(std::move(wrapper));
             }

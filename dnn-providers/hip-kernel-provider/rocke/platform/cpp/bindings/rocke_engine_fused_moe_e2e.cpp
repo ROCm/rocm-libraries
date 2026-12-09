@@ -2,12 +2,7 @@
 // SPDX-License-Identifier: MIT
 /*
  * bindings/rocke_engine_fused_moe_e2e.cpp -- binding for the fused-MoE end-to-end
- * forward orchestrator (fused_moe_e2e). Kept in its own translation unit because
- * the orchestrator's internal header (instance_fused_moe_e2e_internal.h) pulls
- * in the moe_gemm_fused / tensor_view headers, whose rocke_tensor_descriptor tag
- * clashes with the transforms.h definition pulled in by the FMHA common header
- * in rocke_engine_fmha_extra.cpp -- the same isolation reason as
- * rocke_engine_moe_gemm_fused.cpp.
+ * forward orchestrator (fused_moe_e2e).
  *
  * fused_moe_e2e is NOT a single bound lowering unit. It is a host-launch
  * orchestrator: rocke_build_fused_moe_forward returns a kernel whose forward_fn
@@ -84,14 +79,21 @@ struct Store
     }
 };
 
-std::string take_ll(rocke_status_t st, char* ll, const char* err, const char* fn)
+/* `err` is taken by reference, not as a pointer, so that no call site can pass
+ * nullptr: an arch-domain refusal lowered through the err-less
+ * rocke_lower_kernel_to_llvm used to reach Python as an ArchDomainError with an
+ * empty message, losing the intrinsic, target and flavor that explain it. Lower
+ * through the _ex entry. */
+std::string
+    take_ll(rocke_status_t st, char* ll, const char (&err)[ROCKE_ERR_MSG_CAP], const char* fn)
 {
     if(st != ROCKE_OK || !ll)
     {
         if(ll)
             free(ll);
+        throw_if_arch_domain(st, err);
         std::string msg = std::string(fn) + " failed (status=" + std::to_string((int)st)
-                          + "): " + (err && err[0] ? err : "unknown error");
+                          + "): " + (err[0] ? err : "unknown error");
         throw std::runtime_error(msg);
     }
     std::string out(ll);

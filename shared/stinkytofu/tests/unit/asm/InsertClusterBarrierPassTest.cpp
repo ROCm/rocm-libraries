@@ -300,6 +300,13 @@ class InsertClusterBarrierPassTest : public ::testing::Test {
         return inst;
     }
 
+    StinkyInstruction* createWaitDsCnt(int count) {
+        AsmIRBuilder builder(*bb, arch);
+        StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_wait_dscnt, arch));
+        inst->addSrcReg(StinkyRegister(count));
+        return inst;
+    }
+
     StinkyInstruction* createWMMA(int destStart, int src0Start, int src1Start) {
         AsmIRBuilder builder(*bb, arch);
         const HwInstDesc* desc = getMCIDByUOp(GFX::v_wmma_f32_16x16x32_bf16, arch);
@@ -423,6 +430,71 @@ class InsertClusterBarrierPassTest : public ::testing::Test {
         builder.createLabel(name);
     }
 
+    struct LaterUnrollCopies {
+        StinkyInstruction* first = nullptr;
+        StinkyInstruction* second = nullptr;
+        StinkyInstruction* third = nullptr;
+        StinkyInstruction* otherPath = nullptr;
+    };
+
+    // HalfPLR / ExpandPointerSwap: several copies fall through inside one loop.
+    // A later LoopBegin is a different loop.
+    LaterUnrollCopies buildLaterUnrollCopies() {
+        LaterUnrollCopies copies;
+        appendGsu1Preheader();
+        openLoop();
+        copies.first = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        createGuardedBranch(GFX::s_cbranch_scc1, /*sgpr=*/90, "label_TestLoopEnd");
+        copies.second = appendHandshake(/*loadS0=*/48, /*loadS1=*/52);
+        createGuardedBranch(GFX::s_cbranch_scc1, /*sgpr=*/91, "label_TestLoopEnd");
+        copies.third = appendHandshake(/*loadS0=*/16, /*loadS1=*/20);
+        closeLoop();
+
+        createLabel("label_OtherPath");
+        copies.otherPath = appendHandshake(/*loadS0=*/32, /*loadS1=*/36);
+        createGuardedBranch(GFX::s_cbranch_scc1, /*sgpr=*/93, "label_OtherPathEnd");
+        createGuardedBranch(GFX::s_cbranch_scc0, /*sgpr=*/94, "label_OtherPath");
+        createLabel("label_OtherPathEnd");
+        createWMMA(8, 0, 8);
+        return copies;
+    }
+
+    void expectLaterUnrollCopyHandshakes(const LaterUnrollCopies& copies) {
+        EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(copies.first))
+            << "the first trigger of the loop keeps the cluster handshake:" << blockListing(*bb);
+        EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(copies.second))
+            << "a later trigger in the same loop must not handshake again:" << blockListing(*bb);
+        EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(copies.third))
+            << "a later trigger in the same loop must not handshake again:" << blockListing(*bb);
+        EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(copies.otherPath))
+            << "a different loop still gets its own first handshake:" << blockListing(*bb);
+
+        // Rule 1 at GSU_1, Rule 3 on the first loop, Rule 3 on the other loop.
+        // Rule 2 adds the matching wait in front of the preheader load.
+        const auto [signals, waits] = clusterBarrierCounts();
+        EXPECT_EQ(signals, 3) << blockListing(*bb);
+        EXPECT_EQ(waits, 3) << blockListing(*bb);
+    }
+
+    // Switch off: every fall-through copy, and a later loop, each get a handshake.
+    void expectEveryLaterUnrollCopyHandshake(const LaterUnrollCopies& copies) {
+        EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(copies.first)) << blockListing(*bb);
+        EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(copies.second))
+            << "a later trigger in the same loop still handshakes when the knob is off:"
+            << blockListing(*bb);
+        EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(copies.third))
+            << "a later trigger in the same loop still handshakes when the knob is off:"
+            << blockListing(*bb);
+        EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(copies.otherPath))
+            << blockListing(*bb);
+
+        // Rule 1 at GSU_1, Rule 3 on each of the three copies and the other loop.
+        // Rule 2 adds the matching wait in front of the preheader load.
+        const auto [signals, waits] = clusterBarrierCounts();
+        EXPECT_EQ(signals, 5) << blockListing(*bb);
+        EXPECT_EQ(waits, 5) << blockListing(*bb);
+    }
+
     // A compare feeding the branch that consumes it, so the SCC live range stays
     // confined to the pair and does not push the pass's anchors around.
     StinkyInstruction* createGuardedBranch(GFX opcode, int sgpr, const char* target) {
@@ -539,12 +611,16 @@ class InsertClusterBarrierPassTest : public ::testing::Test {
     }
 
     // Run with STINKY_TEST_DUMP=1 to print the block before and after the pass.
-    void runPass(int rule3SignalLeadCycles = 100, bool splitWaveLoop = false) {
+    void runPass(int rule3SignalLeadCycles = 100, bool splitWaveLoop = false,
+                 bool streamKMulticast = false, int pgrValue = 1,
+                 bool reduceClusterBarrierPerLoop = false, bool girFramePipeline = false) {
         PassContext ctx;
         ctx.setGemmTileConfig(config);
         auto pass = createInsertClusterBarrierPass(
-            /*streamKMulticast=*/false, /*pgrValue=*/1, rule3SignalLeadCycles,
-            /*splitWaveLoop=*/splitWaveLoop);
+            streamKMulticast, pgrValue, rule3SignalLeadCycles,
+            /*splitWaveLoop=*/splitWaveLoop,
+            /*reduceClusterBarrierPerLoop=*/reduceClusterBarrierPerLoop,
+            /*girFramePipeline=*/girFramePipeline);
         if (testDumpEnabled()) {
             std::cerr << "\n=== INPUT (before InsertClusterBarrierPass):" << blockListing(*bb)
                       << "\n";
@@ -783,6 +859,23 @@ TEST_F(InsertClusterBarrierPassTest, Rule1SignalBelowGsu1IsDrunkByRule2Wait) {
         << blockListing(*bb);
     EXPECT_EQ(inFlightAt(indexOf(rule2Wait)), 1)
         << "the wait has to have Rule 1's token to drink:" << blockListing(*bb);
+}
+
+TEST_F(InsertClusterBarrierPassTest, Rule1PreservesSccAcrossItsNestedWaveGate) {
+    createSCmpWritingScc(/*srcSgpr=*/90);
+    appendGsu1Preheader();
+    StinkyInstruction* reader = createSCselectReadingScc(/*destSgpr=*/91, /*srcSgpr=*/92);
+
+    runPass();
+
+    const size_t readerIdx = indexOf(reader);
+    const StinkyInstruction* writer = lastSccWriterBefore(readerIdx);
+    ASSERT_NE(writer, nullptr);
+    const auto* comment = writer->getModifier<CommentData>();
+    ASSERT_NE(comment, nullptr);
+    EXPECT_EQ(comment->comment, "restore SCC after cluster signal")
+        << "the complete Rule 1 gate, including its nested WaveIdx gate, must preserve SCC:"
+        << blockListing(*bb);
 }
 
 TEST_F(InsertClusterBarrierPassTest, IdempotencySecondRunIsNoOp) {
@@ -1032,6 +1125,36 @@ TEST_F(InsertClusterBarrierPassTest, Rule2DoesNotBorrowWaitOrJoinFromBypassedPat
     EXPECT_EQ(blockListing(*bb), once);
 }
 
+// StreamK with PGR>=2 plants s_wait_tensorcnt 0 after every cooperative load
+// group. The second run's scan stops on that wait, so it must not insert another
+// in front of it. Each trigger gets one drain. Handshake count is a separate knob.
+TEST_F(InsertClusterBarrierPassTest, ProducerDrainSecondRunIsNoOp) {
+    appendGsu1Preheader();
+    openLoop();
+    buildTwoHandshakeBody();
+    closeLoop();
+
+    auto countFullTensorDrains = [&] {
+        int n = 0;
+        for (const IRBase& ir : *bb) {
+            if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
+            const auto* data = cast<StinkyInstruction>(&ir)->getModifier<SWaitTensorCntData>();
+            if (data != nullptr && data->tlcnt == 0) ++n;
+        }
+        return n;
+    };
+
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/true, /*pgrValue=*/2);
+    EXPECT_EQ(countFullTensorDrains(), 2)
+        << "each loop trigger gets one producer drain:" << blockListing(*bb);
+
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/true, /*pgrValue=*/2);
+    EXPECT_EQ(countFullTensorDrains(), 2)
+        << "a second pass must not insert another producer drain:" << blockListing(*bb);
+}
+
 TEST_F(InsertClusterBarrierPassTest, Rule3ForwardsPastWorkgroupBarriers) {
     appendGsu1Preheader();
     openLoop();
@@ -1164,6 +1287,48 @@ TEST_F(InsertClusterBarrierPassTest, Rule3ClusterWaitIsHoistedAboveTensorDrain) 
         << blockListing(*bb);
     EXPECT_EQ(realInstBefore(trigger), drain)
         << "the hoist moves the cluster wait, not the drain:" << blockListing(*bb);
+}
+
+TEST_F(InsertClusterBarrierPassTest, Rule3SignalDoesNotClimbAcrossEarlierTensorRawFence) {
+    appendGsu1Preheader();
+    openLoop();
+    StinkyInstruction* drain = createWaitTensorCnt(2);
+    createBarrierSignal(kWorkgroupBarrierId);
+    StinkyInstruction* rawWait = createBarrierWait(kWorkgroupBarrierId);
+    for (int i = 0; i < 40; ++i) createWMMA(8 + (i % 8) * 8, (i % 8) * 8, ((i + 1) % 8) * 8);
+    StinkyInstruction* trigger = createBarrierSignal(kWorkgroupBarrierId);
+    createBarrierWait(kWorkgroupBarrierId);
+    createTensorLoadInBlock(bb, arch, /*s0=*/0, /*s1=*/4);
+    closeLoop();
+
+    // The drain hard stop reads a FrameMap publication point, so it is GIR-pipeline only.
+    runPass(/*rule3SignalLeadCycles=*/200, /*splitWaveLoop=*/false, /*streamKMulticast=*/false,
+            /*pgrValue=*/1, /*reduceClusterBarrierPerLoop=*/false, /*girFramePipeline=*/true);
+
+    StinkyInstruction* clusterCmp = findClusterWaveCmpAfter(indexOf(rawWait));
+    ASSERT_NE(clusterCmp, nullptr) << blockListing(*bb);
+    EXPECT_GT(indexOf(clusterCmp), indexOf(rawWait))
+        << "the cluster signal must start after the RAW publication fence:" << blockListing(*bb);
+    EXPECT_LT(indexOf(clusterCmp), indexOf(trigger)) << blockListing(*bb);
+
+    StinkyInstruction* clusterWait = realInstBefore(trigger);
+    ASSERT_NE(clusterWait, nullptr) << blockListing(*bb);
+    ASSERT_TRUE(isClusterBarrierWithLiteral(*clusterWait, /*wantSignal=*/false))
+        << blockListing(*bb);
+    EXPECT_LT(indexOf(drain), indexOf(clusterCmp)) << blockListing(*bb);
+
+    size_t idx = 0;
+    for (IRBase& ir : *bb) {
+        if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
+        auto* inst = cast<StinkyInstruction>(&ir);
+        // Braces: EXPECT_FALSE expands to an if/else, so a brace-less body here is an
+        // ambiguous dangling else under GCC's -Werror=dangling-else.
+        if (idx > indexOf(clusterCmp) && idx < indexOf(clusterWait)) {
+            EXPECT_FALSE(inst->is(InstFlag::IF_WaitTensorCnt))
+                << "no tensorcnt may lie inside a cluster phase:" << blockListing(*bb);
+        }
+        ++idx;
+    }
 }
 
 // Re-running the pass must not plant a second cluster wait just because the
@@ -1545,7 +1710,86 @@ TEST_F(InsertClusterBarrierPassTest, Rule3ShorterSignalLeadStaysBeforeLiveSccRan
                                   << blockListing(*bb);
 }
 
-// The one shape the downward correction has no answer for: the live range runs
+// The wait-cnt pass parks an `s_wait_dscnt` in front of the WMMA pair that
+// reads each ds_load. The 100-cycle Rule 3 lead lands on such a WMMA, right
+// behind its drain.
+class InsertClusterBarrierSignalAheadOfDsCntTest : public InsertClusterBarrierPassTest {
+   protected:
+    /// Runs the pass on that loop and returns the Rule 3 handshake's `s_cmp`.
+    StinkyInstruction* runOnDsCntDrainedLoop() {
+        appendGsu1Preheader();
+        openLoop();
+        for (int i = 0; i < 12; ++i) {
+            createDsRead(/*destReg=*/200 + 4 * i, /*addrReg=*/300);
+            createWaitDsCnt(63);
+            createWMMA(8 + (2 * i % 8) * 8, (2 * i % 8) * 8, ((2 * i + 1) % 8) * 8);
+            createWMMA(8 + ((2 * i + 1) % 8) * 8, ((2 * i + 1) % 8) * 8, ((2 * i + 2) % 8) * 8);
+        }
+        appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        closeLoop();
+
+        runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+                /*streamKMulticast=*/false, /*pgrValue=*/1,
+                /*reduceClusterBarrierPerLoop=*/false);
+
+        StinkyInstruction* loopHead = findLabelNamed("label_TestLoop");
+        if (loopHead == nullptr) return nullptr;
+        return findClusterWaveCmpAfter(indexOf(loopHead));
+    }
+};
+
+// The signal goes in front of the drain, which stays next to the WMMA it was
+// parked for:
+//
+//     ds_load / s_cmp sgprWaveIdx / s_cbranch / s_barrier_signal -3 / label
+//     s_wait_dscnt / v_wmma / v_wmma
+TEST_F(InsertClusterBarrierSignalAheadOfDsCntTest, TheSignalGoesAheadOfTheDrain) {
+    StinkyInstruction* handshakeCmp = runOnDsCntDrainedLoop();
+    ASSERT_NE(handshakeCmp, nullptr) << "the pass planted no Rule 3 handshake";
+    StinkyInstruction* before = realInstBefore(handshakeCmp);
+    ASSERT_NE(before, nullptr);
+    EXPECT_NE(before->getUnifiedOpcode(), GFX::s_wait_dscnt)
+        << "the signal must not sit behind an s_wait_dscnt:" << blockListing(*bb);
+    const size_t cmpIdx = indexOf(handshakeCmp);
+    StinkyInstruction* signal = findClusterSignalBetween(cmpIdx, cmpIdx + 4);
+    ASSERT_NE(signal, nullptr) << blockListing(*bb);
+    StinkyInstruction* after = firstRealInstAfter(signal);
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->getUnifiedOpcode(), GFX::s_wait_dscnt)
+        << "the drain must stay right in front of its WMMA:" << blockListing(*bb);
+}
+
+// The range runs through the wait, so no SCC-dead placement is legal. Preservation must keep the
+// cycle-selected anchor rather than moving the signal earlier or co-locating it with the wait.
+TEST_F(InsertClusterBarrierPassTest, Rule3SignalAnchorKeepsLeadWhenSccRangeCrossesItsWait) {
+    appendGsu1Preheader();
+    openLoop();
+    StinkyInstruction* sccDef = createSSubWritingSgprAndScc(/*sgpr=*/90);
+    for (int i = 0; i < 200; ++i) createWMMA(8 + (i % 8) * 8, (i % 8) * 8, ((i + 1) % 8) * 8);
+    StinkyInstruction* trigger = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+    createSCselectReadingScc(/*destSgpr=*/91, /*srcSgpr=*/92);
+    closeLoop();
+
+    StinkyInstruction* loopHead = findLabelNamed("label_TestLoop");
+    ASSERT_NE(loopHead, nullptr);
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    const auto cycleMap = computeEstimatedCyclesPerInstruction(*func, ctx);
+    const auto result = cluster_barrier::test::findRule3SignalAnchorByCycleLeadForUnitTest(
+        trigger, segBeginAfter(loopHead), trigger, cycleMap, /*leadCycles=*/500,
+        /*maxLeadCycles=*/900, /*priorWaitAnchors=*/{}, /*maxHops=*/0, loopHead);
+
+    auto* anchor = dyn_cast<StinkyInstruction>(result.anchor);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(cycleMap.find(anchor), cycleMap.end());
+    const int lead = static_cast<int>(cycleMap.at(trigger) - cycleMap.at(anchor));
+    EXPECT_GE(lead, 500);
+    EXPECT_LE(lead, 900);
+    EXPECT_NE(anchor, sccDef)
+        << "SCC preservation must not move the signal above a long live range";
+}
+
+// A live-in shape for which placement alone has no answer: the live range runs
 // past the wait itself, so no spot between the lead point and the wait is safe
 // and neither is the wait's own spot, which is where the search otherwise gives
 // up.
@@ -1556,14 +1800,8 @@ TEST_F(InsertClusterBarrierPassTest, Rule3ShorterSignalLeadStaysBeforeLiveSccRan
 //     s_barrier_wait -1 / tensor_load_to_lds
 //     s_cselect_b32                <- the only reader, and it is below the wait
 //
-// The pass may not quietly settle for the wait here: the handshake it plants
-// opens with `s_cmp_eq_u32`, which would clobber the value that s_cselect_b32
-// still wants. Nor is there anywhere else to go. So this is a bug report about
-// the caller rather than a case to recover from, and a real block never gets
-// here -- a range that reaches the wait is closed by something the caller
-// already looked at. The abort is what keeps a future caller from discovering
-// that the hard way.
-TEST_F(InsertClusterBarrierPassTest, Rule3SignalAnchorAbortsWhenSccIsLiveAtItsWait) {
+// The selected anchor remains inside the range; signal emission must spill and restore SCC there.
+TEST_F(InsertClusterBarrierPassTest, Rule3SignalPreservesLiveInSccAtItsWait) {
     appendGsu1Preheader();
     openLoop();
     // The climb has to get past maxLeadCycles while still standing in the range:
@@ -1586,14 +1824,30 @@ TEST_F(InsertClusterBarrierPassTest, Rule3SignalAnchorAbortsWhenSccIsLiveAtItsWa
         << "trigger must be present in the estimated cycle map:" << blockListing(*bb);
     const BasicBlock::iterator segBegin = segBeginAfter(loopHead);
 
-    EXPECT_DEATH(
-        {
-            (void)cluster_barrier::test::findRule3SignalAnchorByCycleLeadForUnitTest(
-                trigger, segBegin, trigger, cycleMap, /*leadCycles=*/500,
-                /*maxLeadCycles=*/900,
-                /*priorWaitAnchors=*/{}, /*maxHops=*/0, loopHead);
-        },
-        "SCC live at the wait");
+    const auto found = cluster_barrier::test::findRule3SignalAnchorByCycleLeadForUnitTest(
+        trigger, segBegin, trigger, cycleMap, /*leadCycles=*/500,
+        /*maxLeadCycles=*/900, /*priorWaitAnchors=*/{}, /*maxHops=*/0, loopHead);
+    ASSERT_NE(found.anchor, nullptr);
+
+    runPass(/*rule3SignalLeadCycles=*/500);
+    const StinkyInstruction* save = nullptr;
+    const StinkyInstruction* restore = nullptr;
+    for (IRBase& ir : *bb) {
+        auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        const auto* comment = inst->getModifier<CommentData>();
+        if (comment == nullptr) continue;
+        if (comment->comment == "preserve SCC across cluster signal") save = inst;
+        if (comment->comment == "restore SCC after cluster signal") restore = inst;
+    }
+    ASSERT_NE(save, nullptr);
+    ASSERT_NE(restore, nullptr);
+    ASSERT_FALSE(save->getDestRegs().empty());
+    ASSERT_FALSE(restore->getSrcRegs().empty());
+    EXPECT_FALSE(save->getDestRegs()[0].isVirtualReg());
+    EXPECT_EQ(save->getDestRegs()[0].reg.type, restore->getSrcRegs()[0].reg.type);
+    EXPECT_EQ(save->getDestRegs()[0].reg.idx, restore->getSrcRegs()[0].reg.idx)
+        << "save and restore must use the same scavenged temporary SGPR";
 }
 
 // The downward correction is allowed through one kind of wall, and this is the
@@ -3063,4 +3317,144 @@ TEST_F(InsertClusterBarrierPassTest, SplitWaveLoopPostsSignalOnlyOnWave0Copy) {
     EXPECT_TRUE(renamedInside) << blockListing(*bb);
     EXPECT_TRUE(renamedBranch) << blockListing(*bb);
     EXPECT_GT(findLabel("label_Inside"), -1) << "the original label stays in wave 0";
+}
+
+// HalfPLR and ExpandPointerSwap emit several copies inside one LoopBegin.
+// They fall through, and each copy has its own workgroup barrier plus
+// tensor_load. The cluster handshake goes on the first trigger of that loop.
+// A later LoopBegin (another NTAB or SIMD path, or the tail loop) still gets
+// its own first handshake.
+TEST_F(InsertClusterBarrierPassTest, LaterUnrollLoopCopiesSkipClusterHandshake) {
+    const LaterUnrollCopies copies = buildLaterUnrollCopies();
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    expectLaterUnrollCopyHandshakes(copies);
+    const std::string once = blockListing(*bb);
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    EXPECT_EQ(blockListing(*bb), once)
+        << "a second pass must not hand the handshake to a later copy";
+}
+
+// A loop shorter than the 2000-cycle interval takes one handshake, and it goes to the trigger
+// whose signal can lead its wait the furthest: a trigger sitting right under the loop head has
+// no room for the configured lead, so a later trigger with room wins over it.
+TEST_F(InsertClusterBarrierPassTest, ReducedLoopTakesTheTriggerWithTheLongestLead) {
+    appendGsu1Preheader();
+    openLoop();
+    StinkyInstruction* atHead = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+    for (int i = 0; i < 100; ++i) createWMMA(80, 8, 16);
+    StinkyInstruction* later = appendHandshake(/*loadS0=*/48, /*loadS1=*/52);
+    for (int i = 0; i < 10; ++i) createWMMA(88, 16, 24);
+    closeLoop();
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    const auto cycleMap = computeEstimatedCyclesPerInstruction(*func, ctx);
+    ASSERT_LT(cycleMap.at(later) - cycleMap.at(atHead), 2000u) << "one handshake is enough";
+
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(atHead))
+        << "the signal cannot get its lead above the loop head:" << blockListing(*bb);
+    EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(later)) << blockListing(*bb);
+
+    const std::string once = blockListing(*bb);
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    EXPECT_EQ(blockListing(*bb), once) << "the lead-ranked reduction must be idempotent";
+}
+
+// A loop of about 3000 cycles takes ceil(3000 / 2000) = 2 handshakes. The first goes to the
+// earliest trigger with the longest lead; among the triggers that tie for the longest lead, the
+// second goes to the one whose distance from the first (measured around the loop) is nearest
+// 2000 cycles, not simply the next one along.
+TEST_F(InsertClusterBarrierPassTest, ReducedLoopSpacesItsSecondHandshakeAwayFromTheFirst) {
+    appendGsu1Preheader();
+    openLoop();
+    StinkyInstruction* atHead = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+    for (int i = 0; i < 100; ++i) createWMMA(80, 8, 16);
+    StinkyInstruction* first = appendHandshake(/*loadS0=*/48, /*loadS1=*/52);
+    for (int i = 0; i < 250; ++i) createWMMA(88, 16, 24);
+    StinkyInstruction* spaced = appendHandshake(/*loadS0=*/32, /*loadS1=*/36);
+    for (int i = 0; i < 20; ++i) createWMMA(96, 24, 32);
+    StinkyInstruction* adjacent = appendHandshake(/*loadS0=*/16, /*loadS1=*/20);
+    for (int i = 0; i < 10; ++i) createWMMA(104, 32, 40);
+    closeLoop();
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    const auto cycleMap = computeEstimatedCyclesPerInstruction(*func, ctx);
+    ASSERT_GE(cycleMap.at(adjacent) - cycleMap.at(atHead), 2000u)
+        << "the body needs two handshakes";
+
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(atHead)) << blockListing(*bb);
+    EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(first)) << blockListing(*bb);
+    EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(spaced))
+        << "the trigger spaced furthest from the first, nearest 2000 cycles:" << blockListing(*bb);
+    EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(adjacent))
+        << "a trigger only a few cycles after another is not spacing:" << blockListing(*bb);
+
+    const std::string once = blockListing(*bb);
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    EXPECT_EQ(blockListing(*bb), once) << "the cycle-spaced reduction must be idempotent";
+}
+
+TEST_F(InsertClusterBarrierPassTest, LaterUnrollLoopCopiesEachGetClusterHandshakeWhenKnobOff) {
+    const LaterUnrollCopies copies = buildLaterUnrollCopies();
+    runPass();
+    expectEveryLaterUnrollCopyHandshake(copies);
+}
+
+// The physical cluster ID is authoritative even when a front end supplies
+// memory tokens to express a partial LDS readiness phase.
+TEST_F(InsertClusterBarrierPassTest, TypedClusterWaitIsAnExistingHandshake) {
+    appendGsu1Preheader();
+    openLoop();
+    createBarrierSignal(kClusterBarrierId)->addModifier<MemTokenData>(MemTokenData{{0}});
+    createBarrierWait(kClusterBarrierId)->addModifier<MemTokenData>(MemTokenData{{0}});
+    appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+    closeLoop();
+    runPass();
+    const auto first = clusterBarrierCounts();
+    EXPECT_EQ(first.first, 2);
+    EXPECT_EQ(first.second, 2);
+    runPass();
+    EXPECT_EQ(clusterBarrierCounts(), first);
+}
+
+TEST_F(InsertClusterBarrierPassTest, Rule3HardStopCannotFindItsOwnTriggerAsEarlierPair) {
+    appendGsu1Preheader();
+    openLoop();
+    createBarrierSignal(kClusterBarrierId);
+    createBarrierWait(kClusterBarrierId);
+    createWMMA(24, 0, 8);
+    StinkyInstruction* leadingDrain = createWaitTensorCnt(0);
+    StinkyInstruction* trigger = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+    closeLoop();
+    auto* loopHead = findLabelNamed("label_TestLoop");
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    const auto cycleMap = computeEstimatedCyclesPerInstruction(*func, ctx);
+    for (int hops : {0, 1}) {
+        for (auto* reference : {leadingDrain, trigger}) {
+            const auto found = cluster_barrier::test::findRule3SignalAnchorByCycleLeadForUnitTest(
+                reference, segBeginAfter(loopHead), reference, cycleMap, 500, 900, {}, hops,
+                loopHead);
+            EXPECT_EQ(found.anchor, reference);
+            EXPECT_EQ(found.hops, 0);
+            EXPECT_FALSE(found.crossedLoopHead);
+            EXPECT_EQ(found.outOfSegmentNomination, nullptr);
+        }
+    }
+    runPass(/*rule3SignalLeadCycles=*/500);
 }

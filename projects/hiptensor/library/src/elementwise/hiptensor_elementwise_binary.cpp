@@ -25,9 +25,13 @@
  *******************************************************************************/
 #include <hiptensor/hiptensor.h>
 
+#include "backends/ck/ck_backend.hpp"
+#include "backends/common/registry.hpp"
 #include "elementwise_solution.hpp"
 #include "elementwise_solution_instances.hpp"
 #include "elementwise_solution_registry.hpp"
+#include "elementwise_type_support.hpp"
+#include "handle.hpp"
 #include "logger.hpp"
 
 #include "hiptensor_options.hpp"
@@ -42,12 +46,51 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
                                                     void*                   D,
                                                     hipStream_t             stream)
 {
+    hiptensor::backend::LaunchConfig cfg;
+    cfg.stream = stream;
+
+    // Plans run on the backend selected when they were created.
+    if(handle == nullptr || plan == nullptr || plan->mBackend == nullptr)
+    {
+        return hiptensor::ckbackend::elementwiseBinary(handle, plan, alpha, A, gamma, C, D, cfg);
+    }
+
+    hiptensor::backend::Scalars scalars;
+    scalars.alpha = alpha;
+    scalars.gamma = gamma;
+
+    hiptensor::backend::Buffers buffers;
+    buffers.A   = A;
+    buffers.C   = C;
+    buffers.out = D;
+
+    return hiptensor::backend::executePlan("hiptensorElementwiseBinaryExecute",
+                                           hiptensor::backend::OpKind::ElementwiseBinary,
+                                           handle,
+                                           plan,
+                                           scalars,
+                                           buffers,
+                                           nullptr,
+                                           0,
+                                           cfg);
+}
+
+hiptensorStatus_t hiptensor::ckbackend::elementwiseBinary(hiptensorHandle_t            handle,
+                                                          hiptensorPlan_t              plan,
+                                                          void const*                  alpha,
+                                                          void const*                  A,
+                                                          void const*                  gamma,
+                                                          void const*                  C,
+                                                          void*                        D,
+                                                          backend::LaunchConfig const& cfg)
+{
+    hipStream_t const stream = cfg.stream;
+
     using hiptensor::Logger;
     auto& logger = Logger::instance();
 
     using hiptensor::PlancacheAutotuneMgr;
     auto& autotuneMgr = PlancacheAutotuneMgr::instance();
-    autotuneMgr->startAutotune(hiptensor::AutotuneOps::Autotune_BinaryOp);
 
     hiptensorOperationDescriptor_t    opDes      = plan->mOpDesc;
     const hiptensorTensorDescriptor_t descA      = opDes->mDescA;
@@ -106,20 +149,14 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
         return checkResult;
     }
 
-    constexpr std::array<std::array<hiptensorDataType_t, 3>, 6> validDataTypes
-        = {{// typeA, typeC, typeScalar
-            {HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F},
-            {HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_32F},
-            {HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF},
-            {HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_32F},
-            {HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F},
-            {HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F}}};
+    checkResult = hiptensor::checkHandleDevice(handle, "hiptensorElementwiseBinaryExecute");
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return checkResult;
+    }
 
-    std::array<hiptensorDataType_t, 3> inputTensorTypes = {descA->mType, descC->mType, typeScalar};
-    if(descC->mType != descD->mType
-       || std::none_of(validDataTypes.cbegin(),
-                       validDataTypes.cend(),
-                       [&inputTensorTypes](auto&& types) { return types == inputTensorTypes; }))
+    if(!hiptensor::isSupportedElementwiseTypeCombination({descA->mType, descC->mType, descD->mType},
+                                                         typeScalar))
     {
         auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
         snprintf(msg,
@@ -127,7 +164,7 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
                  "Unsupported Data Type Error : The combination of data types for input tensors A, "
                  "C, and D is not supported. "
                  "See the link for details "
-                 "https://rocm.docs.amd.com/projects/hipTensor/en/docs-6.5.0/api-reference/"
+                 "https://rocm.docs.amd.com/projects/hipTensor/en/latest/api-reference/"
                  "api-reference.html "
                  "(%s)",
                  hiptensorGetErrorString(errorCode));
@@ -135,28 +172,29 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
         return errorCode;
     }
 
-    float alphaF;
+    double alphaD{};
     if(alpha != nullptr)
     {
-        alphaF = hiptensor::readVal<float>(alpha, hiptensor::convertToComputeType(typeScalar));
+        alphaD = hiptensor::readVal<double>(alpha, hiptensor::convertToComputeType(typeScalar));
     }
-    float gammaF;
+    double gammaD{};
     if(gamma != nullptr)
     {
-        gammaF = hiptensor::readVal<float>(gamma, hiptensor::convertToComputeType(typeScalar));
+        gammaD = hiptensor::readVal<double>(gamma, hiptensor::convertToComputeType(typeScalar));
     }
 
-    autotuneMgr->setAutotune<hiptensor::ElementwiseSolution>(
+    auto trial = autotuneMgr->setAutotune<hiptensor::ElementwiseSolution>(
         hiptensor::AutotuneOps::Autotune_BinaryOp, handle, plan);
 
     std::vector<hiptensor::ElementwiseSolution*> solutions;
-    if(plan->mPref->mSolution != nullptr)
-        solutions.push_back((hiptensor::ElementwiseSolution*)plan->mPref->mSolution);
+    // Use the trial's solution: another thread sharing this plan may update the plan's.
+    if(auto* planSolution = trial.solution())
+        solutions.push_back(planSolution);
     else
     {
         auto& instances = hiptensor::ElementwiseSolutionInstances::instance();
         solutions       = instances->query(
-            {alphaF, gammaF},
+            {alphaD, gammaD},
             descA->mLengths,
             {descA->mType, descC->mType},
             {descD->mType},
@@ -166,47 +204,38 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
             hiptensor::ElementwiseExecutionSpaceType_t::DEVICE);
     }
 
-    bool canRun = false;
     for(auto pSolution : solutions)
     {
-        canRun = pSolution->initArgs({alphaF, gammaF},
-                                     {descA->mLengths, descC->mLengths},
-                                     {descA->mStrides, descC->mStrides},
-                                     {std::vector<int32_t>(modeA, modeA + descA->mLengths.size()),
-                                      std::vector<int32_t>(modeC, modeC + descC->mLengths.size())},
-                                     {descD->mLengths},
-                                     {descD->mStrides},
-                                     {std::vector<int32_t>(modeD, modeD + descD->mLengths.size())},
-                                     {opAC, opA, opC},
-                                     {A, C},
-                                     {D});
+        auto args
+            = pSolution->makeArgs({alphaD, gammaD},
+                                  {descA->mLengths, descC->mLengths},
+                                  {descA->mStrides, descC->mStrides},
+                                  {std::vector<int32_t>(modeA, modeA + descA->mLengths.size()),
+                                   std::vector<int32_t>(modeC, modeC + descC->mLengths.size())},
+                                  {descD->mLengths},
+                                  {descD->mStrides},
+                                  {std::vector<int32_t>(modeD, modeD + descD->mLengths.size())},
+                                  {opAC, opA, opC},
+                                  {A, C},
+                                  {D});
 
-        if(canRun)
+        if(args.mValid)
         {
             float time = 0.0f;
             // Perform elementwise binary with LOG_LEVEL_PERF_TRACE
             if(logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE)
             {
-                using hiptensor::HiptensorOptions;
-                auto& options = HiptensorOptions::instance();
-
-                time = (*pSolution)(StreamConfig{
-                    stream, // stream id
-                    true, // time_kernel
-                    0, // log_level
-                    options->coldRuns(), // cold_niters
-                    options->hotRuns(), // nrepeat
-                });
+                time = pSolution->run(args, toStreamConfig(timedLaunch(cfg)));
                 if(time < 0)
                 {
                     return HIPTENSOR_STATUS_CK_ERROR;
                 }
 
-                auto flops = std::size_t(5) * pSolution->problemSize();
+                auto flops = std::size_t(5) * args.mSize;
                 auto bytes = (hiptensor::hiptensorDataTypeSize(descA->mType)
                               + hiptensor::hiptensorDataTypeSize(descC->mType)
                               + hiptensor::hiptensorDataTypeSize(descD->mType))
-                             * pSolution->problemSize();
+                             * args.mSize;
 
                 hiptensor::PerfMetrics metrics = {
                     pSolution->uid(), // id
@@ -230,16 +259,15 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
             // Perform elementwise binary without timing
             else
             {
-                time = (*pSolution)(StreamConfig{stream, false});
+                time = pSolution->run(args, toStreamConfig(cfg));
                 if(time < 0)
                 {
                     return HIPTENSOR_STATUS_CK_ERROR;
                 }
             }
 
-            plan->mPref->mSolution = pSolution;
-            autotuneMgr->saveAutotune<hiptensor::ElementwiseSolution>(
-                hiptensor::AutotuneOps::Autotune_BinaryOp, time, handle, plan);
+            plan->mPref->mSolution.store(pSolution);
+            trial.save(pSolution, time);
 
             return HIPTENSOR_STATUS_SUCCESS;
         }

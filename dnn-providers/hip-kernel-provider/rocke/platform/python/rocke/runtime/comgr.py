@@ -33,6 +33,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
@@ -45,7 +46,6 @@ from .runtime_coexistence import (
     _mapped_lib,
     _rocm_sdk_core_release,
 )
-
 
 # Status codes.
 AMD_COMGR_STATUS_SUCCESS = 0
@@ -74,6 +74,20 @@ class ComgrError(RuntimeError):
 class ComgrProcessDied(ComgrError):
     """The process compiling one module (``fresh_process=True``) died before
     it reported a result or an error: a toolchain crash, not a compile error."""
+
+
+class ComgrOutOfMemory(ComgrProcessDied):
+    """The process compiling one module (``fresh_process=True``) ran out of
+    memory: on POSIX, under :data:`FRESH_PROCESS_MEMORY_CAP_BYTES`."""
+
+
+# Address-space cap of the process compiling one module (``fresh_process=True``;
+# POSIX only). It counts reserved address space, not memory in use; the
+# kernels compiled this way (iglp_opt(1) kernels) still compile far below it,
+# the shipped fp8 fused-MoE kernel under a quarter of it
+# (test_comgr_fresh_process.py). It stops a compiler that allocates without
+# bound early instead of letting it take the host's memory.
+FRESH_PROCESS_MEMORY_CAP_BYTES = 4 * 1024**3
 
 
 def _load_lib() -> ctypes.CDLL:
@@ -138,6 +152,8 @@ _lib: Optional[ctypes.CDLL] = None
 _lib_lock = threading.RLock()
 _llvm_version_lib: ctypes.CDLL | None = None
 _compiler_info: CompilerInfo | None = None
+_llvm_commit_lib: ctypes.CDLL | None = None
+_llvm_commit: str | None = None
 
 
 def _resolve_lib() -> ctypes.CDLL:
@@ -453,17 +469,105 @@ def loaded_compiler_info() -> CompilerInfo | None:
         return info
 
 
+def loaded_compiler_commit() -> str | None:
+    """The llvm-project commit the loaded COMGR's compiler was built from.
+
+    Read from Clang's ``__clang_version__``, preprocessed through the loaded
+    COMGR (the 40 hex digits its build records), so two builds of one LLVM
+    version are told apart and a defect of one build can be tied to it. None
+    when COMGR does not load or its compiler records no commit. The answer for
+    a loaded COMGR is retained for the process lifetime, like
+    :func:`loaded_compiler_info`; compilation never queries it.
+    """
+    global _llvm_commit_lib, _llvm_commit
+    with _lib_lock:
+        try:
+            lib = _resolve_lib()
+        except (ComgrError, OSError):
+            return None
+        if _llvm_commit_lib is not lib:
+            try:
+                commit = _probe_llvm_commit(lib)
+            except (AttributeError, ComgrError, OSError):
+                commit = None
+            _llvm_commit_lib, _llvm_commit = lib, commit
+        return _llvm_commit
+
+
+def _describe_loaded_compiler(info: CompilerInfo | None) -> str:
+    """``info.describe()``, or why there is no loaded compiler to describe."""
+    return "COMGR could not be loaded" if info is None else info.describe()
+
+
 def _require_compiler_info() -> CompilerInfo:
     """Require version evidence before automatic lowering or compilation."""
     info = loaded_compiler_info()
     if info is None or info.llvm_version is None:
-        reason = "COMGR could not be loaded" if info is None else info.describe()
         raise ComgrError(
-            f"Cannot determine LLVM flavor: {reason}. "
+            f"Cannot determine LLVM flavor: {_describe_loaded_compiler(info)}. "
             "Select a queryable COMGR library for compilation, or set an explicit "
             "LLVM flavor for offline IR emission."
         )
     return info
+
+
+def require_options_accepted(options: Sequence[str] | None, *, needed_by: str) -> None:
+    """Refuse ``-mllvm`` options the loaded compiler does not accept.
+
+    Must run before COMGR sees ``options``: LLVM's option parser exits the
+    whole process on an option it does not know. The answers come from the
+    measured table in :mod:`rocke.runtime.compiler_options`; ``needed_by``
+    names what is being compiled, for the error. An option list without
+    ``-mllvm`` is accepted without loading COMGR.
+
+    The answers are looked up by the loaded compiler's LLVM version, so a
+    ``-mllvm`` option with no queryable COMGR loaded raises
+    :class:`ComgrError` naming ``needed_by`` and the options. A malformed
+    option list raises ``ValueError``
+    (:func:`~rocke.runtime.compiler_options.backend_options`).
+    """
+    from .compiler_options import backend_options, require_accepted
+
+    options = list(options or ())
+    names = backend_options(options)
+    if not names:
+        return
+    compiler = loaded_compiler_info()
+    if compiler is None or compiler.llvm_version is None:
+        raise ComgrError(
+            f"{needed_by} needs the compiler option(s) {list(names)}. Whether the "
+            "loaded compiler accepts them is looked up by its LLVM version, and "
+            f"that is unknown: {_describe_loaded_compiler(compiler)}. Load a COMGR "
+            "library whose version can be queried (ROCKE_COMGR_LIB selects one)."
+        )
+    require_accepted(options, compiler=compiler, needed_by=needed_by)
+
+
+def comgr_child_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment for a child process that must compile with this
+    process's COMGR.
+
+    Starts from ``base`` (default: this process's environment) and sets
+    ``ROCKE_COMGR_LIB`` to the COMGR library this process loaded, so the child
+    cannot resolve another one (for example the system library where this
+    process loaded torch's), and ``AMD_COMGR_CACHE=0``, so COMGR's on-disk
+    cache cannot hand the child an object another process compiled. Raises
+    :class:`ComgrError` when no COMGR loads in this process.
+    """
+    info = loaded_compiler_info()
+    # The loader's own path for the mapped file when it reports one; the name
+    # this process asked the loader for otherwise.
+    lib_path = info and (info.comgr_path or info.requested_comgr)
+    if not lib_path:
+        raise ComgrError(
+            "no COMGR library is loaded in this process to give a child process "
+            f"({_describe_loaded_compiler(info)}); set "
+            "ROCKE_COMGR_LIB to an explicit library"
+        )
+    env = dict(os.environ if base is None else base)
+    env["ROCKE_COMGR_LIB"] = lib_path
+    env["AMD_COMGR_CACHE"] = "0"
+    return env
 
 
 def _assert_ir_flavor_matches_lib(ir_text: str) -> None:
@@ -473,17 +577,20 @@ def _assert_ir_flavor_matches_lib(ir_text: str) -> None:
     not change the compiler that will consume it. Unknown compiler evidence
     is an error; with a known compiler, unrecognised IR layouts are left to COMGR.
     """
-    from ..core.lower_llvm import (
+    from ..core.llvm_profile import (
         _datalayout_kind_for_flavor,
         _datalayout_kind_from_ir,
         _flavor_for_llvm,
     )
 
     info = _require_compiler_info()
+    try:
+        lib_flavor = _flavor_for_llvm(info.llvm_version[0])
+    except ValueError as exc:
+        raise ComgrError(f"{exc}: {info.describe()}") from exc
     ir_kind = _datalayout_kind_from_ir(ir_text)
     if ir_kind is None:
         return
-    lib_flavor = _flavor_for_llvm(info.llvm_version[0])
     lib_kind = _datalayout_kind_for_flavor(lib_flavor)
     if lib_kind is None or lib_kind is ir_kind:
         return
@@ -659,33 +766,65 @@ def _extract_first(data_set: _DataSet, kind: int) -> bytes:
     return out
 
 
+# What LLVM writes to stderr before it aborts on a failed allocation.
+_LLVM_OUT_OF_MEMORY = "LLVM ERROR: out of memory"
+
+
+def _out_of_memory_message(stderr: str, *, capped: bool) -> str:
+    """The :class:`ComgrOutOfMemory` message: the cap (when ``capped``), what
+    the child reported, and the known cause."""
+    lines = stderr.strip().splitlines()
+    reported = next(
+        (line.strip() for line in lines if _LLVM_OUT_OF_MEMORY in line),
+        lines[-1] if lines else "no output",
+    )
+    cap = (
+        f" under its {FRESH_PROCESS_MEMORY_CAP_BYTES / 1024**3:g} GiB "
+        "address-space cap"
+        if capped
+        else ""
+    )
+    return (
+        f"the fresh compile process ran out of memory{cap} ({reported}). A known "
+        "cause: llvm.amdgcn.iglp.opt(i32 1) in a scheduling region with fewer "
+        "than 4 LDS reads, on a compiler without LLVM commit 576e1affab35 "
+        "(ROCm older than 7.11); see known issue 8 in "
+        "dsl_docs/architecture/gfx_support_audit.md"
+    )
+
+
 def _build_in_fresh_process(
     ir_text: str, *, isa: str, options: List[str]
 ) -> Tuple[bytes, ComgrTimings]:
     """Compile one module in a new Python process that compiles nothing else.
 
     The child (:mod:`rocke.runtime._comgr_fresh_process`) loads the comgr
-    library this process resolved (passed as ``ROCKE_COMGR_LIB``, so a
-    torch-bundled library is kept even though the child does not import torch),
-    imports this rocke package (its root is put first on ``PYTHONPATH``) and
-    runs with comgr's own on-disk cache off (``AMD_COMGR_CACHE=0``).
-    Raises :class:`ComgrError` with the child's message for a compile error and
-    :class:`ComgrProcessDied` when the child dies.
+    library this process loaded and runs with comgr's own on-disk cache off
+    (:func:`comgr_child_env`; a torch-bundled library is kept even though the
+    child does not import torch), and imports this rocke package (its root is
+    put first on ``PYTHONPATH``). On POSIX the child caps its own address
+    space at :data:`FRESH_PROCESS_MEMORY_CAP_BYTES`.
+    Raises :class:`ComgrError` with the child's message for a compile error,
+    :class:`ComgrOutOfMemory` when the child runs out of memory and
+    :class:`ComgrProcessDied` when the child dies otherwise.
     """
     import json
     import subprocess
     import tempfile
 
+    # Not at module top: the child runs as ``python -m`` that module, and
+    # importing it first (this module loads with the package) makes runpy warn
+    # on the child's stderr.
+    from ._comgr_fresh_process import (
+        ADDRESS_SPACE_CAP_APPLIES,
+        COMPILE_ERROR_EXIT_STATUS,
+        OUT_OF_MEMORY_EXIT_STATUS,
+        UNCAUGHT_EXCEPTION_EXIT_STATUS,
+    )
+
     # The parent's own checks first: the same library, the same flavor gate.
-    lib = _resolve_lib()
     _assert_ir_flavor_matches_lib(ir_text)
-    env = dict(os.environ)
-    lib_path = getattr(lib, "_name", None) or resolved_lib_path()
-    if lib_path:
-        env["ROCKE_COMGR_LIB"] = lib_path
-    # The child compiles the module itself: comgr's on-disk cache could hand
-    # back an object some other process compiled with another history.
-    env["AMD_COMGR_CACHE"] = "0"
+    env = comgr_child_env()
     pkg_root = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
@@ -694,7 +833,12 @@ def _build_in_fresh_process(
     )
     with tempfile.TemporaryDirectory(prefix="rocke-comgr-") as tmp:
         out_path = os.path.join(tmp, "out.bin")
-        header = {"isa": isa, "options": list(options), "out": out_path}
+        header = {
+            "isa": isa,
+            "options": list(options),
+            "out": out_path,
+            "memory_cap_bytes": FRESH_PROCESS_MEMORY_CAP_BYTES,
+        }
         proc = subprocess.run(
             [sys.executable, "-m", "rocke.runtime._comgr_fresh_process"],
             input=json.dumps(header).encode("utf-8") + b"\n" + ir_text.encode("utf-8"),
@@ -702,10 +846,23 @@ def _build_in_fresh_process(
             stderr=subprocess.PIPE,
             env=env,
         )
-        tail = proc.stderr.decode("utf-8", "replace")[-2000:]
-        if proc.returncode == 2:  # the child's ComgrError, message on stderr
+        stderr = proc.stderr.decode("utf-8", "replace")
+        tail = stderr[-2000:]
+        reported_statuses = (
+            0,
+            COMPILE_ERROR_EXIT_STATUS,
+            UNCAUGHT_EXCEPTION_EXIT_STATUS,
+            OUT_OF_MEMORY_EXIT_STATUS,
+        )
+        if proc.returncode == OUT_OF_MEMORY_EXIT_STATUS or (
+            proc.returncode not in reported_statuses and _LLVM_OUT_OF_MEMORY in stderr
+        ):
+            raise ComgrOutOfMemory(
+                _out_of_memory_message(stderr, capped=ADDRESS_SPACE_CAP_APPLIES)
+            )
+        if proc.returncode == COMPILE_ERROR_EXIT_STATUS:  # message on stderr
             raise ComgrError(tail.strip())
-        if proc.returncode == 1:  # an exception other than ComgrError
+        if proc.returncode == UNCAUGHT_EXCEPTION_EXIT_STATUS:  # traceback
             raise ComgrError(f"the fresh compile process failed: {tail.strip()}")
         if proc.returncode != 0 or not os.path.exists(out_path):
             raise ComgrProcessDied(
@@ -727,6 +884,28 @@ def _build_in_fresh_process(
 
 def _probe_llvm_version(lib: ctypes.CDLL) -> tuple[int, int, int] | None:
     """Preprocess a version marker through COMGR when LLVM symbols are hidden."""
+    marker = (
+        b"ROCKE_LLVM_VERSION __clang_major__ __clang_minor__ __clang_patchlevel__\n"
+    )
+    output = _preprocess_through(lib, marker)
+    match = re.search(rb"(?m)^ROCKE_LLVM_VERSION (\d+) (\d+) (\d+)\s*$", output)
+    if match and int(match[1]) > 0:
+        return tuple(int(match[i]) for i in (1, 2, 3))
+    return None
+
+
+def _probe_llvm_commit(lib: ctypes.CDLL) -> str | None:
+    """Preprocess ``__clang_version__`` through COMGR and return the
+    llvm-project commit it records, e.g. ``"24.0.0git (<repository>
+    424729dba65359a5e521ab2e729af131c8a5b0d4)"`` gives the 40 hex digits."""
+    output = _preprocess_through(lib, b"ROCKE_LLVM_COMMIT __clang_version__\n")
+    match = re.search(rb'(?m)^ROCKE_LLVM_COMMIT ".*\b([0-9a-f]{40})\)"\s*$', output)
+    return match[1].decode() if match else None
+
+
+def _preprocess_through(lib: ctypes.CDLL, source_text: bytes) -> bytes:
+    """``source_text`` preprocessed as OpenCL by the loaded COMGR's Clang, to
+    read its built-in macros. Raises :class:`ComgrError` when an action fails."""
 
     def bind(name, *args):
         fn = getattr(lib, "amd_comgr_" + name)
@@ -757,7 +936,7 @@ def _probe_llvm_version(lib: ctypes.CDLL) -> tuple[int, int, int] | None:
 
     def check(status):
         if status != AMD_COMGR_STATUS_SUCCESS:
-            raise ComgrError(f"COMGR compiler-version probe failed: status={status}")
+            raise ComgrError(f"COMGR compiler probe failed: status={status}")
 
     def acquire(create, destroy, *args):
         handle = _Handle()
@@ -770,10 +949,7 @@ def _probe_llvm_version(lib: ctypes.CDLL) -> tuple[int, int, int] | None:
         outputs = acquire(create_set, destroy_set)
         source = acquire(create_data, release_data, AMD_COMGR_DATA_KIND_SOURCE)
         info = acquire(create_info, destroy_info)
-        payload = (
-            b"ROCKE_LLVM_VERSION __clang_major__ __clang_minor__ __clang_patchlevel__\n"
-        )
-        check(set_data(source, len(payload), payload))
+        check(set_data(source, len(source_text), source_text))
         check(set_name(source, b"rocke_compiler_version.cl"))
         check(add_data(inputs, source))
         isa = ctypes.c_char_p()
@@ -788,10 +964,7 @@ def _probe_llvm_version(lib: ctypes.CDLL) -> tuple[int, int, int] | None:
         check(get_data(output, ctypes.byref(size), None))
         data = ctypes.create_string_buffer(size.value)
         check(get_data(output, ctypes.byref(size), data))
-        match = re.search(rb"(?m)^ROCKE_LLVM_VERSION (\d+) (\d+) (\d+)\s*$", data.value)
-        if match and int(match[1]) > 0:
-            return tuple(int(match[i]) for i in (1, 2, 3))
-        return None
+        return data.value
     finally:
         for destroy, handle in reversed(handles):
             destroy(handle)
@@ -818,8 +991,17 @@ def build_hsaco_from_llvm_ir(
     a module depends on every earlier ``iglp_opt(1)`` compile in the process.
     A process that compiles one module gives the code the strategy is written
     for (its own assertion expects those counts to be zero) and the same code
-    object every time. The default keeps the in-process compile.
+    object every time. On POSIX the fresh process also runs under an
+    address-space cap (:data:`FRESH_PROCESS_MEMORY_CAP_BYTES`): the same
+    strategy, on a compiler without LLVM commit 576e1affab35, allocates
+    without bound in a region with fewer than 4 LDS reads, and the cap turns
+    that into :class:`ComgrOutOfMemory`. The default keeps the in-process
+    compile.
+
+    A ``-mllvm`` option the loaded compiler does not accept raises before
+    COMGR is called (:func:`require_options_accepted`).
     """
+    require_options_accepted(options, needed_by="this COMGR compile")
     if fresh_process:
         options = list(options or ["-O3"])
         return _build_in_fresh_process(ir_text, isa=isa, options=options)
@@ -842,7 +1024,8 @@ def build_hsaco_from_llvm_modules(
 
     Internal-linkage globals (rocKE's LDS pools) are renamed by the linker
     when two modules spell the same name; two external definitions of one
-    name -- two kernels sharing a symbol -- fail the link.
+    name -- two kernels sharing a symbol -- fail the link. ``options`` are
+    checked as in :func:`build_hsaco_from_llvm_ir`.
     """
     ir_texts = tuple(ir_texts)
     if len(ir_texts) < 2:
@@ -850,6 +1033,7 @@ def build_hsaco_from_llvm_modules(
             "build_hsaco_from_llvm_modules links two or more modules; use "
             "build_hsaco_from_llvm_ir for one"
         )
+    require_options_accepted(options, needed_by="this COMGR compile")
     return _build_hsaco(ir_texts, isa=isa, options=options)
 
 

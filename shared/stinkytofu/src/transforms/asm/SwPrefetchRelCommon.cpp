@@ -18,10 +18,13 @@
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/IRBase.hpp"
+#include "stinkytofu/hardware/HwReg.hpp"
+#include "stinkytofu/hardware/HwRegHelpers.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/support/CFGTraversal.hpp"
 #include "stinkytofu/support/LoopDetection.hpp"
+#include "stinkytofu/transforms/asm/Gfx1250ReplayGroup.hpp"
 #include "stinkytofu/transforms/asm/InstructionSizeCosting.hpp"
 #include "stinkytofu/transforms/asm/ra/RegisterBudget.hpp"
 
@@ -30,6 +33,52 @@ using namespace stinkytofu;
 
 /// Grid constants `kSwPrefetchFirstGlobalByte` / `kSwPrefetchSpacingBytes` live in
 /// SwPrefetchRelCommon.hpp (128*255, then every 32*128).
+
+/// XNACK protection: `s_prefetch_*` must issue with XCNT == 0. In the shared
+/// single-VMEM-group model, only an open SMEM group reaching this insertion site
+/// needs an explicit wait.
+/// Gfx1250XnackHazardPass rejects kernels that may enable multi-group replay.
+bool needsSwPrefetchXcntWait(BasicBlock& bb, IRList::iterator insertBefore, bool emitXnackWait) {
+    if (!emitXnackWait) return false;
+    return gfx1250::smemReplayGroupOpenBefore(bb, insertBefore);
+}
+
+/// Gfx1250XnackHazardPass runs before this pass and leaves an `s_set_vgpr_msb` that follows
+/// an open replay group undrained only when a memory instruction comes right after it. A
+/// prefetch between the two would make that setter run before the group drains, so place
+/// it in front of the setter instead: "mem; prefetch; setter; mem". The prefetch then joins
+/// or ends the group as anywhere else, and the setter no longer follows open memory. Only
+/// nodes the hazard pass also treats as adjacency-preserving (`gfx1250::isZeroByteNonLabel`)
+/// may sit between the setter and \p insertBefore, so the move shifts no label and keeps
+/// the byte walk exact.
+IRList::iterator swPrefetchInsertPoint(IRList::iterator insertBefore, bool emitXnackWait) {
+    if (!emitXnackWait) return insertBefore;
+    auto realInst = [](IRBase* node) -> StinkyInstruction* {
+        if (node == nullptr || node->getType() != IRBase::IRType::StinkyTofu) return nullptr;
+        return cast<StinkyInstruction>(node);
+    };
+    auto isReplayMemory = [](const StinkyInstruction& inst) {
+        const auto kind = gfx1250::getReplayGroupKind(inst, gfx1250::ReplayMode::SingleGroup);
+        return !gfx1250::isScalarPrefetch(inst) &&
+               (kind == gfx1250::ReplayGroupKind::VMEM || kind == gfx1250::ReplayGroupKind::SMEM);
+    };
+    StinkyInstruction* anchor = realInst(insertBefore.getNodePtr());
+    if (anchor == nullptr ||
+        gfx1250::getReplayGroupKind(*anchor, gfx1250::ReplayMode::SingleGroup) ==
+            gfx1250::ReplayGroupKind::None)
+        return insertBefore;
+    IRBase* node = insertBefore.getNodePtr()->getPrev();
+    while (node != nullptr && gfx1250::isZeroByteNonLabel(*node)) node = node->getPrev();
+    StinkyInstruction* setter = realInst(node);
+    if (setter == nullptr || setter->getUnifiedOpcode() != GFX::s_set_vgpr_msb) return insertBefore;
+    // The hazard pass ignores pseudos and directives when it tracks the open group.
+    for (IRBase* prev = node->getPrev(); prev != nullptr; prev = prev->getPrev()) {
+        StinkyInstruction* p = realInst(prev);
+        if (p == nullptr || isPseudoInst(p)) continue;
+        return isReplayMemory(*p) ? IRList::iterator(node) : insertBefore;
+    }
+    return insertBefore;
+}
 
 /// **PC-rel chain after `s_getpc_b64`.**  The instruction records the address
 /// of the *next* in-stream instruction in an SGPR pair.  Downstream scalars
@@ -101,18 +150,19 @@ int64_t insertSwPrefetchInstPcRelBefore(
     BasicBlock& bb, IRList::iterator anchorIt, GfxArchID archId, AsmIRBuilder& builder,
     std::unordered_map<std::string, int64_t>* labelOff, int64_t blockGlobalByteOffset,
     int64_t blockLocalByteOffsetWherePrefetchStarts, int64_t& walkTotalBytes,
-    const std::unordered_map<std::string, int64_t>* asmSetSymbols) {
+    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait) {
     const HwInstDesc* pfMc = getMCIDByUOp(GFX::s_prefetch_inst_pc_rel, archId);
     if (pfMc == nullptr) return 0;
+    // The prefetch and its wait carry no literal, so moving them over the 4-byte setter
+    // leaves every size and every later offset unchanged.
+    anchorIt = swPrefetchInsertPoint(anchorIt, emitXnackWait);
+    const bool emitXcntWait = needsSwPrefetchXcntWait(bb, anchorIt, emitXnackWait);
 
-    // XNACK safety: drain outstanding address translations before the prefetch. Relative hints are
-    // scattered (one per grid point, separated by real code), so a single upstream drain would be
-    // stale by the next hint — hence one s_wait_xcnt 0 per prefetch. Gated by the toggle + opcode
-    // availability (no-op off gfx1250). Its bytes MUST join the walk so downstream P(k) placement
-    // and PC-relative literal/label offsets stay aligned with the emitted layout.
+    // XNACK safety: emit a wait only when an SMEM replay group reaches the insertion site.
+    // Its bytes must join the walk so downstream placement and PC-relative offsets stay aligned.
     StinkyInstruction* xcntInst = nullptr;
     int xcntB = 0;
-    if (kSwPrefetchEmitXnackWait) {
+    if (emitXcntWait) {
         if (const HwInstDesc* xcntMc = getMCIDByUOp(GFX::s_wait_xcnt, archId)) {
             xcntInst = builder.create(xcntMc);
             xcntInst->addSrcReg(StinkyRegister(0));  // xcnt = 0
@@ -145,11 +195,11 @@ void insertPrefetchBeforeGetpcAndRewalkWindow(
     int64_t totalBytesAtGetpcStart, int64_t& nextPrefetchLocal, int64_t blockGlobalByteOffset,
     GfxArchID archId, AsmIRBuilder& builder, std::unordered_map<std::string, int64_t>& labelOff,
     int64_t& totalBytes, std::ostream* dbgOut, const char* debugPassTag,
-    const std::unordered_map<std::string, int64_t>* asmSetSymbols) {
+    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait) {
     int64_t dummyWalk = 0;
     const int64_t d = insertSwPrefetchInstPcRelBefore(bb, anchorIt, archId, builder, &labelOff,
                                                       blockGlobalByteOffset, nextPrefetchLocal,
-                                                      dummyWalk, asmSetSymbols);
+                                                      dummyWalk, asmSetSymbols, emitXnackWait);
     nextPrefetchLocal += d;
     // Block-local offset at start of s_getpc_b64 after stacked prefetches.
     totalBytes = nextPrefetchLocal;
@@ -415,7 +465,8 @@ void debugPrintInsertSiteInsnContext(std::ostream& os, int64_t /*layoutBefore*/,
 void appendSwPrefetchInstPcRel(BasicBlock& bb, GfxArchID archId, AsmIRBuilder& builder,
                                std::unordered_map<std::string, int64_t>* labelOff,
                                int64_t blockGlobalByteOffset, int64_t& totalBytes,
-                               const std::unordered_map<std::string, int64_t>* asmSetSymbols);
+                               const std::unordered_map<std::string, int64_t>* asmSetSymbols,
+                               bool emitXnackWait);
 
 struct SwPrefetchGridWalkResult {
     int64_t kNext = 0;
@@ -429,7 +480,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
     BasicBlock& bb, int64_t blockGlobalByteOffset, int64_t bbEntryAccum, int64_t kNextIn,
     std::unordered_map<std::string, int64_t>& labelOff,
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, GfxArchID archId,
-    bool allowMutate, bool allowSwPrefetchInsertion, std::ostream* planOs,
+    bool emitXnackWait, bool allowMutate, bool allowSwPrefetchInsertion, std::ostream* planOs,
     std::ostream* insertDbgOut, const char* debugPassTag) {
     SwPrefetchGridWalkResult result;
     result.kNext = kNextIn;
@@ -555,12 +606,12 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
                                 bb, getpcWindowIters.front(), getpcWindowIters,
                                 totalBytesAtGetpcStart, nextPrefetchBlockOffsetBeforeGetpc,
                                 blockGlobalByteOffset, archId, *builder, labelOff, totalBytes,
-                                insertDbgOut, debugPassTag, asmSetSymbols);
+                                insertDbgOut, debugPassTag, asmSetSymbols, emitXnackWait);
                             redirectRewalkAbsorbedCurrentInstSizes = true;
                         } else {
                             (void)insertSwPrefetchInstPcRelBefore(
                                 bb, it, archId, *builder, &labelOff, blockGlobalByteOffset,
-                                walkOffsetAtInstStart, totalBytes, asmSetSymbols);
+                                walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXnackWait);
                         }
                         ++result.insertCount;
                     }
@@ -620,7 +671,8 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
                 if (!swPrefetchLabelNameExists(bb, name)) {
                     labelOff[name] = blockEndGlobal;
                     appendSwPrefetchInstPcRel(bb, archId, *builder, &labelOff,
-                                              blockGlobalByteOffset, totalBytes, asmSetSymbols);
+                                              blockGlobalByteOffset, totalBytes, asmSetSymbols,
+                                              emitXnackWait);
                     ++result.insertCount;
                 }
             }
@@ -663,7 +715,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
     BasicBlock& bb, int64_t blockGlobalByteOffset, int64_t bbEntryAccum, int64_t bbGridAnchorGlobal,
     int64_t kLocalNextIn, std::unordered_map<std::string, int64_t>& labelOff,
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, GfxArchID archId,
-    bool allowMutate, bool allowSwPrefetchInsertion, std::ostream* planOs,
+    bool emitXnackWait, bool allowMutate, bool allowSwPrefetchInsertion, std::ostream* planOs,
     std::ostream* insertDbgOut, const char* debugPassTag) {
     SwPrefetchGridWalkResult result;
     result.kNext = kLocalNextIn;
@@ -793,12 +845,12 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                                 bb, getpcWindowIters.front(), getpcWindowIters,
                                 totalBytesAtGetpcStart, nextPrefetchBlockOffsetBeforeGetpc,
                                 blockGlobalByteOffset, archId, *builder, labelOff, totalBytes,
-                                insertDbgOut, debugPassTag, asmSetSymbols);
+                                insertDbgOut, debugPassTag, asmSetSymbols, emitXnackWait);
                             redirectRewalkAbsorbedCurrentInstSizes = true;
                         } else {
                             (void)insertSwPrefetchInstPcRelBefore(
                                 bb, it, archId, *builder, &labelOff, blockGlobalByteOffset,
-                                walkOffsetAtInstStart, totalBytes, asmSetSymbols);
+                                walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXnackWait);
                         }
                         ++result.insertCount;
                     }
@@ -836,7 +888,6 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
         const bool tailInterval = tailLowerLayout < P && P <= blockEndGlobal;
         const bool cfgGate = pathEntered && tailInterval;
         const bool wouldInsert = layoutGate && cfgGate;
-
         if (planOs != nullptr) {
             *planOs << "  [insert-site grid=per_bb_anchor bbAnchor=" << bbGridAnchorGlobal
                     << " localK=" << result.kNext << " P=" << P
@@ -861,7 +912,8 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                 if (!swPrefetchLabelNameExists(bb, name)) {
                     labelOff[name] = blockEndGlobal;
                     appendSwPrefetchInstPcRel(bb, archId, *builder, &labelOff,
-                                              blockGlobalByteOffset, totalBytes, asmSetSymbols);
+                                              blockGlobalByteOffset, totalBytes, asmSetSymbols,
+                                              emitXnackWait);
                     ++result.insertCount;
                 }
             }
@@ -906,7 +958,7 @@ int64_t debugPlanInsertSitesInBlock(BasicBlock& bb, int64_t blockGlobalByteOffse
     std::unordered_map<std::string, int64_t> localLabelOff = labelOff;
     const SwPrefetchGridWalkResult result = walkSwPrefetchRelGridInBlock(
         bb, blockGlobalByteOffset, bbEntryAccum, kNextIn, localLabelOff, asmSetSymbols,
-        gfxArchFromBasicBlock(bb), false, true, &os, nullptr, nullptr);
+        gfxArchFromBasicBlock(bb), /*emitXnackWait=*/false, false, true, &os, nullptr, nullptr);
     outPlanInsert += result.planInsert;
     outSkip += result.skipCount;
     return result.kNext;
@@ -921,7 +973,8 @@ int64_t debugPlanInsertSitesInBlockPerBbAnchor(
     std::unordered_map<std::string, int64_t> localLabelOff = labelOff;
     const SwPrefetchGridWalkResult result = walkSwPrefetchRelGridInBlockPerBbAnchor(
         bb, blockGlobalByteOffset, bbEntryAccum, bbGridAnchorGlobal, 0, localLabelOff,
-        asmSetSymbols, gfxArchFromBasicBlock(bb), false, true, &os, nullptr, nullptr);
+        asmSetSymbols, gfxArchFromBasicBlock(bb), /*emitXnackWait=*/false, false, true, &os,
+        nullptr, nullptr);
     outPlanInsert += result.planInsert;
     outSkip += result.skipCount;
     return result.kNext;
@@ -972,12 +1025,12 @@ void debugPrintPhase1PlannedInsertSites(
 void appendSwPrefetchInstPcRel(BasicBlock& bb, GfxArchID archId, AsmIRBuilder& builder,
                                std::unordered_map<std::string, int64_t>* labelOff,
                                int64_t blockGlobalByteOffset, int64_t& totalBytes,
-                               const std::unordered_map<std::string, int64_t>* asmSetSymbols) {
+                               const std::unordered_map<std::string, int64_t>* asmSetSymbols,
+                               bool emitXnackWait) {
     const HwInstDesc* pfMc = getMCIDByUOp(GFX::s_prefetch_inst_pc_rel, archId);
     if (pfMc == nullptr) return;
 
-    // XNACK safety: one s_wait_xcnt 0 before the tail-flush prefetch (see insert-before variant).
-    if (kSwPrefetchEmitXnackWait) {
+    if (needsSwPrefetchXcntWait(bb, bb.end(), emitXnackWait)) {
         if (const HwInstDesc* xcntMc = getMCIDByUOp(GFX::s_wait_xcnt, archId)) {
             StinkyInstruction* xcntInst = builder.create(xcntMc);
             xcntInst->addSrcReg(StinkyRegister(0));  // xcnt = 0
@@ -1072,7 +1125,8 @@ uint32_t absPrefetchEntrySgprBase(const Function& function) {
 void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxArchID archId,
                             std::ostream* dbgOut,
                             const std::unordered_map<std::string, int64_t>* asmSetSymbols,
-                            bool allowSwPrefetchInsertion, const char* debugPassTag) {
+                            bool emitXnackWait, bool allowSwPrefetchInsertion,
+                            const char* debugPassTag) {
     std::unordered_map<std::string, int64_t> labelOff;
     int64_t totalBytes = 0;
     int64_t kNext = 0;
@@ -1162,12 +1216,13 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
                     if (getpcPcRelChainGuardRemaining == 0u) {
                         (void)insertSwPrefetchInstPcRelBefore(
                             bb, it, archId, builder, &labelOff, blockGlobalByteOffset,
-                            walkOffsetAtInstStart, totalBytes, asmSetSymbols);
+                            walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXnackWait);
                     } else if (!getpcWindowIters.empty()) {
                         insertPrefetchBeforeGetpcAndRewalkWindow(
                             bb, getpcWindowIters.front(), getpcWindowIters, totalBytesAtGetpcStart,
                             nextPrefetchBlockOffsetBeforeGetpc, blockGlobalByteOffset, archId,
-                            builder, labelOff, totalBytes, dbgOut, debugPassTag, asmSetSymbols);
+                            builder, labelOff, totalBytes, dbgOut, debugPassTag, asmSetSymbols,
+                            emitXnackWait);
                         redirectRewalkAbsorbedCurrentInstSizes = true;
                     }
                 }
@@ -1208,7 +1263,7 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
                 // bb.appendIR(lbl);
                 labelOff[name] = blockEndGlobal;
                 appendSwPrefetchInstPcRel(bb, archId, builder, &labelOff, blockGlobalByteOffset,
-                                          totalBytes, asmSetSymbols);
+                                          totalBytes, asmSetSymbols, emitXnackWait);
                 ++kNext;
                 while (swPrefetchGridOffset(kNext) <= blockEndGlobal) ++kNext;
                 break;
@@ -1254,26 +1309,117 @@ int insertSwPrefetchLabelsDynamic(BasicBlock& bb, int64_t blockGlobalByteOffset,
                                   int64_t bbEntryAccum, int64_t kNextIn, GfxArchID archId,
                                   std::ostream* dbgOut,
                                   const std::unordered_map<std::string, int64_t>* asmSetSymbols,
-                                  bool allowSwPrefetchInsertion, const char* debugPassTag) {
+                                  bool emitXnackWait, bool allowSwPrefetchInsertion,
+                                  const char* debugPassTag) {
     std::unordered_map<std::string, int64_t> labelOff;
-    const SwPrefetchGridWalkResult result = walkSwPrefetchRelGridInBlock(
-        bb, blockGlobalByteOffset, bbEntryAccum, kNextIn, labelOff, asmSetSymbols, archId,
-        allowSwPrefetchInsertion, allowSwPrefetchInsertion, nullptr, dbgOut, debugPassTag);
+    const SwPrefetchGridWalkResult result =
+        walkSwPrefetchRelGridInBlock(bb, blockGlobalByteOffset, bbEntryAccum, kNextIn, labelOff,
+                                     asmSetSymbols, archId, emitXnackWait, allowSwPrefetchInsertion,
+                                     allowSwPrefetchInsertion, nullptr, dbgOut, debugPassTag);
     return result.insertCount;
 }
 
 int insertSwPrefetchLabelsDynamicPerBbAnchor(
     BasicBlock& bb, int64_t blockGlobalByteOffset, int64_t bbEntryAccum, int64_t bbGridAnchorGlobal,
     int64_t kLocalNextIn, GfxArchID archId, std::ostream* dbgOut,
-    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool allowSwPrefetchInsertion,
-    const char* debugPassTag) {
+    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait,
+    bool allowSwPrefetchInsertion, const char* debugPassTag) {
     std::unordered_map<std::string, int64_t> labelOff;
     if (bbGridAnchorGlobal == kSwPrefetchNoPerBbGridAnchor) return 0;
     const SwPrefetchGridWalkResult result = walkSwPrefetchRelGridInBlockPerBbAnchor(
         bb, blockGlobalByteOffset, bbEntryAccum, bbGridAnchorGlobal, kLocalNextIn, labelOff,
-        asmSetSymbols, archId, allowSwPrefetchInsertion, allowSwPrefetchInsertion, nullptr, dbgOut,
-        debugPassTag);
+        asmSetSymbols, archId, emitXnackWait, allowSwPrefetchInsertion, allowSwPrefetchInsertion,
+        nullptr, dbgOut, debugPassTag);
     return result.insertCount;
+}
+
+int insertSwPrefetchEntryWindow(Function& func, GfxArchID archId, int64_t windowBytes,
+                                const std::unordered_map<std::string, int64_t>* asmSetSymbols,
+                                bool emitXnackWait, std::ostream* dbgOut,
+                                const char* debugPassTag) {
+    if (windowBytes <= 0) return 0;
+    const HwInstDesc* pfMc = getMCIDByUOp(GFX::s_prefetch_inst_pc_rel, archId);
+    if (pfMc == nullptr) return 0;
+
+    constexpr int64_t kLineBytes = 128;
+    constexpr int64_t kHintLines = kSwPrefetchSpacingBytes / kLineBytes;
+    SwPrefetchRelPhase1Accum kernelSize;
+    computeSwPrefetchRelPhase1Accum(func, asmSetSymbols, kernelSize, nullptr, debugPassTag);
+    const int64_t lines =
+        std::min(windowBytes / kLineBytes, kernelSize.totalLayoutBytes / kLineBytes);
+    if (lines <= 0) return 0;
+
+    if (func.begin() == func.end()) return 0;
+    BasicBlock* target = &*func.begin();
+    IRList::iterator at = target->end();
+    for (IRList::iterator it = target->begin(); it != target->end(); ++it) {
+        IRBase* node = it.getNodePtr();
+        if (node->getType() == IRBase::IRType::StinkyTofu &&
+            getStinkyInst(it).getUnifiedOpcode() != GFX::LABEL) {
+            at = it;
+            break;
+        }
+    }
+
+    const HwReg::SubField prefetchEn = HwReg::modeScalarPrefetchEn(archId);
+    for (BasicBlock& bb : func) {
+        bool hasRealInst = false;
+        for (IRList::iterator it = bb.begin(); it != bb.end(); ++it) {
+            if (it.getNodePtr()->getType() != IRBase::IRType::StinkyTofu) continue;
+            const StinkyInstruction& inst = getStinkyInst(it);
+            if (inst.getUnifiedOpcode() == GFX::LABEL) continue;
+            hasRealInst = true;
+            if (HwReg::isSetregTo(inst, HwReg::ID_MODE, prefetchEn)) {
+                target = &bb;
+                at = it;
+                ++at;
+                break;
+            }
+        }
+        if (hasRealInst) break;
+    }
+
+    for (IRList::iterator it = at; it != target->end(); ++it) {
+        if (it.getNodePtr()->getType() != IRBase::IRType::StinkyTofu) continue;
+        const auto op = getStinkyInst(it).getUnifiedOpcode();
+        if (op == GFX::s_prefetch_inst_pc_rel) return 0;
+        if (op != GFX::s_wait_xcnt && op != GFX::LABEL) break;
+    }
+
+    AsmIRBuilder builder(*target, archId);
+    if (needsSwPrefetchXcntWait(*target, at, emitXnackWait)) {
+        if (const HwInstDesc* xcntMc = getMCIDByUOp(GFX::s_wait_xcnt, archId)) {
+            StinkyInstruction* xcntInst = builder.create(xcntMc);
+            xcntInst->addSrcReg(StinkyRegister(0));  // xcnt = 0
+            target->insertIR(at, xcntInst);
+        }
+    }
+    const int count = static_cast<int>((lines + kHintLines - 1) / kHintLines);
+    std::vector<StinkyInstruction*> hints;
+    for (int k = 0; k < count; ++k) {
+        StinkyInstruction* pf = builder.create(pfMc);
+        addSwPrefetchInstPcRelOperands(*pf);
+        target->insertIR(at, pf);
+        hints.push_back(pf);
+    }
+
+    SwPrefetchRelPhase1Accum layout;
+    computeSwPrefetchRelPhase1Accum(func, asmSetSymbols, layout, nullptr, debugPassTag);
+    for (int k = 0; k < count; ++k) {
+        const int64_t pc = layout.layoutGlobal.at(hints[k]);
+        const int64_t koffset =
+            int64_t(k) * kSwPrefetchSpacingBytes - (pc + getEffectiveBaseSizeInBytes(*hints[k]));
+        std::vector<StinkyRegister> src = hints[k]->getSrcRegs();
+        src.at(0) = StinkyRegister(static_cast<int>(koffset));
+        const int64_t hintLines = std::min(kHintLines, lines - int64_t(k) * kHintLines);
+        src.at(2) = StinkyRegister(static_cast<int>(hintLines - 1));
+        hints[k]->setSrcRegs(src);
+        if (dbgOut != nullptr)
+            *dbgOut << "[" << debugPassTag << "] entry-window hint " << k << ": pc=" << pc
+                    << " target=" << int64_t(k) * kSwPrefetchSpacingBytes << " koffset=" << koffset
+                    << "\n";
+    }
+    return count;
 }
 
 void computeSwPrefetchRelPhase1Accum(Function& func,

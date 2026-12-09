@@ -31,7 +31,9 @@ the second needs comgr.
 
 `check_byte_identity.py` builds the engine fresh as a Release static archive
 (`librocke_core.a`) and then proves its LLVM-IR emission is byte-identical to the
-Python engine across every kernel family. A green run means the dual-engine
+Python engine across every kernel family. A last lane compares the two engines'
+serialized IR (what the builders make, before lowering) once, at the
+host's LLVM flavor; it gates like the `.ll` lanes. A green run means the dual-engine
 contract holds. It writes everything under a build root (default
 `$TMPDIR/rocke_verify`); nothing is written back into the source tree.
 
@@ -41,7 +43,7 @@ Common options:
 |---|---|
 | `--build-root DIR` | Where the engine is built (use local disk; never NFS). |
 | `--only SUBSTR` | Restrict the gate to families containing SUBSTR (comma-separated). |
-| `--ir` | Also run the IR-canonical diff (diagnostic). |
+| `--no-ir` | Skip the serialized-IR lane (quick local loops only; a gate run keeps it). |
 | `--ref-pyroot DIR` / `--ref-shim DIR` | Compare against another tree's Python engine. |
 
 > Build on a **local filesystem**. NFS makes the compiler and `comgr`
@@ -69,6 +71,13 @@ cmake --build <build> --target rocke_core -j$(nproc)
 
 The top-level `<rocke/platform>/CMakeLists.txt` globs `cpp/**/*.cpp` (excluding
 `cpp/bindings/`) into `rocke_core`, with the public ABI headers at `cpp/include`.
+
+Configuring needs a Python 3 interpreter. The engine's copy of the intrinsic
+arch-domain table is generated at build time from the JSON columns under
+`python/rocke/core/arch/data/`, which the Python engine reads directly, by
+`tools/gen_arch_domain_cpp.py` (standard library only). The output goes to
+`<build>/generated/` and is never committed, so regenerating a column with
+`tools/gen_arch_domain.py` reaches both engines with no other step.
 
 Optional sanitizer build for diagnostics (not for shipping): `-DROCKE_SANITIZE=ON`.
 
@@ -198,7 +207,9 @@ can detect a mismatch rather than rely on rebuild discipline.
 `cmake/rocke_build_id.cmake` computes a deterministic, git-independent content
 hash over the repository-owned inputs to the shared engine and replay CLI: the
 linked C++ sources and headers (excluding pybind-only sources), the replay CLI
-source, and the CMake recipes that build and stamp both artifacts.
+source, the CMake recipes that build and stamp both artifacts, and the inputs of
+the generated arch-domain table (the committed columns, `arch_domain_waivers.json`,
+`domain.py` and `tools/gen_arch_domain_cpp.py`).
 
 CMake computes the ID while configuring for diagnostics, then
 `cmake/generate_rocke_build_id.cmake` recomputes it on every build. A source or

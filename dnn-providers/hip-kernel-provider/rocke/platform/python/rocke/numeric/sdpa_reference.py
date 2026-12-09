@@ -11,6 +11,9 @@ Semantics follow the hipDNN CPU reference for the SDPA forward node:
   with ``offset = 0`` for a top-left diagonal and ``s_kv - s_q`` for a
   bottom-right one. ``-1`` means unbounded; values below ``-1`` are invalid.
   ``left = W`` therefore keeps ``W + 1`` keys (the diagonal plus ``W`` to its left).
+  That is FlashAttention's window; hipDNN's graph ``left_bound = L`` keeps ``L``
+  keys (cuDNN's meaning; ``SdpaSemanticsRegister`` SEM-001), so pass ``W = L - 1``
+  (:func:`hipdnn_left_to_window`).
 * Softmax is over the kept keys; ``LSE`` is the natural log of the softmax
   denominator (max-shifted: ``LSE = max + log(sum exp(s - max))``).
 * A row with no kept key (fully masked by band, padding or an all ``-inf``
@@ -35,6 +38,15 @@ Bias: rank 1-4, right-aligned against ``[B, Hq, Sq, Skv]``; any size-1 axis
 broadcasts. In the ragged layout the bias is indexed by in-batch positions
 and its Sq/Skv extents are the longest per-batch lengths.
 
+Two forward score modifiers the hipDNN node does not have, both off by default:
+
+* ``softcap = c > 0`` caps the scaled scores, ``s = c * tanh(s / c)``, before
+  the bias is added.
+* ``sinks[Hq]`` gives each query head a sink logit that joins every row's
+  softmax denominator and contributes no value: ``O = sum_k p_k V_k`` with
+  ``p_k = exp(s_k) / (exp(sink) + sum_j exp(s_j))``, and ``LSE`` includes the
+  sink term. A row with no kept key then yields ``O = 0`` and ``LSE = sink``.
+
 Backward (:func:`sdpa_reference_bwd`) follows the hipDNN CPU reference
 backward: it consumes the natural-log LSE of the forward, recomputes
 ``P = exp(scale * q.k - LSE)`` on kept cells only, and returns ``dQ``, ``dK``,
@@ -45,6 +57,7 @@ backward: it consumes the natural-log LSE of the forward, recomputes
 from __future__ import annotations
 
 import math
+import operator
 
 import numpy as np
 
@@ -52,6 +65,10 @@ __all__ = [
     "SdpaBwdResult",
     "keep",
     "resolve_diagonal_band",
+    "as_index",
+    "check_hipdnn_band",
+    "hipdnn_left_to_window",
+    "resolve_hipdnn_band",
     "sdpa_reference",
     "sdpa_reference_bwd",
 ]
@@ -71,6 +88,9 @@ def resolve_diagonal_band(
     precedence over explicit bounds and alignment: ``causal`` forces
     ``(-1, 0, top_left=True)`` and ``causal_bottom_right`` forces
     ``(-1, 0, top_left=False)``. Setting both booleans is an error.
+
+    hipDNN's own resolvers merge the flags with the stored bounds instead; use
+    :func:`resolve_hipdnn_band` to resolve a hipDNN SDPA node's attributes.
     """
     left = -1 if left_bound is None else int(left_bound)
     right = -1 if right_bound is None else int(right_bound)
@@ -83,6 +103,98 @@ def resolve_diagonal_band(
     if causal_bottom_right:
         return -1, 0, False
     return left, right, bool(top_left)
+
+
+def as_index(value, name):
+    """``value`` as an ``int``; a float, bool or string is an error, not rounded.
+
+    Truncating would change a band: ``int(-1.75)`` is the unbounded ``-1``.
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    try:
+        return operator.index(value)
+    except TypeError:
+        raise ValueError(f"{name} must be an integer, got {value!r}") from None
+
+
+def _hipdnn_bound(value, name):
+    """A hipDNN band bound: ``None`` is unbounded (-1); a non-integer is an error."""
+    return -1 if value is None else as_index(value, name)
+
+
+def check_hipdnn_band(left_bound, right_bound):
+    """Reject a band outside hipDNN's domain (``SdpaSemanticsRegister`` SEM-005).
+
+    ``left_bound`` is ``-1`` (unbounded) or ``>= 1``; ``right_bound >= -1``. The one
+    copy of ``detail::validateSdpaDiagonalBand`` for rocKE: the band resolver, the
+    ``L -> L - 1`` conversion and ``SdpaRequest`` all call it.
+    """
+    if left_bound == 0 or left_bound < -1 or right_bound < -1:
+        raise ValueError(
+            "left_bound must be -1 (unbounded) or >= 1 and right_bound >= -1, got "
+            f"left_bound={left_bound}, right_bound={right_bound}"
+        )
+
+
+def resolve_hipdnn_band(
+    *,
+    left_bound=None,
+    right_bound=None,
+    diagonal_alignment="TOP_LEFT",
+    causal_mask=False,
+    causal_mask_bottom_right=False,
+):
+    """Resolve a hipDNN SDPA node's mask attributes to ``(diagonal, left, right)``.
+
+    The one definition of hipDNN's band semantics for rocKE. It matches hipDNN's
+    resolvers (``extractDiagonalBandParams`` in the CPU reference and
+    ``resolveDiagonalBand`` in the asm SDPA engine): a deprecated flag acts as if
+    its setter ran first (right bound 0, plus bottom-right alignment for
+    ``causal_mask_bottom_right``) and the stored bounds and alignment apply on
+    top. ``causal_mask`` keeps the stored alignment. An unset bound is ``-1``
+    (unbounded) and does not override the flag's right bound. Both flags set, a
+    bound below ``-1``, or ``left_bound = 0`` is an error.
+
+    The bounds keep hipDNN's (cuDNN's; SEM-001) meaning:
+    ``left_bound = L`` keeps the ``L`` keys ending at the diagonal. :func:`keep`
+    and :func:`sdpa_reference` take FlashAttention's window, so pass them
+    ``L - 1`` (see :func:`hipdnn_left_to_window`).
+
+    ``diagonal_alignment`` is hipDNN's spelling (``"TOP_LEFT"`` /
+    ``"BOTTOM_RIGHT"``, any case); the result's ``diagonal`` is ``"top_left"`` or
+    ``"bottom_right"``, the form :func:`keep` takes.
+    """
+    if causal_mask and causal_mask_bottom_right:
+        raise ValueError(
+            "causal_mask and causal_mask_bottom_right are mutually exclusive "
+            "but both are set"
+        )
+    alignment = str(diagonal_alignment or "TOP_LEFT").upper()
+    if alignment not in ("TOP_LEFT", "BOTTOM_RIGHT"):
+        raise ValueError(f"unknown diagonal_alignment {alignment!r}")
+    left = _hipdnn_bound(left_bound, "left_bound")
+    right = _hipdnn_bound(right_bound, "right_bound")
+    check_hipdnn_band(left, right)
+    if causal_mask or causal_mask_bottom_right:
+        right = right if right >= 0 else 0
+        if causal_mask_bottom_right:
+            alignment = "BOTTOM_RIGHT"
+    return alignment.lower(), left, right
+
+
+def hipdnn_left_to_window(left_bound):
+    """hipDNN's ``left_bound = L`` as the FlashAttention window :func:`keep` takes.
+
+    hipDNN keeps the ``L`` keys ending at the diagonal (``k > q + offset - L``);
+    :func:`keep` keeps ``W + 1`` (``k >= q + offset - W``), so ``W = L - 1``. The
+    one conversion point, as ``plan_utils::resolveDiagonalBand`` is for the
+    hip-kernel-provider engines. ``-1`` stays unbounded; ``0`` is rejected,
+    because ``L - 1`` would turn it into the unbounded ``-1``.
+    """
+    left = _hipdnn_bound(left_bound, "left_bound")
+    check_hipdnn_band(left, -1)
+    return -1 if left == -1 else left - 1
 
 
 def keep(q, k, s_q, s_kv, diagonal, left_bound, right_bound):
@@ -132,20 +244,24 @@ def _expand_bias(bias, B, H, Sq, Skv):
     return np.broadcast_to(bias, want)
 
 
-def _attend(q, k, v, scale, bias2d, band):
-    """One (batch, head) problem. q[sq,D], k[skv,D], v[skv,Dv] -> (o, lse)."""
+def _attend(q, k, v, scale, bias2d, band, *, softcap, sink):
+    """One (batch, head) problem. q[sq,D], k[skv,D], v[skv,Dv] -> (o, lse).
+
+    ``sink`` is the head's sink logit; ``-inf`` (no sink) adds nothing."""
     sq, skv = q.shape[0], k.shape[0]
     if skv == 0:
-        return np.zeros((sq, v.shape[1])), np.full(sq, -np.inf)
+        return np.zeros((sq, v.shape[1])), np.full(sq, sink, dtype=np.float64)
     s = (q @ k.T) * scale
+    if softcap > 0:
+        s = softcap * np.tanh(s / softcap)
     if bias2d is not None:
         s = s + bias2d
     s = np.where(band, s, -np.inf)
-    mx = s.max(axis=1)
+    mx = np.maximum(s.max(axis=1), sink)
     live = np.isfinite(mx)
     safe = np.where(live, mx, 0.0)
     e = np.where(live[:, None], np.exp(s - safe[:, None]), 0.0)
-    den = e.sum(axis=1)
+    den = e.sum(axis=1) + np.where(live, np.exp(sink - safe), 0.0)
     den1 = np.where(live, den, 1.0)
     o = (e / den1[:, None]) @ v
     lse = np.where(live, mx + np.log(den1), -np.inf)
@@ -168,14 +284,20 @@ def sdpa_reference(
     seq_len_kv=None,
     q_offsets=None,
     kv_offsets=None,
+    softcap=0.0,
+    sinks=None,
 ):
     """Float64 SDPA forward. Returns ``(O, LSE)``, both float64.
 
     ``LSE`` is natural-log (``-inf`` for empty rows) and can be cast to fp32.
     Provide ``q_offsets`` and ``kv_offsets`` for the ragged THD layout,
     otherwise inputs are dense 4-D with optional per-batch ``seq_len_q`` /
-    ``seq_len_kv`` counts. ``scale`` defaults to ``1/sqrt(D)``.
+    ``seq_len_kv`` counts. ``scale`` defaults to ``1/sqrt(D)``. ``softcap``
+    (``>= 0``, 0 = off) and ``sinks`` (one logit per query head, ``None`` = off)
+    are the score modifiers in the module docstring.
     """
+    if not (math.isfinite(softcap) and softcap >= 0):
+        raise ValueError(f"softcap must be finite and >= 0, got {softcap}")
     q = np.asarray(q, dtype=np.float64)
     k = np.asarray(k, dtype=np.float64)
     v = np.asarray(v, dtype=np.float64)
@@ -239,6 +361,12 @@ def sdpa_reference(
     if scale is None:
         scale = 1.0 / math.sqrt(D)
     bias_full = None if bias is None else _expand_bias(bias, B, Hq, Smax_q, Smax_kv)
+    if sinks is None:
+        head_sinks = np.full(Hq, -np.inf)
+    else:
+        head_sinks = np.asarray(sinks, dtype=np.float64)
+        if head_sinks.shape != (Hq,):
+            raise ValueError(f"sinks must have shape ({Hq},), got {head_sinks.shape}")
 
     for b in range(B):
         sq, skv = lens_q[b], lens_kv[b]
@@ -248,15 +376,22 @@ def sdpa_reference(
         for h in range(Hq):
             hk, hv = h // (Hq // Hk), h // (Hq // Hv)
             bb = None if bias_full is None else bias_full[b, h, :sq, :skv]
+            modifiers = {"softcap": softcap, "sink": head_sinks[h]}
             if ragged:
                 qs = slice(qo[b], qo[b] + sq)
                 ks = slice(ko[b], ko[b] + skv)
                 o[qs, h], lse[qs, h] = _attend(
-                    q[qs, h], k[ks, hk], v[ks, hv], scale, bb, band
+                    q[qs, h], k[ks, hk], v[ks, hv], scale, bb, band, **modifiers
                 )
             else:
                 o[b, h, :sq], lse[b, h, :sq] = _attend(
-                    q[b, h, :sq], k[b, hk, :skv], v[b, hv, :skv], scale, bb, band
+                    q[b, h, :sq],
+                    k[b, hk, :skv],
+                    v[b, hv, :skv],
+                    scale,
+                    bb,
+                    band,
+                    **modifiers,
                 )
     return o, lse
 

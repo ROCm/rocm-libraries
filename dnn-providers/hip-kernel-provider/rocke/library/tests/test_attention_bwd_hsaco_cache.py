@@ -39,6 +39,7 @@ from benchmarks.common import attention_bwd_compile as bc
 from kernels.common import attention_bwd_cache as ac
 from kernels.common import attention_bwd_run as run_mod
 from kernels.common.attention_bwd_plan import attn_bwd_plan
+from rocke.tests import ctest_shard
 
 from . import _attention_bwd_prebuild as pb
 from . import run_device_shards as rds
@@ -46,7 +47,7 @@ from ._attention_bwd_harness import run_case
 from .sdpa.bwd_cases import get_bwd_case
 from .sdpa.bwd_kernel_cases import config_policy, request_from_case
 
-TC = ac.Toolchain("llvm22", "/x/libamd_comgr.so.3", "7.2", "abcdef012345")
+TC = ac.Toolchain("llvm22", "/x/libamd_comgr.so.3", "1c9b04d70bd8", "abcdef012345")
 ARCH = "gfx942"
 
 
@@ -418,7 +419,7 @@ _WRITER = textwrap.dedent(
     from kernels.common import attention_bwd_cache as ac
 
     root, wid, rounds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    tc = ac.Toolchain("llvm22", "/x/libamd_comgr.so.3", "7.2", "abcdef012345")
+    tc = ac.Toolchain("llvm22", "/x/libamd_comgr.so.3", "1c9b04d70bd8", "abcdef012345")
     c = ac.CompileCache(root, toolchain=tc, source_hash="h")
     blob = {k: (b"\\x7fELF" + bytes([k]) * (1 << 18)) for k in range(4)}
     for r in range(rounds):
@@ -681,20 +682,63 @@ def test_prebuild_needs_the_cache_variable(monkeypatch):
 
 
 # --------------------------------------------------------------------------- shards
-def test_shard_parse_and_partition(monkeypatch):
+_SHARDED_MODULE = (
+    textwrap.dedent(
+        """
+    import pytest
+
+    @pytest.mark.parametrize("case", range(40))
+    def test_a(case):
+        pass
+
+    @pytest.mark.parametrize("case", range(40))
+    def test_b(case):
+        pass
+    """
+    )
+    + "".join(f"\n\ndef test_plain{index}():\n    pass\n" for index in range(10))
+)
+
+
+def _collected_items(tmp_path: Path, source: str) -> list[pytest.Item]:
+    """The pytest items of a test module holding ``source``, collected
+    in-process, so a shard selection sees the items pytest hands a plugin."""
+
+    class _KeepItems:
+        def __init__(self) -> None:
+            self.items: list[pytest.Item] = []
+
+        def pytest_collection_finish(self, session: pytest.Session) -> None:
+            self.items = list(session.items)
+
+    (tmp_path / "test_x.py").write_text(source)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    keep = _KeepItems()
+    exit_code = pytest.main(
+        [
+            str(tmp_path),
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-c",
+            str(tmp_path / "pytest.ini"),
+        ],
+        plugins=[keep],
+    )
+    assert exit_code == pytest.ExitCode.OK
+    return keep.items
+
+
+def test_shard_parse_and_partition(monkeypatch, tmp_path):
     assert rds.parse_shard("3/8") == (frozenset({3}), 8)
     assert rds.parse_shard("0,2/4") == (frozenset({0, 2}), 4)
     for bad in ("3", "8/8", "-1/4", "/4", "1/0"):
         with pytest.raises(ValueError):
             rds.parse_shard(bad)
 
-    def item(fn, pid):
-        cs = types.SimpleNamespace(id=pid) if pid else None
-        nodeid = f"tests/test_x.py::{fn}" + (f"[{pid}]" if pid else "")
-        return types.SimpleNamespace(nodeid=nodeid, callspec=cs)
-
-    items = [item(f, f"c{i}-debug") for i in range(40) for f in ("t_a", "t_b")]
-    items += [item(f"t_plain{i}", None) for i in range(10)]
+    items = _collected_items(tmp_path, _SHARDED_MODULE)
+    assert len(items) == 90
     dropped = []
     config = types.SimpleNamespace(
         hook=types.SimpleNamespace(
@@ -709,8 +753,8 @@ def test_shard_parse_and_partition(monkeypatch):
         ids = {x.nodeid for x in sel}
         seen.append(ids)
         for x in sel:  # both tests of one parameter set land in one shard
-            if "::t_a[" in x.nodeid:
-                assert x.nodeid.replace("::t_a[", "::t_b[") in ids
+            if "::test_a[" in x.nodeid:
+                assert x.nodeid.replace("::test_a[", "::test_b[") in ids
     assert sum(len(s) for s in seen) == len(items)
     assert set().union(*seen) == {x.nodeid for x in items}
     assert all(seen) and len(dropped) == (n - 1) * len(items)
@@ -722,6 +766,91 @@ def test_shard_parse_and_partition(monkeypatch):
     sel = list(items)
     rds.select_items(config, sel)
     assert len(sel) == len(items)
+
+
+def test_shard_functions_come_from_the_ctest_shard_plugin():
+    assert rds.SHARD_ENV == ctest_shard.SHARD_ENV
+    assert rds.parse_shard is ctest_shard.parse_shard
+    assert rds.shard_key is ctest_shard.shard_key
+    assert rds.shard_of is ctest_shard.shard_of
+    assert rds.select_items is ctest_shard.select_items
+
+
+def test_the_runner_maps_a_test_to_the_same_shard():
+    def item(nodeid, pid=None):
+        cs = types.SimpleNamespace(id=pid) if pid else None
+        return types.SimpleNamespace(nodeid=nodeid, callspec=cs)
+
+    sdpa = "tests/sdpa/test_sdpa_fwd.py"
+    conv = "tests/conv/test_conv_fwd.py"
+    plain = "tests/test_attention_bwd_hsaco_cache.py::test_shard_parse_and_partition"
+    golden = [
+        (
+            item(f"{sdpa}::test_forward[fp16-64]", "fp16-64"),
+            f"{sdpa}[fp16-64]",
+            (0, 0, 0, 4),
+        ),
+        (
+            item(f"{sdpa}::test_forward[bf16-128]", "bf16-128"),
+            f"{sdpa}[bf16-128]",
+            (1, 1, 3, 7),
+        ),
+        (
+            item(f"{conv}::test_conv[nhwc-3x3]", "nhwc-3x3"),
+            f"{conv}[nhwc-3x3]",
+            (1, 2, 1, 5),
+        ),
+        (item(plain), plain, (1, 1, 1, 1)),
+    ]
+    for it, key, shards in golden:
+        assert rds.shard_key(it) == key
+        assert tuple(rds.shard_of(key, n) for n in (2, 3, 4, 8)) == shards
+
+
+def test_conftest_leaves_the_shard_to_a_loaded_ctest_shard_plugin():
+    """With the plugin loaded, the conftest does not select: the plugin sees
+    the whole selection, so an empty shard passes after the split line.
+    Without the plugin, the conftest selects (exit 5)."""
+    target = str(Path(__file__))
+    name = "test_every_launch_stage_is_a_cache_stage"
+    base = ctest_shard.unsharded_environment()
+    package_root = Path(ctest_shard.__file__).resolve().parents[2]
+    base["PYTHONPATH"] = os.pathsep.join(
+        p for p in (str(package_root), base.get("PYTHONPATH", "")) if p
+    )
+
+    def pytest_run(*args, shard=None):
+        env = dict(base)
+        if shard is not None:
+            env[ctest_shard.SHARD_ENV] = shard
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", target]
+            + ["-k", name, *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    listed = pytest_run("--collect-only", "-q")
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    (nodeid,) = [ln for ln in listed.stdout.splitlines() if ln.endswith(name)]
+    own = ctest_shard.shard_of(nodeid, 4)
+    plugin = ("-p", ctest_shard.PLUGIN_NAME)
+
+    run = pytest_run(*plugin, shard=f"{own}/4")
+    assert run.returncode == 0, run.stdout + run.stderr
+
+    other = f"{(own + 1) % 4}/4"
+    run = pytest_run(*plugin, shard=other)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert f"rocke-ctest-shard {other}: split " in run.stdout
+    assert " of 1; kept 0" in run.stdout
+    assert "no test of this entry falls in this shard" in run.stdout
+
+    run = pytest_run(shard=other)
+    assert run.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, run.stdout
 
 
 def test_devices_and_shard_env():

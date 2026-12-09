@@ -25,13 +25,41 @@ Design constraints:
 from __future__ import annotations
 
 import enum
+import operator
 import os
+import re
 import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from math import gcd as _gcd
+from typing import Any, Optional
 
 from .arch import target as _arch
-from .dtypes import dtype_info
+from .cxx_keywords import CXX_KEYWORDS
+from .dtypes import UNSIGNED_INTEGER_DTYPES, DTypeCategory, dtype_info, dtype_names
+from .intexpr import IntExpr, relation_json
+from .param_facts import (
+    FACT_WORDS,
+    LOWER_WORDS,
+    UPPER_WORDS,
+    bound_text,
+    declaration_errors,
+    int_type_limits,
+    is_plain_int,
+    stored_int,
+    two_bounds_refusals,
+)
+from .storage import SCALE_ENCODINGS
+from .value_sources import (
+    ARITHMETIC,
+    ASSUME_RANGE_OP,
+    THREAD_ID_OP,
+    Sources,
+    first_unchecked_arithmetic,
+    loaded_directly,
+    sources_of,
+    value_text,
+)
 
 # ----------------------------- Types --------------------------------------
 
@@ -283,6 +311,7 @@ _SMEM_VECTOR_ELEMENTS = (
     "i32",
     "tf32",
     "f64",
+    "i64",
     "fp8e4m3",
     "bf8e5m2",
     "i8",
@@ -295,6 +324,117 @@ def _require_smem_vector_element(access: str, elem_name: str) -> None:
         raise ValueError(
             f"{access} supports {' / '.join(_SMEM_VECTOR_ELEMENTS)}, got {elem_name}"
         )
+
+
+def _smem_store_lanes_error(
+    store: str, value_type: Type, width: int, width_param: str
+) -> str | None:
+    """The error for an LDS ``store`` of ``width`` elements whose value has
+    another lane count (a scalar has one), or None when they match.
+
+    The lowerings store the value as a ``width``-element vector, so a value of
+    any other lane count would be stored as a type it does not have. The
+    builder names the width ``n`` and serialized IR names it ``vec``
+    (``width_param``); the C++ engine (``rocke_i_smem_store_lanes_error``)
+    reports the same texts.
+    """
+    lanes = lane_count(value_type)
+    if lanes != width:
+        return f"{store} failed - lanes={lanes}, expected {width_param}={width}"
+    return None
+
+
+def _vec_width(op: Op) -> int | None:
+    """The ``vec`` attribute of the built LDS vector op ``op``, its width in
+    elements, or None when it has none or it is not a plain integer."""
+    width = op.attrs.get("vec")
+    if not isinstance(width, int) or isinstance(width, bool):
+        return None
+    return width
+
+
+def _smem_store_vN_op_error(op: Op) -> str | None:
+    """:func:`_smem_store_lanes_error` for a built ``tile.smem_store_vN`` op,
+    whose last operand is the stored value and whose ``vec`` attribute is its
+    width: serialized IR reaches the verifier and the lowerings without passing
+    the builder, so they all use this rule. An op without operands or without
+    an integer ``vec`` has no width to compare here (C++ engine:
+    ``rocke_i_smem_store_vN_op_error``)."""
+    width = _vec_width(op)
+    if not op.operands or width is None:
+        return None
+    return _smem_store_lanes_error(op.name, op.operands[-1].type, width, "vec")
+
+
+def _type_name_message(what: str, param: str, type_name: str, expected: str) -> str:
+    """The text of every refusal of an operand by its type that the IR rules
+    make: ``what`` failed because its ``param`` is ``type_name`` where
+    ``expected`` (prose) is required. Each such refusal is a ``TypeError``
+    (``ROCKE_ERR_TYPE``); the C++ engine's ``rocke_i_type_name_message``
+    writes the same text."""
+    return f"{what} failed - {param}={type_name!r}, expected {expected}"
+
+
+def _value_element_error(
+    access: str, value_type: object, value_index: int, expected: str
+) -> str | None:
+    """The error for an LDS store ``access`` whose value (operand
+    ``value_index``, of type ``value_type``) is not a scalar or vector of
+    ``expected`` elements, or None when it is. The store records, and
+    its lowerings emit, an access of ``expected`` elements, so the callers
+    raise it as a ``TypeError``. A value with no type is refused first, with
+    the operand rule's text (:func:`_untyped_value_message`), before its
+    element type is read. The C++ engine (``rocke_i_value_element_error``)
+    reports the same texts."""
+    untyped = _untyped_value_message(
+        value_type, f"{access} operand", value_index, "an IR type"
+    )
+    if untyped is not None:
+        return untyped
+    element = element_type(value_type).name
+    if element == expected:
+        return None
+    return _type_name_message(access, "value element type", element, expected)
+
+
+def _smem_store_vN_f32_error(
+    store: str,
+    value_type: object,
+    value_index: int,
+    width: int | None,
+    width_param: str,
+) -> TypeError | ValueError | None:
+    """The refusal, for its caller to raise, of an f32 epilogue LDS ``store``
+    (``smem_store_vN_f32``) of its operand ``value_index``, a value of type
+    ``value_type`` and ``width`` lanes, or None when it is sound: the value is
+    typed and holds f32 (:func:`_value_element_error`, a ``TypeError``) and
+    has ``width`` lanes
+    (:func:`_smem_store_lanes_error`, a ``ValueError``; not checked when
+    ``width`` is None). The builder names the width ``n`` and serialized IR
+    ``vec`` (``width_param``). The C++ engine
+    (``rocke_i_smem_store_vN_f32_error``) returns the matching status and text.
+    """
+    error = _value_element_error(store, value_type, value_index, "f32")
+    if error:
+        return TypeError(error)
+    if width is None:
+        return None
+    error = _smem_store_lanes_error(store, value_type, width, width_param)
+    return ValueError(error) if error else None
+
+
+def _smem_store_vN_f32_op_error(op: Op) -> TypeError | ValueError | None:
+    """:func:`_smem_store_vN_f32_error` for a built ``tile.smem_store_vN_f32``
+    op, whose last operand is the stored value and whose ``vec`` attribute is
+    its width. Serialized IR reaches the verifier and the lowerings without
+    passing the builder, so they all use this rule (C++ engine:
+    ``rocke_i_smem_store_vN_f32_op_error``)."""
+    if not op.operands:
+        return None
+    value_index = len(op.operands) - 1
+    return _smem_store_vN_f32_error(
+        op.name, op.operands[value_index].type, value_index, _vec_width(op), "vec"
+    )
 
 
 def _is_flag_ptr(t: "Type") -> bool:
@@ -310,69 +450,599 @@ def _is_flag_ptr(t: "Type") -> bool:
 # ``arith.cmp`` predicates: the signed orderings, equality, and one unsigned
 # ordering (``ult``, which reads both operands as unsigned at their width).
 _INT_CMP_PREDICATES = ("lt", "le", "gt", "ge", "eq", "ne", "ult")
+# The integer element types: the integers and ``i1``, the types LLVM's integer
+# ops (``icmp``, the bitwise ops and shifts) are defined on. ``arith.cmp`` and
+# ``vector.cmp`` compare them (floats compare with ``arith.fcmp``), and the
+# bitwise ops and shifts (_INTEGER_ELEMENT_OPS) take them. The C++ engine's
+# twin is ``rocke_i_is_integer_type_name``.
+_INTEGER_ELEMENT_TYPES = dtype_names(DTypeCategory.INTEGER) + dtype_names(
+    DTypeCategory.PREDICATE
+)
+# The operand types ``arith.fcmp`` compares: the float types the IR computes in
+# (LLVM half, bfloat, float and double). fp8 and tf32 values are carried in
+# integer storage, so an fcmp of them would compare integers. The C++ engine's
+# twin is ``k_fcmp_operand_types``.
+_FCMP_OPERAND_TYPES = ("f16", "bf16", "f32", "f64")
+# ``vector.cmp`` predicates: the signed orderings and equality, lane by lane
+# (unsigned elements compare as unsigned). It has no unsigned form.
+_VECTOR_CMP_PREDICATES = ("lt", "le", "gt", "ge", "eq", "ne")
+# ``arith.fcmp`` predicates: the ordered compares, ``ord`` (neither operand is
+# NaN) and ``uno`` (either is).
+_FCMP_PREDICATES = ("olt", "ole", "ogt", "oge", "oeq", "one", "ord", "uno")
 # ``arith.add`` overflow flag: ``nsw`` (no signed wrap, the default when the
 # attr is absent) or ``nuw`` (no unsigned wrap).
 _INT_ADD_WRAPS = ("nsw", "nuw")
 
 
-def _int_add_wrap_error(wrap: Any, operand_type: str) -> Optional[str]:
-    """The error for an ``arith.add`` ``wrap`` attr on operands of type
-    ``operand_type`` (a type name), or None when it is valid.
+def _missing_attr_message(op_name: str, key: str) -> str:
+    """The refusal of an ``op_name`` op without its required attr ``key``. The
+    verifier's required-attr check and the compare rules report it; the C++
+    engine's ``rocke_i_missing_attr_message`` writes the same text."""
+    return f"op {op_name!r} missing required attr {key!r}"
 
-    Absent (None) means ``nsw``. ``nuw`` is ``add_nuw``'s form, so it takes the
-    builder's operands: i32 or i64. The verifier and both lowerings use it, and
-    the C++ engine reports the same texts.
+
+def _string_attr_error(
+    attrs: Mapping[str, Any],
+    op_name: str,
+    key: str,
+    allowed: Sequence[str],
+    not_a_string: str,
+    *,
+    required: bool = False,
+) -> str | None:
+    """The error for the string attr ``key`` of an ``op_name`` op with
+    ``attrs``, or None when it is one of ``allowed``, or absent and not
+    ``required``.
+
+    ``not_a_string`` is the error for a value of another kind. The C++ engine's
+    ``string_attr_error`` is its twin; the width rule of the unsigned forms
+    (``nuw``, ``ult``) is its callers'.
     """
-    if wrap is None:
-        return None
-    if not isinstance(wrap, str):
-        return "arith.add: wrap must be the string 'nsw' or 'nuw'"
-    if wrap not in _INT_ADD_WRAPS:
-        return f"arith.add: unknown wrap '{wrap}'"
-    if wrap == "nuw" and operand_type not in ("i32", "i64"):
-        return f"arith.add: wrap 'nuw' needs i32 or i64 operands, got {operand_type}"
+    if key not in attrs:
+        return _missing_attr_message(op_name, key) if required else None
+    value = attrs[key]
+    if not isinstance(value, str):
+        return not_a_string
+    if value not in allowed:
+        return f"{op_name}: unknown {key} '{value}'"
     return None
 
 
-def _int_cmp_pred_error(pred: Any, operand_type: str) -> Optional[str]:
-    """The error for an ``arith.cmp`` ``pred`` attr on operands of type
-    ``operand_type`` (a type name), or None when it is valid.
-
-    Absent (None) means ``lt``. ``ult`` is ``cmp_ult``'s form, so it takes the
-    builder's operands: i32 or i64. The C++ verifier reports the same texts.
+def _unsigned_form_width_error(
+    attrs: Mapping[str, Any],
+    op_name: str,
+    key: str,
+    unsigned_value: str,
+    operand_type: str,
+) -> str | None:
+    """The error for the unsigned form ``unsigned_value`` of the string attr
+    ``key`` in an ``op_name`` op's ``attrs`` (``arith.add``'s ``nuw``,
+    ``arith.cmp``'s ``ult``) on operands of type ``operand_type`` (a type
+    name), or None: the unsigned forms take the builders' operands, i32 or
+    i64. The C++ engine's ``unsigned_form_width_error`` writes the same text.
     """
-    if pred is None:
+    if attrs.get(key) != unsigned_value or operand_type in ("i32", "i64"):
         return None
-    if not isinstance(pred, str):
-        return "arith.cmp: pred must be a string"
-    if pred not in _INT_CMP_PREDICATES:
-        return f"arith.cmp: unknown pred '{pred}'"
-    if pred == "ult" and operand_type not in ("i32", "i64"):
-        return f"arith.cmp: pred 'ult' needs i32 or i64 operands, got {operand_type}"
+    return (
+        f"{op_name}: {key} '{unsigned_value}' needs i32 or i64 operands, "
+        f"got {operand_type}"
+    )
+
+
+def _int_add_wrap_error(attrs: Mapping[str, Any], operand_type: str) -> str | None:
+    """The error for the ``wrap`` attr in an ``arith.add`` op's ``attrs`` on
+    operands of type ``operand_type`` (a type name), or None when it is valid.
+
+    Absent means ``nsw``. ``nuw`` is ``add_nuw``'s form, so it takes the
+    builder's operands: i32 or i64. The verifier and both lowerings use it, and
+    the C++ engine reports the same texts.
+    """
+    error = _string_attr_error(
+        attrs,
+        "arith.add",
+        "wrap",
+        _INT_ADD_WRAPS,
+        "arith.add: wrap must be the string 'nsw' or 'nuw'",
+    )
+    if error:
+        return error
+    return _unsigned_form_width_error(attrs, "arith.add", "wrap", "nuw", operand_type)
+
+
+def _int_cmp_pred_error(attrs: Mapping[str, Any], operand_type: str) -> str | None:
+    """The error for the ``pred`` attr in an ``arith.cmp`` op's ``attrs`` on
+    operands of type ``operand_type`` (a type name), or None when it is valid:
+    one of the ``arith.cmp`` predicates (required), and ``ult``, ``cmp_ult``'s
+    form, only on the builder's operands, i32 or i64."""
+    error = _string_attr_error(
+        attrs,
+        "arith.cmp",
+        "pred",
+        _INT_CMP_PREDICATES,
+        "arith.cmp: pred must be a string",
+        required=True,
+    )
+    if error:
+        return error
+    return _unsigned_form_width_error(attrs, "arith.cmp", "pred", "ult", operand_type)
+
+
+# The ordinal names of an op's operands, as the operand rule's texts spell
+# them (_operand_types_error). The C++ engine's twin is k_operand_ordinals.
+_OPERAND_ORDINALS = ("first", "second", "third")
+
+
+def _operand_types_error(op_name: str, operand_types: Sequence[Type]) -> str | None:
+    """The error for an ``op_name`` op whose operands, of ``operand_types``,
+    do not all have the first one's type, naming the first that differs, or
+    None when they agree.
+
+    The binary ops, the compares and the lane-wise FMA take operands of one
+    type: their lowerings emit every operand at the first one's type (LLVM
+    ``icmp i32``, ``lshr i64`` and so on), so an i32 and an i64 would lower to
+    IR the compiler rejects. The builders refuse it as a ``TypeError``, and the
+    verifier reports it and every lowering refuses it for IR that did not come
+    through them: the same-type binary ops and the lane-wise FMA through
+    :func:`_operand_types_op_error`, the compares through their rules
+    (:func:`_int_cmp_error`, :func:`_vector_cmp_error`, :func:`_fcmp_error`).
+    The rule refuses an operand with no type, with
+    :func:`_untyped_value_message`'s text, before it reads any operand's type
+    (a rule that its caller applies first may still read one). It takes at
+    most :data:`_OPERAND_ORDINALS` operands and refuses more. The C++
+    engine's ``rocke_i_operand_types_error`` writes the same texts.
+    """
+    if len(operand_types) > len(_OPERAND_ORDINALS):
+        return (
+            f"{op_name} operand rule failed - operands={len(operand_types)}, "
+            f"expected at most {len(_OPERAND_ORDINALS)}"
+        )
+    for index, operand_type in enumerate(operand_types):
+        error = _untyped_value_message(
+            operand_type, f"{op_name} operand", index, "an IR type"
+        )
+        if error is not None:
+            return error
+    first_type = operand_types[0]
+    for index, operand_type in enumerate(operand_types[1:], start=1):
+        if operand_type != first_type:
+            return _type_name_message(
+                op_name,
+                f"{_OPERAND_ORDINALS[index]} operand type",
+                operand_type.name,
+                f"the first operand's type {first_type.name!r}",
+            )
+    return None
+
+
+def _refuse_operand_types(op_name: str, operands: Sequence["Value"]) -> None:
+    """Raise ``TypeError`` with :func:`_operand_types_error`'s text when the
+    ``operands`` of an ``op_name`` op do not all have one type."""
+    error = _operand_types_error(op_name, [operand.type for operand in operands])
+    if error:
+        raise TypeError(error)
+
+
+def _vector_operand_error(op_name: str, operand_type: Type) -> str | None:
+    """The error for a lane-wise ``op_name`` op (``vector.and``, say) whose
+    first operand, of ``operand_type``, is not a vector, or None. The builders
+    refuse it as a ``TypeError``; the C++ engine's
+    ``rocke_i_vector_operand_error`` writes the same text."""
+    if isinstance(operand_type, VectorType):
+        return None
+    return _type_name_message(
+        op_name, "first operand type", operand_type.name, "a vector type"
+    )
+
+
+def _int_cmp_error(
+    attrs: Mapping[str, Any], lhs_type: Type, rhs_type: Type
+) -> ValueError | TypeError | None:
+    """The refusal, for its caller to raise, of an ``arith.cmp`` op with
+    ``attrs`` on operands of ``lhs_type`` and ``rhs_type``, or None when it is
+    valid.
+
+    Its ``pred`` follows :func:`_int_cmp_pred_error` (a ``ValueError``); then
+    its operands have one type (:func:`_operand_types_error`; a
+    ``TypeError``), an integer or i1 (:data:`_INTEGER_ELEMENT_TYPES`; a
+    ``TypeError``). The builders, the verifier, both lowerings and the constant
+    folder use it, and the C++ engine (``rocke_i_cmp_error``) returns the
+    matching status and text.
+    """
+    error = _int_cmp_pred_error(attrs, lhs_type.name)
+    if error:
+        return ValueError(error)
+    error = _operand_types_error("arith.cmp", (lhs_type, rhs_type))
+    if error:
+        return TypeError(error)
+    if lhs_type.name not in _INTEGER_ELEMENT_TYPES:
+        return TypeError(
+            _type_name_message(
+                "arith.cmp",
+                "operand type",
+                lhs_type.name,
+                "an integer or i1 type (compare floats with fcmp)",
+            )
+        )
+    return None
+
+
+# The binary ops whose two operands and result have one type. IRBuilder builds
+# them so; for IR that did not come through it, the verifier reports operands
+# of different types and every lowering refuses them
+# (:func:`_operand_types_op_error`). The C++ engine's twin is
+# ``rocke_i_is_same_type_binary_op``.
+_SAME_TYPE_BINARY_OPS = frozenset(
+    {
+        "arith.add",
+        "arith.sub",
+        "arith.mul",
+        "arith.div",
+        "arith.mod",
+        "arith.fadd",
+        "arith.fsub",
+        "arith.fmul",
+        "arith.fdiv",
+        "arith.fmax",
+        "arith.fmin",
+        "arith.and",
+        "arith.or",
+        "arith.smax",
+        "arith.smin",
+        "arith.umax",
+        "arith.umin",
+        "arith.xor",
+        "arith.shl",
+        "arith.lshr",
+        "vector.add",
+        "vector.sub",
+        "vector.mul",
+        "vector.and",
+        "vector.or",
+        "vector.shl",
+        "vector.lshr",
+        "vector.smax",
+        "vector.smin",
+        "vector.max",
+    }
+)
+
+
+def _same_type_operand_count(op_name: str) -> int | None:
+    """How many operands, all of one type, an ``op_name`` op takes: two for
+    one of :data:`_SAME_TYPE_BINARY_OPS`, three for the lane-wise FMA
+    (``vector.fma``), or None for any other op. The C++ engine's twin is
+    ``rocke_i_same_type_operand_count``."""
+    if op_name in _SAME_TYPE_BINARY_OPS:
+        return 2
+    if op_name == "vector.fma":
+        return 3
+    return None
+
+
+def _operand_types_op_error(op: Op) -> str | None:
+    """:func:`_operand_types_error` for a built op that takes operands of one
+    type (:func:`_same_type_operand_count`), with that many operands, or None.
+    The verifier reports it and every lowering refuses it as a ``TypeError``
+    before it lowers an op, for IR that did not come through IRBuilder (C++
+    engine: ``rocke_i_operand_types_op_error``)."""
+    operand_count = _same_type_operand_count(op.name)
+    if operand_count is None or len(op.operands) != operand_count:
+        return None
+    return _operand_types_error(op.name, [operand.type for operand in op.operands])
+
+
+# The compares: two operands of one type and one i1 (or i1-vector) result.
+# The C++ engine's twin is ``rocke_i_is_compare_op``.
+_COMPARE_OPS = frozenset({"arith.cmp", "arith.fcmp", "vector.cmp"})
+
+
+def _operand_arity_op_error(op: Op) -> str | None:
+    """The error for a built op that takes operands of one type
+    (:func:`_same_type_operand_count`), or is one of :data:`_COMPARE_OPS`
+    (two operands), without that many operands and one result, or None. The
+    verifier reports it, and every lowering and the constant folder check it
+    before they read an operand it counts, for IR that did not come through
+    IRBuilder (a ``ValueError``; C++ engine: ``rocke_i_operand_arity_op_error``,
+    same text)."""
+    expected = 2 if op.name in _COMPARE_OPS else _same_type_operand_count(op.name)
+    if expected is None:
+        return None
+    if len(op.operands) == expected and len(op.results) == 1:
+        return None
+    return (
+        f"{op.name} failed - operands / results={len(op.operands)} / "
+        f"{len(op.results)}, expected {expected} / 1"
+    )
+
+
+# The bitwise ops and shifts. LLVM defines ``and`` / ``or`` / ``xor`` / ``shl`` /
+# ``lshr`` on integers only, and ``arith.not`` lowers to an ``xor`` with all
+# ones, so their element type must be an integer or ``i1``
+# (_integer_element_error). The C++ engine's twin is
+# ``rocke_i_is_integer_element_op``.
+_INTEGER_ELEMENT_OPS = frozenset(
+    {
+        "arith.and",
+        "arith.or",
+        "arith.xor",
+        "arith.not",
+        "arith.shl",
+        "arith.lshr",
+        "vector.and",
+        "vector.or",
+        "vector.shl",
+        "vector.lshr",
+    }
+)
+
+
+def _integer_element_error(op_name: str, operand_type: Type) -> str | None:
+    """The error for ``op_name``, one of :data:`_INTEGER_ELEMENT_OPS`, on
+    operands of ``operand_type``, or None when its element type is an integer
+    or ``i1``.
+
+    A float operand would lower to IR the compiler rejects. IRBuilder refuses
+    it when the op is built (:func:`_refuse_non_integer`); for IR that did not
+    come through IRBuilder, the verifier reports it and every lowering refuses
+    it (:func:`_integer_element_op_error`). The C++ engine's
+    ``rocke_i_integer_element_error`` reports the same text.
+    """
+    element = element_type(operand_type)
+    if element.name in _INTEGER_ELEMENT_TYPES:
+        return None
+    return _type_name_message(
+        op_name, "element type", element.name, "an integer or i1 type"
+    )
+
+
+def _refuse_non_integer(op_name: str, operand_type: Type) -> None:
+    """Raise ``TypeError`` with :func:`_integer_element_error`'s text when
+    ``op_name``'s operands of ``operand_type`` are not integers or ``i1``."""
+    error = _integer_element_error(op_name, operand_type)
+    if error:
+        raise TypeError(error)
+
+
+def _integer_element_op_error(op: Op) -> str | None:
+    """:func:`_integer_element_error` for a built op that is one of
+    :data:`_INTEGER_ELEMENT_OPS`, on its first operand, or None. IRBuilder
+    refuses such an op when it is built; the verifier reports this and every
+    lowering refuses it as a ``TypeError`` before it lowers an op, for IR that
+    did not come through it (C++ engine: ``rocke_i_integer_element_op_error``,
+    same text)."""
+    if op.name not in _INTEGER_ELEMENT_OPS or not op.operands:
+        return None
+    return _integer_element_error(op.name, op.operands[0].type)
+
+
+def _operand_rules_error(op: Op) -> ValueError | TypeError | None:
+    """The refusal, for its caller to raise, of a built op that breaks one of
+    the shared operand rules (arity, integer element, operand types), or None,
+    with the rules applied in one order.
+
+    The arity rule comes first (:func:`_operand_arity_op_error`; a
+    ``ValueError``), as the other rules read the operands it counts; then the
+    integer-element rule (:func:`_integer_element_op_error`) and the operand
+    rule (:func:`_operand_types_op_error`), each a ``TypeError``, in that order,
+    as IRBuilder checks them. Every lowering raises it before it lowers an op,
+    for IR that did not come through IRBuilder, and the constant folder does
+    not fold an op it refuses. The C++ engine's ``rocke_i_operand_rules_error``
+    returns the matching status and text.
+    """
+    arity_error = _operand_arity_op_error(op)
+    if arity_error:
+        return ValueError(arity_error)
+    operand_error = _integer_element_op_error(op) or _operand_types_op_error(op)
+    return TypeError(operand_error) if operand_error else None
+
+
+def _vector_cmp_error(
+    attrs: Mapping[str, Any], lhs_type: Type, rhs_type: Type
+) -> ValueError | TypeError | None:
+    """The refusal, for its caller to raise, of a ``vector.cmp`` op with
+    ``attrs`` on operands of ``lhs_type`` and ``rhs_type``, or None when it is
+    valid.
+
+    Its ``pred`` is absent (``lt``) or one of the ``vector.cmp`` predicates (a
+    ``ValueError``); then its operands have one type
+    (:func:`_operand_types_error`; a ``TypeError``), whose lanes are integers
+    or i1, as it lowers to ``icmp`` (:func:`_integer_element_error`; a
+    ``TypeError``). The builder, the verifier and both lowerings use it, and
+    the C++ engine (``rocke_i_vector_cmp_error``) returns the matching status
+    and text. A TF32 vector meets the TF32 rule first in the verifier and the
+    lowerings, which check it before any op rule.
+    """
+    error = _string_attr_error(
+        attrs,
+        "vector.cmp",
+        "pred",
+        _VECTOR_CMP_PREDICATES,
+        "vector.cmp: pred must be a string",
+    )
+    if error:
+        return ValueError(error)
+    error = _operand_types_error("vector.cmp", (lhs_type, rhs_type)) or (
+        _integer_element_error("vector.cmp", lhs_type)
+    )
+    return TypeError(error) if error else None
+
+
+def _fcmp_error(
+    attrs: Mapping[str, Any], lhs_type: Type, rhs_type: Type
+) -> ValueError | TypeError | None:
+    """The refusal, for its caller to raise, of an ``arith.fcmp`` op with
+    ``attrs`` on operands of ``lhs_type`` and ``rhs_type``, or None when it is
+    valid.
+
+    Its ``pred`` is one of the ``arith.fcmp`` predicates and is required (a
+    ``ValueError``); then its operands have one type
+    (:func:`_operand_types_error`; a ``TypeError``), one of
+    :data:`_FCMP_OPERAND_TYPES` (a ``TypeError``). The builder, the verifier
+    and both lowerings use it, and the C++ engine (``rocke_i_fcmp_error``)
+    returns the matching status and text.
+    """
+    error = _string_attr_error(
+        attrs,
+        "arith.fcmp",
+        "pred",
+        _FCMP_PREDICATES,
+        "arith.fcmp: pred must be a string",
+        required=True,
+    )
+    if error:
+        return ValueError(error)
+    error = _operand_types_error("arith.fcmp", (lhs_type, rhs_type))
+    if error:
+        return TypeError(error)
+    if lhs_type.name not in _FCMP_OPERAND_TYPES:
+        return TypeError(
+            _type_name_message(
+                "arith.fcmp",
+                "operand type",
+                lhs_type.name,
+                f"{', '.join(_FCMP_OPERAND_TYPES[:-1])} or {_FCMP_OPERAND_TYPES[-1]} "
+                "(compare integers with cmp)",
+            )
+        )
     return None
 
 
 # ``arith.assume_range`` integer attrs, in the order their type is checked.
-_ASSUME_RANGE_INT_ATTRS = ("multiple_of", "residue", "lo", "hi", "hi_plus")
+_ASSUME_RANGE_INT_ATTRS = ("multiple_of", "residue", "ge", "ge_plus", "lt", "lt_plus")
+# The ``by`` of a marker IRBuilder.gpu_checked_value writes: its facts are
+# checked on the GPU, and a false one fails the launch.
+GPU_CHECKED_VALUE_WRITER = "gpu_checked_value"
+# The writers a marker's ``by`` attr may name. Every marker states facts its
+# writer checked first; ``by`` names that writer, so a reader can tell which
+# check stands behind a fact.
+ASSUME_RANGE_WRITERS = (GPU_CHECKED_VALUE_WRITER,)
 
 
-def _assume_range_errors(attrs: Dict[str, Any], num_operands: int) -> List[str]:
-    """Every rule an ``arith.assume_range`` marker's attrs break, in order.
+def assume_range_bound_operands(op: Op) -> tuple[Value | None, Value | None]:
+    """The ``(ge, lt)`` operands of an ``arith.assume_range`` marker, ``None``
+    for an end the marker does not state as a Value.
 
-    The one home of the marker's attr rules: the builder raises the first
-    message and the verifier reports all of them. The C++ verifier emits the
-    same texts. ``num_operands`` is 2 when the end is a runtime value
-    (``hi_value``) and 1 otherwise.
+    The ends are ``ge + ge_plus <= v < lt + lt_plus``.
     """
+    return _marker_end_operands(op.attrs, op.operands)
+
+
+def _marker_end_operands(
+    attrs: dict[str, Any], operands: Sequence[Value]
+) -> tuple[Value | None, Value | None]:
+    """The one home of the marker's operand layout: the marked value, then the
+    ``ge`` operand when ``ge_plus`` is present, then the ``lt`` operand when one
+    operand is left."""
+    rest = list(operands[1:])
+    ge = rest.pop(0) if "ge_plus" in attrs and rest else None
+    lt = rest.pop(0) if rest else None
+    return ge, lt
+
+
+@dataclass(frozen=True)
+class MarkerEnd:
+    """One stated end of an ``arith.assume_range`` marker: ``bound + plus``,
+    where ``bound`` is an int or a Value (whose own stated facts give its
+    number)."""
+
+    bound: int | Value
+    plus: int = 0
+
+
+@dataclass(frozen=True)
+class MarkerFacts:
+    """What an ``arith.assume_range`` marker states about its value ``v``:
+    ``lower <= v`` and ``v < upper`` (``None`` for a side it does not state),
+    and ``v % multiple_of == residue``."""
+
+    lower: MarkerEnd | None
+    upper: MarkerEnd | None
+    multiple_of: int
+    residue: int
+
+    @property
+    def states_facts(self) -> bool:
+        """Whether the marker states a bound or a divisibility (a marker may
+        state neither)."""
+        return self.lower is not None or self.upper is not None or self.multiple_of > 1
+
+
+def marker_facts(op: Op) -> MarkerFacts:
+    """The facts an ``arith.assume_range`` marker states, read from its attrs
+    and its Value ends (:func:`assume_range_bound_operands`): the one decoder
+    of the marker's facts."""
+    attrs = op.attrs
+    ge_operand, lt_operand = assume_range_bound_operands(op)
+    lower: MarkerEnd | None = None
+    if ge_operand is not None:
+        lower = MarkerEnd(ge_operand, attrs.get("ge_plus", 0))
+    elif "ge" in attrs:
+        lower = MarkerEnd(attrs["ge"])
+    upper: MarkerEnd | None = None
+    if lt_operand is not None:
+        upper = MarkerEnd(lt_operand, attrs.get("lt_plus", 0))
+    elif "lt" in attrs:
+        upper = MarkerEnd(attrs["lt"])
+    return MarkerFacts(
+        lower, upper, attrs.get("multiple_of", 1), attrs.get("residue", 0)
+    )
+
+
+def has_stated_facts(value: Value) -> bool:
+    """Whether ``value`` has facts stated for it: it is a kernel parameter whose
+    declaration states one of ``FACT_WORDS``, or the result of a range marker
+    that states a bound or a divisibility (:attr:`MarkerFacts.states_facts`).
+
+    These are the Values ``rocke.core.facts.stated_facts_of`` reads facts from,
+    and so the Values a bound may be over: a ``gpu_checked_value`` bound and a
+    range marker's Value end in the IR range walk. Defined here, beside the
+    marker decoder; ``rocke.core.facts`` re-exports it as its public home.
+    """
+    if value.param is not None:
+        return any(word in value.param.attrs for word in FACT_WORDS)
+    op = value.op
+    return (
+        op is not None and op.name == ASSUME_RANGE_OP and marker_facts(op).states_facts
+    )
+
+
+def _assume_range_errors(attrs: dict[str, Any], operands: Sequence[Value]) -> list[str]:
+    """Every rule an ``arith.assume_range`` marker's attrs and Value ends break,
+    in order.
+
+    The one home of the marker's rules: the builder raises the first message
+    and the verifier reports all of them. The C++ engine's
+    ``rocke_assume_range_errors`` gives the same texts. ``operands`` are the
+    marked value and its Value ends: a ``ge`` operand (present exactly when
+    ``ge_plus`` is) and an ``lt`` operand (the operand left after it). Each
+    Value end has the marked value's type.
+    """
+    value_type = operands[0].type
+    end_type_errors = [
+        f"arith.assume_range: {word} operand type {end.type.name} != operand type "
+        f"{value_type.name}"
+        for word, end in zip(("ge", "lt"), _marker_end_operands(attrs, operands))
+        if end is not None and end.type != value_type
+    ]
     errors = [
         f"arith.assume_range: {key} must be an integer"
         for key in _ASSUME_RANGE_INT_ATTRS
         if key in attrs
         and (not isinstance(attrs[key], int) or isinstance(attrs[key], bool))
     ]
+    if "by" in attrs:
+        by = attrs["by"]
+        if not isinstance(by, str):
+            errors.append("arith.assume_range: by must be a string")
+        elif by not in ASSUME_RANGE_WRITERS:
+            errors.append(
+                f"arith.assume_range: by names no marker writer: '{by}' "
+                f"(one of: {', '.join(ASSUME_RANGE_WRITERS)})"
+            )
     if errors:
         # The value rules below compare these attrs as integers.
-        return errors
+        return end_type_errors + errors
+    errors = end_type_errors
     multiple_of = attrs.get("multiple_of", 1)
     residue = attrs.get("residue", 0)
     if multiple_of < 1:
@@ -383,31 +1053,62 @@ def _assume_range_errors(attrs: Dict[str, Any], num_operands: int) -> List[str]:
         errors.append(
             f"arith.assume_range: residue must be in [0, {multiple_of}), got {residue}"
         )
-    has_hi_value = num_operands == 2
-    if "hi" in attrs and has_hi_value:
+    has_ge_operand = "ge_plus" in attrs
+    ends = len(operands) - 1
+    if has_ge_operand and ends < 1:
+        errors.append("arith.assume_range: ge_plus is given without a ge operand")
+    if ends > 1 and not has_ge_operand:
         errors.append(
-            "arith.assume_range: hi and hi_value are both given; state at most one end"
+            "arith.assume_range: two Value ends need ge_plus (the operands are the "
+            "value, the ge operand, then the lt operand)"
         )
-    if "hi_plus" in attrs and not has_hi_value:
-        errors.append("arith.assume_range: hi_plus is given without hi_value")
-    if "lo" in attrs and "hi" in attrs and attrs["lo"] >= attrs["hi"]:
+    if "ge" in attrs and has_ge_operand and ends >= 1:
         errors.append(
-            f"arith.assume_range: lo ({attrs['lo']}) must be below hi ({attrs['hi']})"
+            "arith.assume_range: ge is given both as an attr and as an operand; "
+            "state one lower end"
+        )
+    has_lt_operand = ends - (1 if has_ge_operand else 0) >= 1
+    if "lt" in attrs and has_lt_operand:
+        errors.append(
+            "arith.assume_range: lt is given both as an attr and as an operand; "
+            "state one upper end"
+        )
+    if "lt_plus" in attrs and not has_lt_operand:
+        errors.append("arith.assume_range: lt_plus is given without an lt operand")
+    if "ge" in attrs and "lt" in attrs and attrs["ge"] >= attrs["lt"]:
+        errors.append(
+            f"arith.assume_range: ge ({attrs['ge']}) must be below lt ({attrs['lt']})"
         )
     return errors
 
 
-def _check_unsigned_int_operands(op_name: str, a: "Value", b: "Value") -> None:
-    """Refuse operands an unsigned integer op cannot take.
+def one_unsigned_compare_checks(end_least: int, end_most: int, t: Type) -> bool:
+    """Whether ``0 <= v < end`` is exactly ``v u< end`` for an i32 or i64 ``v``
+    and an ``end`` known to lie in ``[end_least, end_most]``.
 
-    Both lowerings read the operands as ``uint32_t`` / ``uint64_t`` by width,
-    so the operands are two i32 or two i64 values.
+    The rule every emitted bound check follows: compare, and never form a
+    subtraction that can wrap (``v - lo`` overflows for a ``v`` far below
+    ``lo``). One unsigned compare decides both sides when ``end`` lies in
+    ``[0, 2^(bits-1))``: a negative ``v`` reads as at least ``2^(bits-1)``
+    unsigned, so it fails, and so does every ``v >= end``. Otherwise each side
+    takes its own signed compare. ``IRBuilder.gpu_checked_value`` and the
+    tiling layer's bound checks both ask this function.
     """
-    if a.type != b.type or a.type.name not in ("i32", "i64"):
+    if t not in (I32, I64):
         raise ValueError(
-            f"{op_name} expects two i32 or two i64 operands, got "
-            f"{a.type.name} / {b.type.name}"
+            f"one_unsigned_compare_checks failed - t={t.name}, expected i32 or i64"
         )
+    # end_most < 2^(bits-1), i.e. end_most is at most the signed maximum.
+    return 0 <= end_least and end_most <= int_type_limits(t.name)[1]
+
+
+def param_fact_errors(params: Sequence[Param], index: int) -> list[str]:
+    """Every rule the declaration ``params[index]`` breaks, in order:
+    ``rocke.core.param_facts.declaration_errors``, told whether the declaration
+    has a pointer type."""
+    return declaration_errors(
+        params, index, is_pointer=isinstance(params[index].type, PtrType)
+    )
 
 
 def _check_flag_ptr(op_name: str, ptr: "Value") -> None:
@@ -431,15 +1132,82 @@ def is_packed_only(t: "Type") -> bool:
     return elem is not None and elem.name in _PACKED_ONLY_SCALARS
 
 
+def _packed_only_value_error(op_name: str, value_type: Type) -> str | None:
+    """The error for an ``op_name`` result or parameter of type ``value_type``
+    whose elements are packed-only (:func:`is_packed_only`), or None. Its
+    callers refuse it as a ``TypeError``."""
+    if not is_packed_only(value_type):
+        return None
+    element = (
+        value_type.elem
+        if isinstance(value_type, (VectorType, SmemType))
+        else value_type
+    )
+    return (
+        f"{op_name}: {element.name} values travel packed in 32-bit words and have "
+        "no scalar or vector form -- keep them in i32 storage and unpack "
+        "explicitly"
+    )
+
+
 def _refuse_packed_only_value(op_name: str, t: "Type") -> None:
-    """Refuse an ``op_name`` result or parameter of type ``t`` whose elements
-    are packed-only (:func:`is_packed_only`)."""
-    if is_packed_only(t):
-        elem = t.elem if isinstance(t, (VectorType, SmemType)) else t
-        raise TypeError(
-            f"{op_name}: {elem.name} values travel packed in 32-bit words and have "
-            "no scalar or vector form -- keep them in i32 storage and unpack "
-            "explicitly"
+    """Raise ``TypeError`` with :func:`_packed_only_value_error`'s text for
+    an ``op_name`` result or parameter of type ``t`` whose elements are
+    packed-only."""
+    error = _packed_only_value_error(op_name, t)
+    if error is not None:
+        raise TypeError(error)
+
+
+# Value names. The builder names every value it makes "%<hint>_<n>": the hint the
+# op chose, then "_", then a counter that never repeats inside one builder. The
+# counter is always the digits after the last "_", so two builder names are equal
+# only when their hints and counters are both equal: %cz16_5 and %cz1_65 cannot
+# meet the way %cz165 could. The names an author picks (kernel parameters, loop
+# induction variables, loop-carried values) must therefore not end in "_" and
+# digits, or one could spell a builder name. The HIP lowering prints value names
+# unchanged, as C++ identifiers, so they must also be identifiers and must not be
+# C++ keywords (rocke.core.cxx_keywords); a builder name always ends in "_" and
+# digits, so it is never a keyword. Other names the HIP output already uses (its
+# type names such as uint32_t, builtins such as threadIdx, names C++ reserves
+# such as __x) are not refused here. The rule binds the names given to the
+# builder; the IR text parsers read the names they are given.
+
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENDS_IN_COUNTER = re.compile(r".*_[0-9]+")
+
+
+def _refuse_value_name_hint(hint: str) -> None:
+    """Refuse an empty name hint or one that starts with a digit: a value name
+    must read as a hint and then its counter, and the HIP lowering prints it as
+    a C identifier."""
+    if not hint or hint[0] in "0123456789":
+        raise ValueError(
+            f"value name hint '{hint}' must be non-empty and must not start with "
+            "a digit"
+        )
+
+
+def _refuse_declared_name(what: str, name: str) -> None:
+    """Refuse an author-chosen value name (``what`` says which kind) that is not
+    an identifier, that is a C++ keyword, or that ends in ``_<digits>``, which
+    is reserved for the values the builder names."""
+    if not _IDENTIFIER.fullmatch(name):
+        raise ValueError(
+            f"{what} name '{name}' is not an identifier: use letters, digits and "
+            "'_', not starting with a digit"
+        )
+    if name in CXX_KEYWORDS:
+        raise ValueError(
+            f"{what} name '{name}' is a C++ keyword, and the HIP lowering prints "
+            "value names as C++ identifiers; choose another name"
+        )
+    if _ENDS_IN_COUNTER.fullmatch(name):
+        raise ValueError(
+            f"{what} name '{name}' ends in '_' and digits, the form the builder "
+            "gives the values it names; choose a name that does not end in "
+            "'_<digits>'"
         )
 
 
@@ -451,13 +1219,10 @@ def _refuse_packed_only_value(op_name: str, t: "Type") -> None:
 # unsigned operand through _refuse_unsigned when they are built, and again
 # through _refuse_unsigned_operands when they are lowered. U4 is packed-only
 # (above), so only U8 values ever reach an op.
-_UNSIGNED_SCALARS = ("u4", "u8")
-
-
 def _is_unsigned(t: "Type") -> bool:
     """True when ``t``, or the element of a vector ``t``, is an unsigned integer."""
     elem = t.elem if isinstance(t, VectorType) else t
-    return elem.name in _UNSIGNED_SCALARS
+    return elem.name in UNSIGNED_INTEGER_DTYPES
 
 
 def _refuse_unsigned(op_name: str, t: "Type", instead: Optional[str] = None) -> None:
@@ -523,13 +1288,24 @@ def _sync_attr(op: "Op", key: str, allowed: Sequence[str]) -> str:
 # purely ir-side SSA naming (not arch data), kept here so the emitted value
 # numbering stays byte-identical. Most atoms used "acc"; a handful used distinct
 # hints that must be preserved verbatim.
-_MMA_RESULT_HINT: Dict[str, str] = {
+_MMA_RESULT_HINT: dict[str, str] = {
     "mfma_f32_32x32x16_bf16": "acc32",
-    "mfma_f32_16x16x128_fp4": "acc4",
-    "mfma_f32_16x16x96_fp6": "acc6",
     "mfma_f32_16x16x128_fp8": "acc128",
+    "mfma_f32_16x16x128_fp4fp6fp8": "acc128",
     "mfma_scale_f32_16x16x128_f8f6f4": "mxacc",
 }
+
+
+# An MMA op may also be named for its atom, ``tile.<op_id>``: the legacy
+# ISA-named form the lowerers' hand-written MMA handlers answer to.
+_NAMED_MMA_PREFIXES = ("tile.mfma_", "tile.wmma_")
+
+
+def named_mma_op_id(op_name: str) -> str | None:
+    """The op_id of an MMA op named ``tile.<op_id>``, or None for any other op."""
+    if op_name.startswith(_NAMED_MMA_PREFIXES):
+        return op_name.removeprefix("tile.")
+    return None
 
 
 def _check_u16(op: str, field: str, value: int) -> int:
@@ -556,14 +1332,29 @@ def _check_u32(op: str, field: str, value: int) -> int:
     return v
 
 
+def fits_i32(value: int) -> bool:
+    """Whether ``value`` is a signed ``i32``: -2147483648 to 2147483647. LLVM reads
+    an ``i32`` literal outside that range as another number, and an ``nsw`` result
+    outside it is poison."""
+    return -(1 << 31) <= value < (1 << 31)
+
+
 def _check_i32(op: str, field: str, value: int) -> int:
     """Range-check a signed byte offset carried by an LLVM ``i32``."""
     v = int(value)
-    if not -(1 << 31) <= v < (1 << 31):
+    if not fits_i32(v):
         raise ValueError(
             f"{op} {field} must fit a signed i32 (-2147483648..2147483647), got {v}"
         )
     return v
+
+
+# gfx12+ atomic cache-policy immediate (bits [2:0] th, [4:3] scope) for a
+# device-scope cascade add: th = TH_ATOMIC_CASCADE (4), scope = SCOPE_DEV (2).
+# The WGP and L2 caches accumulate the adds locally and write the sum back
+# once, which sheds most of the global RMW traffic of a cross-workgroup
+# reduction. The destination must be pre-zeroed.
+CPOL_ATOMIC_CASCADE_DEV = 4 | (2 << 3)
 
 
 def _check_cachepolicy(op: str, value: int) -> int:
@@ -572,6 +1363,16 @@ def _check_cachepolicy(op: str, value: int) -> int:
     if not 0 <= v <= 0x1F:
         raise ValueError(f"{op} cachepolicy must be in 0..31, got {v}")
     return v
+
+
+def _with_cachepolicy(attrs: Optional[dict], op: str, cachepolicy: int):
+    """``attrs`` plus a non-zero ``cachepolicy`` (0 leaves the op unchanged)."""
+    v = _check_cachepolicy(op, cachepolicy)
+    if not v:
+        return attrs
+    out = dict(attrs or {})
+    out["cachepolicy"] = v
+    return out
 
 
 def _check_axis(op: str, axis: object) -> str:
@@ -589,7 +1390,7 @@ MAX_CLUSTER_DIM = 15
 MAX_CLUSTER_WORKGROUPS = 16
 
 
-def check_cluster_dims(value: object) -> Tuple[int, int, int]:
+def check_cluster_dims(value: object) -> tuple[int, int, int]:
     """Validate a kernel ``cluster_dims`` attr and return it as ``(x, y, z)``.
 
     Accepts a list or tuple (the serializer round-trips tuples as lists). The
@@ -645,15 +1446,67 @@ def hwreg(reg_id: int, offset: int = 0, size: int = 32) -> int:
     return reg_id | (offset << 6) | ((size - 1) << 11)
 
 
-def _mma_c_frag_len(op_id: str) -> int:
-    """Accumulator fragment length for ``op_id`` from the arch SSOT.
+# gfx1250 TDM LDS padding: the descriptor's ``pad_interval`` is 3 bits and
+# ``pad_amount`` 7 bits, both counted in dwords. Mirrored by
+# ROCKE_TDM_PAD_INTERVAL_MAX / ROCKE_TDM_PAD_AMOUNT_MAX in rocke/ir.h.
+TDM_PAD_INTERVAL_MAX = 7
+TDM_PAD_AMOUNT_MAX = 127
+
+
+def encode_tdm_padding(interval_bytes: int, pad_bytes: int) -> tuple[int, int]:
+    """Encode an LDS row pad as :meth:`IRBuilder.tdm_descriptor_2d`'s
+    ``(pad_interval, pad_amount)``.
+
+    The mover inserts ``pad_bytes`` of gap into the LDS destination after every
+    ``interval_bytes`` of payload. Both are counted in dwords, and the interval
+    is a log2 biased by one:
+
+        ``pad_interval = log2(interval_bytes / 4) - 1``
+        ``pad_amount   = pad_bytes / 4 - 1``
+
+    Raises ``ValueError`` for a pad the fields cannot express. The error
+    messages are mirrored by ``rocke_encode_tdm_padding``.
+    """
+    interval_bytes = int(interval_bytes)
+    pad_bytes = int(pad_bytes)
+    if pad_bytes <= 0:
+        raise ValueError(
+            "encode_tdm_padding needs a positive pad; pass no pad_interval for an "
+            "unpadded tile"
+        )
+    if interval_bytes % 4 or pad_bytes % 4:
+        raise ValueError(
+            f"TDM padding is dword-granular, got interval={interval_bytes}B pad={pad_bytes}B"
+        )
+    interval_dwords = interval_bytes // 4
+    if interval_dwords < 2 or interval_dwords & (interval_dwords - 1):
+        raise ValueError(
+            f"TDM pad interval must be a power-of-two dword count >= 2, got {interval_dwords}"
+        )
+    pad_interval = interval_dwords.bit_length() - 2
+    pad_amount = pad_bytes // 4 - 1
+    if pad_interval > TDM_PAD_INTERVAL_MAX:
+        raise ValueError(
+            f"TDM pad_interval {pad_interval} exceeds {TDM_PAD_INTERVAL_MAX} "
+            f"(interval {interval_bytes}B too large)"
+        )
+    if pad_amount > TDM_PAD_AMOUNT_MAX:
+        raise ValueError(
+            f"TDM pad_amount {pad_amount} exceeds {TDM_PAD_AMOUNT_MAX} "
+            f"(pad {pad_bytes}B too large)"
+        )
+    return pad_interval, pad_amount
+
+
+def _mma_dst_frag_len(op_id: str) -> int:
+    """``dst`` fragment length for ``op_id`` from the arch SSOT.
 
     Resolved through ``core/arch/target._frag_info`` -- ``_MMA_FRAGMENT_INFO``,
     or for an emulated atom the physical atom it expands into; ir.py holds no
     private copy. Unknown op_ids (frag length 0) raise, matching the strictness
     callers relied on.
     """
-    frag_len = _arch._frag_info(op_id).c_frag_len
+    frag_len = _arch._frag_info(op_id).dst.frag_len
     if frag_len <= 0:
         known = {*_arch._MMA_FRAGMENT_INFO, *_arch._op_id_physical_op_id()}
         raise ValueError(
@@ -662,14 +1515,43 @@ def _mma_c_frag_len(op_id: str) -> int:
     return frag_len
 
 
-def _mma_c_dtype(op_id: str) -> str:
-    """The accumulator dtype of ``op_id``, from the arch catalog.
+def _mma_dst_dtype(op_id: str) -> str:
+    """The result dtype of ``op_id``, from the arch catalog.
 
     Sourced from ``core/arch/data/arch_specs.json`` via
-    ``target._op_id_c_dtype``. Op_ids absent from the catalog accumulate in
-    fp32.
+    ``target._op_id_dst_dtype``. Op_ids absent from the catalog retain the
+    historical fp32 result default.
     """
-    return _arch._op_id_c_dtype().get(op_id, "fp32")
+    return _arch._op_id_dst_dtype().get(op_id, "fp32")
+
+
+def _mma_result_vector(dtype: str, frag_len: int) -> VectorType:
+    """The ``tile.mma`` result type of ``frag_len`` ``dtype`` elements.
+
+    Raises ValueError, prefixed "MMA destination dtype: ", for a dtype the IR
+    cannot represent.
+    """
+    try:
+        element = dtype_to_ir_type(dtype)
+    except ValueError as exc:
+        raise ValueError(f"MMA destination dtype: {exc}") from exc
+    return VectorType(element, frag_len)
+
+
+def mma_result_type(op_id: str) -> VectorType:
+    """The result type the arch catalog gives the MMA atom ``op_id``.
+
+    Its length is the destination fragment length and its element the
+    destination dtype, FP32 when the catalog's dtype table
+    (``_op_id_dst_dtype``) has no entry for ``op_id``. It is the type
+    :meth:`IRBuilder.mma` gives the result of a bare ``op_id``, and the
+    accumulator and result type a fixed-signature MFMA instruction takes
+    (:func:`rocke.core.mfma.validate_mfma`). Raises ValueError for an op_id
+    with no fragment length or a dtype the IR cannot represent. The C++
+    engine's twin is ``rocke_i_mma_result_type`` (``ir_internal.h``).
+    """
+    frag_len = _mma_dst_frag_len(op_id)
+    return _mma_result_vector(_mma_dst_dtype(op_id), frag_len)
 
 
 @dataclass(frozen=True)
@@ -697,7 +1579,7 @@ class PtrType(Type):
 @dataclass(frozen=True)
 class SmemType(Type):
     elem: Type
-    shape: Tuple[int, ...]
+    shape: tuple[int, ...]
     # When True, the smem-pool packer must give this allocation its own
     # byte range (never reuse another allocation's slot, and never be reused).
     # Used by the cshuffle "no-alias" mode so the C tile does not overlap the
@@ -738,6 +1620,148 @@ def type_bits(t: Type) -> int:
     return dtype_info(t.name).encoded_bits
 
 
+def element_type(t: Type) -> Type:
+    """The element type of a vector type, or ``t`` itself for a scalar.
+
+    The C++ engine's twin is ``rocke_i_elem_of``.
+    """
+    return t.elem if isinstance(t, VectorType) else t
+
+
+def lane_count(t: Type) -> int:
+    """The lane count of a vector type, or 1 for a scalar.
+
+    The C++ engine's twin is ``rocke_i_count_of``.
+    """
+    return t.count if isinstance(t, VectorType) else 1
+
+
+def type_bytes(t: Type) -> int:
+    """The number of whole bytes a value of IR type ``t`` occupies.
+
+    :func:`type_bits` divided by eight. Raises ``ValueError`` for a type whose
+    width is not a whole number of bytes (a packed sub-byte format), which has
+    no byte width to give.
+    """
+    bits = type_bits(t)
+    if bits % 8:
+        raise ValueError(
+            f"type_bytes failed - type={t.name} ({bits} bits), "
+            "expected a whole number of bytes"
+        )
+    return bits // 8
+
+
+def vector_access_align(lanes: int, elem: Type) -> int:
+    """The natural alignment, in bytes, of one access of ``lanes`` ``elem``
+    values: its byte width when that is a power of two, else the element width
+    (a 12-byte ``<3 x float>`` guarantees only element alignment).
+
+    Raises ``ValueError`` through :func:`type_bytes` for an element with no
+    whole-byte width. The C++ engine's twin is ``rocke_i_vector_access_align``.
+    """
+    elem_bytes = type_bytes(elem)
+    width = lanes * elem_bytes
+    return width if (width & (width - 1)) == 0 else elem_bytes
+
+
+def smem_vector_access_align(smem_type: Type, lanes: int, elem: Type) -> int:
+    """The alignment, in bytes, of one access of ``lanes`` ``elem`` values
+    into LDS tile type ``smem_type``: :func:`vector_access_align`, bounded by
+    what every row start of the tile guarantees.
+
+    An LDS tile is indexed ``(..., row, col)`` with ``col`` at a byte offset
+    that is a multiple of the access width (``lanes`` ``elem`` values), so the
+    address advances by one row of the tile's own elements per row. When that
+    row is not a multiple of the access width -- which is exactly what a
+    bank-conflict pad such as ``lds_k_pad`` does -- alternate rows start off
+    the natural boundary. The gcd of the access width and the row, in bytes, is
+    what every row start guarantees: ``gcd(lanes, innermost)`` elements when
+    the tile holds ``elem`` (the f32 epilogue ops also access tiles of other
+    elements). Outer strides are products that include the innermost
+    dimension, so they never bind tighter. A type with no shape (or a
+    non-positive innermost dimension) gives no row bound.
+
+    An alignment attribute is an assertion to LLVM: overstating it is undefined
+    behaviour even where the hardware tolerates the access, while understating
+    it only costs instruction selection. The C++ engine's twin is
+    ``rocke_i_smem_vector_access_align``.
+    """
+    natural = vector_access_align(lanes, elem)
+    shape = getattr(smem_type, "shape", None)
+    innermost = int(shape[-1]) if shape else 0
+    if innermost <= 0:
+        return natural
+    row_bytes = innermost * type_bytes(smem_type.elem)
+    return min(natural, _gcd(int(lanes) * type_bytes(elem), row_bytes))
+
+
+def _checked_align(op_name: str, value: object) -> int:
+    """``value`` as the alignment claim of op ``op_name``, in bytes.
+
+    Raises ``TypeError`` for a value that is not an integer (``True`` and
+    ``8.0`` included) and ``ValueError`` for one that is not a positive power
+    of two: converting or capping it would turn an invalid claim into a valid
+    one.
+    """
+    # bool is an int subclass, so operator.index alone would read True as 1.
+    if isinstance(value, bool):
+        raise TypeError(f"{op_name} failed - align=bool, expected an integer")
+    try:
+        align = operator.index(value)
+    except TypeError:
+        raise TypeError(
+            f"{op_name} failed - align={type(value).__name__}, expected an integer"
+        ) from None
+    if align <= 0 or align & (align - 1):
+        raise ValueError(
+            f"{op_name} failed - align={align}, expected a positive power of two"
+        )
+    return align
+
+
+def _global_vector_align(
+    op_name: str, lanes: int, elem: Type, align: object | None
+) -> int:
+    """The ``align`` global vector access builder ``op_name`` records for
+    ``lanes`` ``elem`` values: :func:`vector_access_align` when ``align`` is
+    ``None``, else ``align`` as :func:`_checked_align` accepts it. The C++
+    engine's twin is ``global_vector_align`` in ``ir/ir_mem.cpp``.
+    """
+    if align is None:
+        return vector_access_align(lanes, elem)
+    return _checked_align(op_name, align)
+
+
+def align_attr(op: Op) -> int | None:
+    """The ``align`` attribute of memory op ``op``, in bytes, or ``None`` when
+    the op carries none.
+
+    Refuses an invalid attribute as :func:`_checked_align` does (``TypeError``
+    for one that is not an integer, ``ValueError`` for one that is not a
+    positive power of two). The C++ engine's twin is ``rocke_i_align_attr``,
+    which returns 0 for an absent attribute.
+    """
+    if "align" not in op.attrs:
+        return None
+    return _checked_align(op.name, op.attrs["align"])
+
+
+def claimed_align(op: Op, lanes: int, elem: Type) -> int:
+    """The alignment, in bytes, that vector access ``op`` of ``lanes`` ``elem``
+    values claims: its :func:`align_attr` when it carries one, else
+    :func:`vector_access_align`. The C++ engine's twin is
+    ``rocke_i_claimed_align``.
+
+    An op without ``align`` (older serialized IR, or hand-written IR) claims
+    the builders' default, so it lowers as the builder would have built it.
+    Like that default, the claim is a guarantee the caller gives about the
+    index, not a proof about it: see :meth:`IRBuilder.global_load_vN`.
+    """
+    align = align_attr(op)
+    return vector_access_align(lanes, elem) if align is None else align
+
+
 def _check_bitcast_width(verb: str, source: Type, target: Type, hint: str) -> None:
     if isinstance(source, PtrType) or isinstance(target, PtrType):
         raise TypeError(
@@ -753,6 +1777,868 @@ def _check_bitcast_width(verb: str, source: Type, target: Type, hint: str) -> No
         )
 
 
+def _is_buffer_descriptor(value: "Value") -> bool:
+    """True when ``value`` is a buffer descriptor: the result of a
+    ``tile.buffer_rsrc`` op.
+
+    A descriptor is a ``<4 x i32>`` in the IR but an opaque
+    ``ptr addrspace(8)`` (HIP ``rsrc_t``) once lowered, so a value of that
+    vector type that does not come from ``tile.buffer_rsrc`` is not one.
+    """
+    return value.op is not None and value.op.name == "tile.buffer_rsrc"
+
+
+def _loop_carried_descriptor_message(index: int) -> str:
+    """The refusal for a buffer descriptor as ``scf.for`` iter_arg ``index``,
+    either as its initial value or as the value a loop iteration yields to it.
+
+    A loop cannot carry a descriptor: the phi (LLVM) or the ``i32x4`` variable
+    (HIP) that holds a loop-carried value cannot hold the lowered descriptor,
+    and the compiler refuses the module. Carrying one is never needed either:
+    no op edits an existing descriptor, so a loop can only use the one built
+    before it (advancing the offset it passes to each access) or build a new
+    one in its body.
+    """
+    return (
+        f"scf.for iter_arg {index} is a buffer descriptor, which a loop cannot "
+        "carry; build the descriptor before the loop and advance the offset, or "
+        "rebuild it inside the loop body"
+    )
+
+
+def _reused_loop_name_message(name: str) -> str:
+    """The refusal for an ``scf.for`` induction variable or carried value named
+    ``name`` when that name is already taken.
+
+    A loop names its induction variable and carried values itself (they are not
+    builder-numbered), and the serialized IR refers to a value by its name. If a
+    nested loop reuses the name of a value of a loop it sits in, or one loop
+    gives two of its values the same name, a read of that name inside the inner
+    body is ambiguous: the C++ engine, which lowers the serialized IR, reads one
+    value where the Python engine reads the other, and the two engines emit
+    different kernels without an error.
+    """
+    return (
+        f"scf.for: the name '{name}' is already taken by an induction variable or "
+        "carried value of this loop or of a loop it is nested in; give it a name "
+        "of its own"
+    )
+
+
+def _untyped_loop_value_message(name: str) -> str:
+    """The refusal for an ``scf.for`` induction variable or carried value named
+    ``name`` whose type attr (its loop's ``iv_type`` attr or its ``iter_args``
+    entry's ``type``) is not a type name.
+
+    The IR parser refuses such a value before it binds it, and the loop rule
+    (:func:`_scf_for_metadata_entry_error`) refuses such a carried value in IR
+    that reaches the verifier or a lowering without passing the parser.
+    """
+    return (
+        f"scf.for: the loop value '{name}' has no type name; its iv_type attr or "
+        "iter_args entry must name its type"
+    )
+
+
+def _first_reused_loop_name(taken: Sequence[str], names: Sequence[str]) -> str | None:
+    """The first of ``names`` that is already taken, or None when all are free.
+
+    ``names`` are the names an ``scf.for`` gives its induction variable and
+    carried values, in that order; ``taken`` are those of the loops it is
+    nested in. A name is taken when it is in ``taken`` or repeats an earlier
+    one of ``names``. The builder, the IR parser and the verifier all apply
+    this rule and refuse with :func:`_reused_loop_name_message`.
+    """
+    seen = set(taken)
+    for name in names:
+        if name in seen:
+            return name
+        seen.add(name)
+    return None
+
+
+def _scf_for_value_names(loop: Op) -> list[str]:
+    """The names the ``scf.for`` ``loop`` gives its induction variable and
+    carried values, in that order: the ``iv`` attr when it is a string, then the
+    ``name`` of each ``iter_args`` entry that has one.
+
+    A name is listed whether or not its type is recorded. The builder, the IR
+    parser and the verifier collect a loop's names with it.
+    """
+    names: list[str] = []
+    iv_name = loop.attrs.get("iv")
+    if isinstance(iv_name, str):
+        names.append(iv_name)
+    iter_args = loop.attrs.get("iter_args")
+    if isinstance(iter_args, list):
+        for entry in iter_args:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                names.append(entry["name"])
+    return names
+
+
+def _loop_with_body(region: Region, body: Region) -> Op | None:
+    """Return the ``scf.for`` of ``region`` whose body is ``body``, or None.
+
+    The loop is matched by its body, not by its place in ``region``: a loop
+    handle may be created and other ops emitted after it before its body is
+    entered, so the loop need not be the last op of ``region``.
+    """
+    for op in reversed(region.ops):
+        if op.name == "scf.for" and op.regions and op.regions[0] is body:
+            return op
+    return None
+
+
+def _scf_for_carried_descriptor_error(op: "Op") -> Optional[str]:
+    """The refusal for the ``scf.for`` ``op`` when it carries a buffer
+    descriptor, or None when it does not.
+
+    It checks each iter_arg's initial value (the operands after lower, upper
+    and step) and each value an ``scf.yield`` directly in the loop body yields.
+    It only slices the operand list, so it accepts any operand count, as
+    serialized IR reaches the verifier and the lowerings without passing the
+    builder; the loop holds one body region (:func:`_scf_for_region_error`).
+    :func:`_scf_for_error` applies it, and the C++ engine reports the
+    same text (``rocke_i_scf_for_carried_descriptor_error``).
+    """
+    for index, init in enumerate(op.operands[3:]):
+        if _is_buffer_descriptor(init):
+            return _loop_carried_descriptor_message(index)
+    for body_op in op.regions[0].ops:
+        if body_op.name != "scf.yield":
+            continue
+        for index, value in enumerate(body_op.operands):
+            if _is_buffer_descriptor(value):
+                return _loop_carried_descriptor_message(index)
+    return None
+
+
+# The sizes one raw buffer load or store moves: the i8, i16, i32, v2i32 and v4i32
+# forms of the raw buffer intrinsics. The hardware range-checks an access of 4
+# bytes or more per 4-byte component and a 1- or 2-byte access whole, so the
+# narrow forms are the ones that keep a byte-exact last element.
+_BUFFER_ACCESS_BYTES = (1, 2, 4, 8, 16)
+
+
+def _buffer_access_bytes(op_name: str, elem: Type, count: int) -> int:
+    """The bytes one buffer access of ``count`` ``elem`` elements moves, or refuse it.
+
+    The element is any scalar whose width is whole bytes and that has a value
+    form (not one of ``core.storage.SCALE_ENCODINGS``, the MMA scale encodings,
+    whose bytes move as u8); ``count`` is an int and ``count`` elements together
+    must make one of :data:`_BUFFER_ACCESS_BYTES`.
+    The C++ builder (``rocke_i_buffer_access_bytes``, whose count is a C int)
+    refuses with the same texts.
+    """
+    if isinstance(elem, (VectorType, PtrType, SmemType)):
+        raise TypeError(
+            f"{op_name}: the element type must be a scalar, got {elem.name}"
+        )
+    if elem.name in SCALE_ENCODINGS:
+        raise TypeError(
+            f"{op_name}: {elem.name} is an MMA scale encoding with no value form; "
+            "move its bytes as u8"
+        )
+    bits = type_bits(elem)
+    if bits % 8 != 0:
+        raise ValueError(
+            f"{op_name}: {elem.name} elements are {bits} bits, not whole bytes; "
+            "a buffer access moves whole bytes"
+        )
+    if isinstance(count, bool) or not isinstance(count, int):
+        raise TypeError(f"{op_name}: n must be an int, got {count!r}")
+    if count < 1:
+        raise ValueError(f"{op_name}: n must be at least 1, got {count}")
+    nbytes = count * bits // 8
+    if nbytes not in _BUFFER_ACCESS_BYTES:
+        raise ValueError(
+            f"{op_name}: {count} x {elem.name} is {nbytes} bytes; a buffer access "
+            "moves 1, 2, 4, 8 or 16 bytes"
+        )
+    return nbytes
+
+
+def _buffer_vector_bytes(op_name: str, role: str, vector_type: Type) -> int:
+    """The bytes a buffer access whose ``role`` (the loaded result, the stored
+    value) has type ``vector_type`` moves, or refuse it.
+
+    Both are vectors; their elements and width follow
+    :func:`_buffer_access_bytes`. The C++ engine refuses with the same texts.
+    """
+    if not isinstance(vector_type, VectorType):
+        raise TypeError(
+            f"{op_name}: the {role} must be a vector, got {vector_type.name}; "
+            "a one-element vector is vector_splat(x, 1)"
+        )
+    return _buffer_access_bytes(op_name, vector_type.elem, vector_type.count)
+
+
+def _buffer_op_bytes(op: Op) -> int:
+    """:func:`_buffer_vector_bytes` for a built ``tile.buffer_load_vN`` (three
+    operands, one result: the loaded vector) or ``tile.buffer_store_vN`` (four
+    operands, the last the stored vector, no result), after its operand and
+    result counts: serialized IR reaches the verifier and the lowerings without
+    passing the builder. The C++ engine (``rocke_i_buffer_op_bytes``) refuses
+    with the same texts."""
+    if op.name == "tile.buffer_load_vN":
+        operands, results, role = 3, 1, "result"
+        expected = "3 operands / 1 result"
+    elif op.name == "tile.buffer_store_vN":
+        operands, results, role = 4, 0, "value"
+        expected = "4 operands / 0 results"
+    else:
+        raise ValueError(f"{op.name} is not a buffer_load_vN or buffer_store_vN op")
+    if len(op.operands) != operands or len(op.results) != results:
+        raise ValueError(
+            f"{op.name}: expected {expected}, got {len(op.operands)} / "
+            f"{len(op.results)}"
+        )
+    access_type = op.results[0].type if results else op.operands[3].type
+    return _buffer_vector_bytes(op.name, role, access_type)
+
+
+def _global_ptr_offset_error(
+    ptr_type: Type, byte_off_type: Type, result_type: Optional[Type] = None
+) -> Optional[str]:
+    """The error for a ``global_ptr_offset`` whose operands (and, once built,
+    result) have these types, or None when they are valid.
+
+    The pointer is a global pointer and the result has its type. The offset is
+    i64 and is not widened implicitly: it may be negative (the result may point
+    before the allocation), and zero-extending an i32 would turn -1 into 4 GiB.
+    The builder, the verifier and every lowering use this rule, and the C++
+    engine (``rocke_i_global_ptr_offset_error``) reports the same texts.
+    """
+    if not isinstance(ptr_type, PtrType) or ptr_type.space != "global":
+        return f"global_ptr_offset ptr must be a global pointer, got {ptr_type.name}"
+    if byte_off_type != I64:
+        return (
+            f"global_ptr_offset byte_off must be i64, got {byte_off_type.name}; "
+            "widen it with sext (a signed offset) or zext (an unsigned one)"
+        )
+    if result_type is not None and result_type != ptr_type:
+        return (
+            "global_ptr_offset result must have the pointer's type "
+            f"{ptr_type.name}, got {result_type.name}"
+        )
+    return None
+
+
+def _global_ptr_offset_op_error(op: "Op") -> Optional[str]:
+    """:func:`_global_ptr_offset_error` for a built ``tile.global_ptr_offset``
+    op, after its operand and result counts: serialized IR reaches the verifier
+    and the lowerings without passing the builder."""
+    if len(op.operands) != 2 or len(op.results) != 1:
+        return "global_ptr_offset expects two operands and one result"
+    ptr, byte_off = op.operands
+    return _global_ptr_offset_error(ptr.type, byte_off.type, op.results[0].type)
+
+
+def _global_ptr_to_i64_error(
+    ptr_type: Type, result_type: Optional[Type] = None
+) -> Optional[str]:
+    """The error for a ``global_ptr_to_i64`` whose operand (and, once built,
+    result) have these types, or None when they are valid: a global pointer
+    and an i64 result. The builder, the verifier and every lowering use this
+    rule, and the C++ engine (``rocke_i_global_ptr_to_i64_error``) reports the
+    same texts.
+    """
+    if not isinstance(ptr_type, PtrType) or ptr_type.space != "global":
+        return f"global_ptr_to_i64 ptr must be a global pointer, got {ptr_type.name}"
+    if result_type is not None and result_type != I64:
+        return f"global_ptr_to_i64 result must be i64, got {result_type.name}"
+    return None
+
+
+def _global_ptr_to_i64_op_error(op: "Op") -> Optional[str]:
+    """:func:`_global_ptr_to_i64_error` for a built ``tile.global_ptr_to_i64``
+    op, after its operand and result counts: serialized IR reaches the verifier
+    and the lowerings without passing the builder."""
+    if len(op.operands) != 1 or len(op.results) != 1:
+        return "global_ptr_to_i64 expects one operand and one result"
+    return _global_ptr_to_i64_error(op.operands[0].type, op.results[0].type)
+
+
+def _trap_op_error(op: "Op") -> Optional[str]:
+    """The error for a built ``tile.trap`` op that is not bare, or None.
+
+    A trap takes no operands, defines no results and holds no regions; the
+    lowerings emit only the trap call, so a result would reach its uses
+    undefined. Serialized IR reaches the verifier and the lowerings without
+    passing the builder, so they all use this rule, and the C++ engine
+    (``rocke_i_trap_op_error``) reports the same text.
+    """
+    if op.operands or op.results or op.regions:
+        return "trap takes no operands, results or regions"
+    return None
+
+
+def gpu_check_word_symbol(kernel_name: str) -> str:
+    """The code-object symbol of ``kernel_name``'s GPU-check word.
+
+    A kernel that holds a ``gpu_checked_value`` defines this i32 global, zero
+    at load. A lane whose fact is false stores 1 to it and returns, so the
+    launch completes and the host reads the word to fail it (``rocke.runtime``).
+    Both lowerings emit it under this name, and the C++ engine
+    (``rocke_i_gpu_check_word_symbol``) spells it the same way.
+    """
+    return f"rocke_gpu_check_failed_{kernel_name}"
+
+
+# The op on a gpu_checked_value's failure path: a lane whose fact is false
+# stores to the kernel's GPU-check word and returns. The builder emits it, and
+# kernel_checks_on_gpu and the recipe launch plan look for it by this name.
+GPU_CHECK_FAILED_OP = "tile.gpu_check_failed"
+
+
+def kernel_checks_on_gpu(kernel: KernelDef) -> bool:
+    """Whether ``kernel`` holds a ``tile.gpu_check_failed`` op, so a false
+    ``gpu_checked_value`` fact stores to its GPU-check word.
+
+    This is the one test of whether a kernel checks a value on the GPU, and the
+    C++ engine's ``rocke_i_kernel_checks_on_gpu`` is its twin. It looks for the
+    failure op, not the range marker: optimization drops a marker whose result
+    nothing uses, while the failure path, which stores, stays.
+    """
+    return _region_checks_on_gpu(kernel.body.ops)
+
+
+def _region_checks_on_gpu(ops: list[Op]) -> bool:
+    return any(
+        op.name == GPU_CHECK_FAILED_OP
+        or any(_region_checks_on_gpu(region.ops) for region in op.regions)
+        for op in ops
+    )
+
+
+# Why a kernel holding a gpu_checked_value must not be launched from its code
+# object alone: nothing but rocke.runtime reads its GPU-check word, so a false
+# fact would go unseen. Every door that hands out a code object or a plan to
+# launch one refuses such a kernel with this text (ParameterContract's
+# code_object_refusal and the recipe launch plans), and the C++ engine's
+# recipe plan uses the same words (ROCKE_GPU_CHECK_UNREAD_REASON).
+GPU_CHECK_UNREAD_REASON = (
+    "only rocke's runtime reads this kernel's GPU-check word, so a false "
+    "gpu_checked_value fact would go unseen"
+)
+
+# Why a kernel whose parameters state facts must not be launched from its code
+# object alone or from a recipe launch plan: neither reads the facts, and only
+# KernelLauncher.from_artifact checks them. Every such door refuses the kernel
+# with this text (ParameterContract's code_object_refusal and the recipe launch
+# plans); the C++ engine's recipe plan uses the same words
+# (ROCKE_PARAM_FACTS_UNCHECKED_REASON).
+PARAM_FACTS_UNCHECKED_REASON = (
+    "parameters carry facts, which a launch from a code object or from a launch "
+    "plan does not check"
+)
+
+# What every door that refuses a kernel tells its caller to do instead
+# (ROCKE_LAUNCH_THROUGH_FROM_ARTIFACT in the C++ engine).
+LAUNCH_THROUGH_FROM_ARTIFACT = "launch it through KernelLauncher.from_artifact"
+
+
+def _gpu_check_failed_op_error(op: Op) -> str | None:
+    """The error for a built ``tile.gpu_check_failed`` op that is not bare, or
+    None (``rocke_i_gpu_check_failed_op_error`` in the C++ engine, same text).
+
+    The lowerings emit only the store to the kernel's check word and the end
+    of the wave, so an operand would be ignored and a result undefined.
+    """
+    if op.operands or op.results or op.regions:
+        return "gpu_check_failed takes no operands, results or regions"
+    return None
+
+
+def _ldexp_types_error(
+    value_type: Type, exponent_type: Type, result_type: Type
+) -> str | None:
+    """The error for ``math.ldexp`` on these types, or None: the op takes an
+    f32 value and an i32 exponent and gives an f32."""
+    if (
+        value_type.name != "f32"
+        or exponent_type.name != "i32"
+        or result_type.name != "f32"
+    ):
+        return (
+            f"ldexp takes an f32 value and an i32 exponent and gives an f32, got "
+            f"{value_type.name}, {exponent_type.name} -> {result_type.name}"
+        )
+    return None
+
+
+def _ldexp_op_error(op: Op) -> str | None:
+    """The error for a built ``math.ldexp`` op, or None.
+
+    Serialized IR reaches the verifier and the lowerings without passing the
+    builder, so they all use this rule, and the C++ engine
+    (``rocke_i_ldexp_op_error``) reports the same text.
+    """
+    if len(op.operands) != 2 or len(op.results) != 1 or op.regions:
+        return "ldexp takes two operands and gives one result"
+    value, exponent = op.operands
+    return _ldexp_types_error(value.type, exponent.type, op.results[0].type)
+
+
+# The two branches of an scf.if_else, in region order.
+_IF_ELSE_BRANCHES = ("then", "else")
+
+# The refusal for an scf.yield that is not directly in a region that takes
+# yields: an scf.for body or a branch of an scf.if_else with results. The
+# verifier and both lowerings report it, in both engines (the C++ engine's
+# ROCKE_ORPHAN_YIELD_ERROR has the same text).
+_ORPHAN_YIELD_ERROR = (
+    "scf.yield must be directly in an scf.for body or in a branch of an "
+    "scf.if_else with results"
+)
+
+# The refusal for an scf.for body with an scf.yield before its last op: the loop
+# takes its carried values only from the yield that ends its body. The C++
+# engine's rocke_i_scf_for_error reports the same text.
+_LOOP_EARLY_YIELD_ERROR = (
+    "scf.for body yields before its last op; a loop takes its values only from "
+    "the scf.yield that ends its body"
+)
+
+# The ops whose regions take the scf.yield ops directly in them: an scf.for
+# carries its body's yield into the next trip, and an scf.if_else applies its own
+# rule (_if_else_error) to its branches. Every other region, the kernel body
+# and an scf.if branch among them, passes a yield on to nothing.
+_YIELD_OWNING_OPS = ("scf.for", "scf.if_else")
+
+
+def _nested_orphan_yield(op: Op) -> Op | None:
+    """The first ``scf.yield`` in a region of ``op`` that takes no yields,
+    searched through every such region nested in it; None when there is none
+    or ``op`` owns its regions' yields (:data:`_YIELD_OWNING_OPS`).
+
+    The search stops at an owning op, whose own rule covers its regions.
+    """
+    if op.name in _YIELD_OWNING_OPS:
+        return None
+    for region in op.regions:
+        found = _orphan_yield(region.ops)
+        if found is not None:
+            return found
+    return None
+
+
+def _orphan_yield(ops: Sequence[Op]) -> Op | None:
+    """The first ``scf.yield`` among ``ops``, or in a region nested in them that
+    takes no yields (:func:`_nested_orphan_yield`); None when there is none.
+
+    Called on the ops of a region that takes no yields (the kernel body), it
+    tells whether the region holds an orphan yield, and returns the first; the
+    if/else rule calls it on a branch's ops.
+    """
+    for op in ops:
+        if op.name == "scf.yield":
+            return op
+        found = _nested_orphan_yield(op)
+        if found is not None:
+            return found
+    return None
+
+
+def _single_region_error(op: Op, region_role: str) -> str | None:
+    """The refusal for ``op`` when it does not hold exactly one region, its
+    ``region_role`` region (``"body"``, ``"then"``), or None when it does.
+
+    The rule and the lowerings of a one-region op read only that region, so a
+    second one would be dropped unchecked and a missing one cannot be read.
+    Serialized IR can hold any region count, so the verifier and every
+    lowering check this before they read the region, in both engines
+    (``single_region_error``).
+    """
+    if len(op.regions) != 1:
+        return f"{op.name}: expected 1 {region_role} region, got {len(op.regions)}"
+    return None
+
+
+def _scf_for_region_error(op: Op) -> str | None:
+    """The refusal for the ``scf.for`` ``op`` when it does not hold exactly one
+    region, its body, or None when it does (:func:`_single_region_error`).
+
+    The verifier checks this before it reads the body; :func:`_scf_for_error`
+    checks it first.
+    """
+    return _single_region_error(op, "body")
+
+
+def _scf_if_condition_error(op: Op) -> str | None:
+    """The refusal for the ``scf.if`` ``op`` when it does not have exactly one
+    condition operand, or None when it does (``rocke_i_scf_if_condition_error``
+    in the C++ engine, same text). The verifier reports it beside the region
+    rule; :func:`_scf_if_error` checks it first.
+    """
+    if len(op.operands) != 1:
+        return "scf.if expects exactly 1 condition operand"
+    return None
+
+
+def _scf_if_region_error(op: Op) -> str | None:
+    """The refusal for the ``scf.if`` ``op`` when it does not hold exactly one
+    region, its then region, or None when it does
+    (:func:`_single_region_error`; ``rocke_i_scf_if_region_error`` in the C++
+    engine). An ``scf.if`` has no else region (``scf.if_else`` has one).
+    """
+    return _single_region_error(op, "then")
+
+
+def _scf_if_error(op: Op) -> str | None:
+    """The refusal for the ``scf.if`` ``op``, or None when it has exactly one
+    condition (:func:`_scf_if_condition_error`) and one then region
+    (:func:`_scf_if_region_error`), checked in that order.
+
+    Serialized IR can hold any operand or region count, so every lowering of
+    ``scf.if`` checks this before it reads the condition or the region, in
+    both engines (``rocke_i_scf_if_error``).
+    """
+    return _scf_if_condition_error(op) or _scf_if_region_error(op)
+
+
+def _scf_for_carried_count_error(op: Op) -> str | None:
+    """The refusal for the ``scf.for`` ``op`` when its counts of carried values
+    disagree, or None when they agree.
+
+    The ``num_iter_args`` attr (0 when absent) gives the count, and only a
+    plain int can give it (a bool, a float or a string is refused, as the C++
+    engine refuses any attr but an int one); the init operands (the operands after
+    lower, upper and step), the ``iter_args`` metadata list (empty when absent)
+    and the results each hold one entry per carried value.
+    """
+    count = op.attrs.get("num_iter_args", 0)
+    if not is_plain_int(count):
+        return "scf.for num_iter_args must be an integer count of carried values"
+    metadata = op.attrs.get("iter_args", [])
+    if not isinstance(metadata, list):
+        return "scf.for iter_args metadata must be a list"
+    for what, actual in (
+        ("init operands", len(op.operands[3:])),
+        ("metadata entries", len(metadata)),
+        ("results", len(op.results)),
+    ):
+        if actual != count:
+            return f"scf.for declares {count} iter_args but has {actual} {what}"
+    return None
+
+
+def _untyped_value_message(
+    value_type: object, what: str, index: int, expected: str
+) -> str | None:
+    """The refusal for value ``index`` of ``what`` (``"scf.for result"``,
+    say) when its type ``value_type`` is not a :class:`Type`, or None when it
+    is.
+
+    The builders and the IR parser type every value, but a value built or
+    edited by hand can lack a type. The loop rule (:func:`_scf_for_error`) and
+    the if/else rule (:func:`_if_else_error`) check each value with it before
+    they read its type's name, and both report it as a ``TypeError`` (a missing
+    type is the wrong kind of object), as the if/else builder refuses a result
+    type; the operand rule (:func:`_operand_types_error`) checks each operand
+    with it too. The C++ engine (``rocke_i_untyped_value_message``) writes the
+    same text, spelling its missing type ``None``, with ``ROCKE_ERR_TYPE``.
+    """
+    if isinstance(value_type, Type):
+        return None
+    return f"{what} {index} failed - type={value_type!r}, expected {expected}"
+
+
+def _scf_for_metadata_entry_error(op: Op) -> ValueError | TypeError | None:
+    """The refusal for the ``scf.for`` ``op``, for its caller to raise, when an
+    ``iter_args`` metadata entry does not describe its carried value, or None
+    when every entry does.
+
+    The counts of carried values agree (:func:`_scf_for_carried_count_error`).
+    Entry ``i`` is a map whose ``name`` is a non-empty string and whose
+    ``type`` names the type of init operand ``i``; result ``i`` has that type
+    too. An entry with no type name gets the IR parser's refusal
+    (:func:`_untyped_loop_value_message`), so a loop gets one text whichever
+    of the two meets it first. An init operand or result with no type is a
+    ``TypeError`` (:func:`_untyped_value_message`), returned before its type is
+    read; every other refusal is a ``ValueError``.
+    """
+    for index, (entry, init, result) in enumerate(
+        zip(op.attrs.get("iter_args", []), op.operands[3:], op.results)
+    ):
+        if not isinstance(entry, dict):
+            return ValueError(f"scf.for iter_arg {index} metadata must be a map")
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            return ValueError(f"scf.for iter_arg {index} metadata has no name")
+        type_name = entry.get("type")
+        if not isinstance(type_name, str):
+            return ValueError(_untyped_loop_value_message(name))
+        error = _untyped_value_message(
+            init.type, "scf.for init operand", index, "an IR type"
+        )
+        if error is not None:
+            return TypeError(error)
+        if type_name != init.type.name:
+            return ValueError(
+                f"scf.for iter_arg {name} metadata type '{type_name}' "
+                f"does not match init type '{init.type.name}'"
+            )
+        error = _untyped_value_message(
+            result.type, "scf.for result", index, init.type.name
+        )
+        if error is not None:
+            return TypeError(error)
+        if result.type != init.type:
+            return ValueError(
+                f"scf.for result type '{result.type.name}' does not match "
+                f"iter_arg {name} type '{init.type.name}'"
+            )
+    return None
+
+
+def _scf_for_yield_error(op: Op) -> ValueError | TypeError | None:
+    """The refusal for the ``scf.yield`` ops directly in the body of the
+    ``scf.for`` ``op``, for its caller to raise, whose carried-value counts
+    agree (:func:`_scf_for_carried_count_error`), or None when they are sound.
+
+    The loop takes its carried values from the one ``scf.yield`` that ends its
+    body, so the body yields only at its end; it ends in a yield of one value
+    per init operand, of that operand's type, whenever the loop carries any. A
+    loop that carries none may end in an empty yield or in none. A yielded
+    value with no type is a ``TypeError`` (:func:`_untyped_value_message`),
+    returned before its type is read; every other refusal is a ``ValueError``.
+    The loop holds one body region (:func:`_scf_for_region_error`).
+    """
+    body_ops = op.regions[0].ops
+    carried = op.operands[3:]
+    count = len(carried)
+    if any(body_op.name == "scf.yield" for body_op in body_ops[:-1]):
+        return ValueError(_LOOP_EARLY_YIELD_ERROR)
+    if not body_ops or body_ops[-1].name != "scf.yield":
+        if not count:
+            return None
+        return ValueError(
+            f"scf.for carries {count} values, so its body must end in scf.yield "
+            f"of {count} values"
+        )
+    yielded = body_ops[-1].operands
+    if len(yielded) != count:
+        return ValueError(
+            f"scf.for carries {count} values, but its body yields {len(yielded)} values"
+        )
+    for index, (init, value) in enumerate(zip(carried, yielded)):
+        error = _untyped_value_message(
+            value.type, "scf.for body yield", index, init.type.name
+        )
+        if error is not None:
+            return TypeError(error)
+        if value.type != init.type:
+            return ValueError(
+                f"scf.for iter_arg {index} is {init.type.name}, but its body "
+                f"yields {value.type.name}"
+            )
+    return None
+
+
+def _scf_for_error(op: Op) -> ValueError | TypeError | None:
+    """The refusal for the ``scf.for`` ``op``, for its caller to raise, or None
+    when the loop is sound.
+
+    A loop holds exactly one region, its body
+    (:func:`_scf_for_region_error`); its counts of carried values agree
+    (:func:`_scf_for_carried_count_error`) and its ``iter_args`` metadata
+    describes them (:func:`_scf_for_metadata_entry_error`); it cannot carry a buffer
+    descriptor (:func:`_scf_for_carried_descriptor_error`); its body yields
+    once, at its end, the values it carries (:func:`_scf_for_yield_error`); and
+    it takes only the yields directly in its body, so its body nests none in a
+    region that takes no yields (an ``scf.if`` in the body, say;
+    :data:`_ORPHAN_YIELD_ERROR`). It accepts any operand count and refuses any
+    region count but one, as serialized IR reaches the verifier and the
+    lowerings without passing the builder. A value with no type is a
+    ``TypeError``, as in an if/else (:func:`_untyped_value_message`); every
+    other refusal is a ``ValueError``, so the sub-rules that cannot meet a
+    missing type return only its text. The verifier and every lowering of
+    ``scf.for`` use it, in both engines (``rocke_i_scf_for_error``, which
+    returns the matching status).
+    """
+    error = _scf_for_region_error(op)
+    if error is not None:
+        return ValueError(error)
+    error = _scf_for_carried_count_error(op)
+    if error is not None:
+        return ValueError(error)
+    refusal = _scf_for_metadata_entry_error(op)
+    if refusal is not None:
+        return refusal
+    error = _scf_for_carried_descriptor_error(op)
+    if error is not None:
+        return ValueError(error)
+    refusal = _scf_for_yield_error(op)
+    if refusal is not None:
+        return refusal
+    body = op.regions[0]
+    if any(_nested_orphan_yield(body_op) is not None for body_op in body.ops):
+        return ValueError(_ORPHAN_YIELD_ERROR)
+    return None
+
+
+def _refuse_malformed_control_flow(ops: Sequence[Op]) -> None:
+    """Apply the rule of every ``scf.for`` (:func:`_scf_for_error`), every
+    ``scf.if`` (:func:`_scf_if_error`) and every ``scf.if_else``
+    (:func:`_if_else_error`) among ``ops`` and nested in them.
+
+    A lowering calls it on a loop body it does not lower (an unrolled loop of
+    zero trips), so that body's malformed loop, scf.if or if/else is refused as
+    it is wherever the body is lowered; the C++ engine's
+    ``rocke_i_check_control_flow`` is its twin.
+    """
+    for op in ops:
+        if op.name == "scf.for":
+            refusal = _scf_for_error(op)
+            if refusal is not None:
+                raise refusal
+        elif op.name == "scf.if":
+            error = _scf_if_error(op)
+            if error is not None:
+                raise ValueError(error)
+        elif op.name == "scf.if_else":
+            refusal = _if_else_error(op)
+            if refusal is not None:
+                raise refusal
+        for region in op.regions:
+            _refuse_malformed_control_flow(region.ops)
+
+
+def _if_else_result_type_error(
+    index: int, result_type: object
+) -> TypeError | ValueError | None:
+    """The refusal, for its caller to raise, of an ``scf.if_else`` result
+    ``index`` of type ``result_type`` that an if/else cannot carry, or None.
+
+    A result needs a type (:func:`_untyped_value_message`, ``TypeError``);
+    this comes first, so no later rule reads a missing type. A packed-only type has
+    no value form (:func:`_packed_only_value_error`, ``TypeError``). An LDS
+    allocation is a name the lowerings resolve to its base, not a value:
+    neither the phi (LLVM) nor the variable (HIP) that holds a result can hold
+    one (``ValueError``). The packed-only rule comes before the LDS rule, so an
+    LDS tile of i4 gets its ``TypeError``. The builder and
+    :func:`_if_else_error` use this rule, and the C++ engine
+    (``rocke_i_check_if_else_result_type``) reports the same type and text.
+    """
+    error = _untyped_value_message(
+        result_type, "scf.if_else result", index, "an IR type"
+    ) or _packed_only_value_error("scf.if_else", result_type)
+    if error is not None:
+        return TypeError(error)
+    if isinstance(result_type, SmemType):
+        return ValueError(
+            f"scf.if_else result {index} is an LDS allocation, which an if/else "
+            "cannot carry; allocate before the if/else and yield an offset into "
+            "the allocation instead"
+        )
+    return None
+
+
+def _if_else_branch_yield_error(op: Op, branch: int) -> TypeError | ValueError | None:
+    """The refusal, for its caller to raise, of branch ``branch`` (0 then, 1
+    else) of the ``scf.if_else`` ``op``, whose condition and branch counts
+    :func:`_if_else_error` has checked, or None when it is sound.
+
+    Only the ``scf.yield`` that ends a branch of an if/else with results has
+    its values taken, so a branch holds no other ``scf.yield``, directly or in
+    a region nested in it that does not take yields (an ``scf.if``,
+    :func:`_orphan_yield`); a nested ``scf.for`` or ``scf.if_else`` owns the
+    yields in its regions. That closing ``scf.yield`` gives
+    one value per result, of the result's type, and never a buffer descriptor
+    (:func:`_is_buffer_descriptor`): neither the phi (LLVM) nor the variable
+    (HIP) that holds a result can hold the lowered descriptor. A yielded value
+    with no type (:func:`_untyped_value_message`) is a ``TypeError``, returned
+    before any rule reads its type; every other refusal is a ``ValueError``.
+    """
+    name = _IF_ELSE_BRANCHES[branch]
+    count = len(op.results)
+    region = op.regions[branch]
+    if not count:
+        if _orphan_yield(region.ops) is not None:
+            return ValueError(
+                f"scf.if_else has no results, so its {name} branch cannot "
+                "contain scf.yield"
+            )
+        return None
+    if not region.ops or region.ops[-1].name != "scf.yield":
+        return ValueError(
+            f"scf.if_else has {count} results, so its {name} branch must end in "
+            f"scf.yield of {count} values"
+        )
+    if _orphan_yield(region.ops[:-1]) is not None:
+        return ValueError(
+            f"scf.if_else has {count} results, so its {name} branch must yield "
+            "only at its end"
+        )
+    yld = region.ops[-1]
+    if len(yld.operands) != count:
+        return ValueError(
+            f"scf.if_else has {count} results, but its {name} branch yields "
+            f"{len(yld.operands)} values"
+        )
+    for index, (result, value) in enumerate(zip(op.results, yld.operands)):
+        if _is_buffer_descriptor(value):
+            return ValueError(
+                f"scf.if_else result {index}: its {name} branch yields a buffer "
+                "descriptor, which an if/else cannot carry; yield the values the "
+                "descriptor is built from and build it after the if/else"
+            )
+        error = _untyped_value_message(
+            value.type, f"scf.if_else {name} branch yield", index, result.type.name
+        )
+        if error is not None:
+            return TypeError(error)
+        if value.type != result.type:
+            return ValueError(
+                f"scf.if_else result {index} is {result.type.name}, but its {name} "
+                f"branch yields {value.type.name}"
+            )
+    return None
+
+
+def _if_else_error(op: Op) -> TypeError | ValueError | None:
+    """The refusal, for its caller to raise, of the ``scf.if_else`` ``op``, or
+    None when it is sound.
+
+    Every ``scf.if_else`` has one condition and two branches, and each result
+    is a type an if/else can carry (:func:`_if_else_result_type_error`); each
+    branch then follows :func:`_if_else_branch_yield_error`. The builder, the
+    verifier and every lowering refuse anything else with these types and
+    texts, in both engines (``rocke_i_if_else_yields``). The counts are checked
+    first, as serialized IR reaches the verifier and the lowerings without
+    passing the builder.
+    """
+    if len(op.operands) != 1 or len(op.regions) != 2:
+        return ValueError(
+            f"scf.if_else: expected 1 condition / 2 branches, got "
+            f"{len(op.operands)} / {len(op.regions)}"
+        )
+    for index, result in enumerate(op.results):
+        refusal = _if_else_result_type_error(index, result.type)
+        if refusal is not None:
+            return refusal
+    for branch in range(len(_IF_ELSE_BRANCHES)):
+        refusal = _if_else_branch_yield_error(op, branch)
+        if refusal is not None:
+            return refusal
+    return None
+
+
+def _if_else_yields(op: Op) -> tuple[Op | None, Op | None]:
+    """The ``scf.yield`` that ends the then and the else branch of the
+    ``scf.if_else`` ``op``; both None when ``op`` has no results. Raises the
+    refusal of :func:`_if_else_error` first, so the lowerings read only a
+    sound if/else."""
+    refusal = _if_else_error(op)
+    if refusal is not None:
+        raise refusal
+    if not op.results:
+        return None, None
+    return op.regions[0].ops[-1], op.regions[1].ops[-1]
+
+
 # ----------------------------- Values / Ops ------------------------------
 
 
@@ -761,6 +2647,10 @@ class Value:
     name: str
     type: Type
     op: Optional["Op"] = None
+    # The declaration of a kernel parameter's Value (``IRBuilder.param``,
+    # ``ir_serialize.parse``); ``None`` for every other Value. Its facts are read
+    # through ``rocke.core.facts.stated_facts_of``.
+    param: Param | None = field(default=None, compare=False, repr=False)
 
     def __repr__(self) -> str:
         return self.name
@@ -776,10 +2666,10 @@ class Value:
 @dataclass
 class Op:
     name: str
-    operands: List[Value] = field(default_factory=list)
-    results: List[Value] = field(default_factory=list)
-    attrs: Dict[str, Any] = field(default_factory=dict)
-    regions: List["Region"] = field(default_factory=list)
+    operands: list[Value] = field(default_factory=list)
+    results: list[Value] = field(default_factory=list)
+    attrs: dict[str, Any] = field(default_factory=dict)
+    regions: list["Region"] = field(default_factory=list)
     loc: Optional[str] = None
 
     @property
@@ -798,22 +2688,26 @@ class Op:
 @dataclass
 class Region:
     label: str
-    ops: List[Op] = field(default_factory=list)
+    ops: list[Op] = field(default_factory=list)
 
 
 @dataclass
 class Param:
     name: str
     type: Type
-    attrs: Dict[str, Any] = field(default_factory=dict)
+    attrs: dict[str, Any] = field(default_factory=dict)
+    # The kernel's parameters declared before this one, the only ones a
+    # relation in ``attrs`` may name. Set wherever a Param is declared
+    # (``IRBuilder.param``, ``ir_serialize.parse``).
+    declared_before: tuple[Param, ...] = field(default=(), compare=False, repr=False)
 
 
 @dataclass
 class KernelDef:
     name: str
-    params: List[Param]
+    params: list[Param]
     body: Region
-    attrs: Dict[str, Any] = field(default_factory=dict)
+    attrs: dict[str, Any] = field(default_factory=dict)
 
     @property
     def max_workgroup_size(self) -> int:
@@ -821,11 +2715,19 @@ class KernelDef:
         gets baked into the AMDGPU kernel attributes
         (`amdgpu-flat-work-group-size="64,N"`); launching with more
         than N threads/block triggers a HIP `unspecified launch
-        failure`. Defaults to 256 for legacy kernels."""
+        failure`.
+
+        A kernel states its block size in one of two attrs, never both (the
+        verifier refuses both): ``workgroup_size`` is the exact block size the
+        kernel must be launched with, and ``max_workgroup_size`` an upper bound
+        it may be launched below. Either one is the bound returned here, so the
+        two lower to the same bytes. Defaults to 256 for legacy kernels."""
+        if "workgroup_size" in self.attrs:
+            return int(self.attrs["workgroup_size"])
         return int(self.attrs.get("max_workgroup_size", 256))
 
     @property
-    def cluster_dims(self) -> Optional[Tuple[int, int, int]]:
+    def cluster_dims(self) -> Optional[tuple[int, int, int]]:
         """The gfx1250 workgroup-cluster shape ``(x, y, z)`` the kernel must be
         launched with, or ``None`` for a kernel without one."""
         value = self.attrs.get("cluster_dims")
@@ -863,9 +2765,9 @@ _STDLIB_DIR = os.path.dirname(os.path.abspath(os.__file__))
 # only there so a pathological recursion cannot produce unbounded metadata.
 _MAX_LOC_FRAMES = 16
 
-_ABSPATH: Dict[str, str] = {}
-_FRAME_ROLE: Dict[str, str] = {}  # abs path -> "core" | "runner" | "user"
-_CODE_POSITIONS: Dict[Any, List[Any]] = {}
+_ABSPATH: dict[str, str] = {}
+_FRAME_ROLE: dict[str, str] = {}  # abs path -> "core" | "runner" | "user"
+_CODE_POSITIONS: dict[Any, list[Any]] = {}
 
 # Frames are joined innermost-first; each is "<abs path>:<line>:<column>:<func>".
 # Packing the whole chain into the existing ``Op.loc`` string keeps the IR schema
@@ -887,7 +2789,7 @@ def join_loc(frame_texts: Sequence[str]) -> str:
     )
 
 
-def split_loc(loc: str) -> List[str]:
+def split_loc(loc: str) -> list[str]:
     """Split an ``Op.loc`` on unescaped ``;`` and unescape each frame.
 
     A loc written without escaping (no ``;`` in any path) is unchanged, so
@@ -896,8 +2798,8 @@ def split_loc(loc: str) -> List[str]:
     kept as a literal.
     """
 
-    parts: List[str] = []
-    buf: List[str] = []
+    parts: list[str] = []
+    buf: list[str] = []
     i = 0
     n = len(loc)
     while i < n:
@@ -1014,7 +2916,7 @@ def current_source_loc() -> Optional[str]:
     locations a trace viewer can resolve later.
     """
 
-    frames: List[str] = []
+    frames: list[str] = []
     frame = sys._getframe()
     while frame is not None and len(frames) < _MAX_LOC_FRAMES:
         filename = frame.f_code.co_filename
@@ -1028,6 +2930,213 @@ def current_source_loc() -> Optional[str]:
             )
         frame = frame.f_back
     return join_loc(frames) if frames else None
+
+
+# ----------------------------- GPU checks ---------------------------------
+#
+# ``IRBuilder.gpu_checked_value``'s rules and messages. ``cpp/core/ir/gpu_check.cpp``
+# gives the same texts.
+
+
+def _declaration_text(param: Param) -> str:
+    """``param``'s declaration as the author writes it:
+    ``b.param("M", I32, ge=1, le=1048576)``."""
+    facts = "".join(
+        f", {word}={bound_text(param.attrs[word])}"
+        for word in FACT_WORDS
+        if word in param.attrs
+    )
+    return f'b.param("{param.name}", {param.type.name.upper()}{facts})'
+
+
+def _gpu_check_form(
+    value: Any, stated: dict[str, Any], multiple_of: Any
+) -> tuple[int | None, int | None]:
+    """Refuse a ``gpu_checked_value`` call that states no checkable fact.
+
+    Returns the inclusive ``(lower, upper)`` the int bounds give, ``None`` for
+    a side with no int bound.
+    """
+    if not isinstance(value, Value):
+        raise TypeError(f"gpu_checked_value: value is an IR Value, got {value!r}")
+    t = value.type
+    if t not in (I32, I64):
+        raise ValueError(
+            f"gpu_checked_value: the value is {t.name} -- a GPU check takes an i32 "
+            "or i64 value"
+        )
+    if not stated and multiple_of is None:
+        raise ValueError(
+            "gpu_checked_value: state at least one fact: ge, gt, le, lt or multiple_of"
+        )
+    refusals = two_bounds_refusals(stated)
+    if refusals:
+        raise ValueError(f"gpu_checked_value: {refusals[0]}")
+    tmin, tmax = int_type_limits(t.name)
+    if multiple_of is not None:
+        if not is_plain_int(multiple_of):
+            raise TypeError(
+                f"gpu_checked_value: multiple_of is an int, got {multiple_of!r}"
+            )
+        if multiple_of < 1:
+            raise ValueError(
+                f"gpu_checked_value: multiple_of must be >= 1, got {multiple_of}"
+            )
+        if multiple_of > tmax:
+            raise ValueError(
+                f"gpu_checked_value: multiple_of={multiple_of} is outside the range of {t.name}"
+            )
+    for word, bound in stated.items():
+        if isinstance(bound, IntExpr):
+            text = bound.text(
+                lambda leaf: value_text(leaf) if isinstance(leaf, Value) else repr(leaf)
+            )
+            raise ValueError(
+                f"gpu_checked_value: {word}={text} is a host expression -- on the GPU a "
+                "bound is an int or one Value; compute it with b.add / b.mul, where the "
+                "instruction can be seen"
+            )
+        if isinstance(bound, Value):
+            shown = value_text(bound)
+            if bound.type != t:
+                raise ValueError(
+                    f"gpu_checked_value: {word}={shown} is {bound.type.name} and the "
+                    f"value is {t.name} -- a bound has the value's type"
+                )
+            if not has_stated_facts(bound):
+                raise ValueError(
+                    f"gpu_checked_value: {word}={shown} has no stated facts -- a Value "
+                    "bound is a kernel parameter whose declaration states facts, or a "
+                    "Value gpu_checked_value returned"
+                )
+        elif is_plain_int(bound):
+            if not tmin <= bound <= tmax:
+                raise ValueError(
+                    f"gpu_checked_value: {word}={bound} is outside the range of {t.name}"
+                )
+        else:
+            raise TypeError(
+                f"gpu_checked_value: {word} is an int or a Value, got {bound!r}"
+            )
+    lower = upper = None
+    if is_plain_int(stated.get("ge")):
+        lower = stated["ge"]
+    elif is_plain_int(stated.get("gt")):
+        lower = stated["gt"] + 1
+    if is_plain_int(stated.get("le")):
+        upper = stated["le"]
+    elif is_plain_int(stated.get("lt")):
+        upper = stated["lt"] - 1
+    least = tmin if lower is None else lower
+    most = tmax if upper is None else upper
+    if least > most:
+        ints = [
+            f"{word}={bound}" for word, bound in stated.items() if is_plain_int(bound)
+        ]
+        verb = "leave" if len(ints) > 1 else "leaves"
+        raise ValueError(
+            f"gpu_checked_value: {' and '.join(ints)} {verb} no {t.name} value"
+        )
+    return lower, upper
+
+
+def _stated_call_text(stated: dict[str, Any], multiple_of: int | None) -> str:
+    """The words of a ``gpu_checked_value`` call, as ``le=4096, multiple_of=8``."""
+    words = [
+        f"{word}={value_text(bound) if isinstance(bound, Value) else bound}"
+        for word, bound in stated.items()
+    ]
+    if multiple_of is not None:
+        words.append(f"multiple_of={multiple_of}")
+    return ", ".join(words)
+
+
+def _gpu_check_host_visible_text(
+    value: Value,
+    sources: Sources,
+    stated: dict[str, Any],
+    multiple_of: int | None,
+    upper: int | None,
+) -> str:
+    """Why the host already checks ``value``, and where its facts belong."""
+    text = value_text(value)
+    if value.param is not None:
+        name = value.param.name
+        count = len(stated) + (multiple_of is not None)
+        fact = "facts" if count > 1 else "fact"
+        return (
+            f"gpu_checked_value: {name} is a kernel parameter. The host checks every "
+            "fact of a kernel parameter before each launch through "
+            "KernelLauncher.from_artifact and refuses the launch if one fails, so a GPU "
+            "check here would only repeat that check.\n"
+            f"Fix: state the {fact} where {name} is declared:\n"
+            f'    b.param("{name}", {value.type.name.upper()}, '
+            f"{_stated_call_text(stated, multiple_of)})\n"
+            f"{name} is declared today as: {_declaration_text(value.param)}"
+        )
+    if sources.thread_ids:
+        if (
+            value.op is not None
+            and value.op.name == THREAD_ID_OP
+            and value.op.attrs.get("axis") == "x"
+            and upper is not None
+        ):
+            return (
+                f"gpu_checked_value: {text} is bounded by the kernel's workgroup size, "
+                "which the host checks before each launch through "
+                "KernelLauncher.from_artifact.\n"
+                f'Fix: b.kernel.attrs["workgroup_size"] = {upper + 1}'
+            )
+        names = ", ".join(p.param.name for p in sources.params)
+        params = f" and kernel parameters ({names})" if names else ""
+        declarations = (
+            ", and the parameters' facts on their declarations" if names else ""
+        )
+        return (
+            f"gpu_checked_value: {text} is computed only from thread ids{params}, which "
+            "the host bounds before each launch through KernelLauncher.from_artifact.\n"
+            'Fix: state the workgroup size, b.kernel.attrs["workgroup_size"] = '
+            f"<threads per workgroup>{declarations}; the IR range walk derives the "
+            f"facts of {text} from them."
+        )
+    if not sources.params:
+        return (
+            f"gpu_checked_value: {text} is computed only from constants, so it is "
+            "known when the kernel is built -- there is nothing to check on the GPU"
+        )
+    names = ", ".join(p.param.name for p in sources.params)
+    declarations = ", ".join(
+        f'b.param("{p.param.name}", {p.type.name.upper()}, ...)' for p in sources.params
+    )
+    if len(sources.params) == 1:
+        fix = f"state the bound on the parameter: {declarations}"
+        source = "it"
+    else:
+        fix = f"state the bounds on the parameters: {declarations}"
+        source = "them"
+    return (
+        f"gpu_checked_value: {text} is computed only from kernel parameters ({names}), "
+        "which the host checks before each launch through KernelLauncher.from_artifact. "
+        f"Fix: {fix}. The IR range walk "
+        f"derives the facts of {text} from {source}."
+    )
+
+
+def _gpu_check_unchecked_text(op: Op, operand: Value) -> str:
+    """Why arithmetic on an unchecked loaded value comes too late to check."""
+    shown = value_text(operand)
+    origin = (
+        "is loaded from memory"
+        if loaded_directly(operand)
+        else "is computed from a value loaded from memory"
+    )
+    arithmetic = ARITHMETIC[op.name]
+    short = op.name.split(".", 1)[1]
+    return (
+        f"gpu_checked_value: {shown} {origin} and unchecked, and {short} uses it before "
+        f"this check ({arithmetic.hazard}). Fix: check {shown} with gpu_checked_value "
+        f"first, then {arithmetic.verb} the Values gpu_checked_value returned."
+    )
 
 
 # ----------------------------- Builder -----------------------------------
@@ -1046,9 +3155,9 @@ class IRBuilder:
         # emission of every other kernel.
         self.fence_barriers: Optional[str] = None
         self._counter = 0
-        self._region_stack: List[Region] = []
-        self._params: List[Param] = []
-        self._param_values: Dict[str, Value] = {}
+        self._region_stack: list[Region] = []
+        self._params: list[Param] = []
+        self._param_values: dict[str, Value] = {}
         self.kernel = KernelDef(
             name=kernel_name,
             params=self._params,
@@ -1067,8 +3176,11 @@ class IRBuilder:
     # ----- naming -----
 
     def _fresh(self, prefix: str = "v") -> str:
+        """A new value name, ``%<prefix>_<n>`` (the "Value names" note above
+        says why the ``_`` is always there)."""
+        _refuse_value_name_hint(prefix)
         self._counter += 1
-        return f"%{prefix}{self._counter}"
+        return f"%{prefix}_{self._counter}"
 
     # ----- region management -----
 
@@ -1088,32 +3200,144 @@ class IRBuilder:
 
     # ----- params -----
 
-    def param(self, name: str, t: Type, **attrs: Any) -> Value:
-        """Declare a kernel parameter.
+    def param(
+        self,
+        name: str,
+        t: Type,
+        *,
+        ge: Any = None,
+        gt: Any = None,
+        le: Any = None,
+        lt: Any = None,
+        eq: Any = None,
+        multiple_of: int | None = None,
+        noalias: bool | None = None,
+        readonly: bool | None = None,
+        writeonly: bool | None = None,
+        nocapture: bool | None = None,
+        nonnull: bool | None = None,
+        align: int | None = None,
+        dereferenceable: int | None = None,
+        addr_space: str | None = None,
+    ) -> Value:
+        """Declare a kernel parameter, with the facts the GPU trusts.
 
-        Standard ``attrs`` recognised by the lowering:
+        Facts on an integer parameter (each optional). The GPU trusts them; a
+        launcher built by ``KernelLauncher.from_artifact`` checks them on the
+        host before each launch. No other launch path checks them: a
+        ``KernelLauncher`` built from code-object bytes and
+        ``launch_torch_kernel`` launch unchecked, and ``write_artifact``,
+        hkp_pack and the recipe launch plans refuse such a kernel.
 
-        * ``noalias`` (bool) — emit ``noalias`` on the LLVM kernel arg.
-        * ``readonly`` (bool) — emit ``readonly``.
-        * ``writeonly`` (bool) — emit ``writeonly``.
-        * ``align`` (int) — emit ``align N``.
-        * ``addr_space`` (str) — for ``PtrType`` params, override the
-          pointee address space:
+        * ``ge`` / ``gt`` -- value >= / > bound (at most one of the two).
+        * ``le`` / ``lt`` -- value <= / < bound (at most one of the two).
+        * ``eq`` -- value == bound, a baked length; excludes every other word.
+        * ``multiple_of`` -- value % n == 0, an int n >= 1.
 
-          * ``"global"`` (default) → ``ptr addrspace(1)``
-          * ``"constant"`` → ``ptr addrspace(4)`` (kernel-arg
-            constant memory; AMDGPU backend uses scalar
-            ``s_load_dwordxN`` instead of per-lane VMEM loads).
-            Used by descriptor tables (P17): grouped-GEMM
-            ``gemm_descs_const``, per-expert pointer arrays, etc.
+        A bound is an int, a parameter of this kernel declared earlier (its
+        Value), or ``sum_of`` / ``product_of`` / ``quotient_of`` /
+        ``difference_of`` (``rocke.core.intexpr``) over those. A relation sits
+        on the parameter declared last among its terms, so the declaration
+        order (the kernel's argument order) is never changed:
+        ``ldc = b.param("ldc", I32, ge=N)``. ``quotient_of`` needs its
+        divisor's stated lower bound to be at least 1 and its dividend's at
+        least 0. A side with no word has the type's limit; there is no hidden
+        default.
+
+        LLVM argument attributes on a pointer parameter, emitted by the
+        lowering and never checked, except ``align``, which the host also
+        checks:
+
+        * ``noalias``, ``readonly``, ``writeonly``, ``nonnull`` (bool);
+          ``nocapture`` (bool, emitted unless False).
+        * ``align`` (a power of two) -- ``align N``.
+        * ``dereferenceable`` (bytes) -- ``dereferenceable(N)``.
+        * ``addr_space`` (str) -- override the pointee address space:
+          ``"global"`` (default) -> ``ptr addrspace(1)``; ``"constant"`` ->
+          ``ptr addrspace(4)`` (kernel-arg constant memory; the AMDGPU backend
+          uses scalar ``s_load_dwordxN`` instead of per-lane VMEM loads), used
+          by descriptor tables: grouped-GEMM ``gemm_descs_const``, per-expert
+          pointer arrays, etc.
+
+        A misspelled word is a ``TypeError``; a fact the declaration cannot
+        state (a word on the wrong type, two lower bounds, a bound computed in
+        the kernel) is a ``ValueError``.
         """
+        _refuse_declared_name("kernel parameter", name)
         if name in self._param_values:
             raise ValueError(f"duplicate kernel parameter {name!r}")
         _refuse_packed_only_value("param", t)
-        v = Value(name=f"%{name}", type=t)
+        attrs: dict[str, Any] = {}
+        for word, bound in (("ge", ge), ("gt", gt), ("le", le), ("lt", lt), ("eq", eq)):
+            if bound is not None:
+                attrs[word] = self._stored_bound(name, word, bound)
+        if multiple_of is not None:
+            attrs["multiple_of"] = stored_int(name, "multiple_of", multiple_of)
+        for key, value in (
+            ("noalias", noalias),
+            ("readonly", readonly),
+            ("writeonly", writeonly),
+            ("nocapture", nocapture),
+            ("nonnull", nonnull),
+        ):
+            if value is not None:
+                attrs[key] = value
+        if align is not None:
+            attrs["align"] = stored_int(name, "align", align)
+        if dereferenceable is not None:
+            attrs["dereferenceable"] = stored_int(
+                name, "dereferenceable", dereferenceable
+            )
+        if addr_space is not None:
+            attrs["addr_space"] = addr_space
+        declared = Param(
+            name=name, type=t, attrs=attrs, declared_before=tuple(self._params)
+        )
+        errors = param_fact_errors([*self._params, declared], len(self._params))
+        if errors:
+            raise ValueError(errors[0])
+        v = Value(name=f"%{name}", type=t, param=declared)
         self._param_values[name] = v
-        self._params.append(Param(name=name, type=t, attrs=dict(attrs)))
+        self._params.append(declared)
         return v
+
+    def _stored_bound(self, name: str, word: str, bound: Any) -> Any:
+        """``bound`` in its stored form: an int, or a relation's canonical JSON."""
+        if isinstance(bound, (Value, IntExpr)):
+            subject = (
+                bound.text(lambda leaf: getattr(leaf, "name", repr(leaf)).lstrip("%"))
+                if isinstance(bound, IntExpr)
+                else f"{word}={bound.name.lstrip('%')}"
+            )
+            return relation_json(
+                bound.tree(lambda leaf: self._leaf_name(name, subject, leaf))
+                if isinstance(bound, IntExpr)
+                else {"param": self._leaf_name(name, subject, bound)}
+            )
+        return stored_int(name, word, bound, relations=True)
+
+    def _leaf_name(self, name: str, subject: str, leaf: Any) -> str:
+        """The parameter name a bound's leaf stands for; refuses any leaf the
+        host cannot evaluate."""
+        if not isinstance(leaf, Value):
+            raise TypeError(
+                f"param {name}: {subject} has the term {leaf!r} -- a term is an int, "
+                "a parameter of this kernel, or a nested sum_of / product_of / "
+                "quotient_of / difference_of"
+            )
+        shown = leaf.name.lstrip("%")
+        if leaf.param is None:
+            raise ValueError(
+                f"param {name}: {subject} uses {shown}, which is computed in the "
+                "kernel -- the host can only evaluate kernel parameters and ints"
+            )
+        if not any(leaf.param is p for p in self._params):
+            raise ValueError(
+                f"param {name}: {subject} uses {shown}, which is a parameter of "
+                "another kernel -- the host can only evaluate this kernel's "
+                "parameters and ints"
+            )
+        return leaf.param.name
 
     def get_param(self, name: str) -> Value:
         return self._param_values[name]
@@ -1150,12 +3374,48 @@ class IRBuilder:
 
     # ----- generic op builder -----
 
+    def _binary_op(
+        self,
+        op_name: str,
+        lhs: Value,
+        rhs: Value,
+        result_name_hint: str,
+        attrs: dict[str, Any] | None = None,
+    ) -> Value:
+        """The result, of their type, of one ``op_name`` (one of
+        :data:`_SAME_TYPE_BINARY_OPS`) of ``lhs`` and ``rhs``.
+
+        Raises ``ValueError`` for an ``arith.add`` whose ``wrap`` in
+        ``attrs`` its first operand's type cannot take
+        (:func:`_int_add_wrap_error`), as a compare's pred is checked before
+        its operands; then ``TypeError`` for a bitwise op or shift
+        (:data:`_INTEGER_ELEMENT_OPS`) whose operands are not integers or
+        ``i1`` (:func:`_integer_element_error`), and for operands of different
+        types (:func:`_operand_types_error`), checked in that order. The C++
+        engine's ``rocke_i_binop`` is its twin (``rocke_b_add_nuw`` applies the
+        ``wrap`` rule itself).
+        """
+        if op_name == "arith.add" and attrs:
+            wrap_error = _int_add_wrap_error(attrs, lhs.type.name)
+            if wrap_error:
+                raise ValueError(wrap_error)
+        if op_name in _INTEGER_ELEMENT_OPS:
+            _refuse_non_integer(op_name, lhs.type)
+        _refuse_operand_types(op_name, (lhs, rhs))
+        return self._op(
+            op_name,
+            [lhs, rhs],
+            [lhs.type],
+            attrs=attrs,
+            result_name_hint=result_name_hint,
+        ).result
+
     def _op(
         self,
         name: str,
         operands: Sequence[Value] = (),
         result_types: Sequence[Type] = (),
-        attrs: Optional[Dict[str, Any]] = None,
+        attrs: Optional[dict[str, Any]] = None,
         regions: Optional[Sequence[Region]] = None,
         result_name_hint: str = "v",
         loc: Optional[str] = None,
@@ -1215,7 +3475,7 @@ class IRBuilder:
         return op.result
 
     def add(self, a: Value, b: Value) -> Value:
-        return self._op("arith.add", [a, b], [a.type], result_name_hint="add").result
+        return self._binary_op("arith.add", a, b, "add")
 
     def add_nuw(self, a: Value, b: Value) -> Value:
         """Integer ``a + b`` that the caller knows does not wrap as unsigned.
@@ -1223,36 +3483,35 @@ class IRBuilder:
         Lowers to ``add nuw`` (plain :meth:`add` is ``add nsw``). Use it for a
         sum of non-negative values that may pass the signed maximum but never
         the unsigned one, where ``nsw`` would make LLVM treat the result as
-        poison. Operands are two i32 or two i64 values.
+        poison. Operands are two i32 or two i64 values: the ``nuw`` rule
+        refuses any other width (``ValueError``), then the operand rule two
+        types (``TypeError``), as for :meth:`cmp_ult`.
         """
-        _check_unsigned_int_operands("add_nuw", a, b)
-        return self._op(
-            "arith.add", [a, b], [a.type], attrs={"wrap": "nuw"}, result_name_hint="add"
-        ).result
+        return self._binary_op("arith.add", a, b, "add", attrs={"wrap": "nuw"})
 
     def sub(self, a: Value, b: Value) -> Value:
-        return self._op("arith.sub", [a, b], [a.type], result_name_hint="sub").result
+        return self._binary_op("arith.sub", a, b, "sub")
 
     def mul(self, a: Value, b: Value) -> Value:
-        return self._op("arith.mul", [a, b], [a.type], result_name_hint="mul").result
+        return self._binary_op("arith.mul", a, b, "mul")
 
     def div(self, a: Value, b: Value) -> Value:
-        return self._op("arith.div", [a, b], [a.type], result_name_hint="div").result
+        return self._binary_op("arith.div", a, b, "div")
 
     def mod(self, a: Value, b: Value) -> Value:
-        return self._op("arith.mod", [a, b], [a.type], result_name_hint="mod").result
+        return self._binary_op("arith.mod", a, b, "mod")
 
     def fadd(self, a: Value, b: Value) -> Value:
-        return self._op("arith.fadd", [a, b], [a.type], result_name_hint="fadd").result
+        return self._binary_op("arith.fadd", a, b, "fadd")
 
     def fsub(self, a: Value, b: Value) -> Value:
-        return self._op("arith.fsub", [a, b], [a.type], result_name_hint="fsub").result
+        return self._binary_op("arith.fsub", a, b, "fsub")
 
     def fmul(self, a: Value, b: Value) -> Value:
-        return self._op("arith.fmul", [a, b], [a.type], result_name_hint="fmul").result
+        return self._binary_op("arith.fmul", a, b, "fmul")
 
     def fdiv(self, a: Value, b: Value) -> Value:
-        return self._op("arith.fdiv", [a, b], [a.type], result_name_hint="fdiv").result
+        return self._binary_op("arith.fdiv", a, b, "fdiv")
 
     def fneg(self, a: Value) -> Value:
         return self._op("arith.fneg", [a], [a.type], result_name_hint="fneg").result
@@ -1346,65 +3605,67 @@ class IRBuilder:
         ).result
 
     def cmp_lt(self, a: Value, b: Value) -> Value:
-        return self._op(
-            "arith.cmp", [a, b], [I1], attrs={"pred": "lt"}, result_name_hint="lt"
-        ).result
+        return self._int_cmp("lt", a, b)
 
     def cmp_le(self, a: Value, b: Value) -> Value:
-        return self._op(
-            "arith.cmp", [a, b], [I1], attrs={"pred": "le"}, result_name_hint="le"
-        ).result
+        return self._int_cmp("le", a, b)
 
     def cmp_gt(self, a: Value, b: Value) -> Value:
-        return self._op(
-            "arith.cmp", [a, b], [I1], attrs={"pred": "gt"}, result_name_hint="gt"
-        ).result
+        return self._int_cmp("gt", a, b)
 
     def cmp_ge(self, a: Value, b: Value) -> Value:
-        return self._op(
-            "arith.cmp", [a, b], [I1], attrs={"pred": "ge"}, result_name_hint="ge"
-        ).result
+        return self._int_cmp("ge", a, b)
 
     def cmp_eq(self, a: Value, b: Value) -> Value:
-        return self._op(
-            "arith.cmp", [a, b], [I1], attrs={"pred": "eq"}, result_name_hint="eq"
-        ).result
+        return self._int_cmp("eq", a, b)
 
     def cmp_ne(self, a: Value, b: Value) -> Value:
-        return self._op(
-            "arith.cmp", [a, b], [I1], attrs={"pred": "ne"}, result_name_hint="ne"
-        ).result
+        return self._int_cmp("ne", a, b)
 
     def cmp_ult(self, a: Value, b: Value) -> Value:
         """Unsigned ``a < b`` (``icmp ult``): both operands read as unsigned.
 
         A negative value reads as a large unsigned one, so ``cmp_ult(x, n)``
         with ``n >= 0`` is ``0 <= x < n`` in one compare. Operands are two
-        i32 or two i64 values.
+        i32 or two i64 values: the ``ult`` rule refuses any other width
+        (``ValueError``) and the operand rule two types (``TypeError``).
         """
-        _check_unsigned_int_operands("cmp_ult", a, b)
+        return self._int_cmp("ult", a, b)
+
+    def _int_cmp(self, pred: str, a: Value, b: Value) -> Value:
+        """An ``arith.cmp`` of ``a`` and ``b`` by ``pred``; refuses what
+        ``_int_cmp_error`` refuses (operands of different types, or a float
+        operand, say: TypeError)."""
+        attrs = {"pred": pred}
+        refusal = _int_cmp_error(attrs, a.type, b.type)
+        if refusal:
+            raise refusal
         return self._op(
-            "arith.cmp", [a, b], [I1], attrs={"pred": "ult"}, result_name_hint="ult"
+            "arith.cmp", [a, b], [I1], attrs=attrs, result_name_hint=pred
         ).result
 
     def _assume_range(
         self,
         v: Value,
         *,
-        lo: Optional[int] = None,
-        hi: Optional[int] = None,
-        hi_value: Optional[Value] = None,
-        hi_plus: int = 0,
+        ge: int | Value | None = None,
+        ge_plus: int = 0,
+        lt: int | Value | None = None,
+        lt_plus: int = 0,
         multiple_of: int = 1,
         residue: int = 0,
+        by: str | None = None,
     ) -> Value:
         """Return ``v`` unchanged, marked with facts its caller has checked.
 
-        The marker records ``lo <= v``, ``v < hi`` (an int ``hi``, or
-        ``hi_value + hi_plus`` for an end only known at run time) and
-        ``v == residue (mod multiple_of)``. It emits no instruction: both
-        lowerings print ``v`` wherever the result is used. Its one reader is
-        the tiling layer's IR range walk, which trusts every marker.
+        The marker records ``ge <= v`` and ``v < lt``, each end an int or a
+        Value plus a constant (``ge + ge_plus``, ``lt + lt_plus``) for an end
+        only known at run time, and ``v == residue (mod multiple_of)``. ``by``
+        names the writer (``ASSUME_RANGE_WRITERS``) when the facts come from
+        one of the checks that name themselves. It emits no instruction: both
+        lowerings print ``v`` wherever the result is used. Its readers are
+        ``stated_facts_of`` and the tiling layer's IR range walk, which trust
+        every marker.
 
         Private on purpose: a fact stated here is never checked, so only
         callers that checked or proved it first may state it. Those callers
@@ -1412,47 +3673,217 @@ class IRBuilder:
         """
         if v.type not in (I32, I64):
             raise ValueError(f"_assume_range: v must be i32 or i64, got {v.type.name}")
-        if hi_value is not None and hi_value.type != v.type:
-            raise ValueError(
-                f"_assume_range: hi_value type {hi_value.type.name} != v type {v.type.name}"
-            )
-        attrs: Dict[str, Any] = {"multiple_of": multiple_of, "residue": residue}
-        if lo is not None:
-            attrs["lo"] = lo
-        if hi is not None:
-            attrs["hi"] = hi
+        attrs: dict[str, Any] = {"multiple_of": multiple_of, "residue": residue}
         operands = [v]
-        if hi_value is not None:
-            operands.append(hi_value)
-            attrs["hi_plus"] = hi_plus
-        elif hi_plus != 0:
-            attrs["hi_plus"] = hi_plus
-        errors = _assume_range_errors(attrs, len(operands))
+        for word, end, plus in (("ge", ge, ge_plus), ("lt", lt, lt_plus)):
+            if isinstance(end, Value):
+                operands.append(end)
+                attrs[f"{word}_plus"] = plus
+            else:
+                if end is not None:
+                    attrs[word] = end
+                if plus != 0:
+                    attrs[f"{word}_plus"] = plus
+        if by is not None:
+            attrs["by"] = by
+        errors = _assume_range_errors(attrs, operands)
         if errors:
             raise ValueError(errors[0])
         return self._op(
-            "arith.assume_range",
+            ASSUME_RANGE_OP,
             operands,
             [v.type],
             attrs=attrs,
             result_name_hint="range",
         ).result
 
+    def gpu_checked_value(
+        self,
+        value: Value,
+        *,
+        ge: Any = None,
+        gt: Any = None,
+        le: Any = None,
+        lt: Any = None,
+        multiple_of: int | None = None,
+    ) -> Value:
+        """Always emitted: no build mode drops it; a false fact fails the launch.
+
+        A lane whose value breaks a fact stops at the check, before anything
+        uses the value: it stores 1 to the kernel's GPU-check word
+        (:func:`gpu_check_word_symbol`) and returns from the kernel. A wave
+        whose lanes have all returned has ended and does not hold the others
+        at a barrier, so the launch completes, and ``rocke.runtime`` fails it:
+        its next wait on the stream reads the word and raises
+        ``GpuCheckFailed`` (``rocke.runtime.hip_module.GpuCheckLedger`` says
+        when the word is read and cleared). The process keeps the GPU.
+
+        **A false fact fails the launch, and every output of that launch is
+        undefined**: the lanes that go on can read what a returned lane never
+        wrote (LDS, a cross-lane read) and compute wrong values or addresses
+        from it, and a store made before the check is not undone.
+
+        **Check before any cross-workgroup protocol, in every wave that uses
+        the value.** A returned wave or workgroup never signals again, so a
+        kernel in which one waits on another's flag, semaphore or counter
+        (stream-K fix-up, a persistent queue) hangs if the one it waits on
+        returned; and a wave that only receives the value from one that
+        checked it does not stop.
+
+        Not checked: a wait outside the runtime (a torch synchronize, an
+        event) reads nothing until ``Runtime.check_gpu_checks``; a launch
+        outside ``rocke.runtime`` is never read, and its failure is silent.
+        The runtime refuses to queue the kernel on a stream that is being
+        captured into a graph (``GpuCheckCaptureRefused``): nothing reads the
+        word after a replay.
+
+        The check does not trap (:meth:`trap`): a taken trap does not let the
+        process carry on (``tile.trap`` in
+        ``dsl_docs/reference/op_vocabulary.md``), while a returned lane lets
+        the launch complete.
+
+        So the check is a last line of defence for a value the host cannot
+        see, not a way to reject input; make bad input impossible upstream.
+
+        Returns ``value`` carrying the stated facts, for a value only the GPU
+        can see: one computed from a memory load or a block id, such as a
+        sequence start read from ``cu_seqlens``. The facts live only on the
+        returned Value (``rocke.core.facts.stated_facts_of`` reads them), so
+        pass that Value on, not ``value``::
+
+            start = b.gpu_checked_value(b.readfirstlane(b.global_load(cu, s, I32)), ge=0, le=T)
+
+        * ``ge`` / ``gt`` -- value >= / > bound (at most one of the two).
+        * ``le`` / ``lt`` -- value <= / < bound (at most one of the two).
+        * ``multiple_of`` -- value % n == 0, an int n >= 1.
+
+        At least one word is required, and exactly the stated sides are
+        checked. A bound is an int, or one Value of the value's type whose
+        facts are stated (a kernel parameter or a Value this method returned):
+        ``le=T`` gives the one home of a maximum and states the true fact.
+        ``sum_of`` / ``product_of`` / ``quotient_of`` / ``difference_of`` are
+        host expressions and are refused; compute a GPU bound with ``b.add`` /
+        ``b.mul``, where the instruction can be seen.
+
+        Emitted as a compare per stated side (one unsigned compare for
+        ``0 <= v < n``, see :func:`one_unsigned_compare_checks`), ``scf.if`` on
+        the failure holding ``tile.gpu_check_failed``, and a range marker
+        naming ``by="gpu_checked_value"``. A per-lane value is checked per
+        lane; a wave-uniform value (``readfirstlane``) stops its whole wave.
+
+        Refused, with the fix in the message:
+
+        * a value the host already checks: a kernel parameter or a value
+          computed only from parameters and constants (state the facts on the
+          declaration), or from thread ids (state ``workgroup_size``);
+        * a value an unchecked load reaches through an ``add``, ``sub``,
+          ``mul``, ``div`` or ``mod``: that arithmetic can wrap, become poison
+          or divide by zero before this check sees it. Check the loaded value
+          first, then compute with the Values this method returns. A load that
+          reaches the value only through conditions (a compare, a select's
+          condition) does not count.
+        """
+        stated = {
+            word: bound
+            for word, bound in (("ge", ge), ("gt", gt), ("le", le), ("lt", lt))
+            if bound is not None
+        }
+        lower, upper = _gpu_check_form(value, stated, multiple_of)
+        sources = sources_of(value)
+        if not sources.gpu_only:
+            raise ValueError(
+                _gpu_check_host_visible_text(value, sources, stated, multiple_of, upper)
+            )
+        unchecked = first_unchecked_arithmetic(value)
+        if unchecked is not None:
+            raise ValueError(_gpu_check_unchecked_text(*unchecked))
+        const = self.const_i64 if value.type == I64 else self.const_i32
+        type_max = int_type_limits(value.type.name)[1]
+        # _gpu_check_form refused two of a kind, so each side states at most one.
+        lower_word = next((w for w in LOWER_WORDS if w in stated), None)
+        upper_word = next((w for w in UPPER_WORDS if w in stated), None)
+        fails: list[Value] = []
+        if (
+            lower == 0
+            and upper is not None
+            and one_unsigned_compare_checks(upper + 1, upper + 1, value.type)
+        ):
+            fails.append(self.cmp_ult(const(upper), value))
+        else:
+            if lower_word is not None:
+                bound = stated[lower_word]
+                end = bound if isinstance(bound, Value) else const(bound)
+                compare = self.cmp_lt if lower_word == "ge" else self.cmp_le
+                fails.append(compare(value, end))
+            if upper_word is not None:
+                bound = stated[upper_word]
+                end = bound if isinstance(bound, Value) else const(bound)
+                compare = self.cmp_gt if upper_word == "le" else self.cmp_ge
+                fails.append(compare(value, end))
+        if multiple_of is not None and multiple_of > 1:
+            remainder = self.mod(value, const(multiple_of))
+            fails.append(self.cmp_ne(remainder, const(0)))
+        if fails:
+            fail = fails[0]
+            for other in fails[1:]:
+                fail = self.lor(fail, other)
+            with self.scf_if(fail):
+                self._op(GPU_CHECK_FAILED_OP)
+        lower_bound = stated.get(lower_word) if lower_word is not None else None
+        upper_bound = stated.get(upper_word) if upper_word is not None else None
+        return self._assume_range(
+            value,
+            ge=lower_bound if isinstance(lower_bound, Value) else lower,
+            ge_plus=1 if lower_word == "gt" and isinstance(lower_bound, Value) else 0,
+            # An upper end at the type's maximum states nothing.
+            lt=(
+                upper_bound
+                if isinstance(upper_bound, Value)
+                else (None if upper is None or upper == type_max else upper + 1)
+            ),
+            lt_plus=1 if upper_word == "le" and isinstance(upper_bound, Value) else 0,
+            multiple_of=1 if multiple_of is None else multiple_of,
+            by=GPU_CHECKED_VALUE_WRITER,
+        )
+
     def fcmp(self, pred: str, a: Value, b: Value) -> Value:
-        if pred not in ("olt", "ole", "ogt", "oge", "oeq", "one", "ord", "uno"):
-            raise ValueError(f"unsupported fcmp predicate {pred!r}")
+        """An ``arith.fcmp`` of ``a`` and ``b`` by ``pred``; refuses what
+        ``_fcmp_error`` refuses (an unknown pred: ValueError; operands of
+        different types, or an integer operand: TypeError)."""
+        attrs = {"pred": pred}
+        refusal = _fcmp_error(attrs, a.type, b.type)
+        if refusal:
+            raise refusal
         return self._op(
-            "arith.fcmp", [a, b], [I1], attrs={"pred": pred}, result_name_hint="fcmp"
+            "arith.fcmp", [a, b], [I1], attrs=attrs, result_name_hint="fcmp"
         ).result
 
     def fmax(self, a: Value, b: Value) -> Value:
-        return self._op("arith.fmax", [a, b], [a.type], result_name_hint="fmax").result
+        return self._binary_op("arith.fmax", a, b, "fmax")
 
     def fmin(self, a: Value, b: Value) -> Value:
-        return self._op("arith.fmin", [a, b], [a.type], result_name_hint="fmin").result
+        return self._binary_op("arith.fmin", a, b, "fmin")
 
     def exp2(self, a: Value) -> Value:
         return self._op("math.exp2", [a], [a.type], result_name_hint="exp2").result
+
+    def ldexp(self, value: Value, exponent: Value) -> Value:
+        """``value * 2^exponent``, rounded once (``llvm.ldexp.f32.i32``,
+        one ``v_ldexp_f32``).
+
+        ``value`` is f32 and ``exponent`` i32; the result is f32. The power of
+        two is never formed as a float, so any i32 exponent works:
+        ``value * exp2(e)`` overflows to Inf for ``e > 127`` and flushes to zero
+        for ``e < -149`` even when the product is an ordinary f32. A product
+        beyond the f32 range gives the infinity of its sign, one below it a
+        subnormal or a zero of its sign; NaN, Inf and zeros pass through.
+        """
+        error = _ldexp_types_error(value.type, exponent.type, F32)
+        if error:
+            raise ValueError(error)
+        return self._op(
+            "math.ldexp", [value, exponent], [F32], result_name_hint="ldexp"
+        ).result
 
     def exp2_fast(self, a: Value) -> Value:
         """Native single-instruction base-2 exp: ``llvm.amdgcn.exp2.f32`` -> one
@@ -1504,45 +3935,59 @@ class IRBuilder:
         return self._op("math.tanh", [a], [a.type], result_name_hint="tanh").result
 
     def land(self, a: Value, b: Value) -> Value:
-        """Bit-and (used for i1 conjunction and i32 masks)."""
-        return self._op("arith.and", [a, b], [a.type], result_name_hint="and").result
+        """Bit-and (used for i1 conjunction and i32 masks). Raises
+        ``TypeError`` unless ``a`` and ``b`` are integers or ``i1`` of one
+        type."""
+        return self._binary_op("arith.and", a, b, "and")
 
     def lor(self, a: Value, b: Value) -> Value:
-        return self._op("arith.or", [a, b], [a.type], result_name_hint="or").result
+        """Bit-or. Raises ``TypeError`` unless ``a`` and ``b`` are integers or
+        ``i1`` of one type."""
+        return self._binary_op("arith.or", a, b, "or")
 
     def lnot(self, a: Value) -> Value:
-        """Bitwise-NOT. For an i1 input this is the logical negation."""
+        """Bitwise-NOT. For an i1 input this is the logical negation. Raises
+        ``TypeError`` unless ``a`` is an integer or ``i1``: it lowers to an
+        ``xor`` with all ones."""
+        _refuse_non_integer("arith.not", a.type)
         return self._op("arith.not", [a], [a.type], result_name_hint="not").result
 
     def smax(self, a: Value, b: Value) -> Value:
         """Signed maximum; an unsigned operand is refused (use :meth:`umax`)."""
         _refuse_unsigned("smax", a.type, "umax")
         _refuse_unsigned("smax", b.type, "umax")
-        return self._op("arith.smax", [a, b], [a.type], result_name_hint="smax").result
+        return self._binary_op("arith.smax", a, b, "smax")
 
     def smin(self, a: Value, b: Value) -> Value:
         """Signed minimum; an unsigned operand is refused (use :meth:`umin`)."""
         _refuse_unsigned("smin", a.type, "umin")
         _refuse_unsigned("smin", b.type, "umin")
-        return self._op("arith.smin", [a, b], [a.type], result_name_hint="smin").result
+        return self._binary_op("arith.smin", a, b, "smin")
 
-    def _require_unsigned_pair(self, op_name: str, a: Value, b: Value) -> None:
-        scalar = not isinstance(a.type, VectorType)
-        if not (scalar and _is_unsigned(a.type) and a.type == b.type):
-            raise ValueError(
-                f"{op_name} expects two operands of one unsigned integer type, "
-                f"got {a.type.name} and {b.type.name}"
+    def _unsigned_min_max(self, op_name: str, a: Value, b: Value) -> Value:
+        """One ``op_name`` (``arith.umax`` or ``arith.umin``) of two operands
+        of one unsigned integer scalar type. Raises ``TypeError`` for operands
+        of two types (:func:`_operand_types_error`), then for a type that is
+        not an unsigned integer scalar. The C++ engine's ``unsigned_min_max``
+        is its twin."""
+        _refuse_operand_types(op_name, (a, b))
+        if isinstance(a.type, VectorType) or not _is_unsigned(a.type):
+            raise TypeError(
+                _type_name_message(
+                    op_name, "operand type", a.type.name, "an unsigned integer scalar"
+                )
             )
+        return self._op(
+            op_name, [a, b], [a.type], result_name_hint=op_name.removeprefix("arith.")
+        ).result
 
     def umax(self, a: Value, b: Value) -> Value:
         """Unsigned maximum of two u8 values. Lowers to ``llvm.umax``."""
-        self._require_unsigned_pair("umax", a, b)
-        return self._op("arith.umax", [a, b], [a.type], result_name_hint="umax").result
+        return self._unsigned_min_max("arith.umax", a, b)
 
     def umin(self, a: Value, b: Value) -> Value:
         """Unsigned minimum of two u8 values. Lowers to ``llvm.umin``."""
-        self._require_unsigned_pair("umin", a, b)
-        return self._op("arith.umin", [a, b], [a.type], result_name_hint="umin").result
+        return self._unsigned_min_max("arith.umin", a, b)
 
     def zext(self, v: Value, target: Type) -> Value:
         return self._op("arith.zext", [v], [target], result_name_hint="zx").result
@@ -1990,23 +4435,26 @@ class IRBuilder:
         return self.fmin(hi, self.fmax(lo, v))
 
     def xor(self, a: Value, b_v: Value) -> Value:
-        """Bitwise XOR. Same type for both operands."""
-        return self._op("arith.xor", [a, b_v], [a.type], result_name_hint="xor").result
+        """Bitwise XOR. Raises ``TypeError`` unless ``a`` and ``b_v`` are
+        integers or ``i1`` of one type."""
+        return self._binary_op("arith.xor", a, b_v, "xor")
 
     def shl(self, a: Value, b_v: Value) -> Value:
         """Logical left shift ``a << b_v``. Lowers to LLVM ``shl``.
         AMDGPU folds constant shifts into ``v_lshlrev_b32`` with the
-        immediate baked in.
+        immediate baked in. Raises ``TypeError`` unless ``a`` and ``b_v`` are
+        integers or ``i1`` of one type.
         """
-        return self._op("arith.shl", [a, b_v], [a.type], result_name_hint="shl").result
+        return self._binary_op("arith.shl", a, b_v, "shl")
 
     def lshr(self, a: Value, b_v: Value) -> Value:
         """Logical right shift ``a >> b_v`` (zero-fill). Lowers to
         LLVM ``lshr``; AMDGPU folds to ``v_lshrrev_b{32,64}``.
+
+        Raises ``TypeError`` unless ``a`` and ``b_v`` are integers or ``i1``
+        of one type: LLVM's ``lshr`` takes two integers of one width.
         """
-        return self._op(
-            "arith.lshr", [a, b_v], [a.type], result_name_hint="lshr"
-        ).result
+        return self._binary_op("arith.lshr", a, b_v, "lshr")
 
     def umul_hi_i32(self, a: Value, b_v: Value) -> Value:
         """Unsigned high 32 bits of an i32 * i32 product.
@@ -2129,8 +4577,9 @@ class IRBuilder:
     ) -> Value:
         """Packed-fp16 atomic add: two fp16 lanes per transaction.
 
-        Lowers to AMDGPU's ``llvm.amdgcn.global.atomic.fadd.v2f16``
-        intrinsic (gfx940+); returns the pre-add value. ``value``
+        Lowers to a generic ``atomicrmw fadd <2 x half>`` (agent scope)
+        with the AMDGPU memory-model metadata, which the backend selects as
+        ``global_atomic_pk_add_f16``; returns the pre-add value. ``value``
         must be a ``<2 x f16>`` vector and the pointer must reach
         into an fp16 buffer with an even element index.
         """
@@ -2263,7 +4712,7 @@ class IRBuilder:
         _refuse_packed_only_value("zero_vec", elem)
         if elem == F32:
             return self.zero_vec_f32(n)
-        if elem in (F16, BF16, F64, FP8E4M3, BF8E5M2, I8, I16, I32):
+        if elem in (F16, BF16, F64, FP8E4M3, BF8E5M2, I8, U8, I16, I32):
             return self._op(
                 "arith.constant_vec",
                 result_types=[VectorType(elem, n)],
@@ -2403,20 +4852,31 @@ class IRBuilder:
     def global_load(
         self, ptr: Value, idx: Value, dtype: Type, *, align: int = 1
     ) -> Value:
+        """Load one ``dtype`` value from ``ptr[idx]``.
+
+        ``align`` is the alignment, in bytes, the caller guarantees for the
+        accessed element; one that is not an integer (``True``, ``8.0``) or
+        not a positive power of two is refused (:func:`_checked_align`). The typed wrappers (``global_load_f32`` ...) and
+        :meth:`masked_global_load` pass their ``align`` through here.
+        """
         return self._op(
             "memref.global_load_typed",
             [ptr, idx],
             [dtype],
-            attrs={"elem_type": dtype.name, "align": int(align)},
+            attrs={
+                "elem_type": dtype.name,
+                "align": _checked_align("memref.global_load_typed", align),
+            },
             result_name_hint="gl",
         ).result
 
     def global_load_f16(self, ptr: Value, idx: Value, *, align: int = 2) -> Value:
+        """Load one ``f16`` from ``ptr[idx]``; ``align`` as in :meth:`global_load`."""
         return self._op(
             "memref.global_load",
             [ptr, idx],
             [F16],
-            attrs={"align": int(align)},
+            attrs={"align": _checked_align("memref.global_load", align)},
             result_name_hint="gl",
         ).result
 
@@ -2477,10 +4937,19 @@ class IRBuilder:
     def global_store(
         self, ptr: Value, idx: Value, value: Value, *, align: int = 1
     ) -> None:
+        """Store scalar ``value`` to ``ptr[idx]``.
+
+        ``align`` is the alignment, in bytes, the caller guarantees for the
+        accessed element; one that is not an integer (``True``, ``8.0``) or
+        not a positive power of two is refused (:func:`_checked_align`).
+        """
         self._op(
             "memref.global_store_typed",
             [ptr, idx, value],
-            attrs={"elem_type": value.type.name, "align": int(align)},
+            attrs={
+                "elem_type": value.type.name,
+                "align": _checked_align("memref.global_store_typed", align),
+            },
         )
 
     def global_load_vN_f16(
@@ -2507,9 +4976,14 @@ class IRBuilder:
         selection depends on target and alignment; 96-bit payloads do not
         require a 96-bit scalar type.
 
-        Default alignment is the payload size for power-of-two loads, and
-        element alignment for 12-byte loads. An explicit alignment is a caller
-        guarantee about the address after adding idx.
+        The default alignment is :func:`vector_access_align`: the payload
+        size when that is a power of two, else the element size (a 12-byte
+        load claims element alignment). The recorded ``align``, given or
+        default, is a caller guarantee about the address after adding idx:
+        the lowering claims it, so an address that is not a multiple of it
+        needs a smaller explicit ``align``. One that is not a positive power
+        of two is refused as by :func:`align_attr` (``TypeError`` for a value
+        that is not an integer, ``ValueError`` otherwise).
 
         ``temporal_hint`` states the access's temporal-locality intent.
         ``TemporalHint.STREAMING`` means the data is read once, so it should
@@ -2523,25 +4997,21 @@ class IRBuilder:
         ``TypeError``.
         """
         if dtype.name in ("f16", "bf16", "i16"):
-            elem_bytes = 2
             # n=16 (32-byte `global_load_dwordx8`) is needed for the RDNA WMMA
             # <16 x half> operand fragment; AMDGPU coalesces it when aligned.
             if n not in (2, 4, 6, 8, 16):
                 raise ValueError(f"unsupported vector width for global_load_vN: {n}")
         elif dtype.name in ("f32", "i32", "tf32"):
-            elem_bytes = 4
             if n not in (2, 3, 4, 8):
                 raise ValueError(
                     f"unsupported vector width for {dtype.name} global_load_vN: {n}"
                 )
         elif dtype.name == "f64":
-            elem_bytes = 8
             if n != 2:
                 raise ValueError(
                     f"unsupported vector width for {dtype.name} global_load_vN: {n}"
                 )
         elif dtype.name in ("fp8e4m3", "bf8e5m2", "i8"):
-            elem_bytes = 1
             if n not in (2, 4, 8, 12, 16):
                 raise ValueError(
                     f"unsupported vector width for {dtype.name} global_load_vN: {n}"
@@ -2554,9 +5024,7 @@ class IRBuilder:
         attrs = {
             "elem_type": dtype.name,
             "vec": n,
-            "align": int(
-                align or (elem_bytes if n * elem_bytes == 12 else n * elem_bytes)
-            ),
+            "align": _global_vector_align("memref.global_load_vN", n, dtype, align),
         }
         if _streaming(temporal_hint):
             attrs["nontemporal"] = True
@@ -2569,15 +5037,19 @@ class IRBuilder:
         ).result
 
     def vector_binary(self, op_name: str, a: Value, b: Value) -> Value:
-        """Lane-wise ``vector.<op_name>`` of two matching vectors. The signed ops
-        (``smax``, ``smin``) refuse an unsigned element type."""
-        if not isinstance(a.type, VectorType) or a.type != b.type:
-            raise ValueError("vector_binary expects matching vector operands")
+        """Lane-wise ``vector.<op_name>`` of two vectors of one type. A first
+        operand that is not a vector is a ``TypeError``. The signed ops
+        (``smax``, ``smin``) refuse an unsigned element type, and the bitwise
+        ops and shifts (:data:`_INTEGER_ELEMENT_OPS`) one that is not an integer
+        or ``i1`` (``TypeError``); then a second operand of another type is a
+        ``TypeError`` (:func:`_operand_types_error`). The rules every binary op
+        shares are :meth:`_binary_op`'s, which builds the op."""
+        vector_error = _vector_operand_error(f"vector.{op_name}", a.type)
+        if vector_error:
+            raise TypeError(vector_error)
         if op_name in ("smax", "smin"):
             _refuse_unsigned(f"vector_{op_name}", a.type)
-        return self._op(
-            f"vector.{op_name}", [a, b], [a.type], result_name_hint=f"v{op_name}"
-        ).result
+        return self._binary_op(f"vector.{op_name}", a, b, f"v{op_name}")
 
     def vector_add(self, a: Value, b: Value) -> Value:
         return self.vector_binary("add", a, b)
@@ -2615,10 +5087,17 @@ class IRBuilder:
         Lowers to ``llvm.fmuladd.v<N>x<elem>`` so the AMDGPU
         MachineCombiner picks ``v_pk_fma_f32`` / ``v_fma_f32`` chains
         without relying on the scheduler proving ``contract``
-        semantics on a separate ``vector.mul`` + ``vector.add`` pair.
+        semantics on a separate ``vector.mul`` + ``vector.add`` pair. A first
+        operand that is not a vector, or operands of more than one type, is a
+        ``TypeError`` (:func:`_vector_operand_error`,
+        :func:`_operand_types_error`). For IR that did not come through it,
+        the verifier reports operands of more than one type, or other than
+        three, and every lowering refuses them (:func:`_operand_rules_error`).
         """
-        if not (isinstance(a.type, VectorType) and a.type == b.type == c.type):
-            raise ValueError("vector_fma expects three matching vector operands")
+        vector_error = _vector_operand_error("vector.fma", a.type)
+        if vector_error:
+            raise TypeError(vector_error)
+        _refuse_operand_types("vector.fma", (a, b, c))
         return self._op(
             "vector.fma", [a, b, c], [a.type], result_name_hint="vfma"
         ).result
@@ -2667,13 +5146,22 @@ class IRBuilder:
         ).result
 
     def vector_cmp(self, pred: str, a: Value, b: Value) -> Value:
-        if not isinstance(a.type, VectorType) or a.type != b.type:
-            raise ValueError("vector_cmp expects matching vector operands")
+        """A lane-by-lane compare of ``a`` and ``b`` by ``pred``. A first
+        operand that is not a vector is a ``TypeError``; then it refuses what
+        ``_vector_cmp_error`` refuses (an unknown pred: ValueError; operands of
+        different types, or lanes that are not integers or i1: TypeError)."""
+        vector_error = _vector_operand_error("vector.cmp", a.type)
+        if vector_error:
+            raise TypeError(vector_error)
+        attrs = {"pred": pred}
+        refusal = _vector_cmp_error(attrs, a.type, b.type)
+        if refusal:
+            raise refusal
         return self._op(
             "vector.cmp",
             [a, b],
             [VectorType(I1, a.type.count)],
-            attrs={"pred": pred},
+            attrs=attrs,
             result_name_hint=f"vcmp_{pred}",
         ).result
 
@@ -2707,6 +5195,16 @@ class IRBuilder:
     def smem_store_f16(
         self, smem: Value, indices: Sequence[Value], value: Value
     ) -> None:
+        """Store ``value``, which holds f16, whole at ``indices`` of ``smem``.
+
+        A value with no type or of any other element type is refused with
+        TypeError: the op records ``elem_type`` f16.
+        """
+        element_error = _value_element_error(
+            "smem_store_f16", value.type, len(indices) + 1, "f16"
+        )
+        if element_error:
+            raise TypeError(element_error)
         self._op(
             "tile.smem_store",
             [smem, *indices, value],
@@ -2732,7 +5230,20 @@ class IRBuilder:
         of the element types :meth:`smem_load_vN` accepts (the shared
         ``_SMEM_VECTOR_ELEMENTS``). For 8-bit element types, ``n=16`` maps to a
         16-byte LDS transaction, which is the native-int WMMA staging shape.
+
+        A vector store (``n > 1``) records ``align`` =
+        :func:`smem_vector_access_align` (the payload size, bounded by what
+        every row start of a padded tile guarantees) and claims it, capped at
+        the 16-byte pool alignment (``lower_llvm.SMEM_POOL_ALIGN``): the
+        indices must address an element whose byte offset in the allocation is
+        a multiple of that claim. The LLVM lowering aligns the allocation's base to it.
+
+        The value has ``n`` lanes (a scalar or a one-lane vector for ``n=1``);
+        any other lane count is refused with ValueError.
         """
+        lanes_error = _smem_store_lanes_error("smem_store_vN", value.type, n, "n")
+        if lanes_error:
+            raise ValueError(lanes_error)
         if n == 1:
             # Single-element store; route through the scalar `tile.smem_store`.
             self._op(
@@ -2741,19 +5252,14 @@ class IRBuilder:
                 attrs={"rank": len(indices), "elem_type": value.type.name},
             )
             return
-        if not isinstance(value.type, VectorType):
-            raise ValueError("smem_store_vN expects vector value for n > 1")
         elem_name = value.type.elem.name
         _require_smem_vector_element("smem_store_vN", elem_name)
         if elem_name in ("i8", "fp8e4m3", "bf8e5m2"):
             allowed_n = (2, 4, 8, 16)
-            elem_bytes = 1
-        elif elem_name == "f64":
+        elif elem_name in ("f64", "i64"):
             allowed_n = (2,)
-            elem_bytes = 8
         else:
             allowed_n = (2, 4, 8)
-            elem_bytes = 4 if elem_name in ("f32", "i32", "tf32") else 2
         if n not in allowed_n:
             raise ValueError(
                 f"unsupported vector width for smem_store_vN of {elem_name}: {n} "
@@ -2766,7 +5272,7 @@ class IRBuilder:
                 "rank": len(indices),
                 "elem_type": elem_name,
                 "vec": n,
-                "align": n * elem_bytes,
+                "align": smem_vector_access_align(smem.type, n, value.type.elem),
             },
         )
 
@@ -2790,18 +5296,24 @@ class IRBuilder:
 
     def smem_load_vN(self, smem: Value, *indices, dtype: Type, n: int = 0) -> Value:
         """LDS load of ``<N x dtype>``. Supports 8-bit (fp8e4m3 / bf8e5m2 /
-        i8), 16-bit (f16 / bf16 / i16), 32-bit (f32 / i32) and 64-bit (f64,
-        ``n in {1, 2}``) element types; loads exactly N elements. In addition to
+        i8), 16-bit (f16 / bf16 / i16), 32-bit (f32 / i32) and 64-bit (f64 /
+        i64, ``n in {1, 2}``) element types; loads exactly N elements. In addition to
         power-of-two widths, accepts 96-bit payloads (12 bytes, six halfwords,
         or three words), using element alignment. The target and alignment
         determine instruction selection.
+
+        The load claims :func:`smem_vector_access_align` (the payload size for
+        a power-of-two payload, bounded by what every row start of a padded
+        tile guarantees), capped at the 16-byte pool alignment: the
+        indices must address an element whose byte offset in the allocation is
+        a multiple of that claim, as for :meth:`smem_store_vN`.
         """
         _require_smem_vector_element("smem_load_vN", dtype.name)
         if dtype.name in ("fp8e4m3", "bf8e5m2", "i8"):
             allowed_n = (1, 2, 4, 8, 12, 16)
         elif dtype.name in ("f16", "bf16", "i16"):
             allowed_n = (1, 2, 4, 6, 8)
-        elif dtype.name == "f64":
+        elif dtype.name in ("f64", "i64"):
             allowed_n = (1, 2)
         else:
             allowed_n = (1, 2, 3, 4, 8)
@@ -2829,23 +5341,29 @@ class IRBuilder:
         b: Value,
         c: Value,
         *extra: Value,
+        attrs: Optional[dict[str, Any]] = None,
     ) -> Value:
         """Target-neutral matrix-multiply-accumulate: ``D = A * B + C``.
 
         ``op`` is either an :class:`~rocke.core.arch.MmaOp` (preferred — its
-        ``op_id`` and ``c_frag_len`` drive the lowering) or a raw ``op_id``
+        ``op_id`` and ``dst`` fragment metadata drive the lowering) or a raw ``op_id``
         string. This emits a single ``tile.mma`` op carrying the ``op_id`` as an
         attribute; the LLVM lowering dispatches that ``op_id`` through the ISA
         backend (:meth:`rocke.core.isa.ISABackend.emit_mma`), which emits the
         matching MFMA call on CDNA or the WMMA call on RDNA. **One kernel body,
         two ISAs.**
 
-        The result vector type is ``<c_frag_len x C>``: the per-lane
-        accumulator length the atom produces, with C the instruction's
-        accumulator dtype from the arch catalog. When ``op`` is an ``op_id``
-        string the frag length is resolved from the static MMA fragment table;
-        an emulated atom's op_id resolves through the physical atom it expands
-        into.
+        The result is a vector of the resolved destination length and element type.
+        For an ``MmaOp``, the element type is resolved from ``dst.dtype`` through
+        ``dtype_to_ir_type``; for a raw ``op_id``, it comes from the catalog's
+        destination dtype, with the historical FP32 default when no catalog entry
+        exists. This includes F64 for supported FP64 MFMA atoms. When ``op`` is a
+        raw ``op_id``, or its destination length is zero (unspecified), the length
+        is resolved from the static MMA fragment table. Supplied lengths must be
+        nonnegative integers, and destination dtypes must be recognized by
+        ``dtype_to_ir_type``. Lowering enforces the selected instruction's operand
+        and result types.
+
 
         The ISA-named helpers (:meth:`mfma_f32_16x16x16_f16`,
         :meth:`wmma_f32_16x16x16_f16`, …) are thin wrappers over this method,
@@ -2854,7 +5372,12 @@ class IRBuilder:
 
         ``*extra`` carries the additional operands the scaled MX atoms need
         (``a_scale``, ``b_scale``); ordinary atoms take exactly ``a, b, c``.
+        ``attrs`` adds op attributes next to ``op_id``; the MX op uses it for
+        ``a_format`` and ``b_format``. The selected ``op_id`` is reserved and
+        cannot be supplied in ``attrs``.
         """
+        if attrs is not None and "op_id" in attrs:
+            raise ValueError("MMA attrs cannot contain the reserved op_id")
         op_id = op.op_id if hasattr(op, "op_id") else str(op)
         from .tf32 import tf32_mma_error
 
@@ -2865,15 +5388,22 @@ class IRBuilder:
         )
         if error:
             raise ValueError(error)
-        c_frag_len = (
-            op.c_frag_len
-            if hasattr(op, "c_frag_len") and op.c_frag_len
-            else _mma_c_frag_len(op_id)
-        )
-        # Accumulator element type: the atom's own c_dtype when ``op`` is an
-        # MmaOp, else the catalog's accumulator dtype for the op_id.
-        c_dtype = getattr(op, "c_dtype", None) or _mma_c_dtype(op_id)
-        c_elem = dtype_to_ir_type(c_dtype)
+        if hasattr(op, "dst"):
+            dst_frag_len = op.dst.frag_len
+            if type(dst_frag_len) is not int or dst_frag_len < 0:
+                raise ValueError(
+                    "MMA destination fragment length must be a nonnegative integer"
+                )
+            # Zero retains the historical unspecified-metadata fallback.
+            if dst_frag_len == 0:
+                dst_frag_len = _mma_dst_frag_len(op_id)
+            dst_dtype = op.dst.dtype
+            if not isinstance(dst_dtype, str):
+                raise ValueError("MMA destination dtype must name an IR scalar type")
+            result_type = _mma_result_vector(dst_dtype, dst_frag_len)
+        else:
+            result_type = mma_result_type(op_id)
+
         hint = (
             "mxacc"
             if _arch._op_id_family().get(op_id) in ("wmma_scaled", "mfma_scaled")
@@ -2882,8 +5412,8 @@ class IRBuilder:
         return self._op(
             "tile.mma",
             [a, b, c, *extra],
-            [VectorType(c_elem, c_frag_len)],
-            attrs={"op_id": op_id},
+            [result_type],
+            attrs={"op_id": op_id, **(attrs or {})},
             result_name_hint=hint,
         ).result
 
@@ -3211,7 +5741,7 @@ class IRBuilder:
                 "sideeffect": True,
                 "convergent": False,
                 "required_arch": "gfx1250",
-                "required_llvm_flavor": "llvm23",
+                "minimum_llvm_flavor": "llvm23",
             },
         )
 
@@ -3238,33 +5768,95 @@ class IRBuilder:
         c: Value,
         a_scale: Value,
         b_scale: Value,
+        *,
+        a_format: str = "fp8e4m3",
+        b_format: str = "fp8e4m3",
     ) -> Value:
-        """Existing gfx950 16x16x128 MFMA with in-instruction scales (P15).
+        """gfx950 16x16x128 MFMA with in-instruction E8M0 scales (the MX op).
 
-        This fixed-operation wrapper delegates to ``mma``. LLVM lowering
-        uses two ``<8 x i32>`` payloads, a ``<4 x float>`` accumulator and
-        separate i32 scale operands; A/B format selectors are fixed to zero.
-        It lowers to ``llvm.amdgcn.mfma.scale.f32.16x16x128.f8f6f4``.
+        The instruction multiplies by ``2^(e - 127)`` for each scale byte ``e``.
+        The value ``e = 0`` gives ``2^-127``, not 1.0. If both scales are
+        literal 0, the backend selects the unscaled instruction instead.
+
+        ``a_format`` and ``b_format`` name the data type of A and B: ``fp8e4m3``,
+        ``bf8e5m2``, ``fp6e2m3``, ``fp6e3m2`` or ``fp4e2m1``. They set the
+        ``cbsz`` and ``blgp`` format selectors.
+
+        **A and B must use the same format in this version.** A call with
+        different values raises ``ValueError``. The signature already has both
+        arguments, so a later change can allow mixed formats without changing it.
+
+        ``a`` and ``b`` hold 256 bits per lane for every format (an ``<8 x i32>``
+        or any type of that width). fp8 and bf8 data fill all 8 dwords. fp6 data
+        fills the low 6 dwords and fp4 data the low 4. The instruction ignores
+        the remaining dwords. Any other width raises ``ValueError``. ``a_scale``
+        and ``b_scale`` are i32 values. The result is ``<4 x float>``.
 
         For 32x32x64 with independently selected A/B formats and K32 E8M0
         scales, resolve a ``mfma_scaled`` catalog atom and call ``mma``
         with that atom and both scales. See ``reference/mma_metadata.md``.
         """
-        return self.mma("mfma_scale_f32_16x16x128_f8f6f4", a, b, c, a_scale, b_scale)
+        attrs = self._f8f6f4_16x16x128_attrs(a, b, a_format, b_format)
+        return self.mma(
+            "mfma_scale_f32_16x16x128_f8f6f4", a, b, c, a_scale, b_scale, attrs=attrs
+        )
 
-    def mfma_f32_16x16x128_fp4(self, a: Value, b: Value, c: Value) -> Value:
-        """fp4 MX MFMA (gfx950+, P52).
+    def mfma_f32_16x16x128_fp4fp6fp8(
+        self,
+        a: Value,
+        b: Value,
+        c: Value,
+        *,
+        a_format: str = "fp8e4m3",
+        b_format: str = "fp8e4m3",
+    ) -> Value:
+        """gfx950 unscaled 16x16x128 MFMA for fp8, bf8, fp6 and fp4.
 
-        Operands are 64-bit packed `<16 x fp4>` per lane;
-        accumulator is `<4 x float>`. Scales are applied separately
-        via :meth:`mfma_scale_f32_16x16x128_f8f6f4` for the
-        production MX path.
+        The instruction applies no scale. The lowering passes literal 0 for both
+        scale operands of ``llvm.amdgcn.mfma.scale.f32.16x16x128.f8f6f4``, and
+        the backend then selects the unscaled instruction
+        ``v_mfma_f32_16x16x128_f8f6f4``. The op always passes the literal. A
+        loaded or computed 0 would mean the factor ``2^-127``, so use
+        :meth:`mfma_scale_f32_16x16x128_f8f6f4` when the scale is not a literal.
+
+        ``a_format`` and ``b_format`` name the data type of A and B: ``fp8e4m3``,
+        ``bf8e5m2``, ``fp6e2m3``, ``fp6e3m2`` or ``fp4e2m1``. They set the
+        ``cbsz`` and ``blgp`` format selectors.
+
+        **A and B must use the same format in this version.** A call with
+        different values raises ``ValueError``. The signature already has both
+        arguments, so a later change can allow mixed formats without changing it.
+
+        ``a`` and ``b`` hold 256 bits per lane for every format (an ``<8 x i32>``
+        or any type of that width). fp8 and bf8 data fill all 8 dwords. fp6 data
+        fills the low 6 dwords and fp4 data the low 4. The instruction ignores
+        the remaining dwords. Any other width raises ``ValueError``. The result
+        is ``<4 x float>``.
         """
-        return self.mma("mfma_f32_16x16x128_fp4", a, b, c)
+        attrs = self._f8f6f4_16x16x128_attrs(a, b, a_format, b_format)
+        return self.mma("mfma_f32_16x16x128_fp4fp6fp8", a, b, c, attrs=attrs)
 
-    def mfma_f32_16x16x96_fp6(self, a: Value, b: Value, c: Value) -> Value:
-        """fp6 MX MFMA (gfx950+, P52)."""
-        return self.mma("mfma_f32_16x16x96_fp6", a, b, c)
+    def _f8f6f4_16x16x128_attrs(
+        self, a: Value, b: Value, a_format: str, b_format: str
+    ) -> dict[str, Any]:
+        """Check the formats and operand widths; return the op attributes.
+
+        The attributes are empty for the default formats, so existing serialized
+        IR does not change.
+        """
+        from .arch.mfma_scale import (
+            DEFAULT_MATRIX_FORMAT,
+            f8f6f4_16x16x128_operand_error,
+            f8f6f4_16x16x128_selectors,
+        )
+
+        f8f6f4_16x16x128_selectors(a_format, b_format)
+        error = f8f6f4_16x16x128_operand_error(a, b)
+        if error:
+            raise ValueError(error)
+        if a_format == DEFAULT_MATRIX_FORMAT and b_format == DEFAULT_MATRIX_FORMAT:
+            return {}
+        return {"a_format": a_format, "b_format": b_format}
 
     def register_p_from_qk_c(self, qk_c: Value, target_dtype: Type) -> Value:
         """Lane-XOR + bit-transpose to convert a `<16 x f32>` QK-MFMA
@@ -3296,7 +5888,7 @@ class IRBuilder:
     def smem_store_distributed(
         self,
         smem: Value,
-        layout_attrs: Dict[str, Any],
+        layout_attrs: dict[str, Any],
         values: Value,
     ) -> None:
         """CShuffle-style distributed LDS store (P42).
@@ -3515,11 +6107,9 @@ class IRBuilder:
         each 16-lane row-group (the standard MFMA-16x16x32 softmax
         reduction pattern), prefer :meth:`ds_swizzle_xor` which uses the
         FFT-mode swizzle and is one LDS instruction vs ds_bpermute's
-        2 instructions (vgpr address compute + ds_bpermute). Measured on
-        the long-prefill ``bf16 n=16 q=1000 k=1050`` workload: ds_swizzle
-        cut the inner-loop ds-unit ops from 64 → 16 and shaved 30+ µs
-        per call. See the ISA op-by-op comparison in
-        ``ck/dsl/unified_attention_results.md``.
+        2 instructions (vgpr address compute + ds_bpermute). On the
+        long-prefill ``bf16 n=16 q=1000 k=1050`` workload, ds_swizzle
+        cuts the inner-loop ds-unit ops from 64 to 16.
         """
         if addr.type.name != "i32" or data.type.name != "i32":
             raise ValueError("ds_bpermute requires i32 addr + i32 data")
@@ -4268,21 +6858,26 @@ class IRBuilder:
         raise ValueError(f"warp_shuffle_xor: unsupported type {v.type.name}")
 
     def vop2_f32_dpp_xor(self, v: Value, xor_mask: int, mnemonic: str) -> Value:
-        """One **fused** VALU reduce step: ``<mnemonic>_dpp d, v, v
-        row_xmask:mask`` — the cross-lane XOR shuffle *and* the f32 combine in
-        a single instruction (``v_max_f32_dpp`` / ``v_add_f32_dpp``).
+        """One softmax row-reduce stage, ``d = mnemonic(shuffle(v), v)``: the
+        in-row XOR shuffle of :meth:`warp_shuffle_xor_dpp` (``row_xmask:mask``
+        on targets that have it) followed by ``fmax`` (``v_max_f32``) or
+        ``fadd`` (``v_add_f32``).
 
-        This is the fused form of a softmax row-reduce stage. LLVM's
-        GCNDPPCombine pass refuses to fold a ``row_xmask`` ``v_mov_b32_dpp``
-        into the consuming ``v_max``/``v_add`` (verified on gfx1250: the mov
-        survives), so we emit the fused op directly via inline asm — halving
-        the VALU op count of the reduction vs the unfused
-        :meth:`warp_shuffle_xor_dpp` + ``fmax``/``fadd``.
+        LLVM's GCNDPPCombine pass folds the shuffle's ``v_mov_b32_dpp`` into the
+        consumer, giving the fused ``v_add_f32_dpp`` / ``v_max_num_f32_dpp``
+        (gfx1250), when both sit in the same block under the same EXEC. Some
+        compilers first quiet the shuffled value for ``llvm.maxnum`` with a
+        separate ``v_max_num_f32 v, v, v``, so the max stage stays a
+        ``v_mov_b32_dpp`` + ``v_max_num_f32`` pair; upstream LLVM fuses it.
 
-        The DPP modifier applies to the first source, so ``d = mnemonic(
-        shuffle(v), v)`` — correct for the commutative max/add reduction.
-        ``convergent`` (reads other lanes), ``bound_ctrl:1`` (partner always
-        in-row for mask 1..15). Operand + result are f32."""
+        This used to be inline asm (``<mnemonic>_dpp $0, $1, $1 row_xmask:..``).
+        LLVM's hazard recognizer does not look inside inline asm, so on gfx1250
+        the asm could overwrite a WMMA source operand before the required VALU
+        gap without LLVM adding the wait states; as real instructions the DPP
+        ops are covered by the WMMA co-execution hazard check.
+
+        The DPP modifier applies to the first source, so the shuffle is the
+        first operand; max and add are commutative. Operand + result are f32."""
         if v.type.name != "f32":
             raise ValueError("vop2_f32_dpp_xor requires f32 data")
         if not (1 <= xor_mask <= 15):
@@ -4292,19 +6887,10 @@ class IRBuilder:
                 f"vop2_f32_dpp_xor mnemonic must be v_max_f32/v_add_f32, "
                 f"got {mnemonic!r}"
             )
-        tmpl = (
-            f"{mnemonic}_dpp $0, $1, $1 "
-            f"row_xmask:{xor_mask} row_mask:0xf bank_mask:0xf bound_ctrl:1"
-        )
-        return self.inline_asm(
-            tmpl,
-            "=v,v",
-            [v],
-            result_type=F32,
-            sideeffect=False,
-            convergent=True,
-            result_name_hint="dppr",
-        )
+        shuffled = self.warp_shuffle_xor_dpp(v, xor_mask)
+        if mnemonic == "v_max_f32":
+            return self.fmax(shuffled, v)
+        return self.fadd(shuffled, v)
 
     def warp_shuffle_xor_dpp(self, v: Value, lane_xor: int) -> Value:
         """VALU XOR shuffle: lane ``l`` gets ``v`` from lane ``l ^ lane_xor``
@@ -4388,9 +6974,6 @@ class IRBuilder:
             [smem, *indices],
             [VectorType(dtype, 4)],
             attrs={"rank": len(indices), "elem_type": dtype.name},
-            # "dtr" prefix (not "tr...digits") so the fresh-name counter can never
-            # collide with an arith.trunc result ("tr"+id): e.g. trunc id 16631
-            # and tr16 id 631 both stringify to "tr16631".
             result_name_hint="dtr16",
         ).result
 
@@ -4457,6 +7040,19 @@ class IRBuilder:
             result_name_hint="lds_addr",
         ).result
 
+    def global_addr_of(self, ptr: Value, index: Value) -> Value:
+        """The i64 address of ``ptr[index]`` in global memory.
+
+        The TDM descriptor carries a raw 57-bit global address rather than a
+        pointer, so the element GEP has to be materialised as an integer.
+        """
+        return self._op(
+            "tile.global_addr_of",
+            [ptr, index],
+            [I64],
+            result_name_hint="gaddr",
+        ).result
+
     def smem_ptr_add(self, lds_addr: Value, byte_off: Value) -> Value:
         """Compute `lds_addr + byte_off` and return an i64 LDS address.
 
@@ -4509,7 +7105,7 @@ class IRBuilder:
 
     # ----- scheduler / synchronisation hints -----
 
-    def _barrier_attrs(self, fence: Optional[str]) -> Optional[Dict[str, Any]]:
+    def _barrier_attrs(self, fence: Optional[str]) -> Optional[dict[str, Any]]:
         mode = self.fence_barriers if fence is None else fence
         if mode in (None, "none"):
             return None
@@ -5017,14 +7613,17 @@ class IRBuilder:
     ) -> tuple[Value, Value, Value, Value, Value]:
         """Build the five D# groups for a rank-2 TDM tile transfer.
 
-        Dimension 0 is the contiguous one. ``tensor_dim0`` / ``tensor_dim1``
-        are the extents (in elements) left from ``global_ptr`` — the hardware
+        ``global_ptr`` is a global pointer, or the i64 address of one (as
+        ``global_addr_of`` returns, for an origin that may lie past the end of
+        the buffer). Dimension 0 is the contiguous one. ``tensor_dim0`` /
+        ``tensor_dim1`` are the extents (in elements) left from it -- the hardware
         clips the tile against them. ``row_stride`` is the element distance
         between consecutive dimension-1 rows. The tile is
         ``tile_dim1 x tile_dim0`` elements, packed row-major at ``lds_addr``
         (an i64 from ``smem_addr_of`` or an i32 LDS byte address) unless
         ``pad_interval`` is given, which enables LDS padding with the raw
-        ``pad_interval`` (0..7) and ``pad_amount`` (0..127) fields.
+        ``pad_interval`` (0..7) and ``pad_amount`` (0..127) fields;
+        :func:`encode_tdm_padding` derives them from a row pad in bytes.
         ``workgroup_mask`` selects the cluster workgroups that receive the
         tile (0 = only the issuing workgroup).
 
@@ -5034,41 +7633,46 @@ class IRBuilder:
         matches CK Tile's ``TDM_GROUP0`` / ``TDM_GROUP1``.
         """
         name = "tdm_descriptor_2d"
-        if (
-            not isinstance(global_ptr.type, PtrType)
-            or global_ptr.type.space != "global"
-        ):
+        is_global_ptr = (
+            isinstance(global_ptr.type, PtrType) and global_ptr.type.space == "global"
+        )
+        if not is_global_ptr and global_ptr.type is not I64:
             raise TypeError(
-                f"{name} global_ptr must be a global pointer, got {global_ptr.type}"
+                f"{name} global_ptr must be a global pointer or an i64 global "
+                f"address, got {global_ptr.type}"
             )
         if lds_addr.type is not I64 and lds_addr.type is not I32:
             raise TypeError(f"{name} lds_addr must be i64 or i32, got {lds_addr.type}")
-        for field, value in (
+        for operand_name, value in (
             ("tensor_dim0", tensor_dim0),
             ("tensor_dim1", tensor_dim1),
             ("row_stride", row_stride),
         ):
-            self._check_i32_value(name, field, value)
+            self._check_i32_value(name, operand_name, value)
         data_size = {1: 0, 2: 1, 4: 2, 8: 3}.get(elem_bytes)
         if data_size is None:
             raise ValueError(
                 f"{name} elem_bytes must be 1, 2, 4, or 8 (got {elem_bytes})"
             )
-        for field, value in (("tile_dim0", tile_dim0), ("tile_dim1", tile_dim1)):
+        for operand_name, value in (("tile_dim0", tile_dim0), ("tile_dim1", tile_dim1)):
             if not 1 <= value <= 0xFFFF:
-                raise ValueError(f"{name} {field} must be in 1..65535 (got {value})")
+                raise ValueError(
+                    f"{name} {operand_name} must be in 1..65535 (got {value})"
+                )
         if not 0 <= workgroup_mask <= 0xFFFF:
             raise ValueError(
                 f"{name} workgroup_mask must be in 0..65535 (got {workgroup_mask})"
             )
         pad_enable = pad_interval is not None
-        if pad_enable and not 0 <= pad_interval <= 7:
+        if pad_enable and not 0 <= pad_interval <= TDM_PAD_INTERVAL_MAX:
             raise ValueError(
-                f"{name} pad_interval must be in 0..7 (got {pad_interval})"
+                f"{name} pad_interval must be in 0..{TDM_PAD_INTERVAL_MAX} "
+                f"(got {pad_interval})"
             )
-        if not 0 <= pad_amount <= 0x7F or (pad_amount and not pad_enable):
+        if not 0 <= pad_amount <= TDM_PAD_AMOUNT_MAX or (pad_amount and not pad_enable):
             raise ValueError(
-                f"{name} pad_amount must be in 0..127 and needs pad_interval (got {pad_amount})"
+                f"{name} pad_amount must be in 0..{TDM_PAD_AMOUNT_MAX} and needs "
+                f"pad_interval (got {pad_amount})"
             )
 
         def word(value: int) -> Value:
@@ -5078,7 +7682,7 @@ class IRBuilder:
         c16 = self.const_i32(16)
         # Group 0: count=1 | LDS byte address | global address lo | hi[24:0], type=2.
         lds32 = lds_addr if lds_addr.type is I32 else self.trunc(lds_addr, I32)
-        gaddr = self.global_ptr_to_i64(global_ptr)
+        gaddr = self.global_ptr_to_i64(global_ptr) if is_global_ptr else global_ptr
         g_hi = self.trunc(self.lshr(gaddr, self.const_i64(32)), I32)
         group0 = (
             self.const_i32(1),
@@ -5113,12 +7717,18 @@ class IRBuilder:
     def iglp_opt(self, level: int = 0) -> None:
         """`__builtin_amdgcn_iglp_opt(level)`.
 
-        Asks the AMDGPU post-RA scheduler to apply a canned instruction
-        interleaving for the enclosing loop (MFMA / ds_read / ds_write /
-        VMEM). ``level`` selects the pattern (0 = GEMM MFMA-interleave,
-        1 = attention-style). Placed once at the top of the main loop body;
-        it owns the loop schedule, so manual ``sched_barrier`` /
-        ``sched_group_barrier`` hints should be suppressed when it is used.
+        Asks the AMDGPU scheduler to apply a canned instruction interleaving
+        (MFMA / ds_read / ds_write / VMEM) to the scheduling region it sits
+        in. ``level`` selects LLVM's strategy (0 = ``MFMASmallGemmOpt``,
+        1 = ``MFMASmallGemmSingleWaveOpt``). Placed once at the top of the
+        main loop body; it owns the loop schedule, so manual
+        ``sched_barrier`` / ``sched_group_barrier`` hints should be
+        suppressed when it is used.
+
+        Level 1 needs ROCm 7.11 or newer, the 10.x releases included (LLVM
+        commit 576e1affab35): older compilers run out of memory on a region
+        with fewer than 4 LDS reads. See known issue 8 in
+        ``dsl_docs/architecture/gfx_support_audit.md``.
         """
         self._op("tile.iglp_opt", attrs={"level": int(level)})
 
@@ -5157,6 +7767,21 @@ class IRBuilder:
             raise ValueError("s_setprio level must be in 0..3")
         self._op("tile.s_setprio", attrs={"level": int(level)})
 
+    def trap(self) -> None:
+        """Abort the kernel: ``call void @llvm.trap()`` (HIP
+        ``__builtin_trap()``), which the AMDGPU backend emits as ``s_trap 2``
+        or, on some processors, as its simulated trap. Which processors, and
+        what a taken trap does on each host, is stated in the ``tile.trap``
+        section of ``dsl_docs/reference/op_vocabulary.md``.
+
+        A taken trap does not let the process carry on, so a trap is the last
+        resort, for a condition the host checks before the launch and that
+        must still never reach a memory access on the device. Put it under a
+        branch on that condition (``scf_if``). A check the process must
+        survive belongs on the host, before the launch, not in a trap.
+        """
+        self._op("tile.trap")
+
     # ----- buffer resources + async DRAM->LDS -----
 
     def global_ptr_add(self, ptr: Value, byte_off: Value) -> Value:
@@ -5178,12 +7803,34 @@ class IRBuilder:
             result_name_hint="gptr",
         ).result
 
+    def global_ptr_offset(self, ptr: Value, byte_off: Value) -> Value:
+        """Return ``ptr`` moved by ``byte_off`` bytes as a new global pointer
+        (same type), which may point outside the allocation ``ptr`` points into.
+
+        Lowers to ``getelementptr i8, ptr addrspace(1) ptr, i64 byte_off``
+        without ``inbounds``. :meth:`global_ptr_add` promises the compiler that
+        its result stays inside the allocation (a result outside it is poison,
+        and the compiler may fold on that promise); this op makes no such
+        promise. Use it for an address that may land outside the tensor: one
+        that is only compared, converted to an integer, or handed to a buffer
+        descriptor that range-checks every access. ``byte_off`` is i64 and may
+        be negative; widen an i32 offset with :meth:`sext` or :meth:`zext`.
+        """
+        error = _global_ptr_offset_error(ptr.type, byte_off.type)
+        if error:
+            raise TypeError(error)
+        return self._op(
+            "tile.global_ptr_offset",
+            [ptr, byte_off],
+            [ptr.type],
+            result_name_hint="gptr",
+        ).result
+
     def global_ptr_to_i64(self, ptr: Value) -> Value:
         """Return the 64-bit address of a global pointer (``ptrtoint``)."""
-        if not isinstance(ptr.type, PtrType) or ptr.type.space != "global":
-            raise TypeError(
-                f"global_ptr_to_i64 ptr must be a global pointer, got {ptr.type}"
-            )
+        error = _global_ptr_to_i64_error(ptr.type)
+        if error:
+            raise TypeError(error)
         return self._op(
             "tile.global_ptr_to_i64",
             [ptr],
@@ -5212,35 +7859,32 @@ class IRBuilder:
     ) -> Value:
         """Dtype-generic vectorised `raw_ptr_buffer_load` of N elements.
 
-        Supported dtypes and widths:
-          - f16 / bf16 (2-byte): n in {2, 4, 8} → dwords = n // 2
-          - f32 / i32  (4-byte): n in {1, 2, 4} → dwords = n
+        ``dtype`` is any scalar whose width is whole bytes (i8, u8, fp8, bf8,
+        i16, f16, bf16, i32, f32, i64, f64), and the ``n`` elements together
+        move 1, 2, 4, 8 or 16 bytes. The access is one ``i8``, ``i16``,
+        ``i32``, ``<2 x i32>`` or ``<4 x i32>`` load, bitcast to the
+        ``<n x dtype>`` result. The HIP lowering has no vector type for u8 or
+        i64 elements, so those two lower through LLVM only.
 
-        The raw `<dwords x i32>` payload is bitcast to `<n x dtype>` so
-        the returned Value has the correct IR type for the smem store.
-        Bounds-checked: an out-of-range voffset returns 0 (the
-        runbook §6.1 lever for tail-safe loads).
+        Out of range bytes read 0. The hardware checks an access of 4 bytes
+        or more per 4-byte component and a 1- or 2-byte access whole, so a
+        load that straddles the end of the buffer keeps only its whole
+        in-range components, and only a 1- or 2-byte load reads a last
+        element that ends off a 4-byte boundary.
+
+        Attrs: ``elem_type``, and ``dwords`` for an access of whole dwords.
+        Both lowerings take the access width from the result type.
         """
-        _elem_bytes = {"f16": 2, "bf16": 2, "f32": 4, "i32": 4}
-        eb = _elem_bytes.get(dtype.name)
-        if eb is None:
-            raise ValueError(f"buffer_load_vN: unsupported dtype {dtype.name!r}")
-        if n <= 0 or (n * eb) % 4 != 0:
-            raise ValueError(
-                f"buffer_load_vN: n={n} dtype={dtype.name} is not a whole number "
-                "of dwords"
-            )
-        dwords = (n * eb) // 4
-        if dwords not in (1, 2, 4):
-            raise ValueError(
-                f"buffer_load_vN: n={n} dtype={dtype.name} → dwords={dwords} "
-                "must be 1, 2, or 4"
-            )
+        nbytes = _buffer_access_bytes("buffer_load_vN", dtype, n)
+        attrs: dict[str, Any] = {}
+        if nbytes >= 4:
+            attrs["dwords"] = nbytes // 4
+        attrs["elem_type"] = dtype.name
         return self._op(
             "tile.buffer_load_vN",
             [rsrc, voffset, soffset],
             [VectorType(dtype, n)],
-            attrs={"dwords": int(dwords), "elem_type": dtype.name},
+            attrs=attrs,
             result_name_hint=f"bl{n}",
         ).result
 
@@ -5338,47 +7982,82 @@ class IRBuilder:
         ).result
 
     def buffer_store_vN_f16(
-        self, rsrc: Value, voffset: Value, soffset: Value, value: Value, dwords: int
+        self,
+        rsrc: Value,
+        voffset: Value,
+        soffset: Value,
+        value: Value,
+        dwords: int,
+        *,
+        cachepolicy: int = 0,
     ) -> None:
         """Vectorised `raw_ptr_buffer_store`. dwords in {1,2,4}; each
         dword is two halves. Out-of-range voffsets are *silently
         dropped* by the AMD buffer rsrc — the runbook §6.2 lever
         ("vectorise the epilogue") for tail-safe stores.
+
+        ``cachepolicy`` is the intrinsic's aux immediate (on gfx12: bits[0:2]
+        = th, bits[3:4] = scope; 1 = ``th:TH_STORE_NT``). 0 records nothing.
         """
         if dwords not in (1, 2, 4):
             raise ValueError(f"buffer_store dwords must be 1, 2, or 4 (got {dwords})")
         self._op(
             "tile.buffer_store_vN_f16",
             [rsrc, voffset, soffset, value],
-            attrs={"dwords": int(dwords)},
+            attrs=_with_cachepolicy(
+                {"dwords": int(dwords)}, "buffer_store_vN_f16", cachepolicy
+            ),
         )
 
     def buffer_store_f16(
-        self, rsrc: Value, voffset: Value, soffset: Value, value: Value
+        self,
+        rsrc: Value,
+        voffset: Value,
+        soffset: Value,
+        value: Value,
+        *,
+        cachepolicy: int = 0,
     ) -> None:
         """Single-half buffer store, OOB-clamped. The epilogue path
         for per-lane direct stores (4 halves per accumulator slot)
         uses this when the kernel layout doesn't align to a 32-bit
-        vector boundary."""
+        vector boundary. ``cachepolicy`` as for :meth:`buffer_store_vN_f16`."""
         self._op(
             "tile.buffer_store_f16",
             [rsrc, voffset, soffset, value],
+            attrs=_with_cachepolicy(None, "buffer_store_f16", cachepolicy),
         )
 
     def buffer_store_bf16(
-        self, rsrc: Value, voffset: Value, soffset: Value, value: Value
+        self,
+        rsrc: Value,
+        voffset: Value,
+        soffset: Value,
+        value: Value,
+        *,
+        cachepolicy: int = 0,
     ) -> None:
-        """Single bf16 buffer store via raw_ptr_buffer_store.i16, OOB-dropped."""
+        """Single bf16 buffer store via raw_ptr_buffer_store.i16, OOB-dropped.
+        ``cachepolicy`` as for :meth:`buffer_store_vN_f16`."""
         self._op(
             "tile.buffer_store_bf16",
             [rsrc, voffset, soffset, value],
+            attrs=_with_cachepolicy(None, "buffer_store_bf16", cachepolicy),
         )
 
     def buffer_store_vN_bf16(
-        self, rsrc: Value, voffset: Value, soffset: Value, value: Value, dwords: int
+        self,
+        rsrc: Value,
+        voffset: Value,
+        soffset: Value,
+        value: Value,
+        dwords: int,
+        *,
+        cachepolicy: int = 0,
     ) -> None:
         """Vectorised bf16 buffer store. dwords in {1, 2, 4}; each dword
-        holds two bf16 elements. OOB voffsets are silently dropped."""
+        holds two bf16 elements. OOB voffsets are silently dropped.
+        ``cachepolicy`` as for :meth:`buffer_store_vN_f16`."""
         if dwords not in (1, 2, 4):
             raise ValueError(
                 f"buffer_store_vN_bf16 dwords must be 1, 2, or 4 (got {dwords})"
@@ -5386,7 +8065,9 @@ class IRBuilder:
         self._op(
             "tile.buffer_store_vN_bf16",
             [rsrc, voffset, soffset, value],
-            attrs={"dwords": int(dwords)},
+            attrs=_with_cachepolicy(
+                {"dwords": int(dwords)}, "buffer_store_vN_bf16", cachepolicy
+            ),
         )
 
     def buffer_store_f32(
@@ -5409,6 +8090,56 @@ class IRBuilder:
             "tile.buffer_store_vN_f32",
             [rsrc, voffset, soffset, value],
             attrs={"dwords": int(n)},
+        )
+
+    def buffer_store_vN(
+        self, rsrc: Value, voffset: Value, soffset: Value, value: Value
+    ) -> None:
+        """Dtype-generic vectorised `raw_ptr_buffer_store` of a vector value.
+
+        The store twin of :meth:`buffer_load_vN`: ``value`` is a vector of any
+        scalar whose width is whole bytes, 1, 2, 4, 8 or 16 bytes in all. It is
+        bitcast to one ``i8``, ``i16``, ``i32``, ``<2 x i32>`` or ``<4 x i32>``
+        and stored with the matching raw buffer store.
+
+        Out of range bytes are not written. The hardware checks a store of 4
+        bytes or more per 4-byte component and a 1- or 2-byte store whole: a
+        store that straddles the end of the buffer writes only its whole
+        in-range components and leaves every other byte untouched.
+        """
+        _buffer_vector_bytes("buffer_store_vN", "value", value.type)
+        self._op("tile.buffer_store_vN", [rsrc, voffset, soffset, value])
+
+    def buffer_atomic_fadd_f32(
+        self,
+        rsrc: Value,
+        voffset: Value,
+        soffset: Value,
+        value: Value,
+        *,
+        cachepolicy: int = 0,
+    ) -> None:
+        """f32 atomic add through a buffer resource (``raw_ptr_buffer_atomic_fadd``).
+
+        ``voffset`` / ``soffset`` are byte offsets. Callers must guard invalid
+        offsets (e.g. with ``scf_if``) instead of steering them out of range:
+        unlike a buffer load, which reads 0 there, a buffer atomic at the
+        out-of-range sentinel offset faults on gfx1250. ``cachepolicy`` is the raw
+        immediate the intrinsic takes -- on gfx12+ bits [2:0] are th and [4:3]
+        scope, e.g. :data:`CPOL_ATOMIC_CASCADE_DEV`. The returned pre-add value
+        is discarded, so the backend selects the no-return form.
+        """
+        # _check_cachepolicy coerces with int(); refuse what it would round.
+        if isinstance(cachepolicy, bool) or not isinstance(cachepolicy, int):
+            raise ValueError(
+                f"buffer_atomic_fadd_f32 cachepolicy must be an int, got {cachepolicy!r}"
+            )
+        self._op(
+            "tile.buffer_atomic_fadd_f32",
+            [rsrc, voffset, soffset, value],
+            attrs={
+                "cachepolicy": _check_cachepolicy("buffer_atomic_fadd_f32", cachepolicy)
+            },
         )
 
     def zero_vec_f16(self, n: int) -> Value:
@@ -5528,8 +8259,19 @@ class IRBuilder:
     def smem_store_vN_f32(
         self, smem: Value, indices: Sequence[Value], value: Value, n: int
     ) -> None:
+        """Store ``value``, ``n`` f32 lanes (n in {1, 2, 4}; a scalar for
+        ``n=1``), at ``indices`` of ``smem``. The tile may hold any element type:
+        ``indices`` address it in its own elements, and the alignment claim is
+        bounded by its row starts in bytes. A value with no type or one that
+        does not hold f32 is refused with TypeError, a value of another lane
+        count with ValueError."""
         if n not in (1, 2, 4):
             raise ValueError(f"smem_store_vN_f32 n must be 1, 2, or 4 (got {n})")
+        refusal = _smem_store_vN_f32_error(
+            "smem_store_vN_f32", value.type, len(indices) + 1, n, "n"
+        )
+        if refusal:
+            raise refusal
         self._op(
             "tile.smem_store_vN_f32",
             [smem, *indices, value],
@@ -5537,6 +8279,8 @@ class IRBuilder:
         )
 
     def smem_load_vN_f32(self, smem: Value, *indices, n: int = 0) -> Value:
+        """Load ``n`` f32 lanes (n in {1, 2, 4}) at ``indices`` of ``smem``.
+        The tile may hold any element type, as for :meth:`smem_store_vN_f32`."""
         if n not in (1, 2, 4):
             raise ValueError(f"smem_load_vN_f32 n must be 1, 2, or 4 (got {n})")
         if not indices:
@@ -5610,7 +8354,11 @@ class IRBuilder:
         emits: ``f16`` / ``bf16`` / ``i16`` (2-byte), ``f32`` / ``i32`` / ``tf32``
         (4-byte), ``f64`` (8-byte, N in {1, 2}), ``i8`` / ``fp8e4m3`` /
         ``bf8e5m2`` (1-byte). Lowers to
-        a single ``store <N x elem>`` with the supplied address alignment.
+        a single ``store <N x elem>`` with the supplied address alignment,
+        by default :func:`vector_access_align` (the payload size), a caller
+        guarantee about the address after adding idx as for
+        ``global_load_vN``; one that is not a positive power of two is refused
+        as by :func:`align_attr`.
         Payload width and address alignment are independent; target and
         alignment determine whether the transfer uses one machine instruction.
 
@@ -5622,26 +8370,15 @@ class IRBuilder:
         """
         if n not in (1, 2, 4, 8, 16):
             raise ValueError(f"global_store_vN n must be 1, 2, 4, 8, or 16 (got {n})")
-        elem_name = (
-            value.type.elem.name
-            if isinstance(value.type, VectorType)
-            else value.type.name
-        )
-        if elem_name in ("f16", "bf16", "i16"):
-            elem_bytes = 2
-            if n == 16:
-                raise ValueError(f"global_store_vN n=16 not supported for {elem_name}")
-        elif elem_name in ("f32", "i32", "tf32"):
-            elem_bytes = 4
+        elem = element_type(value.type)
+        elem_name = elem.name
+        if elem_name in ("f16", "bf16", "i16", "f32", "i32", "tf32"):
             if n == 16:
                 raise ValueError(f"global_store_vN n=16 not supported for {elem_name}")
         elif elem_name == "f64":
-            elem_bytes = 8
             if n > 2:
                 raise ValueError(f"global_store_vN n={n} not supported for {elem_name}")
-        elif elem_name in ("i8", "fp8e4m3", "bf8e5m2"):
-            elem_bytes = 1
-        else:
+        elif elem_name not in ("i8", "fp8e4m3", "bf8e5m2"):
             raise ValueError(
                 "global_store_vN supports f16/bf16/i16/f32/i32/tf32/f64/i8/fp8e4m3/bf8e5m2, "
                 f"got {elem_name}"
@@ -5649,7 +8386,7 @@ class IRBuilder:
         attrs = {
             "elem_type": elem_name,
             "vec": n,
-            "align": int(align or (n * elem_bytes)),
+            "align": _global_vector_align("memref.global_store_vN", n, elem, align),
         }
         if _streaming(temporal_hint):
             attrs["nontemporal"] = True
@@ -5687,12 +8424,14 @@ class IRBuilder:
 
         Unlike :meth:`store_f16` (hardcoded ``half``), this derives the element
         type from ``value`` and lowers through ``memref.global_store_typed``.
+        A given ``align`` is checked as in :meth:`global_store`; without one
+        the op records none.
         """
         if idx is None:
             idx = self.const_i32(0)
-        attrs: Dict[str, Any] = {}
+        attrs: dict[str, Any] = {}
         if align is not None:
-            attrs["align"] = int(align)
+            attrs["align"] = _checked_align("memref.global_store_typed", align)
         self._op("memref.global_store_typed", [ptr, idx, value], attrs=attrs)
 
     def ret(self) -> None:
@@ -5755,6 +8494,8 @@ class IRBuilder:
     # ----- control flow -----
 
     def scf_for(self, lower: Value, upper: Value, step: Value, iv_name: str = "k0"):
+        _refuse_declared_name("loop induction variable", iv_name)
+        self._refuse_taken_loop_names([f"%{iv_name}"])
         body = Region("body")
         iv = Value(name=f"%{iv_name}", type=lower.type)
         op = Op(
@@ -5772,7 +8513,7 @@ class IRBuilder:
         lower: Value,
         upper: Value,
         step: Value,
-        iter_args: Sequence[Tuple[str, Value]],
+        iter_args: Sequence[tuple[str, Value]],
         iv_name: str = "k0",
         unroll: bool = False,
         elide_trailing_barrier: bool = True,
@@ -5791,12 +8532,28 @@ class IRBuilder:
         elide_trailing_barrier: Phase 4 optimization (default: True)
         - True: automatically elide trailing sync() in non-final iterations
         - False: preserve all barriers (for manually optimized kernels)
+
+        No init may be a buffer descriptor (see
+        :func:`_loop_carried_descriptor_message`), and no name may be taken by
+        another value of this loop or of a loop it is nested in (see
+        :func:`_reused_loop_name_message`). Each name must be an identifier
+        that is not a C++ keyword and does not end in ``_<digits>`` (see the
+        "Value names" note).
         """
+        for index, (_, init) in enumerate(iter_args):
+            if _is_buffer_descriptor(init):
+                raise ValueError(_loop_carried_descriptor_message(index))
+        _refuse_declared_name("loop induction variable", iv_name)
+        for arg_name, _ in iter_args:
+            _refuse_declared_name("loop-carried value", arg_name)
+        self._refuse_taken_loop_names(
+            [f"%{iv_name}"] + [f"%{arg_name}" for arg_name, _ in iter_args]
+        )
         body = Region("body")
         iv = Value(name=f"%{iv_name}", type=lower.type)
-        iter_vars: List[Value] = []
-        iter_inits: List[Value] = []
-        iter_meta: List[Dict[str, Any]] = []
+        iter_vars: list[Value] = []
+        iter_inits: list[Value] = []
+        iter_meta: list[dict[str, Any]] = []
         for arg_name, init in iter_args:
             v = Value(name=f"%{arg_name}", type=init.type)
             iter_vars.append(v)
@@ -5826,7 +8583,50 @@ class IRBuilder:
         return _ForBuilder(self, op, iv, body, iter_vars)
 
     def scf_yield(self, *values: Value) -> None:
+        """End the current region by yielding ``values`` to its owner.
+
+        The owner is an ``scf.for`` whose body the yield is directly in, or an
+        ``scf.if_else`` with results whose branch it ends; the verifier and the
+        lowerings refuse a yield anywhere else (the kernel body, an ``scf.if``,
+        an ``scf.if_else`` without results). In an ``scf.for`` body the values
+        become the next iteration's iter_args, so none may be a buffer
+        descriptor (see :func:`_loop_carried_descriptor_message`).
+        """
+        if self._current_region_is_loop_body():
+            for index, value in enumerate(values):
+                if _is_buffer_descriptor(value):
+                    raise ValueError(_loop_carried_descriptor_message(index))
         self._op("scf.yield", list(values), [], attrs={"num": len(values)})
+
+    def _refuse_taken_loop_names(self, names: Sequence[str]) -> None:
+        """Refuse the names a new ``scf.for`` gives its induction variable and
+        carried values (``names``, in that order) when one is already taken by
+        a value of a loop the builder is emitting inside, or by an earlier name
+        in ``names`` (see :func:`_first_reused_loop_name`)."""
+        reused = _first_reused_loop_name(self._enclosing_loop_value_names(), names)
+        if reused is not None:
+            raise ValueError(_reused_loop_name_message(reused))
+
+    def _enclosing_loop_value_names(self) -> list[str]:
+        """The names of the induction variables and carried values of every
+        ``scf.for`` the builder is emitting inside, at any depth: each region
+        on the stack that is a loop's body (see :func:`_loop_with_body`) makes
+        that loop's values (see :func:`_scf_for_value_names`) visible from here.
+        """
+        names: list[str] = []
+        for outer, inner in zip(self._region_stack, self._region_stack[1:]):
+            loop = _loop_with_body(outer, inner)
+            if loop is not None:
+                names.extend(_scf_for_value_names(loop))
+        return names
+
+    def _current_region_is_loop_body(self) -> bool:
+        """True while the builder is emitting into an ``scf.for`` body."""
+        if len(self._region_stack) < 2:
+            return False
+        return (
+            _loop_with_body(self._region_stack[-2], self._region_stack[-1]) is not None
+        )
 
     def static_if(
         self,
@@ -5856,7 +8656,7 @@ class IRBuilder:
         self._emit(op)
         return _IfBuilder(self, op, then_r)
 
-    def scf_if_else(self, cond: Value):
+    def scf_if_else(self, cond: Value, result_types: Sequence[Type] = ()):
         """Runtime if/else branch (converging control flow).
 
         Both the ``then`` and ``else`` regions converge at the same join
@@ -5874,10 +8674,39 @@ class IRBuilder:
                 with else_ctx:
                     # code executed when cond is false
                     b.sync()
+
+        With ``result_types`` the if/else yields one value per type: each
+        branch ends in ``scf_yield`` of values of those types, and the
+        returned builder's ``results`` are the values of the branch that ran
+        (an LLVM ``phi``; in HIP, variables declared before the ``if`` and
+        assigned in both branches)::
+
+            branch = b.scf_if_else(ok, result_types=[VectorType(F16, 8)])
+            with branch as (then_ctx, else_ctx):
+                with then_ctx:
+                    b.scf_yield(b.buffer_load_vN(rsrc, voffset, soffset, F16, 8))
+                with else_ctx:
+                    b.scf_yield(b.zero_vec_f16(8))
+            (value,) = branch.results
+
+        Leaving the ``with`` refuses a branch that does not end that way, and
+        a branch of an if/else without results that holds an ``scf_yield``.
         """
+        for index, result_type in enumerate(result_types):
+            refusal = _if_else_result_type_error(index, result_type)
+            if refusal is not None:
+                raise refusal
+        results = [Value(self._fresh("if"), t) for t in result_types]
         then_r = Region("then")
         else_r = Region("else")
-        op = Op(name="scf.if_else", operands=[cond], regions=[then_r, else_r])
+        op = Op(
+            name="scf.if_else",
+            operands=[cond],
+            results=results,
+            regions=[then_r, else_r],
+        )
+        for r in results:
+            r.op = op
         self._emit(op)
         return _IfElseBuilder(self, op, then_r, else_r)
 
@@ -5922,6 +8751,7 @@ PURE_OP_NAMES = {
     "arith.uitofp_f32",
     "arith.cvt_f32_to_u8_sat",
     "math.exp2",
+    "math.ldexp",
     "math.exp2_fast",
     "math.log2",
     "math.rcp",
@@ -5966,8 +8796,10 @@ PURE_OP_NAMES = {
     "tile.wave_ballot",
     "tile.sync_half_block",
     "tile.smem_addr_of",
+    "tile.global_addr_of",
     "tile.smem_ptr_add",
     "tile.global_ptr_to_i64",
+    "tile.global_ptr_offset",
     "tile.lane_id",
     "tile.ds_bpermute",
     "tile.ds_read_tr16_b64",
@@ -6021,7 +8853,7 @@ class _ForBuilder:
         op: Op,
         iv: Value,
         body: Region,
-        iter_vars: List[Value],
+        iter_vars: list[Value],
     ) -> None:
         self._parent = parent
         self.op = op
@@ -6039,7 +8871,7 @@ class _ForBuilder:
         self._parent.pop_region()
 
     @property
-    def results(self) -> List[Value]:
+    def results(self) -> list[Value]:
         return list(self.op.results)
 
 
@@ -6102,4 +8934,14 @@ class _IfElseBuilder:
         return self._then_ctx, self._else_ctx
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        pass  # regions were already popped by their own context managers
+        # The regions were already popped by their own context managers. Once
+        # both branches are built, refuse one that does not yield the results.
+        if exc_type is None:
+            refusal = _if_else_error(self.op)
+            if refusal is not None:
+                raise refusal
+
+    @property
+    def results(self) -> list[Value]:
+        """The values the branch that ran yields, one per result type."""
+        return list(self.op.results)

@@ -33,6 +33,8 @@
 #include <miopen/filesystem.hpp>
 
 #include <cstdlib>
+#include <memory>
+#include <mutex>
 #include <string>
 #ifdef __linux__
 #include <dlfcn.h>
@@ -124,18 +126,11 @@ fs::path GetSystemDbPath()
 #if MIOPEN_BUILD_DEV
     // Development builds read the databases straight out of the build tree.
     return "${MIOPEN_SYSTEM_DB_PATH}";
-#elif defined(_WIN32)
-    // On Windows the databases are installed alongside MIOpen.dll (DATABASE_INSTALL_DIR is "bin"),
-    // so resolve them relative to the loaded module. Falling back to the configured value would
-    // make the lookup relative to the current working directory, which only finds the databases
-    // when the process happens to be started from the install directory.
-    static const auto lib_path = GetLibPath();
-    if(lib_path.empty())
-        return "${MIOPEN_SYSTEM_DB_PATH}";
-    return lib_path;
 #else
-    // Get the module path and construct the db path
-    static const auto lib_path = GetLibPath().parent_path() / "share/miopen/db";
+    // Installed builds place the databases in share/miopen/db (DATABASE_INSTALL_DIR) under the
+    // prefix that holds the MIOpen library: lib/libMIOpen.so on Linux, bin/MIOpen.dll on Windows.
+    // Resolving them from the loaded module keeps the lookup independent of the working directory.
+    static const auto lib_path = GetLibPath().parent_path() / "share" / "miopen" / "db";
     return lib_path;
 #endif
 }
@@ -164,26 +159,33 @@ fs::path PrepareUserDbPath()
     /// If MIOPEN_USER_DB_PATH is set in the environment, then assume that the user wants
     /// the library to use exactly that path.
     const auto p = env::value(MIOPEN_USER_DB_PATH);
-    if(!p.empty())
-    {
-        auto result = ExpandUser(p);
-        return result;
-    }
-    /// \anchor nfs-detection
-    /// Otherwise, check if the user-db-path denotes a network filesystem. If this is the case, then
-    /// let's assume that the library is running on a cluster system, where home directory is shared
-    /// between all the nodes. In order to prevent the slowdown due to concurrent file access, let's
-    /// use the local temporary directory.
-    /// WARNING: This makes all the library's user databases non-persistent. However, for now, we
-    /// assume that the performance hit associated with the usage of shared home dir is worse than
-    /// the deletion of user databases.
-    auto result = ExpandUser("${MIOPEN_USER_DB_PATH}");
-#if !MIOPEN_BUILD_DEV
+    auto result  = ExpandUser(p.empty() ? "${MIOPEN_USER_DB_PATH}" : p);
     if(GetFilesystemChecker().IsNetworkedFilesystem(result))
     {
-        result = fs::temp_directory_path() / ".config" / "miopen";
-    }
+#if !MIOPEN_BUILD_DEV
+        // A shared home can slow concurrent access across cluster nodes.
+        // For defaults, prefer temporary storage even though tuning results may not persist.
+        if(p.empty())
+        {
+            const auto fallback = fs::temp_directory_path() / ".config" / "miopen";
+            MIOPEN_LOG_NQ_(miopen::LoggingLevel::Warning,
+                           "User find/performance database path '"
+                               << result.string()
+                               << "' is on a network filesystem. Redirecting to '"
+                               << fallback.string() << "'; tuning results may not persist. "
+                               << "Set MIOPEN_USER_DB_PATH to node-local storage.");
+            result = fallback;
+        }
+        else
 #endif
+        {
+            MIOPEN_LOG_NQ_(miopen::LoggingLevel::Warning,
+                           "User find/performance database path '"
+                               << result.string() << "' is on a network filesystem. "
+                               << "This may cause slow database access, lock waits, or timeouts. "
+                               << "Set MIOPEN_USER_DB_PATH to node-local storage.");
+        }
+    }
     return result;
 }
 } // namespace
@@ -193,30 +195,36 @@ std::string GetUserDbSuffix() { return "${MIOPEN_USER_DB_SUFFIX}"; }
 std::string GetSystemFindDbSuffix() { return "${MIOPEN_SYSTEM_FIND_DB_SUFFIX}"; }
 
 namespace {
-// Use static local variable to avoid non-const globals while allowing reset for testing
-const fs::path*& UserDbPathPtrRef()
+struct CachedUserDbPath
 {
-    static const fs::path* ptr = nullptr;
-    return ptr;
-}
+    std::once_flag initialized;
+    fs::path value;
+    const fs::path disabled{};
+};
 
-const fs::path& GetUserDbPathInternal()
+CachedUserDbPath& UserDbPathState()
 {
-    auto& ptr = UserDbPathPtrRef();
-    if(ptr == nullptr)
-        ptr = new fs::path(PrepareUserDbPath());
-    return *ptr;
+    static auto* const state = new CachedUserDbPath;
+    return *state;
 }
 } // namespace
 
-const fs::path& GetUserDbPath() { return GetUserDbPathInternal(); }
+const fs::path& GetUserDbPath()
+{
+    auto& state = UserDbPathState();
+    if(IsUserDbDisabled())
+        return state.disabled;
+    std::call_once(state.initialized, [&state] { state.value = PrepareUserDbPath(); });
+    return state.value;
+}
 
 #ifdef MIOPEN_BUILD_TESTING
 namespace testing {
 void ResetUserDbPath()
 {
-    delete UserDbPathPtrRef();
-    UserDbPathPtrRef() = nullptr;
+    auto* state = &UserDbPathState();
+    std::destroy_at(state);
+    std::construct_at(state);
 }
 } // namespace testing
 #endif

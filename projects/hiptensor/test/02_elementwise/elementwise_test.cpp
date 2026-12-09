@@ -25,10 +25,12 @@
  *******************************************************************************/
 #include <hiptensor/hiptensor.h>
 
+#include "ck_tensor_limits.hpp"
 #include "common.hpp"
 #include "data_types.hpp"
 #include "elementwise/elementwise_cpu_reference.hpp"
 #include "elementwise_test.hpp"
+#include "elementwise_type_dispatch.hpp"
 #include "hiptensor_options.hpp"
 #include "util.hpp"
 #include "utils.hpp"
@@ -58,9 +60,7 @@ namespace hiptensor
     // False = skip test
     bool PermutationTest::checkDevice(hiptensorDataType_t datatype) const
     {
-        return (isF16Supported() && (datatype == HIPTENSOR_R_16F))
-               || (isF32Supported() && (datatype == HIPTENSOR_R_32F))
-               || (isF64Supported() && (datatype == HIPTENSOR_R_64F));
+        return isElementwiseTypeSupportedOnDevice(datatype);
     }
 
     bool PermutationTest::checkSizes() const
@@ -157,6 +157,112 @@ namespace hiptensor
         return DataStorage::instance().get();
     }
 
+    void PermutationTest::createOperation()
+    {
+        auto param        = Base::GetParam();
+        auto dataTypes    = std::get<0>(param);
+        auto logLevel     = std::get<1>(param);
+        auto lengths      = std::get<2>(param);
+        auto permutedDims = std::get<3>(param);
+        auto operators    = std::get<5>(param);
+        auto memoryLayout = std::get<6>(param);
+
+        auto abDataType      = dataTypes[0];
+        auto computeDataType = dataTypes[1];
+
+        auto Aop = operators[0];
+
+        int nDim     = lengths.size();
+        int arrDim[] = {'n', 'c', 'w', 'h', 'd', 'm'};
+
+        auto& modeA = mModeA;
+        auto& modeB = mModeB;
+        modeA.assign(arrDim, arrDim + nDim);
+        modeB.clear();
+        for(auto dim : permutedDims)
+        {
+            modeB.push_back(modeA[dim]);
+        }
+
+        int                              nmodeA = modeA.size();
+        int                              nmodeB = modeB.size();
+        std::unordered_map<int, int64_t> extent;
+        for(auto [modeIt, i] = std::tuple{modeA.begin(), 0}; modeIt != modeA.end(); ++modeIt, ++i)
+        {
+            extent[*modeIt] = lengths[i];
+        }
+
+        auto& extentA = mExtentA;
+        auto& extentB = mExtentB;
+        extentA.clear();
+        for(auto mode : modeA)
+            extentA.push_back(extent[mode]);
+        extentB.clear();
+        for(auto mode : modeB)
+            extentB.push_back(extent[mode]);
+
+        std::vector<int64_t> stridesA
+            = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
+                  ? std::vector<int64_t>{}
+                  : hiptensor::stridesFromLengths(
+                        extentA, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
+        std::vector<int64_t> stridesB
+            = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
+                  ? std::vector<int64_t>{}
+                  : hiptensor::stridesFromLengths(
+                        extentB, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
+
+        CHECK_HIPTENSOR_ERROR(hiptensorCreate(&mHandle));
+
+        // Keep ERROR/API_TRACE diagnostics but strip PERF_TRACE so the CK backend does not run
+        // its internal cold/hot timed loop
+        CHECK_HIPTENSOR_ERROR(hiptensorLoggerSetMask(logLevel & ~HIPTENSOR_LOG_LEVEL_PERF_TRACE));
+
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreateTensorDescriptor(mHandle,
+                                            &mDescA,
+                                            nmodeA,
+                                            extentA.data(),
+                                            stridesA.empty() ? nullptr : stridesA.data(),
+                                            abDataType,
+                                            0));
+
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreateTensorDescriptor(mHandle,
+                                            &mDescB,
+                                            nmodeB,
+                                            extentB.data(),
+                                            stridesB.empty() ? nullptr : stridesB.data(),
+                                            abDataType,
+                                            0));
+
+        hiptensorComputeDescriptor_t const descCompute = convertToComputeType(computeDataType);
+        CHECK_HIPTENSOR_ERROR(hiptensorCreatePermutation(
+            mHandle, &mDesc, mDescA, modeA.data(), Aop, mDescB, modeB.data(), descCompute));
+    }
+
+    void PermutationTest::destroyOperation()
+    {
+        if(mDesc)
+        {
+            CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(mDesc));
+            mDesc = nullptr;
+        }
+        for(auto* tensor : {&mDescA, &mDescB})
+        {
+            if(*tensor)
+            {
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(*tensor));
+                *tensor = nullptr;
+            }
+        }
+        if(mHandle)
+        {
+            CHECK_HIPTENSOR_ERROR(hiptensorDestroy(mHandle));
+            mHandle = nullptr;
+        }
+    }
+
     void PermutationTest::SetUp()
     {
         // reset API log buffer
@@ -178,10 +284,10 @@ namespace hiptensor
         auto op = operators[0];
         EXPECT_TRUE((op == HIPTENSOR_OP_IDENTITY) || (op == HIPTENSOR_OP_NEG));
 
-        EXPECT_EQ(dataTypes.size(), 2); // HIPTENSOR_R_16F, HIPTENSOR_R_32F or HIPTENSOR_R_64F
+        EXPECT_EQ(dataTypes.size(), 2); // {data type, compute type}
         auto abDataType = dataTypes[0];
-        EXPECT_TRUE((abDataType == HIPTENSOR_R_16F) || (abDataType == HIPTENSOR_R_32F)
-                    || (abDataType == HIPTENSOR_R_64F));
+        EXPECT_TRUE((abDataType == HIPTENSOR_R_16F) || (abDataType == HIPTENSOR_R_16BF)
+                    || (abDataType == HIPTENSOR_R_32F) || (abDataType == HIPTENSOR_R_64F));
 
         mRunFlag &= checkDevice(abDataType);
 
@@ -191,6 +297,16 @@ namespace hiptensor
         }
         else
         {
+            createOperation();
+
+            // With the CK backend selected, no plan is created for tensors its kernels cannot
+            // address, which the bench configurations include, so such problems are skipped
+            // before their storage is allocated. TearDown releases the descriptors.
+            if(test::isCkBackendSelected() && exceedsCkTensorLimits(*mDesc))
+            {
+                GTEST_SKIP() << "Tensor size not supported by the kernels";
+            }
+
             getResource()->setupStorage(
                 lengths, abDataType, ElementwiseResource::ElementwiseOp::PERMUTATION);
 
@@ -220,45 +336,12 @@ namespace hiptensor
             if(mPrintElements)
             {
                 auto resource = getResource();
-
-                size_t elementsA   = resource->getCurrentMatrixElement();
-                size_t elementsB   = elementsA;
-                size_t elementsRef = elementsA;
-
-                if(dataType == HIPTENSOR_R_32F)
-                {
-                    stream << "Tensor A elements (" << elementsA << "):\n";
-                    hiptensorPrintArrayElements<float>(
-                        stream, (float*)resource->hostInput1().get(), elementsA);
-                    stream << std::endl;
-
-                    stream << "Tensor B elements (" << elementsB << "):\n";
-                    hiptensorPrintArrayElements<float>(
-                        stream, (float*)resource->hostOutput().get(), elementsB);
-                    stream << std::endl;
-
-                    stream << "Tensor ref elements (" << elementsRef << "):\n";
-                    hiptensorPrintArrayElements<float>(
-                        stream, (float*)resource->hostReference().get(), elementsRef);
-                    stream << std::endl;
-                }
-                else
-                {
-                    stream << "Tensor A elements (" << elementsA << "):\n";
-                    hiptensorPrintArrayElements<_Float16>(
-                        stream, (_Float16*)resource->hostInput1().get(), elementsA);
-                    stream << std::endl;
-
-                    stream << "Tensor B elements (" << elementsB << "):\n";
-                    hiptensorPrintArrayElements<_Float16>(
-                        stream, (_Float16*)resource->hostOutput().get(), elementsB);
-                    stream << std::endl;
-
-                    stream << "Tensor ref elements (" << elementsRef << "):\n";
-                    hiptensorPrintArrayElements<_Float16>(
-                        stream, (_Float16*)resource->hostReference().get(), elementsRef);
-                    stream << std::endl;
-                }
+                printElementwiseTensors(stream,
+                                        dataType,
+                                        resource->getCurrentMatrixElement(),
+                                        {{"A", resource->hostInput1().get()},
+                                         {"B", resource->hostOutput().get()},
+                                         {"ref", resource->hostReference().get()}});
             }
         }
     }
@@ -291,77 +374,20 @@ namespace hiptensor
               B_{w, h, c, n} = 1.0 *  \textsl{IDENTITY}(A_{c, n, h, w})
              **********************/
 
-            int nDim     = lengths.size();
-            int arrDim[] = {'n', 'c', 'w', 'h', 'd', 'm'};
-
-            std::vector<int> modeA(arrDim, arrDim + nDim);
-            std::vector<int> modeB;
-            for(auto dim : permutedDims)
+            double alphaValue{};
+            if(!writeElementwiseScalar(alphaValue, computeDataType, alpha))
             {
-                modeB.push_back(modeA[dim]);
+                FAIL() << "Unexpected compute data type: " << computeDataType;
             }
 
-            int                              nmodeA = modeA.size();
-            int                              nmodeB = modeB.size();
-            std::unordered_map<int, int64_t> extent;
-            for(auto [modeIt, i] = std::tuple{modeA.begin(), 0}; modeIt != modeA.end();
-                ++modeIt, ++i)
-            {
-                extent[*modeIt] = lengths[i];
-            }
-
-            std::vector<int64_t> extentA;
-            for(auto mode : modeA)
-                extentA.push_back(extent[mode]);
-            std::vector<int64_t> extentB;
-            for(auto mode : modeB)
-                extentB.push_back(extent[mode]);
-
-            std::vector<int64_t> stridesA
-                = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
-                      ? std::vector<int64_t>{}
-                      : hiptensor::stridesFromLengths(
-                            extentA, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
-            std::vector<int64_t> stridesB
-                = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
-                      ? std::vector<int64_t>{}
-                      : hiptensor::stridesFromLengths(
-                            extentB, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
-
-            //hiptensorStatus_t err;
-            hiptensorHandle_t handle;
-            CHECK_HIPTENSOR_ERROR(hiptensorCreate(&handle));
-
-            CHECK_HIPTENSOR_ERROR(hiptensorLoggerSetMask(
-                logLevel
-                & ~HIPTENSOR_LOG_LEVEL_PERF_TRACE)); // keep ERROR/API_TRACE diagnostics but strip
-                                                     // PERF_TRACE so the CK backend does not run its
-                                                     // internal cold/hot timed loop
-
-            hiptensorTensorDescriptor_t descA = nullptr;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreateTensorDescriptor(handle,
-                                                &descA,
-                                                nmodeA,
-                                                extentA.data(),
-                                                stridesA.empty() ? nullptr : stridesA.data(),
-                                                abDataType,
-                                                0));
-
-            hiptensorTensorDescriptor_t descB = nullptr;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreateTensorDescriptor(handle,
-                                                &descB,
-                                                nmodeB,
-                                                extentB.data(),
-                                                stridesB.empty() ? nullptr : stridesB.data(),
-                                                abDataType,
-                                                0));
-
-            hiptensorComputeDescriptor_t const descCompute = convertToComputeType(computeDataType);
-            hiptensorOperationDescriptor_t     desc;
-            CHECK_HIPTENSOR_ERROR(hiptensorCreatePermutation(
-                handle, &desc, descA, modeA.data(), Aop, descB, modeB.data(), descCompute));
+            auto const  handle  = mHandle;
+            auto const& modeA   = mModeA;
+            auto const& modeB   = mModeB;
+            auto const& extentA = mExtentA;
+            auto const& extentB = mExtentB;
+            auto const  descA   = mDescA;
+            auto const  descB   = mDescB;
+            auto const  desc    = mDesc;
 
             const hiptensorAlgo_t     algo = HIPTENSOR_ALGO_DEFAULT;
             hiptensorPlanPreference_t planPref;
@@ -379,28 +405,18 @@ namespace hiptensor
                                                     &cacheMode,
                                                     sizeof(hiptensorCacheMode_t)));
 
-            hiptensorPlan_t plan;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreatePlan(handle, &plan, desc, planPref, 0 /* workspaceSizeLimit */));
-
-            // 8-byte storage so the R_64F (double) write below cannot overflow the buffer
-            double alphaValue{};
-            if(computeDataType == HIPTENSOR_R_16F)
+            hiptensorPlan_t plan = nullptr;
+            auto            planStatus
+                = hiptensorCreatePlan(handle, &plan, desc, planPref, 0 /* workspaceSizeLimit */);
+            // No plan is created for tensors the CK kernels cannot address. SetUp skips them when
+            // CK is selected; with another backend selected, they reach CK here if that backend
+            // declines them. TearDown releases the descriptors.
+            if(planStatus == HIPTENSOR_STATUS_NOT_SUPPORTED && exceedsCkTensorLimits(*desc))
             {
-                *(reinterpret_cast<_Float16*>(&alphaValue)) = static_cast<_Float16>(alpha);
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlanPreference(planPref));
+                GTEST_SKIP() << "Tensor size not supported by the kernels";
             }
-            else if(computeDataType == HIPTENSOR_R_32F)
-            {
-                *(reinterpret_cast<float*>(&alphaValue)) = static_cast<float>(alpha);
-            }
-            else if(computeDataType == HIPTENSOR_R_64F)
-            {
-                *(reinterpret_cast<double*>(&alphaValue)) = static_cast<double>(alpha);
-            }
-            else
-            {
-                FAIL() << "Unexpected compute data type: " << computeDataType;
-            }
+            CHECK_HIPTENSOR_ERROR(planStatus);
 
             auto& opts     = HiptensorOptions::instance();
             int   coldRuns = opts->coldRuns();
@@ -431,12 +447,12 @@ namespace hiptensor
 
             size_t sizeA = std::accumulate(extentA.begin(),
                                            extentA.end(),
-                                           hiptensorDataTypeSize(abDataType),
+                                           size_t(hiptensorDataTypeSize(abDataType)),
                                            std::multiplies<size_t>());
 
             size_t sizeB = std::accumulate(extentB.begin(),
                                            extentB.end(),
-                                           hiptensorDataTypeSize(abDataType),
+                                           size_t(hiptensorDataTypeSize(abDataType)),
                                            std::multiplies<size_t>());
 
             mElapsedTimeMs        = float64_t(timeMs) / hotRuns;
@@ -458,90 +474,26 @@ namespace hiptensor
             {
                 resource->copyOutputToHost();
 
-                if(abDataType == HIPTENSOR_R_32F)
-                {
-                    CHECK_HIPTENSOR_ERROR(hiptensorElementwisePermuteReference(
-                        &alphaValue,
-                        (const float*)resource->hostInput1().get(),
-                        descA,
-                        modeA.data(),
-                        Aop,
-                        (float*)resource->hostReference().get(),
-                        descB,
-                        modeB.data(),
-                        computeDataType,
-                        0 /* stream */));
+                CHECK_HIPTENSOR_ERROR(
+                    hiptensorElementwisePermuteReference(&alphaValue,
+                                                         resource->hostInput1().get(),
+                                                         descA,
+                                                         modeA.data(),
+                                                         Aop,
+                                                         resource->hostReference().get(),
+                                                         descB,
+                                                         modeB.data(),
+                                                         computeDataType,
+                                                         0 /* stream */));
 
-                    resource->copyReferenceToDevice();
-                    std::tie(mValidationResult, mMaxRelativeError)
-                        = compareEqualLaunchKernel<float>((float*)resource->deviceOutput().get(),
-                                                          (float*)resource->deviceReference().get(),
-                                                          resource->getCurrentMatrixElement(),
-                                                          convertToComputeType(computeDataType));
-                }
-                else if(abDataType == HIPTENSOR_R_16F)
-                {
-                    CHECK_HIPTENSOR_ERROR(hiptensorElementwisePermuteReference(
-                        &alphaValue,
-                        (const _Float16*)resource->hostInput1().get(),
-                        descA,
-                        modeA.data(),
-                        Aop,
-                        (_Float16*)resource->hostReference().get(),
-                        descB,
-                        modeB.data(),
-                        computeDataType,
-                        0 /* stream */));
-
-                    resource->copyReferenceToDevice();
-
-                    std::tie(mValidationResult, mMaxRelativeError)
-                        = compareEqualLaunchKernel<_Float16>(
-                            (_Float16*)resource->deviceOutput().get(),
-                            (_Float16*)resource->deviceReference().get(),
-                            resource->getCurrentMatrixElement(),
-                            convertToComputeType(computeDataType));
-                }
-                else if(abDataType == HIPTENSOR_R_64F)
-                {
-                    CHECK_HIPTENSOR_ERROR(hiptensorElementwisePermuteReference(
-                        &alphaValue,
-                        (const double*)resource->hostInput1().get(),
-                        descA,
-                        modeA.data(),
-                        Aop,
-                        (double*)resource->hostReference().get(),
-                        descB,
-                        modeB.data(),
-                        computeDataType,
-                        0 /* stream */));
-
-                    resource->copyReferenceToDevice();
-                    std::tie(mValidationResult, mMaxRelativeError)
-                        = compareEqualLaunchKernel<double>(
-                            (double*)resource->deviceOutput().get(),
-                            (double*)resource->deviceReference().get(),
-                            resource->getCurrentMatrixElement(),
-                            convertToComputeType(computeDataType));
-                }
+                resource->copyReferenceToDevice();
+                std::tie(mValidationResult, mMaxRelativeError)
+                    = compareElementwiseOutputWithReference(resource, abDataType, computeDataType);
                 EXPECT_TRUE(mValidationResult) << "Max relative error: " << mMaxRelativeError;
             } // if (testOptions->performValidation())
 
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroy(handle));
             CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlanPreference(planPref));
             CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlan(plan));
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(desc));
-
-            if(descA)
-            {
-                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(descA));
-                descA = nullptr;
-            }
-            if(descB)
-            {
-                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(descB));
-                descB = nullptr;
-            }
         }
 
         using Options        = hiptensor::HiptensorOptions;
@@ -580,6 +532,9 @@ namespace hiptensor
         }
     }
 
-    void PermutationTest::TearDown() {}
+    void PermutationTest::TearDown()
+    {
+        destroyOperation();
+    }
 
 } // namespace hiptensor

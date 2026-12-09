@@ -9,7 +9,9 @@ is merged and applies relevant changes to the corresponding sub-repositories usi
 
 - Uses the merge commit of the monorepo PR to extract subtree changes.
 - Generates patch files per changed subtree.
-- Applies each patch to its respective sub-repository, adjusting for subtree prefix.
+- Skips a mirror that already contains the exact provenance commit.
+- Applies each patch strictly, then falls back to a three-way merge for drifted context.
+- Records provenance even when the patch content is already present in the mirror.
 - Uses the repos-config.json file to map subtrees to sub-repos.
 - Assumes this script is run from the root of the monorepo.
 
@@ -86,7 +88,9 @@ def get_subtree_info(config: List[RepoEntry], subtrees: List[str]) -> List[RepoE
     return matched
 
 
-def _run_git(args: List[str], cwd: Optional[Path] = None) -> str:
+def _run_git(
+    args: List[str], cwd: Optional[Path] = None, *, log_failure: bool = True
+) -> str:
     """Run a git command and return stdout."""
     cmd = ["git"] + args
     logger.debug(f"Running git command: {' '.join(cmd)} (cwd={cwd})")
@@ -98,8 +102,12 @@ def _run_git(args: List[str], cwd: Optional[Path] = None) -> str:
         text=True,
     )
     if result.returncode != 0:
-        logger.error(f"Git command failed: {' '.join(cmd)}\n{result.stderr}")
-        raise RuntimeError(f"Git command failed: {' '.join(cmd)}\n{result.stderr}")
+        message = f"Git command failed: {' '.join(cmd)}\n{result.stderr}"
+        if log_failure:
+            logger.error(message)
+        else:
+            logger.debug(message)
+        raise RuntimeError(message)
     return result.stdout.strip()
 
 
@@ -128,9 +136,41 @@ def _configure_git_user(repo_path: Path) -> None:
 
 
 def _apply_patch(repo_path: Path, patch_path: Path) -> None:
-    """Apply a patch file to the working tree."""
-    _run_git(["apply", str(patch_path)], cwd=repo_path)
+    """Apply a patch, falling back to a three-way merge for drifted context."""
+    try:
+        _run_git(["apply", str(patch_path)], cwd=repo_path, log_failure=False)
+    except RuntimeError as strict_error:
+        error_lines = str(strict_error).splitlines()
+        reason = error_lines[1] if len(error_lines) > 1 else error_lines[0]
+        logger.warning(
+            f"Strict patch application failed ({reason}); retrying with --3way"
+        )
+        try:
+            _run_git(["apply", "--3way", str(patch_path)], cwd=repo_path)
+        except RuntimeError as three_way_error:
+            raise RuntimeError(
+                "Patch application failed in both modes.\n\n"
+                f"Strict apply failure:\n{strict_error}\n\n"
+                f"Three-way apply failure:\n{three_way_error}"
+            ) from three_way_error
     logger.info(f"Applied patch to working tree at {repo_path}")
+
+
+def _sync_annotation(monorepo_url: str, pr_number: int, merge_sha: str) -> str:
+    """Return the first-line provenance annotation for a mirrored commit."""
+    return f"[rocm-libraries] {monorepo_url}#{pr_number} (commit {merge_sha[:7]})"
+
+
+def _is_already_synced(
+    repo_path: Path, monorepo_url: str, pr_number: int, merge_sha: str
+) -> bool:
+    """Return whether the mirror log contains this exact sync commit subject."""
+    marker = _sync_annotation(monorepo_url, pr_number, merge_sha)
+    subjects = _run_git(
+        ["log", "--format=%s", "--fixed-strings", f"--grep={marker}"],
+        cwd=repo_path,
+    )
+    return marker in subjects.splitlines()
 
 
 def _stage_changes(repo_path: Path) -> None:
@@ -143,6 +183,11 @@ def _stage_changes(repo_path: Path) -> None:
     """
     _run_git(["add", "-f", "."], cwd=repo_path)
     logger.debug(f"Staged all changes in {repo_path}")
+
+
+def _has_staged_changes(repo_path: Path) -> bool:
+    """Return whether patch application changed the mirror's index."""
+    return bool(_run_git(["diff", "--cached", "--name-only"], cwd=repo_path))
 
 
 def _extract_commit_message_from_patch(patch_path: Path) -> str:
@@ -173,20 +218,24 @@ def _format_commit_message(
     monorepo_url: str, pr_number: int, merge_sha: str, original_msg: str
 ) -> str:
     """Prepend a sync annotation to the original commit message."""
-    annotation = (
-        f"[rocm-libraries] {monorepo_url}#{pr_number} (commit {merge_sha[:7]})\n\n"
-    )
-    return annotation + original_msg
+    annotation = _sync_annotation(monorepo_url, pr_number, merge_sha)
+    return f"{annotation}\n\n{original_msg}"
 
 
 def _commit_changes(
-    repo_path: Path, message: str, author_name: str, author_email: str
+    repo_path: Path,
+    message: str,
+    author_name: str,
+    author_email: str,
+    *,
+    allow_empty: bool = False,
 ) -> None:
     """Commit staged changes with the specified author and message."""
-    _run_git(
-        ["commit", "--author", f"{author_name} <{author_email}>", "-m", message],
-        cwd=repo_path,
-    )
+    args = ["commit"]
+    if allow_empty:
+        args.append("--allow-empty")
+    args.extend(["--author", f"{author_name} <{author_email}>", "-m", message])
+    _run_git(args, cwd=repo_path)
     logger.debug(f"Committed changes with author {author_name} <{author_email}>")
 
 
@@ -322,10 +371,21 @@ def apply_patch_to_subrepo(
     merge_sha: str,
     dry_run: bool = False,
 ) -> None:
-    """Clone the subrepo, apply the patch, and attribute to the original author with commit message annotations."""
+    """Synchronize one patch into its mirror with provenance and attribution.
+
+    Return early when the exact provenance commit already exists. Otherwise apply
+    strictly, fall back to a three-way merge for drifted context, and push the
+    attributed commit. If the content is already present without provenance,
+    record an empty provenance commit so later reruns can identify it exactly.
+    """
     with tempfile.TemporaryDirectory() as tmpdir:
         subrepo_path = Path(tmpdir) / entry.name
         _clone_subrepo(entry.url, entry.branch, subrepo_path)
+        if _is_already_synced(subrepo_path, monorepo_url, monorepo_pr, merge_sha):
+            logger.info(
+                f"Skipping {entry.url}: monorepo PR #{monorepo_pr} is already synced"
+            )
+            return
         if dry_run:
             logger.info(
                 f"[Dry-run] Would apply patch to {entry.url} as {author_name} <{author_email}>"
@@ -334,16 +394,67 @@ def apply_patch_to_subrepo(
         _configure_git_user(subrepo_path)
         _apply_patch(subrepo_path, patch_path)
         _stage_changes(subrepo_path)
+        has_changes = _has_staged_changes(subrepo_path)
+        if not has_changes:
+            logger.info(
+                f"Patch content for {entry.url} is already present; "
+                "recording provenance with an empty commit"
+            )
         original_commit_msg = _extract_commit_message_from_patch(patch_path)
         commit_msg = _format_commit_message(
             monorepo_url, monorepo_pr, merge_sha, original_commit_msg
         )
-        _commit_changes(subrepo_path, commit_msg, author_name, author_email)
+        _commit_changes(
+            subrepo_path,
+            commit_msg,
+            author_name,
+            author_email,
+            allow_empty=not has_changes,
+        )
         _set_authenticated_remote(subrepo_path, entry.url)
         _push_changes(subrepo_path, entry.branch)
         logger.info(
             f"Patch applied, committed, and pushed to {entry.url} as {author_name} <{author_email}>"
         )
+
+
+def sync_pull_request(
+    client: GitHubCLIClient,
+    config: List[RepoEntry],
+    repo: str,
+    pr_number: int,
+    subtrees: List[str],
+    *,
+    expected_merge_sha: Optional[str] = None,
+    dry_run: bool = False,
+) -> None:
+    """Synchronize one merged pull request to its requested subrepositories."""
+    relevant_subtrees = get_subtree_info(config, subtrees)
+    merge_sha = client.get_squash_merge_commit(repo, pr_number)
+    if not merge_sha:
+        raise RuntimeError(f"PR #{pr_number} has no merged commit SHA")
+    if expected_merge_sha and merge_sha != expected_merge_sha:
+        raise RuntimeError(
+            f"PR #{pr_number} resolved to {merge_sha}, expected {expected_merge_sha}"
+        )
+    logger.debug(f"Merge commit for PR #{pr_number} in {repo}: {merge_sha}")
+    author_name, author_email = resolve_patch_author(client, repo, pr_number)
+    for entry in relevant_subtrees:
+        prefix = f"{entry.category}/{entry.name}"
+        logger.debug(f"Processing subtree {prefix}")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            patch_file = Path(tmpdir) / f"{entry.name}.patch"
+            generate_patch(prefix, merge_sha, patch_file)
+            apply_patch_to_subrepo(
+                entry,
+                repo,
+                pr_number,
+                patch_file,
+                author_name,
+                author_email,
+                merge_sha,
+                dry_run,
+            )
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -353,26 +464,14 @@ def main(argv: Optional[List[str]] = None) -> None:
     client = GitHubCLIClient()
     config = load_repo_config(args.config)
     subtrees = [line.strip() for line in args.subtrees.splitlines() if line.strip()]
-    relevant_subtrees = get_subtree_info(config, subtrees)
-    merge_sha = client.get_squash_merge_commit(args.repo, args.pr)
-    logger.debug(f"Merge commit for PR #{args.pr} in {args.repo}: {merge_sha}")
-    for entry in relevant_subtrees:
-        prefix = f"{entry.category}/{entry.name}"
-        logger.debug(f"Processing subtree {prefix}")
-        with tempfile.TemporaryDirectory() as tmpdir:
-            patch_file = Path(tmpdir) / f"{entry.name}.patch"
-            generate_patch(prefix, merge_sha, patch_file)
-            author_name, author_email = resolve_patch_author(client, args.repo, args.pr)
-            apply_patch_to_subrepo(
-                entry,
-                args.repo,
-                args.pr,
-                patch_file,
-                author_name,
-                author_email,
-                merge_sha,
-                args.dry_run,
-            )
+    sync_pull_request(
+        client,
+        config,
+        args.repo,
+        args.pr,
+        subtrees,
+        dry_run=args.dry_run,
+    )
 
 
 if __name__ == "__main__":

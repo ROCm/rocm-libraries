@@ -55,6 +55,7 @@ set(TEST_LINK_LIBS
 # Assembly IR Tests
 set(UNIT_ASM_TEST_FILES
     unit/asm/WaitCntInsertionTest.cpp
+    unit/asm/GirFrameAnalysisTest.cpp
     unit/asm/DAGSchedulerPassTest.cpp
     unit/asm/CDNA5ReadyQueueTest.cpp
     unit/asm/InFlightQueueTest.cpp
@@ -66,6 +67,7 @@ set(UNIT_ASM_TEST_FILES
     unit/asm/DefUseChainTest.cpp
     unit/asm/InsertPhiTest.cpp
     unit/asm/EstimateAsmCyclesTest.cpp
+    unit/asm/InsertVgprMsbPassTest.cpp
     unit/asm/RedundantMovEliminationPassTest.cpp
     unit/asm/AsmMovePropagationPassTest.cpp
     unit/asm/OptimizationPipelineTest.cpp
@@ -79,6 +81,7 @@ set(UNIT_ASM_TEST_FILES
     unit/asm/SwInstructionPrefetchAbsDynamicPassTest.cpp
     unit/asm/StinkyAsmEmitterTest.cpp
     unit/asm/StinkyModifiersTest.cpp
+    unit/asm/VgprMsbTrackerTest.cpp
     unit/asm/LegalizationUtilsTest.cpp
     unit/asm/VirtualRegisterTest.cpp
     unit/ssa/AttachedSSATest.cpp
@@ -97,6 +100,8 @@ set(UNIT_ASM_TEST_FILES
     unit/ra/RegisterAllocationPassTest.cpp
     unit/ra/RegisterBudgetTest.cpp
     unit/ra/RegisterSymbolSyncTest.cpp
+    unit/ra/VgprMsbPredictionTest.cpp
+    unit/ra/BankCostModelTest.cpp
     unit/ssa/AsmPrinterSSAFormTest.cpp
     unit/ssa/LiftAsmRegistersToSSATest.cpp
     unit/asm/DefUseAnalysisCleanupTest.cpp
@@ -123,7 +128,7 @@ set(UNIT_ASM_TEST_FILES
     unit/asm/RemoveInstructionPassTest.cpp
     unit/asm/RemoveDscntPassTest.cpp
     unit/asm/FlattenCalleesPassTest.cpp
-    unit/asm/Gfx1250HazardPassTest.cpp
+    unit/asm/Gfx1250XnackHazardPassTest.cpp
     unit/asm/Gfx1250HazardProfileTest.cpp
     unit/asm/WaitAluTrackerTest.cpp
     unit/asm/BasicBlockTest.cpp

@@ -32,7 +32,7 @@ Every manifest carries:
 | `engine_build_id`    | string  | content hash of the engine that produced the artifact (`"unknown"` if the `rocke_engine` binding isn't importable) |
 | `engine_version`     | string  | version of the engine that produced the artifact (`"unknown"` fallback) |
 
-The `engine_build_id` / `engine_version` fields stamp the engine provenance (from the C++ engine's `rocke_build_id()` / `rocke_engine_version()`, exposed via the `rocke_engine` binding) so a consumer such as the rocke-provider can fail loud on a stale or mixed bundle instead of silently mixing artifacts. They are artifact stamps only and never enter the emitted IR. Helpers: `helpers/manifest.py::engine_build_id()` / `engine_version()`.
+The `engine_build_id` / `engine_version` fields stamp the engine provenance (from the C++ engine's `rocke_build_id()` / `rocke_engine_version()`, exposed via the `rocke_engine` binding) so a consumer such as the rocke-provider can fail loud on a stale or mixed bundle instead of silently mixing artifacts. They are artifact stamps only and never enter the emitted IR. Helpers: `helpers/manifest.py::engine_build_id()` / `engine_version()`. The build id hashes the engine's C++ sources and, when the sibling `library/cpp` tree is present, the library-owned C++ mirrors (e.g. conv) too, so an edit to either changes it (`cmake/rocke_build_id.cmake`, mirrored by `portable_ir/src/online.py::source_build_id`).
 
 ## Per-Kind Fields
 
@@ -55,7 +55,9 @@ Emitted by `make_gemm_manifest(...)`:
 | `block_k`         | int     | tile_k                                                     |
 | `default_shape`   | `[M,N,K]` | runner shape when `--shape` is omitted                   |
 | `grid_order`      | `"MN"` or `"NM"` | how `(M_tiles, N_tiles)` map to `(gx, gy)`        |
-| `args_signature`  | list    | from `gemm_args_signature()` (A, B, C, M, N, K i32s)       |
+| `args_signature`  | list    | from `gemm_args_signature()` (A, B, C, M, N, K i32s); a split-K kernel's output is `Cf32`, `ptr<f32, global>` |
+| `split_k`         | int     | grid z extent: the kernel's K-slice count (1 without split-K) |
+| `c_accumulates`   | bool    | the kernel adds into its output; the runner zeroes it before the launch it checks (required when `split_k` > 1) |
 
 Batched GEMM appends `stride_a`, `stride_b`, `stride_c` (i32 in this signature, but the kernel reads them as element strides) and uses `block_id_z` for the batch axis.
 
@@ -160,6 +162,10 @@ gemm_args_signature(with_bytes=False) ->
 gemm_args_signature(with_bytes=True) ->
   [A, B, C, A_bytes: i32, B_bytes: i32, C_bytes: i32]   # buffer-rsrc shape
 
+gemm_args_signature(dtype="fp16", c_dtype="fp32", c_name="Cf32") ->
+  [A: ptr<f16,global>, B: ptr<f16,global>, Cf32: ptr<f32,global>,
+   M: i32, N: i32, K: i32]                              # split-K workspace
+
 kernels.common.conv_abi.conv_args_signature(direction=...) ->
   [A, B, D, A_bytes, B_bytes, D_bytes, <AOT problem block>, <extras>]
 
@@ -175,9 +181,9 @@ attention_args_signature(path="reduce") -> 6 entries
 2. Loads the HSACO via `Runtime.load_module`.
 3. Allocates problem buffers (`numpy` -> `Runtime.alloc` -> `hipMemcpy`).
 4. Packs args from `args_signature` in declaration order using `struct.pack` (or `pack_args` if torch is present).
-5. Computes the grid from `grid_explicit` if set, else `(ceil_div(N, block_n), ceil_div(M, block_m), 1)` (`gemm_fp16`) or the kind-specific helper.
-6. Calls `time_launches(launch_fn, warmup=warmup_iters, iters=timed_iters)`.
-7. If `--verify`, copies the output back, computes the numpy / torch reference, and prints `verify max_abs_diff=... bad=K/N`.
+5. Computes the grid from `grid_explicit` if set, else `(ceil_div(N, block_n), ceil_div(M, block_m), split_k)` (`gemm_fp16`) or the kind-specific helper.
+6. Calls `time_launches(launch_fn, warmup=warmup_iters, iters=timed_iters)`. When the kernel adds into its output (`c_accumulates`), the timed launches pile up their sums, so the runner then resets that output and launches once more, untimed, for the check.
+7. If `--verify`, copies the output back, computes the numpy / torch reference, and prints `verify max_abs_diff=... bad=K/N`. An f32 split-K workspace is rounded to the operand dtype first.
 8. Prints `Perf: <ms>, <TFLOPS>, <GB/s>`.
 
 `max_abs_diff = 0` is bit-exactness; conv uses a `< 1e-2` tolerance internally (fp16 sum noise on the implicit-GEMM path).

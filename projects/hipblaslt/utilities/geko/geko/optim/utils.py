@@ -30,6 +30,8 @@ import yaml
 from pathlib import Path
 from typing import List, Sequence, Tuple
 
+from geko.library.operations import load_collection
+
 logger = logging.getLogger("GEKO")
 
 
@@ -103,7 +105,12 @@ def get_build_state(build_dir: str | Path) -> str:
 
     lib_dir = build_dir / "3_LibraryLogic"
     if lib_dir.is_dir() and len(list(lib_dir.iterdir())) > 0:
-        return "completed"
+        try:
+            load_collection(lib_dir)
+            return "completed"
+        except ValueError:
+            shutil.rmtree(lib_dir, ignore_errors=True)
+            return "running"
 
     checkpoint = get_checkpoint_file(build_dir)
     if checkpoint is not None:
@@ -323,7 +330,7 @@ def check_progress(tuning_dir: str | Path) -> Tuple[int, int, int]:
         Tuple[int, int, int]: A tuple containing:
             - total_configs: Total number of YAML config files found.
             - completed_configs: Number with successful library output.
-            - failed_configs: Number that failed (have tensilelite logs but no library).
+            - failed_configs: Number that failed (have TensileLite logs but no library).
     """
     tuning_dir = Path(tuning_dir)
     n_completed, n_failed = 0, 0
@@ -341,7 +348,7 @@ def check_progress(tuning_dir: str | Path) -> Tuple[int, int, int]:
 
 
 def estimate_workload(conf_fl: str | Path, pop_size: int = 512) -> float:
-    """Estimate relative optimization workload for a Tensile config YAML.
+    """Estimate relative optimization workload for a TensileLite config YAML.
 
     The estimate is used only for scheduling priority (larger means heavier),
     not as an exact runtime prediction.

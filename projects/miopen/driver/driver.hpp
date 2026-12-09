@@ -42,8 +42,7 @@
 #include <../test/tensor_holder.hpp>
 #include "util_driver.hpp"
 #include "rocrand_wrapper.hpp"
-using half         = half_float::half;
-using hip_bfloat16 = bfloat16;
+using half = half_float::half;
 #include <hip_float8.hpp>
 using float16      = half_float::half;
 using float8_fnuz  = miopen_f8::hip_f8<miopen_f8::hip_f8_type::fp8>;
@@ -551,11 +550,15 @@ template <>
 inline void Driver::InitDataType<float8_fnuz>()
 {
     data_type = miopenFloat8_fnuz;
+    miopen_f8::set_hip_f8_ieee_exponent_bias(
+        miopen::UsesIeeeExponentBias(miopen::deref(GetHandle()).GetDeviceName()));
 }
 template <>
 inline void Driver::InitDataType<bfloat8_fnuz>()
 {
     data_type = miopenBFloat8_fnuz;
+    miopen_f8::set_hip_f8_ieee_exponent_bias(
+        miopen::UsesIeeeExponentBias(miopen::deref(GetHandle()).GetDeviceName()));
 }
 // "std::is_same<Tgpu, float>{}" used to avoid "static_assert" compilation error,
 // which occurs when the condition does not depend in any way on the template parameters.

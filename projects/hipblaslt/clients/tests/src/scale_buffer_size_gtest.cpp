@@ -7,10 +7,11 @@
 
 namespace
 {
-    TEST(ScaleBufferSize, smoke_PaddedLayoutsRequireKAlongRows)
+    TEST(ScaleBufferSize, smoke_RocrollerLayoutRequiresKAlongRows)
     {
-        // An NT operand has M or N rows and K columns. The padded helper expects
-        // the TN orientation instead; debug builds must reject this misuse.
+        // An NT operand has M or N rows and K columns. The preswizzled layout
+        // accepts it; the rocRoller layout expects the TN orientation and debug
+        // builds must reject this misuse.
         for(bool rocroller : {false, true})
         {
             SCOPED_TRACE(rocroller);
@@ -18,10 +19,10 @@ namespace
                 blockScaleBufferSize(
                     256, 1, hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT, true, rocroller),
                 256);
-            EXPECT_DEBUG_DEATH(
+            EXPECT_EQ(
                 blockScaleBufferSize(
                     1, 256, hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT, false, rocroller),
-                "require K along the rows");
+                256);
         }
         for(auto format : {hipblaslt_scaling_format::Block_32_UE8M0,
                            hipblaslt_scaling_format::Block_32_UE4M3,
@@ -33,9 +34,10 @@ namespace
             SCOPED_TRACE(static_cast<int>(format));
             EXPECT_EQ(blockScaleBufferSize(256, 1, format, true, true),
                       blockSize(format) == 32 ? 256 : 512);
-            // The alternate layout still accepts K along columns.
+            // The alternate layout still accepts K along columns: one M or N element by the
+            // K blocks padded to 128 / block.
             EXPECT_EQ(blockScaleBufferSize(1, 256, format, false, false),
-                      blockSize(format) == 32 ? 32 : 128);
+                      blockSize(format) == 32 ? 8 : 16);
             EXPECT_DEBUG_DEATH(blockScaleBufferSize(1, 256, format, false, true),
                                "require K along the rows");
         }
@@ -76,8 +78,31 @@ namespace
                                                true,
                                                rocroller),
                           c.expected);
+                // The non-TN operand stores the same scales, so it needs the same bytes.
+                EXPECT_EQ(blockScaleBufferSize(c.mn,
+                                               c.k,
+                                               hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT,
+                                               false,
+                                               rocroller),
+                          c.expected);
             }
         }
+    }
+
+    // The generator gives a partial trailing K block its own scale, so the default layout
+    // counts ceil(K / block) K blocks and pads them to 128 / block, the gfx1250 swizzle's group,
+    // in either orientation. Rounding K down sized K = 17 along the columns at 0 bytes, and
+    // padding MN instead undersized the swizzle (16 bytes for the 64 it writes at M 16, K 17).
+    TEST(ScaleBufferSize, smoke_PartialKBlockHasItsOwnScale)
+    {
+        auto const format = hipblaslt_scaling_format::Block_32_UE8M0;
+        // K along the columns: MN by ceil(K / 32) K blocks padded to 4.
+        EXPECT_EQ(blockScaleBufferSize(16, 17, format, false, false), 64u);
+        EXPECT_EQ(blockScaleBufferSize(3, 33, format, false, false), 12u);
+        EXPECT_EQ(blockScaleBufferSize(64, 33, format, false, false), 256u);
+        // K along the rows: MN by ceil(K / 32) K blocks padded to 4.
+        EXPECT_EQ(blockScaleBufferSize(17, 16, format, true, false), 64u);
+        EXPECT_EQ(blockScaleBufferSize(129, 2, format, true, false), 16u);
     }
 
     TEST(ScaleBufferSize, smoke_OtherFormatsKeepTheirExistingPadding)
@@ -88,7 +113,7 @@ namespace
         {
             SCOPED_TRACE(static_cast<int>(format));
             EXPECT_EQ(blockScaleBufferSize(128, 3, format, true, false), 12);
-            EXPECT_EQ(blockScaleBufferSize(3, 128, format, false, false), 16);
+            EXPECT_EQ(blockScaleBufferSize(3, 128, format, false, false), 12);
             EXPECT_EQ(blockScaleBufferSize(128, 3, format, true, true), 256);
         }
         for(auto format : {hipblaslt_scaling_format::Block_16_UE8M0,
@@ -97,8 +122,16 @@ namespace
         {
             SCOPED_TRACE(static_cast<int>(format));
             EXPECT_EQ(blockScaleBufferSize(128, 3, format, true, false), 24);
-            EXPECT_EQ(blockScaleBufferSize(3, 128, format, false, false), 64);
+            EXPECT_EQ(blockScaleBufferSize(3, 128, format, false, false), 24);
             EXPECT_EQ(blockScaleBufferSize(128, 3, format, true, true), 256);
+        }
+        {
+            // One scale per 128 elements along K already fills the 128-element K step of the
+            // scaled WMMA (dimk = 1), so neither dimension is padded: K = 256 gives two
+            // K blocks for each of the 3 rows or columns.
+            auto const format = hipblaslt_scaling_format::Block_128_UE8M0;
+            EXPECT_EQ(blockScaleBufferSize(256, 3, format, true, false), 6);
+            EXPECT_EQ(blockScaleBufferSize(3, 256, format, false, false), 6);
         }
     }
 }

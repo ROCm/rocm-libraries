@@ -25,18 +25,43 @@
  *******************************************************************************/
 
 #include "hipblaslt_arguments.hpp"
+#include "datatype_interface.hpp"
+#include "hipblaslt_bench_options.hpp"
+#include "hipblaslt_datatype2string.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <hipblaslt_benchmark/benchmark_stats.hpp>
 #include <iomanip>
 #include <istream>
+#include <limits>
 #include <ostream>
 #include <regex>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <tuple>
 #include <utility>
+
+void hipblaslt_bench_options::apply_to(Arguments& arg)
+{
+    if(arg.uniform_summation_order < 0)
+        arg.uniform_summation_order = uniform_summation_order();
+
+    if(verify_strict())
+    {
+        arg.norm_check     = 1;
+        arg.allclose_check = 1;
+        // Let the benchmark collect every failure before choosing its exit code.
+        arg.norm_check_assert = false;
+    }
+}
 
 void Arguments::init()
 {
-    // match python in hipblaslt_common.py
+    // Fields without an assignment below default to zero, false or empty in
+    // hipblaslt_common.yaml.
+    *this = Arguments{};
 
     strcpy(function, "matmul");
     strcpy(name, "hipblaslt-bench");
@@ -111,6 +136,9 @@ void Arguments::init()
     devices = 0;
 
     a2a_world  = 1;
+    partitions = 1;
+    split_dim  = 'N';
+    strcpy(part_place, "SSSS");
     a2a_extent = 0;
 
     norm_check     = 0;
@@ -123,8 +151,11 @@ void Arguments::init()
     fast_check_repeat = 1;
     fast_check_inject = -1;
     requires_streamk  = 0;
+    skip_launch_solution = -1;
     integer_exact_pattern[0] = 0;
     allow_no_solution        = 0;
+    memset(require_solution_chip_ids, 0, sizeof(require_solution_chip_ids));
+    expect_no_solution       = 0;
     timing         = 0;
 
     transA = '*';
@@ -143,6 +174,7 @@ void Arguments::init()
     scaleD            = false;
     scaleE            = false;
     scaleAlpha_vector = false;
+    device_scalar_alpha = false;
     grouped_gemm      = 0;
     c_equal_d         = false;
     HMM               = false;
@@ -158,6 +190,9 @@ void Arguments::init()
     rotating                 = 0;
     use_gpu_timer            = false;
     skip_slow_solution_ratio = 0.0;
+    uniform_summation_order  = -1;
+    uniform_check            = hipblaslt_uniform_check::none;
+    uniform_check_inject     = 0;
 
     // tuning
     gsu_vector[0] = 0;
@@ -222,6 +257,27 @@ static void validation_error [[noreturn]] (const char* name)
     hipblaslt_abort();
 }
 
+void Arguments::raise_to_packed_layout(bool strides)
+{
+    auto      raise    = [](int64_t& value, int64_t minimum) { value = std::max(value, minimum); };
+    int const problems = grouped_gemm == 0 ? 1 : grouped_gemm;
+    for(int i = 0; i < problems; i++)
+    {
+        raise(lda[i], transA == 'N' ? M[i] : K[i]);
+        raise(ldb[i], transB == 'N' ? K[i] : N[i]);
+        raise(ldc[i], M[i]);
+        raise(ldd[i], M[i]);
+        raise(lde[i], M[i]);
+        if(!strides)
+            continue;
+        raise(stride_a[i], lda[i] * (transA == 'N' ? K[i] : M[i]));
+        raise(stride_b[i], ldb[i] * (transB == 'N' ? N[i] : K[i]));
+        raise(stride_c[i], ldc[i] * N[i]);
+        raise(stride_d[i], ldd[i] * N[i]);
+        raise(stride_e[i], lde[i] * N[i]);
+    }
+}
+
 // hipblaslt_gentest.py is expected to conform to this format.
 // hipblaslt_gentest.py uses hipblaslt_common.yaml to generate this format.
 void Arguments::validate(std::istream& ifs)
@@ -251,4 +307,109 @@ void Arguments::validate(std::istream& ifs)
     // Apply check_func to each pair (name, value) of Arguments as a tuple
 #define CHECK_FUNC(NAME) check_func(#NAME, arg.NAME)
     FOR_EACH_ARGUMENT(CHECK_FUNC, ;);
+}
+
+std::tuple<hipDataType, hipDataType> derive_unset_compute_input_type(const Arguments& arg)
+{
+    static const std::set<hipDataType> supported_compute_input_types = {
+        HIP_R_32F,
+        HIP_R_16BF,
+        HIP_R_16F,
+        HIP_R_8F_E4M3,
+        HIP_R_8F_E5M2,
+        HIP_R_8F_E4M3_FNUZ,
+        HIP_R_8F_E5M2_FNUZ,
+        static_cast<hipDataType>(HIP_R_6F_E2M3),
+        static_cast<hipDataType>(HIP_R_6F_E3M2),
+        static_cast<hipDataType>(HIP_R_4F_E2M1),
+    };
+
+    hipDataType real_compute_input_typeA = arg.compute_input_typeA;
+    hipDataType real_compute_input_typeB = arg.compute_input_typeB;
+
+    if(real_compute_input_typeA != HIPBLASLT_DATATYPE_INVALID
+       && !supported_compute_input_types.count(real_compute_input_typeA))
+        throw std::invalid_argument(
+            "Invalid compute_input_typeA "
+            + std::string(hip_datatype_to_string(real_compute_input_typeA)));
+
+    if(real_compute_input_typeB != HIPBLASLT_DATATYPE_INVALID
+       && !supported_compute_input_types.count(real_compute_input_typeB))
+        throw std::invalid_argument(
+            "Invalid compute_input_typeB "
+            + std::string(hip_datatype_to_string(real_compute_input_typeB)));
+
+    if(real_compute_input_typeA == HIPBLASLT_DATATYPE_INVALID)
+    {
+        real_compute_input_typeA = computeTypeToRealDataType(arg.compute_type);
+    }
+
+    if(real_compute_input_typeB == HIPBLASLT_DATATYPE_INVALID)
+    {
+        real_compute_input_typeB = computeTypeToRealDataType(arg.compute_type);
+    }
+
+    return {real_compute_input_typeA, real_compute_input_typeB};
+}
+
+hipDataType derive_unset_bias_type(const Arguments& arg)
+{
+    static const std::set<hipDataType> supported_bias_types
+        = {HIP_R_32F, HIP_R_16F, HIP_R_16BF, HIP_R_64F, HIP_R_32I, HIP_C_32F, HIP_C_64F};
+
+    hipDataType real_bias_type = arg.bias_type;
+
+    if(arg.bias_type == HIPBLASLT_DATATYPE_INVALID)
+    {
+        if(arg.compute_type == HIPBLAS_COMPUTE_32I)
+        {
+            real_bias_type = HIP_R_32I;
+        }
+        else if(arg.compute_type == HIPBLAS_COMPUTE_32F_FAST_TF32)
+        {
+            real_bias_type = HIP_R_32F;
+        }
+        else if((arg.a_type == HIP_R_8F_E4M3_FNUZ || arg.a_type == HIP_R_8F_E5M2_FNUZ)
+                && (arg.b_type == HIP_R_8F_E4M3_FNUZ || arg.b_type == HIP_R_8F_E5M2_FNUZ))
+        {
+            if(arg.d_type == HIP_R_32F || arg.d_type == HIP_R_16BF)
+                real_bias_type = HIP_R_16BF;
+            else if(arg.d_type == HIP_R_16F)
+                real_bias_type = HIP_R_16F;
+            else
+                real_bias_type = HIP_R_16F;
+        }
+        else if((arg.a_type == HIP_R_8F_E4M3 || arg.a_type == HIP_R_8F_E5M2)
+                && (arg.b_type == HIP_R_8F_E4M3 || arg.b_type == HIP_R_8F_E5M2))
+        {
+            if(arg.d_type == HIP_R_32F || arg.d_type == HIP_R_16BF)
+                real_bias_type = HIP_R_16BF;
+            else if(arg.d_type == HIP_R_16F)
+                real_bias_type = HIP_R_16F;
+            else
+                real_bias_type = HIP_R_16F;
+        }
+        else if((arg.a_type == HIP_R_6F_E2M3 && arg.b_type == HIP_R_6F_E2M3)
+                || (arg.a_type == HIP_R_6F_E3M2 && arg.b_type == HIP_R_6F_E3M2)
+                || (arg.a_type == HIP_R_4F_E2M1 && arg.b_type == HIP_R_4F_E2M1))
+        {
+            if(arg.d_type == HIP_R_32F || arg.d_type == HIP_R_16BF)
+                real_bias_type = HIP_R_16BF;
+            else if(arg.d_type == HIP_R_16F)
+                real_bias_type = HIP_R_16F;
+            else
+                real_bias_type = HIP_R_16F;
+        }
+        else
+        {
+            real_bias_type = arg.d_type;
+        }
+    }
+
+    // A valid D type may be unsupported for bias, which matters only when bias is used.
+    if(arg.bias_vector && supported_bias_types.count(real_bias_type) == 0)
+        throw std::invalid_argument("Invalid bias type "
+                                    + std::string(hip_datatype_to_string(real_bias_type)));
+
+    return real_bias_type;
 }

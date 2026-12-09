@@ -32,17 +32,25 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
 from rocke.core.arch import ArchTarget
 from rocke.core.backend import BackendError, _lower_via_cpp_engine
-from rocke.core.ir import F32, TF32, IRBuilder, KernelDef, VectorType
+from rocke.core.ir import BF16, F32, TF32, IRBuilder, KernelDef, VectorType
 from rocke.core.ir_serialize import serialize
-from rocke.core.lower_llvm import _flavor_for_llvm, _lower_kernel_to_llvm_python
+from rocke.core.lower_llvm import (
+    LLVM_FLAVORS,
+    _flavor_for_llvm,
+    _lower_kernel_to_llvm_python,
+)
+from rocke.tests.arch_marks import arch_specific
+from rocke.tests.engines import native_engine_or_skip, skip_without_cpp_engine
 
 _ARCH = "gfx950"
-_FLAVORS = ("llvm20", "llvm22", "llvm23")
+_FLAVORS = LLVM_FLAVORS
 
 # Every emulated atom the catalog ships, paired with the bf16 atom it expands
 # to. Kept as literals rather than read back out of the catalog: this file is
@@ -71,10 +79,37 @@ def _mma_kernel(op_id: str, *, bare: bool = False) -> KernelDef:
         # as logical TF32, not an fp32 vector.
         a = builder.bitcast(a, VectorType(TF32, atom.a_frag_len))
         b = builder.bitcast(b, VectorType(TF32, atom.b_frag_len))
-    c = builder.vector_splat(builder.const_f32(0.0), atom.c_frag_len)
+    else:
+        a = builder.param("a_bf16", VectorType(BF16, atom.a_frag_len))
+        b = builder.param("b_bf16", VectorType(BF16, atom.b_frag_len))
+    c = builder.vector_splat(builder.const_f32(0.0), atom.srcs[2].frag_len)
     builder.mma(op_id if bare else atom, a, b, c)
     builder.ret()
     return builder.kernel
+
+
+@pytest.mark.parametrize("op_id", _EMULATED)
+@pytest.mark.parametrize("handwritten", [False, True])
+def test_example_initializers_use_source_and_stores_use_result(op_id, handwritten):
+    from rocke.examples.gfx950.xf32.bf16x3_parity import (
+        _emulated_kernel,
+        _handwritten_kernel,
+    )
+
+    target = ArchTarget.from_gfx(_ARCH)
+    atom = target.mma.by_op_id(_EMULATED[op_id] if handwritten else op_id)
+    # Keep the physical source width legal for TF32 validation; vary only dst.
+    atom = replace(atom, dst=replace(atom.dst, frag_len=atom.dst.frag_len + 1))
+    kernel = (
+        _handwritten_kernel(atom, (("a_big", "b_big"),))
+        if handwritten
+        else _emulated_kernel(atom)
+    )
+    mma = next(op for op in kernel.body.ops if op.name == "tile.mma")
+    assert mma.operands[2].type == VectorType(F32, atom.srcs[2].frag_len)
+    assert mma.result.type == VectorType(F32, atom.dst.frag_len)
+    stores = [op for op in kernel.body.ops if op.name == "memref.global_store_typed"]
+    assert len(stores) == atom.dst.frag_len
 
 
 def _lanes(value: int, n: int) -> str:
@@ -122,6 +157,10 @@ def _body(llvm: str) -> list[str]:
     return [ln for ln in lines[start + 1 :] if not ln.startswith("}")]
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="xf32 bf16x3 emulation rows exist on gfx950 only; gfx942 uses native xf32 MFMA",
+)
 class TestBf16x3Expansion(unittest.TestCase):
     """The recipe itself, read back out of the emitted IR."""
 
@@ -285,6 +324,10 @@ class TestBf16x3Expansion(unittest.TestCase):
                 )
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="xf32 bf16x3 emulation rows exist on gfx950 only; gfx942 uses native xf32 MFMA",
+)
 class TestTopBinadeSaturation(unittest.TestCase):
     """The cap on ``big``, read back out of the emitted IR.
 
@@ -460,6 +503,10 @@ _FOLDED_SPLITS = {
 }
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="xf32 bf16x3 emulation rows exist on gfx950 only; gfx942 uses native xf32 MFMA",
+)
 class TestLlvmFoldsTheSplit(unittest.TestCase):
     """LLVM's own constant folder, as an evaluator of the emitted IR.
 
@@ -503,10 +550,7 @@ class TestLlvmFoldsTheSplit(unittest.TestCase):
             return _lower_kernel_to_llvm_python(
                 kernel, arch=_ARCH, llvm_flavor=self.flavor
             )
-        try:
-            return _lower_via_cpp_engine(serialize(kernel), _ARCH, self.flavor)
-        except BackendError as exc:
-            self.skipTest(f"C++ engine unavailable: {exc}")
+        return _lower_via_cpp_engine(serialize(kernel), _ARCH, self.flavor)
 
     def _folded_operands(
         self, op_id: str, a_bits: int, b_bits: int, engine: str = "python"
@@ -560,15 +604,23 @@ class TestLlvmFoldsTheSplit(unittest.TestCase):
         self._check_the_hand_derived_values("python")
 
     def test_the_cpp_engines_folded_split_matches_too(self):
+        # Skip the whole sweep, before its first case, without the C++ engine.
+        native_engine_or_skip()
         self._check_the_hand_derived_values("cpp")
 
     def test_a_finite_payload_never_leaves_an_infinity_in_a_term(self):
         self._check_no_infinity_in_a_term("python")
 
     def test_the_cpp_engine_never_leaves_an_infinity_in_a_term_either(self):
+        # Skip the whole sweep, before its first case, without the C++ engine.
+        native_engine_or_skip()
         self._check_no_infinity_in_a_term("cpp")
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="xf32 bf16x3 emulation rows exist on gfx950 only; gfx942 uses native xf32 MFMA",
+)
 class TestOperandContract(unittest.TestCase):
     """Emulated atoms share the native atoms' ABI: TF32 in, FP32 accumulator.
 
@@ -628,6 +680,10 @@ class TestOperandContract(unittest.TestCase):
             builder.mma(atom, a, a, c)
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="xf32 bf16x3 emulation rows exist on gfx950 only; gfx942 uses native xf32 MFMA",
+)
 class TestHipBackend(unittest.TestCase):
     def test_hip_lowering_rejects_an_emulated_atom_by_name(self):
         """The expansion exists only in the LLVM lowerer.
@@ -648,6 +704,10 @@ class TestHipBackend(unittest.TestCase):
                     lower_kernel_to_hip(_mma_kernel(op_id), arch=_ARCH)
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="xf32 bf16x3 emulation rows exist on gfx950 only; gfx942 uses native xf32 MFMA",
+)
 class TestBareOpIdForm(unittest.TestCase):
     def test_the_bare_op_id_builds_the_same_kernel_as_the_atom(self):
         """``IRBuilder.mma`` documents a bare-op_id form; emulated atoms take it.
@@ -663,6 +723,10 @@ class TestBareOpIdForm(unittest.TestCase):
                 )
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="xf32 bf16x3 emulation rows exist on gfx950 only; gfx942 uses native xf32 MFMA",
+)
 class TestNativeAtomsAreUntouched(unittest.TestCase):
     def test_a_native_bf16_mma_still_lowers_to_one_call(self):
         """The guard is confined to emulated atoms -- no native atom moved."""
@@ -677,12 +741,16 @@ class TestNativeAtomsAreUntouched(unittest.TestCase):
                 self.assertEqual(len([ln for ln in body if "fptrunc" in ln]), 0)
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="xf32 bf16x3 emulation rows exist on gfx950 only; gfx942 uses native xf32 MFMA",
+)
 class TestEngineParity(unittest.TestCase):
     """The #1 invariant: the two engines emit the same bytes for the expansion.
 
-    Needs the ``rocke_engine`` pybind module and skips without it. Where only
-    the archive is built, the same comparison is the ``xf32_bf16x3_mma`` parity
-    family that ``tools/check_byte_identity.py`` runs.
+    Needs the shared C++ engine and skips without it. Where only the archive is
+    built, the same comparison is the ``xf32_bf16x3_mma`` parity family that
+    ``tools/check_byte_identity.py`` runs.
     """
 
     def test_python_cpp_byte_identity_for_every_flavor(self):
@@ -692,7 +760,7 @@ class TestEngineParity(unittest.TestCase):
             try:
                 _lower_via_cpp_engine(serialized, _ARCH, "llvm20")
             except BackendError as exc:
-                self.skipTest(f"C++ engine unavailable: {exc}")
+                skip_without_cpp_engine(exc, f"C++ engine unavailable: {exc}")
             for flavor in _FLAVORS:
                 with self.subTest(op_id=op_id, flavor=flavor):
                     self.assertEqual(

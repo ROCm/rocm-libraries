@@ -25,19 +25,20 @@
  * ************************************************************************ */
 
 #include "check_numerics_matrix.hpp"
+#include "alpha_mode_logging.hpp"
 #include "check_synchronizer.hpp"
 #include "definitions.h"
+#include "emulation.hpp"
 #include "handle.h"
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "tensile_host.hpp"
 #include <array>
+#include <optional>
 
 #include <hip/hip_runtime_api.h>
 
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 /********************************************************************************
  * \brief
@@ -122,7 +123,7 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     hipblasOperation_t opA           = matmul_descr->op_A;
     hipblasOperation_t opB           = matmul_descr->op_B;
     int                num_batches_a = matA->batch_count;
-    hipblasLtBatchMode_t batch_mode  = matA->batch_mode;    
+    hipblasLtBatchMode_t batch_mode  = matA->batch_mode;
     rocblaslt_epilogue epilogue      = matmul_descr->epilogue;
     void*              scaleA        = matmul_descr->scaleA;
     void*              scaleB        = matmul_descr->scaleB;
@@ -131,6 +132,116 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     void*              scaleE        = matmul_descr->scaleE;
     void*              amaxD         = matmul_descr->amaxD;
     hipDataType        scale_type    = matmul_descr->scale_type;
+
+    // -----------------------------------------------------------------------
+    // Emulation intercept via Ozaki Scheme II (fixed-point emulation)
+    //
+    // Conditions for emulation:
+    //   • Compute type is HIPBLAS_COMPUTE_{64F,32F}_EMULATED_FIXEDPOINT, or
+    //     plain 64F/32F with HIPBLAS_EMULATE_{DOUBLE,SINGLE}_PRECISION=1
+    //   • A, B, C and D are all of the emulated real type (FP64 / FP32); the
+    //     plain 64F/32F compute types are also used for complex and
+    //     mixed-precision (FP16 / BF16) GEMMs, which are never emulated
+    //   • Non-empty product (m, n, k > 0)
+    //   • Non-batched, strided layout (batch_count == 1, batch_mode == STRIDED)
+    //   • Plain GEMM epilogue (no activation, no bias, no auxiliary outputs)
+    //   • alpha/beta are host (non-device-pointer) scalars
+    //   • alpha != 0 (BLAS leaves A and B unreferenced when alpha == 0, so
+    //     callers may pass null A/B; the native path computes beta * C)
+    //   • Arithmetic intensity exceeds the threshold (compute-bound region),
+    //     unless the EAGER strategy is selected
+    // Invalid emulation environment variables are ignored.
+    //
+    // On success the emulated result is returned directly; the native path
+    // is used as fall-back when emulation returns non-success.
+    // -----------------------------------------------------------------------
+    if(bias          == nullptr
+       && scaleAlphaVec == nullptr
+       && E             == nullptr
+       && !matmul_descr->pointermode
+       && epilogue      == ROCBLASLT_EPILOGUE_DEFAULT
+       && batch_mode    == HIPBLASLT_BATCH_MODE_STRIDED)
+    {
+        FixedPointEmulationSettings emulDecision
+            = fixedPointEmulationDecision(handle,
+                                          matmul_descr,
+                                          compute_type,
+                                          type_a,
+                                          type_b,
+                                          type_c,
+                                          type_d,
+                                          m,
+                                          n,
+                                          k,
+                                          num_batches_a,
+                                          workspaceSizeInBytes);
+        if(emulDecision.status != rocblaslt_status_success)
+            return emulDecision.status;
+        // BLAS leaves A and B unreferenced when alpha == 0, so callers may pass
+        // null pointers; the native path computes beta * C without reading them.
+        // alpha is a host pointer (!pointermode above). Once the decision
+        // applies, A, B, C and D are all FP64 or all FP32 and the emulated GEMM
+        // reads *alpha as that type, so read it the same way here: the scale
+        // type can be narrower (a 64F compute type with a 32F scale type passes
+        // a double alpha, whose low 4 bytes are zero for 1.0).
+        if(emulDecision.apply
+           && !hostScalarIsZero(fixedPointEmulatedComputeDataType(compute_type), alpha))
+        {
+            /* Fill in the caller workspace pointer; all other fields are
+             * already resolved by fixedPointEmulationDecision(). */
+            emulDecision.workspace = workspace;
+
+            /* Dispatch on the emulated data type implied by the compute type. */
+            rocblaslt_status emulSt;
+            if(fixedPointEmulatedComputeDataType(compute_type) == HIP_R_32F)
+            {
+                emulSt = fp32EmulatedGemm(handle, opA, opB, m, n, k,
+                                          static_cast<const float*>(alpha),
+                                          static_cast<const float*>(A), lda,
+                                          static_cast<const float*>(B), ldb,
+                                          static_cast<const float*>(beta),
+                                          static_cast<const float*>(C), ldc,
+                                          static_cast<float*>(D), ldd,
+                                          stream, emulDecision);
+            }
+            else /* HIP_R_64F */
+            {
+                emulSt = fp64EmulatedGemm(handle, opA, opB, m, n, k,
+                                          static_cast<const double*>(alpha),
+                                          static_cast<const double*>(A), lda,
+                                          static_cast<const double*>(B), ldb,
+                                          static_cast<const double*>(beta),
+                                          static_cast<const double*>(C), ldc,
+                                          static_cast<double*>(D), ldd,
+                                          stream, emulDecision);
+            }
+            if(emulSt == rocblaslt_status_success)
+                return rocblaslt_status_success;
+            /* Non-success: fall through to native DGEMM.
+             * Emit a rate-limited warning so the caller knows emulation was skipped
+             * and the reason why.  Rate cap: ≤5 messages per process lifetime.   */
+            {
+                static std::atomic<unsigned> fallback_warns{0u};
+                if(fallback_warns.fetch_add(1u, std::memory_order_relaxed) < 5u) {
+                    const char* reason =
+                        (emulSt == rocblaslt_status_memory_error)  ?
+                            "workspace absent or too small (see stderr for details)" :
+                        (emulSt == rocblaslt_status_invalid_value)  ?
+                            "NaN/Inf detected in inputs or ADP precision overflow" :
+                            "INT8 GEMM failed (hipblasLtMatmul returned error)";
+                    std::fprintf(stderr,
+                        "[hipBLASLt emulation] INFO: falling back to native GEMM "
+                        "(m=%lld, n=%lld, k=%lld, reason: %s).\n",
+                        (long long)m, (long long)n, (long long)k, reason);
+                }
+            }
+        }
+    }
+
+
+    // Native (Tensile) path from here on: a fixed-point emulated compute type
+    // that was not emulated (or fell back) runs as plain FP64 / FP32.
+    compute_type = fixedPointEmulationNativeComputeType(compute_type);
 
     // Others
     // Use strided_batch=true for kernel selection (StridedBatched=true kernels with SupportUserArgs)
@@ -142,23 +253,7 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
 
     int8_t alpha_1[16] = {0}; // use dScaleAlphaVec instead, original alpha => 1.0
     if(scaleAlphaVec)
-    {
-        if(matmul_descr->compute_type == rocblaslt_compute_f64)
-        {
-            *((double*)alpha_1) = 1.f;
-            alpha               = alpha_1;
-        }
-        else if(matmul_descr->compute_type == rocblaslt_compute_i32)
-        {
-            *((int32_t*)alpha_1) = 1.f;
-            alpha                = alpha_1;
-        }
-        else
-        {
-            *((float*)alpha_1) = 1.f;
-            alpha              = alpha_1;
-        }
-    }
+        setTo1(compute_type, alpha_1, &alpha);
 
     // FIXME: Is this still needed?
     // // check alignment of pointers before casting
@@ -169,9 +264,15 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     //     return rocblaslt_status_invalid_size;
     // }
 
+    /* Clamp the workspace size for tensilelite kernels, which use 32-bit byte
+     * offsets and cannot address beyond 4 GiB.  The emulation path (above) uses
+     * standard 64-bit pointers and must not be constrained by this limit. */
+    const size_t native_workspace_bytes
+        = clampWorkspaceSize(__func__, workspaceSizeInBytes);
+    size_t clamped_ws = native_workspace_bytes;
     if(algo)
     {
-        workspaceSizeInBytes = std::min<size_t>(workspaceSizeInBytes, algo->max_workspace_bytes);
+        clamped_ws = std::min<size_t>(native_workspace_bytes, algo->max_workspace_bytes);
     }
 
     void*                  streamKFlags = nullptr;
@@ -239,7 +340,7 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
                                         epilogue,
                                         amaxD,
                                         workspace,
-                                        workspaceSizeInBytes,
+                                        clamped_ws,
                                         matmul_descr->act0,
                                         matmul_descr->act1,
                                         stream,
@@ -253,21 +354,37 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
                                         effective_uniform_summation_order(handle, matmul_descr)};
     problem.streamKFlags  = streamKFlags;
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
+    problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue      = matmul_descr->fused_epilogue;
+    problem.fused_prologue      = matmul_descr->fused_prologue;
     problem.fused_a2a_world     = handle->device_comm_world;
     problem.fused_a2a_rank      = handle->device_comm_rank;
     problem.fused_a2a_peer_flag = handle->device_comm_peer_flags;
+    problem.fused_a2a_direct    = handle->device_comm_direct;
 
     if(auto gate = validate_fused_a2a(handle, problem); gate != rocblaslt_status_success)
         return gate;
 
     if(fused_a2a_lacks_sdma_queues(problem))
         return rocblaslt_status_invalid_value;
-#endif
+
+    // Ends right after the launch, recording the completion of a probe it ran.
+    std::optional<rocblaslt::adaptive_sm::Launch> adaptive;
+    if(adaptive_sm_count_applies(handle, matmul_descr)
+       && !rocblaslt::adaptive_sm::streamCapturing(stream))
+    {
+        const bool tiny = rocblaslt::adaptive_sm::tinyProblem(
+            m, n, k, matD->batch_count, rocblaslt_adaptive_sm_config());
+        problem.adaptive_launch = &adaptive.emplace(
+            handle->adaptive_sm->begin(stream, handle->streamSlot(stream), tiny));
+        problem.sm_count_target   = int32_t(adaptive->hint);
+        problem.adaptive_sm_count = true;
+    }
 
     rocblaslt_status st = runContractionProblem(handle, algo, problem, gemmData);
+    adaptive.reset();
+    problem.adaptive_launch = nullptr;
 
     if(st == rocblaslt_status_success)
     {
@@ -286,7 +403,10 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
                                                  D,
                                                  ldd,
                                                  batch_stride_d,
-                                                 (matD->order == HIPBLASLT_ORDER_ROW));
+                                                 (matD->order == HIPBLASLT_ORDER_ROW),
+                                                 (matD->batch_mode
+                                                  == HIPBLASLT_BATCH_MODE_POINTER_ARRAY),
+                                                 batch_offset_d);
         }
     }
 
@@ -467,21 +587,18 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl(const rocblaslt_handle          
                                         effective_sm_count_target(handle, matmul_descr, nullptr),
                                         effective_uniform_summation_order(handle, matmul_descr)};
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
+    problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue = matmul_descr->fused_epilogue;
+    problem.fused_prologue = matmul_descr->fused_prologue;
 
     // The all-to-all stage is available through hipblasLtMatmul only.
-    RocblasltFusedEpilogueInfo fused_info;
-    if(rocblaslt_resolve_fused_epilogue(problem.fused_epilogue, fused_info)
-       && fused_info.hasA2APrefix)
+    RocblasltFusionInfo fused_info;
+    if(rocblaslt_resolve_fused_a2a(problem, fused_info) || fused_info.misattached)
     {
         log_error(__func__, "fused all-to-all is not available through the extension GEMM API");
         return rocblaslt_status_invalid_value;
     }
-#endif
-
-
     return gemmCreate(problem, gemmData, gemmCount);
 }
 
@@ -531,6 +648,16 @@ rocblaslt_status
     std::vector<std::array<int8_t, 16>> alpha_1(matmul_descr.size());
 
     std::vector<bool> gradient_vec;
+
+    const bool deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr[0]->pointermode);
+    for(const auto& descriptor : matmul_descr)
+    {
+        auto alphaTypeStatus = validateDeviceScalarAlphaType(descriptor);
+        if(alphaTypeStatus != rocblaslt_status_continue)
+            return alphaTypeStatus;
+        if(isDeviceScalarAlphaPointerMode(descriptor->pointermode) != deviceScalarAlpha)
+            return rocblaslt_status_invalid_value;
+    }
 
     for(int i = 0; i < matmul_descr.size(); i++)
     {
@@ -594,7 +721,12 @@ rocblaslt_status
                                             batch_stride_b,
                                             batch_stride_c,
                                             batch_stride_d,
-                                            matmul_descr[i]->pointermode);
+                                            0,
+                                            0,
+                                            0,
+                                            0,
+                                            matmul_descr[i]->pointermode,
+                                            matmul_descr[i]->scale_type);
         if(validArgs == rocblaslt_status_success)
             continue;
 
@@ -606,7 +738,9 @@ rocblaslt_status
         int64_t            lde, batch_stride_e;
         bool               gradient;
         rocblaslt_epilogue epilogue    = matmul_descr[i]->epilogue;
-        const void*        alphaVecPtr = matmul_descr[i]->pointermode ? alpha[i] : nullptr;
+        const void* alphaVecPtr = isScaleAlphaVecPointerMode(matmul_descr[i]->pointermode)
+                                      ? alpha[i]
+                                      : nullptr;
         if(validArgs == rocblaslt_status_continue)
             validArgs = rocblaslt_epilogue_valid_args(epilogue, // add alpha
                                                       num_rows_d,
@@ -638,6 +772,20 @@ rocblaslt_status
                                           num_batches_a,
                                           num_rows_a,
                                           lda);
+        if(validArgs == rocblaslt_status_continue)
+            validArgs = validateFp6Tile128x4Args(matA[i]->type,
+                                                 matB[i]->type,
+                                                 matmul_descr[i]->op_A,
+                                                 matmul_descr[i]->op_B,
+                                                 matA[i]->order,
+                                                 matB[i]->order,
+                                                 matmul_descr[i]->scaleAType,
+                                                 matmul_descr[i]->scaleBType,
+                                                 m,
+                                                 n,
+                                                 k,
+                                                 lda,
+                                                 ldb);
         if(validArgs != rocblaslt_status_continue)
             return validArgs;
 
@@ -798,6 +946,7 @@ rocblaslt_status
                                         effective_sm_count_target(handle, matmul_descr[i], nullptr),
                                         effective_uniform_summation_order(handle, matmul_descr[i])});
         problems.back().int4EncodingA = matmul_descr[i]->int4_encoding_a_ext;
+        problems.back().deviceScalarAlpha = deviceScalarAlpha;
     }
     return groupedGemmCreate(problems, gemmData, gemmCount);
 }
@@ -831,9 +980,33 @@ rocblaslt_status rocblaslt_matmul(rocblaslt_handle             handle,
         return rocblaslt_status_invalid_handle;
     }
 
-    // Update for the valid case: ((alpha_in_host && alpha=0) && (A=NULL || B=NULL))
-    bool alpha_A_B_violation
-        = (!alpha || ((matmul_descr->pointermode || (*((float*)alpha))) && (!A || !B)));
+    if(matA->batch_mode == HIPBLASLT_BATCH_MODE_GROUPED
+       || matB->batch_mode == HIPBLASLT_BATCH_MODE_GROUPED
+       || matC->batch_mode == HIPBLASLT_BATCH_MODE_GROUPED
+       || matD->batch_mode == HIPBLASLT_BATCH_MODE_GROUPED)
+        return rocblaslt_grouped_matmul(handle,
+                                        matmul_descr,
+                                        alpha,
+                                        A,
+                                        matA,
+                                        B,
+                                        matB,
+                                        beta,
+                                        C,
+                                        matC,
+                                        D,
+                                        matD,
+                                        algo,
+                                        workspace,
+                                        workspaceSizeInBytes,
+                                        stream);
+
+    // A host alpha of 0 may leave A or B null. Load alpha at the scale-type
+    // width: a 4-byte read of a HIP_R_16F alpha over-reads the caller (ROCM-31553).
+    const hipDataType scalar_type = alphaBetaScalarType(
+        matmul_descr->scale_type, matmul_descr->compute_type, matA->type);
+    const bool alpha_A_B_violation = alphaForbidsNullAB(
+        scalar_type, matmul_descr->pointermode, alpha, A, B);
 
     // Check if pointer is valid
     if(alpha == nullptr || beta == nullptr || C == nullptr || D == nullptr || alpha_A_B_violation)
@@ -846,7 +1019,6 @@ rocblaslt_status rocblaslt_matmul(rocblaslt_handle             handle,
         log_error(__func__, "invalid workspace pointer");
         return rocblaslt_status_invalid_pointer;
     }
-    workspaceSizeInBytes = clampWorkspaceSize(__func__, workspaceSizeInBytes);
 
     if(matC->type != matD->type)
     {
@@ -887,16 +1059,15 @@ rocblaslt_status rocblaslt_matmul(rocblaslt_handle             handle,
 
     if(get_logger_layer_mode() != rocblaslt_layer_mode_none)
     {
-        hipDataType alpha_type = matA->type;
-        hipDataType beta_type  = matD->type;
-        
         // alpha is a device pointer when scaleAlpha_vector (pointermode != 0) is set;
         // avoid CPU dereference which causes an access violation on Windows.
+        // Both scalars have the descriptor scale type, which can be narrower
+        // than a float (HIP_R_16F is 2 bytes).
         auto alpha_scalar = (!matmul_descr->pointermode && alpha)
-                            ? get_alpha_beta_scalar(alpha_type, alpha)
+                            ? get_alpha_beta_scalar(matmul_descr->scale_type, alpha)
                             : hipblaslt_complex_double{0.0, 0.0};
         auto beta_scalar  = (!matmul_descr->pointermode && beta)
-                            ? get_alpha_beta_scalar(beta_type, beta)
+                            ? get_alpha_beta_scalar(matmul_descr->scale_type, beta)
                             : hipblaslt_complex_double{0.0, 0.0};
 
         log_trace(
@@ -923,7 +1094,7 @@ rocblaslt_status rocblaslt_matmul(rocblaslt_handle             handle,
             workspace,
             "workSpaceSizeInBytes",
             workspaceSizeInBytes,
-            (matmul_descr->pointermode) ? "alphaVector" : "alpha",
+            rocblaslt::traceAlphaLabel(matmul_descr->pointermode),
             alpha_scalar, 
             "beta",
             beta_scalar,
@@ -947,9 +1118,7 @@ rocblaslt_status rocblaslt_matmul(rocblaslt_handle             handle,
                                  workspaceSizeInBytes,
                                  stream);
 }
-#ifdef __cplusplus
 }
-#endif
 
 template <typename ProblemType, typename Epilogue, typename Inputs>
 rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
@@ -1003,10 +1172,21 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
     bool swizzleB
         = problemtype.order_b != HIPBLASLT_ORDER_COL && problemtype.order_b != HIPBLASLT_ORDER_ROW;
 
+    alignas(double) int8_t alpha_1[16] = {0};
+    if(inputs.deviceScalarAlpha)
+    {
+        if(!inputs.scaleAlphaVec)
+            return rocblaslt_status_invalid_pointer;
+        if(compute_type == rocblaslt_compute_f64 || compute_type == rocblaslt_compute_i32)
+            return rocblaslt_status_not_implemented;
+        // Validation must not read the ignored host alpha or use its zero shortcut.
+        setTo1(compute_type, alpha_1, (const void**)&alpha);
+    }
+
     auto status = validateMatmulArgs(m,
                                      n,
                                      k,
-                                     inputs.alpha,
+                                     alpha,
                                      inputs.a,
                                      inputs.b,
                                      inputs.beta,
@@ -1042,6 +1222,21 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
             b,
             opA == HIPBLAS_OP_N ? m : k,
             lda);
+    if(status == rocblaslt_status_continue)
+        status = validateFp6Tile128x4Args(
+            type_a,
+            type_b,
+            opA,
+            opB,
+            problemtype.order_a,
+            problemtype.order_b,
+            static_cast<RocblasltContractionProblem::ScalingFormat>(rocEpilogue.scaling_a_type),
+            static_cast<RocblasltContractionProblem::ScalingFormat>(rocEpilogue.scaling_b_type),
+            m,
+            n,
+            k,
+            lda,
+            ldb);
 
     void *      bias = nullptr, *scaleAlphaVec = nullptr, *E = nullptr;
     int64_t     lde = 0, batch_stride_e = 0;
@@ -1062,7 +1257,7 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
                                                rocEpilogue.aux_stride,
                                                inputs.bias,
                                                inputs.scaleAlphaVec,
-                                               inputs.alpha,
+                                               alpha,
                                                rocEpilogue.scaling_a_type,
                                                rocEpilogue.scaling_b_type,
                                                E,
@@ -1077,7 +1272,6 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
     if(status != rocblaslt_status_continue)
         return status;
 
-    int8_t alpha_1[16] = {0}; // use dScaleAlphaVec instead, original alpha => 1.0
     if(scaleAlphaVec)
     {
         setTo1(compute_type, (void*)alpha_1, (const void**)&alpha);
@@ -1165,6 +1359,9 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
         effective_sm_count_target(handle, nullptr, nullptr),
         effective_uniform_summation_order(handle, nullptr)};
     problem.int4EncodingA = problemtype.int4_encoding_a;
+    problem.deviceScalarAlpha = inputs.deviceScalarAlpha;
+    if constexpr(std::is_same<Inputs, rocblaslt::RocGemmInputsV2>::value)
+        problem.dPeer = inputs.dPeer;
     return gemmCreate(problem, gemmData, gemmCount);
 }
 
@@ -1274,6 +1471,14 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
                                                          std::shared_ptr<void>&    gemmData,
                                                          size_t&                   gemmCount)
 {
+    // internalArg0[11] is launch-wide; each record still owns its scalar pointer.
+    if(inputs.size() < m.size())
+        return rocblaslt_status_invalid_value;
+    const bool deviceScalarAlpha = !inputs.empty() && inputs[0].deviceScalarAlpha;
+    for(const auto& input : inputs)
+        if(input.deviceScalarAlpha != deviceScalarAlpha)
+            return rocblaslt_status_invalid_value;
+
     hipblasOperation_t     opA          = problemtype[0].op_a;
     hipblasOperation_t     opB          = problemtype[0].op_b;
     rocblaslt_compute_type compute_type = problemtype[0].type_compute;
@@ -1305,10 +1510,19 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
 
     for(int i = 0; i < m.size(); i++)
     {
+        const void* effectiveAlpha = inputs[i].alpha;
+        if(deviceScalarAlpha)
+        {
+            if(!inputs[i].scaleAlphaVec)
+                return rocblaslt_status_invalid_pointer;
+            if(compute_type == rocblaslt_compute_f64 || compute_type == rocblaslt_compute_i32)
+                return rocblaslt_status_not_implemented;
+            setTo1(compute_type, alpha_1[i].data(), &effectiveAlpha);
+        }
         auto validArgs = validateMatmulArgs(m[i],
                                             n[i],
                                             k[i],
-                                            inputs[i].alpha,
+                                            effectiveAlpha,
                                             inputs[i].a,
                                             inputs[i].b,
                                             inputs[i].beta,
@@ -1385,6 +1599,23 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
                                           b[i],
                                           opA == HIPBLAS_OP_N ? m[i] : k[i],
                                           lda[i]);
+        if(validArgs == rocblaslt_status_continue)
+            validArgs
+                = validateFp6Tile128x4Args(type_a,
+                                           type_b,
+                                           opA,
+                                           opB,
+                                           orderA,
+                                           orderB,
+                                           static_cast<RocblasltContractionProblem::ScalingFormat>(
+                                               rocEpilogue[iIdx].scaling_a_type),
+                                           static_cast<RocblasltContractionProblem::ScalingFormat>(
+                                               rocEpilogue[iIdx].scaling_b_type),
+                                           m[i],
+                                           n[i],
+                                           k[i],
+                                           lda[i],
+                                           ldb[i]);
         if(validArgs != rocblaslt_status_continue)
             return validArgs;
 
@@ -1512,6 +1743,7 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
                                         effective_sm_count_target(handle, nullptr, nullptr),
                                         effective_uniform_summation_order(handle, nullptr)});
         problems.back().int4EncodingA = int4EncA;
+        problems.back().deviceScalarAlpha = deviceScalarAlpha;
     }
     return groupedGemmCreate(problems, gemmData, gemmCount);
 }
@@ -1588,11 +1820,18 @@ rocblaslt_status
             return rocblaslt_status_invalid_handle;
         }
 
-        if(matA[i]->type != matB[i]->type || matC[i]->type != matD[i]->type
-           || matA[0]->type != matA[i]->type || matC[0]->type != matC[i]->type)
+        if(matC[i]->type != matD[i]->type || matA[0]->type != matA[i]->type
+           || matB[0]->type != matB[i]->type || matC[0]->type != matC[i]->type)
         {
             log_error(__func__, "invalid  matrix datatype");
             return rocblaslt_status_type_mismatch;
+        }
+
+        RocblasltFusionInfo fused_info;
+        if(rocblaslt_resolve_fused_a2a(*matmul_descr[i], fused_info) || fused_info.misattached)
+        {
+            log_error(__func__, "fused all-to-all is not available through the extension GEMM API");
+            return rocblaslt_status_invalid_value;
         }
     }
 
@@ -1699,4 +1938,10 @@ std::string rocblaslt_get_solution_name_from_algo(rocblaslt_handle             h
                                                   const rocblaslt_matmul_algo& algo)
 {
     return getSolutionNameFromAlgoIndex(handle, algo);
+}
+
+uint64_t rocblaslt_get_solution_uid_from_algo(rocblaslt_handle             handle,
+                                              const rocblaslt_matmul_algo& algo)
+{
+    return getSolutionUidFromAlgoIndex(handle, algo);
 }

@@ -23,10 +23,8 @@
  *                         segment-then-reduce concatenation, exactly as the
  *                         standalone emitter prints them.
  *
- * fused_moe_e2e is handled in a separate translation unit
- * (rocke_engine_fused_moe_e2e.cpp): its internal header drags in the
- * moe_gemm_fused / tensor_view headers, whose rocke_tensor_descriptor tag clashes
- * with the transforms.h definition pulled in by _fmha_common.h here.
+ * fused_moe_e2e is bound from its own translation unit
+ * (rocke_engine_fused_moe_e2e.cpp).
  */
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -96,14 +94,19 @@ struct Store
     }
 };
 
-std::string take_ll(rocke_status_t st, char* ll, const char* err, const char* fn)
+/* `err` is taken by reference, not as a pointer, so that no call site can pass
+ * nullptr: an arch-domain refusal carries its intrinsic, target and flavor in
+ * that message and nowhere else. Lower through the _ex entry. */
+std::string
+    take_ll(rocke_status_t st, char* ll, const char (&err)[ROCKE_ERR_MSG_CAP], const char* fn)
 {
     if(st != ROCKE_OK || !ll)
     {
         if(ll)
             free(ll);
+        throw_if_arch_domain(st, err);
         std::string msg = std::string(fn) + " failed (status=" + std::to_string((int)st)
-                          + "): " + (err && err[0] ? err : "unknown error");
+                          + "): " + (err[0] ? err : "unknown error");
         throw std::runtime_error(msg);
     }
     std::string out(ll);

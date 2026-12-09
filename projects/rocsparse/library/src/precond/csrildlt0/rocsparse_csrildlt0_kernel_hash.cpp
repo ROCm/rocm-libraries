@@ -183,7 +183,10 @@ namespace rocsparse
                 J key  = csr_col_ind[k];
                 J hash = (key * 103) & (WFSIZE * HASH - 1);
 
-                while(true)
+                // The kernel selection keeps an empty slot; the bound still stops a lookup
+                // after one pass should the table be full.
+#pragma unroll 4
+                for(uint32_t h = 0; h < WFSIZE * HASH; ++h)
                 {
                     if(table[hash] == -1)
                     {
@@ -241,7 +244,8 @@ namespace rocsparse
 
                 if(boost && rocsparse::abs(d_i) <= boost_tol)
                 {
-                    d_i = boost_val;
+                    // |boost_val| with the sign of the pivot, so the inertia of A is kept.
+                    d_i = rocsparse::assign_ilu0_boost_value(d_i, boost_val);
                 }
 
                 // Publish D_i before the done flag below so dependent rows can read it.
@@ -342,6 +346,7 @@ namespace rocsparse
     static rocsparse_status csrildlt0_kernel_hash_launch(rocsparse_handle         handle,
                                                          rocsparse_csrildlt0_info csrildlt0_info,
                                                          rocsparse_spmat_descr    A,
+                                                         const numeric_boost*     boost,
                                                          void*                    diag,
                                                          size_t                   buffer_size,
                                                          void*                    buffer)
@@ -367,7 +372,6 @@ namespace rocsparse
             = reinterpret_cast<const double*>(numeric_near->get_tolerance_pointer());
 
         // Boost parameters
-        auto                     boost              = A->info->get_boost();
         const int                boost_enable       = boost->get_enable();
         const rocsparse_datatype boost_tol_datatype = boost->get_tol_datatype();
         const auto               boost_tol_size = rocsparse::datatype_sizeof(boost_tol_datatype);
@@ -429,7 +433,13 @@ namespace rocsparse
     // HASH is selected at runtime based on max_nnz from analysis (like csric0).
 #define INST_HASH_LAUNCH(WF, HASH, T, I, J)                                         \
     template rocsparse_status csrildlt0_kernel_hash_launch<256, WF, HASH, T, I, J>( \
-        rocsparse_handle, rocsparse_csrildlt0_info, rocsparse_spmat_descr, void*, size_t, void*)
+        rocsparse_handle,                                                           \
+        rocsparse_csrildlt0_info,                                                   \
+        rocsparse_spmat_descr,                                                      \
+        const rocsparse::numeric_boost*,                                            \
+        void*,                                                                      \
+        size_t,                                                                     \
+        void*)
 
 #define INST_ALL_HASHES(WF, T, I, J)  \
     INST_HASH_LAUNCH(WF, 1, T, I, J); \
@@ -532,22 +542,27 @@ namespace rocsparse
         THROW_IF_ROCSPARSE_ERROR(rocsparse_status_internal_error);
     }
 
-    template <uint32_t... V, typename... P>
+    // The table of a wavefront has WF_SIZE * HASH slots and must keep at least one empty
+    // slot, so on a wavefront of 32 a row of exactly 32 * HASH entries takes the next size.
+    template <uint32_t BLOCKSIZE, uint32_t WF_SIZE, typename... P>
     static csrildlt0_kernel_launch_t transform_mxnnz(const int32_t max_nnz, P... p)
     {
-        if(max_nnz <= 32)
-            return rocsparse::transform_t_type<V..., 1>(std::forward<P>(p)...);
-        else if(max_nnz <= 64)
-            return rocsparse::transform_t_type<V..., 2>(std::forward<P>(p)...);
-        else if(max_nnz <= 128)
-            return rocsparse::transform_t_type<V..., 4>(std::forward<P>(p)...);
-        else if(max_nnz <= 256)
-            return rocsparse::transform_t_type<V..., 8>(std::forward<P>(p)...);
-        else if(max_nnz <= 512)
-            return rocsparse::transform_t_type<V..., 16>(std::forward<P>(p)...);
+        const auto fits = [max_nnz](int32_t hash) {
+            return max_nnz <= 32 * hash && max_nnz < int32_t(WF_SIZE) * hash;
+        };
+        if(fits(1))
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 1>(std::forward<P>(p)...);
+        else if(fits(2))
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 2>(std::forward<P>(p)...);
+        else if(fits(4))
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 4>(std::forward<P>(p)...);
+        else if(fits(8))
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 8>(std::forward<P>(p)...);
+        else if(fits(16))
+            return rocsparse::transform_t_type<BLOCKSIZE, WF_SIZE, 16>(std::forward<P>(p)...);
         else
             THROW_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
-                                                  "max_nnz > 512 is not supported");
+                                                  "max_nnz is too large for the hash kernel");
     }
 
     // find_csrildlt0_kernel_hash_launch: select kernel based on device and matrix properties

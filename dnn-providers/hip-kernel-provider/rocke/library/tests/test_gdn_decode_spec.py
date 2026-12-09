@@ -4,8 +4,9 @@
 """GDN decode spec rules and emission, without a GPU.
 
 Covers the ``spec -> IR`` direction: which specs the validator admits, and that
-the specs this family actually ships lower to LLVM IR -- the four tuned tiles
-plus the default, the ``simple`` reference body and the ``no_l2norm`` variant.
+the specs this family actually ships lower to LLVM IR -- every registered tile's
+base configuration, every case's ``auto`` configuration plus the default, the
+``simple`` reference body and the ``no_l2norm`` variant.
 That is a CURATED list, not the admitted space: the validator admits 54 legal
 tile combinations at the reference shape, times the dtype axis, and this file
 does not walk either. Lowering needs no device and no comgr, so the whole file
@@ -21,14 +22,25 @@ from __future__ import annotations
 
 import dataclasses as dc
 import unittest
+from itertools import product
 
+import pytest
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     build_gdn_decode,
     gdn_decode_grid,
     gdn_decode_signature,
     is_valid_spec,
+    register_budget,
+    register_demand,
+    register_error,
 )
+from rocke.core.arch import ArchTarget
+from rocke.tests.compiler_tools import require_hsaco_tools
+
+from ._gdn_decode_compile import compile_each, compiled_scratch_bytes
+from ._gdn_row_loads import row_loads_auto, row_loads_forced, row_loads_variants
 
 ARCH = "gfx950"
 
@@ -41,39 +53,16 @@ def _lower(spec: GdnDecodeSpec, arch: str = ARCH, flavor: str = "llvm20") -> str
     )
 
 
-def _compiled_scratch_bytes(test: unittest.TestCase, spec: GdnDecodeSpec) -> int:
+def _compiled_scratch_bytes(spec: GdnDecodeSpec) -> int:
     """Compile ``spec`` through comgr and return the scratch bytes it spills to.
 
     Checking the lowered text for ``define amdgpu_kernel`` proves only that the
     lowerer printed something. comgr runs the real pipeline (IR -> bitcode ->
     code object), so invalid IR, an intrinsic the target lacks or a resource
     overflow fails here. It needs no GPU. A compile error is a defect and
-    propagates; only a missing toolchain skips.
+    propagates; only a missing toolchain skips (``_gdn_decode_compile``).
     """
-    import tempfile
-    from pathlib import Path
-
-    try:
-        from rocke.analysis.isa import analyze_hsaco
-        from rocke.helpers.compile import compile_kernel
-    except Exception as e:  # pragma: no cover - env-dependent
-        test.skipTest(f"comgr toolchain unavailable: {e}")
-    try:
-        art = compile_kernel(
-            build_gdn_decode(spec, arch=ARCH), arch=ARCH, capture_ir_text=False
-        )
-    except ImportError as e:  # pragma: no cover - env-dependent
-        test.skipTest(f"comgr toolchain unavailable: {e}")
-    with tempfile.NamedTemporaryFile(suffix=".hsaco") as fh:
-        fh.write(bytes(art.hsaco))
-        fh.flush()
-        try:
-            scratch = analyze_hsaco(Path(fh.name)).resources.scratch_bytes
-        except (FileNotFoundError, RuntimeError) as e:  # pragma: no cover
-            test.skipTest(f"HSACO introspection tool unavailable: {e}")
-    if scratch is None:  # pragma: no cover - metadata shape drift
-        test.skipTest("could not parse the scratch size from the HSACO")
-    return scratch
+    return compiled_scratch_bytes(build_gdn_decode(spec, arch=ARCH), ARCH)
 
 
 class TestSpecAdmission(unittest.TestCase):
@@ -174,6 +163,177 @@ class TestBuilderRejectsInvalidSpecs(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             build_gdn_decode(GdnDecodeSpec(), arch="gfx000")
         self.assertIn("gfx000", str(ctx.exception))
+
+
+def _one_wave(**overrides) -> GdnDecodeSpec:
+    """A single-wave BPV=1 spec at DK = DV = 256: one wave owns the whole
+    256 x 256 state, 1024 values per lane."""
+    return dc.replace(
+        GdnDecodeSpec(),
+        head_k_dim=256,
+        head_v_dim=256,
+        num_warps=1,
+        blocks_per_v_dim=1,
+        **overrides,
+    )
+
+
+class TestRegisterAdmission(unittest.TestCase):
+    """Dispatch declines a warp-tiled spec whose live arrays cannot fit its
+    wave's registers (``register_demand`` over ``register_budget``). It is
+    compile-time policy, not a kernel limit: ``is_valid_spec`` admits such a
+    spec and ``build_gdn_decode`` builds it."""
+
+    def test_demand_counts_q_k_and_the_state_a_lane_holds(self):
+        # K = head_k_dim / warp_threads_k columns per lane; rows_per_lane rows.
+        cases = {
+            # q, k: 2 x 256; 4 rows x 256 bf16 values, two per register.
+            "dk256_wtk1_bf16": (_one_wave(warp_threads_k=1), 512 + 512),
+            # KDA adds a decay per column; an f32 state takes a register a value.
+            "dk256_wtk1_kda_f32": (
+                _one_wave(warp_threads_k=1, gate_kind="kda", state_dtype="f32"),
+                768 + 1024,
+            ),
+            # q, k: 2 x 16; 64 rows x 16 bf16 values.
+            "dk256_wtk16_bf16": (_one_wave(warp_threads_k=16), 32 + 512),
+            # stream_rows with the late order (single-wave fuse_conv) holds one
+            # f32 row of 16 values instead.
+            "dk256_wtk16_streamed": (
+                _one_wave(
+                    warp_threads_k=16,
+                    stream_rows=True,
+                    fuse_conv=True,
+                    num_k_heads=16,
+                    num_v_heads=16,
+                ),
+                32 + 16,
+            ),
+            # the default (2,16,8) tile: q, k 2 x 8; 2 rows x 8 bf16 values.
+            "default": (GdnDecodeSpec(), 16 + 8),
+        }
+        for name, (spec, demand) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(register_demand(spec), demand)
+
+    def test_budget_is_the_wave_register_file_divided_by_the_floor(self):
+        vgprs = ArchTarget.from_gfx(ARCH).limits.vgprs
+        for floor in range(9):
+            with self.subTest(waves_per_eu=floor):
+                spec = dc.replace(GdnDecodeSpec(), waves_per_eu=floor)
+                self.assertEqual(register_budget(spec, ARCH), vgprs // max(floor, 1))
+
+    def test_a_spec_over_its_budget_is_declined_with_its_numbers(self):
+        spec = _one_wave(warp_threads_k=1)
+        ok, why = is_dispatchable_spec(spec, arch=ARCH)
+        self.assertFalse(ok)
+        self.assertTrue(
+            why.startswith(
+                "register demand 1024 per lane exceeds the 512 registers a wave "
+                "has on gfx950, so the kernel would spill"
+            ),
+            why,
+        )
+        self.assertEqual(why, register_error(spec, ARCH))
+        # Under a floor the message names it: 64 rows x 16 bf16 values and q, k
+        # need 544 registers, a floor of 4 leaves 128.
+        ok, why = is_dispatchable_spec(_one_wave(warp_threads_k=16, waves_per_eu=4))
+        self.assertFalse(ok)
+        self.assertIn(
+            "exceeds the 128 registers a wave has on gfx950 at waves_per_eu=4", why
+        )
+
+    def test_a_spec_at_its_budget_is_admitted(self):
+        # KDA, f32 state, WTK 1 at DK = DV = 128, streaming the rows: q, k and
+        # the decays 3 x 128 and one f32 row of 128 values, 512 registers.
+        spec = dc.replace(
+            GdnDecodeSpec(),
+            num_k_heads=16,
+            num_v_heads=16,
+            gate_kind="kda",
+            state_dtype="f32",
+            num_warps=1,
+            warp_threads_k=1,
+            blocks_per_v_dim=1,
+            fuse_conv=True,
+            stream_rows=True,
+        )
+        self.assertEqual(register_demand(spec), register_budget(spec, ARCH))
+        self.assertTrue(
+            is_dispatchable_spec(spec, arch=ARCH)[0], is_dispatchable_spec(spec)[1]
+        )
+
+    def test_the_reference_path_is_not_modelled(self):
+        self.assertTrue(is_dispatchable_spec(_one_wave(simple=True), arch=ARCH)[0])
+
+    def test_the_kernel_builds_a_spec_dispatch_declines_for_its_registers(self):
+        # The register rule is policy: the kernel validator admits the spec,
+        # the builder builds it, and dispatch alone declines it.
+        declined = _one_wave(warp_threads_k=1)
+        self.assertEqual(is_valid_spec(declined, arch=ARCH), (True, ""))
+        self.assertIn(declined.kernel_name(), build_gdn_decode(declined, ARCH).name)
+        self.assertFalse(is_dispatchable_spec(declined, arch=ARCH)[0])
+        # A spec the kernel refuses is refused for that reason first.
+        bad = dc.replace(declined, head_k_dim=100)
+        self.assertEqual(is_dispatchable_spec(bad, arch=ARCH), is_valid_spec(bad, ARCH))
+        self.assertFalse(is_valid_spec(bad, ARCH)[0])
+
+    def test_at_dk256_one_wave_admits_only_auto_streaming_its_rows(self):
+        """Every single-wave fuse_conv row_loads spec at DK = DV = 256 (WTK 1,
+        8, 16, 32 x norm off / on x four variants x two gates x two state
+        dtypes): the forced order is refused in every case, and auto is
+        admitted only with stream_rows (the ``heavy`` variant, late order) and
+        at least 8 K lanes."""
+        admitted = 0
+        for gate, state_dtype, wtk, norm in product(
+            ("gdn", "kda"), ("bf16", "f32"), (1, 8, 16, 32), (False, True)
+        ):
+            for variant in row_loads_variants(state_dtype):
+                with self.subTest(
+                    gate=gate, state=state_dtype, wtk=wtk, norm=norm, variant=variant
+                ):
+                    auto = row_loads_auto(
+                        gate, state_dtype, 256, "bf16", wtk, norm, variant
+                    )
+                    for spec in (auto, row_loads_forced(auto)):
+                        ok, why = is_dispatchable_spec(spec, arch=ARCH)
+                        fits = spec is auto and variant == "heavy" and wtk >= 8
+                        self.assertIs(ok, fits, why)
+                        if not ok:
+                            self.assertTrue(why.startswith("register demand"), why)
+                        admitted += ok
+        self.assertEqual(admitted, 2 * 2 * 3 * 2)
+
+    def test_every_auto_configuration_fits(self):
+        """At the default heads, auto runs each case's own tile with its knobs
+        (dispatch.gdn.axes.AUTO_DEFAULTS): none falls back for registers."""
+        from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
+        from dispatch.gdn.gfx950 import auto_tile
+
+        modes = ((False, False), (True, True), (True, False), (False, True))
+        for gate_kind, (conv, norm), state_dtype in product(
+            ("gdn", "kda"), modes, ("bf16", "f16", "f32")
+        ):
+            req = GdnDecodeRequest(
+                batch=16,
+                arch=ARCH,
+                gate_kind=gate_kind,
+                num_k_heads=16,
+                num_v_heads=16,
+                state_dtype=state_dtype,
+                fuse_conv=conv,
+                fuse_out_norm=norm,
+            )
+            with self.subTest(req=req):
+                kernel = dispatch_gdn_decode(req).spec.kernel_spec
+                tile = (
+                    kernel.num_warps,
+                    kernel.warp_threads_k,
+                    kernel.blocks_per_v_dim,
+                )
+                self.assertEqual(tile, auto_tile(req))
+                self.assertLessEqual(
+                    register_demand(kernel), register_budget(kernel, ARCH)
+                )
 
 
 class TestKernelNameIdentity(unittest.TestCase):
@@ -357,63 +517,204 @@ class TestEmission(unittest.TestCase):
     def test_default_spec_compiles(self):
         spec = GdnDecodeSpec()
         self.assertIn(spec.kernel_name(), _lower(spec))
-        self.assertEqual(_compiled_scratch_bytes(self, spec), 0)
+        self.assertEqual(_compiled_scratch_bytes(spec), 0)
 
     def test_both_builder_paths_compile(self):
-        self.assertEqual(_compiled_scratch_bytes(self, GdnDecodeSpec()), 0)
+        self.assertEqual(_compiled_scratch_bytes(GdnDecodeSpec()), 0)
         # The simple path is the one-thread-per-state-row reference. Dispatch
         # never selects it, and it holds a whole state row in registers, so
         # whether it spills depends on the compiler version (0 B with ROCm 7.1,
         # 1188 B with ROCm 7.13 on gfx950). Require only that it compiles.
-        _compiled_scratch_bytes(self, GdnDecodeSpec(simple=True))
+        _compiled_scratch_bytes(GdnDecodeSpec(simple=True))
 
-    def test_registered_gdn_tiles_compile(self):
-        from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_all
+    @pytest.mark.rocke_shard_cost(13)
+    def test_registered_tiles_compile(self):
+        from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_bases
+        from dispatch.gdn.gfx950 import spec_id_for
 
+        # Every case analyzes a code object: without the tools, skip as a whole.
+        require_hsaco_tools()
         # Register-bound tiles: warp_threads_k=1 gives each lane the whole K
         # reduction, so these sit at the 512-VGPR limit and whether (and how
-        # much) they spill depends on the compiler. Measured on gfx950:
-        #   nw1_wtk1_bpv1  448 B (ROCm 7.1)  364 B (ROCm 7.13)
-        #   nw1_wtk1_bpv2    0 B             372-388 B
-        #   nw2_wtk1_bpv1    0 B             376-404 B
-        # GDN ``auto`` never selects them (it always picks DEFAULT_TILE); they
-        # stay registered because they can be pinned and (1,1,1) is the
-        # fallback when DEFAULT_TILE is illegal. They may spill up to
-        # SPILL_BUDGET_BYTES, which absorbs compiler drift but still catches a
-        # register-pressure blowup. Every other registered tile must not spill.
-        SPILL_BUDGET_BYTES = 512
-        may_spill = {"nw1_wtk1_bpv1", "nw1_wtk1_bpv2", "nw2_wtk1_bpv1"}
-        results = dispatch_gdn_decode_all(GdnDecodeRequest(batch=16, arch="gfx950"))
-        registered = {result.candidate.spec_id for result in results}
-        self.assertLessEqual(may_spill, registered, "stale may_spill entry")
-        for result in results:
-            with self.subTest(spec_id=result.candidate.spec_id):
-                scratch = _compiled_scratch_bytes(self, result.spec)
-                if result.candidate.spec_id in may_spill:
-                    self.assertLessEqual(scratch, SPILL_BUDGET_BYTES)
+        # much) they spill depends on the compiler. Measured on gfx950, bf16
+        # state:
+        #                     ROCm 7.1   ROCm 7.13
+        #   nw1_wtk1_bpv1      448 B      364-372 B
+        #   nw1_wtk1_bpv2        0 B      372-388 B
+        #   nw2_wtk1_bpv1        0 B      376-404 B
+        #   kda_nw1_wtk1_bpv1  980 B      496 B
+        #   kda_nw1_wtk1_bpv2    0 B      388 B
+        #   kda_nw2_wtk1_bpv1    0 B      364 B
+        # (the KDA gate holds a decay per K channel, hence more registers).
+        # ``auto`` never selects them on a legal case tile; they stay
+        # registered for both gate kinds because they can be pinned and
+        # (1,1,1) is the fallback when a case's tile is illegal. They may
+        # spill up to their gate kind's budget, which absorbs compiler drift
+        # but still catches a register-pressure blowup. Every other registered
+        # tile of either gate kind must not spill.
+        spill_budget_bytes = {"gdn": 512, "kda": 1024}
+        register_bound = ((1, 1, 1), (1, 1, 2), (2, 1, 1))
+        for gate_kind in ("gdn", "kda"):
+            may_spill = {spec_id_for(tile, gate_kind) for tile in register_bound}
+            # Each registered tile's base configuration (the knob-free kernel).
+            results = dispatch_gdn_decode_bases(
+                GdnDecodeRequest(batch=16, arch="gfx950", gate_kind=gate_kind)
+            )
+            registered = {result.candidate.spec_id for result in results}
+            self.assertLessEqual(may_spill, registered, "stale may_spill entry")
+            outcomes = compile_each(
+                [build_gdn_decode(r.spec.kernel_spec, arch=ARCH) for r in results],
+                ARCH,
+            )
+            for result, outcome in zip(results, outcomes):
+                with self.subTest(spec_id=result.candidate.spec_id):
+                    scratch = outcome.scratch_bytes()
+                    if result.candidate.spec_id in may_spill:
+                        self.assertLessEqual(scratch, spill_budget_bytes[gate_kind])
+                    else:
+                        self.assertEqual(scratch, 0)
+
+    @pytest.mark.rocke_shard_cost(8)
+    def test_the_register_estimate_agrees_with_the_code_object(self):
+        """The register rule against what the compiler does. Each spec the
+        estimate refuses fills the wave's registers (``.vgpr_count``, VGPRs
+        and AGPRs together, at the budget) and still spills to scratch: the
+        dk256 row_loads pairs, the conv_once pairs under a waves_per_eu floor
+        of 4 at DK = DV = 128, and the head_k_dim 192 tile (1, 1, 1) that was
+        the auto fallback before the rule, fused with an f32 state (its bf16
+        unfused twin compiles for over half a minute with LLVM 24, the cost the
+        rule exists to avoid). Each admitted control compiles with
+        no scratch, within the budget and at no fewer registers than the
+        estimate counts: the default tile, a dk256 single wave streaming its
+        rows, a single wave over two V blocks at DK = DV = 128, and the
+        head_k_dim 192 f32 fallback tile (1, 2, 2).
+
+        ``.vgpr_count`` at the budget pins what the compiler does with a spec it
+        cannot fit (ROCm 7.1 and CI's LLVM 24 both fill the wave). The test
+        compiles 13 kernels in worker processes: about 6 s on four cores with
+        LLVM 24."""
+        require_hsaco_tools()
+        heads = dict(num_k_heads=16, num_v_heads=16)
+        hkd192 = dc.replace(GdnDecodeSpec(), head_k_dim=192)
+        refused = [
+            row_loads_auto("gdn", "bf16", 256, "bf16", 8, False, "plain"),
+            row_loads_auto("kda", "bf16", 256, "bf16", 16, False, "conv_once"),
+            row_loads_auto("gdn", "bf16", 128, "bf16", 8, False, "conv_once_wpe4"),
+            row_loads_auto("kda", "f32", 128, "bf16", 4, False, "conv_once_wpe4"),
+            dc.replace(
+                hkd192,
+                **heads,
+                num_warps=1,
+                warp_threads_k=1,
+                blocks_per_v_dim=1,
+                state_dtype="f32",
+                fuse_conv=True,
+                fuse_out_norm=True,
+            ),
+        ]
+        refused += [row_loads_forced(spec) for spec in refused[:4]]
+        admitted = [
+            GdnDecodeSpec(),
+            row_loads_auto("gdn", "bf16", 256, "bf16", 8, False, "heavy"),
+            dc.replace(
+                GdnDecodeSpec(), num_warps=1, warp_threads_k=1, blocks_per_v_dim=2
+            ),
+            dc.replace(
+                hkd192,
+                state_dtype="f32",
+                num_warps=1,
+                warp_threads_k=2,
+                blocks_per_v_dim=2,
+            ),
+        ]
+        for spec in refused:
+            self.assertIsNotNone(register_error(spec), spec.kernel_name())
+        for spec in admitted:
+            self.assertTrue(
+                is_dispatchable_spec(spec)[0], is_dispatchable_spec(spec)[1]
+            )
+        outcomes = compile_each(
+            [build_gdn_decode(spec) for spec in refused + admitted], ARCH
+        )
+        for spec, outcome in zip(refused + admitted, outcomes):
+            with self.subTest(spec=spec.kernel_name()):
+                resources = outcome.resources()
+                budget = register_budget(spec)
+                if spec in refused:
+                    self.assertEqual(resources.vgpr_count, budget)
+                    self.assertGreater(resources.scratch_bytes, 0)
                 else:
-                    self.assertEqual(scratch, 0)
+                    self.assertEqual(resources.scratch_bytes, 0)
+                    self.assertLessEqual(resources.vgpr_count, budget)
+                    self.assertGreaterEqual(resources.vgpr_count, register_demand(spec))
 
-    def test_every_kda_tuned_tile_compiles(self):
-        from dispatch.gdn.gfx950 import _TUNED_TILES_KDA
+    def test_every_auto_configuration_compiles_without_spilling(self):
+        from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
 
-        # f32 doubles the state registers each lane loads, so both widths run.
-        for state_dtype in ("bf16", "f32"):
-            for _, tile, spec_id in _TUNED_TILES_KDA:
-                with self.subTest(spec_id=spec_id, state_dtype=state_dtype):
-                    spec = dc.replace(
-                        GdnDecodeSpec(),
-                        gate_kind="kda",
-                        num_warps=tile[0],
-                        warp_threads_k=tile[1],
-                        blocks_per_v_dim=tile[2],
-                        state_dtype=state_dtype,
-                    )
-                    self.assertEqual(_compiled_scratch_bytes(self, spec), 0)
+        # Every case analyzes a code object: without the tools, skip as a whole.
+        require_hsaco_tools()
+        # Every case's tile and knob stack, on each state width (f32 doubles
+        # the state registers each lane loads), in every fused mode: the
+        # one-flag modes run the row less the knobs they cannot read, and
+        # norm only is the one fused mode open to GQA heads.
+        modes = (
+            (False, False, 16),
+            (True, True, 16),
+            (True, False, 16),
+            (False, True, 16),
+            (False, True, 32),
+        )
+        dispatched = []  # (state dtype, the configuration auto runs)
+        for gate_kind in ("gdn", "kda"):
+            for (conv, norm, heads_v), state_dtype in product(
+                modes, ("bf16", "f16", "f32")
+            ):
+                req = GdnDecodeRequest(
+                    batch=16,
+                    arch="gfx950",
+                    gate_kind=gate_kind,
+                    num_k_heads=16,
+                    num_v_heads=heads_v,
+                    state_dtype=state_dtype,
+                    fuse_conv=conv,
+                    fuse_out_norm=norm,
+                )
+                dispatched.append((state_dtype, dispatch_gdn_decode(req).spec))
+        outcomes = compile_each(
+            [build_gdn_decode(spec.kernel_spec, arch=ARCH) for _, spec in dispatched],
+            ARCH,
+        )
+        for (state_dtype, spec), outcome in zip(dispatched, outcomes):
+            with self.subTest(tuning_id=spec.tuning_id, state=state_dtype):
+                self.assertEqual(outcome.scratch_bytes(), 0)
+
+    def test_auto_does_not_spill_off_the_measured_head_dims(self):
+        # The sweep ran at DK = DV = 128. The fused f32 GDN row's
+        # waves_per_eu caps the registers; with a wider key dim the state no
+        # longer fits and the kernel spills, so auto must not run it there.
+        from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode
+
+        # Every case analyzes a code object: without the tools, skip as a whole.
+        require_hsaco_tools()
+        for dk, dv in ((256, 128), (256, 256), (128, 256)):
+            req = GdnDecodeRequest(
+                batch=16,
+                arch="gfx950",
+                num_k_heads=16,
+                num_v_heads=16,
+                head_k_dim=dk,
+                head_v_dim=dv,
+                state_dtype="f32",
+                fuse_conv=True,
+                fuse_out_norm=True,
+            )
+            spec = dispatch_gdn_decode(req).spec
+            with self.subTest(dk=dk, dv=dv, tuning_id=spec.tuning_id):
+                self.assertEqual(_compiled_scratch_bytes(spec.kernel_spec), 0)
 
     def test_default_gdn_tile_compiles_with_an_f32_state(self):
         spec = dc.replace(GdnDecodeSpec(), state_dtype="f32")
-        self.assertEqual(_compiled_scratch_bytes(self, spec), 0)
+        self.assertEqual(_compiled_scratch_bytes(spec), 0)
         # The simple reference path holds a whole f32 state row per thread, so
         # it is register-heavy by construction (never dispatched; its f32
         # numerics are covered on device). Measured on gfx950: 44 B (ROCm 7.1),
@@ -421,7 +722,7 @@ class TestEmission(unittest.TestCase):
         # catches a register-pressure blowup.
         SPILL_BUDGET_BYTES = 2048
         simple = dc.replace(spec, simple=True)
-        self.assertLessEqual(_compiled_scratch_bytes(self, simple), SPILL_BUDGET_BYTES)
+        self.assertLessEqual(_compiled_scratch_bytes(simple), SPILL_BUDGET_BYTES)
 
     def test_distinct_tiles_emit_distinct_code(self):
         # If two tiles produced identical IR the tuning table would be choosing

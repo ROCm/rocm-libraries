@@ -9,11 +9,9 @@
 // launch-parameter path -- without needing a GPU. Host-only: mock AMDGPU and
 // hip::HipAMDGPU devices, no device library required.
 //
-// The partials-workspace behaviour asserted below is that the dynamic (SK4 /
-// SK5-dynamic) path reserves the partials region based on tiles%grid
-// divisibility, NOT on the skTiles*skSplit slot count. The tests near the bottom
-// pin that relationship between dynamicPartialsSlots, tiles%grid divisibility,
-// and whether a partials workspace is reserved.
+// The partials-workspace behaviour asserted below: the dynamic work-queue path
+// reserves one partial tile per part (skTiles*skSplit) when it splits tiles,
+// and none when every tile stays whole.
 
 #include <array>
 #include <cstdlib>
@@ -24,6 +22,8 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <variant>
+#include <vector>
 
 #include <hip/hip_runtime.h>
 
@@ -32,6 +32,7 @@
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/ContractionTaskPredicates.hpp>
 #include <Tensile/Debug.hpp>
+#include <Tensile/KernelArguments.hpp>
 #include <Tensile/hip/HipHardware.hpp>
 #include <origami/hardware.hpp>
 #include <origami/streamk.hpp>
@@ -79,7 +80,7 @@ namespace
     {
         solution.sizeMapping.tileProcessingStrategy = streamK == 0
             ? TensileLite::TileProcessingStrategy::None : TensileLite::TileProcessingStrategy::StreamK;
-        solution.sizeMapping.workAssignment = (streamK == 4 ? TensileLite::WorkAssignment::DynamicWorkQueue : streamK == 5 ? TensileLite::WorkAssignment::Hybrid : TensileLite::WorkAssignment::StaticGrid);
+        solution.sizeMapping.workAssignment = (streamK == 4 ? TensileLite::StreamK::WorkAssignment::DynamicWorkQueue : streamK == 5 ? TensileLite::StreamK::WorkAssignment::Hybrid : TensileLite::StreamK::WorkAssignment::StaticGrid);
         solution.sizeMapping.streamKAtomic         = 0;
 
         solution.sizeMapping.macroTile             = TensileLite::dim3(128, 128, 1);
@@ -103,6 +104,8 @@ namespace
             = ContractionProblemGemm::GEMM(false, false, m, n, k, m, n, m, 1.0, false, batch);
         problem.setComputeInputTypeA(rocisa::DataType::Float);
         problem.setComputeInputTypeB(rocisa::DataType::Float);
+        // Scheduling tests allow uneven K splits; USO-specific cases enable it explicitly.
+        problem.setParams().setUniformSummationOrder(0);
         return problem;
     }
 
@@ -196,7 +199,7 @@ namespace
     };
 } // namespace
 
-TEST(StreamKLaunchSummaryTest, UniformSummationStaggerRespectsPersistentCapability)
+TEST(StreamKLaunchSummaryTest, UniformSummationTurnsStaggerOff)
 {
     struct Case
     {
@@ -204,18 +207,18 @@ TEST(StreamKLaunchSummaryTest, UniformSummationStaggerRespectsPersistentCapabili
         bool                   perTile;
         bool                   runtimeStagger;
         size_t                 mapping;
-        bool                   uniformOrder;
+        int                    uniformOrder;
         size_t                 expectedStagger;
     };
     const Case cases[] = {
-        {TileProcessingStrategy::None, false, true, 1, true, 16},
-        {TileProcessingStrategy::DataParallel, false, true, 1, true, 0},
-        {TileProcessingStrategy::StreamK, false, true, 1, true, 0},
-        {TileProcessingStrategy::DataParallel, true, true, 1, true, 16},
-        {TileProcessingStrategy::StreamK, true, true, 1, true, 16},
-        {TileProcessingStrategy::StreamK, true, true, 0, true, 0},
-        {TileProcessingStrategy::None, false, false, 1, true, 0},
-        {TileProcessingStrategy::StreamK, false, true, 1, false, 16},
+        {TileProcessingStrategy::None, false, true, 1, 1, 0},
+        {TileProcessingStrategy::DataParallel, false, true, 1, 1, 0},
+        {TileProcessingStrategy::StreamK, false, true, 1, 1, 0},
+        {TileProcessingStrategy::DataParallel, true, true, 1, 1, 0},
+        {TileProcessingStrategy::StreamK, true, true, 1, 1, 0},
+        {TileProcessingStrategy::StreamK, true, true, 0, 1, 0},
+        {TileProcessingStrategy::None, false, false, 1, 1, 0},
+        {TileProcessingStrategy::StreamK, false, true, 1, 0, 16},
     };
     AnalyticalEnv env;
     for(const auto& test : cases)
@@ -250,21 +253,72 @@ TEST(StreamKLaunchSummaryTest, UniformSummationStaggerRespectsPersistentCapabili
     }
 }
 
+// A grouped launch packs one StaggerU for the whole group, so a group with any
+// problem under uniform summation order packs it off, in either order.
+TEST(StreamKLaunchSummaryTest, GroupedUniformSummationTurnsStaggerOff)
+{
+    AnalyticalEnv       env;
+    ContractionSolution solution;
+    // The grouped gate admits uniform summation order only for a non-StreamK
+    // solution, since the grouped path resolves no StreamK grid.
+    initStreamKSolution(solution, 0);
+    solution.sizeMapping.workGroupMapping            = 1;
+    solution.sizeMapping.workGroupMappingXCC         = 0;
+    solution.sizeMapping.globalSplitU                = 1;
+    solution.sizeMapping.globalAccumulation          = 0;
+    solution.sizeMapping.staggerU                    = 16;
+    solution.sizeMapping.staggerUMapping             = 1;
+    solution.sizeMapping.staggerStrideShift          = 2;
+    solution.internalArgsSupport.staggerU            = true;
+    solution.problemType.supportDeviceUserArguments = true;
+    // Keeps argument names so the packed word can be looked up.
+    solution.kernelArgsLog = true;
+
+    auto off = makeGemmProblem(1024, 1024, 1024);
+    auto on  = makeGemmProblem(1024, 1024, 1024);
+    off.setParams().setUniformSummationOrder(0);
+    on.setParams().setUniformSummationOrder(1);
+
+    // solveGroupedGemmGPU() builds the launch through the same
+    // generateSingleCallGroupedGemm() as solveGroupedGemm() but, unlike it,
+    // copies nothing to the device.
+    const auto packed = [&](std::vector<ContractionProblemGemm> const& group) {
+        ContractionGroupedInputs inputs;
+        inputs.grouped.resize(group.size());
+        const auto launches
+            = solution.solveGroupedGemmGPU(group, inputs, env.device, nullptr, nullptr, nullptr);
+        KernelArguments const& args = launches.at(0).args;
+        auto                   arg  = KernelArguments::const_iterator(args, "internalArgs");
+        if(arg == args.end())
+        {
+            ADD_FAILURE() << "no internalArgs in the grouped launch";
+            return ~0u;
+        }
+        uint32_t internalArg0 = 0;
+        std::memcpy(&internalArg0, (*arg).first, sizeof(internalArg0));
+        return internalArg0;
+    };
+    constexpr uint32_t shift = ContractionSolution::kInternalArg0StaggerUShift;
+    // StaggerU, its stride shift and its mapping fill the word from the shift up.
+    EXPECT_EQ(packed({off, on}) >> shift, 0u);
+    EXPECT_EQ(packed({on, off}) >> shift, 0u);
+    EXPECT_EQ((packed({off, off}) >> shift) & ContractionSolution::kInternalArg0StaggerUMask, 16u);
+}
+
 // ---------------------------------------------------------------------------
 // No-drift contract: the snapshot fields equal what the individual production
 // helpers report, so the summary reflects the REAL decisions (not a re-derivation
 // that could drift). This is the property that makes the summary trustworthy.
 // ---------------------------------------------------------------------------
-TEST(StreamKLaunchSummaryTest, SnapshotMatchesHelpersForDynamicPartialTiles)
+TEST(StreamKLaunchSummaryTest, SnapshotMatchesHelpersForDynamicWholeTiles)
 {
     AnalyticalEnv       env;
     ContractionSolution solution;
     initStreamKSolution(solution, 4); // SK4 = unconditionally dynamic (tree, work-queue)
 
-    // 4096x4224 -> tiles = 32*33 = 1056; grid = min(1056, 256) = 256; 1056 % 256
-    // != 0 -> partial tiles -> partials workspace required. K spans several
-    // depthU iterations per tile, without which a workgroup's range would be a
-    // whole number of tiles and no partials would exist to reserve for.
+    // 4096x4224 -> tiles = 32*33 = 1056; grid = min(1056, 256) = 256. 1056 % 256
+    // != 0, but every dynamic work item is a whole tile, so no partials
+    // workspace is required.
     auto problem = makeGemmProblem(4096, 4224, 512);
     problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
 
@@ -285,16 +339,15 @@ TEST(StreamKLaunchSummaryTest, SnapshotMatchesHelpersForDynamicPartialTiles)
 
     // No fallback fires here, so selected == pre-fallback == final launch grid.
     EXPECT_EQ(d.selectedGrid, d.skGridPreFallback);
-    EXPECT_EQ(d.finalGrid, d.skGridPreFallback);
-    EXPECT_EQ(d.skGrid, d.finalGrid);
+    EXPECT_EQ(d.grid(), d.skGridPreFallback);
     EXPECT_FALSE(d.workspaceDPFallbackFired);
     EXPECT_FALSE(d.treeBoundsFallbackFired);
     EXPECT_FALSE(d.fixedGridUsed);
 
     // The authoritative workspace query must agree with the snapshot byte-for-byte.
     EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, env.device));
-    EXPECT_GT(d.requiredWorkspaceBytes, 0u);
-    EXPECT_TRUE(d.workspaceAllocated);
+    EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
+    EXPECT_FALSE(d.workspaceAllocated);
     EXPECT_FALSE(d.dpOnly);
     EXPECT_EQ(d.numQueues, 8u) << "gfx950 bakes 8 per-XCD work queues (NUM_XCD)";
 }
@@ -309,8 +362,6 @@ TEST(StreamKLaunchSummaryTest, Sk5OnResolvesDynamicTree)
     ContractionSolution solution;
     initStreamKSolution(solution, 5);
 
-    // Several depthU iterations per tile, so the launch has partial tiles to
-    // reserve for and the workspace assertions below have something to see.
     auto problem = makeGemmProblem(4096, 4224, 512);
     problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
     problem.setParams().setStreamKTileSchedulingMode(1); // ON
@@ -321,8 +372,8 @@ TEST(StreamKLaunchSummaryTest, Sk5OnResolvesDynamicTree)
     EXPECT_TRUE(d.isDynamic);
     EXPECT_EQ(d.reduction, origami::reduction_t::tree);
     EXPECT_EQ(d.numQueues, 8u);
-    // With plenty of workspace the partials block is taken (no DP fallback).
-    EXPECT_TRUE(d.workspaceAllocated);
+    // Whole-tile work items write no partials (no DP fallback either).
+    EXPECT_FALSE(d.workspaceAllocated);
     EXPECT_FALSE(d.dpOnly);
 }
 
@@ -351,13 +402,13 @@ TEST(StreamKLaunchSummaryTest, Sk5OffResolvesStaticSk3)
     EXPECT_EQ(d.numQueues, 8u); // baked count still reported (informational)
     // The grid must stay below the tile count, otherwise there are no partials and
     // the workspace sizing check below would silently assert nothing.
-    ASSERT_NE(d.tiles % d.skGrid, 0u)
+    ASSERT_NE(d.tiles % d.grid(), 0u)
         << "geometry must produce partial tiles (grid < tiles) for this scenario";
     // SK3-static: no per-XCD work-queue region in the workspace it reserves.
     ASSERT_TRUE(d.workspaceAllocated)
         << "scenario must actually reserve a workspace, otherwise the sizing check below "
            "would silently assert nothing";
-    EXPECT_EQ(d.requiredWorkspaceBytes, solution.partialTileSize(d.skGrid))
+    EXPECT_EQ(d.requiredWorkspaceBytes, solution.partialTileSize(d.grid()))
         << "static SK3 workspace = partialTileSize(grid), no work-queue region";
 }
 
@@ -381,9 +432,9 @@ TEST(StreamKLaunchSummaryTest, Sk3StaticPartialTilesReserveWorkspace)
 
     EXPECT_FALSE(d.isDynamic);
     EXPECT_EQ(d.reduction, origami::reduction_t::tree);
-    ASSERT_NE(d.tiles % d.skGrid, 0u) << "test needs partial tiles";
+    ASSERT_NE(d.tiles % d.grid(), 0u) << "test needs partial tiles";
     EXPECT_TRUE(d.partialsPresent);
-    EXPECT_GT(d.skTiles, 0u);
+    EXPECT_GT(d.skTiles(), 0u);
     EXPECT_TRUE(d.workspaceAllocated);
     EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, device));
     EXPECT_FALSE(d.dpOnly);
@@ -413,8 +464,8 @@ TEST(StreamKLaunchSummaryTest, Sk3WholeTileIterationReservesNoPartialsWorkspace)
 
     ASSERT_EQ(problem.getItersPerTile(solution.sizeMapping), 1u);
     ASSERT_EQ(d.reduction, origami::reduction_t::tree);
-    ASSERT_NE(d.skGrid, d.tiles) << "case needs a grid that is not the tile count";
-    ASSERT_NE(d.tiles % d.skGrid, 0u) << "case needs the divisibility test to fire";
+    ASSERT_NE(d.grid(), d.tiles) << "case needs a grid that is not the tile count";
+    ASSERT_NE(d.tiles % d.grid(), 0u) << "case needs the divisibility test to fire";
 
     EXPECT_EQ(d.idealWorkspaceBytes, 0u);
     EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
@@ -439,7 +490,7 @@ TEST(StreamKLaunchSummaryTest, Sk3TwoIterationTileStillReservesPartialsWorkspace
     auto d = solution.computeStreamKDecisions(problem, device);
 
     ASSERT_EQ(problem.getItersPerTile(solution.sizeMapping), 2u);
-    ASSERT_NE(d.tiles % d.skGrid, 0u) << "case needs the divisibility test to fire";
+    ASSERT_NE(d.tiles % d.grid(), 0u) << "case needs the divisibility test to fire";
 
     EXPECT_GT(d.requiredWorkspaceBytes, 0u);
     EXPECT_TRUE(d.workspaceAllocated);
@@ -467,7 +518,7 @@ TEST(StreamKLaunchSummaryTest, Sk3WholeTileIterationKeepsGridWithNoWorkspace)
     ASSERT_NE(d.skGridPreFallback, d.tiles) << "case needs a grid selection to preserve";
 
     EXPECT_FALSE(d.workspaceDPFallbackFired);
-    EXPECT_EQ(d.skGrid, d.skGridPreFallback);
+    EXPECT_EQ(d.grid(), d.skGridPreFallback);
     EXPECT_FALSE(d.dpOnly);
     EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
     EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, device));
@@ -530,8 +581,8 @@ TEST_P(StreamKArgumentLayoutTest, PacksPartialWorkIntoKernelInvocation)
     ASSERT_EQ(launch.tileProcessingStrategy, TileProcessingStrategy::StreamK);
     ASSERT_EQ(launch.reduction, test.parallel ? origami::reduction_t::parallel
                                               : origami::reduction_t::tree);
-    ASSERT_EQ(launch.effectiveWorkAssignment, test.dynamic ? WorkAssignment::DynamicWorkQueue
-                                                          : WorkAssignment::StaticGrid);
+    ASSERT_EQ(launch.effectiveWorkAssignment, test.dynamic ? StreamK::WorkAssignment::DynamicWorkQueue
+                                                          : StreamK::WorkAssignment::StaticGrid);
     ASSERT_EQ(launch.grid, test.parallel ? 256u : 64u);
     ASSERT_GT(launch.workspaceBytes, 0u);
 
@@ -560,6 +611,17 @@ TEST_P(StreamKArgumentLayoutTest, PacksPartialWorkIntoKernelInvocation)
     std::array<uint32_t, 6> packed{};
     std::memcpy(packed.data(), start, sizeof(packed));
     EXPECT_EQ(packed, test.scheduling);
+
+    if(!test.dynamic)
+    {
+        auto const decisions = solution.computeStreamKDecisions(problem, env.device);
+        auto const* args
+            = std::get_if<StreamK::Static::KernelArguments>(&decisions.slots.words);
+        ASSERT_NE(args, nullptr);
+        EXPECT_EQ(args->itersPerWG, packed[3]);
+        EXPECT_EQ(args->grid, packed[4]);
+        EXPECT_EQ(args->skTiles, packed[5]);
+    }
 
     auto last = KernelArguments::const_iterator(args, test.dynamic ? "SKGrid" : "skTiles");
     ASSERT_NE(last, args.end());
@@ -600,6 +662,83 @@ INSTANTIATE_TEST_SUITE_P(
     });
 
 // ---------------------------------------------------------------------------
+// The dynamic work queues need a home workgroup for every non-empty queue
+// (8 on gfx950). A fixed grid below that is raised to min(totalItems, 8), and
+// the arg packers reject a grid that still leaves a queue unserved.
+// ---------------------------------------------------------------------------
+struct DynamicGridCase
+{
+    const char* name;
+    int         mode; // 4 = DynamicWorkQueue, 5 = Hybrid (dynamic sub-mode)
+    int         skTiles;
+    int         skSplit;
+    size_t      expectedGrid;
+};
+
+class StreamKDynamicGridCoversQueuesTest : public ::testing::TestWithParam<DynamicGridCase>
+{
+};
+
+TEST_P(StreamKDynamicGridCoversQueuesTest, FixedGridIsRaisedToCoverEveryQueue)
+{
+    auto const&         test = GetParam();
+    AnalyticalEnv       env;
+    ContractionSolution solution;
+    initStreamKSolution(solution, test.mode);
+    solution.kernelName                           = "generated_streamk_dynamic_grid";
+    solution.customKernel.name                    = solution.kernelName;
+    solution.customKernel.generated               = true;
+    solution.sizeMapping.globalSplitU             = 0;
+    solution.sizeMapping.globalAccumulation       = 0;
+    solution.sizeMapping.workGroupMapping         = 1;
+    solution.sizeMapping.workGroupMappingXCC      = 1;
+    solution.internalArgsSupport.useUniversalArgs = true;
+
+    // 4 tiles of 64 K iterations each.
+    auto problem = makeGemmProblem(256, 256, 4096);
+    problem.setAlphaType(rocisa::DataType::Float);
+    problem.setBetaType(rocisa::DataType::Float);
+    problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
+    problem.setParams().setStreamKTileSchedulingMode(1);
+    env.device.persistentFixedGrid   = 2;
+    env.device.persistentDynamicGrid = 0;
+    env.device.skTiles               = test.skTiles;
+    env.device.skSplit               = test.skSplit;
+
+    auto launch = solution.resolvePersistentSettings(problem, env.device);
+    ASSERT_EQ(launch.effectiveWorkAssignment, StreamK::WorkAssignment::DynamicWorkQueue);
+    EXPECT_EQ(launch.grid, test.expectedGrid);
+
+    std::array<uint32_t, 4> workspace{}, flags{};
+    ContractionInputs       inputs;
+    inputs.alpha        = 1.0f;
+    inputs.beta         = 0.0f;
+    inputs.ws           = workspace.data();
+    inputs.Synchronizer = flags.data();
+    EXPECT_NO_THROW(
+        solution.generateSingleCall<true>(problem, inputs, env.device, launch, GSUSettings{}));
+
+    // A grid that bypasses selection and leaves a queue unserved is rejected.
+    launch.grid = 2;
+    EXPECT_THROW(
+        solution.generateSingleCall<true>(problem, inputs, env.device, launch, GSUSettings{}),
+        std::runtime_error);
+}
+
+INSTANTIATE_TEST_SUITE_P(StreamKDynamicGrid,
+                         StreamKDynamicGridCoversQueuesTest,
+                         ::testing::Values(
+                             // 4 tiles split 4 ways: 16 items, so all 8 queues are non-empty.
+                             DynamicGridCase{"DynamicWorkQueueSplit", 4, 4, 4, 8},
+                             DynamicGridCase{"HybridDynamicSplit", 5, 4, 4, 8},
+                             // 3 whole tiles plus 1 tile split 2 ways: 5 items in 5 queues.
+                             DynamicGridCase{"DynamicWorkQueueFewItems", 4, 1, 2, 5},
+                             DynamicGridCase{"HybridDynamicFewItems", 5, 1, 2, 5}),
+                         [](::testing::TestParamInfo<DynamicGridCase> const& info) {
+                             return info.param.name;
+                         });
+
+// ---------------------------------------------------------------------------
 // Force-DP-only (SK3): every tile stays data-parallel. skTiles==0, no partials,
 // workspace==0, dpOnly reported and sourced from the compile-time PARAM.
 // ---------------------------------------------------------------------------
@@ -619,20 +758,24 @@ TEST(PersistentLaunchSummaryTest, DataParallelHasNoReductionOrWorkspace)
     EXPECT_EQ(launch.workspaceBytes, 0u);
     EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), 0u);
     EXPECT_EQ(launch.tileProcessingStrategy, TileProcessingStrategy::DataParallel);
-    EXPECT_EQ(launch.workAssignment, WorkAssignment::StaticGrid);
-    EXPECT_EQ(launch.effectiveWorkAssignment, WorkAssignment::StaticGrid);
+    EXPECT_EQ(launch.workAssignment, StreamK::WorkAssignment::StaticGrid);
+    EXPECT_EQ(launch.effectiveWorkAssignment, StreamK::WorkAssignment::StaticGrid);
 }
 
 // ---------------------------------------------------------------------------
-// Workspace-starved SK4 falls back to a DP grid (grid=tiles, tree reduction):
+// Workspace-starved SK3 falls back to a DP grid (grid=tiles, tree reduction):
 // workspaceDPFallbackFired and dpOnly set, nothing reserved. This is the RUNTIME
-// dp-only source, and it is the fallback that turns selectedGrid into finalGrid.
+// dp-only source, and it is the fallback that turns selectedGrid into grid().
+// The dynamic path writes partials only for split tiles, sized to fit, so it
+// never takes this fallback; on the static path origami fits its own grid to
+// the workspace, so a fixed grid is what reaches it.
 // ---------------------------------------------------------------------------
 TEST(StreamKLaunchSummaryTest, WorkspaceDpFallbackFires)
 {
     AnalyticalEnv       env;
+    env.device.persistentFixedGrid = 256;
     ContractionSolution solution;
-    initStreamKSolution(solution, 4);
+    initStreamKSolution(solution, 3);
 
     // Several depthU iterations per tile, so the grid really does straddle
     // tiles and the launch wants a partials region it cannot have.
@@ -649,9 +792,9 @@ TEST(StreamKLaunchSummaryTest, WorkspaceDpFallbackFires)
     EXPECT_FALSE(d.forceDPOnly);
     // selected vs final: the fallback resets the grid to tiles.
     EXPECT_EQ(d.selectedGrid, d.skGridPreFallback) << "no tree-bounds fallback here";
-    EXPECT_NE(d.selectedGrid, d.finalGrid) << "workspace-DP fallback changed the grid";
-    EXPECT_EQ(d.finalGrid, d.tiles) << "DP fallback sets grid = tiles";
-    EXPECT_EQ(d.skGrid, d.tiles);
+    EXPECT_NE(d.selectedGrid, d.grid()) << "workspace-DP fallback changed the grid";
+    EXPECT_FALSE(d.treeBoundsFallbackFired);
+    EXPECT_EQ(d.grid(), d.tiles) << "DP fallback sets grid = tiles";
     EXPECT_EQ(d.reduction, origami::reduction_t::tree);
     EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
     EXPECT_FALSE(d.workspaceAllocated);
@@ -661,17 +804,18 @@ TEST(StreamKLaunchSummaryTest, WorkspaceDpFallbackFires)
 
 // ---------------------------------------------------------------------------
 // Selected vs final grid + which-fallback attribution, exercised directly:
-// the workspace-DP fallback is the mechanism that makes finalGrid != selectedGrid.
+// the workspace-DP fallback is the mechanism that makes grid() != selectedGrid.
 // ---------------------------------------------------------------------------
 TEST(StreamKLaunchSummaryTest, SelectedVsFinalGridAttribution)
 {
     AnalyticalEnv       env;
+    env.device.persistentFixedGrid = 256;
     ContractionSolution solution;
-    initStreamKSolution(solution, 4);
+    initStreamKSolution(solution, 3);
 
-    // Enough tiles for a real StreamK grid and several depthU iterations per
-    // tile, but zero workspace forces the DP fallback that overwrites the
-    // selected grid with tiles.
+    // A fixed StreamK grid and several depthU iterations per tile, but zero
+    // workspace forces the DP fallback that overwrites the selected grid with
+    // tiles.
     auto problem = makeGemmProblem(4096, 4224, 512);
     problem.setWorkspaceSize(0);
 
@@ -679,12 +823,13 @@ TEST(StreamKLaunchSummaryTest, SelectedVsFinalGridAttribution)
 
     // "selected" = what StreamK wanted (CU/config), "final" = what launched.
     EXPECT_GT(d.selectedGrid, 0u);
-    EXPECT_EQ(d.finalGrid, d.tiles);
-    EXPECT_NE(d.selectedGrid, d.finalGrid);
-    // The workspace-DP fallback is the flag responsible for the change here, and
-    // the fixed-grid override did not fire.
+    EXPECT_EQ(d.grid(), d.tiles);
+    EXPECT_NE(d.selectedGrid, d.grid());
+    // The workspace-DP fallback is the flag responsible for the change here; the
+    // fixed grid is the selected one.
     EXPECT_TRUE(d.workspaceDPFallbackFired);
-    EXPECT_FALSE(d.fixedGridUsed);
+    EXPECT_TRUE(d.fixedGridUsed);
+    EXPECT_EQ(d.selectedGrid, 256u);
     EXPECT_FALSE(d.treeBoundsFallbackFired);
     EXPECT_FALSE(d.clusterDPGridClamped);
 }
@@ -693,7 +838,7 @@ TEST(StreamKLaunchSummaryTest, SelectedVsFinalGridAttribution)
 // DP-only source disambiguation: the snapshot distinguishes the compile-time
 // PARAM (forceDPOnly) from the RUNTIME workspace-insufficient fallback. Both
 // yield dpOnly, but only the runtime path sets workspaceDPFallbackFired and
-// resets finalGrid to tiles.
+// resets grid() to tiles.
 // (The third source, the TENSILE_STREAMK_DATA_PARALLEL debug flag, is not
 // toggleable in-process here: Debug caches it at construction and
 // reloadDebugBitsForTest() intentionally does not refresh it. Its plumbing is
@@ -717,11 +862,11 @@ TEST(PersistentLaunchSummaryTest, CompiledDataParallelDiffersFromStreamKWorkspac
     EXPECT_NE(launch.grid, launch.totalTiles);
 
     ContractionSolution streamK;
-    initStreamKSolution(streamK, 4);
+    initStreamKSolution(streamK, 3);
     auto fallback = streamK.computeStreamKDecisions(problem, env.device);
     EXPECT_TRUE(fallback.dpOnly);
     EXPECT_TRUE(fallback.workspaceDPFallbackFired);
-    EXPECT_EQ(fallback.finalGrid, fallback.tiles);
+    EXPECT_EQ(fallback.grid(), fallback.tiles);
     EXPECT_TRUE(streamK.sizeMapping.isStreamK());
     EXPECT_FALSE(streamK.sizeMapping.isPersistentDataParallel());
 }
@@ -729,25 +874,22 @@ TEST(PersistentLaunchSummaryTest, CompiledDataParallelDiffersFromStreamKWorkspac
 // ---------------------------------------------------------------------------
 // Dynamic-path partials-workspace reservation rule.
 //
-// The dynamic (SK4 / SK5-dynamic) path reserves the partials workspace under the
-// same guard the static path uses -- reduction==parallel OR tiles%grid!=0 -- and
-// the dynamic path is always tree reduction, so divisibility alone decides. The
-// reservation is independent of dynamicPartialsSlots (skTiles*skSplit). The three
-// tests below pin that by varying dynamicPartialsSlots (0 vs >0) against tiles%grid
-// (==0 vs !=0); the fourth combination (slots>0 and tiles%grid!=0) adds nothing,
-// since indivisibility alone already forces the reservation.
+// A dynamic split (dynamicPartialsSlots > 0) reserves one partial tile per
+// part, whatever the grid; whole-tile work items reserve nothing, whatever
+// tiles%grid. The two tests below vary dynamicPartialsSlots (0 vs >0)
+// against tiles%grid (!=0 vs ==0).
 //
-// All three use a plain mock AMDGPU with no analyticalHardware, so
-// streamKBakedQueueCount() is 0 and solve() would reject this device/solution pair
+// Both use a plain mock AMDGPU with no analyticalHardware, so
+// StreamK::Dynamic::bakedQueueCount() is 0 and solve() would reject this device/solution pair
 // at its dynamic-queue guard before ever sizing a workspace. Calling
 // computeStreamKDecisions() directly is what lets the sizing rule be tested in
 // isolation from that rejection.
 // ---------------------------------------------------------------------------
 
 // Case A: dynamicSlots == 0 (no split stream-k tiles) AND tiles % grid != 0.
-// Workspace IS reserved (because tiles%grid!=0) even though the dynamic packing
-// produced no partial tiles.
-TEST(StreamKLaunchSummaryTest, DynamicNoSlotsButIndivisible_ReservesWorkspace)
+// No workspace: a workgroup that runs past a tile boundary takes the next
+// whole tile from its queue, so no tile is ever left part-done.
+TEST(StreamKLaunchSummaryTest, DynamicNoSlotsButIndivisible_NoWorkspace)
 {
     ContractionSolution solution;
     initStreamKSolution(solution, 4); // dynamic
@@ -763,45 +905,18 @@ TEST(StreamKLaunchSummaryTest, DynamicNoSlotsButIndivisible_ReservesWorkspace)
     auto d = solution.computeStreamKDecisions(problem, device);
 
     ASSERT_TRUE(d.isDynamic);
-    ASSERT_NE(d.tiles % d.skGrid, 0u) << "case needs tiles % grid != 0";
-    EXPECT_EQ(d.skTiles, 0u) << "no override -> dynamic packing produces no split tiles";
+    ASSERT_NE(d.tiles % d.grid(), 0u) << "case needs tiles % grid != 0";
+    EXPECT_EQ(d.skTiles(), 0u) << "no override -> dynamic packing produces no split tiles";
     EXPECT_EQ(d.dynamicPartialsSlots, 0u) << "skTiles*skSplit == 0";
 
-    // Workspace is reserved because tiles%grid != 0, independent of the zero
-    // dynamic slot count.
-    EXPECT_TRUE(d.workspaceAllocated);
-    EXPECT_GT(d.requiredWorkspaceBytes, 0u);
-    EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, device));
-}
-
-// Case B (complement): dynamicSlots == 0 AND tiles % grid == 0.
-// No workspace reserved.
-TEST(StreamKLaunchSummaryTest, DynamicNoSlotsAndDivisible_NoWorkspace)
-{
-    ContractionSolution solution;
-    initStreamKSolution(solution, 4); // dynamic
-
-    // 4096x4096 -> tiles = 1024; grid = cuCount = 64; 1024 % 64 == 0.
-    auto problem = makeGemmProblem(4096, 4096, 512);
-    problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
-
-    auto device          = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
-    device.persistentDynamicGrid = 0;
-
-    auto d = solution.computeStreamKDecisions(problem, device);
-
-    ASSERT_TRUE(d.isDynamic);
-    ASSERT_EQ(d.tiles % d.skGrid, 0u) << "case needs tiles % grid == 0";
-    EXPECT_EQ(d.dynamicPartialsSlots, 0u);
     EXPECT_FALSE(d.workspaceAllocated);
     EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
     EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, device));
 }
 
-// Case C: dynamicSlots > 0 (skTiles override) BUT tiles % grid == 0.
-// No workspace is reserved, because tiles%grid==0 gates the partials reservation
-// independent of the positive dynamic slot count.
-TEST(StreamKLaunchSummaryTest, DynamicSlotsPositiveButDivisible_NoWorkspace)
+// Case B: dynamicSlots > 0 (skTiles override) AND tiles % grid == 0.
+// Workspace IS reserved, one partial tile per part, even though tiles%grid==0.
+TEST(StreamKLaunchSummaryTest, DynamicSlotsPositiveAndDivisible_ReservesPerPartWorkspace)
 {
     ContractionSolution solution;
     initStreamKSolution(solution, 4); // dynamic
@@ -819,20 +934,20 @@ TEST(StreamKLaunchSummaryTest, DynamicSlotsPositiveButDivisible_NoWorkspace)
     auto d = solution.computeStreamKDecisions(problem, device);
 
     ASSERT_TRUE(d.isDynamic);
-    ASSERT_EQ(d.tiles % d.skGrid, 0u) << "case needs tiles % grid == 0";
-    EXPECT_EQ(d.skTiles, 256u);
-    EXPECT_GE(d.skSplit, 1u);
+    ASSERT_EQ(d.tiles % d.grid(), 0u) << "case needs tiles % grid == 0";
+    EXPECT_EQ(d.skTiles(), 256u);
     EXPECT_TRUE(d.partialsPresent) << "override produced split stream-k tiles";
     EXPECT_GT(d.dynamicPartialsSlots, 0u) << "skTiles*skSplit > 0";
+
+    EXPECT_GE(d.skSplit(), 1u);
     // totalItems = (tiles - skTiles) + skTiles*skSplit
     //            = (1024 - 256) + 256*4 = 1792.
-    EXPECT_EQ(d.skSplit, 4u) << "itersPerTile=8, skSplit override 4 -> 4 work items per tile";
-    EXPECT_EQ(d.totalItems, 1792u);
+    EXPECT_EQ(d.skSplit(), 4u) << "itersPerTile=8, skSplit override 4 -> 4 work items per tile";
+    EXPECT_EQ(d.totalItems(), 1792u);
 
-    // No workspace reserved despite dynamicSlots>0, because tiles%grid==0 gates
-    // the partials reservation. requiredWorkspaceSize agrees (also 0).
-    EXPECT_FALSE(d.workspaceAllocated);
-    EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
+    // One partial tile per part despite tiles%grid==0; requiredWorkspaceSize agrees.
+    EXPECT_TRUE(d.workspaceAllocated);
+    EXPECT_EQ(d.requiredWorkspaceBytes, solution.partialTileSize(d.dynamicPartialsSlots));
     EXPECT_EQ(d.requiredWorkspaceBytes, solution.requiredWorkspaceSize(problem, device));
 }
 
@@ -848,8 +963,7 @@ TEST(StreamKLaunchSummaryTest, NonStreamKProducesInertSnapshot)
     auto d = solution.computeStreamKDecisions(problem, device);
     EXPECT_FALSE(d.isDynamic);
     EXPECT_FALSE(d.dpOnly);
-    EXPECT_EQ(d.skGrid, 0u);
-    EXPECT_EQ(d.finalGrid, 0u);
+    EXPECT_EQ(d.grid(), 0u);
     EXPECT_EQ(d.selectedGrid, 0u);
 }
 
@@ -897,22 +1011,22 @@ TEST(StreamKLaunchSummaryTest, SummaryReportsNamedPolicyAndEffectiveAssignment)
     struct Case
     {
         TileProcessingStrategy strategy;
-        WorkAssignment assignment;
+        StreamK::WorkAssignment assignment;
         bool dynamic;
         const char* expectedPolicy;
     };
     const Case cases[] = {
-        {TileProcessingStrategy::None, WorkAssignment::StaticGrid, false,
+        {TileProcessingStrategy::None, StreamK::WorkAssignment::StaticGrid, false,
          "TileProcessingStrategy=None WorkAssignment=StaticGrid EffectiveWorkAssignment=StaticGrid"},
-        {TileProcessingStrategy::DataParallel, WorkAssignment::StaticGrid, false,
+        {TileProcessingStrategy::DataParallel, StreamK::WorkAssignment::StaticGrid, false,
          "TileProcessingStrategy=DataParallel WorkAssignment=StaticGrid EffectiveWorkAssignment=StaticGrid"},
-        {TileProcessingStrategy::StreamK, WorkAssignment::StaticGrid, false,
+        {TileProcessingStrategy::StreamK, StreamK::WorkAssignment::StaticGrid, false,
          "TileProcessingStrategy=StreamK WorkAssignment=StaticGrid EffectiveWorkAssignment=StaticGrid"},
-        {TileProcessingStrategy::StreamK, WorkAssignment::DynamicWorkQueue, true,
+        {TileProcessingStrategy::StreamK, StreamK::WorkAssignment::DynamicWorkQueue, true,
          "TileProcessingStrategy=StreamK WorkAssignment=DynamicWorkQueue EffectiveWorkAssignment=DynamicWorkQueue"},
-        {TileProcessingStrategy::StreamK, WorkAssignment::Hybrid, false,
+        {TileProcessingStrategy::StreamK, StreamK::WorkAssignment::Hybrid, false,
          "TileProcessingStrategy=StreamK WorkAssignment=Hybrid EffectiveWorkAssignment=StaticGrid"},
-        {TileProcessingStrategy::StreamK, WorkAssignment::Hybrid, true,
+        {TileProcessingStrategy::StreamK, StreamK::WorkAssignment::Hybrid, true,
          "TileProcessingStrategy=StreamK WorkAssignment=Hybrid EffectiveWorkAssignment=DynamicWorkQueue"},
     };
     auto problem = makeGemmProblem(4096, 4224, 64);
@@ -923,7 +1037,7 @@ TEST(StreamKLaunchSummaryTest, SummaryReportsNamedPolicyAndEffectiveAssignment)
         initStreamKSolution(solution, 3);
         solution.sizeMapping.tileProcessingStrategy = test.strategy;
         solution.sizeMapping.workAssignment = test.assignment;
-        StreamKDecisions decisions;
+        StreamK::Decisions decisions;
         decisions.isDynamic = test.dynamic;
         std::ostringstream os;
         solution.printStreamKLaunchSummary(os, problem, decisions);
@@ -945,7 +1059,8 @@ TEST(StreamKLaunchSummaryTest, PrintSummaryReportsFallbackGridChange)
     AnalyticalEnv       env;
     ContractionSolution solution;
     solution.kernelName = "test_streamk_fallback";
-    initStreamKSolution(solution, 4);
+    initStreamKSolution(solution, 3);
+    env.device.persistentFixedGrid = 256; // see WorkspaceDpFallbackFires
 
     // Several depthU iterations per tile, so there are partials to be short of.
     auto problem = makeGemmProblem(4096, 4224, 512);
@@ -1053,10 +1168,10 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelGridRoundsToClustersAndBloc
 }
 
 // ---------------------------------------------------------------------------
-// PrefetchAcrossPersistent issues the next tile's multicast loads while cluster
-// partners may still read LDS, so it keeps one cluster per tile block.
+// PrefetchAcrossPersistent synchronizes the next-tile multicast handoff, so
+// clusters can keep processing multiple spatial blocks.
 // ---------------------------------------------------------------------------
-TEST(PersistentLaunchSummaryTest, ClusterDataParallelPrefetchAcrossPersistentUsesOneBlockPerCluster)
+TEST(PersistentLaunchSummaryTest, ClusterDataParallelPrefetchAcrossPersistentPreservesPersistentGrid)
 {
     ContractionSolution solution;
     initStreamKSolution(solution, 3);
@@ -1067,8 +1182,10 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelPrefetchAcrossPersistentUse
     auto device = makeDevice(_MI350_CHIP_ID, _CPX_CU, "mi350cpx");
     device.persistentDynamicGrid = 0;
     auto launch = solution.resolvePersistentSettings(problem, device);
-    EXPECT_TRUE(launch.clusterGridClamp);
-    EXPECT_EQ(launch.grid, 16u * 17u * 4u);
+    EXPECT_FALSE(launch.clusterGridClamp);
+    EXPECT_EQ(launch.grid, _CPX_CU / 4 * 4);
+    solution.sizeMapping.prefetchAcrossPersistent = 0;
+    EXPECT_EQ(launch.grid, solution.resolvePersistentSettings(problem, device).grid);
 }
 
 // Padded peers count toward the kernel's 32-bit scheduling bound even when the
@@ -1106,7 +1223,7 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelRejectsPaddedTileCountOverf
 TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterRanks)
 {
     for(auto cluster : {TensileLite::dim3(2, 1, 1), TensileLite::dim3(2, 2, 1),
-                        TensileLite::dim3(2, 4, 1)})
+                        TensileLite::dim3(2, 4, 1), TensileLite::dim3(1, 4, 1)})
     for(bool prefetch : {false, true})
     for(int selected : {1, 13, 1000})
     {
@@ -1140,10 +1257,11 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
         device.persistentDynamicGrid = 0;
         device.persistentFixedGrid = selected;
         auto launch = solution.resolvePersistentSettings(problem, device);
-        const size_t blockCount = cluster.y == 1 ? 27 : cluster.y == 2 ? 18 : 9;
+        const size_t blockCount = cluster.x == 1 ? 15 : cluster.y == 1 ? 27 : cluster.y == 2 ? 18 : 9;
         const size_t clusterSize = cluster.x * cluster.y;
-        const size_t clusters = prefetch ? blockCount
-            : std::min(blockCount, std::max(size_t{1}, size_t(selected) / clusterSize));
+        const size_t clusters
+            = std::min(blockCount, std::max(size_t{1}, size_t(selected) / clusterSize));
+        EXPECT_FALSE(launch.clusterGridClamp);
         ASSERT_EQ(launch.grid, clusters * clusterSize);
         ASSERT_EQ(launch.totalTiles, 45u);
         ContractionInputs inputs;
@@ -1189,7 +1307,7 @@ TEST(PersistentLaunchSummaryTest, ClusterClampRequiresWholeTilesAndSpatialPeers)
     streamK.sizeMapping.clusterDim = TensileLite::dim3(2, 2, 1);
     auto partial = streamK.computeStreamKDecisions(problem, device);
     EXPECT_FALSE(partial.clusterDPGridClamped);
-    EXPECT_EQ(partial.finalGrid, partial.selectedGrid);
+    EXPECT_EQ(partial.grid(), partial.selectedGrid);
 
     ContractionSolution dataParallel;
     initStreamKSolution(dataParallel, 3);
@@ -1270,8 +1388,8 @@ TEST(PersistentLaunchSummaryTest, SpatialClusterKeepsWholeClusterFixedGrid)
 // Parallel is the one reduction that reserves a partials workspace unconditionally
 // (the tree path only reserves when tiles % grid != 0). The snapshot and the
 // caller-facing requiredWorkspaceSize() both size that reservation with
-// partialTileSize(finalGrid); see the comment on
-// StreamKDecisions::requiredWorkspaceBytes.
+// partialTileSize(grid()); see the comment on
+// StreamK::Decisions::requiredWorkspaceBytes.
 // ---------------------------------------------------------------------------
 TEST(StreamKLaunchSummaryTest, Sk3ParallelReductionReservesPartialsWorkspace)
 {
@@ -1307,18 +1425,17 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelReductionReservesPartialsWorkspace)
     // No clamp fires: selected == preFallback == final.
     EXPECT_EQ(d.selectedGrid, 256u);
     EXPECT_EQ(d.skGridPreFallback, 256u);
-    EXPECT_EQ(d.finalGrid, 256u);
-    EXPECT_EQ(d.skGrid, d.finalGrid);
-    EXPECT_EQ(solution.getSKGrid(problem, env.device, d.tiles, d.reduction), d.finalGrid);
+    EXPECT_EQ(d.grid(), 256u);
+    EXPECT_EQ(solution.getSKGrid(problem, env.device, d.tiles, d.reduction), d.grid());
     EXPECT_FALSE(d.fixedGridUsed);
     EXPECT_FALSE(d.treeBoundsFallbackFired) << "tree-bounds fixup is tree-reduction only";
     EXPECT_FALSE(d.clusterDPGridClamped);
     EXPECT_FALSE(d.workspaceDPFallbackFired);
 
     // Parallel packing: skSplit = grid/tiles, and skTiles mirrors skSplit.
-    EXPECT_EQ(d.skSplit, 4u) << "grid/tiles = 256/64";
-    EXPECT_EQ(d.skTiles, d.skSplit) << "the parallel path packs skTiles = skSplit";
-    EXPECT_EQ(d.totalItems, d.tiles);
+    EXPECT_EQ(d.skSplit(), 4u) << "grid/tiles = 256/64";
+    EXPECT_EQ(d.skTiles(), 4u) << "the parallel path packs skTiles = skSplit";
+    EXPECT_EQ(d.totalItems(), d.tiles);
     EXPECT_TRUE(d.partialsPresent);
     EXPECT_FALSE(d.dpOnly);
     EXPECT_FALSE(d.forceDPOnly);
@@ -1328,12 +1445,11 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelReductionReservesPartialsWorkspace)
     ASSERT_TRUE(d.workspaceAllocated)
         << "parallel reduction must reserve a partials region, otherwise the sizing "
            "checks below assert nothing";
-    EXPECT_EQ(d.requiredWorkspaceBytes, solution.partialTileSize(d.finalGrid));
+    EXPECT_EQ(d.requiredWorkspaceBytes, solution.partialTileSize(d.grid()));
     EXPECT_EQ(d.requiredWorkspaceBytes, 16777216u) << "128*128*4 bytes * 256 work-groups";
     EXPECT_EQ(d.idealWorkspaceBytes, d.requiredWorkspaceBytes) << "it fits, so nothing was trimmed";
 
     // The two independent sizings land on the same byte count.
-    EXPECT_EQ(d.finalGrid, d.tiles * d.skSplit);
     EXPECT_GT(solution.requiredWorkspaceSize(problem, env.device), 0u);
     EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), d.requiredWorkspaceBytes);
 
@@ -1406,8 +1522,8 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelBatchedWorkspaceIsNotBatchScaled)
         << "getNumTiles already folds the batch count in for streamK != 0";
     ASSERT_TRUE(d.workspaceAllocated);
 
-    // Both sizings are partialTileSize(finalGrid); neither re-applies the batch.
-    const size_t expected = solution.partialTileSize(d.finalGrid);
+    // Both sizings are partialTileSize(grid()); neither re-applies the batch.
+    const size_t expected = solution.partialTileSize(d.grid());
     EXPECT_EQ(d.requiredWorkspaceBytes, expected);
     EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), expected)
         << "the query must not scale the partials region by the batch count";
@@ -1421,13 +1537,13 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelBatchedWorkspaceIsNotBatchScaled)
     problem.setWorkspaceSize(allocated);
     const auto launch = solution.computeStreamKDecisions(problem, env.device);
     EXPECT_EQ(launch.reduction, origami::reduction_t::parallel);
-    EXPECT_EQ(launch.finalGrid, d.finalGrid);
+    EXPECT_EQ(launch.grid(), d.grid());
     EXPECT_EQ(launch.requiredWorkspaceBytes, allocated);
     EXPECT_FALSE(launch.workspaceDPFallbackFired);
 
     // Hold the grid fixed to test the fit boundary itself: without this
     // override the grid selector can choose a smaller split that still fits.
-    env.device.persistentFixedGrid = d.finalGrid;
+    env.device.persistentFixedGrid = d.grid();
     problem.setWorkspaceSize(expected - 1);
     EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), 0u);
     const auto starved = solution.computeStreamKDecisions(problem, env.device);
@@ -1435,7 +1551,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelBatchedWorkspaceIsNotBatchScaled)
     EXPECT_EQ(starved.idealWorkspaceBytes, expected);
     EXPECT_TRUE(starved.workspaceDPFallbackFired);
     EXPECT_EQ(starved.reduction, origami::reduction_t::tree);
-    EXPECT_EQ(starved.finalGrid, starved.tiles);
+    EXPECT_EQ(starved.grid(), starved.tiles);
     EXPECT_EQ(starved.requiredWorkspaceBytes, 0u);
 }
 
@@ -1491,7 +1607,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspacePreservesAuxiliaryAllocations
             env.device.persistentFixedGrid = tiles * 4;
             const auto decisions = solution.computeStreamKDecisions(problem, env.device);
             ASSERT_EQ(decisions.reduction, origami::reduction_t::parallel);
-            ASSERT_EQ(decisions.finalGrid, tiles * 4);
+            ASSERT_EQ(decisions.grid(), tiles * 4);
 
             const size_t partials = 128 * 128 * 4 * tiles * 4;
             const size_t expected = partials + test.biasBytes + (test.amax ? tiles * 4 : 0);
@@ -1566,14 +1682,13 @@ TEST(StreamKLaunchSummaryTest, GsuWorkspacePreservesSplitOneBiasD)
 }
 
 // ---------------------------------------------------------------------------
-// A workspace-starved parallel scenario, with uniform summation order OFF --
-// i.e. the default.
+// A workspace-starved parallel scenario, with uniform summation order explicitly OFF.
 //
 // Same shape as the test above, but with no workspace at all. getSKReduction()
 // still says parallel -- it never looks at the workspace -- but origami's
 // k_split_aware grid selection does: with zero workspace no split factor F >= 2
 // is admissible, so it returns grid == tiles (64) instead of 256. That leaves a
-// (parallel, F == 1) triple, which streamKReconcileReduction() demotes to tree.
+// (parallel, F == 1) triple, which StreamK::reconcileReduction() demotes to tree.
 //
 // The demotion is not conditioned on the mode -- F < 2 is unlaunchable for
 // parallel either way -- so this pins that the mode-off path reaches the same
@@ -1590,10 +1705,11 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspaceStarvedNoUniformOrderReconcil
 
     auto problem = makeGemmProblem(256, 4096, 4096);
     problem.setWorkspaceSize(0); // no workspace at all
+    problem.setParams().setUniformSummationOrder(0);
 
     // Anti-vacuity: the mode must be off.
-    ASSERT_FALSE(problem.getParams().uniformSummationOrder())
-        << "uniform summation order must default to off, otherwise this test is "
+    ASSERT_EQ(problem.getParams().uniformSummationOrder(), 0)
+        << "uniform summation order must be off for this scenario, otherwise this test is "
            "a duplicate of the variant below";
 
     ASSERT_FALSE(Debug::Instance().useStreamKDataParrallel())
@@ -1608,7 +1724,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspaceStarvedNoUniformOrderReconcil
     auto d = solution.computeStreamKDecisions(problem, env.device);
 
     EXPECT_EQ(d.reduction, origami::reduction_t::tree)
-        << "streamKReconcileReduction demotes parallel at a split factor of 1, "
+        << "StreamK::reconcileReduction demotes parallel at a split factor of 1, "
            "with the mode off as well as on";
     EXPECT_FALSE(d.workspaceDPFallbackFired)
         << "the reconcile ran first, so the workspace guard saw tree and divisible "
@@ -1618,10 +1734,10 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspaceStarvedNoUniformOrderReconcil
     EXPECT_FALSE(d.streamKDP);
 
     EXPECT_EQ(d.tiles, 64u);
-    EXPECT_EQ(d.finalGrid, d.tiles) << "grid selection, not a clamp, produced grid = tiles";
+    EXPECT_EQ(d.grid(), d.tiles) << "grid selection, not a clamp, produced grid = tiles";
     // Nothing moved the grid: selection already landed on tiles.
     EXPECT_EQ(d.selectedGrid, d.tiles);
-    EXPECT_EQ(d.selectedGrid, d.finalGrid);
+    EXPECT_EQ(d.selectedGrid, d.grid());
 
     EXPECT_EQ(d.idealWorkspaceBytes, 0u)
         << "the partials guard never ran, so no ideal size was ever computed";
@@ -1645,7 +1761,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspaceStarvedNoUniformOrderReconcil
 //
 // Grid selection behaves identically: the F-star snap in getSKGridImpl only fires for
 // g0 != tiles, and here g0 == tiles == 64. So the snapshot again reaches the reconcile
-// with a (parallel, F == 1) triple and streamKReconcileReduction() demotes it to tree
+// with a (parallel, F == 1) triple and StreamK::reconcileReduction() demotes it to tree
 // BEFORE the workspace-fit guard. The guard then sees tree with tiles % grid == 0,
 // decides no partials are needed, and never runs its body: idealWorkspaceBytes stays 0
 // and workspaceDPFallbackFired stays false.
@@ -1665,7 +1781,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspaceStarvedUniformOrderReconciles
 
     auto problem = makeGemmProblem(256, 4096, 4096);
     problem.setWorkspaceSize(0); // no workspace at all
-    problem.setParams().setUniformSummationOrder(true);
+    problem.setParams().setUniformSummationOrder(1);
 
     ASSERT_FALSE(Debug::Instance().useStreamKDataParrallel())
         << "unset TENSILE_STREAMK_DATA_PARALLEL before running this suite";
@@ -1682,7 +1798,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspaceStarvedUniformOrderReconciles
     auto d = solution.computeStreamKDecisions(problem, env.device);
 
     EXPECT_EQ(d.reduction, origami::reduction_t::tree)
-        << "streamKReconcileReduction demotes parallel at a split factor of 1";
+        << "StreamK::reconcileReduction demotes parallel at a split factor of 1";
     EXPECT_FALSE(d.workspaceDPFallbackFired)
         << "the reconcile ran first, so the workspace guard saw tree and divisible "
            "tiles and never fired";
@@ -1690,10 +1806,10 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspaceStarvedUniformOrderReconciles
     EXPECT_FALSE(d.forceDPOnly);
 
     EXPECT_EQ(d.tiles, 64u);
-    EXPECT_EQ(d.finalGrid, d.tiles) << "grid selection, not a clamp, produced grid = tiles";
+    EXPECT_EQ(d.grid(), d.tiles) << "grid selection, not a clamp, produced grid = tiles";
     // Nothing moved the grid: selection already landed on tiles.
     EXPECT_EQ(d.selectedGrid, d.tiles);
-    EXPECT_EQ(d.selectedGrid, d.finalGrid);
+    EXPECT_EQ(d.selectedGrid, d.grid());
 
     EXPECT_EQ(d.idealWorkspaceBytes, 0u)
         << "the partials guard never ran, so no ideal size was ever computed";
@@ -1721,7 +1837,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspaceStarvedUniformOrderReconciles
 // a no-op even when it fires. persistentFixedGrid bypasses origami's selection entirely
 // (getSKGridImpl takes the user-override branch before it consults persistentDynamicGrid), so
 // a fixed grid of 2*tiles keeps the split factor at 2 -- which
-// streamKReconcileReduction accepts -- while the workspace stays at zero. That is the
+// StreamK::reconcileReduction accepts -- while the workspace stays at zero. That is the
 // one shape where the guard sees parallel, computes a non-zero partials size, finds it
 // does not fit, and actually moves the grid.
 //
@@ -1740,7 +1856,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelFixedGridWorkspaceDpFallbackFires)
     problem.setWorkspaceSize(0); // no workspace at all
 
     // 2 * tiles, so the split factor is exactly 2 -- the smallest value parallel
-    // reduction can express, and enough for streamKReconcileReduction to leave it
+    // reduction can express, and enough for StreamK::reconcileReduction to leave it
     // alone.
     env.device.persistentFixedGrid = 128;
 
@@ -1764,7 +1880,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelFixedGridWorkspaceDpFallbackFires)
     EXPECT_FALSE(d.treeBoundsFallbackFired) << "tree-bounds fixup is tree-reduction only";
     EXPECT_FALSE(d.clusterDPGridClamped);
 
-    EXPECT_EQ(d.finalGrid, d.tiles) << "the DP fallback sets grid = tiles";
+    EXPECT_EQ(d.grid(), d.tiles) << "the DP fallback sets grid = tiles";
     EXPECT_EQ(d.skGridPreFallback, d.selectedGrid) << "nothing inside getSKGridImpl moved it";
 
     // Sized by the PARALLEL grid the launch wanted, not by the grid it settled for.
@@ -1930,7 +2046,7 @@ TEST(StreamKLaunchSummaryTest, TreeBoundsFallbackWinsGridAttribution)
     EXPECT_FALSE(d.clusterDPGridClamped);
     // The clamp sets grid = tiles, which makes tiles % grid == 0, which is exactly
     // why the later workspace-DP fallback cannot fire and take the attribution.
-    ASSERT_EQ(d.tiles % d.finalGrid, 0u) << "clamped grid must divide tiles";
+    ASSERT_EQ(d.tiles % d.grid(), 0u) << "clamped grid must divide tiles";
     EXPECT_FALSE(d.workspaceDPFallbackFired)
         << "grid == tiles leaves no partial tiles, so nothing to reserve";
 
@@ -1939,10 +2055,9 @@ TEST(StreamKLaunchSummaryTest, TreeBoundsFallbackWinsGridAttribution)
     EXPECT_EQ(d.selectedGrid, static_cast<size_t>(_CPX_CU))
         << "selection picks the CU-count grid before the fixup";
     EXPECT_EQ(d.skGridPreFallback, d.tiles);
-    EXPECT_EQ(d.finalGrid, d.tiles);
-    EXPECT_NE(d.selectedGrid, d.finalGrid);
-    EXPECT_EQ(d.skGrid, d.finalGrid);
-    EXPECT_EQ(solution.getSKGrid(problem, device, d.tiles, d.reduction), d.finalGrid);
+    EXPECT_EQ(d.grid(), d.tiles);
+    EXPECT_NE(d.selectedGrid, d.grid());
+    EXPECT_EQ(solution.getSKGrid(problem, device, d.tiles, d.reduction), d.grid());
 
     EXPECT_EQ(d.requiredWorkspaceBytes, 0u);
     EXPECT_EQ(d.idealWorkspaceBytes, 0u);
@@ -1974,8 +2089,8 @@ TEST(StreamKLaunchSummaryTest, TreeBoundsFallbackWinsGridAttribution)
     auto ds = small.computeStreamKDecisions(smallProblem, device);
     EXPECT_LT(ds.tiles * smallProblem.getItersPerTile(small.sizeMapping), 16777216u);
     EXPECT_FALSE(ds.treeBoundsFallbackFired);
-    EXPECT_EQ(ds.finalGrid, static_cast<size_t>(_CPX_CU));
-    EXPECT_EQ(ds.selectedGrid, ds.finalGrid);
+    EXPECT_EQ(ds.grid(), static_cast<size_t>(_CPX_CU));
+    EXPECT_EQ(ds.selectedGrid, ds.grid());
 }
 
 // ---------------------------------------------------------------------------
@@ -1989,7 +2104,7 @@ TEST(StreamKLaunchSummaryTest, TreeBoundsFallbackWinsGridAttribution)
 // workspace-DP fallback has nothing to reserve and cannot steal the attribution.
 //
 // The subtlety this test exists to pin: the selected grid is captured AFTER the
-// persistentFixedGrid override is applied, so selectedGrid == finalGrid == 32 and the
+// persistentFixedGrid override is applied, so selectedGrid == grid() == 32 and the
 // printed "changedBy = fixedGrid" is NOT derived from selected != final. The
 // evidence that the override did something is that the launch grid is 32 rather
 // than the CU count the same solution and problem pick without it -- asserted via
@@ -2024,7 +2139,7 @@ TEST(StreamKLaunchSummaryTest, FixedGridOverrideWinsGridAttribution)
     // No later clamp supersedes it -- this is what makes fixedGrid the winner.
     EXPECT_FALSE(d.treeBoundsFallbackFired);
     EXPECT_FALSE(d.clusterDPGridClamped);
-    ASSERT_EQ(d.tiles % d.finalGrid, 0u)
+    ASSERT_EQ(d.tiles % d.grid(), 0u)
         << "the fixed grid must divide tiles, otherwise the workspace-DP fallback "
            "would reserve partials and could steal the attribution";
     EXPECT_FALSE(d.workspaceDPFallbackFired);
@@ -2038,10 +2153,9 @@ TEST(StreamKLaunchSummaryTest, FixedGridOverrideWinsGridAttribution)
     // already the overridden value: changedBy is attribution, not a diff.
     EXPECT_EQ(d.selectedGrid, 32u) << "selection reports the overridden grid";
     EXPECT_EQ(d.skGridPreFallback, 32u);
-    EXPECT_EQ(d.finalGrid, 32u);
-    EXPECT_EQ(d.selectedGrid, d.finalGrid)
+    EXPECT_EQ(d.grid(), 32u);
+    EXPECT_EQ(d.selectedGrid, d.grid())
         << "the fixed-grid override cannot make selected differ from final";
-    EXPECT_EQ(d.skGrid, d.finalGrid);
     EXPECT_EQ(solution.getSKGrid(problem, device, d.tiles, d.reduction), 32u);
 
     std::ostringstream os;
@@ -2070,8 +2184,8 @@ TEST(StreamKLaunchSummaryTest, FixedGridOverrideWinsGridAttribution)
     auto db = baseline.computeStreamKDecisions(problem, baseDevice);
     EXPECT_FALSE(db.fixedGridUsed);
     EXPECT_EQ(db.selectedGrid, static_cast<size_t>(_CPX_CU));
-    EXPECT_EQ(db.finalGrid, static_cast<size_t>(_CPX_CU));
-    EXPECT_NE(db.finalGrid, d.finalGrid) << "the override is what produced grid 32";
+    EXPECT_EQ(db.grid(), static_cast<size_t>(_CPX_CU));
+    EXPECT_NE(db.grid(), d.grid()) << "the override is what produced grid 32";
 
     std::ostringstream osb;
     baseline.printStreamKLaunchSummary(osb, problem, db);
@@ -2179,4 +2293,866 @@ TEST_F(ClusterStreamKTest, ParallelAlignmentPreservesIntegralSplits)
     expectLaunch(35, 36, 0);
     EXPECT_EQ(solution.resolvePersistentSettings(problem, env.device).reduction,
               origami::reduction_t::tree);
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic work-queue decomposition (StreamK::Dynamic::computeSplit), case by case.
+// ---------------------------------------------------------------------------
+namespace
+{
+    StreamK::Dynamic::SplitInputs
+        dynamicSplitInputs(size_t tiles, size_t itersPerTile, size_t staticGrid = 0)
+    {
+        StreamK::Dynamic::SplitInputs in;
+        in.totalTiles       = tiles;
+        in.itersPerTile     = itersPerTile;
+        in.maxGrid          = 256;
+        in.staticGrid       = staticGrid;
+        in.flagSlots        = 1792;
+        in.workspaceBytes   = size_t{1} << 30;
+        in.partialTileBytes = 192 * 224 * 4;
+        in.unevenParts      = true;
+        return in;
+    }
+
+    // The parts of one split tile, as the kernel decodes them, tile K exactly:
+    // d.split non-empty parts, in order, each starting on a K unit.
+    std::vector<size_t> partLengths(StreamK::Dynamic::KernelArguments const& d,
+                                    size_t                                   itersPerTile,
+                                    size_t                                   kGranularity = 1)
+    {
+        std::vector<size_t> lengths;
+        size_t              end = 0;
+        for(size_t p = 0; p < d.split; ++p)
+        {
+            const auto r = StreamK::Dynamic::partIterRange(d, itersPerTile, kGranularity, p);
+            EXPECT_EQ(r.start, end) << "part " << p;
+            EXPECT_EQ(r.start % kGranularity, 0u) << "part " << p;
+            EXPECT_GT(r.end, r.start) << "part " << p;
+            lengths.push_back(r.end - r.start);
+            end = r.end;
+        }
+        EXPECT_EQ(end, itersPerTile);
+        return lengths;
+    }
+} // namespace
+
+// Tiles stay whole unless the static grid is a multiple of them above them.
+TEST(StreamKDynamicSplitTest, TilesStayWholeUnlessTheStaticGridSplitsThem)
+{
+    struct Case
+    {
+        size_t tiles, staticGrid;
+    };
+    for(Case c : {Case{300, 256}, Case{256, 256}, Case{100, 256}, Case{1, 0}})
+    {
+        SCOPED_TRACE(::testing::Message() << "tiles=" << c.tiles << " grid=" << c.staticGrid);
+        const auto d
+            = StreamK::Dynamic::computeSplit(dynamicSplitInputs(c.tiles, 128, c.staticGrid));
+        EXPECT_EQ(d.tiles, 0u);
+        // Whole tiles are packed with split 2.
+        EXPECT_EQ(d.split, 2u);
+        EXPECT_EQ(d.itersPerWI, 64u);
+        EXPECT_EQ(d.totalItems, c.tiles);
+        EXPECT_EQ(d.grid, std::min<size_t>(c.tiles, 256));
+        EXPECT_EQ(d.partialSlots(), 0u);
+    }
+}
+
+// Every tile is cut into staticGrid / tiles parts; the launch grid stays within
+// maxGrid.
+TEST(StreamKDynamicSplitTest, SplitFollowsTheStaticGrid)
+{
+    const auto d = StreamK::Dynamic::computeSplit(dynamicSplitInputs(1, 20480, 16));
+    EXPECT_EQ(d.tiles, 1u);
+    EXPECT_EQ(d.split, 16u);
+    EXPECT_EQ(d.itersPerWI, 1280u);
+    EXPECT_EQ(d.totalItems, 16u);
+    EXPECT_EQ(d.grid, 16u);
+
+    const auto e = StreamK::Dynamic::computeSplit(dynamicSplitInputs(20, 128, 240));
+    EXPECT_EQ(e.tiles, 20u);
+    EXPECT_EQ(e.split, 12u);
+    EXPECT_EQ(e.itersPerWI, 10u);
+    EXPECT_EQ(e.totalItems, 240u);
+    EXPECT_EQ(e.grid, 240u);
+    const std::vector<size_t> lengths{11, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10};
+    EXPECT_EQ(partLengths(e, 128), lengths) << "128 = 8 x 11 + 4 x 10";
+
+    const auto f = StreamK::Dynamic::computeSplit(dynamicSplitInputs(100, 128, 400));
+    EXPECT_EQ(f.split, 4u);
+    EXPECT_EQ(f.totalItems, 400u);
+    EXPECT_EQ(f.grid, 256u);
+}
+
+// At most one part per K unit; a tile of one unit stays whole.
+TEST(StreamKDynamicSplitTest, AtMostOnePartPerKUnit)
+{
+    const auto d = StreamK::Dynamic::computeSplit(dynamicSplitInputs(1, 5, 16));
+    EXPECT_EQ(d.tiles, 1u);
+    EXPECT_EQ(d.split, 5u);
+    EXPECT_EQ(d.itersPerWI, 1u);
+
+    auto in         = dynamicSplitInputs(1, 20, 16);
+    in.kGranularity = 8;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).split, 3u) << "20 pads to 3 units of 8";
+
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(dynamicSplitInputs(1, 1, 16)).tiles, 0u);
+}
+
+// Partials that do not fit the workspace or the flag region keep every tile whole.
+TEST(StreamKDynamicSplitTest, PartialsMustFit)
+{
+    auto in           = dynamicSplitInputs(1, 262144, 16);
+    in.workspaceBytes = 16 * in.partialTileBytes;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).split, 16u);
+    in.workspaceBytes -= 1;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
+
+    auto fl      = dynamicSplitInputs(7, 262144, 28);
+    fl.flagSlots = 28;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(fl).split, 4u);
+    fl.flagSlots = 27;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(fl).tiles, 0u);
+}
+
+TEST(StreamKDynamicSplitTest, SplitNotAllowedKeepsTilesWhole)
+{
+    auto in       = dynamicSplitInputs(1, 262144, 16);
+    in.allowSplit = false;
+    const auto d  = StreamK::Dynamic::computeSplit(in);
+    EXPECT_EQ(d.tiles, 0u);
+    EXPECT_EQ(d.split, 2u);
+    EXPECT_EQ(d.totalItems, 1u);
+    EXPECT_EQ(d.grid, 1u);
+}
+
+TEST(StreamKDynamicSplitTest, DebugOverridesReplaceThePolicy)
+{
+    auto in          = dynamicSplitInputs(1, 262144);
+    in.overrideTiles = 1;
+    in.overrideSplit = 64;
+    auto d           = StreamK::Dynamic::computeSplit(in);
+    EXPECT_EQ(d.tiles, 1u);
+    EXPECT_EQ(d.split, 64u);
+    EXPECT_EQ(d.totalItems, 64u);
+    EXPECT_EQ(d.grid, 64u);
+
+    // Even when the split is not allowed by default.
+    in.allowSplit = false;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).split, 64u);
+
+    // Split alone keeps the default of no stream-k tiles.
+    auto s          = dynamicSplitInputs(1, 262144);
+    s.overrideSplit = 64;
+    d               = StreamK::Dynamic::computeSplit(s);
+    EXPECT_EQ(d.tiles, 0u);
+    EXPECT_EQ(d.split, 64u);
+    EXPECT_EQ(d.totalItems, 1u);
+
+    // Partials that do not fit the workspace or the flag slots keep every tile whole.
+    in.workspaceBytes = 10 * in.partialTileBytes;
+    d                 = StreamK::Dynamic::computeSplit(in);
+    EXPECT_EQ(d.tiles, 0u);
+    EXPECT_EQ(d.partialSlots(), 0u);
+    in.workspaceBytes = size_t{1} << 30;
+    in.flagSlots      = 63;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
+}
+
+// Uniform summation order ignores debug overrides that split only some tiles.
+TEST(StreamKDynamicSplitTest, UniformSummationOrderIgnoresPartialOverrides)
+{
+    auto       in     = dynamicSplitInputs(4, 4096, 64);
+    const auto policy = StreamK::Dynamic::computeSplit(in);
+    ASSERT_EQ(policy.tiles, 4u);
+    in.uniformSummationOrder = true;
+    in.overrideTiles         = 1;
+    in.overrideSplit         = 8;
+    const auto ignored       = StreamK::Dynamic::computeSplit(in);
+    EXPECT_EQ(ignored.tiles, policy.tiles);
+    EXPECT_EQ(ignored.split, policy.split);
+    EXPECT_EQ(ignored.grid, policy.grid);
+    in.overrideTiles = 4;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 4u);
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).split, 8u);
+    in.overrideTiles = 0;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
+    // Nor where the policy would not split.
+    in.overrideTiles = 4;
+    in.allowSplit    = false;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(in).tiles, 0u);
+}
+
+// Kernels without uneven parts decode SKSplit parts of SKItersPerWI, so the
+// split is rounded through SKItersPerWI.
+TEST(StreamKDynamicSplitTest, EqualPartsWithoutTheCapability)
+{
+    struct Case
+    {
+        size_t   tiles, itersPerTile, kGranularity;
+        int      overrideTiles, overrideSplit;
+        uint32_t skTiles, skItersPerWI, skSplit, totalItems;
+    };
+    const Case cases[] = {
+        // 129 iterations pad to 130 in units of 2; 4 parts of ceil(130/4) = 33
+        // round up to 34, so the parts start at 0, 34, 68, 102 and the device
+        // clamps the last one to the real 129.
+        {10, 129, 2, 3, 4, 3, 34, 4, 7 + 3 * 4},
+        // Rounding a part up to the unit can leave fewer parts than asked for:
+        // 20 iterations pad to 24 in units of 8, 6 parts of 4 become parts of 8,
+        // and only 3 of them exist.
+        {10, 20, 8, 10, 6, 10, 8, 3, 30},
+        // A unit of one is the plain decomposition.
+        {10, 20, 1, 10, 6, 10, 4, 5, 50},
+        // The static grid's 12 parts are sized from the padded tile too: 100
+        // iterations pad to 104 in units of 8, and parts of ceil(104/12) = 9
+        // round up to 16, leaving 7 of them.
+        {4, 100, 8, -1, -1, 4, 16, 7, 28},
+    };
+    for(auto const& c : cases)
+    {
+        SCOPED_TRACE(::testing::Message() << "tiles=" << c.tiles << " iters=" << c.itersPerTile
+                                          << " unit=" << c.kGranularity);
+        auto in          = dynamicSplitInputs(c.tiles, c.itersPerTile, c.tiles * 12);
+        in.kGranularity  = c.kGranularity;
+        in.overrideTiles = c.overrideTiles;
+        in.overrideSplit = c.overrideSplit;
+        in.unevenParts   = false;
+        const auto d     = StreamK::Dynamic::computeSplit(in);
+        EXPECT_EQ(d.tiles, c.skTiles);
+        EXPECT_EQ(d.itersPerWI, c.skItersPerWI);
+        EXPECT_EQ(d.itersPerWI % c.kGranularity, 0u);
+        EXPECT_EQ(d.split, c.skSplit);
+        EXPECT_EQ(d.totalItems, c.totalItems);
+        EXPECT_EQ(d.partialSlots(), size_t{c.skTiles} * c.skSplit);
+        for(size_t length : partLengths(d, c.itersPerTile, c.kGranularity))
+            EXPECT_LE(length, size_t{d.itersPerWI});
+    }
+
+    // 369 iterations asked into 32 parts: parts of 12 leave only 31.
+    auto in          = dynamicSplitInputs(1, 369);
+    in.overrideTiles = 1;
+    in.overrideSplit = 32;
+    in.unevenParts   = false;
+    const auto d     = StreamK::Dynamic::computeSplit(in);
+    EXPECT_EQ(d.split, 31u);
+    EXPECT_EQ(d.itersPerWI, 12u);
+    EXPECT_EQ(d.totalItems, 31u);
+}
+
+// Kernels with uneven parts get exactly the parts asked for (as the static
+// grid does), at most one per K unit; the first take one unit more.
+TEST(StreamKDynamicSplitTest, ExactPartsWithUnevenParts)
+{
+    auto in          = dynamicSplitInputs(1, 369);
+    in.overrideTiles = 1;
+    in.overrideSplit = 32;
+    const auto d     = StreamK::Dynamic::computeSplit(in);
+    EXPECT_EQ(d.tiles, 1u);
+    EXPECT_EQ(d.split, 32u);
+    EXPECT_EQ(d.itersPerWI, 11u);
+    EXPECT_EQ(d.totalItems, 32u);
+    EXPECT_EQ(d.grid, 32u);
+    EXPECT_EQ(d.partialSlots(), 32u);
+    std::vector<size_t> expected(17, 12);
+    expected.resize(32, 11);
+    EXPECT_EQ(partLengths(d, 369), expected) << "369 = 17 x 12 + 15 x 11";
+
+    struct Case
+    {
+        size_t              tiles, itersPerTile, kGranularity;
+        int                 overrideTiles, overrideSplit;
+        uint32_t            skTiles, skItersPerWI, skSplit, totalItems;
+        std::vector<size_t> lengths;
+    };
+    const Case cases[] = {
+        // 129 iterations pad to 65 units of 2: 4 parts of 16 units and one left
+        // over for part 0; the last part is clipped to the real 129.
+        {10, 129, 2, 3, 4, 3, 32, 4, 7 + 3 * 4, {34, 32, 32, 31}},
+        // At most one part per unit: 20 iterations pad to 3 units of 8.
+        {10, 20, 8, 10, 6, 10, 8, 3, 30, {8, 8, 4}},
+        // The static grid's 12 parts of 104 padded iterations: 13 units of 8,
+        // so part 0 takes two units (12 parts where equal parts leave 7).
+        {4, 100, 8, -1, -1, 4, 8, 12, 48, {16, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4}},
+        // A unit of one.
+        {10, 20, 1, 10, 6, 10, 3, 6, 60, {4, 4, 3, 3, 3, 3}},
+    };
+    for(auto const& c : cases)
+    {
+        SCOPED_TRACE(::testing::Message() << "tiles=" << c.tiles << " iters=" << c.itersPerTile
+                                          << " unit=" << c.kGranularity);
+        auto u          = dynamicSplitInputs(c.tiles, c.itersPerTile, c.tiles * 12);
+        u.kGranularity  = c.kGranularity;
+        u.overrideTiles = c.overrideTiles;
+        u.overrideSplit = c.overrideSplit;
+        const auto e    = StreamK::Dynamic::computeSplit(u);
+        EXPECT_EQ(e.tiles, c.skTiles);
+        EXPECT_EQ(e.itersPerWI, c.skItersPerWI);
+        EXPECT_EQ(e.split, c.skSplit);
+        EXPECT_EQ(e.totalItems, c.totalItems);
+        EXPECT_EQ(e.partialSlots(), size_t{c.skTiles} * c.skSplit);
+        EXPECT_EQ(partLengths(e, c.itersPerTile, c.kGranularity), c.lengths);
+    }
+}
+
+// The same decomposition through a StreamK Hybrid solution in its dynamic
+// sub-mode (or a DynamicWorkQueue one), comparing the workspace query, launch
+// settings, summary and launch.
+namespace
+{
+    struct Shape
+    {
+        size_t m, n, k, batch;
+
+        std::string name() const
+        {
+            return std::to_string(m) + "x" + std::to_string(n) + "x" + std::to_string(k) + " batch "
+                   + std::to_string(batch);
+        }
+    };
+
+    // One 128x128 tile per batch with a long K.
+    Shape longKTiles(size_t batch)
+    {
+        return {128, 128, 262144, batch};
+    }
+
+    std::shared_ptr<ContractionSolution> dynamicSplitSolution(int streamK = 5)
+    {
+        auto solution = std::make_shared<ContractionSolution>();
+        initStreamKSolution(*solution, streamK);
+        solution->kernelName                             = "streamk_dynamic_split_probe";
+        solution->sizeMapping.LocalSplitU                = 1;
+        solution->sizeMapping.packBatchDims              = 0;
+        solution->sizeMapping.workGroupMapping           = 1;
+        solution->sizeMapping.workGroupMappingXCC        = 0;
+        solution->sizeMapping.staggerU                   = 0;
+        solution->sizeMapping.globalSplitU               = 1;
+        solution->sizeMapping.globalAccumulation         = 4;
+        solution->internalArgsSupport.staggerU           = true;
+        solution->internalArgsSupport.perTileExtraIters  = false;
+        solution->internalArgsSupport.arrivalFixup       = true;
+        solution->internalArgsSupport.dynamicUnevenParts = true;
+        solution->problemType.mxScaleFormat              = 1;
+        return solution;
+    }
+
+    hip::HipAMDGPU dynamicSplitDevice()
+    {
+        auto device                  = makeHipDeviceWithAnalytical(makeGfx950AnalyticalHardware());
+        device.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::k_split_aware);
+        return device;
+    }
+
+    ContractionProblemGemm dynamicSplitGemm(Shape const& shape)
+    {
+        auto problem = makeBatchedGemmProblem(shape.m, shape.n, shape.k, shape.batch);
+        problem.setWorkspaceSize(size_t{1} << 30);
+        problem.setParams().setStreamKTileSchedulingMode(1);
+        // Off unless a test asks for uniform summation order.
+        problem.setParams().setUniformSummationOrder(0);
+        return problem;
+    }
+
+    void expectSameSplit(StreamK::Dynamic::KernelArguments const& a,
+                         StreamK::Dynamic::KernelArguments const& b)
+    {
+        EXPECT_EQ(a.tiles, b.tiles);
+        EXPECT_EQ(a.split, b.split);
+        EXPECT_EQ(a.itersPerWI, b.itersPerWI);
+        EXPECT_EQ(a.totalItems, b.totalItems);
+        EXPECT_EQ(a.grid, b.grid);
+    }
+
+    std::vector<KernelInvocation> solveWithFakeBuffers(ContractionSolution const&    solution,
+                                                       ContractionProblemGemm const& problem,
+                                                       Hardware const&               device)
+    {
+        // Dummy addresses: solve() only stores pointers into the kernel
+        // argument block, it never dereferences them.
+        void* const       fake = reinterpret_cast<void*>(0x1000);
+        ContractionInputs inputs;
+        inputs.a             = fake;
+        inputs.b             = fake;
+        inputs.c             = fake;
+        inputs.d             = fake;
+        inputs.ws            = fake;
+        inputs.Synchronizer  = fake;
+        inputs.alpha         = static_cast<float>(1);
+        inputs.beta          = static_cast<float>(1);
+        inputs.workspaceSize = problem.workspaceSize();
+        return solution.solve(problem, inputs, device);
+    }
+} // namespace
+
+// A Hybrid arrival-fixup solution on gfx950 with the k-split-aware dynamic grid.
+class StreamKDynamicSplitSolveTest : public ::testing::Test
+{
+protected:
+    hip::HipAMDGPU                       device   = dynamicSplitDevice();
+    std::shared_ptr<ContractionSolution> solution = dynamicSplitSolution();
+
+    // The workspace query reserves the split's partials, allocating exactly
+    // that keeps the split, and the launch settings and the launch carry it.
+    // Leaves the problem's workspace at the queried size.
+    void expectWorkspaceAndLaunchCarry(ContractionSolution const&               s,
+                                       ContractionProblemGemm&                  problem,
+                                       StreamK::Dynamic::KernelArguments const& wanted)
+    {
+        const size_t tiles    = problem.getNumTiles(s.sizeMapping, 1);
+        const size_t required = s.requiredWorkspaceSize(problem, device);
+        EXPECT_EQ(required, s.partialTileSize(wanted.partialSlots()));
+
+        problem.setWorkspaceSize(required);
+        expectSameSplit(s.streamKDynamicDecomposition(problem, device, tiles), wanted);
+        EXPECT_EQ(s.requiredWorkspaceSize(problem, device), required);
+
+        const auto launch = s.resolvePersistentSettings(problem, device);
+        EXPECT_EQ(launch.workspaceBytes, required);
+        EXPECT_EQ(launch.grid, wanted.grid);
+
+        const auto invocations = solveWithFakeBuffers(s, problem, device);
+        ASSERT_FALSE(invocations.empty());
+        EXPECT_EQ(invocations.front().numWorkGroups.x, wanted.grid);
+    }
+};
+
+// Only kernels that advertise the arrival fixup are split.
+TEST_F(StreamKDynamicSplitSolveTest, SplitNeedsTheArrivalFixup)
+{
+    auto         problem = dynamicSplitGemm(longKTiles(1));
+    const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+    ASSERT_GT(solution->streamKDynamicDecomposition(problem, device, tiles).tiles, 0u);
+
+    auto spinFlag                              = dynamicSplitSolution();
+    spinFlag->internalArgsSupport.arrivalFixup = false;
+    EXPECT_EQ(spinFlag->streamKDynamicDecomposition(problem, device, tiles).tiles, 0u);
+}
+
+// The capability reaches the decomposition: 369 iterations asked into 32
+// parts give 32 uneven parts, or 31 equal ones on a kernel without it, and
+// the workspace query and the launch carry either.
+TEST_F(StreamKDynamicSplitSolveTest, UnevenPartsNeedTheCapability)
+{
+    device.skTiles = 1;
+    device.skSplit = 32;
+    for(bool uneven : {true, false})
+    {
+        SCOPED_TRACE(uneven ? "uneven parts" : "equal parts");
+        auto s                                    = dynamicSplitSolution();
+        s->internalArgsSupport.dynamicUnevenParts = uneven;
+        auto         problem                      = dynamicSplitGemm({128, 128, 369 * 64, 1});
+        const size_t tiles                        = problem.getNumTiles(s->sizeMapping, 1);
+        ASSERT_EQ(problem.getItersPerTile(s->sizeMapping), 369u);
+        const auto d = s->streamKDynamicDecomposition(problem, device, tiles);
+        EXPECT_EQ(d.tiles, 1u);
+        EXPECT_EQ(d.split, uneven ? 32u : 31u);
+        // K units of 4 (skKGranularity()): 369 pads to 93 units, 32 parts of 2
+        // units and 29 left over; equal parts of 3 units leave 31.
+        ASSERT_EQ(s->skKGranularity(), 4u);
+        EXPECT_EQ(d.itersPerWI, uneven ? 8u : 12u);
+        ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*s, problem, d));
+    }
+}
+
+// Grouped GEMM and the static StreamK path keep every tile whole even with
+// the arrival fixup, and reserve what the same solution without it does.
+// dynamicPartialsSlots reports resolveStreamKDynamicSplit().
+TEST_F(StreamKDynamicSplitSolveTest, GroupedGemmAndStaticGridKeepTilesWhole)
+{
+    struct Case
+    {
+        std::string name;
+        int         streamK;
+        bool        grouped;
+    };
+    for(Case c : {Case{"grouped Hybrid", 5, true},
+                  Case{"grouped DynamicWorkQueue", 4, true},
+                  Case{"static SK3", 3, false}})
+    {
+        SCOPED_TRACE(c.name);
+        auto fixup                                 = dynamicSplitSolution(c.streamK);
+        auto spinFlag                              = dynamicSplitSolution(c.streamK);
+        spinFlag->internalArgsSupport.arrivalFixup = false;
+        auto problem                               = dynamicSplitGemm(longKTiles(1));
+        problem.setGroupedGemm(c.grouped);
+        const size_t tiles = problem.getNumTiles(fixup->sizeMapping, 1);
+
+        EXPECT_EQ(fixup->streamKDynamicDecomposition(problem, device, tiles).tiles, 0u);
+        EXPECT_EQ(fixup->computeStreamKDecisions(problem, device).dynamicPartialsSlots, 0u);
+        EXPECT_EQ(fixup->requiredWorkspaceSize(problem, device),
+                  spinFlag->requiredWorkspaceSize(problem, device));
+    }
+}
+
+// Handwritten kernels keep every tile whole, debug overrides included, so the
+// packed arguments, the grid and every workspace query agree that nothing is
+// reserved for split partials.
+TEST_F(StreamKDynamicSplitSolveTest, HandwrittenKernelKeepsTilesWhole)
+{
+    auto handwritten                        = dynamicSplitSolution(4);
+    handwritten->customKernel.name          = "handwritten_dynamic_streamk";
+    handwritten->customKernel.generated     = false;
+    handwritten->customKernel.workspaceType = CustomWorkspaceType::StreamK;
+    handwritten->customKernel.macrotile     = TensileLite::dim3(128, 128, 64);
+
+    auto         problem  = dynamicSplitGemm(longKTiles(4));
+    const size_t tiles    = problem.getNumTiles(handwritten->sizeMapping, 1);
+    const size_t required = handwritten->requiredWorkspaceSize(problem, device);
+    const size_t launched = handwritten->resolvePersistentSettings(problem, device).workspaceBytes;
+    for(int overrideTiles : {-1, 1, 4})
+    {
+        SCOPED_TRACE("TENSILE_STREAMK_TILES " + std::to_string(overrideTiles));
+        device.skTiles = overrideTiles;
+        device.skSplit = overrideTiles > -1 ? 8 : -1;
+
+        const auto d = handwritten->streamKDynamicDecomposition(problem, device, tiles);
+        EXPECT_EQ(d.tiles, 0u);
+        EXPECT_EQ(d.totalItems, tiles);
+        EXPECT_GE(handwritten->getSKGrid(problem, device, tiles, origami::reduction_t::tree),
+                  size_t{d.totalItems});
+
+        const auto decided = handwritten->computeStreamKDecisions(problem, device);
+        EXPECT_EQ(decided.dynamicPartialsSlots, 0u);
+        EXPECT_EQ(decided.requiredWorkspaceBytes, launched);
+        EXPECT_EQ(handwritten->resolvePersistentSettings(problem, device).workspaceBytes, launched);
+        EXPECT_EQ(handwritten->requiredWorkspaceSize(problem, device), required);
+    }
+}
+
+// The split is static StreamK's tree grid over the tiles, whichever setting
+// picks that grid: the k-split-aware algorithm, one workgroup per CU,
+// TENSILE_STREAMK_MAX_CUS or a fixed grid. The launch carries it, and a grid
+// below the 8 per-XCD queues is not raised past the work items.
+TEST_F(StreamKDynamicSplitSolveTest, SplitFollowsTheStaticGrid)
+{
+    struct Case
+    {
+        std::string name;
+        int         dynamicGrid, maxCUs, fixedGrid;
+        uint32_t    split;
+    };
+    const int  kSplitAware = static_cast<int>(origami::grid_selection_t::k_split_aware);
+    const auto staticSK    = dynamicSplitSolution(3);
+    for(Case c : {Case{"k-split-aware", kSplitAware, 0, 0, 16},
+                  Case{"k-split-aware within 8 CUs", kSplitAware, 8, 0, 8},
+                  Case{"one workgroup per CU", 0, 0, 0, 256},
+                  Case{"8 CUs", 0, 8, 0, 8},
+                  Case{"fixed grid 4", kSplitAware, 0, 4, 4}})
+    {
+        SCOPED_TRACE(c.name);
+        device.persistentDynamicGrid = c.dynamicGrid;
+        device.persistentMaxCUs      = c.maxCUs;
+        device.persistentFixedGrid   = c.fixedGrid;
+        auto         problem         = dynamicSplitGemm(longKTiles(1));
+        const size_t tiles           = problem.getNumTiles(solution->sizeMapping, 1);
+        ASSERT_TRUE(solution->streamK5EffectiveDynamic(problem, device));
+        EXPECT_EQ(staticSK->getSKGrid(problem, device, tiles, origami::reduction_t::tree),
+                  size_t{c.split} * tiles);
+
+        const auto d = solution->streamKDynamicDecomposition(problem, device, tiles);
+        EXPECT_EQ(d.tiles, tiles);
+        EXPECT_EQ(d.split, c.split);
+        ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*solution, problem, d));
+    }
+}
+
+// A caller that allocates exactly the reported workspace gets the split the
+// report was sized for, and the launch carries that same split.
+TEST_F(StreamKDynamicSplitSolveTest, QueriedWorkspaceReproducesTheSplit)
+{
+    for(size_t batch : {size_t{1}, size_t{4}})
+    {
+        SCOPED_TRACE("batch " + std::to_string(batch));
+        auto problem = dynamicSplitGemm(longKTiles(batch));
+        ASSERT_TRUE(solution->streamK5EffectiveDynamic(problem, device));
+        const size_t tiles = problem.getNumTiles(solution->sizeMapping, 1);
+        ASSERT_EQ(tiles, batch);
+
+        const auto wanted = solution->streamKDynamicDecomposition(problem, device, tiles);
+        ASSERT_EQ(wanted.tiles, tiles);
+        ASSERT_GT(wanted.split, 1u);
+        ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*solution, problem, wanted));
+
+        // One byte short: the static grid falls back to whole tiles, and so
+        // does the split.
+        problem.setWorkspaceSize(problem.workspaceSize() - 1);
+        EXPECT_EQ(solution->streamKDynamicDecomposition(problem, device, tiles).tiles, 0u);
+    }
+}
+
+// A split capped below staticGrid / tiles by the K units reserves only the
+// partials it uses, so a caller that allocates exactly the queried size keeps
+// the split.
+TEST_F(StreamKDynamicSplitSolveTest, QueriedWorkspaceReproducesTheCappedSplit)
+{
+    device.persistentDynamicGrid = 0; // one workgroup per CU
+    device.persistentMaxCUs      = 0;
+    device.persistentFixedGrid   = 0;
+    auto         problem         = dynamicSplitGemm({128, 128, 8 * 64, 1});
+    const size_t tiles           = problem.getNumTiles(solution->sizeMapping, 1);
+    ASSERT_EQ(tiles, 1u);
+    ASSERT_TRUE(solution->internalArgsSupport.dynamicUnevenParts);
+    const size_t units = problem.getItersPerTile(solution->sizeMapping) / solution->skKGranularity();
+
+    const auto wanted = solution->streamKDynamicDecomposition(problem, device, tiles);
+    ASSERT_EQ(wanted.tiles, tiles);
+    ASSERT_GT(wanted.split, 1u);
+    ASSERT_LT(size_t{wanted.split}, device.computeUnitCount / tiles);
+    ASSERT_LE(size_t{wanted.split}, units);
+
+    const size_t required = solution->requiredWorkspaceSize(problem, device);
+    EXPECT_EQ(required, solution->partialTileSize(wanted.partialSlots()));
+    problem.setWorkspaceSize(required);
+    expectSameSplit(solution->streamKDynamicDecomposition(problem, device, tiles), wanted);
+    EXPECT_EQ(solution->resolvePersistentSettings(problem, device).workspaceBytes, required);
+}
+
+// A DynamicWorkQueue solution with the arrival fixup splits few-tile problems
+// as Hybrid's dynamic sub-mode does, and the workspace query and the launch
+// carry the split. Without the arrival fixup the tiles stay whole.
+TEST_F(StreamKDynamicSplitSolveTest, DynamicWorkQueueSplitsFewTiles)
+{
+    auto queue = dynamicSplitSolution(4);
+    ASSERT_TRUE(queue->sizeMapping.hasDynamicAssignment());
+    auto spinFlag                              = dynamicSplitSolution(4);
+    spinFlag->internalArgsSupport.arrivalFixup = false;
+    for(size_t batch : {size_t{1}, size_t{4}})
+    {
+        SCOPED_TRACE("batch " + std::to_string(batch));
+        auto         problem = dynamicSplitGemm(longKTiles(batch));
+        const size_t tiles   = problem.getNumTiles(queue->sizeMapping, 1);
+        ASSERT_EQ(tiles, batch);
+
+        const auto d = queue->streamKDynamicDecomposition(problem, device, tiles);
+        EXPECT_EQ(d.tiles, tiles);
+        EXPECT_GT(d.split, 1u);
+        expectSameSplit(d, solution->streamKDynamicDecomposition(problem, device, tiles));
+        ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*queue, problem, d));
+
+        EXPECT_EQ(spinFlag->streamKDynamicDecomposition(problem, device, tiles).tiles, 0u);
+    }
+}
+
+// Past the tree-fixup bounds a tree launch falls back to one workgroup per tile,
+// static or dynamic, so the dynamic split keeps the tiles whole: one tile of
+// 524288 iterations on a DynamicWorkQueue kernel is one workgroup, no partials.
+TEST_F(StreamKDynamicSplitSolveTest, TreeFixupBoundsKeepTilesWhole)
+{
+    auto         queue   = dynamicSplitSolution(4);
+    auto         problem = dynamicSplitGemm({128, 128, 33554432, 1});
+    const size_t tiles   = problem.getNumTiles(queue->sizeMapping, 1);
+    ASSERT_GE(problem.getItersPerTile(queue->sizeMapping), 65536u);
+    const auto d = queue->streamKDynamicDecomposition(problem, device, tiles);
+    EXPECT_EQ(d.tiles, 0u);
+    EXPECT_EQ(d.grid, tiles);
+
+    const auto decided = queue->computeStreamKDecisions(problem, device);
+    EXPECT_TRUE(decided.treeBoundsFallbackFired);
+    EXPECT_EQ(decided.grid(), tiles);
+    ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*queue, problem, d));
+    EXPECT_EQ(problem.workspaceSize(), 0u);
+}
+
+// requiredWorkspaceSize(), the launch settings and the launch-summary snapshot
+// implement the reserve-or-not rule separately; they must agree, split or not.
+// Whole dynamic tiles write no partials, so none are reserved with any
+// workspace, and the launch keeps the dynamic grid instead of falling back to
+// one workgroup per tile. Static StreamK keeps its grid-sized partials.
+TEST_F(StreamKDynamicSplitSolveTest, WorkspaceQueriesAgree)
+{
+    struct Case
+    {
+        Shape shape;
+        bool  split;
+    };
+    // 1 tile, 4 batched tiles, 64 tiles (split 4), 300 tiles (whole, so no
+    // partials although 300 % 256 != 0).
+    const std::vector<Case> cases{Case{longKTiles(1), true},
+                                  Case{longKTiles(4), true},
+                                  Case{{1024, 1024, 4096, 1}, true},
+                                  Case{{1280, 3840, 1024, 1}, false}};
+    for(int streamK : {4, 5})
+    {
+        auto s = dynamicSplitSolution(streamK);
+        for(Case const& c : cases)
+        {
+            SCOPED_TRACE("StreamK " + std::to_string(streamK) + " " + c.shape.name());
+            auto         problem = dynamicSplitGemm(c.shape);
+            const size_t tiles   = problem.getNumTiles(s->sizeMapping, 1);
+            const auto   d       = s->streamKDynamicDecomposition(problem, device, tiles);
+            EXPECT_EQ(d.tiles > 0, c.split);
+            for(int pass = 0; pass < 2; ++pass)
+            {
+                const size_t required = s->requiredWorkspaceSize(problem, device);
+                const auto   launch   = s->resolvePersistentSettings(problem, device);
+                const auto   decided  = s->computeStreamKDecisions(problem, device);
+                EXPECT_EQ(launch.workspaceBytes, required) << "pass " << pass;
+                EXPECT_EQ(decided.requiredWorkspaceBytes, required) << "pass " << pass;
+                EXPECT_EQ(required > 0, c.split);
+                // Second pass: exactly the reported size.
+                problem.setWorkspaceSize(required);
+            }
+            if(c.split)
+                continue;
+
+            ASSERT_LT(size_t{d.grid}, tiles);
+            for(size_t workspace : {size_t{1} << 30, size_t{0}})
+            {
+                SCOPED_TRACE("workspace " + std::to_string(workspace));
+                problem.setWorkspaceSize(workspace);
+                EXPECT_EQ(s->resolvePersistentSettings(problem, device).grid, d.grid)
+                    << "no fallback to grid = tiles";
+                const auto decided = s->computeStreamKDecisions(problem, device);
+                EXPECT_FALSE(decided.workspaceDPFallbackFired);
+                EXPECT_EQ(decided.grid(), size_t{d.grid});
+            }
+        }
+    }
+
+    auto staticGrid = dynamicSplitSolution(3);
+    auto problem    = dynamicSplitGemm(cases.back().shape);
+    EXPECT_GT(staticGrid->requiredWorkspaceSize(problem, device), 0u);
+}
+
+// Uniform summation order: the dynamic split gives every tile the same parts
+// (skTiles == tiles), so it splits as with the mode off. Atomic kernels, which
+// have no dynamic fixup, never split.
+TEST_F(StreamKDynamicSplitSolveTest, UniformSummationOrderSplitsEveryTile)
+{
+    for(int streamK : {4, 5})
+    {
+        auto s = dynamicSplitSolution(streamK);
+        for(Shape shape : {longKTiles(1), longKTiles(4), Shape{1024, 1024, 4096, 1}})
+        {
+            SCOPED_TRACE("StreamK " + std::to_string(streamK) + " " + shape.name());
+            auto         off   = dynamicSplitGemm(shape);
+            const size_t tiles = off.getNumTiles(s->sizeMapping, 1);
+            auto         uso   = off;
+            uso.setParams().setUniformSummationOrder(1);
+            const auto d = s->streamKDynamicDecomposition(uso, device, tiles);
+            EXPECT_EQ(d.tiles, tiles);
+            EXPECT_GE(d.split, 2u);
+            expectSameSplit(d, s->streamKDynamicDecomposition(off, device, tiles));
+            EXPECT_TRUE(s->uniformSummationOrderSupported(uso, device));
+            EXPECT_NO_THROW(solveWithFakeBuffers(*s, uso, device));
+        }
+    }
+
+    auto         uso   = dynamicSplitGemm(longKTiles(1));
+    const size_t tiles = uso.getNumTiles(solution->sizeMapping, 1);
+    uso.setParams().setUniformSummationOrder(1);
+    auto off = uso;
+    off.setParams().setUniformSummationOrder(0);
+
+    auto atomic                       = dynamicSplitSolution();
+    atomic->sizeMapping.streamKAtomic = 1;
+    EXPECT_EQ(atomic->streamKDynamicDecomposition(off, device, tiles).tiles, 0u);
+    EXPECT_EQ(atomic->streamKDynamicDecomposition(uso, device, tiles).tiles, 0u);
+}
+
+// The same through the solution's debug skTiles override.
+TEST_F(StreamKDynamicSplitSolveTest, UniformSummationOrderIgnoresPartialSkTilesOverride)
+{
+    auto         problem = dynamicSplitGemm(longKTiles(4));
+    const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+    device.skTiles       = 1;
+    EXPECT_EQ(solution->streamKDynamicDecomposition(problem, device, tiles).tiles, 1u);
+    problem.setParams().setUniformSummationOrder(1);
+    EXPECT_EQ(solution->streamKDynamicDecomposition(problem, device, tiles).tiles, tiles);
+    EXPECT_TRUE(solution->uniformSummationOrderSupported(problem, device));
+}
+
+// The launch gate checks a dynamic-queue launch against every static
+// obstacle, not only the split's uniformity, so a solution selected with the
+// mode off (or cached) and launched with it on is refused at solve().
+TEST_F(StreamKDynamicSplitSolveTest, UniformSummationOrderLaunchGateChecksTheDynamicQueue)
+{
+    for(int streamK : {4, 5})
+    {
+        SCOPED_TRACE("StreamK " + std::to_string(streamK));
+        auto s       = dynamicSplitSolution(streamK);
+        auto problem = dynamicSplitGemm(longKTiles(1));
+        problem.setParams().setUniformSummationOrder(1);
+        ASSERT_EQ(s->resolvePersistentSettings(problem, device).effectiveWorkAssignment,
+                  StreamK::WorkAssignment::DynamicWorkQueue);
+        const size_t tiles = problem.getNumTiles(s->sizeMapping, 1);
+        ASSERT_EQ(s->streamKDynamicDecomposition(problem, device, tiles).tiles, tiles);
+        EXPECT_NO_THROW(solveWithFakeBuffers(*s, problem, device));
+
+        s->problemType.useInitialStridesCD = true;
+        EXPECT_FALSE(s->uniformSummationOrderSupported(problem, device));
+        EXPECT_THROW(solveWithFakeBuffers(*s, problem, device), UniformSummationOrderError);
+
+        problem.setParams().setUniformSummationOrder(0);
+        EXPECT_NO_THROW(solveWithFakeBuffers(*s, problem, device));
+    }
+}
+
+// gfx90a, one MI200 GCD: 110 CUs and, per origami, one XCD, so one work queue.
+// The few-tile split follows the device's CU count as on gfx950.
+class StreamKDynamicSplitGfx90aTest : public StreamKDynamicSplitSolveTest
+{
+protected:
+    void SetUp() override
+    {
+        using arch_t = origami::hardware_t::architecture_t;
+        const origami::hardware_t hw(arch_t::gfx90a,
+                                     kGfx90aCuCount,
+                                     65536,
+                                     262144,
+                                     1, // NUM_XCD
+                                     1.0,
+                                     1.0,
+                                     1.0,
+                                     4000000,
+                                     1.2,
+                                     1,
+                                     std::make_tuple(0.0, 0.03, 0.0));
+        device                       = hip::HipAMDGPU{};
+        device.processor             = AMDGPU::Processor::gfx90a;
+        device.computeUnitCount      = static_cast<int>(kGfx90aCuCount);
+        device.deviceName            = "test-gfx90a-analytical";
+        device.analyticalHardware    = std::make_shared<origami::hardware_t>(hw);
+        device.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::k_split_aware);
+    }
+
+    static constexpr size_t kGfx90aCuCount = 110;
+};
+
+TEST_F(StreamKDynamicSplitGfx90aTest, SplitFollowsTheDeviceCUs)
+{
+    ASSERT_FALSE(StreamK::Dynamic::queueUnsupported(device));
+    EXPECT_EQ(StreamK::Dynamic::bakedQueueCount(device), 1u);
+
+    struct Case
+    {
+        Shape    shape;
+        uint32_t split; // 0: every tile whole
+    };
+    // 1 tile: 16 parts. 12 tiles: 8 parts, 96 of the 110 CUs. 64 tiles: a second
+    // part each would need 128 CUs, so they stay whole (gfx950 cuts them in 4).
+    for(int streamK : {4, 5})
+    {
+        for(Case c :
+            {Case{longKTiles(1), 16}, Case{{512, 384, 4096, 1}, 8}, Case{{1024, 1024, 4096, 1}, 0}})
+        {
+            SCOPED_TRACE("StreamK " + std::to_string(streamK) + " " + c.shape.name());
+            auto         s       = dynamicSplitSolution(streamK);
+            auto         problem = dynamicSplitGemm(c.shape);
+            const size_t tiles   = problem.getNumTiles(s->sizeMapping, 1);
+            const auto   d       = s->streamKDynamicDecomposition(problem, device, tiles);
+            if(c.split == 0)
+            {
+                EXPECT_EQ(d.tiles, 0u);
+                EXPECT_EQ(s->requiredWorkspaceSize(problem, device), 0u);
+                continue;
+            }
+            EXPECT_EQ(d.tiles, tiles);
+            EXPECT_EQ(d.split, c.split);
+            EXPECT_LE(d.partialSlots(), kGfx90aCuCount);
+            ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*s, problem, d));
+        }
+    }
 }

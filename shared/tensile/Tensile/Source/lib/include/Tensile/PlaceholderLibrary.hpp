@@ -31,6 +31,7 @@
 #include <Tensile/Tensile.hpp>
 
 #include <algorithm>
+#include <iterator>
 
 namespace Tensile
 {
@@ -70,6 +71,7 @@ namespace Tensile
         gfx1200,
         gfx1201,
         gfx1250,
+        gfx1251,
         All
     };
 
@@ -142,6 +144,8 @@ namespace Tensile
             return "TensileLibrary_*_gfx1201";
         case LazyLoadingInit::gfx1250:
             return "TensileLibrary_*_gfx1250";
+        case LazyLoadingInit::gfx1251:
+            return "TensileLibrary_*_gfx1251";
         case LazyLoadingInit::None:
             return "";
         }

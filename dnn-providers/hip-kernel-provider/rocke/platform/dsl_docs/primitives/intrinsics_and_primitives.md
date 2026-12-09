@@ -20,8 +20,11 @@ rounds only once. The same tool can keep FP32 multiplication separate from FP16
 conversion. **Use the returned value** in the next operation; calling the
 barrier and then using the original value does not protect that operation.
 
-This feature is covered through AMDGPU LLVM IR and COMGR compilation. Native
-HIP-source lowering of the barrier is unsupported.
+This feature is covered through AMDGPU LLVM IR and COMGR compilation. Python
+and native HIP-source lowering support the isolated barrier, including FP16
+and BF16 tensor-scale epilogues. This lowering support does not establish
+native HIP compilation of a complete NVFP4 kernel. Both HIP handlers require
+a boolean `sideeffect` attribute and an absent or empty barrier clobber.
 
 The C API is `rocke_b_optimization_barrier(builder, value)`. Both APIs use the
 existing inline-assembly operation. The assembly text is empty, and its output
@@ -181,6 +184,8 @@ buffer_load_f16(rsrc, voffset, soffset)
 buffer_load_vN_f16(rsrc, voffset, soffset, dwords) # vN in halves; dwords = N/2
 buffer_store_f16(rsrc, voffset, soffset, value)
 buffer_store_vN_f16(rsrc, voffset, soffset, value, dwords)
+buffer_load_vN(rsrc, voffset, soffset, dtype, n)   # any whole-byte dtype; n * size in {1,2,4,8,16} bytes
+buffer_store_vN(rsrc, voffset, soffset, value)     # value: a vector, same widths
 ```
 
 Canonical masked-access pattern:
@@ -440,13 +445,13 @@ scaled and MX GEMM kernels need:
 
 ```text
 # Packed-i4 byte unpack (sign-extend each 4-bit nibble to i32 / f32 /
-# fp8 / bf8). Lowers to ``v_bfe_i32`` (bit-field-extract signed) on
-# the AMDGPU backend.
+# f16). Lowers to ``v_bfe_i32`` (bit-field-extract signed) on the
+# AMDGPU backend.
 unpack_i4_byte_to_pair_i32(b, packed_byte)
 unpack_i4_byte_to_pair_i8(b, packed_byte) # alias of _i32 today
 unpack_i4_byte_to_pair_f32(b, packed_byte)
-dequant_i4_byte_to_fp8_pair(b, packed_byte, *, inv_scale)
-dequant_i4_byte_to_bf8_pair(b, packed_byte, *, inv_scale)
+unpack_i4_byte_to_pair_f16(b, packed_byte)
+dequant_i4_byte_to_f16_pair(b, packed_byte, *, scale)
 
 # OCP MX E8M0 shared-exponent decode + apply.
 # decode_mx_scale_e8m0(e8m0) -> f32 multiplier, per the OCP MX spec:
@@ -454,6 +459,20 @@ dequant_i4_byte_to_bf8_pair(b, packed_byte, *, inv_scale)
 # (code 0 is the f32 subnormal ``2^-127``) and code 255 gives NaN.
 decode_mx_scale_e8m0(b, e8m0)
 apply_mx_scale(b, value_f32, scale_f32)
+# acc + dot * 2^(ea + eb) element by element, from each element's A and B
+# scale byte, as ldexp(dot, ea + eb): never forms the product of the two
+# scales (it can leave f32 range); a NaN code gives NaN.
+add_mx_scaled_dot(b, acc_f32xN, dot_f32xN, a_codes, b_codes)
+# The largest code an A and a B scale may both have before a sum of
+# `products` scaled products (a scaled MFMA) can overflow f32, from the
+# element formats FP8_E4M3_OCP, BF8_E5M2_OCP, FP8_E4M3_FNUZ, BF8_E5M2_FNUZ
+# (helpers/fp8_encoding.py).
+largest_safe_mx_scale_code(a_format, b_format, products)
+
+# helpers/fp8_encoding.py: the fp8 / bf8 encoding a target converts to and its
+# matrix cores read (FNUZ on gfx942, OCP on gfx950 and gfx1250), with its
+# largest value.
+fp8_element_format(dtype, arch)
 load_and_decode_mx_scale_byte(b, scale_ptr, scale_idx)
 
 # Preshuffled-B tile-major layout helper. The launcher uses
@@ -682,10 +701,10 @@ Higher-level helpers in `helpers/quant.py`:
 
 ```text
 QDType
-QUANT_MAX_ABS # quant range bounds
 quant_ir_type(qdtype)
-quant_max_abs(qdtype)
-quantize_scalar_f32(b, v, scale, qdtype, ...)
+quant_max_abs(qdtype, *, arch) # quant range bound on arch
+quantize_scalar_f32(b, v, *, inv_scale, qdtype, arch)
+quantize_prescaled_f32(b, scaled, *, qdtype, arch) # same clamp + cvt, already scaled
 dequantize_scalar_to_f32(b, v, scale, qdtype, ...)
 ir_to_qdtype(ir_type)
 ```

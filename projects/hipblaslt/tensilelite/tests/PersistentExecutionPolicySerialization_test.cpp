@@ -16,6 +16,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -185,6 +186,20 @@ namespace TensileLite::Serialization
             mapRequired(io, key, value);
         }
 
+        /// Mirrors the production outputs: a value equal to the one an absent
+        /// key would produce is not recorded, so the fixture carries the same
+        /// keys a written document would.
+        template <typename T>
+        static void mapOptional(PolicyMappingOutput& io,
+                                const char*          key,
+                                T&                   value,
+                                T const&             defaultValue)
+        {
+            if(value == defaultValue)
+                return;
+            mapRequired(io, key, value);
+        }
+
         static bool outputting(PolicyMappingOutput&)
         {
             return true;
@@ -247,9 +262,9 @@ namespace
 
     TEST(PersistentExecutionPolicyTest, NonPersistentAssignmentsDoNotActivateSchedulingOrDataParallelArgsV1)
     {
-        for(auto assignment : {WorkAssignment::StaticGrid,
-                               WorkAssignment::DynamicWorkQueue,
-                               WorkAssignment::Hybrid})
+        for(auto assignment : {StreamK::WorkAssignment::StaticGrid,
+                               StreamK::WorkAssignment::DynamicWorkQueue,
+                               StreamK::WorkAssignment::Hybrid})
         {
             ContractionSolution solution;
             solution.sizeMapping.workAssignment = assignment;
@@ -274,6 +289,7 @@ namespace
         ObjectMap     internalArgs;
         ObjectMap     problem;
         ObjectMap     custom;
+        ObjectMap     solutionExtras;
 
 #ifdef TENSILE_YAML
         template <typename T>
@@ -339,7 +355,14 @@ namespace
 #endif
         }
 
-        std::shared_ptr<ContractionSolution> readSolution()
+        enum class LibraryInput
+        {
+            File,
+            Data,
+            Preload
+        };
+
+        std::shared_ptr<ContractionSolution> readSolution(LibraryInput input = LibraryInput::File)
         {
             auto predicate
                 = object(ObjectMap{{"type", object(Predicates::True<Hardware>::Type())}});
@@ -354,6 +377,8 @@ namespace
                                     {"internalArgsSupport", object(internalArgs)},
                                     {"customKernel", object(custom)},
                                     {"problemType", object(problem)}};
+            for(const auto& [key, value] : solutionExtras)
+                fields[key] = value;
             ObjectMap        library{{"solutions", object(std::vector<ObjectMap>{fields})},
                                      {"library",
                                       object(ObjectMap{{"type", object(std::string("Single"))},
@@ -366,7 +391,21 @@ namespace
             file.write(reinterpret_cast<const char*>(bytes.data()),
                        static_cast<std::streamsize>(bytes.size()));
             file.close();
-            auto loaded = LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(path.string());
+            std::shared_ptr<SolutionLibrary<ContractionProblemGemm, ContractionSolution>> loaded;
+            switch(input)
+            {
+            case LibraryInput::File:
+                loaded
+                    = LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(path.string());
+                break;
+            case LibraryInput::Data:
+                loaded = LoadLibraryData<ContractionProblemGemm, ContractionSolution>(bytes);
+                break;
+            case LibraryInput::Preload:
+                loaded = LoadLibraryFilePreload<ContractionProblemGemm, ContractionSolution>(
+                    path.string(), {});
+                break;
+            }
             auto master = std::dynamic_pointer_cast<MasterContractionLibrary>(loaded);
             if(!master)
                 throw std::runtime_error("Persistent policy library failed to deserialize");
@@ -385,6 +424,16 @@ namespace
             size.erase("workAssignment");
             size["streamK"]            = object(policy.legacyMode);
             size["streamKForceDPOnly"] = object(policy.legacyForceDP);
+        }
+
+        /// A selector equal to what an absent key means is not written at all,
+        /// so presence is only required of the other values.
+        void expectSelector(const char* key, const char* value, const char* absent)
+        {
+            if(std::string(value) == absent)
+                EXPECT_EQ(size.count(key), 0u) << key << " means " << absent << " when absent";
+            else
+                EXPECT_EQ(size.at(key).template as<std::string>(), value);
         }
 
         void expectPolicy(const SizeMapping& value, const PolicyCase& policy)
@@ -436,14 +485,27 @@ namespace
     {
     };
 
+    TEST_F(PersistentExecutionPolicySerializationTest, PublicLoadersPreservePersistentPolicy)
+    {
+        canonical(policies.back());
+        for(auto input : {LibraryInput::File, LibraryInput::Data, LibraryInput::Preload})
+        {
+            SCOPED_TRACE(static_cast<int>(input));
+            auto solution = readSolution(input);
+            ASSERT_NE(solution, nullptr);
+            expectPolicy(solution->sizeMapping, policies.back());
+            EXPECT_EQ(solution->kernelName, "prebuilt_kernel_SK3_DP1");
+        }
+    }
+
     TEST_P(PersistentExecutionPolicyRoundTripTest, CanonicalSelectorsRoundTrip)
     {
         canonical(GetParam());
         auto decoded = readSize();
         expectPolicy(decoded, GetParam());
         size = output(decoded);
-        EXPECT_EQ(size.at("tileProcessingStrategy").as<std::string>(), GetParam().strategy);
-        EXPECT_EQ(size.at("workAssignment").as<std::string>(), GetParam().assignment);
+        expectSelector("tileProcessingStrategy", GetParam().strategy, "None");
+        expectSelector("workAssignment", GetParam().assignment, "StaticGrid");
         EXPECT_EQ(size.count("streamK"), 0u);
         EXPECT_EQ(size.count("streamKForceDPOnly"), 0u);
         expectPolicy(readSize(), GetParam());
@@ -473,6 +535,22 @@ namespace
                              [](const ::testing::TestParamInfo<PolicyCase>& info) {
                                  return std::string(info.param.strategy) + info.param.assignment;
                              });
+
+    TEST_F(PersistentExecutionPolicySerializationTest,
+           DeviceScalarAlphaCapabilityRoundTripsOnlyInProblemType)
+    {
+        for(int mode : {0, 1, 2, 3, 5, 6, 7})
+        {
+            SCOPED_TRACE(mode);
+            problem["useScaleAlphaVec"] = object(mode);
+            auto decoded = readSolution();
+            EXPECT_EQ(decoded->problemType.useScaleAlphaVec, mode);
+            internalArgs = output(decoded->internalArgsSupport);
+            EXPECT_EQ(internalArgs.count("deviceScalarAlpha"), 0u);
+            problem = output(decoded->problemType);
+            EXPECT_EQ(readSolution()->problemType.useScaleAlphaVec, mode);
+        }
+    }
 
     TEST_F(PersistentExecutionPolicySerializationTest, OmittedSelectorsDefaultToNonPersistent)
     {
@@ -674,6 +752,40 @@ namespace
         }
     }
 
+    // Prebuilt metadata written before SolutionUID existed has no solutionUid key.
+    TEST_F(PersistentExecutionPolicySerializationTest, MissingSolutionUidDefaultsToZero)
+    {
+        canonical(policies[0]);
+        EXPECT_EQ(readSolution()->solutionUid, 0u);
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, SolutionUidKeepsFullWidth)
+    {
+        canonical(policies[0]);
+        for(uint64_t uid : {uint64_t{1}, uint64_t{1} << 32, std::numeric_limits<uint64_t>::max()})
+        {
+            SCOPED_TRACE(uid);
+            solutionExtras["solutionUid"] = object(uid);
+            EXPECT_EQ(readSolution()->solutionUid, uid);
+        }
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, OccupancyProbeRoundTrips)
+    {
+        canonical(policies[4]);
+        ContractionSolution::InternalArgsSupport args;
+        args.occupancyProbe = true;
+        internalArgs        = output(args);
+        EXPECT_TRUE(readSolution()->internalArgsSupport.occupancyProbe);
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, MissingOccupancyProbeDefaultsToFalse)
+    {
+        canonical(policies[4]);
+        internalArgs.erase("occupancyProbe");
+        EXPECT_FALSE(readSolution()->internalArgsSupport.occupancyProbe);
+    }
+
     TEST_F(PersistentExecutionPolicySerializationTest, ArgumentLayoutV1RequiresDataParallel)
     {
         internalArgs["persistentLoopArgsVersion"] = object(1);
@@ -751,6 +863,31 @@ namespace
         }
     }
 
+    TEST_F(PersistentExecutionPolicySerializationTest, DynamicCapabilitiesRoundTripAndDefaultToFalse)
+    {
+        using Support = ContractionSolution::InternalArgsSupport;
+        struct Capability
+        {
+            char const* key;
+            bool Support::* member;
+        };
+        for(auto const& c : {Capability{"arrivalFixup", &Support::arrivalFixup},
+                             Capability{"dynamicUnevenParts", &Support::dynamicUnevenParts}})
+        {
+            SCOPED_TRACE(c.key);
+            canonical(policies[4]);
+            internalArgs[c.key] = object(true);
+            auto loaded         = readSolution();
+            EXPECT_TRUE(loaded->internalArgsSupport.*c.member);
+            internalArgs = output(loaded->internalArgsSupport);
+            EXPECT_TRUE(readSolution()->internalArgsSupport.*c.member);
+
+            // Older logic files omit the field: off.
+            internalArgs.erase(c.key);
+            EXPECT_FALSE(readSolution()->internalArgsSupport.*c.member);
+        }
+    }
+
     TEST_F(PersistentExecutionPolicySerializationTest, PrebuiltLegacyMetadataIsPreserved)
     {
         legacy(policies[1]);
@@ -800,4 +937,59 @@ namespace
         auto grid              = emittedDescriptor.at("grid").as<std::vector<std::string>>();
         EXPECT_EQ(grid, (std::vector<std::string>{"StreamKWithBatch", "One", "One"}));
     }
+    TEST_F(PersistentExecutionPolicySerializationTest, SpatialClusterVersionTwoRoundTrips)
+    {
+        canonical(policies[2]);
+        size["clusterDim"] = object(std::vector<uint32_t>{2, 4, 1});
+        auto legacy = readSolution();
+        EXPECT_FALSE(legacy->usesStreamKSpatialCluster());
+        EXPECT_EQ(legacy->internalArgsSupport.persistentLoopArgsVersion, 0);
+        EXPECT_EQ(legacy->sizeMapping.clusterDim.x, 2u);
+        EXPECT_EQ(legacy->sizeMapping.clusterDim.y, 4u);
+        internalArgs["persistentLoopArgsVersion"] = object(2);
+        for(int outer : {0, 1, 2})
+        {
+            internalArgs["version"] = object(outer);
+            EXPECT_THROW(readSolution(), std::runtime_error);
+        }
+        internalArgs["version"] = object(3);
+        auto decoded = readSolution();
+        EXPECT_TRUE(decoded->usesStreamKSpatialCluster());
+        EXPECT_EQ(decoded->sizeMapping.clusterDim.x, 2u);
+        EXPECT_EQ(decoded->sizeMapping.clusterDim.y, 4u);
+        EXPECT_EQ(decoded->internalArgsSupport.persistentLoopArgsVersion, 2);
+        internalArgs = output(decoded->internalArgsSupport);
+        size = output(decoded->sizeMapping);
+        EXPECT_TRUE(readSolution()->usesStreamKSpatialCluster());
+    }
+
+    TEST_F(PersistentExecutionPolicySerializationTest, SpatialClusterLayoutRejectsInvalidPolicyAndShape)
+    {
+        internalArgs["persistentLoopArgsVersion"] = object(2);
+        internalArgs["version"] = object(3);
+        size["clusterDim"] = object(std::vector<uint32_t>{2, 1, 1});
+        for(const auto& policy : policies)
+        {
+            SCOPED_TRACE(::testing::Message() << policy.strategy << '/' << policy.assignment);
+            canonical(policy);
+            if(std::string(policy.strategy) == "StreamK"
+               && std::string(policy.assignment) == "StaticGrid")
+                EXPECT_TRUE(readSolution()->usesStreamKSpatialCluster());
+            else
+                EXPECT_THROW(readSolution(), std::runtime_error);
+        }
+        canonical(policies[2]);
+        for(uint32_t n : {2, 4, 8})
+        {
+            size["clusterDim"] = object(std::vector<uint32_t>{1, n, 1});
+            EXPECT_TRUE(readSolution()->usesStreamKSpatialCluster());
+        }
+        for(const auto& shape : std::vector<std::vector<uint32_t>>{
+                {1, 1, 1}, {1, 16, 1}, {3, 1, 1}, {16, 1, 1}, {4, 8, 1}, {2, 1, 2}})
+        {
+            size["clusterDim"] = object(shape);
+            EXPECT_THROW(readSolution(), std::runtime_error);
+        }
+    }
+
 }

@@ -38,8 +38,11 @@ from rocisa.enum import CacheScope, NonVolatile, TemporalHint
 from tensilelite.Components.NonTemporal import (
     _at_least_device_scope,
     _has_temporal_hint,
+    _tdm_hint_key_values,
     decodeNonTemporal,
     forceCoherentNonTemporal,
+    ntBitIgnored,
+    tdmCacheModifiers,
 )
 
 
@@ -237,3 +240,142 @@ def test_force_coherent_gfx1250_ignores_nt_kwarg():
         False, False, False,
         CacheScope.SCOPE_DEV, TemporalHint.TH_RT, NonVolatile.NV_NONE,
     )
+
+
+# ---------------------------------------------------------------------------
+# tdmCacheModifiers - one tensor_load_to_lds per descriptor set
+# ---------------------------------------------------------------------------
+RT, NT, HT, NT_HT = TemporalHint.TH_RT, TemporalHint.TH_NT, TemporalHint.TH_HT, TemporalHint.TH_NT_HT
+NV, NO_NV = NonVolatile.NV, NonVolatile.NV_NONE
+
+
+def _fields(mods):
+    return None if mods is None else (mods.scope, mods.th, mods.nv)
+
+
+@pytest.mark.parametrize("caps", [None, {}, LEGACY_CAPS])
+def test_tdm_cache_modifiers_need_th_caps(caps):
+    assert tdmCacheModifiers(caps, [(3, NT, NV)]) is None
+
+
+def test_tdm_cache_modifiers_no_hints():
+    assert tdmCacheModifiers(GFX1250_CAPS, []) is None
+
+
+@pytest.mark.parametrize("nt_value", [0, 4])
+def test_tdm_cache_modifiers_defaults_emit_nothing(nt_value):
+    """SCOPE_CU / TH_RT / no nv encode as zero, so a default load keeps its old text."""
+    assert tdmCacheModifiers(GFX1250_CAPS, [(nt_value, RT, NO_NV)]) is None
+
+
+@pytest.mark.parametrize(
+    "hint, expected",
+    [
+        ((1, RT, NO_NV), (CacheScope.SCOPE_SE, TemporalHint.TH_NONE, NO_NV)),
+        ((2, NT, NO_NV), (CacheScope.SCOPE_DEV, NT, NO_NV)),
+        ((3, NT_HT, NV), (CacheScope.SCOPE_SYS, NT_HT, NV)),
+        ((0, HT, NO_NV), (CacheScope.SCOPE_NONE, HT, NO_NV)),
+        ((0, RT, NV), (CacheScope.SCOPE_NONE, TemporalHint.TH_NONE, NV)),
+        # bit2 (legacy nt) is ignored on gfx1250, as for buffer loads.
+        ((6, NT, NO_NV), (CacheScope.SCOPE_DEV, NT, NO_NV)),
+    ],
+)
+def test_tdm_cache_modifiers_single_tensor(hint, expected):
+    mods = tdmCacheModifiers(GFX1250_CAPS, [hint])
+    assert _fields(mods) == expected
+    assert mods.isStore is False
+
+
+def test_tdm_cache_modifiers_shared_set_agreeing_members():
+    hints = [(2, NT, NV), (2, NT, NV)]
+    assert _fields(tdmCacheModifiers(GFX1250_CAPS, hints)) == (CacheScope.SCOPE_DEV, NT, NV)
+
+
+def test_tdm_cache_modifiers_shared_set_keeps_only_agreeing_fields():
+    """One instruction serves every member: a disagreeing field falls back to the default."""
+    hints = [(2, NT, NV), (2, HT, NO_NV)]
+    assert _fields(tdmCacheModifiers(GFX1250_CAPS, hints)) == (
+        CacheScope.SCOPE_DEV, TemporalHint.TH_NONE, NO_NV)
+
+
+def test_tdm_cache_modifiers_shared_set_all_fields_disagree():
+    """The shipped gfx1250 TDM logic pattern (THA != THB on one set) stays byte-identical."""
+    hints = [(0, TemporalHint.TH_RT_NT, NV), (1, TemporalHint.TH_LU, NO_NV)]
+    assert tdmCacheModifiers(GFX1250_CAPS, hints) is None
+
+
+# ---------------------------------------------------------------------------
+# tdmCacheModifiers - decider: only some members of a set decide
+# ---------------------------------------------------------------------------
+def test_tdm_cache_modifiers_decider_ignores_the_other_members():
+    """A data tensor and a scale tensor in one set: the data tensor's hints are emitted."""
+    hints = [(2, NT, NV), (0, HT, NO_NV)]
+    assert _fields(tdmCacheModifiers(GFX1250_CAPS, hints, decider=(0,))) == (
+        CacheScope.SCOPE_DEV, NT, NV)
+    # Without a decider both members vote, and they disagree on every field.
+    assert tdmCacheModifiers(GFX1250_CAPS, hints) is None
+
+
+@pytest.mark.parametrize(
+    "decider, expected",
+    [
+        ((0,), (CacheScope.SCOPE_NONE, HT, NO_NV)),
+        ((1,), (CacheScope.SCOPE_SYS, NT, NV)),
+    ],
+)
+def test_tdm_cache_modifiers_decider_picks_by_position(decider, expected):
+    hints = [(0, HT, NO_NV), (3, NT, NV)]
+    assert _fields(tdmCacheModifiers(GFX1250_CAPS, hints, decider=decider)) == expected
+
+
+def test_tdm_cache_modifiers_deciders_still_have_to_agree():
+    """Several deciders keep only the fields they agree on; a third member never votes."""
+    hints = [(2, NT, NV), (2, HT, NO_NV), (0, RT, NO_NV)]
+    assert _fields(tdmCacheModifiers(GFX1250_CAPS, hints, decider=(0, 1))) == (
+        CacheScope.SCOPE_DEV, TemporalHint.TH_NONE, NO_NV)
+    # Every position in order is the same as no decider; no position emits nothing.
+    assert _fields(tdmCacheModifiers(GFX1250_CAPS, hints, decider=(0, 1, 2))) == _fields(
+        tdmCacheModifiers(GFX1250_CAPS, hints))
+    assert tdmCacheModifiers(GFX1250_CAPS, hints, decider=()) is None
+
+
+# ---------------------------------------------------------------------------
+# _tdm_hint_key_values - the key values a TENSORModifiers decodes from
+# ---------------------------------------------------------------------------
+def test_tdm_hint_key_values_invert_tdm_cache_modifiers():
+    """Every one-tensor hint maps back to its own keys; no modifiers maps to the zero keys."""
+    assert _tdm_hint_key_values(None) == (0, 0, 0)
+    for nt in range(4):
+        for th in range(7):
+            for nv in range(2):
+                mods = tdmCacheModifiers(GFX1250_CAPS, [(nt, TemporalHint(th), NonVolatile(nv))])
+                assert _tdm_hint_key_values(mods) == (nt, th, nv), (nt, th, nv)
+
+
+# ---------------------------------------------------------------------------
+# ntBitIgnored - TemporalHint replaces the nt bit wherever th: modifiers exist
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("nt_value", [4, 5, 6, 7])
+@pytest.mark.parametrize("has_nt", [False, True])
+def test_decode_with_th_gives_nontemporal_4_to_7_the_fields_of_their_scope_bits(nt_value, has_nt):
+    """With th: modifiers the nt bit decodes to nothing, whatever the nt modifier."""
+    caps = dict(GFX1250_CAPS, HasNTModifier=has_nt)
+    assert decodeNonTemporal(caps, nt_value) == decodeNonTemporal(caps, nt_value & 3)
+
+
+@pytest.mark.parametrize("has_nt", [False, True])
+def test_nt_bit_ignored_wherever_th_modifiers_exist(has_nt):
+    """gfx1250 and gfx120x have th: modifiers; whether the assembler takes nt does not decide."""
+    assert ntBitIgnored({"HasTHModifier": True, "HasNTModifier": has_nt}) is True
+
+
+@pytest.mark.parametrize("caps", [
+    {"HasTHModifier": False, "HasNTModifier": True},
+    {"HasTHModifier": False, "HasNTModifier": False},
+    {},
+    None,
+])
+def test_nt_bit_kept_without_th_modifiers(caps):
+    """gfx942 and gfx950 have no th: modifiers, so NonTemporal bit 2 still decodes to nt there."""
+    assert ntBitIgnored(caps) is False
+    assert decodeNonTemporal(caps, 4)[2] is True

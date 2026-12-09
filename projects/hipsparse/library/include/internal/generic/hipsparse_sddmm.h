@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2025-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -28,6 +28,7 @@
 extern "C" {
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \details
 *  \p hipsparseSDDMM_bufferSize returns the size of the buffer required when computing the sampled
@@ -48,13 +49,13 @@ extern "C" {
 *  @param[in]
 *  opB                 dense matrix \f$B\f$ operation type.
 *  @param[in]
-*  alpha               scalar \f$\alpha\f$.
+*  alpha               scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  A                   dense matrix \f$A\f$ descriptor.
 *  @param[in]
 *  B                   dense matrix \f$B\f$ descriptor.
 *  @param[in]
-*  beta                scalar \f$\beta\f$.
+*  beta                scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C                   sparse matrix \f$C\f$ descriptor.
 *  @param[in]
@@ -63,15 +64,17 @@ extern "C" {
 *  alg                 specification of the algorithm to use.
 *  @param[out]
 *  pBufferSizeInBytes  number of bytes of the temporary storage buffer.
+*                      \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p beta, \p A, \p B, \p C or
-*          \p pBufferSizeInBytes is nullptr, or \p opA or \p opB is invalid.
+*          \p pBufferSizeInBytes is nullptr, or \p opA, \p opB, \p computeType, or \p alg is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p opA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE or
-*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE.
+*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or \p computeType is currently
+*          not supported.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSDDMM_bufferSize(hipsparseHandle_t          handle,
                                             hipsparseOperation_t       opA,
@@ -99,6 +102,7 @@ hipsparseStatus_t hipsparseSDDMM_bufferSize(hipsparseHandle_t           handle,
                                             size_t*                     pBufferSizeInBytes);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \details
 *  \p hipsparseSDDMM_preprocess performs the required preprocessing used when computing the
@@ -119,13 +123,13 @@ hipsparseStatus_t hipsparseSDDMM_bufferSize(hipsparseHandle_t           handle,
 *  @param[in]
 *  opB          dense matrix \f$B\f$ operation type.
 *  @param[in]
-*  alpha        scalar \f$\alpha\f$.
+*  alpha        scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  A            dense matrix \f$A\f$ descriptor.
 *  @param[in]
 *  B            dense matrix \f$B\f$ descriptor.
 *  @param[in]
-*  beta         scalar \f$\beta\f$.
+*  beta         scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C            sparse matrix \f$C\f$ descriptor.
 *  @param[in]
@@ -138,12 +142,13 @@ hipsparseStatus_t hipsparseSDDMM_bufferSize(hipsparseHandle_t           handle,
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p beta, \p A, \p B, \p C or
-*          \p tempBuffer pointer is invalid or the value of \p opA or \p opB is incorrect.
+*          \p tempBuffer pointer is invalid, or \p opA, \p opB, \p computeType, or \p alg is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE or
-*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE.
+*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or \p computeType is currently
+*          not supported.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t          handle,
                                             hipsparseOperation_t       opA,
@@ -171,6 +176,7 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
                                             void*                       tempBuffer);
 #endif
 
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 /*! \ingroup generic_module
 *  \brief Sampled dense-dense matrix multiplication.
 *
@@ -252,13 +258,13 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *  @param[in]
 *  opB          dense matrix \f$B\f$ operation type.
 *  @param[in]
-*  alpha        scalar \f$\alpha\f$.
+*  alpha        scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  A            dense matrix \f$A\f$ descriptor.
 *  @param[in]
 *  B            dense matrix \f$B\f$ descriptor.
 *  @param[in]
-*  beta         scalar \f$\beta\f$.
+*  beta         scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C            sparse matrix \f$C\f$ descriptor.
 *  @param[in]
@@ -271,12 +277,13 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p beta, \p A, \p B, \p C or
-*          \p tempBuffer pointer is invalid or the value of \p opA or \p opB is incorrect.
+*          \p tempBuffer pointer is invalid, or \p opA, \p opB, \p computeType, or \p alg is not a
+*          valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE or
-*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE.
+*          \p opB == \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or \p computeType is currently
+*          not supported.
 */
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSDDMM(hipsparseHandle_t          handle,
                                  hipsparseOperation_t       opA,

@@ -14,12 +14,13 @@
 #                                                  of .ll; needs emitter mode arg)
 #   L1  mode=verify  verifier diagnostics        (needs emitter mode arg)
 #
-# An emitter that does not yet accept a mode arg is exercised in its default
-# (.ll) mode for L3 and reported as MODE_UNSUPPORTED for L2/L1 -- so this runner
-# already works against the current emitters and gains L2/L1 coverage family by
-# family as emitters are extended. MODE_UNSUPPORTED is also the one gate-passing
-# status that means "not compared" (see GATE_PASS below), which is admissible
-# only because the gating L3/ll lane cannot produce it.
+# An emitter that refuses a mode arg is exercised in its default (.ll) mode for
+# L3 and reported as MODE_UNSUPPORTED for L2/L1: a family whose output has no
+# such form (conv_abi prints kernarg lists, which are not IR) has nothing to
+# compare there. MODE_UNSUPPORTED is the one gate-passing status that means "not
+# compared" (see GATE_PASS below). The run lists those families in a NOT
+# COMPARED block, so a pass never hides them, and the ll lane cannot produce
+# the status at all.
 #
 # Two levels, and the words are not interchangeable: a VERDICT classifies one
 # (family, config); a STATUS rolls a family's verdicts up, and the gate rules on
@@ -30,13 +31,18 @@
 #   IDENTICAL          both non-empty, sha equal
 #   MISMATCH           both non-empty, sha differ              (drift)
 #   BOTH_REJECTED      both empty + positive rc, not end-of-range (parity-faithful)
+#   REFUSAL_MISMATCH   both rejected, but with different messages, in a family
+#                      whose refusals are compared (REFUSAL_COMPARED_FAMILIES)
+#                                                              (drift)
 #   ASYMMETRIC         one empty / rc disagree                 (drift)
 #   CRASH              either side died on a signal (rc < 0)   (drift)
 #   END                both report "unknown config" (range end; stops the family)
 #
 # Per-family statuses, and which of them the gate lets exit zero, are the
 # GATE_PASS / GATE_FAIL maps below; the rule over them is gate_verdict(), unit-
-# tested host-only in test_gate_verdict.py next to this file.
+# tested host-only in test_gate_verdict.py next to this file; the golden
+# routing (golden_file_for and the checks over it) in
+# tests/instances/test_differential_golden_routing.py, which is installed.
 #
 # Build output goes to /tmp (repo tree is slow NFS). No git operations.
 
@@ -58,32 +64,154 @@ from typing import NamedTuple
 HERE = Path(__file__).resolve().parent
 ROCKE = HERE.parents[2]  # rocKE root (differential -> instances -> tests -> rocKE)
 CKC = ROCKE  # engine build root (cmake -S <ROCKE> produces librocke_core.a)
-PYROOT = ROCKE / "python"  # holds rocke
-LIB_ROOT = (
-    ROCKE.parent / "library"
-)  # kernels.*, builders.*, dispatch.* top-level packages
+
+
+def _python_and_library_roots(root: Path) -> tuple[Path, Path]:
+    """Where the rocke package and the library packages (kernels.*, builders.*,
+    dispatch.*) live, for a source checkout or an installed test tree.
+
+    Source: ``<root>/python/rocke`` and ``<root>/../library``. Installed (the
+    CMake test install, where this directory ships for the Python-only golden
+    check): the rocke package sits beside ``tests/`` (provider layout) or in
+    ``<prefix>/lib/pythonX.Y/site-packages`` (standalone layout), and the
+    library under ``tests/library``.
+    """
+    if (root / "python" / "rocke").is_dir():
+        return root / "python", root.parent / "library"
+    library = root / "tests" / "library"
+    if (root / "rocke").is_dir():
+        return root, library
+    pyver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    for lib in ("lib", "lib64"):
+        site_packages = root.parent / lib / pyver / "site-packages"
+        if (site_packages / "rocke").is_dir():
+            return site_packages, library
+    return root, library  # rocke must then come from PYTHONPATH
+
+
+PYROOT, LIB_ROOT = _python_and_library_roots(ROCKE)
 PARITY = ROCKE / "tests" / "instances" / "parity"
-LIB_PARITY = ROCKE.parent / "library" / "tests" / "parity"
+# The stdio setup every native emitter's main runs first (binary stdout, so the
+# text's LF line ends reach the hash on every OS); a library emitter includes it
+# from PARITY too.
+PARITY_STDIO_HEADER = PARITY / "parity_stdio.h"
+LIB_PARITY = LIB_ROOT / "tests" / "parity"
 INCLUDE = ROCKE / "cpp" / "include"
+# Library-owned C++ mirrors (library/cpp): a library family's emitter compiles
+# against these headers plus the library archive, linked ahead of
+# librocke_core.a. Platform-only copies of this tree have neither.
+LIB_CPP = LIB_ROOT / "cpp"
+LIB_INCLUDE = LIB_CPP / "include"
+LIBRARY_ARCHIVE_NAME = "librocke_library.a"
+# Set by main() from --library-archive; None when no library archive was built.
+LIBRARY_ARCHIVE: Path | None = None
 TMP = Path(tempfile.gettempdir()) / "rocke_diff"
 TMP.mkdir(parents=True, exist_ok=True)
-TOOLS = ROCKE / "tools"
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
+# A script launch gets HERE from Python automatically; import-by-path does not.
+# Bootstrap these homes explicitly so this module has the same imports in focused
+# pytest and in isolated xdist workers as it does at its command-line entry point.
+# The rocke package (PYROOT) serves golden_store's golden_file import.
+for module_root in (HERE, PYROOT):
+    if module_root.is_dir() and str(module_root) not in sys.path:
+        sys.path.insert(0, str(module_root))
 
-from _hostcaps import available_cpus  # noqa: E402 -- tools path bootstrap above
+from python_batch_worker import canonical_digest  # noqa: E402 -- HERE bootstrap above
+from golden_store import (  # noqa: E402 -- HERE bootstrap above
+    IR_CANONICAL,
+    LL,
+    GoldenStore,
+    compare,
+)
+from rocke.core.golden_file import rerecord_hint
+from rocke.tests.ci_shard import (
+    ACTIVATION_FLAG,
+    Shard,
+    ShardKeyListing,
+    add_shard_argument,
+    header_line,
+    list_keys_path,
+    shard_from_arguments,
+)
+from rocke.tests.host_cpus import available_cpus
+from rocke.tests.staged_payload import point_locators_at_staged_payload
+
+# The differential golden's name in the golden index, printed in its re-record
+# command (which re-records both golden files, every mode and flavor).
+GOLDEN_NAME = "differential"
 
 # L5 golden anchor: committed per-(mode,family,config) reference shas. This is
 # the absolute regression anchor -- any future change that alters an emitted
 # .ll / canonical-ir for a blessed config fails --check-golden.
 GOLDEN_DIR = HERE / "golden"
 GOLDEN_FILE = GOLDEN_DIR / "llvm_gfx_all.json"
+# Families discovered under library/tests/parity are blessed into a library-
+# owned golden beside their emitters, so a library codegen change re-blesses a
+# library file only. Each family is anchored in exactly one of the two files.
+LIB_GOLDEN_DIR = LIB_PARITY / "golden"
+LIB_GOLDEN_FILE = LIB_GOLDEN_DIR / "llvm_gfx_all.json"
+
+
+def golden_file_for(src_dir: Path) -> Path:
+    """The golden file that anchors families discovered in ``src_dir``."""
+    return LIB_GOLDEN_FILE if Path(src_dir) == LIB_PARITY else GOLDEN_FILE
+
+
 PYTHON_BATCH_WORKER = HERE / "python_batch_worker.py"
 
 
-def golden_key(mode, canonical):
-    """Stable key under which a run's shas are stored in the golden file."""
-    return "ir_canonical" if (mode == "ir" and canonical) else mode
+def golden_kind(mode, canonical):
+    """The golden section a run records or checks: LLVM IR or canonical IR."""
+    if mode == "ll":
+        return LL
+    if mode == "ir" and canonical:
+        return IR_CANONICAL
+    raise SystemExit(
+        f"--record-golden / --check-golden need --mode ll or --mode ir --canonical "
+        f"(got --mode {mode}{' --canonical' if canonical else ''})"
+    )
+
+
+# How an emitter process is told which LLVM flavor to write IR for.
+FLAVOR_ENV = "ROCKE_LLVM_FLAVOR"
+
+
+def _llvm_flavors() -> tuple[str, ...]:
+    if str(PY_REF_ROOT) not in sys.path:
+        sys.path.insert(0, str(PY_REF_ROOT))
+    from rocke.core.lower_llvm import LLVM_FLAVORS
+
+    return tuple(LLVM_FLAVORS)
+
+
+def selected_llvm_flavor(requested: str) -> str:
+    """The LLVM flavor a run emits for.
+
+    `requested` (``--flavor``) wins; otherwise ROCKE_LLVM_FLAVOR, otherwise the
+    flavor rocke resolves for this host. The run hands it to every emitter it
+    starts (``emitter_env``), so each one writes IR for the flavor the golden
+    records or checks; this process's environment is left as it is.
+    """
+    flavors = _llvm_flavors()
+    flavor = (requested or os.environ.get(FLAVOR_ENV, "")).strip().lower()
+    if not flavor:
+        from rocke.core.lower_llvm import _resolve_llvm_flavor
+
+        flavor = _resolve_llvm_flavor()
+    if flavor not in flavors:
+        raise SystemExit(
+            f"unknown LLVM flavor {flavor!r}, expected one of {list(flavors)}"
+        )
+    return flavor
+
+
+def emitter_env(flavor: str | None) -> dict[str, str]:
+    """The environment an emitter process starts with: this process's, with
+    ``flavor`` as its LLVM flavor. ``None`` leaves the emitter to resolve its
+    own, as a plain parity run without ``--flavor`` does."""
+    env = dict(os.environ)
+    if flavor is not None:
+        env[FLAVOR_ENV] = flavor
+    return env
 
 
 def collect_ref_shas(results):
@@ -100,7 +228,8 @@ def collect_ref_shas(results):
 
 
 MAX_CFG = 256  # default cap on config enumeration per family
-FAMILY_MAX_CFG = {"gfx1250_lowering": 512}
+# conv_direct_grouped's fp32 / tf32 configs start at index 201 and run past 256.
+FAMILY_MAX_CFG = {"gfx1250_lowering": 512, "conv_direct_grouped": 512}
 TIMEOUT = 120  # seconds per emitter invocation
 
 
@@ -109,26 +238,10 @@ def config_limit(family: str) -> int:
     return FAMILY_MAX_CFG.get(family, MAX_CFG)
 
 
-_CANON = None
-
-
-def _canon(text):
-    """Canonicalize ck.dsl.ir/v1 text (stable SSA ids, loc stripped) for
-    semantic diff. Lazily imports the Python reference canonicalizer; used on
-    BOTH the C and Python emitted IR so a byte mismatch that is only incidental
-    SSA-id renumbering shows up as CANON_EQUAL, while real structural drift
-    (differing attrs / op order) shows up as STRUCT_DRIFT."""
-    global _CANON
-    if _CANON is None:
-        if str(PYROOT) not in sys.path:
-            sys.path.insert(0, str(PYROOT))
-        from rocke.core.ir_serialize import canonicalize, parse
-
-        _CANON = (canonicalize, parse)
-    canonicalize, parse = _CANON
-    # canonicalize takes a KernelDef -> parse the emitted text first. A parse
-    # failure here means the text is not valid/round-trippable ck.dsl.ir/v1.
-    return canonicalize(parse(text))
+def _reference_python_on_path() -> None:
+    """Make the reference rocke importable in this process (canonical hashing)."""
+    if str(PY_REF_ROOT) not in sys.path:
+        sys.path.insert(0, str(PY_REF_ROOT))
 
 
 def sh(b: bytes) -> str:
@@ -173,15 +286,17 @@ def archive_build_id(archive: Path) -> str:
         return f"<unavailable: {e}>"
 
 
-def find_families():
+def find_families(python_only=False):
+    """Every parity family: a `<name>_emit.c` / `<name>_emit.py` pair. A
+    Python-only run needs just the Python emitter (an installed test tree
+    ships no C sources)."""
     fams = []
     for src_dir in (PARITY, LIB_PARITY):
         if not src_dir.exists():
             continue
-        for c in sorted(src_dir.glob("*_emit.c")):
-            name = c.name[: -len("_emit.c")]
-            py = src_dir / f"{name}_emit.py"
-            if py.exists():
+        for py in sorted(src_dir.glob("*_emit.py")):
+            name = py.name[: -len("_emit.py")]
+            if python_only or (src_dir / f"{name}_emit.c").exists():
                 fams.append((name, src_dir))
     return fams
 
@@ -190,32 +305,62 @@ _BUILD_INPUT_DIGESTS: dict[Path, str] = {}
 _BUILD_INPUT_DIGESTS_LOCK = threading.Lock()
 
 
-def _shared_build_input_digest(archive: Path) -> str:
+def _library_link_inputs(src_dir: Path) -> tuple[list[str], list[str]]:
+    """Extra ``-I`` flags and archives for an emitter in ``src_dir``.
+
+    Only library emitters see the library headers and archive; platform
+    emitters keep compiling against the platform engine alone, which is what
+    keeps platform free of any library dependency.
+    """
+    if Path(src_dir) != LIB_PARITY:
+        return [], []
+    includes = ["-I", str(LIB_INCLUDE)] if LIB_INCLUDE.is_dir() else []
+    archives = [str(LIBRARY_ARCHIVE)] if LIBRARY_ARCHIVE is not None else []
+    return includes, archives
+
+
+def library_sources_present() -> bool:
+    """True when library/cpp carries C++ that a library emitter may link."""
+    return any((LIB_CPP / "instances").rglob("*.cpp"))
+
+
+def _shared_build_input_digest(archive: Path, extra_archives=()) -> str:
     """Hash immutable shared build inputs once per differential process."""
     archive = archive.resolve()
+    extra = tuple(Path(a).resolve() for a in extra_archives)
+    key = (archive, extra)
     with _BUILD_INPUT_DIGESTS_LOCK:
-        cached = _BUILD_INPUT_DIGESTS.get(archive)
+        cached = _BUILD_INPUT_DIGESTS.get(key)
         if cached is not None:
             return cached
         digest = hashlib.sha256()
-        digest.update(archive.read_bytes())
-        for header in sorted(INCLUDE.rglob("*")):
-            if header.is_file():
-                digest.update(header.relative_to(INCLUDE).as_posix().encode("utf-8"))
-                digest.update(header.read_bytes())
+        for linked in (archive, *extra):
+            digest.update(linked.read_bytes())
+        include_roots = [INCLUDE]
+        if extra and LIB_INCLUDE.is_dir():
+            include_roots.append(LIB_INCLUDE)
+        for root in include_roots:
+            for header in sorted(root.rglob("*")):
+                if header.is_file():
+                    digest.update(root.name.encode("utf-8"))
+                    digest.update(header.relative_to(root).as_posix().encode("utf-8"))
+                    digest.update(header.read_bytes())
+        digest.update(PARITY_STDIO_HEADER.read_bytes())
         compiler = shutil.which("c++")
         if compiler:
             compiler_path = Path(compiler)
             digest.update(str(compiler_path.resolve()).encode("utf-8"))
             digest.update(compiler_path.read_bytes())
         result = digest.hexdigest()
-        _BUILD_INPUT_DIGESTS[archive] = result
+        _BUILD_INPUT_DIGESTS[key] = result
         return result
 
 
-def _native_emitter_fingerprint(source: Path, archive: Path, command: list[str]) -> str:
+def _native_emitter_fingerprint(
+    source: Path, archive: Path, command: list[str], extra_archives=()
+) -> str:
     digest = hashlib.sha256()
-    digest.update(_shared_build_input_digest(archive).encode("ascii"))
+    digest.update(_shared_build_input_digest(archive, extra_archives).encode("ascii"))
     digest.update(source.read_bytes())
     digest.update(json.dumps(command, separators=(",", ":")).encode("utf-8"))
     return digest.hexdigest()
@@ -231,6 +376,7 @@ def compile_c(name, archive, src_dir=None):
     cache_dir = archive.parent / "rocke_diff_emitters"
     cache_dir.mkdir(parents=True, exist_ok=True)
     output_stem = cache_dir / f"{name}_emit_c"
+    lib_includes, lib_archives = _library_link_inputs(src_dir)
     # The engine archive is C++20; emitters are compiled as C++20 against it.
     # A content fingerprint safely reuses the executable across invocations;
     # all public headers are included conservatively because each emitter's
@@ -240,14 +386,20 @@ def compile_c(name, archive, src_dir=None):
         "-std=c++20",
         "-I",
         str(INCLUDE),
+        "-I",
+        str(PARITY_STDIO_HEADER.parent),
+        *lib_includes,
         str(src),
+        # Library archive first: its objects reference rocke_core symbols, and
+        # a static link resolves left to right.
+        *lib_archives,
         str(archive),
         "-lm",
         *(["-ldl", "-pthread"] if sys.platform == "linux" else []),
         "-o",
         str(output_stem),
     ]
-    fingerprint = _native_emitter_fingerprint(src, archive, cmd)
+    fingerprint = _native_emitter_fingerprint(src, archive, cmd, lib_archives)
     out = cache_dir / f"{name}_emit_c_{fingerprint[:16]}"
     if out.is_file():
         return out, ""
@@ -300,11 +452,8 @@ def _emission(
     canonical_sha = None
     canonical_error = None
     if canonical and output:
-        try:
-            text = output.decode("utf-8", "replace")
-            canonical_sha = sh(_canon(text).encode("utf-8"))
-        except Exception as exc:  # noqa: BLE001 -- recorded in the verdict
-            canonical_error = f"{type(exc).__name__}: {exc}"
+        _reference_python_on_path()
+        canonical_sha, canonical_error = canonical_digest(output)
     return Emission(
         returncode,
         bool(output),
@@ -329,15 +478,19 @@ def _run_native_configs(
     indices: Iterable[int],
     mode: str = "ll",
     canonical: bool = False,
+    flavor: str | None = None,
 ) -> BatchResult:
     """Stream native configs through short-lived, pipe-backed emitters."""
     emissions = []
+    env = emitter_env(flavor)
     for index in indices:
         args = [str(binpath), str(index)]
         if mode != "ll":
             args.append(mode)
         try:
-            process = subprocess.run(args, capture_output=True, timeout=TIMEOUT)
+            process = subprocess.run(
+                args, capture_output=True, timeout=TIMEOUT, env=env
+            )
             emission = _emission(
                 process.returncode,
                 process.stdout,
@@ -348,7 +501,7 @@ def _run_native_configs(
             emission = Emission(124, False, None, f"TIMEOUT in native config {index}")
         emissions.append(emission)
         if (
-            _is_end_emission(emission)
+            is_end_emission(emission)
             or emission.returncode < 0
             or emission.returncode == 124
         ):
@@ -364,8 +517,11 @@ PY_REF_ROOT = PYROOT
 SHIM_DIR = None
 
 
-def _python_emitter_env(src_dir: Path) -> dict[str, str]:
-    env = dict(os.environ)
+def python_emitter_env(src_dir: Path, flavor: str | None = None) -> dict[str, str]:
+    """The environment a Python emitter in ``src_dir`` runs in: ``emitter_env``
+    for ``flavor``, plus the reference rocke package, the library and the
+    parity directories on ``PYTHONPATH``, and no debug-location capture."""
+    env = emitter_env(flavor)
     # The C emitters build their IR natively and so have no Python authoring
     # stack to record; letting location capture through here would give the
     # reference side debug metadata the other side cannot have, and report drift
@@ -373,6 +529,12 @@ def _python_emitter_env(src_dir: Path) -> dict[str, str]:
     # compared where the comparison is meaningful -- one kernel, both lowerers --
     # by tests/core/test_debug_info.py under ROCKE_BACKEND=both.
     env.pop("ROCKE_DEBUG_LOC", None)  # ir.LOC_CAPTURE_ENV
+    # A library emitter locates the platform parity driver through
+    # ROCKE_PLATFORM_PARITY_DIR when it is set. This runner has no conftest to
+    # set it, so it points the locators at ROCKE's tests/ the way the conftests
+    # do; that names PARITY, the driver's home in a checkout and in an installed
+    # test tree alike.
+    point_locators_at_staged_payload(ROCKE / "tests", env)
     roots = [str(PY_REF_ROOT), str(LIB_ROOT), str(src_dir), str(PARITY)]
     if SHIM_DIR:
         roots.insert(0, str(SHIM_DIR))
@@ -388,15 +550,24 @@ def _run_python_batch(
     mode: str = "ll",
     src_dir: Path | None = None,
     canonical: bool = False,
+    digest_in_worker: bool = False,
+    flavor: str | None = None,
 ) -> BatchResult:
-    """Emit one family's configurations with a deadline for each invocation."""
+    """Emit one family's configurations with a deadline for each invocation.
+
+    With `canonical`, the canonical hash is computed here from the worker's
+    output files, or, with `digest_in_worker`, by the worker itself (in
+    parallel across families; nothing is written to disk). `flavor` is the
+    LLVM flavor the emitter writes IR for (``emitter_env``)."""
     if src_dir is None:
         src_dir = PARITY
     indices = list(indices)
     with tempfile.TemporaryDirectory(prefix="rocke-python-batch-") as directory:
         output_dir = Path(directory)
         args = [sys.executable, str(PYTHON_BATCH_WORKER)]
-        if canonical:
+        if canonical and digest_in_worker:
+            args += ["--canonical"]
+        elif canonical:
             args += ["--output-dir", str(output_dir)]
         args += [
             str(src_dir / f"{name}_emit.py"),
@@ -411,7 +582,7 @@ def _run_python_batch(
                 stdout=subprocess.PIPE,
                 stderr=errors,
                 text=True,
-                env=_python_emitter_env(src_dir),
+                env=python_emitter_env(src_dir, flavor),
             )
             assert process.stdout is not None
             records: queue.Queue[str | None] = queue.Queue()
@@ -450,7 +621,7 @@ def _run_python_batch(
                             raise ValueError(
                                 "batch worker returned different config index"
                             )
-                        if canonical:
+                        if canonical and not digest_in_worker:
                             output = (output_dir / f"{record['idx']}.out").read_bytes()
                             emission = _emission(
                                 record["returncode"],
@@ -463,12 +634,7 @@ def _run_python_batch(
                                     "batch worker output hash changed in transit"
                                 )
                         else:
-                            emission = Emission(
-                                record["returncode"],
-                                record["has_output"],
-                                record["sha256"],
-                                record["stderr"],
-                            )
+                            emission = emission_from_record(record, canonical=canonical)
                     except (
                         KeyError,
                         OSError,
@@ -482,7 +648,7 @@ def _run_python_batch(
                             emissions, f"invalid batch worker response: {exc}"
                         )
                     emissions.append(emission)
-                    if _is_end_emission(emission):
+                    if is_end_emission(emission):
                         break
 
                 try:
@@ -510,12 +676,86 @@ def _run_python_batch(
                 reader.join(timeout=1)
 
 
-def mode_unsupported(err: str) -> bool:
-    e = err.lower()
-    return "usage" in e or "unknown mode" in e or "too many arg" in e
+# How an emitter that does not implement a mode rejects it: the same way it
+# rejects any bad argv -- exit status 2, no output, and its own one-line
+# message as the last line on stderr. Only that line is read. A failing config
+# exits 1 with a traceback whose source lines and file paths can contain any
+# text (a traceback can print an emitter's `usage="usage: ..."` argument), so
+# searching the whole stderr would let one rejected config drop its family.
+_MODE_REJECTION_PREFIXES = ("unknown mode", "usage:")
 
 
-def _is_end_emission(emission: Emission) -> bool:
+def last_error_line(emission: Emission) -> str:
+    """The last non-blank line `emission` wrote to stderr, stripped, or "".
+
+    For a failing config that is the exception line of its traceback; for an
+    emitter rejecting its argv, its one-line message."""
+    lines = [line.strip() for line in emission.error.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+# The native emitters report a builder refusal on stderr behind this prefix; a
+# Python emitter's refusal is its exception line, ``<Type>Error: <message>``.
+NATIVE_REFUSAL_PREFIX = "builder error: "
+
+# The families whose BOTH_REJECTED configs must also carry the same refusal
+# message in both engines. A family joins once its native emitter reports every
+# refusal as ``builder error: <message>`` (the others print a bare "build
+# failed:" or a status code today, so their refusals cannot be compared yet).
+REFUSAL_COMPARED_FAMILIES = frozenset(
+    {
+        "buffer_atomic_fadd",
+        "buffer_load_vN",
+        "buffer_store_vN",
+        "coalesced_loader_async",
+        "img2col",
+        "tensor_view_buffer",
+    }
+)
+
+
+def native_refusal_message(emission: Emission) -> str | None:
+    """The message of a native builder refusal, or None when the native
+    emitter failed some other way."""
+    line = last_error_line(emission)
+    if not line.startswith(NATIVE_REFUSAL_PREFIX):
+        return None
+    return line.removeprefix(NATIVE_REFUSAL_PREFIX)
+
+
+def python_refusal_message(emission: Emission) -> str | None:
+    """The message of a Python refusal (its exception line), or None when the
+    Python emitter failed some other way."""
+    exception_type, _, message = last_error_line(emission).partition(": ")
+    if not message or not exception_type.endswith("Error"):
+        return None
+    return message
+
+
+def mode_unsupported(emission: Emission) -> bool:
+    """True when `emission` is the emitter refusing the mode itself."""
+    if emission.returncode != 2 or emission.has_output:
+        return False
+    return last_error_line(emission).lower().startswith(_MODE_REJECTION_PREFIXES)
+
+
+def emission_from_record(record: dict, *, canonical: bool = False) -> Emission:
+    """The emission one ``python_batch_worker.py`` record reports; with
+    ``canonical``, also the canonical hash the worker computed (``--canonical``),
+    which the record must carry."""
+    return Emission(
+        record["returncode"],
+        record["has_output"],
+        record["sha256"],
+        record["stderr"],
+        record["canonical_sha"] if canonical else None,
+        record["canonical_error"] if canonical else None,
+    )
+
+
+def is_end_emission(emission: Emission) -> bool:
+    """True when `emission` is the emitter reporting that its config list has
+    ended (the index is past the last config), not a config failing."""
     return (
         emission.returncode != 0
         and not emission.has_output
@@ -524,15 +764,17 @@ def _is_end_emission(emission: Emission) -> bool:
 
 
 def classify_emissions(
-    c_emission: Emission, p_emission: Emission
+    c_emission: Emission, p_emission: Emission, compare_refusals: bool = False
 ) -> tuple[str, tuple[str | None, str | None] | None]:
-    """Classify two reduced results without retaining their raw IR."""
+    """Classify two reduced results without retaining their raw IR. With
+    ``compare_refusals``, a config both engines reject is REFUSAL_MISMATCH
+    unless both report the same refusal message."""
     # A timed-out emitter is a harness failure, never a clean spec rejection.
     # Fail the family immediately rather than paying the timeout again for every
     # remaining config and making the gate look hung.
     if c_emission.returncode == 124 or p_emission.returncode == 124:
         return "TIMEOUT", None
-    if _is_end_emission(c_emission) and _is_end_emission(p_emission):
+    if is_end_emission(c_emission) and is_end_emission(p_emission):
         return "END", None
     if c_emission.returncode < 0 or p_emission.returncode < 0:
         return "CRASH", None
@@ -548,9 +790,16 @@ def classify_emissions(
         if c_emission.returncode == 0 and p_emission.returncode == 0:
             return "IDENTICAL", None
         if c_emission.returncode > 0 and p_emission.returncode > 0:
+            if compare_refusals and not _same_refusal(c_emission, p_emission):
+                return "REFUSAL_MISMATCH", None
             return "BOTH_REJECTED", None
         return "ASYMMETRIC", None
     return "ASYMMETRIC", (c_emission.output_sha, p_emission.output_sha)
+
+
+def _same_refusal(c_emission: Emission, p_emission: Emission) -> bool:
+    native = native_refusal_message(c_emission)
+    return native is not None and native == python_refusal_message(p_emission)
 
 
 # Per-config verdicts that force the family to DRIFT: the engines disagreed, or
@@ -560,12 +809,15 @@ def classify_emissions(
 DRIFT_VERDICTS = (
     "MISMATCH",
     "ASYMMETRIC",
+    "REFUSAL_MISMATCH",
     "STRUCT_DRIFT",
     "CANON_ERROR",
     "CRASH",
     "TIMEOUT",
 )
 TERMINAL_VERDICTS = ("CRASH", "TIMEOUT")
+# Verdicts whose config record keeps both engines' stderr as evidence.
+_ERROR_RECORDING_VERDICTS = (*TERMINAL_VERDICTS, "REFUSAL_MISMATCH")
 
 
 class FamilyStatus(NamedTuple):
@@ -614,9 +866,9 @@ def _config_record(
         "c_rc": c_emission.returncode,
         "p_rc": p_emission.returncode,
     }
-    if verdict in TERMINAL_VERDICTS and c_emission.error:
+    if verdict in _ERROR_RECORDING_VERDICTS and c_emission.error:
         record["c_error"] = c_emission.error
-    if verdict in TERMINAL_VERDICTS and p_emission.error:
+    if verdict in _ERROR_RECORDING_VERDICTS and p_emission.error:
         record["p_error"] = p_emission.error
     return record
 
@@ -629,20 +881,20 @@ def _batch_complete(emissions: list[Emission], mode: str, limit: int = MAX_CFG) 
     if len(emissions) == limit:
         return True
     return (
-        _is_end_emission(tail)
+        is_end_emission(tail)
         or tail.returncode < 0
         or tail.returncode == 124
-        or (mode != "ll" and mode_unsupported(tail.error))
+        or (mode != "ll" and mode_unsupported(tail))
     )
 
 
-def _run_family_hashed(name, binpath, mode, canonical, src_dir):
+def _run_family_hashed(name, binpath, mode, canonical, src_dir, flavor=None):
     """Run both emitters once when comparison needs hashes, not raw text."""
     limit = config_limit(name)
     emitter_workers = min(2, available_cpus())
     with ThreadPoolExecutor(max_workers=emitter_workers) as emitters:
         c_future = emitters.submit(
-            _run_native_configs, binpath, range(limit), mode, canonical
+            _run_native_configs, binpath, range(limit), mode, canonical, flavor=flavor
         )
         p_future = emitters.submit(
             _run_python_batch,
@@ -651,6 +903,7 @@ def _run_family_hashed(name, binpath, mode, canonical, src_dir):
             mode,
             src_dir=src_dir,
             canonical=canonical,
+            flavor=flavor,
         )
         c_batch = c_future.result()
         p_batch = p_future.result()
@@ -687,29 +940,31 @@ def _run_family_hashed(name, binpath, mode, canonical, src_dir):
     range_drift = None
     for idx, (c_emission, p_emission) in enumerate(zip(c_emissions, p_emissions)):
         if mode != "ll" and (
-            mode_unsupported(c_emission.error) or mode_unsupported(p_emission.error)
+            mode_unsupported(c_emission) or mode_unsupported(p_emission)
         ):
             return configs, range_drift, True, None
-        c_end = _is_end_emission(c_emission)
-        p_end = _is_end_emission(p_emission)
+        c_end = is_end_emission(c_emission)
+        p_end = is_end_emission(p_emission)
         if c_end and p_end:
             break
         if c_end or p_end:
             range_drift = {"idx": idx, "c_end": c_end, "p_end": p_end}
             break
-        verdict, shas = classify_emissions(c_emission, p_emission)
-        if canonical and verdict == "MISMATCH":
-            if c_emission.canonical_error or p_emission.canonical_error:
-                verdict = "CANON_ERROR"
-            elif c_emission.canonical_sha == p_emission.canonical_sha:
+        verdict, shas = classify_emissions(
+            c_emission, p_emission, name in REFUSAL_COMPARED_FAMILIES
+        )
+        if canonical and _canonical_form_missing(c_emission, p_emission):
+            # Equal bytes do not excuse it: there is no canonical hash to
+            # compare, record or check.
+            verdict = "CANON_ERROR"
+        elif canonical and verdict == "MISMATCH":
+            if c_emission.canonical_sha == p_emission.canonical_sha:
                 verdict = "CANON_EQUAL"
             else:
                 verdict = "STRUCT_DRIFT"
-        ref_sha = (
-            p_emission.canonical_sha or p_emission.output_sha
-            if canonical
-            else p_emission.output_sha
-        )
+        # Without a canonical form there is no canonical hash to record or
+        # check; the config then reads as missing, never as its raw bytes.
+        ref_sha = p_emission.canonical_sha if canonical else p_emission.output_sha
         configs.append(
             _config_record(
                 idx,
@@ -725,7 +980,12 @@ def _run_family_hashed(name, binpath, mode, canonical, src_dir):
     return configs, range_drift, False, None
 
 
-def run_family(name, archive, mode, canonical=False, src_dir=None):
+def _canonical_form_missing(*emissions: Emission) -> bool:
+    """True when any of ``emissions`` has output and no canonical form."""
+    return any(e.has_output and e.canonical_error for e in emissions)
+
+
+def run_family(name, archive, mode, canonical=False, src_dir=None, flavor=None):
     if src_dir is None:
         src_dir = PARITY
     binpath, cerr = compile_c(name, archive, src_dir=src_dir)
@@ -737,7 +997,7 @@ def run_family(name, archive, mode, canonical=False, src_dir=None):
             "configs": [],
         }
     configs, range_drift, unsupported, batch_error = _run_family_hashed(
-        name, binpath, mode, canonical, src_dir
+        name, binpath, mode, canonical, src_dir, flavor
     )
     if batch_error:
         return {
@@ -779,11 +1039,13 @@ GATE_PASS = {
     "GREEN": "every sampled config agreed -- identical bytes, or both engines "
     "rejected the spec",
     "CANON_ONLY": "differs only in incidental SSA-id numbering",
-    # ll mode -- the gating mode -- never yields this; only the non-gating
-    # ir/verify modes can, where an emitter that predates the mode arg is a
-    # known coverage gap rather than a parity failure.
-    "MODE_UNSUPPORTED": "emitter does not accept this mode yet",
+    # ll mode never yields this; only the ir/verify modes can, for a family
+    # whose emitter refuses the mode because its output has no such form. It
+    # passes, compared nothing, and is listed by uncompared_families().
+    "MODE_UNSUPPORTED": "the emitter refuses this mode, so nothing was compared",
 }
+# The gate-passing statuses that compared no bytes.
+GATE_PASS_UNCOMPARED = ("MODE_UNSUPPORTED",)
 GATE_FAIL = {
     "DRIFT": "configs diverge between the engines",
     "RANGE_DRIFT": "the engines disagree about how many configs exist",
@@ -852,6 +1114,29 @@ def gate_verdict(results):
     return (1 if failures else 0), failures
 
 
+class UncomparedFamily(NamedTuple):
+    """One family the gate passes although it compared nothing, and why."""
+
+    family: str
+    status: str
+    reason: str
+
+
+def uncompared_families(results) -> list[UncomparedFamily]:
+    """The families that passed without comparing anything.
+
+    The gate lets them pass, so the summary prints them in their own block,
+    where a reader cannot mistake them for compared families.
+    """
+    return [
+        UncomparedFamily(
+            r.get("family", "<unnamed>"), r["status"], GATE_PASS[r["status"]]
+        )
+        for r in results
+        if r.get("status") in GATE_PASS_UNCOMPARED
+    ]
+
+
 def _print_family_result(result: dict) -> None:
     """Print one completed family without affecting dashboard ordering."""
     tag = result["status"]
@@ -875,14 +1160,86 @@ def _print_family_result(result: dict) -> None:
                         print(f"          {side}: {config[side]}", flush=True)
 
 
-def _default_family_workers(family_count: int, _mode: str) -> int:
-    """Size the outer pool from the child processes active per family."""
-    children_per_family = 2
+# Child processes one pooled task keeps busy: a parity comparison runs the
+# native and the Python emitter side by side, a golden run only the Python one.
+PARITY_CHILDREN_PER_TASK = 2
+GOLDEN_CHILDREN_PER_TASK = 1
+
+
+def _default_family_workers(task_count: int, children_per_task: int) -> int:
+    """Size the outer pool from the child processes each task keeps busy."""
     return min(
-        family_count,
-        max(1, available_cpus() // children_per_family),
+        task_count,
+        max(1, available_cpus() // children_per_task),
         8,
     )
+
+
+def python_reference_shas(name, mode, canonical, src_dir, flavor=None):
+    """One family's Python reference hashes, {config index: sha}, without the
+    C++ engine: what a golden records, for LLVM flavor ``flavor``. Returns
+    (shas, error); a family whose emitter does not accept the mode yields
+    ({}, None). With ``canonical``, an output without a canonical form is an
+    error: no hash stands in for it."""
+    limit = config_limit(name)
+    batch = _run_python_batch(
+        name,
+        range(limit),
+        mode,
+        src_dir=src_dir,
+        canonical=canonical,
+        digest_in_worker=True,
+        flavor=flavor,
+    )
+    if batch.error:
+        return {}, f"Python batch failed: {batch.error}"
+    emissions = batch.emissions
+    if not _batch_complete(emissions, mode, limit):
+        detail = f": {emissions[-1].error}" if emissions and emissions[-1].error else ""
+        return {}, f"Python returned {len(emissions)} records{detail}"
+    shas = {}
+    for idx, emission in enumerate(emissions):
+        if mode != "ll" and mode_unsupported(emission):
+            return {}, None
+        if is_end_emission(emission):
+            break
+        if emission.returncode < 0 or emission.returncode == 124:
+            return shas, f"config {idx}: {emission.error or 'crashed'}"
+        if not emission.has_output:
+            continue
+        if canonical and emission.canonical_error:
+            return shas, f"config {idx}: no canonical form: {emission.canonical_error}"
+        shas[str(idx)] = emission.canonical_sha if canonical else emission.output_sha
+    return shas, None
+
+
+def python_reference_families(families, flavors, mode, canonical, family_workers):
+    """`python_reference_shas` for every (family, flavor) pair, in one pool:
+    no flavor waits for another flavor's slowest family. Returns
+    {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
+    ``flavors``."""
+    results = {flavor: ({}, []) for flavor in flavors}
+    if not families:
+        return results
+    with ThreadPoolExecutor(max_workers=family_workers) as pool:
+        futures = {
+            pool.submit(
+                python_reference_shas, name, mode, canonical, src_dir, flavor
+            ): (name, flavor)
+            for name, src_dir in families
+            for flavor in flavors
+        }
+        for future in as_completed(futures):
+            name, flavor = futures[future]
+            shas, errors = results[flavor]
+            family_shas, error = future.result()
+            if error:
+                errors.append((name, error))
+            if family_shas:
+                shas[name] = family_shas
+    for _shas, errors in results.values():
+        errors.sort()
+    return results
 
 
 def _run_families(
@@ -891,6 +1248,7 @@ def _run_families(
     mode: str,
     canonical: bool = False,
     family_workers: int | None = None,
+    flavor: str | None = None,
 ) -> list[dict]:
     """Run independent families concurrently and return discovery order.
 
@@ -902,7 +1260,9 @@ def _run_families(
         return []
     if family_workers is None:
         # Cap concurrency to avoid excessive captured-IR memory.
-        family_workers = _default_family_workers(len(families), mode)
+        family_workers = _default_family_workers(
+            len(families), PARITY_CHILDREN_PER_TASK
+        )
     ordered: dict[int, dict] = {}
     with ThreadPoolExecutor(max_workers=family_workers) as pool:
         futures = {
@@ -913,6 +1273,7 @@ def _run_families(
                 mode,
                 canonical=canonical,
                 src_dir=src_dir,
+                flavor=flavor,
             ): index
             for index, (name, src_dir) in enumerate(families)
         }
@@ -935,6 +1296,12 @@ def main():
     ap.add_argument(
         "--archive",
         default=str(Path(tempfile.gettempdir()) / "rocke_verify" / "librocke_core.a"),
+    )
+    ap.add_argument(
+        "--library-archive",
+        default="",
+        help="the library-owned C++ mirrors (librocke_library.a from library/cpp); "
+        f"default: {LIBRARY_ARCHIVE_NAME} beside --archive, when it exists",
     )
     ap.add_argument(
         "--only", default="", help="comma-separated family substrings to include"
@@ -961,7 +1328,10 @@ def main():
         "--jobs",
         type=int,
         default=0,
-        help="families to compare concurrently (default: min(8, available CPUs))",
+        help="emitter tasks to run concurrently: families for a parity run, "
+        "(family, flavor) pairs for --python-only (default: at most 8, and "
+        "no more than the available CPUs hold at one or two emitter processes "
+        "per task)",
     )
     ap.add_argument(
         "--record-golden",
@@ -979,7 +1349,45 @@ def main():
         "anchor check only -- its exit code answers 'does output match the "
         "blessed shas', not the parity question the default run gates on.",
     )
+    ap.add_argument(
+        "--flavor",
+        default="",
+        help="LLVM flavor to emit for and to record / check under "
+        f"({', '.join(_llvm_flavors())}); default ROCKE_LLVM_FLAVOR, else the host's "
+        "flavor. "
+        "--python-only --mode ll takes a comma-separated list, or 'all' for "
+        "every flavor rocke qualifies, and emits for all of them in one pool",
+    )
+    ap.add_argument(
+        "--golden-file",
+        default=str(GOLDEN_FILE),
+        help="golden file to record into / check against (default: the committed one)",
+    )
+    ap.add_argument(
+        "--python-only",
+        action="store_true",
+        help="with --record-golden / --check-golden: run only the Python "
+        "reference emitters (no C++ engine, no archive). The golden records "
+        "Python reference hashes, and the flavor is a lowering argument, so "
+        "any host can record or check every flavor this way.",
+    )
+    add_shard_argument(
+        ap,
+        help="with --python-only --check-golden: check only the families of this "
+        "CI shard, from ROCKE_TEST_SHARD or else GTEST_SHARD_INDEX and "
+        "GTEST_TOTAL_SHARDS (rocke.tests.ci_shard); without either, every family",
+        list_help="write the cases the CI shards split, keyed by family, to this path "
+        "instead of checking them",
+    )
     args = ap.parse_args()
+    if args.record_golden and args.check_golden:
+        ap.error("--record-golden and --check-golden are exclusive")
+    if args.python_only and not (args.record_golden or args.check_golden):
+        ap.error("--python-only only runs the golden record / check")
+    if args.shard_from_gtest_env and not (args.python_only and args.check_golden):
+        ap.error(f"{ACTIVATION_FLAG} needs --python-only --check-golden")
+    shard = shard_from_arguments(ap, args)
+    listing = list_keys_path(args)
 
     global PY_REF_ROOT, SHIM_DIR
     if args.pyroot:
@@ -988,13 +1396,16 @@ def main():
     if args.shim:
         SHIM_DIR = Path(args.shim)
 
-    archive = Path(args.archive)
-    if not archive.exists():
-        sys.exit(
-            f"archive not found: {archive}  (build: cmake -S {CKC} -B /tmp/rocke_verify && cmake --build /tmp/rocke_verify -j)"
-        )
+    golden = args.record_golden or args.check_golden
+    kind = golden_kind(args.mode, args.canonical) if golden else None
+    if args.flavor == "all":
+        flavors = list(_llvm_flavors())
+    else:
+        flavors = [f for f in args.flavor.split(",") if f.strip()] or [""]
+    if len(flavors) > 1 and not (args.python_only and kind == LL):
+        ap.error("several --flavor values need --python-only --mode ll")
 
-    fams = find_families()
+    fams = find_families(python_only=args.python_only)
     if args.only:
         subs = [s for s in args.only.split(",") if s]
         fams = [(n, d) for n, d in fams if any(s in n for s in subs)]
@@ -1003,21 +1414,107 @@ def main():
         kept = [(n, d) for n, d in fams if n not in excluded]
         if fams and not kept:
             # The caller compares these families in another lane.
+            if listing is not None:
+                ShardKeyListing({}).write(listing)
+                return 0
             print(
                 f"[diff] every selected family is excluded ({args.exclude}); nothing to do"
             )
             return 0
         fams = kept
+    # A filtered run records or checks only the families it ran.
+    scope = [name for name, _ in fams] if (args.only or args.exclude) else None
 
-    jobs = args.jobs or _default_family_workers(len(fams), args.mode)
-    print(f"mode={args.mode}  families={len(fams)}  jobs={jobs}  archive={archive}")
+    if args.python_only:
+        if not fams:
+            # Checking nothing would print GOLDEN OK; recording nothing would
+            # empty the section. A typo in --only must not do either.
+            print(f"\nNO_FAMILIES: {GATE_FAIL['NO_FAMILIES']}")
+            return 1
+        if listing is not None:
+            _shard_key_listing(args, kind, flavors, fams).write(listing)
+            return 0
+        run_fams = fams
+        if args.shard_from_gtest_env:
+            print(header_line(shard))
+        if shard is not None:
+            print(shard.split_line(name for name, _ in fams))
+            run_fams = [(name, d) for name, d in fams if shard.owns(name)]
+        status = 0
+        selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
+        jobs = args.jobs or _default_family_workers(
+            len(run_fams) * len(selected), GOLDEN_CHILDREN_PER_TASK
+        )
+        references = python_reference_families(
+            run_fams, selected, args.mode, args.canonical, jobs
+        )
+        for flavor in selected:
+            print(
+                f"mode={args.mode}  flavor={flavor}  families={len(run_fams)}  "
+                f"jobs={jobs}  python-only"
+            )
+            cur, errors = references[flavor]
+            if errors:
+                print("\n=== PYTHON REFERENCE FAILURES ===")
+                for family, error in errors:
+                    print(f"  {family}: {error}")
+                print(
+                    f"\nnothing recorded or checked for {flavor}: a family did not finish"
+                )
+                status = 1
+                continue
+            status |= _golden_step(args, kind, flavor, cur, scope, [], fams, shard)
+        return status
+
+    # A golden is per flavor, so its runs always pin one; a plain parity run
+    # leaves each emitter to resolve its own unless --flavor is given.
+    flavor = selected_llvm_flavor(flavors[0]) if (golden or args.flavor) else None
+
+    archive = Path(args.archive)
+    if not archive.exists():
+        sys.exit(
+            f"archive not found: {archive}  (build: cmake -S {CKC} -B /tmp/rocke_verify && cmake --build /tmp/rocke_verify -j)"
+        )
+
+    global LIBRARY_ARCHIVE
+    library_archive = (
+        Path(args.library_archive)
+        if args.library_archive
+        else archive.parent / LIBRARY_ARCHIVE_NAME
+    )
+    if library_archive.exists():
+        LIBRARY_ARCHIVE = library_archive.resolve()
+    elif args.library_archive:
+        sys.exit(f"library archive not found: {library_archive}")
+
+    # A library emitter linked without the library archive fails to link, which
+    # would read as COMPILE_FAIL on every family instead of naming the cause.
+    if (
+        LIBRARY_ARCHIVE is None
+        and library_sources_present()
+        and any(d == LIB_PARITY for _, d in fams)
+    ):
+        sys.exit(
+            f"library/cpp carries C++ mirrors but no {LIBRARY_ARCHIVE_NAME} was "
+            f"found beside {archive}; build the rocke_library_core target too "
+            "(tools/check_byte_identity.py does), or pass --library-archive"
+        )
+
+    jobs = args.jobs or _default_family_workers(len(fams), PARITY_CHILDREN_PER_TASK)
+    print(
+        f"mode={args.mode}  flavor={flavor or 'host'}  families={len(fams)}  "
+        f"jobs={jobs}  archive={archive}"
+    )
     print(f"engine build-id: {archive_build_id(archive)}")
+    if LIBRARY_ARCHIVE is not None:
+        print(f"library archive: {LIBRARY_ARCHIVE}")
     results = _run_families(
         fams,
         archive,
         args.mode,
         canonical=args.canonical,
         family_workers=jobs,
+        flavor=flavor,
     )
 
     Path(args.json).write_text(json.dumps(results, indent=2))
@@ -1029,27 +1526,160 @@ def main():
     for k in sorted(by):
         print(f"  {k:16s} {by[k]}")
     exit_code, failures = gate_verdict(results)
+    uncompared = uncompared_families(results)
+    if uncompared:
+        print("\n=== NOT COMPARED (passes; no bytes compared) ===")
+        for family, status, reason in uncompared:
+            print(f"  {status:16s} {family}: {reason}")
     if failures:
         print("\n=== GATE FAILURES ===")
         for family, status, reason in failures:
             print(f"  {status:16s} {family}: {reason}")
     print(f"\ndashboard: {args.json}")
 
-    # ---- L5 golden anchor -------------------------------------------------
-    if args.record_golden or args.check_golden:
-        key = golden_key(args.mode, args.canonical)
-        cur = collect_ref_shas(results)
-        GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
-        store = {}
-        if GOLDEN_FILE.exists():
-            store = json.loads(GOLDEN_FILE.read_text())
+    if golden:
+        uncanonical = _canon_error_configs(results)
+        if args.record_golden and uncanonical:
+            # The python-only record refuses these too: a config without a
+            # canonical form has no hash to bless.
+            print(
+                "\nnothing recorded: output with no canonical form: "
+                + ", ".join(uncanonical)
+            )
+            return 1
+        return _golden_step(
+            args, kind, flavor, collect_ref_shas(results), scope, failures, fams
+        )
+    return exit_code
 
+
+def _canon_error_configs(results) -> list[str]:
+    """``family[idx]`` of every CANON_ERROR config in a dashboard."""
+    return [
+        f"{r['family']}[{c['idx']}]"
+        for r in results
+        for c in r.get("configs", [])
+        if c.get("verdict") == "CANON_ERROR"
+    ]
+
+
+def _explicit_golden_file(args) -> bool:
+    """--golden-file names one file for every family, overriding the routing."""
+    return Path(args.golden_file).resolve() != GOLDEN_FILE.resolve()
+
+
+def _golden_files(args, fams) -> dict[Path, set[str]]:
+    """Each golden file this run records into or checks, with the families it
+    anchors. A family is anchored beside its emitters (platform or library);
+    an explicit --golden-file takes every family."""
+    if _explicit_golden_file(args):
+        return {Path(args.golden_file): {name for name, _ in fams}}
+    files: dict[Path, set[str]] = {}
+    for name, src_dir in fams:
+        files.setdefault(golden_file_for(src_dir), set()).add(name)
+    return files
+
+
+def _misrouted_families(kind, flavor, fams) -> list[str]:
+    """Run families blessed in a golden file other than the one anchoring them.
+
+    Checked against the wrong file, a family's configs read as new, which
+    fails the check without naming the cause; its blessings in the other file
+    name the misrouting instead."""
+    sections = {
+        path: GoldenStore.load(path).section(kind, flavor)
+        for path in (GOLDEN_FILE, LIB_GOLDEN_FILE)
+    }
+    found = []
+    for name, src_dir in fams:
+        home = golden_file_for(src_dir)
+        found.extend(
+            f"{name} (anchored in {home}, blessed in {path})"
+            for path, section in sections.items()
+            if path != home and name in section
+        )
+    return sorted(found)
+
+
+def _golden_step(args, kind, flavor, cur, scope, failures, fams, shard=None):
+    """Record `cur` into the golden, or check it against the golden, one
+    golden file at a time. `fams` are the families the run selected; with a
+    `shard`, `cur` holds only the families that shard owns, and only those are
+    checked."""
+    files = _golden_files(args, fams)
+    if args.check_golden and len(files) > 1:
+        sections = {
+            path: GoldenStore.load(path).section(kind, flavor) for path in files
+        }
+        twice = sorted(set.intersection(*(set(s) for s in sections.values())))
+        if twice:
+            print("\nGOLDEN CONFLICT: blessed in two golden files: " + ", ".join(twice))
+            return 1
+    if args.check_golden and not _explicit_golden_file(args):
+        owned = [f for f in fams if shard is None or shard.owns(f[0])]
+        misrouted = _misrouted_families(kind, flavor, owned)
+        if misrouted:
+            print("\nGOLDEN MISROUTED: blessed outside their golden file:")
+            for line in misrouted:
+                print(f"  {line}")
+            return 1
+    status = 0
+    for golden_file, names in files.items():
+        file_scope = None if scope is None else [f for f in scope if f in names]
+        file_cur = {f: v for f, v in cur.items() if f in names}
+        store = GoldenStore.load(golden_file)
+        if args.check_golden and args.exclude and not args.only:
+            # Leave only the explicitly excluded families to the other lane.
+            # A vanished, previously blessed emitter is missing, not excluded.
+            excluded = set(args.exclude.split(","))
+            file_scope = sorted((store.families() | set(file_cur)) - excluded)
+        if shard is not None:
+            file_scope = _shard_scope(shard, store, file_cur, file_scope)
+        if file_scope == []:
+            if shard is not None:
+                print(f"\nno family of {golden_file} falls in this shard")
+            continue
+        status |= _golden_step_file(
+            args, kind, flavor, golden_file, store, file_cur, file_scope, failures
+        )
+    return status
+
+
+def _shard_key_listing(args, kind, flavors, fams) -> ShardKeyListing:
+    """The cases a sharded golden check splits, keyed by family as the shards
+    split them: each blessed config of each selected family at each flavor the
+    run checks. A family with no blessed config is one case."""
+    key_of_case = {}
+    files = _golden_files(args, fams)
+    for flavor in dict.fromkeys(selected_llvm_flavor(f) for f in flavors):
+        for golden_file, names in files.items():
+            section = GoldenStore.load(golden_file).section(kind, flavor)
+            for family in sorted(names):
+                configs = section.get(family) or {"": ""}
+                for config in configs:
+                    key_of_case[f"{family}/{flavor}/{config}"] = family
+    return ShardKeyListing(key_of_case)
+
+
+def _shard_scope(
+    shard: Shard, store: GoldenStore, cur: dict, scope: list[str] | None
+) -> list[str]:
+    """The families of `store` a sharded check compares: those `shard` owns
+    among `scope`, or, with no `scope`, among every family the file names or
+    the run produced. The shards of one run thus split exactly what an
+    unsharded check compares."""
+    if scope is None:
+        scope = store.families() | set(cur)
+    return sorted(family for family in scope if shard.owns(family))
+
+
+def _golden_step_file(args, kind, flavor, golden_file, store, cur, scope, failures):
+    """Record `cur` into `golden_file` (loaded as `store`), or check it
+    against that file."""
+    where = f"{kind}[{flavor}]" if kind == LL else kind
     if args.record_golden:
         # The golden records the PYTHON reference sha per config, which is the
         # source of truth regardless of whether the C engine currently agrees.
-        # A C-vs-Python DRIFT family is reported as a caveat (e.g. the known
-        # pre-existing gfx950_attention_tiled_2d_fastkv_regp ir drift) but does
-        # not invalidate the reference shas being blessed.
         if failures:
             print(
                 "\nNOTE: recording golden from a run the gate would fail: "
@@ -1059,57 +1689,62 @@ def main():
                 "nothing blesses FEWER configs than a clean run would, and the "
                 "missing ones return later as NEW (unblessed), not as MISSING."
             )
-        store[key] = cur
+        removed = store.record(kind, flavor, cur, families=scope)
+        store.save(golden_file)
         nblessed = sum(len(v) for v in cur.values())
-        GOLDEN_FILE.write_text(json.dumps(store, indent=2, sort_keys=True) + "\n")
-        print(
-            f"\nrecorded golden[{key}]: {len(cur)} families, {nblessed} configs "
-            f"-> {GOLDEN_FILE}"
+        what = (
+            f"{len(scope)} selected families" if scope is not None else "all families"
         )
+        print(
+            f"\nrecorded golden {where} ({what}): {len(cur)} families, {nblessed} "
+            f"configs -> {golden_file}"
+        )
+        if removed:
+            print(
+                f"REMOVED from the golden {where} (no hashes in this run): "
+                + ", ".join(removed)
+            )
         return 0
 
-    if args.check_golden:
-        ref = store.get(key)
-        if not ref:
-            print(
-                f"\nNO GOLDEN for key '{key}'. Bless first: "
-                f"run_diff.py --mode {args.mode}"
-                f"{' --canonical' if args.canonical else ''} --record-golden"
-            )
-            return 1
-        mism, missing, extra = [], [], []
-        for fam, cfgs in ref.items():
-            cur_fam = cur.get(fam, {})
-            for idx, sha in cfgs.items():
-                got = cur_fam.get(idx)
-                if got is None:
-                    missing.append((fam, idx))
-                elif got != sha:
-                    mism.append((fam, idx))
-        for fam, cfgs in cur.items():
-            for idx in cfgs:
-                if idx not in ref.get(fam, {}):
-                    extra.append((fam, idx))
-        print(f"\n=== GOLDEN CHECK (key={key}) ===")
-        print(f"  blessed configs : {sum(len(v) for v in ref.values())}")
-        print(f"  UNBLESSED CHANGE: {len(mism)}")
-        print(f"  MISSING (gone)  : {len(missing)}")
-        print(f"  NEW (unblessed) : {len(extra)}")
-        for fam, idx in (mism + missing)[:30]:
-            print(f"    {fam}[{idx}]")
-        if mism or missing:
-            print(
-                "\nGOLDEN MISMATCH: emitted output changed vs the committed "
-                "anchor. If this change is expected & reviewed, re-bless with "
-                "--record-golden; otherwise you introduced a regression."
-            )
-            return 1
-        if extra:
-            print("\nNew configs not in golden (informational; re-bless to add).")
-        print("GOLDEN OK")
-        return 0
-
-    return exit_code
+    blessed = store.section(kind, flavor)
+    if not blessed:
+        print(
+            f"\nNO GOLDEN for {where} in {golden_file}.\n" + rerecord_hint(GOLDEN_NAME)
+        )
+        return 1
+    stale = store.stale_fingerprints(scope)
+    if stale:
+        print(
+            f"\nGOLDEN FINGERPRINT STALE ({golden_file}): {', '.join(stale)}\n"
+            "  their hashes changed without a re-record (a hand edit or a merge).\n"
+            + rerecord_hint(GOLDEN_NAME, stale)
+        )
+        return 1
+    result = compare(blessed, cur, families=scope)
+    print(f"\n=== GOLDEN CHECK ({where}, {golden_file}) ===")
+    print(f"  blessed configs : {result.blessed}")
+    print(f"  UNBLESSED CHANGE: {len(result.changed)}")
+    print(f"  MISSING (gone)  : {len(result.missing)}")
+    print(f"  NEW (unblessed) : {len(result.new)}")
+    for fam, idx in (result.changed + result.missing + result.new)[:30]:
+        print(f"    {fam}[{idx}]")
+    if result.changed or result.missing:
+        drifting = {family for family, _ in result.changed + result.missing}
+        print(
+            "\nGOLDEN MISMATCH: emitted output changed vs the committed anchor; "
+            "unless the change is intended, it is a regression.\n"
+            + rerecord_hint(GOLDEN_NAME, drifting)
+        )
+    if result.new:
+        print(
+            "\nGOLDEN UNBLESSED: configs with output and no blessed hash are not "
+            "checked; bless them.\n"
+            + rerecord_hint(GOLDEN_NAME, {family for family, _ in result.new})
+        )
+    if not result.ok:
+        return 1
+    print("GOLDEN OK")
+    return 0
 
 
 if __name__ == "__main__":

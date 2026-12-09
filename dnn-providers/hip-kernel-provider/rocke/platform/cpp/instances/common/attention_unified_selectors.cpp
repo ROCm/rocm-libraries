@@ -154,10 +154,8 @@ static bool enable_combo_2d(const rocke_unified_attn_problem_t* p)
         /* bf16 admits the whole combo cohort; every other dtype is rejected. */
         return false;
     }
-    if(p->use_alibi || p->use_qq_bias || p->softcap > 0)
-    {
-        return false;
-    }
+    /* ALiBi, QQ bias and softcap ride the combo: the transposed softmax body
+       applies them per score. */
     if(p->head_size != 64 || p->block_size != 32)
     {
         return false;
@@ -192,23 +190,24 @@ static bool enable_single_batch_combo(const rocke_unified_attn_problem_t* p)
     {
         return false;
     }
-    if(p->use_fp8)
+    /* ALiBi and QQ bias are admitted: the transposed softmax body applies them
+       per score. */
+    if(p->softcap > 0)
     {
         return false;
     }
-    if(p->use_alibi || p->use_qq_bias)
+    /* FP8 K/V rides the combo through the sync-dequant loader (K/V land in LDS
+       at the working dtype), with no sliding window and no sinks. */
+    if(p->use_fp8 && (p->sliding_window > 0 || p->use_sinks))
     {
         return false;
     }
-    if(p->softcap > 0 || p->use_sinks)
+    /* Sliding window and sinks ride the combo at D64 and D128 only. */
+    if((p->sliding_window > 0 || p->use_sinks) && p->head_size != 64 && p->head_size != 128)
     {
         return false;
     }
-    if(p->sliding_window > 0)
-    {
-        return false;
-    }
-    if(p->head_size != 64 && p->head_size != 128)
+    if(p->head_size != 64 && p->head_size != 128 && p->head_size != 192)
     {
         return false;
     }
@@ -252,7 +251,9 @@ static bool enable_softmax_mfma_interleave(const rocke_unified_attn_problem_t* p
     {
         return false;
     }
-    return p->head_size == 128 && !p->use_fp8 && enable_single_batch_combo(p);
+    /* d192 takes the d128 interleave + nw=4 geometry. */
+    return (p->head_size == 128 || p->head_size == 192) && !p->use_fp8
+           && enable_single_batch_combo(p);
 }
 
 /* Python: _enable_i64_kv_addr(problem). Switch to i64 addressing when the paged
@@ -270,6 +271,43 @@ static bool enable_i64_kv_addr(const rocke_unified_attn_problem_t* p)
                             * (uint64_t)p->head_size * (uint64_t)elem_bytes;
     uint64_t cache_bytes = (uint64_t)p->num_kv_blocks * block_stride;
     return cache_bytes > 0x7FFF0000ULL; /* Python _I32_KV_BUFFER_BYTES */
+}
+
+/* Python: _fp8_qk_loader_fits(problem, tile_size=, num_warps=). The async fp8 K
+ * loader (raw.ptr.buffer.load.lds) moves 4, 12 or 16 bytes per lane per call
+ * (8 is rejected by the hardware), so one of those payloads across the CTA's
+ * lanes must evenly tile the T * HD bytes of a K tile. */
+static bool fp8_qk_loader_fits(int head_size, int tile_size, int num_warps)
+{
+    static const int bytes_per_lane[] = {16, 12, 4};
+    const int tile_bytes = tile_size * head_size;
+    const int threads = num_warps * 64;
+    for(int bpl : bytes_per_lane)
+    {
+        const int payload = threads * bpl;
+        if(tile_bytes >= payload && tile_bytes % payload == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Python: _enable_fp8_mfma_qk(problem, tile_size=, num_warps=). The fp8 K-in-LDS
+ * path wins on decode and short prefill (short KV loop or a sliding window); the
+ * 32x32 combo reads K from LDS at the working dtype, so it never takes it.
+ * tile_size / num_warps are the selector outputs the caller already holds. */
+static bool enable_fp8_mfma_qk(const rocke_unified_attn_problem_t* p, int tile_size, int num_warps)
+{
+    if(!p->use_fp8 || enable_combo_2d(p) || p->max_seqlen_q > 256)
+    {
+        return false;
+    }
+    if(!fp8_qk_loader_fits(p->head_size, tile_size, num_warps))
+    {
+        return false;
+    }
+    return p->sliding_window > 0 || p->max_seqlen_k <= 16 * tile_size;
 }
 
 /* Python: _d256_gfx950_cohort(problem). */
@@ -290,9 +328,11 @@ static bool d256_gfx950_fast(const rocke_unified_attn_problem_t* p)
 static bool d256_gfx942_fast(const rocke_unified_attn_problem_t* p)
 {
     /* Excludes caches > 2 GiB (need i64 path, fall back to default builder). */
-    return arch_is("gfx942") && p->head_size == 256 && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8
-           && p->sliding_window == 0 && p->softcap == 0 && !p->use_sinks && !p->use_alibi
-           && !p->use_qq_bias && p->max_seqlen_q > 1 && (p->block_size == 16 || p->block_size == 32)
+    /* d192 rides the same lean 4-warp body as d256. */
+    return arch_is("gfx942") && (p->head_size == 192 || p->head_size == 256)
+           && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8 && p->sliding_window == 0
+           && p->softcap == 0 && !p->use_sinks && !p->use_alibi && !p->use_qq_bias
+           && p->max_seqlen_q > 1 && (p->block_size == 16 || p->block_size == 32)
            && !enable_i64_kv_addr(p);
 }
 
@@ -325,10 +365,8 @@ static bool enable_transposed_qk_32x32(const rocke_unified_attn_problem_t* p)
     {
         return false;
     }
-    if(p->use_alibi || p->use_qq_bias)
-    {
-        return false;
-    }
+    /* Only softcap and sinks are gated here: the transposed softmax body applies
+       ALiBi and QQ bias per score. */
     if(p->softcap > 0 || p->use_sinks)
     {
         return false;
@@ -361,6 +399,11 @@ static bool enable_early_v_schedule(const rocke_unified_attn_problem_t* p)
     {
         return false;
     }
+    /* The FP8 sync-dequant loader has no async V issue to move earlier. */
+    if(p->use_fp8)
+    {
+        return false;
+    }
     return p->head_size == 64 && p->max_seqlen_q >= 2048;
 }
 
@@ -376,11 +419,17 @@ static bool enable_v_double_buffer(const rocke_unified_attn_problem_t* p)
     {
         return false;
     }
+    /* The FP8 sync-dequant loader has no in-flight V DMA to prefetch. */
+    if(p->use_fp8)
+    {
+        return false;
+    }
     if(enable_early_v_schedule(p))
     {
         return false;
     }
-    if(p->head_size == 128)
+    /* d128 (and d192, which follows it): vdbuf is a net drag -> OFF. */
+    if(p->head_size != 64)
     {
         return false;
     }
@@ -394,6 +443,12 @@ static bool enable_v_double_buffer(const rocke_unified_attn_problem_t* p)
 static bool enable_transposed_subflags(const rocke_unified_attn_problem_t* p)
 {
     if(p->sliding_window > 0)
+    {
+        return false;
+    }
+    /* The VALU sub-flags (mask-limit among them) do not support softcap, ALiBi or
+       QQ bias; the spec validator enforces this. */
+    if(p->softcap > 0 || p->use_alibi || p->use_qq_bias)
     {
         return false;
     }
@@ -516,6 +571,11 @@ static int select_2d_tile_size(const rocke_unified_attn_problem_t* p)
     {
         return p->block_size;
     }
+    /* Single-batch d128 sliding-window combo: T=64. */
+    if(enable_single_batch_combo(p) && p->sliding_window > 0 && p->head_size == 128)
+    {
+        return 64;
+    }
     /* Single-batch d128/d64 prefill full-combo cohort: d128 -> 2*BS, d64 -> 128. */
     if(enable_single_batch_combo(p))
     {
@@ -529,6 +589,11 @@ static int select_2d_tile_size(const rocke_unified_attn_problem_t* p)
             }
 
             return 128;
+        }
+        /* FP8 K/V d128 and d192: T=64 (measured on gfx950). */
+        if(p->use_fp8 || p->head_size == 192)
+        {
+            return 64;
         }
         /* d128 occupancy lever: K-single-buffer (see enable_d128_small_tile). */
         if(enable_d128_small_tile(p))
@@ -994,7 +1059,9 @@ rocke_attention_tiled_2d_spec_t
     s.use_transposed_half_local_pv = enable_transposed_qk_32x32(p);
 
     /* Transposed sub-flags: mirrors Python scalar_state / skip_legacy_qreg / mask_opts */
-    bool scalar_state = combo || subflags;
+    /* Sinks on the transposed 32x32 path seed the running max per lane row, which
+     * only the scalar-state layout maps correctly, so sinks always take it. */
+    bool scalar_state = combo || subflags || (p->use_sinks && enable_transposed_qk_32x32(p));
     bool skip_legacy_qreg = combo || subflags;
     bool bias_active = (p->softcap > 0) || p->use_alibi || p->use_qq_bias;
     bool mask_opts = (combo_no_sw && !bias_active) || subflags;
@@ -1034,12 +1101,7 @@ rocke_attention_tiled_2d_spec_t
         s.use_k_single_buffer = enable_d128_small_tile(p) && (block_m_ks <= t_eff_ks);
     }
 
-    /* fp8_mfma_qk: mirrors Python _enable_fp8_mfma_qk; requires _fp8_qk_loader_fits
-     * which is not yet ported here. The field stays at its spec_default() value (false)
-     * when use_fp8 is false; for fp8 problems the parity harness excludes this field
-     * from the comparison until the predicate is fully ported.
-     * NOTE: this is the only field not fully implemented; all non-fp8 problems in the
-     * problem matrix will have correct selector parity. */
+    s.use_fp8_mfma_qk = enable_fp8_mfma_qk(p, s.tile_size, s.num_warps);
     return s;
 }
 
@@ -1306,6 +1368,7 @@ bool rocke_unified_attn_segm_descriptors(rocke_ir_builder_t* b,
 bool rocke_unified_attn_physical_block_and_token(rocke_ir_builder_t* b,
                                                  const rocke_unified_attn_problem_t* p,
                                                  rocke_value_t* block_tables,
+                                                 rocke_value_t* bt_stride,
                                                  rocke_value_t* seq_idx,
                                                  rocke_value_t* kpos,
                                                  rocke_value_t** out_physical,
@@ -1313,19 +1376,17 @@ bool rocke_unified_attn_physical_block_and_token(rocke_ir_builder_t* b,
 {
     rocke_value_t* block_idx = NULL;
     rocke_value_t* token_in_block = NULL;
-    int max_blocks;
     rocke_value_t* physical;
 
     if(!rocke_unified_attn_magic_div_mod(b, kpos, p->block_size, &block_idx, &token_in_block))
     {
         return false;
     }
-    max_blocks = (p->max_seqlen_k + p->block_size - 1) / p->block_size;
-    physical = rocke_b_global_load_i32(
-        b,
-        block_tables,
-        rocke_b_add(b, rocke_b_mul(b, seq_idx, rocke_b_const_i32(b, max_blocks)), block_idx),
-        0 /* align default */);
+    physical
+        = rocke_b_global_load_i32(b,
+                                  block_tables,
+                                  rocke_b_add(b, rocke_b_mul(b, seq_idx, bt_stride), block_idx),
+                                  0 /* align default */);
 
     if(out_physical != NULL)
     {
@@ -1344,6 +1405,7 @@ rocke_value_t* rocke_unified_attn_emit_qk_score(rocke_ir_builder_t* b,
                                                 rocke_value_t* query,
                                                 rocke_value_t* key,
                                                 rocke_value_t* block_tables,
+                                                rocke_value_t* bt_stride,
                                                 rocke_value_t* seq_idx,
                                                 rocke_value_t* q_tok,
                                                 rocke_value_t* q_head,
@@ -1365,7 +1427,7 @@ rocke_value_t* rocke_unified_attn_emit_qk_score(rocke_ir_builder_t* b,
     int d;
 
     if(!rocke_unified_attn_physical_block_and_token(
-           b, p, block_tables, seq_idx, kpos, &physical, &token_in_block))
+           b, p, block_tables, bt_stride, seq_idx, kpos, &physical, &token_in_block))
     {
         return NULL;
     }
@@ -1400,12 +1462,11 @@ rocke_value_t* rocke_unified_attn_emit_qk_score(rocke_ir_builder_t* b,
         int i;
         for(i = 0; i < VEC; ++i)
         {
-            score
-                = rocke_b_fadd(b,
-                               score,
-                               rocke_b_fmul(b,
-                                            rocke_b_cast_to_f32(b, rocke_b_vec_extract(b, qv, i)),
-                                            rocke_b_cast_to_f32(b, rocke_b_vec_extract(b, kv, i))));
+            /* C leaves argument evaluation order unspecified: emit the q extract
+             * before the k extract, as Python does. */
+            rocke_value_t* qf = rocke_b_cast_to_f32(b, rocke_b_vec_extract(b, qv, i));
+            rocke_value_t* kf = rocke_b_cast_to_f32(b, rocke_b_vec_extract(b, kv, i));
+            score = rocke_b_fadd(b, score, rocke_b_fmul(b, qf, kf));
         }
     }
     /* Tail scalar fold for head_size not a multiple of VEC (empty for the
@@ -1444,6 +1505,7 @@ rocke_value_t* rocke_unified_attn_emit_v_load(rocke_ir_builder_t* b,
                                               const rocke_type_t* dtype,
                                               rocke_value_t* value,
                                               rocke_value_t* block_tables,
+                                              rocke_value_t* bt_stride,
                                               rocke_value_t* seq_idx,
                                               rocke_value_t* kv_head,
                                               rocke_value_t* kpos,
@@ -1455,7 +1517,7 @@ rocke_value_t* rocke_unified_attn_emit_v_load(rocke_ir_builder_t* b,
     rocke_value_t* v_off;
 
     if(!rocke_unified_attn_physical_block_and_token(
-           b, p, block_tables, seq_idx, kpos, &physical, &token_in_block))
+           b, p, block_tables, bt_stride, seq_idx, kpos, &physical, &token_in_block))
     {
         return NULL;
     }

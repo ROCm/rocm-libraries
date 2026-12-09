@@ -37,6 +37,8 @@ subtrees:
         title: Migrate a cuDNN project to hipDNN
       - file: how-to/pass-by-value-tensors.rst
         title: Use pass-by-value tensors
+      - file: how-to/capture-hipgraph.rst
+        title: Capture hipDNN graphs in a hipGraph
       - file: how-to/inject-hipdnn-pytorch.rst
         title: Inject hipDNN into PyTorch models
   - file: how-to/how-to-plugin.rst
@@ -74,6 +76,8 @@ subtrees:
             title: Utilities
           - file: reference/frontend-api/frontend-types.rst
             title: Types
+          - file: reference/frontend-api/frontend-tensor-attributes.rst
+            title: Tensor attributes
           - file: reference/frontend-api/frontend-handle.rst
             title: Handle
           - file: reference/frontend-api/frontend-logging.rst

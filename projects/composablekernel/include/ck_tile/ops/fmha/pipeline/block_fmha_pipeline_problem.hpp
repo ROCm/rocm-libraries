@@ -6,6 +6,7 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_kvcache_layout_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_rotary_embedding.hpp"
+#include "ck_tile/ops/fmha/pipeline/tile_fmha_traits.hpp"
 
 namespace ck_tile {
 
@@ -123,6 +124,10 @@ struct BlockFmhaPipelineProblem
     static constexpr auto QScaleEnum        = Traits::QScaleEnum;
     static constexpr index_t kBlockPerCu    = Traits::kBlockPerCu;
     static constexpr bool kHasSink          = Traits::kHasSink;
+    static constexpr bool kStoreMaxLogits   = Traits::kStoreMaxLogits;
+
+    // Only TileFmhaMergeHeadsTraits sets it; other traits leave it false.
+    static constexpr bool kMergeNumHeadGroupsSeqLenQ = kTraitsMergeNumHeadGroupsSeqLenQ<Traits>;
 };
 
 template <typename QDataType_,
@@ -296,6 +301,22 @@ struct BlockFmhaFwdSplitKVPipelineProblem
     static constexpr bool kMergeNumHeadGroupsSeqLenQ = Traits::kMergeNumHeadGroupsSeqLenQ;
     static constexpr index_t kBlockPerCu             = Traits::kBlockPerCu;
     static constexpr bool kHasSink                   = Traits::kHasSink;
+    static constexpr bool kPageShorterThanTile       = Traits::kPageShorterThanTile;
+    static constexpr auto QScaleEnum                 = Traits::QScaleEnum;
+    // Q is read as QInputDataType and quantized per row to QDataType in the pipeline
+    static constexpr bool kDynamicQ       = QScaleEnum == BlockAttentionQuantScaleEnum::DYNAMIC_Q;
+    using QInputDataType                  = std::conditional_t<kDynamicQ, bf16_t, QDataType>;
+    static constexpr auto kKVMemoryLayout = Traits::kKVMemoryLayout;
+    // the vectorized paged KV (sglang's 5D shuffle), read by the decode pagedkv pipeline
+    // (detail::is_kv_vectorized_layout_v)
+    static constexpr bool kIsVectorizedLayout =
+        kKVMemoryLayout == BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT;
+
+    // qr_tdm LDS-arena knobs read by the shared qr_tdm policy. The split-kv
+    // qr_tdm asserts kUseDoubleKVLdsBuffer is false. kProgressiveDsLoadK only
+    // matters behind it, but the policy names it, so it must exist.
+    static constexpr bool kUseDoubleKVLdsBuffer = false;
+    static constexpr bool kProgressiveDsLoadK   = false;
 };
 
 // extract tile size attributes to remove dependency on traits

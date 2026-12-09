@@ -3,8 +3,9 @@
 """Correctness tests for implicit-GEMM backward-weight convolution (wgrad).
 
 Runs a small sweep of conv shapes and pipeline/epilogue/split-K combinations,
-verifies each weight-gradient output against a float32 reference
-(``torch.nn.grad.conv2d_weight``), and asserts no failures.
+verifies each weight-gradient output against a float64 reference of the stored
+inputs (``builders.common.conv_reference.conv_wgrad_reference``), and asserts
+no failures.
 
 This suite specifically exercises the **free-axis vectorised load** added for
 wgrad: dY (NHWK) and X (NHWC) are loaded along their stride-1 free axis (K for
@@ -20,7 +21,9 @@ Coverage:
   - Split-K: 1 (direct store) and >1 (atomic accumulation)
   - Shapes: regular 3x3, pointwise 1x1, strided, C=24 (mult-8 not-16 edge),
     asymmetric HW, small channel
-  - Dtypes: fp16, bf16
+  - Dtypes: fp16, bf16; tf32 compute over fp32 storage (``TestConvWgradTf32``:
+    default/cshuffle, split-K atomic, two-stage, stream-K, grouped and 3-D,
+    against the float64 reference)
 
 The vector-load path is enabled for every sync MMA family (MFMA and WMMA); only
 the async-DMA path is excluded. The sweep runs on MFMA (gfx942/gfx950) and, for
@@ -30,53 +33,77 @@ per-wave-size, so one arch being green says nothing about the other.
 WMMA wgrad accepts only ``epilogue='default'``, so the K-outer sweeps ask for the
 one their arch supports. A sweep requesting the wrong epilogue skips every
 subTest -- and a test whose subTests all skip still reports *passed*, so
-``_assert_ran`` makes an all-skipped K-outer sweep a hard failure instead.
+the test roots' sweep guard (``rocke.tests.sweep_guard``) makes an all-skipped
+K-outer sweep a hard failure instead.
 
-Requires a ROCm GPU and torch. Run:
-    PYTHONPATH=rocke/platform/python:rocke/library <torch-python> -m pytest \\
+Requires a ROCm GPU. Run:
+    PYTHONPATH=rocke/platform/python:rocke/library python -m pytest \\
         rocke/library/tests/test_conv_wgrad_correctness.py
 """
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
 import os
 import re
 import unittest
 from dataclasses import dataclass
 from typing import List, Tuple
 
+import numpy as np
+from rocke.numeric import storage
+from rocke.numeric.compare import tolerance_excess
+from rocke.numeric.tolerance import sum_of_products_tolerance
 from rocke.runtime.hip_module import get_device_arch
+from rocke.core.arch.target import known_arches
+from rocke.runtime.host_buffers import as_u8_buffer
+from rocke.tests.lanes import arch_skip_reason, skip_needing_arch
+from rocke.tests.sweep_guard import assert_case_ran
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
+from builders.common.conv_reference import (
+    conv_extents,
+    conv_wgrad_reference,
+    tf32_reference_inputs,
+    tf32_reference_tol,
+)
+from kernels.common.conv_implicit_gemm_wgrad import (
+    wgrad_lds_k_outer_available,
+    wgrad_wmma_split_k_available,
+)
+
 GPU_ARCH = get_device_arch(0)
 _IS_MFMA = GPU_ARCH in ("gfx942", "gfx950")  # wave64 / MFMA targets
 
-# Arches with a K-outer transpose-read regime. The lane mapping is per-wave-size
-# (gfx950 wave64 ds_read_b64_tr_b16, gfx1250 wave32 ds_load_tr16_b128), so a
-# green run on one says nothing about the other -- both must be exercised.
-# Configs with no counterpart on the running arch are rejected by
-# is_valid_wgrad_spec and skip through _check's existing reason path.
-_KOUTER_ARCHES = ("gfx950", "gfx1250")
+# Whether the running arch has a K-outer transpose-read regime. The lane mapping
+# is per-wave-size (gfx950 wave64 ds_read_b64_tr_b16, gfx1250 wave32
+# ds_load_tr16_b128), so a green run on one says nothing about the other -- both
+# must be exercised. Elsewhere (gfx942) is_valid_wgrad_spec rejects every K-outer
+# config, so the K-outer tests skip up front instead of skipping every subTest.
+_HAS_KOUTER = wgrad_lds_k_outer_available(GPU_ARCH)
+_NO_KOUTER = f"lds_k_outer needs the LDS transpose read, which {GPU_ARCH} lacks"
+# The arches that have it, whose runners the K-outer tests wait for elsewhere.
+_KOUTER_ARCHES = [arch for arch in known_arches() if wgrad_lds_k_outer_available(arch)]
+# The arches whose 16-bit wgrad split-K runs through the WMMA atomic epilogue.
+_WMMA_SPLIT_K_ARCHES = [
+    arch for arch in known_arches() if wgrad_wmma_split_k_available(arch)
+]
+
 
 # WMMA wgrad accepts only the 'default' epilogue (is_valid_wgrad_spec), so the
 # K-outer sweeps below have to ask for the one their arch supports. Requesting
 # 'cshuffle' on gfx1250 makes every subTest skip -- and a test whose subTests all
 # skip still reports *passed*, which is exactly the false green these tests exist
-# to prevent. _assert_ran() below is the backstop.
+# to prevent. The test roots' sweep guard (rocke.tests.sweep_guard) is the
+# backstop.
 _KOUTER_EPILOGUE = "cshuffle" if _IS_MFMA else "default"
 
 
 def _skip_reason() -> str:
     if not GPU_ARCH:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
-    if not _IS_MFMA and GPU_ARCH not in _KOUTER_ARCHES:
+    if not _IS_MFMA and not _HAS_KOUTER:
         return (
-            f"wgrad numeric sweep needs MFMA (gfx942/gfx950) or a K-outer WMMA "
-            f"arch ({'/'.join(_KOUTER_ARCHES)}); got {GPU_ARCH}"
+            f"wgrad numeric sweep needs MFMA (gfx942/gfx950) or a WMMA arch with "
+            f"the K-outer LDS transpose read; got {GPU_ARCH}"
         )
     return ""
 
@@ -152,45 +179,52 @@ _PIPELINES = ("mem", "compv3", "compv4", "basic")
 _EPILOGUES = ("default", "cshuffle")
 _DTYPES = ("fp16", "bf16")
 
-_TOL = {"fp16": 5e-2, "bf16": 5e-2}
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def _u8(t):
-    import torch  # noqa: F401 -- only called when torch is available
+def _wgrad_inputs(problem, dtype: str, seed: int = 0, low: float = -1.0):
+    """The stored ``(X, dY)`` of ``problem`` (2-D or 3-D) a launch reads:
+    U(low, 1) drawn from ``seed``, X first, as ``dtype`` host data."""
+    p = problem
+    in_spatial, out_spatial, _ = conv_extents(p)
+    rng = np.random.default_rng(seed)
+    x = storage.encode(rng.uniform(low, 1.0, (p.N, *in_spatial, p.C)), dtype)
+    dy = storage.encode(rng.uniform(low, 1.0, (p.N, *out_spatial, p.K)), dtype)
+    return x, dy
 
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
+
+def _wgrad_reference(x, dy, dtype: str, p) -> np.ndarray:
+    """float64 dW (KYXC / KZYXC) of the stored ``dtype`` inputs ``x`` / ``dy``."""
+    return conv_wgrad_reference(storage.decode(x, dtype), storage.decode(dy, dtype), p)
 
 
-def _wgrad_reference_cpu(X_f32, dY_f32, p):
-    """float32 weight-gradient reference computed entirely on the CPU.
-
-    Mirrors ``builders.common.conv_reference.wgrad_reference`` but never touches
-    ``torch.cuda``: rocke's HIP runtime (used by the kernel launcher) and torch's
-    HIP runtime fight over the process HIP context in-process — whichever
-    initialises first wins, and rocke-first (our module-level ``get_device_arch``)
-    leaves ``torch.cuda`` unavailable. Since the rocke launcher is independent of
-    torch, computing the reference on the CPU sidesteps the conflict. 2-D only
-    (all shapes in this file are 2-D).
-    """
-    import torch
-
-    X_t = X_f32.permute(0, 3, 1, 2).contiguous()  # NHWC -> NCHW
-    dY_t = dY_f32.permute(0, 3, 1, 2).contiguous()  # NHWK -> NKHW
-    dW_nchw = torch.nn.grad.conv2d_weight(
-        X_t,
-        weight_size=(p.K, p.C // p.groups, p.Y, p.X),
-        grad_output=dY_t,
-        stride=(p.sH, p.sW),
-        padding=(p.pH, p.pW),
-        dilation=(p.dH, p.dW),
-        groups=p.groups,
+def _wgrad_excess(
+    out, ref, x, dy, dtype: str, p, *, split_k: int, same_sign: bool = False
+) -> float:
+    """How far the worst dW element is from its bound (at most 1.0 passes):
+    the :func:`~rocke.numeric.tolerance.sum_of_products_tolerance` of a
+    ``dtype`` dW, with each element's magnitude (dW of the inputs' absolute
+    values). One launch accumulates in fp32 and rounds once; a split-K launch
+    adds ``split_k`` partials into dW atomically in ``dtype``, each add
+    rounding the running sum. With inputs of random sign those roundings
+    partly cancel and the bound's default room covers them; with
+    ``same_sign`` inputs they add up, and the bound allows one per partial."""
+    magnitude = conv_wgrad_reference(
+        np.abs(storage.decode(x, dtype)), np.abs(storage.decode(dy, dtype)), p
     )
-    return dW_nchw.permute(0, 2, 3, 1).contiguous()  # KCHW -> KHWC (KYXC)
+    if split_k > 1:
+        tolerance = sum_of_products_tolerance(
+            dtype,
+            magnitude,
+            partial_dtype=dtype,
+            partial_roundings=max(2, split_k) if same_sign else 2,
+        )
+    else:
+        tolerance = sum_of_products_tolerance(dtype, magnitude)
+    return tolerance_excess(out, ref, tolerance)
 
 
 def _make_spec(
@@ -322,13 +356,21 @@ def _run_one(
     tile_n: "int | None" = None,
     unroll_k: bool = False,
     prefetch_addr: bool = False,
+    register_prefetch: bool = False,
+    prefetch_global_regs: bool = False,
+    vector_size_c: "int | None" = None,
+    spec_override=None,
+    positive: bool = False,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify one wgrad kernel.
 
+    ``spec_override`` runs that exact WgradConvSpec (e.g. what dispatch selects)
+    instead of one built from the tile arguments. ``positive`` draws X and dY
+    from [0, 1) instead of [-1, 1): same-sign partials do not cancel their
+    16-bit rounding under split-K, which makes this the accuracy worst case.
+
     Returns ``(passed, reason)`` where ``reason`` is non-empty on skip or failure.
     """
-    import torch
-
     from rocke import compile_kernel
     from kernels.common.conv_args import ConvArgs
     from kernels.common.conv_abi import conv_args_signature
@@ -339,20 +381,31 @@ def _run_one(
     from rocke.runtime.hip_module import HipError, Runtime
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
-    spec, problem, _wtk = _make_spec(
-        arch,
-        shape,
-        dtype,
-        pipeline,
-        epilogue,
-        split_k,
-        lds_k_outer,
-        async_dma,
-        warp_tile_mn=warp_tile_mn,
-        tile_k=tile_k,
-    )
+    if spec_override is not None:
+        spec, problem, _wtk = spec_override, spec_override.problem, None
+        split_k = spec.split_k
+    else:
+        spec, problem, _wtk = _make_spec(
+            arch,
+            shape,
+            dtype,
+            pipeline,
+            epilogue,
+            split_k,
+            lds_k_outer,
+            async_dma,
+            warp_tile_mn=warp_tile_mn,
+            tile_k=tile_k,
+        )
     if spec is not None and (
-        group_merge > 1 or tile_m or tile_n or unroll_k or prefetch_addr
+        group_merge > 1
+        or tile_m
+        or tile_n
+        or unroll_k
+        or prefetch_addr
+        or register_prefetch
+        or prefetch_global_regs
+        or vector_size_c is not None
     ):
         from dataclasses import replace as _dc_replace
 
@@ -361,6 +414,12 @@ def _run_one(
             _over["unroll_k"] = True
         if prefetch_addr:
             _over["prefetch_addr"] = True
+        if register_prefetch:
+            _over["register_prefetch"] = True
+        if prefetch_global_regs:
+            _over["prefetch_global_regs"] = True
+        if vector_size_c is not None:
+            _over["vector_size_c"] = vector_size_c
         if tile_m:
             _over["tile_m"] = tile_m
         if tile_n:
@@ -387,26 +446,21 @@ def _run_one(
     except Exception as e:  # noqa: BLE001
         return False, f"compile failed: {e}"
 
-    _torch_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16}[dtype]
-    torch.manual_seed(0)
     p = problem
-    X_f32 = torch.empty(p.N, p.Hi, p.Wi, p.C).uniform_(-1.0, 1.0)
-    dY_f32 = torch.empty(p.N, p.Ho, p.Wo, p.K).uniform_(-1.0, 1.0)
-    X_t = X_f32.to(_torch_dtype)
-    dY_t = dY_f32.to(_torch_dtype)
+    X_t, dY_t = _wgrad_inputs(p, dtype, low=0.0 if positive else -1.0)
     # dW is the (grouped) weight gradient: packed KYXC with the per-group channel
     # count cpg = C // groups (== C for groups=1).
-    dW_t = torch.empty(p.K, p.Y, p.X, p.C // p.groups, dtype=_torch_dtype)
+    dW_t = np.empty((p.K, p.Y, p.X, p.C // p.groups), dtype=X_t.dtype)
 
-    # float32 reference (KYXC layout), on the CPU (see _wgrad_reference_cpu).
-    ref = _wgrad_reference_cpu(X_f32, dY_f32, p)
+    # float64 reference (KYXC layout) of the stored inputs.
+    ref = _wgrad_reference(X_t, dY_t, dtype, p)
 
     rt = Runtime()
     dY_dev = rt.alloc(dY_t.nbytes)
     X_dev = rt.alloc(X_t.nbytes)
     dW_dev = rt.alloc(dW_t.nbytes)
-    rt.memcpy_h2d(dY_dev, _u8(dY_t), dY_t.nbytes)
-    rt.memcpy_h2d(X_dev, _u8(X_t), X_t.nbytes)
+    rt.memcpy_h2d(dY_dev, as_u8_buffer(dY_t), dY_t.nbytes)
+    rt.memcpy_h2d(X_dev, as_u8_buffer(X_t), X_t.nbytes)
     rt.memset(dW_dev, 0, dW_t.nbytes)  # split-K atomic-add needs a zeroed dW
 
     sig = conv_args_signature(
@@ -453,14 +507,12 @@ def _run_one(
     )
     launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
 
-    dW_cpu = torch.empty_like(dW_t)
-    rt.memcpy_d2h(_u8(dW_cpu), dW_dev, dW_t.nbytes)
+    rt.memcpy_d2h(as_u8_buffer(dW_t), dW_dev, dW_t.nbytes)
     rt.free(dY_dev)
     rt.free(X_dev)
     rt.free(dW_dev)
 
-    out_f32 = dW_cpu.float()
-    ref_f32 = ref.float()
+    out_values = storage.decode(dW_t, dtype).astype(np.float64)
 
     # Row coverage, checked before the tolerance test so the reason names the
     # actual failure. A grouped split-K bug that drops whole groups leaves
@@ -469,8 +521,8 @@ def _run_one(
     # false for every group above 0 and those groups' atomics were dropped.
     # A max-relative-error assertion does report that, but as a generic
     # tolerance miss that gives no hint which groups vanished.
-    nz_out = out_f32.reshape(p.K, -1).abs().sum(dim=1) > 0
-    nz_ref = ref_f32.reshape(p.K, -1).abs().sum(dim=1) > 0
+    nz_out = np.abs(out_values.reshape(p.K, -1)).sum(axis=1) > 0
+    nz_ref = np.abs(ref.reshape(p.K, -1)).sum(axis=1) > 0
     n_missing = int((nz_ref & ~nz_out).sum())
     if n_missing:
         return False, (
@@ -479,16 +531,21 @@ def _run_one(
             f"spk{split_k}) -- whole groups are not being written"
         )
 
-    abs_diff = (out_f32 - ref_f32).abs()
-    ref_scale = ref_f32.abs().max().clamp(min=1.0)
-    rel_err = float(abs_diff.max() / ref_scale)
-    tol = _TOL[dtype]
-    passed = rel_err < tol
-    if not passed:
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
+    excess = _wgrad_excess(
+        out_values,
+        ref,
+        X_t,
+        dY_t,
+        dtype,
+        p,
+        split_k=max(1, spec.split_k),
+        same_sign=positive,
+    )
+    if not excess <= 1.0:
+        return False, f"error/bound={excess:.3e} > 1"
     print(
         f"  PASS  {shape.id}  {dtype}  {pipeline}/{epilogue}  spk{split_k}  "
-        f"rel_err={rel_err:.2e}",
+        f"error/bound={excess:.2e}",
         flush=True,
     )
     return True, ""
@@ -536,20 +593,6 @@ class TestConvWgradCorrectness(unittest.TestCase):
         )
         return True
 
-    def _assert_ran(self, ran: int, what: str) -> None:
-        """A sweep whose every subTest skipped still reports *passed*.
-
-        That is the false green this suite exists to catch, so make an
-        all-skipped K-outer sweep a hard failure instead of a silent pass.
-        """
-        self.assertGreater(
-            ran,
-            0,
-            f"{what}: every config skipped on {GPU_ARCH}, so the K-outer "
-            f"transpose-read path was never executed -- this is a false green, "
-            f"not a pass. Check the epilogue/atom/split_k the sweep requests.",
-        )
-
     def _sweep_pipeline(self, pipeline: str) -> None:
         for dtype in _DTYPES:
             for shape in _SHAPES:
@@ -568,11 +611,8 @@ class TestConvWgradCorrectness(unittest.TestCase):
         This is the test that has to exist -- the last change to this LDS path
         (async_dma) shipped silently wrong because nothing exercised it.
         """
-        if GPU_ARCH not in _KOUTER_ARCHES:
-            self.skipTest(
-                f"lds_k_outer needs {'/'.join(_KOUTER_ARCHES)}; got {GPU_ARCH}"
-            )
-        ran = 0
+        if not _HAS_KOUTER:
+            self.skipTest(arch_skip_reason(_KOUTER_ARCHES, _NO_KOUTER))
         for dtype in _DTYPES:
             for shape in _SHAPES:
                 with self.subTest(shape=shape.id, dtype=dtype):
@@ -583,8 +623,6 @@ class TestConvWgradCorrectness(unittest.TestCase):
                         _KOUTER_EPILOGUE,
                         lds_k_outer=True,
                     )
-                    ran += 1
-        self._assert_ran(ran, "lds_k_outer vs default")
 
     def test_lds_k_outer_atom_16x16x16(self):
         """K-outer with the 4-element-per-lane atom.
@@ -600,10 +638,12 @@ class TestConvWgradCorrectness(unittest.TestCase):
         only in the MFMA table -- gfx1250's WMMA fp16/bf16 atom is 16x16x32, so
         ``select_largest_k`` returns None there and every subTest would skip.
         A class whose subTests all skip still reports ``passed``, so widening
-        the gate to _KOUTER_ARCHES would buy a false green rather than wave32
-        coverage. gfx1250's atom is already covered by
+        the gate to every K-outer arch would buy a false green rather than
+        wave32 coverage. gfx1250's atom is already covered by
         ``test_lds_k_outer_matches_default``.
         """
+        if not _HAS_KOUTER:
+            self.skipTest(arch_skip_reason(_KOUTER_ARCHES, _NO_KOUTER))
         if not _IS_MFMA:
             self.skipTest(f"the 16x16x16 atom is MFMA-only; got {GPU_ARCH}")
         for dtype in _DTYPES:
@@ -622,15 +662,20 @@ class TestConvWgradCorrectness(unittest.TestCase):
     def test_lds_k_outer_split_k(self):
         """K-outer under split-K atomics (the shipping configuration).
 
-        MFMA-only on purpose. On gfx1250 ``_KOUTER_EPILOGUE`` is ``default``
-        (WMMA rejects cshuffle), and the atomic guard rejects 16-bit dtype_d
-        with the default epilogue at split_k > 1 -- so this bf16 + split_k=8
-        request is invalid on wave32 and every subTest would skip. Widening the
-        gate would report ``passed`` while executing nothing. Add a supported
-        wave32 atomic configuration before extending this test.
+        Runs on MFMA and on the wave32 arches whose 16-bit split-K goes through
+        the WMMA atomic epilogue (``wgrad_wmma_split_k_available``). There
+        ``_KOUTER_EPILOGUE`` is ``default`` -- the only epilogue WMMA has -- and
+        the validator admits it with split_k > 1. The sweep guard keeps an
+        all-skipped run from reporting a false green.
         """
-        if not _IS_MFMA:
-            self.skipTest(f"wgrad split-K atomics are MFMA-only; got {GPU_ARCH}")
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            wgrad_wmma_split_k_available,
+        )
+
+        if not _HAS_KOUTER:
+            self.skipTest(arch_skip_reason(_KOUTER_ARCHES, _NO_KOUTER))
+        if not _IS_MFMA and not wgrad_wmma_split_k_available(GPU_ARCH):
+            self.skipTest(f"no 16-bit wgrad split-K atomic path on {GPU_ARCH}")
         for shape in _SHAPES:
             with self.subTest(shape=shape.id):
                 self._check(
@@ -651,8 +696,12 @@ class TestConvWgradCorrectness(unittest.TestCase):
         the loader's contig_cols guard enforces; the C=24 and C=8 shapes in the
         sweep exercise that.
         """
+        if not _HAS_KOUTER:
+            self.skipTest(arch_skip_reason(_KOUTER_ARCHES, _NO_KOUTER))
         if not _IS_MFMA:
-            self.skipTest(f"async_dma wgrad is MFMA/gfx950-only; got {GPU_ARCH}")
+            self.skipTest(
+                f"async_dma wgrad on the K-outer tile is MFMA-only; got {GPU_ARCH}"
+            )
         for dtype in _DTYPES:
             for shape in _SHAPES:
                 with self.subTest(shape=shape.id, dtype=dtype):
@@ -713,6 +762,35 @@ class TestConvWgradCorrectness(unittest.TestCase):
                 for split_k in (4, -1):  # fixed degree + CK auto-select
                     with self.subTest(shape=shape.id, dtype=dtype, split_k=split_k):
                         self._check(shape, dtype, "mem", "cshuffle", split_k)
+
+    def test_split_k_wmma(self):
+        """16-bit split-K atomics on WMMA, through the 'default' epilogue.
+
+        WMMA has no cshuffle, so test_split_k (which needs it) skips on wave32.
+        Here the WMMA split-K epilogue issues one packed <2 x dtype> atomic per
+        accumulator element with a zero partner, and several K-slices race on
+        the same dword -- every degree must still reproduce the reference.
+        """
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            wgrad_wmma_split_k_available,
+        )
+
+        if not wgrad_wmma_split_k_available(GPU_ARCH):
+            self.skipTest(
+                arch_skip_reason(
+                    _WMMA_SPLIT_K_ARCHES,
+                    f"WMMA 16-bit split-K atomics not enabled on {GPU_ARCH}",
+                )
+            )
+        ran = 0
+        for dtype in _DTYPES:
+            for shape in _SHAPES:
+                for split_k in (2, 4, 16, -1):
+                    with self.subTest(shape=shape.id, dtype=dtype, split_k=split_k):
+                        self._check(shape, dtype, "mem", "default", split_k)
+                        ran += 1
+        # Every config here is valid on gfx1250, so a skip is a regression.
+        self.assertEqual(ran, len(_DTYPES) * len(_SHAPES) * 4, "a case skipped")
 
     def test_grouped(self):
         # Grouped wgrad (grid-per-group, group index on block_id_z).  Includes the
@@ -776,6 +854,217 @@ class TestConvWgradCorrectness(unittest.TestCase):
             for shape in grouped:
                 with self.subTest(shape=shape.id, dtype=dtype):
                     self._check(shape, dtype, "mem", "default")
+
+    def test_wide_tile_spec_at_degree_cap_gfx1250(self):
+        """Run gfx1250 split-K wgrad the way the AOT cache serves it.
+
+        wgrad has no dispatcher instance list; as on gfx950 it is served from
+        the AOT cache. So the kernel here is taken from the cache grid
+        (:mod:`kernels.conv.aot_jobs`, the one split-K binary per geometry,
+        filtered by the same validity and problem-support checks the cache
+        build and lookup apply), and its degree from the launch-time resolver
+        (``_runtime_split_ks`` with ``--split-k -1``). The binary is built here
+        at that degree rather than at the cache's ``split_k=2`` marker; the
+        degree is a kernarg, so the IR is the same.
+
+        These are 2x2-warp tiles of the gfx1250 cover, and the bf16 problems are sized so the
+        degree lands on its cap. The last bf16 problem (small channels, deep
+        reduction) asks for 128 before the cap; all-positive partials miss the
+        tolerance there. fp16 takes its own policy (fill to 1024 CTAs, 2048
+        grouped, slices down to 512, up to 128); its cases run at the degree the
+        resolver picks. The inputs are all-positive -- same-sign partials
+        do not cancel their 16-bit rounding -- so this also bounds the accuracy
+        at the cap.
+        """
+        from kernels.common._conv_implicit_gemm_common import (
+            ConvDataSpec,
+            ConvProblem,
+        )
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            WgradConvSpec,
+            wgrad_wmma_split_k_available,
+        )
+        from kernels.conv import aot_jobs
+        from kernels.conv.kernel_identity import identity_supports_problem
+        from rocke.core.arch import ArchTarget
+
+        from benchmarks.common.benchmark_implicit_gemm_conv import _runtime_split_ks
+
+        target = ArchTarget.from_gfx(GPU_ARCH)
+        if target.wave_size != 32 or not wgrad_wmma_split_k_available(GPU_ARCH):
+            self.skipTest(
+                arch_skip_reason(
+                    _WMMA_SPLIT_K_ARCHES, f"WMMA split-K not enabled on {GPU_ARCH}"
+                )
+            )
+        # (N, H=W, C, K, G, dtype, (tile_m, tile_n, tile_k), --split-k,
+        #  expected degree); -1 is the resolver's pick.
+        cases = [
+            (32, 32, 64, 96, 1, "bf16", (32, 64, 64), -1, 12),
+            (32, 32, 64, 128, 1, "fp16", (64, 128, 64), -1, 64),
+            (32, 32, 64, 64, 4, "bf16", (32, 128, 32), -1, 12),
+            (32, 32, 64, 64, 4, "fp16", (32, 128, 32), -1, 64),
+            (64, 64, 16, 16, 1, "bf16", (32, 64, 64), -1, 12),
+        ]
+        ran = 0
+        for N, HW, C, K, G, dtype, tile, requested, degree in cases:
+            with self.subTest(N=N, HW=HW, C=C, K=K, G=G, dtype=dtype):
+                problem = ConvProblem(
+                    N=N, Hi=HW, Wi=HW, C=C, K=K, Y=3, X=3, pH=1, pW=1, groups=G
+                )
+                geometries = [
+                    g
+                    for g in aot_jobs._geometry_list(target, dtype, "wgrad")
+                    if tuple(g[:5]) == (*tile, 2, 2)
+                    and g[5] == 16
+                    and g[6:8] == ("mem", "default")
+                ]
+                # The cache's packed-atomic split-K binaries for this geometry
+                # (synchronous K loop) that would be built (spec validity) and
+                # offered for this problem (lookup).
+                jobs = [
+                    j
+                    for j in aot_jobs._direction_jobs(
+                        "wgrad", GPU_ARCH, dtype, target, (2,), 1, geometries=geometries
+                    )
+                    if not j.identity.two_stage
+                    and not j.identity.async_dma
+                    and aot_jobs._spec_is_valid(j, GPU_ARCH, dtype)
+                    and identity_supports_problem(j.identity, problem)[0]
+                ]
+                self.assertTrue(jobs, f"no cached split-K kernel serves {problem}")
+                job = max(
+                    jobs,
+                    key=lambda j: (
+                        j.identity.vector_size_a,
+                        j.identity.vector_size_b,
+                    ),
+                )
+                self.assertFalse(job.identity.two_stage)
+                if requested != -1:
+                    # Not split by default: auto launches no split-K binary.
+                    self.assertEqual(_runtime_split_ks(problem, job.identity, -1), ())
+                (resolved,) = _runtime_split_ks(problem, job.identity, requested)
+                self.assertEqual(resolved, degree)
+                spec = WgradConvSpec(
+                    problem=problem,
+                    data=ConvDataSpec(dtype_a=dtype, dtype_b=dtype, dtype_d=dtype),
+                    **dict(job.spec_kwargs, split_k=resolved),
+                )
+                shape = _Shape(
+                    f"wide_N{N}H{HW}W{HW}C{C}K{K}G{G}",
+                    N=N,
+                    Hi=HW,
+                    Wi=HW,
+                    C=C,
+                    K=K,
+                    Y=3,
+                    X=3,
+                    pH=1,
+                    pW=1,
+                    groups=G,
+                )
+                passed, why = _run_one(
+                    GPU_ARCH,
+                    shape,
+                    dtype,
+                    spec.pipeline,
+                    spec.epilogue,
+                    spec_override=spec,
+                    positive=True,
+                )
+                # _run_one reports a rejected spec as (True, "skip ..."); that is
+                # not an executed kernel, so it must not count as one.
+                self.assertTrue(
+                    passed and not why.startswith("skip"),
+                    f"{shape.id} {dtype} spk{degree}: {why}",
+                )
+                ran += 1
+        self.assertEqual(ran, len(cases), "every case must run")
+
+    def test_grouped_split_k_wmma(self):
+        """Grouped wgrad under WMMA split-K atomics.
+
+        The group rides block_id_z alongside the K-slice (z = groups*split_k),
+        and the WMMA atomic epilogue folds group*kpg into each dW row, so every
+        group must be written and every slice of it accumulated. _run_one fails
+        a run that leaves any group's output-channel rows at zero.
+        """
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            wgrad_wmma_split_k_available,
+        )
+
+        if not wgrad_wmma_split_k_available(GPU_ARCH):
+            self.skipTest(
+                arch_skip_reason(
+                    _WMMA_SPLIT_K_ARCHES,
+                    f"WMMA 16-bit split-K atomics not enabled on {GPU_ARCH}",
+                )
+            )
+        grouped = [
+            _Shape(
+                "g4_N2H14W14C64K64",
+                N=2,
+                Hi=14,
+                Wi=14,
+                C=64,
+                K=64,
+                Y=3,
+                X=3,
+                pH=1,
+                pW=1,
+                groups=4,
+            ),
+            _Shape(
+                "g4_asym_N2H14W14C64K128",
+                N=2,
+                Hi=14,
+                Wi=14,
+                C=64,
+                K=128,
+                Y=3,
+                X=3,
+                pH=1,
+                pW=1,
+                groups=4,
+            ),
+            _Shape(
+                "g32_N2H14W14C256K256",
+                N=2,
+                Hi=14,
+                Wi=14,
+                C=256,
+                K=256,
+                Y=3,
+                X=3,
+                pH=1,
+                pW=1,
+                groups=32,
+            ),
+            # A longer reduction, so the auto degree splits it.
+            _Shape(
+                "g2_N8H28W28C64K64",
+                N=8,
+                Hi=28,
+                Wi=28,
+                C=64,
+                K=64,
+                Y=3,
+                X=3,
+                pH=1,
+                pW=1,
+                groups=2,
+            ),
+        ]
+        ran = 0
+        for dtype in _DTYPES:
+            for shape in grouped:
+                for split_k in (2, 16, -1):
+                    with self.subTest(shape=shape.id, dtype=dtype, split_k=split_k):
+                        self._check(shape, dtype, "mem", "default", split_k)
+                        ran += 1
+        # Every config here is valid on gfx1250, so a skip is a regression.
+        self.assertEqual(ran, len(_DTYPES) * len(grouped) * 3, "a case skipped")
 
     def test_grouped_cshuffle(self):
         # Grouped wgrad with the LDS-staged cshuffle epilogue: the staged store
@@ -861,15 +1150,7 @@ class TestConvWgradCorrectness(unittest.TestCase):
     def test_grouped_depthwise(self):
         # Depthwise (groups == C, cpg == 1): each input channel is its own group.
         # kpg==1 (K==C) is pure depthwise; kpg==2 (K==2C) is a channel multiplier.
-        # cpg==1/kpg==1 forces scalar loads (vec==1), which the C++ *serialized*
-        # lowerer cannot handle yet (no scalar `tile.buffer_load` op), so skip the
-        # ROCKE_BACKEND=both differential lane; numeric correctness is validated
-        # via the (reference) Python engine in the default lane.
-        if os.environ.get("ROCKE_BACKEND") == "both":
-            self.skipTest(
-                "C++ serialized engine lacks scalar tile.buffer_load; depthwise "
-                "(vec=1) is validated numerically via the Python engine"
-            )
+        # cpg==1/kpg==1 forces scalar loads (vec==1).
         depthwise = [
             _Shape(
                 "dw_g32_c32k32",
@@ -988,7 +1269,7 @@ class TestConvWgradVectorLoad(unittest.TestCase):
         )
 
     def test_gfx1250_wgrad_vectorized_dual_engine(self):
-        # gfx1250 (MI400/MI450 gen, wave32 WMMA) uses the 16x16x32 hero atom.
+        # gfx1250 (wave32 WMMA) uses the 16x16x32 hero atom.
         # Lower through the backend dispatcher (not the python-only lowerer) so
         # that under ROCKE_BACKEND=both this also asserts Python == C++ on the
         # gfx1250 serialized-IR path -- the actual runtime cpp backend. No GPU /
@@ -1188,29 +1469,6 @@ class TestWgradDefaultLdsKOuter(unittest.TestCase):
                     )
 
 
-def _u8_ts(t):
-    """Return a ctypes byte array backed by a torch tensor's data pointer."""
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
-
-
-def _cpu_wgrad_ref_ts(X_f32, dY_f32, p):
-    """CPU torch reference for weight gradient (no GPU required)."""
-    import torch
-
-    X_nchw = X_f32.float().permute(0, 3, 1, 2).contiguous()
-    dY_nchw = dY_f32.float().permute(0, 3, 1, 2).contiguous()
-    dW_nchw = torch.nn.grad.conv2d_weight(
-        X_nchw,
-        weight_size=(p.K, p.C // p.groups, p.Y, p.X),
-        grad_output=dY_nchw,
-        stride=(p.sH, p.sW),
-        padding=(p.pH, p.pW),
-        dilation=(p.dH, p.dW),
-        groups=p.groups,
-    )
-    return dW_nchw.permute(0, 2, 3, 1).contiguous()
-
-
 def _make_two_stage_spec(
     arch, N=2, Hi=8, Wi=8, C=16, K=32, Y=3, X=3, split_k=4, groups=1
 ):
@@ -1241,12 +1499,12 @@ def _make_two_stage_spec(
 
 
 def _run_two_stage_ts(spec, arch, rt, dY_t, X_t):
-    """Compile and launch the two-stage pipeline; return dW as CPU fp32.
+    """Compile and launch the two-stage pipeline on the stored ``dY_t`` /
+    ``X_t``; return the float32 values of the stored dW.
 
     Works for both grouped (groups > 1) and non-grouped conv.  Stage 2 now
     handles all groups in a single launch via block_id_z = group index.
     """
-    import torch
     from kernels.common.conv_implicit_gemm_wgrad_two_stage import (
         build_implicit_gemm_conv_wgrad_two_stage,
         wgrad_stage1_launch_values,
@@ -1261,12 +1519,8 @@ def _run_two_stage_ts(spec, arch, rt, dY_t, X_t):
     assert ws_nbytes > 0, "workspace must be non-empty for split_k > 1"
 
     p = spec.problem
-    _dw_dtype = {
-        "fp16": torch.float16,
-        "bf16": torch.bfloat16,
-        "fp32": torch.float32,
-    }.get(spec.data.dtype_d, torch.float16)
-    dW_t = torch.zeros(p.K, p.Y, p.X, p.cpg, dtype=_dw_dtype)
+    dw_dtype = spec.data.dtype_d
+    dW_t = np.zeros((p.K, p.Y, p.X, p.cpg), dtype=storage.host_dtype(dw_dtype))
 
     dY_dev = rt.alloc(dY_t.nbytes)
     X_dev = rt.alloc(X_t.nbytes)
@@ -1274,8 +1528,8 @@ def _run_two_stage_ts(spec, arch, rt, dY_t, X_t):
     ws_dev = rt.alloc(ws_nbytes)
 
     try:
-        rt.memcpy_h2d(dY_dev, _u8_ts(dY_t), dY_t.nbytes)
-        rt.memcpy_h2d(X_dev, _u8_ts(X_t), X_t.nbytes)
+        rt.memcpy_h2d(dY_dev, as_u8_buffer(dY_t), dY_t.nbytes)
+        rt.memcpy_h2d(X_dev, as_u8_buffer(X_t), X_t.nbytes)
         rt.memset(dW_dev, 0, dW_t.nbytes)
         rt.memset(ws_dev, 0, ws_nbytes)
 
@@ -1329,15 +1583,14 @@ def _run_two_stage_ts(spec, arch, rt, dY_t, X_t):
             stream=0,
         )
 
-        dW_out = torch.empty_like(dW_t)
-        rt.memcpy_d2h(_u8_ts(dW_out), dW_dev, dW_t.nbytes)
+        rt.memcpy_d2h(as_u8_buffer(dW_t), dW_dev, dW_t.nbytes)
     finally:
         rt.free(dY_dev)
         rt.free(X_dev)
         rt.free(dW_dev)
         rt.free(ws_dev)
 
-    return dW_out.float()
+    return storage.decode(dW_t, dw_dtype)
 
 
 def _check_two_stage(
@@ -1355,13 +1608,14 @@ def _check_two_stage(
     tile_m: "int | None" = None,
     tile_n: "int | None" = None,
     prefetch_addr: bool = False,
+    register_prefetch: bool = False,
+    prefetch_global_regs: bool = False,
 ) -> "Tuple[bool, str]":
     """Build and run the two-stage wgrad pipeline; compare against CPU reference.
 
     Returns ``(ok, reason)`` so callers can accumulate failures or assert inline.
     Mirrors the structure of ``_run_one`` for the atomic wgrad path.
     """
-    import torch
     from dataclasses import replace as _dc_replace
     from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
     from rocke.runtime.hip_module import Runtime
@@ -1404,6 +1658,10 @@ def _check_two_stage(
         ts_spec = _dc_replace(ts_spec, group_merge=group_merge)
     if prefetch_addr:
         ts_spec = _dc_replace(ts_spec, prefetch_addr=True)
+    if register_prefetch:
+        ts_spec = _dc_replace(ts_spec, register_prefetch=True)
+    if prefetch_global_regs:
+        ts_spec = _dc_replace(ts_spec, prefetch_global_regs=True)
     if ts_spec.split_k <= 1:
         return True, "split_k=1 after auto-resolve; two-stage needs split_k>1"
 
@@ -1412,21 +1670,14 @@ def _check_two_stage(
         return False, f"two_stage spec invalid: {why}"
 
     p = ts_spec.problem
-    torch.manual_seed(seed)
-    X_f32 = torch.empty(p.N, p.Hi, p.Wi, p.C).uniform_(-1.0, 1.0)
-    dY_f32 = torch.empty(p.N, p.Ho, p.Wo, p.K).uniform_(-1.0, 1.0)
-    X_t = X_f32.to(torch.float16 if dtype == "fp16" else torch.bfloat16)
-    dY_t = dY_f32.to(torch.float16 if dtype == "fp16" else torch.bfloat16)
+    X_t, dY_t = _wgrad_inputs(p, dtype, seed)
 
     try:
         dW_ours = _run_two_stage_ts(ts_spec, arch, rt, dY_t, X_t)
     except Exception as exc:
         return False, f"runtime error: {exc}"
 
-    dW_ref = _cpu_wgrad_ref_ts(X_f32, dY_f32, p)
-    max_abs = dW_ref.abs().max().item()
-    if max_abs < 1e-6:
-        return True, "reference near-zero; skipped numeric check"
+    dW_ref = _wgrad_reference(X_t, dY_t, dtype, p)
 
     # Coverage guards, checked before the tolerance so a dropped slab reports
     # as "whole rows missing" rather than as a vague numeric failure.
@@ -1437,8 +1688,8 @@ def _check_two_stage(
     # cannot see -- a decompaction error that writes the correct output channel
     # at the wrong (y, x, c) position, which is the new mode the block-diagonal
     # predicate introduces.
-    nz_ref_row = dW_ref.reshape(p.K, -1).abs().sum(dim=1) > 0
-    nz_out_row = dW_ours.reshape(p.K, -1).abs().sum(dim=1) > 0
+    nz_ref_row = np.abs(dW_ref.reshape(p.K, -1)).sum(axis=1) > 0
+    nz_out_row = np.abs(dW_ours.reshape(p.K, -1)).sum(axis=1) > 0
     n_missing_rows = int((nz_ref_row & ~nz_out_row).sum())
     if n_missing_rows:
         return False, (
@@ -1448,8 +1699,8 @@ def _check_two_stage(
         )
     cpg = p.C // p.groups
     n_cols = p.K * p.Y * p.X
-    nz_ref_col = dW_ref.reshape(n_cols, cpg).abs().sum(dim=1) > 0
-    nz_out_col = dW_ours.reshape(n_cols, cpg).abs().sum(dim=1) > 0
+    nz_ref_col = np.abs(dW_ref.reshape(n_cols, cpg)).sum(axis=1) > 0
+    nz_out_col = np.abs(dW_ours.reshape(n_cols, cpg)).sum(axis=1) > 0
     n_missing_cols = int((nz_ref_col & ~nz_out_col).sum())
     if n_missing_cols:
         return False, (
@@ -1458,14 +1709,15 @@ def _check_two_stage(
             f"-- the merged column index decompacts to the wrong position"
         )
 
-    tol = 5e-2
-    rel_err = (dW_ours - dW_ref).abs().max().item() / max_abs
-    if rel_err >= tol:
-        return False, f"rel_err={rel_err:.3e} >= tol={tol}"
+    # Stage 1 writes fp32 partials to a workspace; stage 2 sums them and
+    # rounds once.
+    excess = _wgrad_excess(dW_ours, dW_ref, X_t, dY_t, dtype, p, split_k=1)
+    if not excess <= 1.0:
+        return False, f"error/bound={excess:.3e} > 1"
     return True, ""
 
 
-@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "needs CDNA GPU + torch")
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "needs CDNA GPU")
 class TestConvWgradTwoStage(unittest.TestCase):
     """GPU numerical tests for the two-stage deterministic wgrad path.
 
@@ -1485,7 +1737,6 @@ class TestConvWgradTwoStage(unittest.TestCase):
     """
 
     ARCH = GPU_ARCH
-    TOL_FP16 = 5e-2
 
     @classmethod
     def setUpClass(cls):
@@ -1604,16 +1855,11 @@ class TestConvWgradTwoStage(unittest.TestCase):
         in behaviour for a fixed launch geometry, which is worth a signal even
         though a failure here is not by itself a correctness bug.
         """
-        import torch
-
         spec = _make_two_stage_spec(self.ARCH)
-        p = spec.problem
-        torch.manual_seed(99)
-        X_t = torch.empty(p.N, p.Hi, p.Wi, p.C).uniform_(-1.0, 1.0).half()
-        dY_t = torch.empty(p.N, p.Ho, p.Wo, p.K).uniform_(-1.0, 1.0).half()
+        X_t, dY_t = _wgrad_inputs(spec.problem, "fp16", seed=99)
         dW_1 = _run_two_stage_ts(spec, self.ARCH, self.rt, dY_t, X_t)
         dW_2 = _run_two_stage_ts(spec, self.ARCH, self.rt, dY_t, X_t)
-        self.assertTrue(torch.equal(dW_1, dW_2), "not bit-exact across runs")
+        self.assertTrue(np.array_equal(dW_1, dW_2), "not bit-exact across runs")
 
     # ------------------------------------------------------------------
     # OOB guard: non-tile-aligned dimensions
@@ -1644,7 +1890,9 @@ class TestConvWgradTwoStage(unittest.TestCase):
     def test_lds_k_outer(self):
         """lds_k_outer=True combined with two_stage=True on gfx950."""
         if self.ARCH != "gfx950":
-            self.skipTest(f"lds_k_outer is gfx950-only; got {self.ARCH}")
+            skip_needing_arch(
+                ("gfx950",), reason=f"lds_k_outer is gfx950-only; got {self.ARCH}"
+            )
         for dtype in _DTYPES:
             for shape in _SHAPES:
                 with self.subTest(shape=shape.id, dtype=dtype):
@@ -1653,7 +1901,9 @@ class TestConvWgradTwoStage(unittest.TestCase):
     def test_lds_k_outer_atom_16x16x16(self):
         """lds_k_outer with 16x16x16 atoms (narrower warp tile)."""
         if self.ARCH != "gfx950":
-            self.skipTest(f"lds_k_outer is gfx950-only; got {self.ARCH}")
+            skip_needing_arch(
+                ("gfx950",), reason=f"lds_k_outer is gfx950-only; got {self.ARCH}"
+            )
         for dtype in _DTYPES:
             for shape in (_SHAPES[0], _SHAPES[2]):
                 with self.subTest(shape=shape.id, dtype=dtype):
@@ -1664,7 +1914,9 @@ class TestConvWgradTwoStage(unittest.TestCase):
     def test_lds_k_outer_split_k(self):
         """lds_k_outer + split_k=8 + two_stage on gfx950."""
         if self.ARCH != "gfx950":
-            self.skipTest(f"lds_k_outer is gfx950-only; got {self.ARCH}")
+            skip_needing_arch(
+                ("gfx950",), reason=f"lds_k_outer is gfx950-only; got {self.ARCH}"
+            )
         for shape in _SHAPES:
             with self.subTest(shape=shape.id):
                 self._check(shape, "bf16", "mem", split_k=8, lds_k_outer=True, seed=8)
@@ -1958,14 +2210,14 @@ class TestWgradValidatorAgreement(unittest.TestCase):
         self.assertIn("two_stage", why)
 
 
-class TestWgradTwoStageIsCdnaOnly(unittest.TestCase):
-    """Two-stage wgrad must be rejected on WMMA rather than crashing the builder.
+class TestWgradTwoStageOnWmma(unittest.TestCase):
+    """Two-stage wgrad on WMMA: built on gfx1250, rejected cleanly elsewhere.
 
-    ``_emit_wgrad_workspace_store_epilogue`` is MFMA-only -- it calls
-    ``c_warp_params(atom)`` and ``atom`` is None on wave32 -- and the epilogue
-    dispatch tests ``_is_two_stage`` before the WMMA branch. Without a validator
-    gate a two-stage wave32 spec reaches that emitter and dies with an
-    ``AttributeError``, which no caller pre-filters against.
+    ``_emit_wgrad_workspace_store_epilogue`` decodes the WMMA C fragment through
+    ``op.dst_layout()`` (the MFMA one through the atom). Its f32 scratch adds are
+    global float atomics, so a wave32 arch without validated float atomics
+    (gfx1151) must get a validation error, never an exception out of the
+    emitter.
     """
 
     def _gfx1250_spec(self, **kw):
@@ -1975,9 +2227,10 @@ class TestWgradTwoStageIsCdnaOnly(unittest.TestCase):
         )
         from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
 
+        dtype_d = kw.pop("dtype_d", "fp32")
         base = dict(
             problem=ConvProblem(N=8, Hi=56, Wi=56, C=64, K=64, Y=3, X=3, pH=1, pW=1),
-            data=ConvDataSpec(dtype_a="fp16", dtype_b="fp16", dtype_d="fp32"),
+            data=ConvDataSpec(dtype_a="fp16", dtype_b="fp16", dtype_d=dtype_d),
             tile_m=32,
             tile_n=32,
             tile_k=32,
@@ -1993,28 +2246,36 @@ class TestWgradTwoStageIsCdnaOnly(unittest.TestCase):
         base.update(kw)
         return WgradConvSpec(**base)
 
-    def test_two_stage_rejected_on_wmma(self):
-        from kernels.common.conv_implicit_gemm_wgrad import (
-            is_valid_wgrad_spec,
-        )
-
-        ok, why = is_valid_wgrad_spec(
-            self._gfx1250_spec(split_k=4, two_stage=True), "gfx1250"
-        )
-        self.assertFalse(ok, "two-stage on WMMA must be rejected")
-        self.assertIn("CDNA", why)
-
-    def test_two_stage_build_raises_value_error_not_attribute_error(self):
-        # The failure mode that matters: a clean ValueError a caller can handle,
-        # never an AttributeError out of the epilogue emitter.
+    def test_two_stage_admitted_on_gfx1250(self):
         from kernels.common.conv_implicit_gemm_wgrad import (
             build_implicit_gemm_conv_wgrad,
+            is_valid_wgrad_spec,
+            wgrad_two_stage_available,
         )
 
+        self.assertTrue(wgrad_two_stage_available("gfx1250"))
+        for dtype_d in ("fp32", "fp16", "bf16"):
+            spec = self._gfx1250_spec(split_k=4, two_stage=True, dtype_d=dtype_d)
+            ok, why = is_valid_wgrad_spec(spec, "gfx1250")
+            self.assertTrue(ok, f"two-stage on gfx1250 WMMA ({dtype_d}): {why}")
+            build_implicit_gemm_conv_wgrad(spec, arch="gfx1250")
+
+    def test_two_stage_rejected_without_float_atomics(self):
+        # gfx1151 has no validated float global atomics: a clean ValueError a
+        # caller can handle, never an exception out of the epilogue emitter.
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            build_implicit_gemm_conv_wgrad,
+            is_valid_wgrad_spec,
+            wgrad_two_stage_available,
+        )
+
+        self.assertFalse(wgrad_two_stage_available("gfx1151"))
+        spec = self._gfx1250_spec(split_k=4, two_stage=True, warp_tile_k=16)
+        ok, why = is_valid_wgrad_spec(spec, "gfx1151")
+        self.assertFalse(ok)
+        self.assertIn("has_global_float_atomic_add", why)
         with self.assertRaises(ValueError):
-            build_implicit_gemm_conv_wgrad(
-                self._gfx1250_spec(split_k=4, two_stage=True), arch="gfx1250"
-            )
+            build_implicit_gemm_conv_wgrad(spec, arch="gfx1151")
 
     def test_split_k_atomic_still_valid_on_wmma(self):
         # The gate is two-stage-specific: the packed atomic epilogue DOES have a
@@ -2026,6 +2287,104 @@ class TestWgradTwoStageIsCdnaOnly(unittest.TestCase):
 
         ok, why = is_valid_wgrad_spec(self._gfx1250_spec(split_k=4), "gfx1250")
         self.assertTrue(ok, f"WMMA split-K atomic must stay valid: {why}")
+
+    def test_two_stage_available_predicate(self):
+        # The validator and the dispatcher share this predicate, so it must
+        # say no exactly where the scratch-store epilogue cannot be emitted.
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            wgrad_two_stage_available,
+        )
+
+        for arch in ("gfx942", "gfx950", "gfx1250"):
+            self.assertTrue(wgrad_two_stage_available(arch), arch)
+        for arch in ("gfx1151", "gfx1201"):
+            self.assertFalse(wgrad_two_stage_available(arch), arch)
+
+    def test_16bit_split_k_atomic_arch_scope(self):
+        # WMMA split-K is admitted only where the arch catalog marks the float
+        # global atomics as run on a device; other wave32 arches stay rejected.
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            is_valid_wgrad_spec,
+            wgrad_wmma_split_k_available,
+        )
+        from rocke.core.arch import ArchTarget
+
+        self.assertTrue(wgrad_wmma_split_k_available("gfx1250"))
+        for arch in ("gfx1151", "gfx1201"):
+            self.assertFalse(wgrad_wmma_split_k_available(arch), arch)
+            self.assertFalse(
+                ArchTarget.from_gfx(arch).memory.has_global_float_atomic_add, arch
+            )
+        for dtype in ("bf16", "fp16", "fp32"):
+            data = ConvDataSpec(dtype_a="fp16", dtype_b="fp16", dtype_d=dtype)
+            spec = self._gfx1250_spec(data=data, split_k=4)
+            spec.validate()
+            ok, why = is_valid_wgrad_spec(spec, "gfx1250")
+            self.assertTrue(ok, f"{dtype} split-K on gfx1250 must be valid: {why}")
+            # Other wave32 arches: split-K stays off for every dW dtype.
+            for arch in ("gfx1151", "gfx1201"):
+                other = self._gfx1250_spec(data=data, split_k=4, warp_tile_k=16)
+                ok, why = is_valid_wgrad_spec(other, arch)
+                self.assertFalse(ok, f"{dtype} split-K on {arch} must stay rejected")
+                self.assertIn("enabled only on", why)
+            # The cshuffle epilogue is admitted for WMMA split-K too: it pairs
+            # through LDS from the WMMA fragment (CShuffleEpilogue.from_grid_op).
+            ok, why = is_valid_wgrad_spec(
+                self._gfx1250_spec(data=data, split_k=4, epilogue="cshuffle"),
+                "gfx1250",
+            )
+            self.assertTrue(ok, f"{dtype} cshuffle split-K on gfx1250: {why}")
+
+    def test_wmma_cshuffle_split_k_needs_even_store_vec(self):
+        # The cshuffle epilogue pairs from LDS on WMMA as on MFMA, so unlike the
+        # default WMMA epilogue it needs an even store vector.
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        for dtype in ("bf16", "fp16"):
+            data = ConvDataSpec(dtype_a=dtype, dtype_b=dtype, dtype_d=dtype)
+            for sv, want in ((1, False), (2, True), (8, True)):
+                spec = self._gfx1250_spec(
+                    data=data, split_k=4, epilogue="cshuffle", vector_size_c=sv
+                )
+                ok, why = is_valid_wgrad_spec(spec, "gfx1250")
+                self.assertEqual(ok, want, f"{dtype} sv={sv}: {why}")
+            ok, _ = is_valid_wgrad_spec(
+                self._gfx1250_spec(data=data, split_k=4, vector_size_c=1), "gfx1250"
+            )
+            self.assertTrue(ok, "the default WMMA epilogue ignores the store vector")
+
+    def test_wmma_split_k_ignores_store_vec(self):
+        # The AOT cache grid pins vector_size_c=1 for the default epilogue. The
+        # MFMA packed atomic needs an even store width (it emits sv/2 pairs per
+        # thread), but the WMMA epilogue forms one pair per accumulator element
+        # and never reads it, so only the dW row parity applies on wave32.
+        from kernels.common._conv_implicit_gemm_common import (
+            ConvDataSpec,
+            ConvProblem,
+        )
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            is_valid_wgrad_spec,
+            wgrad_atomic_epilogue_available,
+        )
+
+        for dtype in ("bf16", "fp16"):
+            data = ConvDataSpec(dtype_a=dtype, dtype_b=dtype, dtype_d=dtype)
+            spec = self._gfx1250_spec(data=data, split_k=4, vector_size_c=1)
+            spec.validate()
+            ok, why = is_valid_wgrad_spec(spec, "gfx1250")
+            self.assertTrue(ok, f"{dtype} WMMA split-K at vector_size_c=1: {why}")
+            even = ConvProblem(N=8, Hi=56, Wi=56, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+            self.assertFalse(wgrad_atomic_epilogue_available(even, dtype, 1)[0])
+            self.assertTrue(
+                wgrad_atomic_epilogue_available(even, dtype, 1, wave_size=32)[0]
+            )
+            # The row parity still applies on WMMA: wg_N = 3*3*3 = 27 is odd.
+            odd = ConvProblem(N=8, Hi=56, Wi=56, C=3, K=64, Y=3, X=3, pH=1, pW=1)
+            self.assertFalse(
+                wgrad_atomic_epilogue_available(odd, dtype, None, wave_size=32)[0]
+            )
 
 
 class TestWgradKOuterLdsBudget(unittest.TestCase):
@@ -2137,11 +2496,13 @@ class TestWgradDoubleBufferedSplitKTail(unittest.TestCase):
     )
 
     def _sweep(self, **knobs) -> None:
-        # Both loops are MFMA-only (WMMA wgrad rejects async_dma and
-        # unroll_k). On MFMA every case must build and run: a skip (an
-        # invalid spec) is a failure, not a quiet pass.
-        if not _IS_MFMA:
-            self.skipTest(f"{knobs} wgrad is MFMA-only; running on {GPU_ARCH}")
+        # Both loops exist on MFMA; gfx1250 WMMA has async_dma only (the
+        # global_load_async_to_lds ping-pong) and rejects unroll_k. Every case
+        # must build and run: a skip (an invalid spec) is a failure, not a
+        # quiet pass.
+        gfx1250_async = GPU_ARCH == "gfx1250" and knobs.get("async_dma", False)
+        if not (_IS_MFMA or gfx1250_async):
+            self.skipTest(f"{knobs} wgrad is not built on {GPU_ARCH}")
         for shape in self._CASES:
             for dtype in _DTYPES:
                 with self.subTest(shape=shape.id, dtype=dtype):
@@ -2154,7 +2515,7 @@ class TestWgradDoubleBufferedSplitKTail(unittest.TestCase):
                         split_k=2,
                         **knobs,
                     )
-                    _assert_case_ran(self, ok, f"{shape.id} {dtype} {knobs}: {why}")
+                    assert_case_ran(self, ok, f"{shape.id} {dtype} {knobs}: {why}")
 
     def test_async_dma_odd_slice(self):
         self._sweep(async_dma=True, lds_k_outer=True)
@@ -2163,22 +2524,191 @@ class TestWgradDoubleBufferedSplitKTail(unittest.TestCase):
         self._sweep(unroll_k=True)
 
 
-def _assert_case_ran(test, ok: bool, why: str) -> None:
-    """Fail unless the case was actually built, launched and compared.
+@unittest.skipIf(_skip_reason(), _skip_reason())
+class TestWgradWmmaCShuffle(unittest.TestCase):
+    """gfx1250 dW numerics for the WMMA cshuffle epilogue.
 
-    ``_run_one`` and ``_check_two_stage`` report an unbuildable spec as
-    ``(True, "skip (...)")`` so a sweep over many shapes can step past configs
-    an arch does not support. A test that only asserts ``ok`` therefore passes
-    when every one of its cases was skipped. That is not hypothetical: the
-    group-merge cases below silently skipped their whole ``group_merge > 1``
-    axis until this guard was added, because the shape defaulted to groups=1
-    and the gate rejected every merged spec.
+    The tile is staged through LDS from the WMMA result layout (op.dst_layout()) and
+    written as wide stores, or as genuine packed atomic pairs under split-K. A
+    wrong lane-to-element mapping shows up only in dW, so every case runs
+    against the CPU reference: direct store and split-K, fp16 and bf16, partial
+    M/N tiles (C=24), pointwise, stride 2, grouped, and the async K loop.
     """
-    test.assertTrue(ok, why)
-    test.assertFalse(why.startswith("skip"), f"case was skipped rather than run: {why}")
+
+    _CASES = (
+        _Shape(
+            "3x3_N2H14W14C64K64", N=2, Hi=14, Wi=14, C=64, K=64, Y=3, X=3, pH=1, pW=1
+        ),
+        _Shape(
+            "3x3_C24_N2H12W12C24K32",
+            N=2,
+            Hi=12,
+            Wi=12,
+            C=24,
+            K=32,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+        ),
+        _Shape("1x1_N2H14W14C32K32", N=2, Hi=14, Wi=14, C=32, K=32, Y=1, X=1),
+        _Shape(
+            "3x3s2_N2H15W15C32K48",
+            N=2,
+            Hi=15,
+            Wi=15,
+            C=32,
+            K=48,
+            Y=3,
+            X=3,
+            sH=2,
+            sW=2,
+            pH=1,
+            pW=1,
+        ),
+        _Shape(
+            "3x3_g2_N2H10W10C32K32",
+            N=2,
+            Hi=10,
+            Wi=10,
+            C=32,
+            K=32,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            groups=2,
+        ),
+    )
+
+    def _sweep(self, **knobs) -> None:
+        if GPU_ARCH != "gfx1250":
+            skip_needing_arch(
+                ("gfx1250",),
+                reason=f"the WMMA cshuffle epilogue is gfx1250-tested; on {GPU_ARCH}",
+            )
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+        from kernels.common.conv_implicit_gemm import ConvDataSpec
+        from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+        for shape in self._CASES:
+            p = ConvProblem(
+                N=shape.N,
+                Hi=shape.Hi,
+                Wi=shape.Wi,
+                C=shape.C,
+                K=shape.K,
+                Y=shape.Y,
+                X=shape.X,
+                sH=shape.sH,
+                sW=shape.sW,
+                pH=shape.pH,
+                pW=shape.pW,
+                groups=shape.groups,
+            )
+            for dtype in _DTYPES:
+                for split_k in (1, 2):
+                    for tm, tn, tk, wm, wn in ((32, 64, 32, 2, 2), (64, 32, 64, 2, 1)):
+                        spec = WgradConvSpec(
+                            problem=p,
+                            data=ConvDataSpec(
+                                dtype_a=dtype, dtype_b=dtype, dtype_d=dtype
+                            ),
+                            tile_m=tm,
+                            tile_n=tn,
+                            tile_k=tk,
+                            warp_m=wm,
+                            warp_n=wn,
+                            warp_tile_m=16,
+                            warp_tile_n=16,
+                            warp_tile_k=32,
+                            wave_size=32,
+                            pipeline="mem",
+                            epilogue="cshuffle",
+                            split_k=split_k,
+                            lds_k_outer=True,
+                            **knobs,
+                        )
+                        with self.subTest(
+                            shape=shape.id, dtype=dtype, sk=split_k, tile=(tm, tn, tk)
+                        ):
+                            ok, why = _run_one(
+                                GPU_ARCH,
+                                shape,
+                                dtype,
+                                "mem",
+                                "cshuffle",
+                                spec_override=spec,
+                            )
+                            assert_case_ran(
+                                self, ok, f"{shape.id} {dtype} {knobs}: {why}"
+                            )
+
+    def test_cshuffle(self):
+        self._sweep()
+
+    def test_cshuffle_async(self):
+        self._sweep(async_dma=True)
 
 
-@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "needs CDNA GPU + torch")
+@unittest.skipIf(_skip_reason(), _skip_reason())
+class TestWgradTwoStageWmmaNumerics(unittest.TestCase):
+    """gfx1250 dW numerics for two-stage (f32 workspace) split-K on WMMA.
+
+    The Stage 1 scratch epilogue decodes the WMMA result fragment through
+    op.dst_layout(); a wrong lane-to-element mapping only shows in dW. Covers an
+    odd dW row (a 3-channel stem, wg_N = 27, which the packed atomic cannot
+    serve) and a 2x2 stride-2 downsample, fp16 and bf16, with the plain and the
+    async K loop.
+    """
+
+    _CASES = (
+        _Shape(
+            "stem_C3_N4H32W32C3K32", N=4, Hi=32, Wi=32, C=3, K=32, Y=3, X=3, pH=1, pW=1
+        ),
+        _Shape(
+            "2x2s2_N4H32W32C32K64",
+            N=4,
+            Hi=32,
+            Wi=32,
+            C=32,
+            K=64,
+            Y=2,
+            X=2,
+            sH=2,
+            sW=2,
+        ),
+    )
+
+    def _sweep(self, **knobs) -> None:
+        if GPU_ARCH != "gfx1250":
+            skip_needing_arch(
+                ("gfx1250",),
+                reason=f"two-stage WMMA wgrad is gfx1250-only; on {GPU_ARCH}",
+            )
+        for shape in self._CASES:
+            if knobs.get("async_dma") and shape.C % 2:
+                continue  # the async copy needs an even channel run
+            for dtype in _DTYPES:
+                for split_k in (4, 16):
+                    with self.subTest(shape=shape.id, dtype=dtype, sk=split_k):
+                        ok, why = _check_two_stage(
+                            shape, dtype, "mem", split_k, seed=7, **knobs
+                        )
+                        self.assertTrue(ok, f"{shape.id} {dtype} {knobs}: {why}")
+                        self.assertFalse(why.startswith("split_k=1"), why)
+
+    def test_two_stage(self):
+        self._sweep()
+
+    def test_two_stage_kouter(self):
+        self._sweep(lds_k_outer=True)
+
+    def test_two_stage_async(self):
+        self._sweep(lds_k_outer=True, async_dma=True)
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "needs CDNA GPU")
 class TestWgradGroupMergeNumerics(unittest.TestCase):
     """GPU numerics for group merging, over the two-stage path.
 
@@ -2204,11 +2734,11 @@ class TestWgradGroupMergeNumerics(unittest.TestCase):
 
     # The subject of these cases is group merging, not the LDS layout: the
     # K-outer staging only rides along because it is the layout the merged
-    # dispatch prefers where it exists. It is gated to _KOUTER_ARCHES, so
+    # dispatch prefers where it exists. It is gated to the K-outer arches, so
     # pinning it True would turn every case below into a skip on gfx942 --
     # which _assert_case_ran correctly reports as a failure rather than a
     # green. Follow the arch instead and keep the merge coverage running.
-    _KOUTER = GPU_ARCH in _KOUTER_ARCHES
+    _KOUTER = _HAS_KOUTER
 
     def test_group_merge_without_two_stage(self):
         # The primary path: split_k=1, so dW is written straight from the tile
@@ -2231,7 +2761,7 @@ class TestWgradGroupMergeNumerics(unittest.TestCase):
                         tile_n=128,
                         group_merge=gm,
                     )
-                    _assert_case_ran(self, ok, why)
+                    assert_case_ran(self, ok, why)
 
     def test_group_merge_split_k_requires_two_stage(self):
         # Merging and split-K compose, but a merged tile cannot use the
@@ -2315,10 +2845,10 @@ class TestWgradGroupMergeNumerics(unittest.TestCase):
             tile_n=128,
             group_merge=8,
         )
-        _assert_case_ran(self, ok, why)
+        assert_case_ran(self, ok, why)
 
 
-@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "needs CDNA GPU + torch")
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "needs CDNA GPU")
 class TestWgradPrefetchAddrNumerics(unittest.TestCase):
     """GPU numerics for ``prefetch_addr`` (carried K-loop byte offsets).
 
@@ -2329,13 +2859,13 @@ class TestWgradPrefetchAddrNumerics(unittest.TestCase):
     tile's out-of-range rows exercise the carried sentinel offsets too.
     """
 
-    _KOUTER_AXIS = (False, True) if GPU_ARCH in _KOUTER_ARCHES else (False,)
+    _KOUTER_AXIS = (False, True) if _HAS_KOUTER else (False,)
 
     def _run(self, shape, dtype, pipeline, epilogue, **kw):
         ok, why = _run_one(
             GPU_ARCH, shape, dtype, pipeline, epilogue, prefetch_addr=True, **kw
         )
-        _assert_case_ran(self, ok, why)
+        assert_case_ran(self, ok, why)
 
     def test_pipelines(self):
         for pipeline in _PIPELINES:
@@ -2368,33 +2898,45 @@ class TestWgradPrefetchAddrNumerics(unittest.TestCase):
                     )
 
     def test_split_k_atomic(self):
+        # compv3 + register_prefetch prefetches the next tile into registers
+        # across the MFMAs, so under split-K it reads one tile past its
+        # slice; fp16 covers the packed fp16 atomic.
         for kouter in self._KOUTER_AXIS:
-            for pipeline in ("mem", "compv4"):
-                for shape in (_SHAPES[0], _SHAPES[2]):
-                    with self.subTest(kouter=kouter, pipeline=pipeline, shape=shape.id):
-                        self._run(
-                            shape,
-                            "bf16",
-                            pipeline,
-                            "cshuffle",
-                            split_k=4,
-                            lds_k_outer=kouter,
-                        )
+            for pipeline in ("mem", "compv3", "compv4"):
+                for dtype in _DTYPES:
+                    for shape in (_SHAPES[0], _SHAPES[2]):
+                        with self.subTest(
+                            kouter=kouter,
+                            pipeline=pipeline,
+                            dtype=dtype,
+                            shape=shape.id,
+                        ):
+                            self._run(
+                                shape,
+                                dtype,
+                                pipeline,
+                                "cshuffle",
+                                split_k=4,
+                                lds_k_outer=kouter,
+                                register_prefetch=(pipeline == "compv3"),
+                            )
 
     def test_two_stage(self):
         for kouter in self._KOUTER_AXIS:
-            for shape in (_SHAPES[0], _SHAPES[2]):
-                with self.subTest(kouter=kouter, shape=shape.id):
-                    ok, why = _check_two_stage(
-                        shape,
-                        "bf16",
-                        "mem",
-                        split_k=4,
-                        lds_k_outer=kouter,
-                        seed=90,
-                        prefetch_addr=True,
-                    )
-                    _assert_case_ran(self, ok, why)
+            for pipeline in ("mem", "compv3"):
+                for shape in (_SHAPES[0], _SHAPES[2]):
+                    with self.subTest(kouter=kouter, pipeline=pipeline, shape=shape.id):
+                        ok, why = _check_two_stage(
+                            shape,
+                            "bf16",
+                            pipeline,
+                            split_k=4,
+                            lds_k_outer=kouter,
+                            seed=90,
+                            prefetch_addr=True,
+                            register_prefetch=(pipeline == "compv3"),
+                        )
+                        assert_case_ran(self, ok, why)
 
     def test_grouped(self):
         shape = _Shape(
@@ -2446,7 +2988,477 @@ class TestWgradPrefetchAddrNumerics(unittest.TestCase):
                     seed=95 + gm,
                     prefetch_addr=True,
                 )
-                _assert_case_ran(self, ok, why)
+                assert_case_ran(self, ok, why)
+
+
+@unittest.skipUnless(not _SKIP_REASON and _IS_MFMA, _SKIP_REASON or "needs an MFMA GPU")
+class TestWgradPrefetchGlobalRegsNumerics(unittest.TestCase):
+    """GPU numerics for ``prefetch_global_regs`` (the register-prefetch K loop).
+
+    The flag replaces the synchronous K loop of every pipeline that shares it
+    (MFMA only), so the cases cover each pipeline, both LDS layouts, both
+    MFMA atoms, the split-K atomic and two-stage epilogues and a grouped
+    problem. Each iteration reads the next tile, so a split-K slice reads one
+    tile past its end and the last slice one past the tensor: neither may
+    reach dW. Most shapes in ``_SHAPES`` have a reduction that is not a
+    multiple of tile_k, so the last tile's out-of-range rows are covered too.
+    """
+
+    _KOUTER_AXIS = (False, True) if _HAS_KOUTER else (False,)
+
+    def _run(self, shape, dtype, pipeline, epilogue, **kw):
+        ok, why = _run_one(
+            GPU_ARCH, shape, dtype, pipeline, epilogue, prefetch_global_regs=True, **kw
+        )
+        assert_case_ran(self, ok, why)
+
+    def test_pipelines(self):
+        for pipeline in _PIPELINES:
+            for kouter in self._KOUTER_AXIS:
+                for dtype in _DTYPES:
+                    shapes = _SHAPES if pipeline == "mem" else _SHAPES[:3]
+                    for shape in shapes:
+                        with self.subTest(
+                            pipeline=pipeline,
+                            kouter=kouter,
+                            dtype=dtype,
+                            shape=shape.id,
+                        ):
+                            self._run(
+                                shape, dtype, pipeline, "cshuffle", lds_k_outer=kouter
+                            )
+
+    def test_atom_16x16(self):
+        for kouter in self._KOUTER_AXIS:
+            for dtype in _DTYPES:
+                for shape in _SHAPES[:3]:
+                    with self.subTest(kouter=kouter, dtype=dtype, shape=shape.id):
+                        self._run(
+                            shape,
+                            dtype,
+                            "compv4",
+                            "cshuffle",
+                            lds_k_outer=kouter,
+                            warp_tile_mn=16,
+                        )
+
+    def test_split_k_atomic(self):
+        # fp16 / bf16 dW: the packed 16-bit atomics, at the default dW width and
+        # at width 2 (one lane-contiguous <2 x dtype> pair per lane), the width
+        # the gfx950 AOT grid builds them at.
+        for kouter in self._KOUTER_AXIS:
+            for pipeline in ("mem", "compv3", "compv4"):
+                for dtype in _DTYPES:
+                    for shape in (_SHAPES[0], _SHAPES[2]):
+                        for vec_c in (None, 2):
+                            with self.subTest(
+                                kouter=kouter,
+                                pipeline=pipeline,
+                                dtype=dtype,
+                                shape=shape.id,
+                                vector_size_c=vec_c,
+                            ):
+                                self._run(
+                                    shape,
+                                    dtype,
+                                    pipeline,
+                                    "cshuffle",
+                                    split_k=4,
+                                    lds_k_outer=kouter,
+                                    vector_size_c=vec_c,
+                                )
+
+    def test_two_stage(self):
+        for kouter in self._KOUTER_AXIS:
+            for pipeline in ("mem", "compv3", "compv4"):
+                for dtype in _DTYPES:
+                    for shape in (_SHAPES[0], _SHAPES[2]):
+                        with self.subTest(
+                            kouter=kouter,
+                            pipeline=pipeline,
+                            dtype=dtype,
+                            shape=shape.id,
+                        ):
+                            ok, why = _check_two_stage(
+                                shape,
+                                dtype,
+                                pipeline,
+                                split_k=4,
+                                lds_k_outer=kouter,
+                                seed=97,
+                                prefetch_global_regs=True,
+                            )
+                            assert_case_ran(self, ok, why)
+
+    def test_deep_two_stage(self):
+        # A long 1xN reduction split many ways: every slice is a few tiles, so
+        # the read past each slice's end lands in the next slice's rows.
+        shape = _Shape("1x3_N4H1W1024C32K32", N=4, Hi=1, Wi=1024, C=32, K=32, Y=1, X=3)
+        for dtype in _DTYPES:
+            with self.subTest(dtype=dtype):
+                ok, why = _check_two_stage(
+                    shape,
+                    dtype,
+                    "compv3",
+                    split_k=32,
+                    lds_k_outer=self._KOUTER_AXIS[-1],
+                    seed=98,
+                    prefetch_global_regs=True,
+                )
+                assert_case_ran(self, ok, why)
+
+    def test_grouped(self):
+        shape = _Shape(
+            "g4_N2H14W14C64K64",
+            N=2,
+            Hi=14,
+            Wi=14,
+            C=64,
+            K=64,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            groups=4,
+        )
+        for kouter in self._KOUTER_AXIS:
+            for dtype in _DTYPES:
+                with self.subTest(kouter=kouter, dtype=dtype):
+                    self._run(shape, dtype, "mem", "cshuffle", lds_k_outer=kouter)
+
+
+# ---------------------------------------------------------------------------
+# TF32 compute over fp32 storage
+# ---------------------------------------------------------------------------
+#
+# A TF32 spec stores fp32 and reinterprets each LDS fragment as vec<tf32xN>:
+# gfx950 runs it as three BF16 MFMAs over a hi/lo split of the full fp32
+# payload, gfx942 as the native xf32 MFMA, which ignores the low 13 mantissa
+# bits. So the reference is float64 (never TF32), and on gfx942 it is computed
+# from inputs truncated the way the hardware truncates them.
+#
+# Bounds are relative to the reference's peak |dW|. gfx950: 1e-4, which a
+# single BF16 pass misses by more than an order of magnitude
+# (TestConvWgradTf32Bound pins that on the CPU). gfx942: 1e-3 against the
+# truncated-input reference -- a global bound cannot separate truncated TF32
+# from one BF16 pass on raw inputs. Both rules live in conv_reference
+# (tf32_reference_inputs / tf32_reference_tol), shared by every TF32 test.
+
+
+# Per arch, the two TF32 atoms as (warp_tile_mn, warp_tile_k).
+_TF32_ATOMS = {"gfx950": ((32, 16), (16, 32)), "gfx942": ((32, 4), (16, 8))}
+
+_TF32_GROUPED = _Shape(
+    "3x3_g3_N2H10W10C48K120", N=2, Hi=10, Wi=10, C=48, K=120, Y=3, X=3, pH=1, pW=1,
+    groups=3,
+)  # fmt: skip
+
+
+def _tf32_problem_3d(groups: int = 1):
+    from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+    return ConvProblem(
+        N=1, Di=5, Hi=6, Wi=6, C=16 * groups, K=32 * groups, Z=3, Y=3, X=3,
+        sD=1, pD=1, dD=1, pH=1, pW=1, groups=groups,
+    )  # fmt: skip
+
+
+def _tf32_problem(shape: _Shape):
+    from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+    return ConvProblem(
+        N=shape.N, Hi=shape.Hi, Wi=shape.Wi, C=shape.C, K=shape.K, Y=shape.Y,
+        X=shape.X, sH=shape.sH, sW=shape.sW, pH=shape.pH, pW=shape.pW,
+        dH=shape.dH, dW=shape.dW, groups=shape.groups,
+    )  # fmt: skip
+
+
+def _tf32_spec(problem, atom, **kw):
+    from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+    from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
+
+    edge, k = atom
+    base = dict(
+        problem=problem,
+        data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+        tile_m=64,
+        tile_n=64,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=edge,
+        warp_tile_n=edge,
+        warp_tile_k=k,
+    )
+    base.update(kw)
+    return WgradConvSpec(**base)
+
+
+def _tf32_tensors(p, seed: int = 0):
+    """fp32 ``(X, dY, dW)`` host arrays of ``p``: the inputs of
+    :func:`_wgrad_inputs` and an uninitialised dW."""
+    X, dY = _wgrad_inputs(p, "fp32", seed)
+    dw_shape = (p.K, *conv_extents(p).filter_spatial, p.C // p.groups)
+    return X, dY, np.empty(dw_shape, dtype=np.float32)
+
+
+def _run_tf32(spec, arch: str):
+    """Build, launch and return ``(dW, reference)`` for one TF32 wgrad spec.
+
+    One runner for every epilogue mode: the plain / split-K-atomic launch, the
+    two-stage pipeline (Stage 1 into the f32 scratch, then the Stage 2 reduce),
+    and the stream-K launch with its flags / partials workspace.
+    """
+    from rocke import compile_kernel
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+    from kernels.common.conv_abi import conv_args_signature
+    from kernels.common.conv_args import ConvArgs
+    from kernels.common.conv_implicit_gemm_wgrad import (
+        build_implicit_gemm_conv_wgrad,
+        wgrad_streamk_grid,
+        wgrad_streamk_launch_values,
+        wgrad_streamk_signature,
+        wgrad_streamk_workspace_layout,
+        wgrad_streamk_workspace_nbytes,
+    )
+    from kernels.common.conv_implicit_gemm_wgrad_two_stage import (
+        wgrad_stage1_launch_values,
+        wgrad_two_stage_workspace_nbytes,
+    )
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        WgradReduceSpec,
+        build_conv_wgrad_workspace_reduce,
+        wgrad_reduce_grid,
+        wgrad_reduce_signature,
+    )
+
+    p = spec.problem
+    X, dY, dW = _tf32_tensors(p)
+    ref = conv_wgrad_reference(
+        tf32_reference_inputs(X, arch), tf32_reference_inputs(dY, arch), p
+    )
+
+    art = compile_kernel(build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch)
+    streamk = spec.streamk != "off"
+    two_stage = spec.two_stage and spec.split_k > 1
+    if streamk:
+        sig = wgrad_streamk_signature(spec)
+    else:
+        sig = conv_args_signature(
+            "fp32", direction="wgrad", is_3d=p.is_3d, two_stage=two_stage
+        )
+    launcher = KernelLauncher(
+        hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig
+    )
+
+    rt = Runtime()
+    bufs = [rt.alloc(dY.nbytes), rt.alloc(X.nbytes), rt.alloc(dW.nbytes)]
+    try:
+        rt.memcpy_h2d(bufs[0], as_u8_buffer(dY), dY.nbytes)
+        rt.memcpy_h2d(bufs[1], as_u8_buffer(X), X.nbytes)
+        rt.memset(bufs[2], 0, dW.nbytes)
+        block = (spec.block_size, 1, 1)
+        if streamk:
+            ws_bytes = wgrad_streamk_workspace_nbytes(spec, arch=arch)
+            ws = rt.alloc(max(ws_bytes, 4))
+            bufs.append(ws)
+            rt.memset(ws, 0, max(ws_bytes, 4))
+            flags_bytes, _ = wgrad_streamk_workspace_layout(spec, arch=arch)
+            extra = {}
+            if spec.streamk_reduction in ("linear", "tree"):
+                extra = dict(sk_flags=ws, sk_partials=ws + flags_bytes)
+            values = wgrad_streamk_launch_values(
+                spec, bufs[0], bufs[1], bufs[2], dY.nbytes, X.nbytes, dW.nbytes,
+                arch=arch, **extra,
+            )  # fmt: skip
+            grid = wgrad_streamk_grid(spec, arch=arch)
+            launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
+        else:
+            grid = (
+                (spec.grid_N + spec.tile_n - 1) // spec.tile_n,
+                (spec.grid_M + spec.tile_m - 1) // spec.tile_m,
+                spec.grid_groups * max(1, spec.split_k),
+            )
+            if two_stage:
+                ws_bytes = wgrad_two_stage_workspace_nbytes(spec)
+                ws = rt.alloc(ws_bytes)
+                bufs.append(ws)
+                rt.memset(ws, 0, ws_bytes)
+                values = wgrad_stage1_launch_values(
+                    spec, dY_ptr=int(bufs[0]), X_ptr=int(bufs[1]),
+                    dW_ptr=int(bufs[2]), dY_bytes=dY.nbytes, X_bytes=X.nbytes,
+                    dW_bytes=dW.nbytes, ws_ptr=int(ws), ws_bytes=ws_bytes,
+                )  # fmt: skip
+            else:
+                values = ConvArgs.from_problem(
+                    p,
+                    direction="wgrad",
+                    tile_m=spec.tile_m,
+                    tile_n=spec.tile_n,
+                    tile_k=spec.tile_k,
+                ).to_launch_values(
+                    int(bufs[0]), int(bufs[1]), int(bufs[2]),
+                    dY.nbytes, X.nbytes, dW.nbytes,
+                    split_k=max(1, spec.split_k),
+                )  # fmt: skip
+            launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
+            if two_stage:
+                rspec = WgradReduceSpec(
+                    problem=p,
+                    dtype_d="fp32",
+                    groups=p.groups,
+                    ws_replicas=spec.ws_replicas,
+                )
+                rart = compile_kernel(
+                    build_conv_wgrad_workspace_reduce(rspec, arch=arch), arch=arch
+                )
+                reducer = KernelLauncher(
+                    hsaco=rart.hsaco,
+                    kernel_name=rart.kernel_name,
+                    signature=wgrad_reduce_signature(rspec),
+                )
+                rvalues = {
+                    "ws_ptr": ws,
+                    "dw_ptr": bufs[2],
+                    "wg_M": spec.wg_M,
+                    "wg_N": spec.wg_N,
+                    "ws_bytes": ws_bytes,
+                    "dw_bytes": dW.nbytes,
+                    "groups": p.groups,
+                }
+                reducer(
+                    rvalues,
+                    config=LaunchConfig(
+                        grid=wgrad_reduce_grid(rspec),
+                        block=(rspec.block_size, 1, 1),
+                        fence=True,
+                    ),
+                )
+        out = np.empty_like(dW)
+        rt.memcpy_d2h(as_u8_buffer(out), bufs[2], dW.nbytes)
+    finally:
+        for buf in bufs:
+            rt.free(buf)
+    return out, ref
+
+
+def _tf32_rel_err(out, ref) -> float:
+    """max |out - ref| relative to the reference's peak |dW|."""
+    return float(np.abs(out - ref).max()) / float(np.abs(ref).max())
+
+
+class TestConvWgradTf32Bound(unittest.TestCase):
+    """The gfx950 bound rejects what a broken TF32 path would produce. CPU only."""
+
+    def test_one_bf16_pass_fails_the_bound(self):
+        p = _tf32_problem(_SHAPES[0])
+        X, dY, _ = _tf32_tensors(p)
+        ref = conv_wgrad_reference(X, dY, p)
+        bf16 = conv_wgrad_reference(
+            storage.round_to(X, "bf16"), storage.round_to(dY, "bf16"), p
+        )
+        # More than 10x over the bound: a single BF16 pass cannot pass it.
+        self.assertGreater(_tf32_rel_err(bf16, ref), 10 * tf32_reference_tol("gfx950"))
+
+
+@unittest.skipUnless(
+    not _SKIP_REASON and GPU_ARCH in _TF32_ATOMS,
+    _SKIP_REASON or f"tf32 wgrad is gfx942/gfx950 only (got {GPU_ARCH})",
+)
+class TestConvWgradTf32(unittest.TestCase):
+    """GPU numerics for TF32 wgrad: every epilogue mode, both atoms of the arch."""
+
+    def _check(self, problem, label: str, **kw) -> None:
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        for atom in _TF32_ATOMS[GPU_ARCH]:
+            spec = _tf32_spec(problem, atom, **kw)
+            with self.subTest(case=label, atom=f"{atom[0]}x{atom[0]}x{atom[1]}"):
+                ok, why = is_valid_wgrad_spec(spec, GPU_ARCH)
+                self.assertTrue(ok, f"{label}: {why}")
+                out, ref = _run_tf32(spec, GPU_ARCH)
+                written = np.abs(out.reshape(problem.K, -1)).sum(axis=1) > 0
+                expected = np.abs(ref.reshape(problem.K, -1)).sum(axis=1) > 0
+                missing = int((expected & ~written).sum())
+                self.assertEqual(missing, 0, f"{label}: {missing} dW rows unwritten")
+                rel = _tf32_rel_err(out, ref)
+                tol = tf32_reference_tol(GPU_ARCH)
+                self.assertLess(rel, tol, f"{label}: rel_err={rel:.3e} >= {tol:.0e}")
+                print(f"  PASS  tf32 {label} {atom}  rel_err={rel:.2e}", flush=True)
+
+    def test_epilogues_and_pipelines(self):
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            for pipe in ("mem", "compv4", "basic"):
+                for epi in _EPILOGUES:
+                    self._check(
+                        p, f"{shape.id}/{pipe}/{epi}", pipeline=pipe, epilogue=epi
+                    )
+
+    def test_unroll_k(self):
+        self._check(
+            _tf32_problem(_SHAPES[0]), "unroll_k", pipeline="compv4", unroll_k=True
+        )
+
+    def test_lds_k_pad_4(self):
+        # Row stride tile_k + 4: aligned for the <=4-wide fragment loads but not
+        # a multiple of gfx950's 8-wide fragment, so its two halves straddle a
+        # 32-byte boundary on odd rows.
+        for shape in (_SHAPES[0], _SHAPES[2]):
+            p = _tf32_problem(shape)
+            for epi in _EPILOGUES:
+                self._check(p, f"{shape.id}/pad4/{epi}", lds_k_pad=4, epilogue=epi)
+        self._check(_tf32_problem(_SHAPES[0]), "pad4/spk4", lds_k_pad=4, split_k=4)
+
+    def test_split_k_atomic(self):
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            for epi in _EPILOGUES:
+                self._check(p, f"{shape.id}/spk4/{epi}", split_k=4, epilogue=epi)
+
+    def test_two_stage(self):
+        for shape in _SHAPES:
+            p = _tf32_problem(shape)
+            self._check(p, f"{shape.id}/two_stage", split_k=4, two_stage=True)
+
+    def test_streamk(self):
+        for shape in (_SHAPES[0], _SHAPES[2]):
+            p = _tf32_problem(shape)
+            for red in ("linear", "tree", "atomic"):
+                self._check(
+                    p, f"{shape.id}/sk_{red}", streamk="dp_sk", streamk_ctas=6,
+                    streamk_reduction=red,
+                )  # fmt: skip
+        self._check(
+            _tf32_problem(_SHAPES[0]), "sk_persistent", streamk="persistent",
+            streamk_ctas=6,
+        )  # fmt: skip
+
+    def test_grouped(self):
+        p = _tf32_problem(_TF32_GROUPED)
+        self._check(p, "grouped/default")
+        self._check(p, "grouped/cshuffle", epilogue="cshuffle")
+        self._check(p, "grouped/spk4", split_k=4)
+        self._check(p, "grouped/two_stage", split_k=4, two_stage=True)
+        self._check(
+            p, "grouped/sk_atomic", streamk="dp_sk", streamk_ctas=6,
+            streamk_reduction="atomic",
+        )  # fmt: skip
+
+    def test_3d(self):
+        for g in (1, 2):
+            p = _tf32_problem_3d(g)
+            self._check(p, f"3d_g{g}/default")
+            self._check(p, f"3d_g{g}/cshuffle", epilogue="cshuffle")
+            self._check(p, f"3d_g{g}/spk4", split_k=4)
+            self._check(p, f"3d_g{g}/two_stage", split_k=4, two_stage=True)
+        p = _tf32_problem_3d()
+        for red in ("linear", "tree", "atomic"):
+            self._check(
+                p, f"3d/sk_{red}", streamk="dp_sk", streamk_ctas=6,
+                streamk_reduction=red,
+            )  # fmt: skip
 
 
 if __name__ == "__main__":

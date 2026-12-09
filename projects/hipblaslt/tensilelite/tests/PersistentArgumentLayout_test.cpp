@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/hip/HipHardware.hpp>
+#include <origami/hardware.hpp>
 
 #include "FallbackTestUtils.hpp"
 
@@ -32,10 +35,11 @@ namespace
     {
         solution.kernelName = "prebuilt_data_parallel_symbol";
         solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-        solution.sizeMapping.workAssignment = WorkAssignment::StaticGrid;
+        solution.sizeMapping.workAssignment = StreamK::WorkAssignment::StaticGrid;
         solution.sizeMapping.macroTile = TensileLite::dim3(128, 128, 1);
         solution.sizeMapping.depthU = 64;
         solution.sizeMapping.workGroupSize = TensileLite::dim3(256, 1, 1);
+        solution.sizeMapping.waveNum = 4;
         solution.sizeMapping.matrixInstruction = {16, 16, 4, 1};
         solution.sizeMapping.globalSplitU = 0;
         solution.sizeMapping.globalAccumulation = 0;
@@ -291,6 +295,24 @@ TEST(PersistentArgumentLayout, CustomDescriptorPacksDataParallelPayloadAndReject
     EXPECT_THROW(solution.validatePersistentLoopArgs(), std::runtime_error);
 }
 
+TEST(PersistentArgumentLayout, OutputPeerDPassesTheDistanceToThePeersD)
+{
+    ContractionSolution solution;
+    configurePersistentSolution(solution, 3, 1);
+    solution.problemType.outputPeerD = true;
+    auto problem                     = persistentProblem();
+    auto device                      = persistentDevice();
+
+    char buffers[64];
+    auto inputs  = persistentInputs();
+    inputs.d     = buffers;
+    inputs.peerD = buffers + 48;
+    auto invocation = solution.generateSingleCall<true>(
+        problem, inputs, device, solution.resolvePersistentSettings(problem, device), GSUSettings{});
+
+    EXPECT_EQ(value<int64_t>(invocation.args, "DeltaPeerD"), 48);
+}
+
 TEST(PersistentArgumentLayout, DataParallelCustomDescriptorMatchesCompleteNormalBuffer)
 {
     for(bool initialStrides : {false, true})
@@ -391,6 +413,8 @@ TEST(PersistentArgumentLayout, DataParallelCustomDescriptorMatchesCompleteNormal
         auto launch = solution.resolvePersistentSettings(problem, device);
         solution.customKernel.generated = true;
         auto normal = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+        // DP keeps the launch-header count in X workgroups, not physical peers.
+        EXPECT_EQ(value<uint32_t>(normal.args, "numWorkGroups"), launch.grid / cluster.y);
         solution.customKernel.generated = false;
         auto custom = solution.generateCustomCall<true>(problem, inputs, device, launch);
         ASSERT_EQ(custom.args.size(), normal.args.size());
@@ -408,4 +432,873 @@ TEST(PersistentArgumentLayout, DataParallelCustomDescriptorMatchesCompleteNormal
         EXPECT_EQ(value<uint32_t>(custom.args, "StrideA0"), initialStrides ? 1u : problem.a().strides()[1]);
         EXPECT_FLOAT_EQ(value<float>(custom.args, "beta"), useBeta ? -1.25f : 0.0f);
     }
+}
+
+namespace
+{
+    ContractionProblemGemm clusterProblem(size_t m = 257, size_t n = 385,
+                                          size_t k = 129, size_t batches = 3)
+    {
+        auto problem = persistentProblem(m, n, k, batches);
+        // Layout tests exercise uneven K splits; USO-specific cases enable it explicitly.
+        problem.setParams().setUniformSummationOrder(0);
+        // A problem built by GEMM starts with a zero workspace budget. Resolve
+        // the ideal split first; fallback tests then supply an explicit budget.
+        problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
+        return problem;
+    }
+
+    void configureClusterStreamK(ContractionSolution& solution, uint32_t cs, uint32_t cn)
+    {
+        configurePersistentSolution(solution, 3, 2);
+        solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::StreamK;
+        solution.sizeMapping.clusterDim = {cs, cn, 1};
+        solution.sizeMapping.workspaceSizePerElemC = 4;
+    }
+
+    ContractionInputs clusterInputs(float alpha = 2.5f)
+    {
+        auto inputs = persistentInputs(alpha);
+        // Host argument packing never dereferences the addresses.
+        inputs.ws = reinterpret_cast<void*>(uintptr_t{0x10000});
+        inputs.Synchronizer = reinterpret_cast<void*>(uintptr_t{0x20000});
+        return inputs;
+    }
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKPacksRaggedBatchedSchedule)
+{
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 2, 4);
+    // Two batches of 2x3 real tiles occupy two eight-peer blocks. The physical
+    // budget rounds from 35 to 32: four clusters split 2 * 65 K iterations.
+    auto problem = clusterProblem(129, 257, 4097, 2);
+    auto device = persistentDevice(35);
+    const auto launch = solution.resolvePersistentSettings(problem, device);
+    const auto& cluster = launch.clusterSchedule;
+    EXPECT_EQ(launch.argsVersion, 2);
+    EXPECT_EQ(launch.selectedGrid, 35u);
+    EXPECT_EQ(launch.totalTiles, 12u);
+    EXPECT_EQ(cluster.blocksM, 1u);
+    EXPECT_EQ(cluster.blocksN, 1u);
+    EXPECT_EQ(cluster.blocks, 2u);
+    EXPECT_EQ(launch.grid, 4u);
+    EXPECT_EQ(cluster.physicalGrid, 32u);
+    EXPECT_EQ(cluster.flagEntries, 32u);
+    EXPECT_EQ(cluster.partialSlots, 32u);
+    EXPECT_EQ(cluster.split.extraIters, 2u);
+    EXPECT_EQ(launch.workspaceBytes, 32u * 128 * 128 * sizeof(float));
+    EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), launch.workspaceBytes);
+    EXPECT_EQ(launch.reduction, origami::reduction_t::tree);
+    const auto inputs = clusterInputs();
+    const auto call = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+    EXPECT_EQ(call.numWorkGroups.x, 8u);
+    EXPECT_EQ(call.numWorkGroups.y, 4u);
+    EXPECT_EQ(call.numWorkGroups.z, 1u);
+    EXPECT_EQ(value<uint32_t>(call.args, "numWorkGroups"), 32u);
+    EXPECT_EQ(value<uint32_t>(call.args, "itersPerTile"), 65u);
+    EXPECT_EQ(value<uint32_t>(call.args, "skGrid"), 4u);
+    EXPECT_EQ(value<uint32_t>(call.args, "skTiles"), 2u);
+    EXPECT_EQ(value<uint32_t>(call.args, "SKItersPerWG"), 32u);
+    EXPECT_EQ(value<void*>(call.args, "Flags"), inputs.Synchronizer);
+    EXPECT_FLOAT_EQ(value<float>(call.args, "alpha"), 2.5f);
+    const auto decisions = solution.computeStreamKDecisions(problem, device);
+    EXPECT_EQ(decisions.grid(), 4u);
+    EXPECT_EQ(decisions.skTiles(), 2u);
+    EXPECT_TRUE(decisions.partialsPresent);
+    EXPECT_EQ(decisions.requiredWorkspaceBytes, launch.workspaceBytes);
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKRoundsBudgetToCompleteClusters)
+{
+    for(auto [cs, cn] : {std::pair<uint32_t, uint32_t>{2, 4}, {1, 8}})
+    {
+        SCOPED_TRACE(::testing::Message() << cs << "," << cn);
+        ContractionSolution solution;
+        configureClusterStreamK(solution, cs, cn);
+        const auto problem = clusterProblem(cs == 1 ? 128 : 129, 257, 4097, 1);
+        // One block has 65 iterations. A sub-cluster budget still launches every
+        // peer; larger budgets split it into 2 or 4 workers with one extra iteration.
+        for(auto [budget, grid, iters, extra] :
+            std::vector<std::tuple<size_t, size_t, uint32_t, uint32_t>>{
+                {1, 1, 0, 0}, {15, 1, 0, 0}, {16, 2, 32, 1}, {35, 4, 16, 1}})
+        {
+            SCOPED_TRACE(budget);
+            const auto launch = solution.resolvePersistentSettings(problem, persistentDevice(budget));
+            EXPECT_EQ(launch.selectedGrid, budget);
+            EXPECT_EQ(launch.grid, grid);
+            EXPECT_EQ(launch.clusterSchedule.physicalGrid, grid * 8);
+            EXPECT_EQ(launch.clusterSchedule.split.args.itersPerWG, iters);
+            EXPECT_EQ(launch.clusterSchedule.split.extraIters, extra);
+            EXPECT_EQ(launch.workspaceBytes, grid == 1 ? 0 : grid * 8 * 128 * 128 * sizeof(float));
+        }
+    }
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKWorkspaceFallbackPreservesWholeClusterGeometry)
+{
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 2, 4);
+    auto problem = clusterProblem(513, 769, 4097, 3);
+    auto device = persistentDevice(256);
+    auto ideal = solution.resolvePersistentSettings(problem, device);
+    ASSERT_GT(ideal.workspaceBytes, 0u);
+    problem.setWorkspaceSize(ideal.workspaceBytes);
+    EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), ideal.workspaceBytes);
+    EXPECT_EQ(solution.resolvePersistentSettings(problem, device).grid, ideal.grid);
+    problem.setWorkspaceSize(ideal.workspaceBytes - 1);
+    auto fallback = solution.resolvePersistentSettings(problem, device);
+    EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), 0u);
+    EXPECT_EQ(fallback.workspaceBytes, 0u);
+    EXPECT_TRUE(fallback.clusterSchedule.workspaceFallback);
+    EXPECT_TRUE(fallback.clusterSchedule.wholeBlocksOnly);
+    EXPECT_EQ(fallback.clusterSchedule.split.args.skTiles, 0u);
+    EXPECT_EQ(fallback.clusterSchedule.split.args.itersPerWG, 0u);
+    EXPECT_EQ(fallback.clusterSchedule.physicalGrid, fallback.grid * 8);
+    EXPECT_LE(fallback.grid, fallback.clusterSchedule.blocks);
+    EXPECT_EQ(fallback.reduction, origami::reduction_t::tree);
+    auto inputs = clusterInputs();
+    inputs.ws = nullptr;
+    EXPECT_NO_THROW(solution.generateSingleCall<true>(problem, inputs, device, fallback, GSUSettings{}));
+    inputs.Synchronizer = nullptr;
+    EXPECT_THROW(solution.generateSingleCall<true>(problem, inputs, device, fallback, GSUSettings{}), std::runtime_error);
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKRejectsOverflowAndBoundsTreeArithmetic)
+{
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 2, 1);
+    auto device = persistentDevice(64);
+    auto problem = clusterProblem(1, 1, 64 * 65536, 1);
+    auto launch = solution.resolvePersistentSettings(problem, device);
+    EXPECT_TRUE(launch.clusterSchedule.treeBoundsFallback);
+    EXPECT_EQ(launch.clusterSchedule.split.args.skTiles, 0u);
+    EXPECT_EQ(launch.workspaceBytes, 0u);
+    solution.sizeMapping.depthU = 1;
+    problem = clusterProblem(1, 1, 1 << 24, 1);
+    EXPECT_TRUE(solution.resolvePersistentSettings(problem, device).clusterSchedule.treeBoundsFallback);
+    problem = clusterProblem(size_t{128} << 16, size_t{128} << 16, 1, 1);
+    EXPECT_THROW(solution.resolvePersistentSettings(problem, device), std::overflow_error);
+    problem = clusterProblem(1, 1, 65, 1);
+    solution.sizeMapping.workspaceSizePerElemC = std::numeric_limits<size_t>::max();
+    EXPECT_THROW(solution.requiredWorkspaceSize(problem, device), std::overflow_error);
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKVersionZeroKeepsPrebuiltScheduling)
+{
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 2, 1);
+    solution.internalArgsSupport.persistentLoopArgsVersion = 0;
+    EXPECT_FALSE(solution.usesStreamKSpatialCluster());
+    EXPECT_NO_THROW(solution.validatePersistentLoopArgs());
+
+    auto problem = clusterProblem();
+    auto device = persistentDevice(8);
+    auto launch = solution.resolvePersistentSettings(problem, device);
+    EXPECT_EQ(launch.argsVersion, 0);
+    EXPECT_FALSE(launch.clusterSchedule.enabled);
+    EXPECT_EQ(launch.totalTiles, 36u);
+    EXPECT_EQ(launch.grid, 8u);
+    auto invocation = solution.generateSingleCall<true>(
+        problem, clusterInputs(), device, launch, GSUSettings{});
+    EXPECT_EQ(invocation.numWorkGroups.x, 8u);
+    EXPECT_EQ(invocation.numWorkGroups.y, 1u);
+    EXPECT_EQ(invocation.numWorkGroups.z, 1u);
+    EXPECT_EQ(invocation.clusterDim.x, 2u);
+    EXPECT_EQ(invocation.clusterDim.y, 1u);
+    EXPECT_EQ(value<uint32_t>(invocation.args, "skGrid"), 8u);
+    const auto expected = StreamK::Static::computeSplit(36, 3, 8, device.skFullTiles, false);
+    EXPECT_EQ(value<uint32_t>(invocation.args, "skTiles"), expected.args.skTiles);
+    EXPECT_EQ(value<uint32_t>(invocation.args, "SKItersPerWG"), expected.args.itersPerWG);
+
+    solution.internalArgsSupport.persistentLoopArgsVersion = 2;
+    EXPECT_TRUE(solution.usesStreamKSpatialCluster());
+    auto spatial = solution.resolvePersistentSettings(problem, device);
+    EXPECT_EQ(spatial.argsVersion, 2);
+    EXPECT_TRUE(spatial.clusterSchedule.enabled);
+    EXPECT_EQ(spatial.clusterSchedule.blocks, 24u);
+    EXPECT_EQ(spatial.grid, 4u);
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKVersionTwoRequiresSupportedCapabilities)
+{
+    auto problem = clusterProblem();
+    auto device = persistentDevice();
+    for(int version : {-1, 1, 3})
+    {
+        ContractionSolution solution;
+        configureClusterStreamK(solution, 2, 1);
+        solution.internalArgsSupport.persistentLoopArgsVersion = version;
+        EXPECT_THROW(solution.resolvePersistentSettings(problem, device), std::runtime_error);
+    }
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 2, 1);
+    solution.sizeMapping.prefetchAcrossPersistent = 1;
+    EXPECT_THROW(solution.resolvePersistentSettings(problem, device), std::runtime_error);
+    solution.sizeMapping.prefetchAcrossPersistent = 0;
+    solution.sizeMapping.streamKAtomic = 1;
+    EXPECT_THROW(solution.resolvePersistentSettings(problem, device), std::runtime_error);
+    solution.sizeMapping.streamKAtomic = 0;
+    solution.customKernel.name = "external_abi2";
+    EXPECT_THROW(solution.resolvePersistentSettings(problem, device), std::runtime_error);
+    solution.customKernel.name.clear();
+    solution.problemType.outputAmaxD = true;
+    EXPECT_THROW(solution.resolvePersistentSettings(problem, device), std::runtime_error);
+    solution.problemType.outputAmaxD = false;
+    solution.problemType.useBias = 1;
+    EXPECT_NO_THROW(solution.resolvePersistentSettings(problem, device));
+    solution.problemType.useGradient = true;
+    EXPECT_THROW(solution.resolvePersistentSettings(problem, device), std::runtime_error);
+    solution.problemType.useBias = 0;
+    EXPECT_NO_THROW(solution.resolvePersistentSettings(problem, device));
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKFlagCapacityAndLargeWorkspace)
+{
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 2, 4);
+    solution.sizeMapping.macroTile = TensileLite::dim3(1024, 1024, 1);
+    auto problem = clusterProblem(2048, 4096, 2049 * 64, 1);
+    const size_t tileBytes = size_t{1024} * 1024 * sizeof(float);
+    for(size_t budget : {size_t{StreamKFlagElements - 1}, size_t{StreamKFlagElements},
+                         size_t{StreamKFlagElements + 1}, size_t{2 * StreamKFlagElements}})
+    {
+        auto device = persistentDevice(budget);
+        // Keep residency above the flag cap so this independently exercises
+        // physical-slot capacity and rounding the selected budget to clusters.
+        device.computeUnitCount = 2 * StreamKFlagElements;
+        const auto launch = solution.resolvePersistentSettings(problem, device);
+        const size_t slots = std::min(budget, size_t{StreamKFlagElements}) / 8 * 8;
+        ASSERT_EQ(launch.clusterSchedule.flagEntries, slots);
+        EXPECT_EQ(launch.clusterSchedule.partialSlots, slots);
+        EXPECT_EQ(launch.clusterSchedule.physicalGrid, slots);
+        EXPECT_EQ(launch.selectedGrid, budget);
+        EXPECT_EQ(launch.grid, slots / 8);
+        ASSERT_GT(launch.workspaceBytes, size_t{1} << 32);
+        EXPECT_EQ(launch.workspaceBytes, slots * tileBytes);
+        EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), slots * tileBytes);
+    }
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKGeometryFollowsOutputIndexOrder)
+{
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 2, 4);
+    solution.sizeMapping.macroTile = TensileLite::dim3(64, 128, 1);
+    auto problem = ContractionProblemGemm::FromIndexSizes(
+        "Contraction_l_Ajlk_Blik_Cijk_Dijk", {129, 513, 3, 4097},
+        rocisa::DataType::Float, {}, rocisa::DataType::Float, {},
+        rocisa::DataType::Float, {}, rocisa::DataType::Float, {}, 1.0);
+    ASSERT_TRUE(problem.transposeC01());
+    problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
+    const auto launch = solution.resolvePersistentSettings(problem, persistentDevice(64));
+    // Output indices i,j map to macroTile.x,y before spatial blocking.
+    EXPECT_EQ(launch.totalTiles, 3u * 5u * 3u);
+    EXPECT_EQ(launch.clusterSchedule.blocksM, 2u);
+    EXPECT_EQ(launch.clusterSchedule.blocksN, 2u);
+    EXPECT_EQ(launch.clusterSchedule.blocks, 12u);
+}
+
+TEST(PersistentArgumentLayout, ClusterUniformOrderKeepsIdenticalSplitSignatures)
+{
+    for(auto shape : {TensileLite::dim3(2, 1, 1), TensileLite::dim3(4, 2, 1),
+                      TensileLite::dim3(2, 8, 1)})
+    {
+        ContractionSolution solution;
+        configureClusterStreamK(solution, shape.x, shape.y);
+        // Ragged spatial blocks and two batches still have identical K folds.
+        auto problem = clusterProblem(129, 129, 65 * 64, 2);
+        auto device = persistentDevice(256);
+        device.computeUnitCount = 256;
+        problem.setParams().setUniformSummationOrder(true);
+        const auto launch = solution.resolvePersistentSettings(problem, device);
+        const auto& cluster = launch.clusterSchedule;
+        ASSERT_GT(cluster.partialSlots, 0u);
+        ASSERT_GT(launch.grid, cluster.blocks);
+        EXPECT_EQ(cluster.split.extraIters, 0u);
+        EXPECT_EQ(cluster.split.args.skTiles, cluster.blocks);
+        EXPECT_TRUE(StreamK::Static::isRowUniform(cluster.split, cluster.blocks,
+            cluster.itersPerTile, launch.grid, false, true));
+        EXPECT_TRUE(solution.uniformSummationOrderSupported(problem, device));
+        const auto call = solution.generateSingleCall<true>(
+            problem, clusterInputs(), device, launch, GSUSettings{});
+        EXPECT_EQ(value<uint32_t>(call.args, "magicShiftItersPerTile") & 0x20000000u, 0u);
+        // Capability checks still refuse coordinate-dependent partial storage.
+        solution.problemType.useInitialStridesCD = true;
+        EXPECT_FALSE(solution.uniformSummationOrderSupported(problem, device));
+    }
+    const auto irregular = StreamK::Static::computeSplit(3, 65, 7, 1, false);
+    EXPECT_FALSE(StreamK::Static::isRowUniform(irregular, 3, 65, 7, false, true));
+}
+
+TEST(PersistentArgumentLayout, ClusterStreamKWholeTileGridDoesNotCreateResidentTreeSplits)
+{
+    // Reproduce the 4096-square regression: 4096 whole tiles were clamped to
+    // 1536 resident WGs, creating 24 MiB of tree partials in the 2x1 case.
+    for(auto [cs, cn] : std::vector<std::pair<uint32_t, uint32_t>>{{2, 1}, {2, 2}, {4, 2}})
+    {
+        ContractionSolution solution;
+        configureClusterStreamK(solution, cs, cn);
+        solution.sizeMapping.macroTile = {64, 64, 1};
+        solution.sizeMapping.workGroupSize = {128, 1, 1};
+        solution.sizeMapping.CUOccupancy = 6;
+        auto device = persistentDevice(4096);
+        device.computeUnitCount = 256;
+        auto problem = clusterProblem(4096, 4096, 1024, 1);
+        problem.setWorkspaceSize(0);
+
+        const auto launch = solution.resolvePersistentSettings(problem, device);
+        EXPECT_EQ(launch.selectedGrid, 4096u);
+        EXPECT_EQ(launch.clusterSchedule.physicalGrid, 4096u);
+        EXPECT_EQ(launch.grid, 4096u / (cs * cn));
+        EXPECT_TRUE(launch.clusterSchedule.wholeBlocksOnly);
+        EXPECT_FALSE(launch.clusterSchedule.workspaceFallback);
+        EXPECT_EQ(launch.clusterSchedule.split.args.skTiles, 0u);
+        EXPECT_EQ(launch.clusterSchedule.flagEntries, 0u);
+        EXPECT_EQ(launch.workspaceBytes, 0u);
+        EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), 0u);
+
+        auto inputs = clusterInputs();
+        inputs.ws = nullptr;
+        const auto call = solution.generateSingleCall<true>(
+            problem, inputs, device, launch, GSUSettings{});
+        EXPECT_EQ(call.numWorkGroups.x * call.numWorkGroups.y, 4096u);
+
+        // A genuine K-split request must still respect the cooperative limit.
+        problem = clusterProblem(128, 128, 8192, 1);
+        const auto split = solution.resolvePersistentSettings(problem, device);
+        EXPECT_LE(split.clusterSchedule.physicalGrid, 1536u);
+        EXPECT_GT(split.clusterSchedule.partialSlots, 0u);
+    }
+}
+
+TEST(PersistentArgumentLayout, ClusterTreeDoesNotSerializeIndependentBlocks)
+{
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 8, 1);
+    solution.sizeMapping.macroTile = {64, 64, 1};
+    solution.sizeMapping.workGroupSize = {128, 1, 1};
+    solution.sizeMapping.CUOccupancy = 6;
+    auto device = persistentDevice(0);
+    device.computeUnitCount = 8;
+    auto problem = clusterProblem(128, 128, 1024, 1);
+    const auto launch = solution.resolvePersistentSettings(problem, device);
+    ASSERT_EQ(launch.selectedGrid, 8u);
+    ASSERT_EQ(launch.totalTiles, 4u);
+    ASSERT_EQ(launch.clusterSchedule.blocks, 2u);
+    EXPECT_EQ(launch.grid, 2u);
+    EXPECT_EQ(launch.clusterSchedule.physicalGrid, 16u);
+    EXPECT_TRUE(launch.clusterSchedule.wholeBlocksOnly);
+    EXPECT_EQ(launch.workspaceBytes, 0u);
+
+    device.persistentFixedGrid = 8;
+    const auto fixed = solution.resolvePersistentSettings(problem, device);
+    EXPECT_EQ(fixed.grid, 1u);
+    EXPECT_EQ(fixed.clusterSchedule.physicalGrid, 8u);
+}
+
+TEST(PersistentArgumentLayout, UnevenStaticSplitsStayInsideTheirOutputBlocks)
+{
+    enum Feature { Dense, Gradient, Sparse, Subtile };
+    struct Case
+    {
+        const char* name;
+        size_t m, n, k, grid;
+        int32_t uniform;
+        bool active;
+        Feature feature = Dense;
+    };
+    for(const auto& test : std::vector<Case>{
+            {"uneven", 256, 256, 4097, 8, 0, true},
+            {"exact", 256, 256, 4096, 8, 0, false},
+            {"single tile", 128, 128, 4097, 8, 0, false},
+            {"whole tiles", 256, 256, 4097, 4, 0, false},
+            {"nonintegral workers", 256, 256, 4097, 6, 0, false},
+            {"empty K", 256, 256, 0, 8, 0, false},
+            {"one iteration", 256, 256, 64, 8, 0, false},
+            {"uniform exact", 256, 256, 4096, 8, 1, true},
+            {"gradient", 256, 256, 4160, 8, 0, false, Gradient},
+            {"sparse", 256, 256, 4160, 8, 0, false, Sparse},
+            {"subtile", 256, 256, 4160, 8, 0, false, Subtile}})
+    for(bool clustered : {false, true})
+    for(bool capability : {false, true})
+    {
+        // Derivation disables the capability for these ABI2 features; test ABI0.
+        if(clustered && test.feature != Dense)
+            continue;
+        SCOPED_TRACE(::testing::Message() << test.name << " clustered=" << clustered
+                                         << " capability=" << capability);
+        ContractionSolution solution;
+        configureClusterStreamK(solution, 2, 1);
+        if(!clustered)
+        {
+            solution.sizeMapping.clusterDim = {1, 1, 1};
+            solution.internalArgsSupport.persistentLoopArgsVersion = 0;
+        }
+        solution.internalArgsSupport.perTileExtraIters = capability;
+        // BF16 TN supports both sparse MFMA and the gfx950 subtile geometry.
+        solution.sizeMapping.matrixInstruction = {16, 16, 32, 1};
+        solution.sizeMapping.useSubtileImpl = test.feature == Subtile;
+        solution.problemType.transA = true;
+        solution.problemType.aType = solution.problemType.bType = rocisa::DataType::BFloat16;
+        solution.problemType.computeInputTypeA = solution.problemType.computeInputTypeB = rocisa::DataType::BFloat16;
+        solution.problemType.highPrecisionAccumulate = true;
+        solution.problemType.sparse = test.feature == Sparse;
+        solution.problemType.useGradient = test.feature == Gradient;
+        solution.problemType.useBias = solution.problemType.useGradient;
+        auto problem = ContractionProblemGemm::FromIndexSizes(
+            "Contraction_l_Alik_Bljk_Cijk_Dijk", {test.m, test.n, 1, test.k},
+            rocisa::DataType::BFloat16, {}, rocisa::DataType::BFloat16, {},
+            rocisa::DataType::Float, {}, rocisa::DataType::Float, {}, 1.0);
+        problem.setHighPrecisionAccumulate(true);
+        problem.setAlphaType(rocisa::DataType::Float);
+        problem.setBetaType(rocisa::DataType::Float);
+        problem.setSparse(solution.problemType.sparse, 0);
+        problem.setUseGradient(solution.problemType.useGradient);
+        problem.setUseBias(solution.problemType.useBias);
+        if(solution.problemType.useBias)
+            problem.setBias(rocisa::DataType::Float, test.m, 0, true, ContractionProblemGemm::D);
+        problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
+        problem.setParams().setUniformSummationOrder(test.uniform);
+        const auto device = persistentDevice(test.grid);
+        const auto launch = solution.resolvePersistentSettings(problem, device);
+        const auto call = solution.generateSingleCall<true>(
+            problem, clusterInputs(), device, launch, GSUSettings{});
+        const bool active = value<uint32_t>(call.args, "magicShiftItersPerTile") & 0x20000000u;
+        ASSERT_EQ(active, capability && test.active);
+        if(!active)
+            continue;
+        const size_t blocks = clustered ? launch.clusterSchedule.blocks : launch.totalTiles;
+        const size_t iters = (test.k + 63) / 64;
+        size_t previousEnd = 0;
+        for(size_t w = 0; w < launch.grid; ++w)
+        {
+            const auto range
+                = StreamK::Static::workgroupIterRange(w, blocks, iters, launch.grid, true, true);
+            EXPECT_EQ(range.start, previousEnd);
+            ASSERT_GT(range.end, range.start);
+            EXPECT_EQ(range.start / iters, (range.end - 1) / iters);
+            previousEnd = range.end;
+        }
+        EXPECT_EQ(previousEnd, blocks * iters);
+    }
+}
+
+TEST(PersistentArgumentLayout, ClusterParallelEligibilityAndPackedOutputContract)
+{
+    using arch_t = origami::hardware_t::architecture_t;
+    hip::HipAMDGPU device;
+    device.processor = AMDGPU::Processor::gfx950;
+    device.computeUnitCount = 256;
+    device.persistentDynamicGrid = 6;
+    device.persistentFixedGrid = 128;
+    device.analyticalHardware = std::make_shared<origami::hardware_t>(
+        arch_t::gfx950, 256, 163840, 262144, 8, 1.0, 1.0, 1.0, 4000000, 1.2, 1,
+        std::make_tuple(0.0, 0.008, 0.0));
+    ContractionSolution solution;
+    configureClusterStreamK(solution, 2, 4);
+    auto problem = clusterProblem(257, 385, 65537, 2);
+    ASSERT_EQ(solution.getSKReduction(problem, device), origami::reduction_t::parallel);
+    const auto launch = solution.resolvePersistentSettings(problem, device);
+    ASSERT_EQ(launch.reduction, origami::reduction_t::parallel);
+    auto const& cluster = launch.clusterSchedule;
+    ASSERT_EQ(cluster.blocks, 4u);
+    EXPECT_EQ(launch.grid, 16u);
+    EXPECT_EQ(cluster.physicalGrid, 128u);
+    EXPECT_EQ(cluster.parallelSplits, 4u);
+    EXPECT_EQ(cluster.flagEntries, 0u);
+    EXPECT_EQ(launch.workspaceBytes, 257u * 385 * 2 * sizeof(float) * 4);
+    EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), launch.workspaceBytes);
+    auto inputs = clusterInputs();
+    inputs.Synchronizer = nullptr;
+    const auto gemm = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+    EXPECT_EQ(value<void*>(gemm.args, "Flags"), nullptr);
+    EXPECT_EQ(value<void*>(gemm.args, "ws_d"), inputs.ws);
+    EXPECT_EQ(value<uint32_t>(gemm.args, "skTiles"), 4u);
+    EXPECT_EQ(value<uint32_t>(gemm.args, "SKItersPerWG"), 1025u / 4);
+    EXPECT_EQ(value<uint32_t>(gemm.args, "skGrid"), 16u);
+    const auto conversion = solution.generateOutputConversionCall<true>(problem, inputs, launch, 1, 0);
+    EXPECT_EQ(value<uint32_t>(conversion.args, "gsu"), 4u);
+    EXPECT_EQ(value<uint32_t>(conversion.args, "strideW1"), 257u);
+    EXPECT_EQ(value<uint32_t>(conversion.args, "strideW2"), 257u * 385);
+    EXPECT_FLOAT_EQ(value<float>(conversion.args, "alpha"), 2.5f);
+    EXPECT_FLOAT_EQ(value<float>(conversion.args, "beta"), -1.25f);
+    const auto decisions = solution.computeStreamKDecisions(problem, device);
+    EXPECT_EQ(decisions.clusterSchedule.parallelSplits, 4u);
+    EXPECT_EQ(decisions.skSplit(), 4u);
+    EXPECT_EQ(decisions.requiredWorkspaceBytes, launch.workspaceBytes);
+
+    problem.setWorkspaceSize(launch.workspaceBytes - 1);
+    const auto fallback = solution.resolvePersistentSettings(problem, device);
+    EXPECT_EQ(fallback.reduction, origami::reduction_t::tree);
+    EXPECT_TRUE(fallback.clusterSchedule.workspaceFallback);
+    EXPECT_TRUE(fallback.clusterSchedule.wholeBlocksOnly);
+    EXPECT_EQ(fallback.workspaceBytes, 0u);
+    EXPECT_EQ(fallback.clusterSchedule.parallelSplits, 1u);
+    EXPECT_EQ(fallback.clusterSchedule.physicalGrid, 32u);
+    solution.problemType.useGradient = true;
+    EXPECT_EQ(solution.getSKReduction(problem, device), origami::reduction_t::tree);
+    solution.problemType.useGradient = false;
+    solution.problemType.sparse = 1;
+    EXPECT_EQ(solution.getSKReduction(problem, device), origami::reduction_t::tree);
+    solution.problemType.sparse = 0;
+    solution.sizeMapping.useSubtileImpl = true;
+    EXPECT_EQ(solution.getSKReduction(problem, device), origami::reduction_t::tree);
+    solution.sizeMapping.useSubtileImpl = false;
+    solution.customKernel.name = "handwritten";
+    EXPECT_EQ(solution.getSKReduction(problem, device), origami::reduction_t::tree);
+}
+
+TEST(PersistentArgumentLayout, ClusterParallelPreservesUsefulSplitsAtSpatialEdges)
+{
+    using arch_t = origami::hardware_t::architecture_t;
+    hip::HipAMDGPU device;
+    device.processor = AMDGPU::Processor::gfx950;
+    device.computeUnitCount = 256;
+    device.persistentDynamicGrid = 6;
+    device.persistentFixedGrid = 0;
+    device.analyticalHardware = std::make_shared<origami::hardware_t>(
+        arch_t::gfx950, 256, 163840, 262144, 8, 1.0, 1.0, 1.0, 4000000, 1.2, 1,
+        std::make_tuple(0.0, 0.008, 0.0));
+    // Two real tiles per axis: no padding, M padding, N padding, then both axes.
+    // Padded peers must preserve the predictor's useful K splits.
+    for(auto [cs, cn] : std::vector<std::pair<uint32_t, uint32_t>>{
+            {2, 1}, {4, 1}, {2, 4}, {4, 4}, {1, 2}, {1, 4}, {1, 8}})
+    {
+        SCOPED_TRACE(::testing::Message() << cs << ',' << cn);
+        ContractionSolution solution;
+        configureClusterStreamK(solution, cs, cn);
+        solution.sizeMapping.macroTile = {64, 64, 1};
+        solution.sizeMapping.matrixInstruction = {16, 16, 32, 1};
+        solution.sizeMapping.workGroupSize = {128, 1, 1};
+        solution.sizeMapping.CUOccupancy = 6;
+        auto problem = clusterProblem(128, 128, 8192, 1);
+        const auto launch = solution.resolvePersistentSettings(problem, device);
+        ASSERT_EQ(launch.reduction, origami::reduction_t::parallel);
+        ASSERT_GT(launch.selectedGrid, launch.totalTiles);
+        const auto expectedSplits = launch.selectedGrid / launch.totalTiles;
+        const auto& cluster = launch.clusterSchedule;
+        EXPECT_EQ(cluster.parallelSplits, expectedSplits);
+        EXPECT_EQ(cluster.physicalGrid, cluster.blocks * cs * cn * expectedSplits);
+        EXPECT_EQ(cluster.partialSlots, launch.totalTiles * expectedSplits);
+        EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), launch.workspaceBytes);
+        const auto call = solution.generateSingleCall<true>(
+            problem, clusterInputs(), device, launch, GSUSettings{});
+        EXPECT_EQ(value<uint32_t>(call.args, "skTiles"), expectedSplits);
+        EXPECT_EQ(call.numWorkGroups.x * call.numWorkGroups.y, cluster.physicalGrid);
+    }
+}
+
+// The probe tail args are packed from internalArgsSupport alone, so a
+// DataParallel fixture with the probe bit set exercises the packing of
+// StreamK hybrid-assignment kernels.
+TEST(PersistentArgumentLayout, OccupancyProbeAbsentWithoutSupportOrForGroupedGemm)
+{
+    auto problem = persistentProblem();
+    auto device  = persistentDevice(7);
+    int  probe   = 0;
+    problem.setParams().setOccupancyProbe(&probe, 41, 256);
+
+    ContractionSolution plain;
+    configurePersistentSolution(plain, 3, 1);
+    ContractionSolution grouped;
+    configurePersistentSolution(grouped, 3, 1);
+    grouped.problemType.groupedGemm            = true;
+    grouped.internalArgsSupport.occupancyProbe = true;
+    for(auto* solution : {&plain, &grouped})
+    {
+        SCOPED_TRACE(solution == &plain ? "no probe support" : "grouped gemm");
+        auto launch = solution->resolvePersistentSettings(problem, device);
+        auto call   = solution->generateSingleCall<true>(
+            problem, persistentInputs(), device, launch, GSUSettings{});
+        EXPECT_FALSE(hasArgument(call.args, "ProbeAddr"));
+        EXPECT_FALSE(hasArgument(call.args, "ProbeEpoch"));
+        EXPECT_FALSE(hasArgument(call.args, "ProbeGrid"));
+        EXPECT_FALSE(call.occupancyProbe);
+        EXPECT_EQ(call.numWorkGroups.x, 7u);
+    }
+}
+
+TEST(PersistentArgumentLayout, OccupancyProbeTailArgs)
+{
+    auto problem = persistentProblem();
+    auto device  = persistentDevice(7);
+    int  probe   = 0;
+
+    ContractionSolution plain;
+    configurePersistentSolution(plain, 3, 1);
+    auto plainCall
+        = plain.generateSingleCall<true>(problem,
+                                         persistentInputs(),
+                                         device,
+                                         plain.resolvePersistentSettings(problem, device),
+                                         GSUSettings{});
+
+    ContractionSolution solution;
+    configurePersistentSolution(solution, 3, 1);
+    solution.internalArgsSupport.occupancyProbe = true;
+    struct Case
+    {
+        void*    addr;
+        uint32_t minGrid;
+        uint32_t expectDispatch;
+    };
+    for(auto c :
+        std::vector<Case>{{&probe, 0, 7}, {&probe, 7, 7}, {&probe, 256, 256}, {nullptr, 256, 7}})
+    {
+        SCOPED_TRACE(::testing::Message() << "addr=" << (c.addr ? "set" : "null")
+                                          << " minGrid=" << c.minGrid);
+        problem.setParams().setOccupancyProbe(c.addr, 41 + c.minGrid, c.minGrid);
+        auto launch = solution.resolvePersistentSettings(problem, device);
+        auto call   = solution.generateSingleCall<true>(
+            problem, persistentInputs(), device, launch, GSUSettings{});
+        auto const& args = call.args;
+        EXPECT_EQ(launch.grid, 7u);
+        EXPECT_EQ(call.numWorkGroups.x, c.expectDispatch);
+        EXPECT_EQ(call.numWorkGroups.y, 1u);
+        EXPECT_EQ(call.numWorkGroups.z, 1u);
+        EXPECT_EQ(call.numWorkItems.x, call.workGroupSize.x * c.expectDispatch);
+        // Grid-derived kernargs keep the real grid.
+        EXPECT_EQ(value<uint32_t>(args, "numWorkGroups"), 7u);
+        EXPECT_EQ(value<uint32_t>(args, "ProbeGrid"), 7u);
+        EXPECT_EQ(value<void*>(args, "ProbeAddr"), c.addr);
+        EXPECT_EQ(call.occupancyProbe, c.addr != nullptr);
+        EXPECT_EQ(value<uint32_t>(args, "ProbeEpoch"), 41 + c.minGrid);
+        auto addrOffset = offset(args, "ProbeAddr");
+        EXPECT_EQ(addrOffset % 8, 0u);
+        EXPECT_GE(addrOffset, plainCall.args.size());
+        EXPECT_LT(addrOffset, plainCall.args.size() + 8);
+        EXPECT_EQ(offset(args, "ProbeEpoch"), addrOffset + 8);
+        EXPECT_EQ(offset(args, "ProbeGrid"), addrOffset + 12);
+        EXPECT_EQ(args.size(), addrOffset + 16);
+        // Everything before the probe args matches the plain launch.
+        EXPECT_EQ(bytes(args, 0, plainCall.args.size()),
+                  bytes(plainCall.args, 0, plainCall.args.size()));
+    }
+}
+
+TEST(PersistentArgumentLayout, OccupancyProbeDisabledForMultiDimGridBelowMinGrid)
+{
+    auto problem = persistentProblem();
+    auto device  = persistentDevice(7);
+    int  probe   = 0;
+
+    ContractionSolution cluster;
+    configurePersistentSolution(cluster, 3, 1);
+    cluster.sizeMapping.clusterDim             = TensileLite::dim3(2, 2, 1);
+    cluster.internalArgsSupport.occupancyProbe = true;
+    problem.setParams().setOccupancyProbe(&probe, 41, 256);
+    auto launch = cluster.resolvePersistentSettings(problem, device);
+    auto call   = cluster.generateSingleCall<true>(
+        problem, persistentInputs(), device, launch, GSUSettings{});
+    ASSERT_GT(call.numWorkGroups.y, 1u);
+    EXPECT_LT(call.numWorkGroups.x * call.numWorkGroups.y, 256u);
+    EXPECT_EQ(call.numWorkItems.x, call.workGroupSize.x * call.numWorkGroups.x);
+    EXPECT_EQ(value<void*>(call.args, "ProbeAddr"), nullptr);
+    EXPECT_FALSE(call.occupancyProbe);
+    EXPECT_EQ(value<uint32_t>(call.args, "ProbeGrid"),
+              call.numWorkGroups.x * call.numWorkGroups.y * call.numWorkGroups.z);
+}
+
+// gemm_count carries ContractionSolution::PureGemmArgBit only when the kernel
+// reads it and the call needs none of the epilogue the pure-gemm pass skips.
+TEST(PersistentArgumentLayout, PureGemmArgBitInGemmCount)
+{
+    auto  problem = persistentProblem();
+    auto  device  = persistentDevice(7);
+    float vector  = 0.0f;
+    auto  pure    = 1u | ContractionSolution::PureGemmArgBit;
+
+    ContractionSolution solution;
+    configurePersistentSolution(solution, 3, 1);
+    solution.problemType.useBias          = 1;
+    solution.problemType.useScaleAlphaVec = 1;
+    solution.problemType.activationType   = ActivationType::Relu;
+
+    auto gemmCount = [&](ContractionInputs const& inputs) {
+        auto launch = solution.resolvePersistentSettings(problem, device);
+        auto call
+            = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+        EXPECT_EQ(value<uint32_t>(call.args, "gemm_count"),
+                  solution.pureGemmCall(problem, inputs) ? pure : 1u);
+        return value<uint32_t>(call.args, "gemm_count");
+    };
+
+    auto zeroBeta = persistentInputs();
+    zeroBeta.beta = 0.0f;
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "kernel without the capability";
+
+    solution.internalArgsSupport.pureGemmArgBit = true;
+    EXPECT_EQ(gemmCount(zeroBeta), pure);
+    EXPECT_EQ(gemmCount(persistentInputs()), 1u) << "beta != 0";
+
+    auto negZeroBeta = zeroBeta;
+    negZeroBeta.beta = -0.0f;
+    EXPECT_EQ(gemmCount(negZeroBeta), 1u) << "the kernel tests the bits of beta";
+
+    auto withBias = zeroBeta;
+    withBias.bias = &vector;
+    EXPECT_EQ(gemmCount(withBias), 1u) << "bias";
+
+    auto withScaleAlphaVec          = zeroBeta;
+    withScaleAlphaVec.scaleAlphaVec = &vector;
+    EXPECT_EQ(gemmCount(withScaleAlphaVec), 1u) << "scaleAlphaVec";
+
+    problem.setParams().setActivationEnum(ActivationType::Relu);
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "activation";
+    problem.setParams().setActivationEnum(ActivationType::None);
+
+    solution.problemType.useE = true;
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "a feature the pure-gemm pass has no copy of";
+    solution.problemType.useE = false;
+
+    solution.problemType.useBias = 0;
+    EXPECT_EQ(gemmCount(withBias), pure) << "a bias pointer the kernel does not read";
+
+    solution.problemType.groupedGemm = true;
+    EXPECT_FALSE(solution.pureGemmCall(problem, zeroBeta)) << "grouped gemm";
+}
+
+namespace
+{
+    // Generated static two-tile StreamK on the linear (non-cluster) layout.
+    void configureStaticStreamK(ContractionSolution& solution)
+    {
+        configureClusterStreamK(solution, 1, 1);
+        solution.sizeMapping.clusterDim = {1, 1, 1};
+        solution.internalArgsSupport.persistentLoopArgsVersion = 0;
+        solution.internalArgsSupport.perTileExtraIters = false;
+    }
+
+    // Reference model of the static kernel's data-parallel section: with
+    // skTiles == 0 every tile is data-parallel, and workgroup w runs the whole
+    // tiles w, w + grid, w + 2 * grid, ... Returns each workgroup's tiles.
+    std::vector<std::vector<size_t>> dataParallelTiles(size_t tiles, size_t grid, uint32_t skTiles)
+    {
+        std::vector<std::vector<size_t>> owned(grid);
+        const size_t dpTiles = tiles - skTiles;
+        for(size_t w = 0; w < grid; ++w)
+            for(size_t tile = w; tile < dpTiles; tile += grid)
+                owned[w].push_back(tile);
+        return owned;
+    }
+}
+
+// Under uniform summation order a static StreamK grid below the tile count used
+// to snap up to one tile per workgroup, which drops the persistent loop. It now
+// keeps the grid and packs skTiles = 0 (all data-parallel), and every host site
+// -- grid, packed args, workspace, decisions snapshot and the uniform-order gate
+// -- has to agree on that.
+TEST(PersistentArgumentLayout, UniformOrderStaticGridBelowTilesRunsAllDataParallel)
+{
+    // 768x768 with 128x128 tiles -> 36 tiles; K=1024 with DepthU 64 -> 16 iterations.
+    // 7 is ragged, 9 and 12 divide the tile count (the mixed split's shape).
+    for(size_t requested : {size_t{7}, size_t{9}, size_t{12}})
+    for(size_t workspace : {std::numeric_limits<size_t>::max(), size_t{0}})
+    {
+        SCOPED_TRACE(::testing::Message() << "grid=" << requested << " workspace=" << workspace);
+        ContractionSolution solution;
+        configureStaticStreamK(solution);
+        auto problem = clusterProblem(768, 768, 1024, 1);
+        problem.setWorkspaceSize(workspace);
+        problem.setParams().setUniformSummationOrder(1);
+        const auto device = persistentDevice(requested);
+
+        const auto launch = solution.resolvePersistentSettings(problem, device);
+        ASSERT_EQ(launch.totalTiles, 36u);
+        EXPECT_EQ(launch.grid, requested) << "the requested persistent grid must be kept";
+        EXPECT_EQ(launch.reduction, origami::reduction_t::tree);
+        EXPECT_EQ(launch.workspaceBytes, 0u) << "whole tiles write no partials";
+        EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), 0u);
+        EXPECT_TRUE(solution.streamKUniformOrderDataParallel(
+            problem, device, launch.totalTiles, launch.grid, nullptr));
+
+        const auto inputs = clusterInputs();
+        const auto call
+            = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+        EXPECT_EQ(call.numWorkGroups.x, requested);
+        EXPECT_EQ(value<uint32_t>(call.args, "skGrid"), requested);
+        EXPECT_EQ(value<uint32_t>(call.args, "skTiles"), 0u);
+        EXPECT_EQ(value<uint32_t>(call.args, "SKItersPerWG"), 0u);
+        // Tree reduction keeps the Flags pointer, which is what routes the
+        // kernel to the two-tile init rather than the parallel-reduction init.
+        EXPECT_EQ(value<void*>(call.args, "Flags"), inputs.Synchronizer);
+
+        StreamK::Static::Split packed;
+        packed.args.skTiles    = value<uint32_t>(call.args, "skTiles");
+        packed.args.itersPerWG = value<uint32_t>(call.args, "SKItersPerWG");
+        EXPECT_TRUE(StreamK::Static::isRowUniform(packed, 36, 16, requested, false, true));
+        EXPECT_TRUE(solution.uniformSummationOrderSupported(problem, device));
+
+        const auto decisions = solution.computeStreamKDecisions(problem, device);
+        EXPECT_EQ(decisions.grid(), requested);
+        EXPECT_EQ(decisions.skTiles(), 0u);
+        EXPECT_FALSE(decisions.partialsPresent);
+        EXPECT_FALSE(decisions.workspaceDPFallbackFired);
+        EXPECT_EQ(decisions.requiredWorkspaceBytes, 0u);
+
+        // Every tile is computed whole exactly once, and every workgroup loops
+        // over floor or ceil(tiles / grid) of them.
+        const auto owned = dataParallelTiles(36, requested, packed.args.skTiles);
+        std::vector<int> hits(36, 0);
+        for(auto const& tiles : owned)
+        {
+            EXPECT_GE(tiles.size(), 36 / requested);
+            EXPECT_LE(tiles.size(), (36 + requested - 1) / requested);
+            EXPECT_GT(tiles.size(), 1u) << "a persistent workgroup must own several tiles";
+            for(size_t tile : tiles)
+                ++hits[tile];
+        }
+        EXPECT_EQ(std::count(hits.begin(), hits.end(), 1), 36);
+    }
+}
+
+// The predicate is limited to launches whose kernel packs the static two-tile
+// split; every other StreamK flavour keeps its own split.
+TEST(PersistentArgumentLayout, UniformOrderDataParallelPredicateScope)
+{
+    auto problem = clusterProblem(768, 768, 1024, 1);
+    problem.setParams().setUniformSummationOrder(1);
+    const auto device = persistentDevice(7);
+    const bool dynamic = true;
+    const bool staticSubMode = false;
+
+    EXPECT_FALSE(StreamK::Static::uniformOrderDataParallel(false, 36, 7));
+    EXPECT_FALSE(StreamK::Static::uniformOrderDataParallel(true, 36, 0));
+    EXPECT_FALSE(StreamK::Static::uniformOrderDataParallel(true, 36, 36));
+    EXPECT_TRUE(StreamK::Static::uniformOrderDataParallel(true, 36, 35));
+
+    ContractionSolution solution;
+    configureStaticStreamK(solution);
+    EXPECT_TRUE(solution.streamKUniformOrderDataParallel(problem, device, 36, 7, nullptr));
+
+    ContractionSolution hybrid;
+    configureStaticStreamK(hybrid);
+    hybrid.sizeMapping.workAssignment = StreamK::WorkAssignment::Hybrid;
+    EXPECT_TRUE(hybrid.streamKUniformOrderDataParallel(problem, device, 36, 7, &staticSubMode));
+    EXPECT_FALSE(hybrid.streamKUniformOrderDataParallel(problem, device, 36, 7, &dynamic));
+
+    ContractionSolution queue;
+    configureStaticStreamK(queue);
+    queue.sizeMapping.workAssignment = StreamK::WorkAssignment::DynamicWorkQueue;
+    EXPECT_FALSE(queue.streamKUniformOrderDataParallel(problem, device, 36, 7, nullptr));
+
+    ContractionSolution atomic;
+    configureStaticStreamK(atomic);
+    atomic.sizeMapping.streamKAtomic = 1;
+    EXPECT_FALSE(atomic.streamKUniformOrderDataParallel(problem, device, 36, 7, nullptr));
+
+    ContractionSolution spatial;
+    configureClusterStreamK(spatial, 2, 1);
+    EXPECT_FALSE(spatial.streamKUniformOrderDataParallel(problem, device, 36, 7, nullptr));
+
+    ContractionSolution handwritten;
+    configureStaticStreamK(handwritten);
+    handwritten.customKernel.name      = "handwritten_streamk";
+    handwritten.customKernel.generated = false;
+    EXPECT_FALSE(handwritten.streamKUniformOrderDataParallel(problem, device, 36, 7, nullptr));
+
+    ContractionSolution dataParallel;
+    configurePersistentSolution(dataParallel, 3, 0);
+    EXPECT_FALSE(dataParallel.streamKUniformOrderDataParallel(problem, device, 36, 7, nullptr));
 }

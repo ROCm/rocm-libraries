@@ -95,7 +95,7 @@ std::unique_ptr<TestEngine>
 TEST(TestEngineManager, InitiallyHasNoEngines)
 {
     const TestEngineManager manager;
-    auto engineIds = manager.getAllEngineIds();
+    const auto engineIds = manager.getAllEngineIds();
     EXPECT_TRUE(engineIds.empty());
 }
 
@@ -116,18 +116,18 @@ TEST(TestEngineManager, AddMultipleEngines)
     manager.addEngine(createTestEngine(2, false));
     manager.addEngine(createTestEngine(3, true));
 
-    auto engineIds = manager.getAllEngineIds();
+    const auto engineIds = manager.getAllEngineIds();
     EXPECT_EQ(engineIds.size(), 3u);
 }
 
 /// Two engines hashing onto one id is an authoring collision (RFC 0003); the manager keeps
 /// the incumbent and logs the loser rather than dropping it silently. This is not the
-/// descriptor rule -- RFC 0020 §10.2.1 drops every UED in a name collision before
+/// descriptor rule -- RFC 0020 §13.2.1 drops every UED in a name collision before
 /// construction -- but the backstop for collisions that rule can't see, e.g. two
 /// hand-written engines.
 TEST(TestEngineManager, AddEngineKeepsTheIncumbentOnDuplicateId)
 {
-    auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     TestEngineManager manager;
     manager.addEngine(createTestEngine(1, true, 2048));
     manager.addEngine(createTestEngine(1, true, 4096));
@@ -150,7 +150,7 @@ TEST(TestEngineManager, AddEngineKeepsTheIncumbentOnDuplicateId)
 
 TEST(TestEngineManager, AddEngineNamesTheDiscardedDuplicateWhenTheCallerSuppliesAName)
 {
-    auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     TestEngineManager manager;
     manager.addEngine(createTestEngine(1, true, 2048), "hipkernel:ConvFwd");
     manager.addEngine(createTestEngine(1, true, 4096), "hipkernel:ConvFwd");
@@ -167,7 +167,7 @@ TEST(TestEngineManager, AddEngineNamesTheDiscardedDuplicateFromTheRegistryWhenNo
     using hipdnn_data_sdk::utilities::formatEngineIdHex;
     using hipdnn_data_sdk::utilities::MIOPEN_ENGINE_ID;
 
-    auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     TestEngineManager manager;
     manager.addEngine(createTestEngine(MIOPEN_ENGINE_ID, true, 2048));
     manager.addEngine(createTestEngine(MIOPEN_ENGINE_ID, true, 4096));
@@ -194,6 +194,37 @@ TEST(TestEngineManager, GetApplicableEngineIdsFiltersCorrectly)
     EXPECT_TRUE(std::find(applicableIds.begin(), applicableIds.end(), 2) == applicableIds.end());
 }
 
+// An engine whose applicability check throws is treated as inapplicable; it must not
+// hide the plugin's other engines. ROCm/rocm-libraries#14266.
+TEST(TestEngineManager, GetApplicableEngineIdsSkipsEngineThatThrows)
+{
+    class ThrowingEngine : public TestEngine
+    {
+    public:
+        using TestEngine::TestEngine;
+
+        bool isApplicable(
+            TestHandle& /*handle*/,
+            const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& /*opGraph*/) const override
+        {
+            throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                        "no applicable solver");
+        }
+    };
+
+    TestEngineManager manager;
+    manager.addEngine(createTestEngine(1, true));
+    manager.addEngine(std::make_unique<ThrowingEngine>(2, true));
+    manager.addEngine(createTestEngine(3, true));
+
+    TestHandle handle;
+    const NiceMock<MockGraph> mockGraph;
+    auto applicableIds = manager.getApplicableEngineIds(handle, mockGraph);
+    std::sort(applicableIds.begin(), applicableIds.end());
+
+    EXPECT_EQ(applicableIds, (std::vector<int64_t>{1, 3}));
+}
+
 TEST(TestEngineManager, GetWorkspaceSizeReturnsEngineWorkspace)
 {
     TestEngineManager manager;
@@ -204,7 +235,7 @@ TEST(TestEngineManager, GetWorkspaceSizeReturnsEngineWorkspace)
     const NiceMock<MockEngineConfig> mockConfig;
     ON_CALL(mockConfig, engineId()).WillByDefault(Return(1));
 
-    auto workspaceSize = manager.getMaxWorkspaceSize(handle, mockGraph, mockConfig);
+    const auto workspaceSize = manager.getMaxWorkspaceSize(handle, mockGraph, mockConfig);
     EXPECT_EQ(workspaceSize, 2048u);
 }
 

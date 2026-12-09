@@ -3,7 +3,7 @@
 /*
  * instance_gfx950_attention_tiled_2d_gfx950_attention_tiled_2d_public_entry_glue.c
  * -- PUBLIC ENTRY / GLUE bucket of the chunked C99 port of the gfx950 / CDNA4
- * (MI355X) WIDE-ATOM tiled-2D unified-attention kernel builder
+ * (gfx950) WIDE-ATOM tiled-2D unified-attention kernel builder
  * (rocke/instances/gfx950/attention_tiled_2d.py).
  *
  * SCOPE (this translation unit):
@@ -42,10 +42,13 @@
 #include "rocke/instance_gfx950_attention_tiled_2d.h"
 #include "rocke/instance_gfx950_attention_tiled_2d_internal.h"
 
+#include "rocke/arena.h" /* rocke_arena_strdup */
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* binary_search_seq_idx */
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* rocke__mfma_32x32_c_* */
-#include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join  */
+#include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
+#include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
+#include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
 
 #include <math.h>
 #include <stdio.h>
@@ -250,12 +253,13 @@ bool rocke_gfx950_attention_tiled_2d_supports(
         rocke_g950_reason(reason, reason_cap, buf);
         return false;
     }
-    /* head_size in {64,128,256} (Py627). */
-    if(!(args->head_size == 64 || args->head_size == 128 || args->head_size == 256))
+    /* head_size in {64,128,192,256} (Py627). */
+    if(!(args->head_size == 64 || args->head_size == 128 || args->head_size == 192
+         || args->head_size == 256))
     {
         snprintf(buf,
                  sizeof(buf),
-                 "tiled 2D kernel only supports head_size in {64,128,256} (got %d)",
+                 "tiled 2D kernel only supports head_size in {64,128,192,256} (got %d)",
                  args->head_size);
         rocke_g950_reason(reason, reason_cap, buf);
         return false;
@@ -365,21 +369,65 @@ bool rocke_gfx950_attention_tiled_2d_supports(
     return true;
 }
 
+bool rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(
+    rocke_ir_builder_t* b, const rocke_attention_tiled_2d_spec_t* spec)
+{
+    return rocke_attention_tiled_2d_spec_check_no_kv_hbm_direct(
+        b,
+        spec,
+        "gfx950 tiled 2D spec failed -",
+        "the direct K and V reads are gfx942 tiled 2D knobs; the gfx950 spec does "
+        "not carry them");
+}
+
+bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
+    const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
+{
+    if(spec->use_mfma_32x32)
+    {
+        if(spec->block_m_per_warp != 32)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_mfma_32x32 requires one 32-row MFMA atom per warp - "
+                            "block_m_per_warp=%d, expected 32",
+                            spec->block_m_per_warp);
+        const int tile_size = rocke_attention_tiled_2d_spec_tile_size_eff(spec);
+        if(tile_size % 32 != 0)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_mfma_32x32 requires whole 32-row tiles - tile_size=%d "
+                            "(block_size when unset), expected a multiple of 32",
+                            tile_size);
+        if(spec->head_size % 16 != 0)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_mfma_32x32 requires whole 16-element head steps - "
+                            "head_size=%d, expected a multiple of 16",
+                            spec->head_size);
+    }
+    if(spec->use_transposed_qk_32x32 && !spec->use_mfma_32x32)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "use_transposed_qk_32x32 requires the 32x32 MFMA atom - "
+                        "use_mfma_32x32=False, expected True");
+    return rocke_attention_tiled_2d_validate_transposed_sub_knobs(spec, reason, reason_cap)
+           && rocke_attention_tiled_2d_validate_skip_legacy_qreg(spec, reason, reason_cap)
+           && rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts(
+               spec, reason, reason_cap)
+           && rocke_attention_tiled_2d_validate_grouped_kv2_and_early_v(spec, reason, reason_cap);
+}
+
 /* ===================================================================== *
  *  rocke_gfx950_attn2d_build_ctx_init -- the prologue (Python 711-1151)
  *
- *  INTEGRATION NOTE. The header-declared external definition of this symbol
- *  lives in the dedicated prologue TU (ctx_prologue.c). This driver TU carries
- *  its own self-consistent copy (it uses the file-local rocke_g950_* helpers and
- *  the gfx950-specific "leave ctx->target / ctx->qk_atom NULL" derivation that
- *  the phase functions this driver calls expect). To avoid a duplicate external
- *  symbol at link time, this copy is file-local (static); only this driver calls
- *  it. The cross-TU external symbol is the prologue TU's definition.
+ *  File-local: only this driver calls it. It uses the file-local rocke_g950_*
+ *  helpers and the gfx950-specific "leave ctx->target / ctx->qk_atom NULL"
+ *  derivation that the phase functions this driver calls expect.
  * ===================================================================== */
-static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx,
-                                            rocke_ir_builder_t* b,
-                                            const rocke_attention_tiled_2d_spec_t* spec,
-                                            const char* arch)
+static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* ctx,
+                                               rocke_ir_builder_t* b,
+                                               const rocke_attention_tiled_2d_spec_t* spec,
+                                               const char* arch)
 {
     if(ctx == NULL || b == NULL || spec == NULL)
         return false;
@@ -391,6 +439,20 @@ static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx
     ctx->b = b;
     ctx->spec = spec;
     ctx->arch = arch;
+
+    /* The shared spec struct carries the gfx942 direct K/V read knobs, which
+     * the gfx950 Python spec cannot be constructed with; refuse them before
+     * anything is built. */
+    if(!rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(b, spec))
+        return false;
+
+    /* ---- the gfx950 spec's 32x32, transposed-softmax VALU, grouped-KV2 and
+     * early-V rules (Python __post_init__, which runs before the build gates). */
+    {
+        char reason[ROCKE_ERR_MSG_CAP];
+        if(!rocke_gfx950_attention_tiled_2d_validate_post_init_rules(spec, reason, sizeof(reason)))
+            rocke_g950_fail(b, ROCKE_ERR_VALUE, reason);
+    }
 
     /* ---- require_tiled_attention_arch(arch) (Py748) ---- */
     if(!rocke_g950_require_tiled_attention_arch(b, arch))
@@ -447,6 +509,12 @@ static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx
     if(spec->use_fast_paged_kv_desc && !rocke_g950_streq(spec->dtype, "bf16"))
     {
         rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_fast_paged_kv_desc is restricted to dtype='bf16'");
+    }
+    /* lse_layout (Python __post_init__): a layout without emit_lse would be a
+     * second name for the LSE-off kernel. */
+    if(spec->lse_head_major && !spec->emit_lse)
+    {
+        rocke_g950_fail(b, ROCKE_ERR_VALUE, "lse_layout='head_major' requires emit_lse");
     }
 
     /* ---- V-double-buffer / deep-ring / staggered-wait / q-reread.
@@ -566,7 +634,6 @@ static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx
     const int BLOCK_Q = rocke_attention_tiled_2d_spec_block_q(spec);
     const int NQK = rocke_attention_tiled_2d_spec_num_queries_per_kv(spec);
     const int NUM_KV = spec->num_kv_heads;
-    const int NUM_QH = spec->num_query_heads;
     const int SLIDING_WINDOW = spec->sliding_window;
 
     ctx->HD = HD;
@@ -578,7 +645,6 @@ static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx
     ctx->VALID_ROWS = BLOCK_Q * NQK;
     ctx->NQK = NQK;
     ctx->NUM_KV = NUM_KV;
-    ctx->NUM_QH = NUM_QH;
     ctx->SLIDING_WINDOW = SLIDING_WINDOW;
     ctx->USE_SOFTCAP = spec->has_softcap;
     ctx->USE_SINKS = spec->use_sinks;
@@ -741,12 +807,39 @@ static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx
         ctx->softcap_p = rocke_b_param(b, "softcap", rocke_f32(), NULL);
         ctx->num_seqs_p = rocke_b_param(b, "num_seqs", rocke_i32(), NULL);
         ctx->bt_stride_p = rocke_b_param(b, "block_table_stride", rocke_i32(), NULL);
-        ctx->qq_bias_stride0_p = rocke_b_param(b, "qq_bias_stride_0", rocke_i32(), NULL);
+        ctx->qq_bias_stride0_p = rocke_b_param(b, "qq_bias_stride0", rocke_i32(), NULL);
+        ctx->num_qh_p = rocke_b_param(b, "num_query_heads", rocke_i32(), NULL);
+        ctx->num_kv_p = rocke_b_param(b, "num_kv_heads", rocke_i32(), NULL);
+        ctx->sliding_window_p = rocke_b_param(b, "sliding_window", rocke_i32(), NULL);
+        /* Trailing LSE output (Python: after the optional additive-bias params,
+         * which this twin does not declare). Off -> no param, ABI unchanged. */
+        if(spec->emit_lse)
+        {
+            memset(&o, 0, sizeof(o));
+            o.noalias = true;
+            o.noalias_set = true;
+            o.writeonly = true;
+            o.writeonly_set = true;
+            o.align = 4;
+            o.align_set = true;
+            ctx->lse = rocke_b_param(b, "lse_ptr", ptr_f32, &o);
+        }
     }
 
     /* ---- grid ids + wave decomposition (Py891-904) ---- */
     ctx->kv_head_idx = rocke_b_block_id_x(b);
     ctx->q_block_global_idx = rocke_b_block_id_y(b);
+    if(spec->use_qblock_reverse)
+    {
+        /* Longest-first query blocks: y -> num_q_blocks - 1 - y, with the grid y
+         * extent total_q // BLOCK_Q + num_seqs (sequenced to match Python). */
+        rocke_value_t* total_q = rocke_b_global_load_i32(b, ctx->cu_q, ctx->num_seqs_p, 0);
+        rocke_value_t* c_block_q = rocke_b_const_i32(b, BLOCK_Q);
+        rocke_value_t* nqb = rocke_b_add(b, rocke_b_div(b, total_q, c_block_q), ctx->num_seqs_p);
+        rocke_value_t* c_one = rocke_b_const_i32(b, 1);
+        ctx->q_block_global_idx
+            = rocke_b_sub(b, rocke_b_sub(b, nqb, c_one), ctx->q_block_global_idx);
+    }
     ctx->tid = rocke_b_thread_id_x(b);
 
     if(NUM_WARPS == 1)
@@ -763,14 +856,11 @@ static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx
     }
 
     /* ---- seq lookup + Q-block geometry (Py906-925) ---- */
-    ctx->seq_idx
-        = rocke_binary_search_seq_idx(b,
-                                      ctx->cu_q,
-                                      ctx->q_block_global_idx,
-                                      ctx->num_seqs_p,
-                                      BLOCK_Q,
-                                      rocke_attention_tiled_2d_spec_binary_search_iters(spec),
-                                      false);
+    {
+        rocke_value_t* trip = rocke_binary_search_seq_idx_trip_count(b, ctx->num_seqs_p);
+        ctx->seq_idx = rocke_binary_search_seq_idx_dyn(
+            b, ctx->cu_q, ctx->q_block_global_idx, ctx->num_seqs_p, BLOCK_Q, trip, false);
+    }
     ctx->cu_q_start = rocke_b_global_load_i32(b, ctx->cu_q, ctx->seq_idx, 0);
     ctx->cu_q_stop = rocke_b_global_load_i32(
         b, ctx->cu_q, rocke_b_add(b, ctx->seq_idx, rocke_b_const_i32(b, 1)), 0);
@@ -848,7 +938,7 @@ static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx
      * The transposed-32x32 path keeps P entirely in registers (softmax publish
      * is a no-op, PV reads PT32_n from registers), so P_lds was dead LDS there.
      * Drop the allocation to free the occupancy-limiting LDS at HD=128.
-     * Mirrors attention_tiled_2d.py P_LDS_DEAD and the ctx_prologue twin. */
+     * Mirrors attention_tiled_2d.py P_LDS_DEAD. */
     const bool P_LDS_DEAD = USE_MFMA_32X32 && ctx->TRANSPOSED_QK_32X32;
     if(!ctx->REGISTER_PV && !P_LDS_DEAD)
     {
@@ -914,8 +1004,7 @@ static bool rocke_g950_build_ctx_init_local(rocke_gfx950_attn2d_build_ctx_t* ctx
      * here so the SSA id matches Python; the PV epilogue reuses this value. */
     ctx->pv_fp8_scale_v
         = FP8_MFMA_PV ? rocke_b_fdiv(b, ctx->v_scale_p, rocke_b_const_f32(b, 240.0)) : NULL;
-    ctx->sw_const_v = rocke_b_const_i32(b, SLIDING_WINDOW); /* sw_const (1150) */
-    ctx->c0 = ctx->sw_const_v;
+    ctx->sw_const_v = ctx->sliding_window_p; /* sw_const = rt["sliding_window"] */
 
     /* ---- acc geometry the epilogue aliases (Py1381-1382) ---- */
     ctx->ACC_N_TILES = USE_MFMA_32X32 ? (HD / 32) : PV_N_TILES;
@@ -960,7 +1049,7 @@ rocke_kernel_def_t* rocke_gfx950_build_unified_attention_2d_tiled(
          * smem_alloc, PV TransposeLdsReader bind, SSA constants. On any reject it
          * sets b's sticky error and returns false. */
         memset(&ctx, 0, sizeof(ctx));
-        if(!rocke_g950_build_ctx_init_local(&ctx, b, spec, arch))
+        if(!rocke_gfx950_attn2d_build_ctx_init(&ctx, b, spec, arch))
             return NULL;
 
         /* The emission order below mirrors the single linear Python emitter exactly
@@ -1025,7 +1114,7 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
                                                     char* out,
                                                     size_t out_cap)
 {
-    char d_buf[32], b_buf[32], t_buf[32], hkv_buf[64], kv_buf[64];
+    char d_buf[32], b_buf[32], t_buf[32], hkv_buf[64], fhkv_buf[64], kv_buf[64];
     char sw_buf[32], w_buf[32], mw_buf[32], schedb_buf[32], smxil_buf[32];
     int nqh, nkv;
 
@@ -1034,6 +1123,9 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
 
     nqh = s->num_query_heads;
     nkv = s->num_kv_heads;
+    /* The name carries the GQA ratio; reject a spec it cannot be formed for. */
+    if(nkv <= 0)
+        return ROCKE_ERR_VALUE;
 
     snprintf(d_buf, sizeof(d_buf), "d%d", s->head_size);
     snprintf(b_buf, sizeof(b_buf), "b%d", s->block_size);
@@ -1041,13 +1133,20 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
         snprintf(t_buf, sizeof(t_buf), "t%d", rocke_attention_tiled_2d_spec_tile_size_eff(s));
     else
         t_buf[0] = '\0';
-    snprintf(hkv_buf, sizeof(hkv_buf), "h%dkv%d", nqh, nkv);
+    /* Head counts are kernargs; only the GQA ratio is baked. */
+    snprintf(hkv_buf, sizeof(hkv_buf), "g%d", nqh / nkv);
+    /* Except on the fast paged-KV descriptor path, whose shifts bake them. */
+    if(s->use_fast_paged_kv_desc)
+        snprintf(fhkv_buf, sizeof(fhkv_buf), "h%dkv%d", nqh, nkv);
+    else
+        fhkv_buf[0] = '\0';
     if(s->kv_storage_dtype)
         snprintf(kv_buf, sizeof(kv_buf), "kv%s", s->kv_storage_dtype);
     else
         kv_buf[0] = '\0';
+    /* The window size is a kernarg; only whether the body masks one is baked. */
     if(s->sliding_window > 0)
-        snprintf(sw_buf, sizeof(sw_buf), "sw%d", s->sliding_window);
+        snprintf(sw_buf, sizeof(sw_buf), "sw");
     else
         sw_buf[0] = '\0';
     if(s->num_warps != 1)
@@ -1083,8 +1182,11 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
             b_buf,
             t_buf,
             hkv_buf,
+            fhkv_buf,
             s->dtype ? s->dtype : "",
             kv_buf,
+            /* i64 K/V addressing changes the loaders, so it is a distinct kernel. */
+            s->use_i64_kv_addr ? "i64" : "",
             s->use_sinks ? "sinks" : "",
             sw_buf,
             s->has_softcap ? "softcap" : "",
@@ -1114,6 +1216,8 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
             s->use_fp8_mfma_qk ? "fp8mfma" : "",
             s->use_fp8_mfma_pv ? "fp8pv" : "",
             s->use_register_pv ? "regpv" : "",
+            s->use_qblock_reverse ? "qrev" : "",
+            s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);
         return rocke_kernel_name_join(
@@ -1127,14 +1231,25 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
 rocke_kernel_def_t* rocke_gfx950_build_unified_attention_2d_tiled_new(
     rocke_ir_builder_t* b, const rocke_attention_tiled_2d_spec_t* spec, const char* arch)
 {
-    char kname[1024];
-    if(b == NULL || spec == NULL)
-        return NULL;
-    if(rocke_g950_attn2d_kernel_name(spec, kname, sizeof(kname)) != ROCKE_OK)
-        return NULL;
-    if(rocke_ir_builder_init(b, kname) != ROCKE_OK)
-        return NULL;
-    return rocke_gfx950_build_unified_attention_2d_tiled(b, spec, arch);
+    return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
+        char kname[1024];
+        char why[160];
+        if(b == NULL || spec == NULL)
+            return NULL;
+        /* Init before anything can fail: the lower convenience reads and frees
+         * `b` whatever this returns. */
+        if(rocke_ir_builder_init(b, "") != ROCKE_OK)
+            return NULL;
+        if(!rocke_attention_check_head_counts(
+               spec->num_query_heads, spec->num_kv_heads, why, sizeof(why)))
+            ckc::raise_status(ROCKE_ERR_VALUE, why);
+        if(rocke_g950_attn2d_kernel_name(spec, kname, sizeof(kname)) != ROCKE_OK)
+            ckc::raise_status(ROCKE_ERR_VALUE, "tiled 2D kernel_name encode failed");
+        b->kernel->name = rocke_arena_strdup(&b->arena, kname);
+        if(b->kernel->name == NULL)
+            ckc::raise_status(ROCKE_ERR_OOM, "tiled 2D kernel name OOM");
+        return rocke_gfx950_build_unified_attention_2d_tiled(b, spec, arch);
+    });
 }
 
 /* ===================================================================== *

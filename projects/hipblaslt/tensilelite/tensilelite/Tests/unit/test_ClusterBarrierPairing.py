@@ -20,7 +20,7 @@ import pytest
 
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
-from rocisa.instruction import DSLoadB64, Instruction, SAndB32, SBarrier, SBitcmp1B32, SCBranchSCC1, SCmpEQU32, SCmpLeU32, SLShiftRightB32, TensorLoadToLds, VReadfirstlaneB32
+from rocisa.instruction import DSLoadB64, DSStoreB32, Instruction, SAndB32, SBarrier, SBranch, SBitcmp1B32, SCBranchSCC1, SCmpEQU32, SCmpLeU32, SLShiftRightB32, TensorLoadToLds, VReadfirstlaneB32
 
 from tensilelite.Components.DecouplePGR import dcpThickGateFromTokenPasses
 from tensilelite.Components.Subtile.ClusterBarrier import insertClusterBarrier
@@ -120,6 +120,10 @@ class _Writer:
     def _ldsTokenBackEdgeMap(self):
         """Delegate to KernelWriter._ldsTokenBackEdgeMap."""
         return KernelWriter._ldsTokenBackEdgeMap(self)
+
+    def setOverflowedResources(self, kernel, code):
+        """Record the code only; test_overflowed_resources_fail_fast tests stopping on it."""
+        self.states.overflowedResources = code
 
 
 def _waveParityKernel(**overrides):
@@ -363,6 +367,18 @@ def test_the_pass_preserves_the_single_loop_pgr_edge_barrier():
     assert len(barriers) > 1, "the preserved edge barrier disabled normal planning"
 
 
+def test_the_pass_preserves_the_sdma_handshake_barrier():
+    handshake = SBarrier(comment="fused-A2A SDMA handshake sync: all waves done before counter election")
+    authored = SBarrier(comment="ordinary writer barrier")
+    root = _seq(_fill(), authored, _read(), handshake)
+
+    _runPass(_waveParityKernel(), root)
+
+    barriers = _barriers(root)
+    assert handshake in barriers, "the planner removed the SDMA handshake barrier"
+    assert authored not in barriers, "an ordinary authored barrier was not rebuilt"
+
+
 def test_the_pass_preserves_pgr1_tdm_synchronization():
     """PGR1's authored tensor drain and extra barrier are one synchronization unit."""
     firstBarrier = SBarrier(comment="PGR, and wait until LW done to sync")
@@ -540,3 +556,70 @@ def test_the_successful_hoist_is_still_accepted():
     assert writer.states.overflowedResources == 0, \
         "expected overflowedResources=0"
     assert len(_barriers(root)) == 1
+
+
+def _store():
+    inst = DSStoreB32(dstAddr=vgpr("Addr"), src=vgpr("Data"),
+                      ds=DSModifiers(offset=0), comment="store bias")
+    inst.setMemToken(MemTokenData([LDS_TOKEN]))
+    return inst
+
+
+def test_each_mutually_exclusive_branch_arm_gets_its_own_barrier():
+    """Arms of an if/else are exclusive, so one arm's write must not hide the next arm's hazard.
+
+    Shape of the epilogue bias load: the LDS block is read by the main loop, then one of
+    several arms (FactorDim / BiasType) overwrites it. Each arm needs a barrier before its
+    own store; a linear walk only emitted one in the first arm.
+    """
+    armB = Label("Load_Biasf16_0", "")
+    armC = Label("Load_Biasf32_1", "")
+    end = Label("Load_Bias_End", "")
+    root = _seq(
+        _read(),
+        _tripCountCompare(),
+        _branchTo(armB, "BiasType != f32"),
+        _store(),                                       # arm A (fall-through)
+        SBranch(labelName=end.getLabelName(), comment="done"),
+        armB,
+        _tripCountCompare(),
+        _branchTo(armC, "FactorDim != 0"),
+        _store(),                                       # arm B, reached only via the branch
+        SBranch(labelName=end.getLabelName(), comment="done"),
+        armC,
+        _store(),                                       # arm C
+        SBranch(labelName=end.getLabelName(), comment="done"),
+        end,
+    )
+
+    writer = _runPass(_waveParityKernel(), root)
+
+    assert writer.states.overflowedResources == 0
+    leaves = _flatten(root)
+    for arm in (armB, armC):
+        i = next(k for k, leaf in enumerate(leaves) if leaf is arm)
+        nextStore = next(k for k in range(i, len(leaves)) if isinstance(leaves[k], DSStoreB32))
+        assert any(isinstance(leaf, SBarrier) for leaf in leaves[i:nextStore]), \
+            "no barrier between %s and its ds_store" % arm.getLabelName()
+    firstStore = next(k for k, leaf in enumerate(leaves) if isinstance(leaf, DSStoreB32))
+    assert any(isinstance(leaf, SBarrier) for leaf in leaves[:firstStore])
+
+
+def test_explicit_cluster_handoff_keeps_its_workgroup_rendezvous(_isolate_rocisa_state):
+    """Wave 0 may not release peer LDS before the other waves drain reads."""
+    from gpu_test_helpers import init_rocisa
+    init_rocisa(target="gfx1250", wavesize=32)
+    root = Module("body")
+    root.add(_read())
+    handoff = Module("explicit cluster handoff")
+    handoff.add(SBarrier(comment="all waves release the multicast destination"))
+    handoff.add(SBarrier(True, False, True))
+    handoff.add(SBarrier(True, True, True))
+    root.add(handoff)
+    root.add(_fill())
+    before = str(handoff)
+    writer = _runPass(_waveParityKernel(), root)
+    assert writer.states.overflowedResources == 0
+    assert str(handoff) == before
+    assert "s_barrier_signal -1" in before
+    assert "s_barrier_wait -1" in before

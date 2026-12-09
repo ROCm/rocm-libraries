@@ -261,7 +261,7 @@ def test_split_main_has_no_g4(row):
         # dS^T from there)
         relabel = r_split.pt_route == "relabel"
         assert nb_s == nb_a - (1 if relabel else 0)
-        ds_cells = geom.g0.frags_m * geom.g0.frags_n * geom.g0.op.c_frag_len
+        ds_cells = geom.g0.frags_m * geom.g0.frags_n * geom.g0.op.dst.frag_len
         assert body_s.count("tile.smem_store") == body_a.count("tile.smem_store") - (
             ds_cells if relabel else 0
         )
@@ -273,7 +273,7 @@ def test_split_main_has_no_g4(row):
 @pytest.mark.parametrize("arch", ARCHS)
 def test_split_main_resource_gate(arch, var):
     """The split main kernels pass the resource gate of the main kernel on the
-    production flavor and comgr (rule 6 with the split register plan: no dQ
+    loaded compiler (rule 6 with the split register plan: no dQ
     partial in the AGPR-copy budget)."""
     pytest.importorskip("rocke.runtime.comgr")
     from rocke.helpers.compile import compile_kernel
@@ -281,24 +281,12 @@ def test_split_main_resource_gate(arch, var):
     from kernels.common.attention_bwd import attn_bwd_arch_facts
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)
     facts = attn_bwd_arch_facts(arch)
     failures = []
     for row in (r for r in MAIN_ROWS if r[0] == arch and r[-1] == var):
@@ -313,9 +301,9 @@ def test_split_main_resource_gate(arch, var):
         res = evaluate_resource_gate(
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, spec=r
         )
-        assert res.valid, (res.flavor, res.comgr)
-        if res.failures or res.warnings:
-            failures.append((row, res.failures, res.warnings, res.resources.as_dict()))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((row, bad, res.resources.as_dict()))
         if res.resources.lds_bytes > lds_plan(r, arch).total_bytes:
             failures.append((row, "LDS above the plan"))
     assert not failures, failures

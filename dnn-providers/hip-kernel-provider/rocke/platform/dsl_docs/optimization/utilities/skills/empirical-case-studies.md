@@ -1,6 +1,6 @@
 # Empirical Case Studies - GPU Kernel Optimization
 
-Real-world empirical data from kernel optimization experiments on AMD MI350X/MI355X (gfx950) hardware.
+Real-world empirical data from kernel optimization experiments on gfx950 hardware.
 
 ## Purpose
 
@@ -119,11 +119,11 @@ else:  # 96KB ≤ LDS < 128KB
 
 ### Architecture-Specific LDS Capacities
 
-| Architecture | GPU | LDS per CU | Notes |
-|--------------|-----|------------|-------|
-| gfx90a | MI210 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
-| gfx940 | MI300 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
-| gfx950 | MI350X/MI355X | 160 KB | Abundant LDS - padding swizzle often wins |
+| Architecture | LDS per CU | Notes |
+|--------------|------------|-------|
+| gfx90a | 64 KB | LDS capacity is precious - XOR swizzle preferred |
+| gfx940 / gfx942 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
+| gfx950 | 160 KB | Abundant LDS - padding swizzle often wins |
 
 ### Performance Trade-offs by Architecture
 
@@ -158,9 +158,9 @@ the guidance is not merely "manual hints don't help" — on gfx950 the hints a k
 transcribes from a reference can actively hurt. See **Case Study 7**. Lever:
 `TraitSpec.emit_sched_hints` (default `None` = arch-resolved, hints OFF on gfx950).
 
-### Opcode-Specific Conflict Behavior (gfx950/MI350X)
+### Opcode-Specific Conflict Behavior (gfx950)
 
-From empirical LDS studies on MI350X:
+From empirical LDS studies on gfx950:
 
 **Conflict periods by opcode:**
 - `ds_read_b64`, `ds_read_b128`: **64-dword conflict period**
@@ -178,9 +178,9 @@ From empirical LDS studies on MI350X:
 
 **Critical asymmetry**: Swizzle layouts tuned for reads may not protect the write path. Read and write conflict behavior on the same LDS region can differ and may need separate swizzle strategies.
 
-**For deeper analysis**, see companion documents:
-- **LDS_a.md**: "Four Things to Know About LDS Bank Conflicts on MI350X"
-- **LDS_b.md**: "Empirically Characterizing LDS Bank Conflicts on AMD MI350X"
+**For deeper analysis**, see two out-of-tree articles on gfx950 LDS bank
+conflicts: one on four of their properties, one that characterizes them
+empirically.
 
 ---
 
@@ -335,6 +335,39 @@ hardware scheduler is already strong. When MfmaUtil is the binding metric and th
 is latency-bound, try REMOVING scheduling directives, not adding them. Extends Case
 Study 2: it's not just that manual hints can't be relied on — the hints you already emit
 can hurt.
+
+---
+
+## Case Study 8: A Legacy Atomic Intrinsic Fenced Every Packed fp16 Add (gfx950)
+
+**Context**: fp16 conv wgrad, split-K through the packed 16-bit atomic epilogue
+(`global_atomic_add_pk_f16`). The fitted split-K cost model rated the fp16 atomic far
+slower than the bf16 one, so fp16 shapes got only shallow splits -- while a standalone
+probe of `global_atomic_pk_add_f16` and `global_atomic_pk_add_bf16` showed the two
+instructions running at the same rate.
+
+### Bug signature
+
+In the kernel ISA every `global_atomic_pk_add_f16` sat between a `buffer_wbl2 sc1`
+(write back L2), an `s_waitcnt vmcnt(0)` and a `buffer_inv sc1`; the bf16 kernels had the
+bare atomic. The fp16 op was lowered to the legacy `llvm.amdgcn.global.atomic.fadd.v2f16`
+intrinsic, which current LLVM auto-upgrades to an **agent-scope `seq_cst`**
+`atomicrmw` -- a release/acquire pair around each add. The bf16 op was already lowered to a
+`monotonic` `atomicrmw fadd <2 x bfloat>` with `!amdgpu.no.fine.grained.memory` /
+`!amdgpu.no.remote.memory`.
+
+### Lever
+
+Lower `global_atomic_add_pk_f16` exactly like its bf16 sibling (both engines), then give the
+fp16 atomic the bf16 constant in the split-K cost model -- the old constant had absorbed the
+fences.
+
+### Lesson
+
+When two dtypes of the "same" instruction cost differently, diff their ISA before fitting a
+model to the difference. Grep for `buffer_wbl2` / `buffer_inv` around atomics: a legacy
+`llvm.amdgcn.*atomic*` intrinsic may be auto-upgraded to `seq_cst` at agent scope; emit
+`atomicrmw` with an explicit ordering and the AMDGPU memory-model metadata instead.
 
 ---
 

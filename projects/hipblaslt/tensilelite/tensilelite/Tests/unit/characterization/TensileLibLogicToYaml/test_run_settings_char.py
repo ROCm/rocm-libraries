@@ -1,5 +1,5 @@
 ################################################################################
-# Characterization tests for how Tensile.TensileLibLogicToYaml recovers the
+# Characterization tests for how tensilelite.lib_logic_to_yaml recovers the
 # settings of the run that produced its input: ClientParameters.ini from the
 # benchmark build tree, then the tuning config beside the build directory.
 ################################################################################
@@ -12,7 +12,7 @@ import yaml
 
 pytestmark = pytest.mark.unit
 
-M = importlib.import_module("tensilelite.TensileLibLogicToYaml")
+M = importlib.import_module("tensilelite.lib_logic_to_yaml")
 LibraryIO = importlib.import_module("tensilelite.LibraryIO")
 ClientWriter = importlib.import_module("tensilelite.ClientWriter")
 
@@ -35,6 +35,11 @@ def test_client_parameter_map_reverses_client_writer():
     assert mapping["init-a"] == "DataInitTypeA"
     assert mapping["device-idx"] == "Device"
     assert decoders["init-a"] == "DataInitName"
+    # Conditionally rewritten in dataInitParams(), so they come from the overrides.
+    assert mapping["init-mx-a"] == "DataInitTypeMXSA"
+    assert mapping["init-mx-b"] == "DataInitTypeMXSB"
+    assert decoders["init-mx-a"] == "DataInitName"
+    assert decoders["init-mx-b"] == "DataInitName"
     assert decoders["bounds-check"] == "boundsCheckName"
     for excluded in M.CLIENT_PARAMETER_EXCLUSIONS:
         assert excluded not in mapping

@@ -47,7 +47,7 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake
 
 option(HIPKERNELPROVIDER_ENABLE_TESTS "Build tests" ON)
 option(HIPKERNELPROVIDER_ENABLE_ROCKE "Build rocKE engine and smoke tests" OFF)
-option(HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS "Fail configure, instead of warning, when a DVC-stored rocKE descriptor is not pulled" OFF)
+option(HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS "Fail configure, instead of warning, when a DVC-stored rocKE or FlyDSL descriptor is not pulled" OFF)
 # A TheRock build compiles the committed serialization headers by default.
 if(DEFINED THEROCK_SUBPROJECT_TARGET)
     set(_hkp_generate_serialize_default OFF)
@@ -59,11 +59,49 @@ option(HIPKERNELPROVIDER_GENERATE_SERIALIZE_HEADERS
        ${_hkp_generate_serialize_default}
 )
 
-# Gates the generic kernel ingestor. The ingestor engine compiles its kernel
-# through the HIP kernel engine's compiler, so it only builds alongside that engine.
-option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor" OFF)
+# Gates the generic kernel ingestor. ON by default, as in hipDNN (ALMIOPEN-3077). It compiles
+# embedded-source kernels through the shared compilation::HiprtcKernelCompiler. With it ON,
+# configure needs a concrete gfx architecture to pack for in GPU_TARGETS (find_package(hip)
+# sets it when it detects a local GPU), the rocm-kpack package, and rocm_kpack's Python packer
+# with msgpack and zstandard (cmake/KpackPython.cmake). -DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF
+# builds without all three.
+#
+# The HIP MLOps operations (resample, layernorm, RMSnorm and batchnorm) are served only by the
+# ingestor's engines, one per primary operation (hipkernel:ResampleFwd ...
+# hipkernel:BatchnormBackward, from descriptors/HipMlops/): with the ingestor OFF the provider
+# serves none of them. The hand-written HIP_MLOPS_ENGINE that served them was removed in
+# ALMIOPEN-3078.
+option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor" ON)
+
+# A second kernel set for the ingestor, independent of rocKE: prebuilt FlyDSL
+# AOT objects, fetched with `dvc pull` (flydsl/README.md), packed and staged by
+# flydsl/. OFF by default, like rocKE: TheRock's feature flags can only turn an
+# option ON, so TheRock enables it through its HIPKERNELPROVIDER_ENABLE_FLYDSL
+# flag and can switch it off there. Only the ingestor loads its shard, so with
+# HIPDNN_ENABLE_KERNEL_INGESTOR OFF it builds nothing.
+option(HIPKERNELPROVIDER_ENABLE_FLYDSL
+       "Pack the prebuilt FlyDSL kernels for the kernel ingestor" OFF)
 option(ENABLE_ASM_SDPA_ENGINE "Build the ASM SDPA engine" ON)
-option(ENABLE_HIP_MLOPS_ENGINE "Build the HIP kernel engine" ON)
+
+# ENABLE_HIP_MLOPS_ENGINE and HIPKERNELPROVIDER_MLOPS_ENABLE_INGESTOR chose between the
+# hand-written HIP_MLOPS_ENGINE and the ingestor's engines until ALMIOPEN-3078 removed the
+# former. A value passed on the command line, or cached by an older build directory, no longer
+# selects anything: say so once and drop it, with the defaults ALMIOPEN-3077 recorded for them.
+foreach(_hkp_removed_option IN ITEMS ENABLE_HIP_MLOPS_ENGINE HIPKERNELPROVIDER_MLOPS_ENABLE_INGESTOR)
+    if(DEFINED CACHE{${_hkp_removed_option}})
+        message(WARNING
+                "${_hkp_removed_option} was removed: the HIP MLOps operations are served by the "
+                "kernel ingestor's engines whenever HIPDNN_ENABLE_KERNEL_INGESTOR is ON, and by "
+                "no engine when it is OFF. The setting is ignored and dropped from the cache.")
+        unset(${_hkp_removed_option} CACHE)
+    endif()
+    unset(_HKP_MLOPS_DEFAULT_${_hkp_removed_option} CACHE)
+endforeach()
+if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+    message(STATUS "HIP MLOps operations served by the kernel ingestor's engines")
+else()
+    message(STATUS "HIP MLOps operations not served: HIPDNN_ENABLE_KERNEL_INGESTOR is OFF")
+endif()
 
 option(BUILD_ADDRESS_SANITIZER "Build with Address Sanitizer enabled" OFF)
 option(ENABLE_CLANG_FORMAT "Enable Clang-Format checks" ON)
@@ -122,9 +160,27 @@ if(ENABLE_HIP_FLASH2_ENGINE)
     # while looking like an upgrade.
     option(HIP_FLASH2_BUILD_VARIANTS "Regenerate the Flash2 kernel variant .co files" OFF)
     if(HIP_FLASH2_BUILD_VARIANTS)
-        find_program(HIP_FLASH2_HIPCC hipcc HINTS ${ROCM_PATH}/bin /opt/rocm/bin)
-        if(NOT HIP_FLASH2_HIPCC)
-            message(FATAL_ERROR "HIP_FLASH2_BUILD_VARIANTS=ON but hipcc was not found")
+        # Use the HIP compiler directly instead of hipcc.
+        if(CMAKE_HIP_COMPILER)
+            set(HIP_FLASH2_COMPILER "${CMAKE_HIP_COMPILER}")
+        else()
+            set(HIP_FLASH2_COMPILER "${CMAKE_CXX_COMPILER}")
+        endif()
+        if(NOT HIP_FLASH2_COMPILER)
+            message(FATAL_ERROR "HIP_FLASH2_BUILD_VARIANTS=ON but no HIP compiler was found")
+        endif()
+        # Derive hip-path and device-lib-path for the compiler.
+        if(hip_DIR)
+            get_filename_component(_f2_hip_path "${hip_DIR}/../../.." ABSOLUTE)
+        else()
+            set(_f2_hip_path "")
+        endif()
+        get_filename_component(_f2_compiler_dir "${HIP_FLASH2_COMPILER}" DIRECTORY)
+        set(_f2_device_lib_candidate "${_f2_compiler_dir}/../amdgcn/bitcode")
+        if(IS_DIRECTORY "${_f2_device_lib_candidate}")
+            get_filename_component(_f2_device_lib_path "${_f2_device_lib_candidate}" ABSOLUTE)
+        else()
+            set(_f2_device_lib_path "")
         endif()
 
         # Respect GPU_TARGETS rather than hardcoding gfx942: hardcoding both the
@@ -163,8 +219,10 @@ if(ENABLE_HIP_FLASH2_ENGINE)
             set(_co ${_f2_out}/hip_flash2_fwd_${_f2_arch}_${_tag}.co)
             add_custom_command(
                 OUTPUT ${_co}
-                COMMAND ${HIP_FLASH2_HIPCC} --genco -O3 -std=c++17
-                        --offload-arch=${_f2_arch}
+                COMMAND ${HIP_FLASH2_COMPILER} --offload-device-only -x hip
+                        -O3 -std=c++17 --offload-arch=${_f2_arch}
+                        "$<$<BOOL:${_f2_hip_path}>:--hip-path=${_f2_hip_path}>"
+                        "$<$<BOOL:${_f2_device_lib_path}>:--hip-device-lib-path=${_f2_device_lib_path}>"
                         -DF2_WAVES=${_waves} -DF2_QG=${_qg} -DF2_KG=${_kg}
                         ${_f2_src} -o ${_co}
                 DEPENDS ${_f2_src}
@@ -215,12 +273,6 @@ else()
     message(STATUS "HIP Flash2 SDPA engine disabled")
 endif()
 
-if(ENABLE_HIP_MLOPS_ENGINE)
-    message(STATUS "HIP kernel engine enabled")
-else()
-    message(STATUS "HIP kernel engine disabled")
-endif()
-
 list(
     PREPEND
     HIPDNN_WARNING_COMPILE_OPTIONS
@@ -263,11 +315,25 @@ if(NOT TARGET hipdnn_plugin_sdk)
     # Drop a stale cached table path so an older SDK Config cannot be answered by it.
     unset(HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON CACHE)
     find_package(hipdnn_plugin_sdk CONFIG REQUIRED)
+    # The ingestor's SDK headers are installed only by a hipDNN built with it, so a hipDNN
+    # installed before the ingestor became the default fails here rather than mid-build.
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR
+       AND DEFINED HIPDNN_PLUGIN_SDK_ENABLE_KERNEL_INGESTOR
+       AND NOT HIPDNN_PLUGIN_SDK_ENABLE_KERNEL_INGESTOR)
+        message(FATAL_ERROR
+                "HIPDNN_ENABLE_KERNEL_INGESTOR is ON (the default), but the hipdnn_plugin_sdk "
+                "in ${hipdnn_plugin_sdk_DIR} was built without the kernel ingestor and installs "
+                "none of its headers. Build against a hipDNN configured with "
+                "HIPDNN_ENABLE_KERNEL_INGESTOR=ON (its default), or configure with "
+                "-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF.")
+    endif()
 endif()
 
-include(CheckToolVersion)
+# Explicit paths: in a superbuild the root puts cmake/modules first on CMAKE_MODULE_PATH, so a
+# plain include() would load the shared copies of these two modules instead of the providers'.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckToolVersion.cmake)
 include(ClangCheck)
-include(ClangTidy)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ClangTidy.cmake)
 include(Sanitizers)
 include(WindowsDllStaging)
 
@@ -277,6 +343,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     fetch_gtest_dependency()
 endif()
 include(Tests)
+include(LongPathManifest)
 
 if(NOT HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR)
     message(FATAL_ERROR
@@ -323,20 +390,25 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}/${HIPKERNELPROVIDER_TEST_DESCRIPTOR_SUBDIR}"
     )
 
-    # Two test descriptor roots, one per test binary. The unit root holds two packed
-    # subtrees and the integration root holds three. A sixth packed subtree, the unit
-    # binary's copy of archive_fixture, stages beside the two roots and not inside the unit
-    # root, so the unit engine does not discover it. All six are wired in
+    # Two test descriptor roots, one per test binary, plus sibling slotted fixture roots
+    # (`slotted`, `slotted_hsaco`, and with rocKE on `slotted_multi_launch`). The unit root
+    # holds two packed subtrees, the integration root three and each slotted root one. Two
+    # more packed subtrees stage beside the roots and not inside any of them: the unit
+    # binary's copy of archive_fixture, so the unit engine does not discover it, and
+    # multi_launch, which no Container loads. All are wired in
     # descriptor-packaging/cmake/HkpPackaging.cmake. The packer stages each authored
     # subtree per architecture: it rewrites an authored hip descriptor to kpack and writes
     # the archive beside it. An embedded_source descriptor names a kernel compiled into a
     # binary and JIT-compiled at load; for one of those the packer stamps the shard
     # architecture and records the authored values in the descriptor's provenance sidecar,
-    # and the subtree gets descriptors and no archive. Both roots stage into the build tree
+    # and the subtree gets descriptors and no archive. Every root stages into the build tree
     # rather than being read from the source tree, so the build tree matches the install
     # tree.
     set(HIPKERNELPROVIDER_TEST_SET_UNIT "unit")
     set(HIPKERNELPROVIDER_TEST_SET_INTEGRATION "integration")
+    set(HIPKERNELPROVIDER_TEST_SET_SLOTTED "slotted")
+    set(HIPKERNELPROVIDER_TEST_SET_SLOTTED_HSACO "slotted_hsaco")
+    set(HIPKERNELPROVIDER_TEST_SET_SLOTTED_MULTI_LAUNCH "slotted_multi_launch")
     set(HIPKERNELPROVIDER_UNIT_BUILD_DIR
         "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/${HIPKERNELPROVIDER_TEST_SET_UNIT}")
     set(HIPKERNELPROVIDER_INTEGRATION_BUILD_DIR
@@ -344,8 +416,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
 
     # Not a test root: the production tree's provenance sidecars install here. It shares
     # the folder with the test sets, so it must not reuse unit, integration,
-    # unit_archive_fixture, test_kpack_binary (src/tests/CMakeLists.txt) or the census
-    # folder HkpPackaging.cmake installs.
+    # unit_archive_fixture, multi_launch, slotted, slotted_hsaco, slotted_multi_launch,
+    # test_kpack_binary (src/tests/CMakeLists.txt) or the census folder HkpPackaging.cmake
+    # installs.
     set(HIPKERNELPROVIDER_TEST_SET_PROVENANCE "provenance")
 
     set(HIPKERNELPROVIDER_TEST_DESCRIPTOR_SOURCE_ROOT
@@ -356,20 +429,55 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     set(HIPKERNELPROVIDER_PRODUCTION_DESCRIPTOR_SOURCE_ROOT
         "${CMAKE_CURRENT_SOURCE_DIR}/src/engines/kernel_ingestor_engine/descriptors")
 
-    # Large rocKE bundle files (KDPs, kernel objects, heuristic models) are DVC outputs,
-    # each a file with a <file>.dvc pointer or a folder with a <folder>.dvc pointer. With
-    # ENABLE_ROCKE ON, warn when one is missing or differs from its pointer (file size, or
-    # folder file count) so the shipped bundle is not silently left out; tests still
-    # configure and run. REQUIRE_DVC_DESCRIPTORS turns the warning into an error for
-    # release builds. Only the root this build packs from is checked.
+    # Large rocKE bundle files (KDPs, kernel objects, heuristic models) and FlyDSL's
+    # per-target content directories (objects, manifest, KDP) are DVC outputs, each a file
+    # with a <file>.dvc pointer or a folder with a <folder>.dvc pointer. For each enabled
+    # producer, warn when one is missing or differs from its pointer (file size, or folder
+    # file count) so the shipped bundle is not silently left out; tests still configure
+    # and run. REQUIRE_DVC_DESCRIPTORS turns the warning into an error for release builds.
+    # The root this build packs from is checked, and the integration test root, whose
+    # rocKE seed catalog (gfx950_conv_fwd_aot_seed) keeps its KDPs in DVC too.
+    #
+    # A rocKE bundle with any such output is left out of its root's pack whole
+    # (HKP_PRODUCT_EXCLUDED_BUNDLES, HKP_INTEGRATION_EXCLUDED_BUNDLES): its git-tracked
+    # descriptors may name one that lives in the missing output (a UED naming a trained UHD
+    # under heuristics/), and the packer refuses a dangling reference. The tests of an
+    # integration bundle left out are then not registered. FlyDSL's per-target directories
+    # are handled by flydsl/CMakeLists.txt, which ships the targets that were pulled.
+    set(HKP_PRODUCT_EXCLUDED_BUNDLES "")
+    set(HKP_INTEGRATION_EXCLUDED_BUNDLES "")
+    if(HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT)
+        set(_dvc_product_root "${HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT}")
+    else()
+        set(_dvc_product_root "${HIPKERNELPROVIDER_PRODUCTION_DESCRIPTOR_SOURCE_ROOT}")
+    endif()
+    set(_dvc_producers "")
     if(HIPKERNELPROVIDER_ENABLE_ROCKE)
-        if(HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT)
-            set(_rocke_root "${HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT}")
+        list(APPEND _dvc_producers rocKE)
+    endif()
+    if(HIPKERNELPROVIDER_ENABLE_FLYDSL)
+        list(APPEND _dvc_producers FlyDSL)
+    endif()
+    # <root label>|<producer> pairs: the test root holds no FlyDSL content.
+    set(_dvc_checks "")
+    foreach(_producer IN LISTS _dvc_producers)
+        list(APPEND _dvc_checks "PRODUCT|${_producer}")
+    endforeach()
+    if(HIPKERNELPROVIDER_ENABLE_ROCKE)
+        list(APPEND _dvc_checks "INTEGRATION|rocKE")
+    endif()
+    foreach(_check IN LISTS _dvc_checks)
+        string(REPLACE "|" ";" _check "${_check}")
+        list(GET _check 0 _label)
+        list(GET _check 1 _producer)
+        if(_label STREQUAL "PRODUCT")
+            set(_dvc_root "${_dvc_product_root}")
         else()
-            set(_rocke_root "${HIPKERNELPROVIDER_PRODUCTION_DESCRIPTOR_SOURCE_ROOT}")
+            set(_dvc_root
+                "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_SOURCE_ROOT}/${HIPKERNELPROVIDER_TEST_SET_INTEGRATION}")
         endif()
-        file(GLOB_RECURSE _rocke_pointers "${_rocke_root}/rocKE/*.dvc")
-        foreach(_pointer IN LISTS _rocke_pointers)
+        file(GLOB_RECURSE _dvc_pointers "${_dvc_root}/${_producer}/*.dvc")
+        foreach(_pointer IN LISTS _dvc_pointers)
             string(REGEX REPLACE "\\.dvc$" "" _output "${_pointer}")
             file(STRINGS "${_pointer}" _nfiles_line REGEX "^  nfiles: [0-9]+$")
             file(STRINGS "${_pointer}" _size_line REGEX "^  size: [0-9]+$")
@@ -392,14 +500,24 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 else()
                     set(_level WARNING)
                 endif()
+                set(_skipped "What it holds will NOT be packed.")
+                if(_producer STREQUAL "rocKE")
+                    # <producer>/<bundle>: a bundle sits one level under its producer.
+                    file(RELATIVE_PATH _rel "${_dvc_root}" "${_output}")
+                    string(REGEX MATCH "^[^/]+/[^/]+" _bundle "${_rel}")
+                    list(APPEND HKP_${_label}_EXCLUDED_BUNDLES "${_bundle}")
+                    set(_skipped "The bundle ${_bundle} will NOT be packed.")
+                endif()
                 message(${_level}
-                    "hip-kernel-provider: rocKE DVC output ${_output} is missing or "
+                    "hip-kernel-provider: ${_producer} DVC output ${_output} is missing or "
                     "incomplete (found ${_actual}, expected ${_expected}; bytes for a "
-                    "file, file count for a folder). The shipped rocKE bundle will NOT "
-                    "be packed. Run: dvc pull -r ingestor ${_pointer}")
+                    "file, file count for a folder). ${_skipped} "
+                    "Run: dvc pull -r ingestor ${_pointer}")
             endif()
         endforeach()
-    endif()
+    endforeach()
+    list(REMOVE_DUPLICATES HKP_PRODUCT_EXCLUDED_BUNDLES)
+    list(REMOVE_DUPLICATES HKP_INTEGRATION_EXCLUDED_BUNDLES)
 
     # The name of each authored set, which is also the name it stages under. Named here
     # only because the test subdirectories compile these same segments into their binaries
@@ -420,6 +538,10 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # still serves, which needs the two archives to be separate files.
     set(HIPKERNELPROVIDER_TEST_SET_SHARED "shared")
     set(HIPKERNELPROVIDER_TEST_SET_ARCHIVE_FIXTURE "archive_fixture")
+    # Packed beside the unit and integration roots rather than into either: the engine it
+    # declares is loaded only from a scratch tree the unit binary writes at run time, so no
+    # Container may list it.
+    set(HIPKERNELPROVIDER_TEST_SET_MULTI_LAUNCH "multi_launch")
 
     # The unit binary's own packed copy of the archive_fixture set. The integration suite
     # corrupts the integration copy in place, so the two binaries do not share an archive.
@@ -450,29 +572,47 @@ endif()
 # cross-directory support, so this project's 3.25.2 floor requires it run
 # where the tests were add_test()'d).
 if(HIPKERNELPROVIDER_ENABLE_TESTS)
-    set(HIPKERNELPROVIDER_GTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_MLOPS_ENGINE_test_categories.yaml")
-    set(HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_MLOPS_ENGINE_test_categories_external.yaml")
-    set(HIPKERNELPROVIDER_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_MLOPS_ENGINE_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_KERNEL_PROVIDER_test_categories.yaml")
+    set(HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HIP_KERNEL_PROVIDER_test_categories_external.yaml")
     set(HIPKERNELPROVIDER_ASM_SDPA_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/ASM_SDPA_ENGINE_test_categories_integration.yaml")
-    set(HIPKERNELPROVIDER_GFX950_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx950AttentionDense_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GFX950_ATTENTION_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx950Attention_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_SPLIT_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_flydsl_sdpa_bwd_split_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_MERGED_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_flydsl_sdpa_bwd_merged_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GFX942_ATTENTION_UNIFIED_3D_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx942AttentionUnified3d_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GFX942_ATTENTION_UNIFIED_2D_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx942AttentionUnified2D_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx942AttentionDense_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx950ConvFwdAot_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/GRAPH_CAPTURE_test_categories_integration.yaml")
     set(ROCKE_ENGINE_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/ROCKE_ENGINE_test_categories_external.yaml")
     set(HKP_PACK_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HKP_PACK_test_categories_external.yaml")
     set(HIPKERNELPROVIDER_CTEST_INSTALL_FILE "")
     set(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED FALSE)
     if(EXISTS "${HIPKERNELPROVIDER_GTEST_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}"
-       AND EXISTS "${HIPKERNELPROVIDER_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_ASM_SDPA_INTEGRATION_CATEGORIES_YAML}"
-       AND EXISTS "${HIPKERNELPROVIDER_GFX950_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_GFX950_ATTENTION_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_SPLIT_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_MERGED_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_GFX942_ATTENTION_UNIFIED_3D_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_GFX942_ATTENTION_UNIFIED_2D_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${ROCKE_ENGINE_CTEST_CATEGORIES_YAML}"
        AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
         include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
         set(DNN_PROVIDER_CTEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}")
         set(DNN_PROVIDER_TEST_CATEGORY_YAMLS
             "${HIPKERNELPROVIDER_GTEST_CATEGORIES_YAML}"
-            "${HIPKERNELPROVIDER_INTEGRATION_CATEGORIES_YAML}"
             "${HIPKERNELPROVIDER_ASM_SDPA_INTEGRATION_CATEGORIES_YAML}"
-            "${HIPKERNELPROVIDER_GFX950_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_GFX950_ATTENTION_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_SPLIT_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_FLYDSL_SDPA_BWD_MERGED_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_GFX942_ATTENTION_UNIFIED_3D_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_GFX942_ATTENTION_UNIFIED_2D_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML}"
+            "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
             "${ROCKE_ENGINE_CTEST_CATEGORIES_YAML}"
             "${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}"
         )
@@ -482,6 +622,73 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         message(STATUS "hip-kernel-provider: shared/ctest or test category YAML not found, using legacy CTest labels")
     endif()
 endif()
+
+# The architectures the FlyDSL SDPA backward engines can ship for: gfx950, gfx90a, gfx942 and every
+# gfx11 and gfx12 member the gfx11-generic and gfx12-generic content expand to, as flydsl/ expands them. The backward test
+# registrations in src/ and src/integration_tests/ both iterate this list.
+include(${CMAKE_CURRENT_LIST_DIR}/flydsl/FlydslArchFamilies.cmake)
+_flydsl_target_members(gfx11-generic HKP_FLYDSL_SDPA_BWD_ARCHS _hkp_bwd_gfx11_members)
+_flydsl_target_members(gfx12-generic HKP_FLYDSL_SDPA_BWD_ARCHS _hkp_bwd_gfx12_members)
+set(HKP_FLYDSL_SDPA_BWD_ARCHS gfx950 gfx90a gfx942 ${_hkp_bwd_gfx11_members} ${_hkp_bwd_gfx12_members})
+
+# hkp_flydsl_arch_toml(<toml> ENGINE <engine> ARCH <arch> GENERATED_BY <file>
+#                      [STATIC_TOML <file>] [ARCHS <arch>...] [TRAILER <text>])
+#
+# Writes <toml>, the integration-test config for <engine> on the <arch> shard: a header naming
+# GENERATED_BY and the engine, then STATIC_TOML (an empty [meta] table without one), then, when
+# ARCHS holds another architecture, one [[test_skips]] entry naming every other architecture in
+# ARCHS (the harness has no "only on" form), then TRAILER. On any runner, only the entries for
+# its own architecture run. The file is rewritten only when its content changes.
+function(hkp_flydsl_arch_toml toml)
+    cmake_parse_arguments(PARSE_ARGV 1 _arg "" "ENGINE;ARCH;GENERATED_BY;STATIC_TOML;TRAILER" "ARCHS")
+    if(_arg_STATIC_TOML)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_arg_STATIC_TOML}")
+        file(READ "${_arg_STATIC_TOML}" _static_text)
+    else()
+        set(_static_text "[meta]\nversion = 1\n")
+    endif()
+
+    set(_others "${_arg_ARCHS}")
+    list(REMOVE_ITEM _others "${_arg_ARCH}")
+    list(TRANSFORM _others PREPEND "\"")
+    list(TRANSFORM _others APPEND "\"")
+    list(JOIN _others ", " _others_toml)
+
+    string(CONCAT _text
+        "# Generated by ${_arg_GENERATED_BY} for ${_arg_ENGINE}, ${_arg_ARCH} shard.\n"
+        "${_static_text}")
+    if(_others_toml)
+        string(APPEND _text
+            "\n[[test_skips]]\narchs = [${_others_toml}]\nfilters = [\"*\"]\n"
+            "reason = \"${_arg_ENGINE}: this entry runs on ${_arg_ARCH} only\"\n")
+    endif()
+    string(APPEND _text "${_arg_TRAILER}")
+
+    set(_current "")
+    if(EXISTS "${toml}")
+        file(READ "${toml}" _current)
+    endif()
+    if(NOT _current STREQUAL _text)
+        file(WRITE "${toml}" "${_text}")
+    endif()
+endfunction()
+
+# hkp_flydsl_sdpa_bwd_arch_toml(<out_var> <engine> <arch>)
+#
+# Sets <out_var> to the hkp_flydsl_arch_toml() config for hipkernel:flydsl_sdpa_bwd_<engine> on
+# the <arch> shard. config/hipkernel_flydsl_sdpa_bwd.toml (shared by both engines) leads it, and it
+# skips every other architecture in HKP_FLYDSL_SDPA_BWD_ARCHS. Every registration for the
+# (engine, arch) pair shares the file.
+function(hkp_flydsl_sdpa_bwd_arch_toml out_var engine arch)
+    set(_toml "${PROJECT_BINARY_DIR}/flydsl_integration/hipkernel_flydsl_sdpa_bwd_${engine}_${arch}.toml")
+    hkp_flydsl_arch_toml("${_toml}"
+        ENGINE "hipkernel:flydsl_sdpa_bwd_${engine}"
+        ARCH "${arch}"
+        GENERATED_BY "hip-kernel-provider/CMakeLists.txt"
+        STATIC_TOML "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/config/hipkernel_flydsl_sdpa_bwd.toml"
+        ARCHS ${HKP_FLYDSL_SDPA_BWD_ARCHS})
+    set(${out_var} "${_toml}" PARENT_SCOPE)
+endfunction()
 
 if(HIPKERNELPROVIDER_ENABLE_ROCKE)
     message(STATUS "rocKE features enabled")
@@ -497,15 +704,101 @@ if(HIPKERNELPROVIDER_ENABLE_ROCKE)
     set(ROCKE_INSTALL_PROVIDER_CTEST_SUBDIR "hip_kernel_provider")
     set(ROCKE_INSTALL_STANDALONE_CTEST OFF)
 
-    # The pinned TheRock supplies NumPy and ml_dtypes and installs the staged
-    # rocKE wheels before invoking CTest, so the platform GPU tests can run.
-    set(ROCKE_INSTALL_PYTHON_TESTS ON)
-    set(ROCKE_INSTALL_PLATFORM_PYTEST ON)
+    # In provider mode everything rocKE installs besides the plugin is test
+    # content under bin/hip_kernel_provider/, so every test gate follows
+    # HIPKERNELPROVIDER_ENABLE_TESTS: a build with tests OFF stages no rocKE
+    # test payload and does not build the rocKE C++ test targets. The pinned
+    # TheRock supplies NumPy and ml_dtypes and installs the staged rocKE wheels
+    # before invoking CTest, so the platform GPU tests can run.
+    set(ROCKE_INSTALL_TESTS ${HIPKERNELPROVIDER_ENABLE_TESTS})
+    set(ROCKE_INSTALL_PYTHON_TESTS ${HIPKERNELPROVIDER_ENABLE_TESTS})
+    set(ROCKE_INSTALL_PLATFORM_PYTEST ${HIPKERNELPROVIDER_ENABLE_TESTS})
+    # In provider mode the rocke package and its wheels install beside the tests.
+    set(ROCKE_INSTALL_PYTHON_PACKAGE ${HIPKERNELPROVIDER_ENABLE_TESTS})
+    if(NOT HIPKERNELPROVIDER_ENABLE_TESTS)
+        set(ROCKE_INSTALL_TEST_GPU_REFERENCES OFF)
+    endif()
+    # The headers, the ckc CMake package and the static archives belong to no
+    # component of the hipkernelprovider artifact and nothing in the provider
+    # consumes them, so a provider build does not install them.
+    set(ROCKE_INSTALL_DEVELOPMENT OFF)
+    # The C++ engine's Python modules (rocke_engine, rocke_library_engine) let
+    # the installed pytest entries run the C++ engine and compare it with the
+    # Python one; without them those tests skip. They are pybind11 modules and
+    # build only when the configure sets ROCKE_BUILD_PYBIND=ON (a cache option,
+    # OFF unless set), which a provider build does not: the provider build uses
+    # no pybind11, and a pybind11 that happens to be on the build host is not
+    # picked up (the binding direction: rocke/platform/dsl_docs/hipdnn_provider/
+    # plan.md). Not on Windows:
+    # TheRock's test artifact does not capture .pyd modules, and the modules
+    # have not been built or run there. When it builds none,
+    # ROCKE_ENGINE_MODULES_ABSENT_REASON says why: the installed guard
+    # rocke_engine_modules_check reports it as its skip reason.
+    if(HIPKERNELPROVIDER_ENABLE_TESTS AND WIN32 AND NOT ROCKE_BUILD_PYBIND)
+        set(ROCKE_ENGINE_MODULES_ABSENT_REASON
+            "Windows provider builds do not build them (TheRock's test artifact does not capture .pyd modules)")
+    endif()
 
-    add_subdirectory(rocke)
+    # The shared engine (librocke) lets the installed pytest entries run the C++
+    # engine's family-agnostic lowering through its C ABI
+    # (rocke.core.native_engine), with no Python module and so no pybind11. It
+    # installs beside the rocke package (test content: it carries no public
+    # API of the provider) and builds with the tests unless
+    # ROCKE_BUILD_SHARED_ENGINE is set explicitly. Not on Windows: it has not
+    # been built or run there. When it is not built,
+    # ROCKE_SHARED_ENGINE_ABSENT_REASON says why for rocke_engine_modules_check.
+    if(HIPKERNELPROVIDER_ENABLE_TESTS AND NOT DEFINED ROCKE_BUILD_SHARED_ENGINE)
+        if(WIN32)
+            set(ROCKE_SHARED_ENGINE_ABSENT_REASON
+                "Windows provider builds do not build it (it has not been built or run there)")
+        else()
+            set(ROCKE_BUILD_SHARED_ENGINE ON)
+        endif()
+    endif()
+
+    # Scope BUILD_TESTING to rocke/ so the rocKE C++ test targets follow the
+    # provider's own test switch without changing the rest of this project.
+    block()
+        set(BUILD_TESTING ${HIPKERNELPROVIDER_ENABLE_TESTS})
+        add_subdirectory(rocke)
+    endblock()
 else()
     message(STATUS "rocKE features disabled")
 endif()
+
+# ============================================================================
+# Heuristics of engines that bind their L1 models by declared UUID
+# ============================================================================
+# The ASM SDPA engine binds its L1 models by a UUID declared in provider code
+# (RFC 0019 §4.1), so the models have no pack and must be delivered into the production
+# tree directly, each engine under its own folder. Declared ahead of descriptor-packaging
+# because the production pack wipes that tree and stages these files itself
+# (HIPKERNELPROVIDER_PRODUCT_STAGE_FILES); a separate copy would be deleted on repack.
+#
+# HIPKERNELPROVIDER_DECLARED_MODEL_ENGINES names each such engine's folder; for each,
+# HIPKERNELPROVIDER_<folder>_DESCRIPTOR_SOURCE_DIR is its source tree and
+# HIPKERNELPROVIDER_<folder>_DESCRIPTOR_FILES the files it ships. One list feeds staging
+# and install, so the two cannot disagree about what ships.
+set(HIPKERNELPROVIDER_DECLARED_MODEL_ENGINES)
+if(ENABLE_ASM_SDPA_ENGINE AND HIPDNN_ENABLE_KERNEL_INGESTOR)
+    list(APPEND HIPKERNELPROVIDER_DECLARED_MODEL_ENGINES asm_sdpa)
+    set(HIPKERNELPROVIDER_asm_sdpa_DESCRIPTOR_SOURCE_DIR
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/engines/asm_sdpa_engine/descriptors")
+    set(HIPKERNELPROVIDER_asm_sdpa_DESCRIPTOR_FILES
+        predict_engine/gfx942/asm_sdpa_engine_tflops.uhd.json
+        predict_engine/gfx942/asm_sdpa_engine_tflops.bin
+        predict_engine/gfx950/asm_sdpa_engine_tflops.uhd.json
+        predict_engine/gfx950/asm_sdpa_engine_tflops.bin
+    )
+endif()
+set(HIPKERNELPROVIDER_PRODUCT_STAGE_FILES)
+foreach(_engine IN LISTS HIPKERNELPROVIDER_DECLARED_MODEL_ENGINES)
+    foreach(_descriptor IN LISTS HIPKERNELPROVIDER_${_engine}_DESCRIPTOR_FILES)
+        list(APPEND HIPKERNELPROVIDER_PRODUCT_STAGE_FILES
+             "${HIPKERNELPROVIDER_${_engine}_DESCRIPTOR_SOURCE_DIR}/${_descriptor}"
+             "${_engine}/${_descriptor}")
+    endforeach()
+endforeach()
 
 # The kpack reader and the descriptor packer both ride the ingestor gate. (The ASM SDPA
 # engine is a separate kpack producer on its own gate; it packs but never reads.)
@@ -517,11 +810,52 @@ endif()
 #
 # descriptor-packaging resolves the packer separately, from the rocm_kpack Python
 # package. Both halves come from the platform, so nothing here pins a ref.
+
+# What src/ and src/tests/ gate the FlyDSL engines and their suites on, rather than the
+# option above. flydsl/ raises it when the production root holds FlyDSL content at all,
+# whatever GPU_TARGETS asks for: the engines are host code, and a multi-arch build
+# (TheRock RFC 0008) ships the host half of one architecture's shard to every
+# architecture, so it must not depend on which one was picked. What this build packs is
+# HIPKERNELPROVIDER_FLYDSL_ARCHS. INTERNAL implies FORCE, so this resets on every
+# configure and a stale TRUE cannot survive a flag flip.
+set(HIPKERNELPROVIDER_FLYDSL_ACTIVE FALSE CACHE INTERNAL
+    "The FlyDSL engines and tests are compiled (the production root has FlyDSL content)")
+
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+    # Not REQUIRED: a build that gets the ingestor by default is told how to do without it.
     if(NOT TARGET rocm::rocm_kpack)
-        find_package(rocm-kpack CONFIG REQUIRED)
+        find_package(rocm-kpack CONFIG)
+        if(NOT rocm-kpack_FOUND)
+            message(FATAL_ERROR
+                    "HIPDNN_ENABLE_KERNEL_INGESTOR is ON (the default) and needs the rocm-kpack "
+                    "package (rocm::rocm_kpack), but find_package(rocm-kpack) found none. Add "
+                    "the ROCm install that ships it to CMAKE_PREFIX_PATH or set rocm-kpack_DIR, "
+                    "or configure with -DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF.")
+        endif()
     endif()
+
+    # The descriptor packer rides the ingestor gate, not the rocKE gate: it packs
+    # whichever kernel sets this build enables. hkp_add_packaging() wires each
+    # root with ENABLE_ROCKE reflecting HIPKERNELPROVIDER_ENABLE_ROCKE, and with
+    # it OFF the hip producer packs alone, rocKE descriptors prune, and the rocKE
+    # wheel toolchain is never asserted. The rocKE block above must still precede
+    # this one, since that assertion reads cache variables rocke/ sets.
+    list(APPEND CMAKE_MODULE_PATH
+         "${CMAKE_CURRENT_SOURCE_DIR}/descriptor-packaging/cmake")
+    include(HkpPackaging)
     add_subdirectory(descriptor-packaging)
+
+    # FlyDSL's pre-built objects are a bundle of the production descriptor root,
+    # packed by the packer above as `hsaco` UKDs. flydsl/ only decides whether
+    # this build ships them, which it reads off the wired product pack -- hence
+    # after descriptor-packaging.
+    if(HIPKERNELPROVIDER_ENABLE_FLYDSL)
+        add_subdirectory(flydsl)
+    endif()
+elseif(HIPKERNELPROVIDER_ENABLE_FLYDSL)
+    message(STATUS
+        "flydsl: not built -- HIPDNN_ENABLE_KERNEL_INGESTOR is OFF, and only the "
+        "ingestor engine loads the FlyDSL shard")
 endif()
 
 add_subdirectory(src)
@@ -596,6 +930,13 @@ install(TARGETS hip_kernel_provider EXPORT hip-kernel-provider
         LIBRARY DESTINATION ${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}
         RUNTIME DESTINATION ${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}
 )
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
+
+# Credits the AITER, AOTriton and FlyDSL teams and LekKit's SHA-256, whose code the provider ships.
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/ACKNOWLEDGEMENTS.md" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
+
+# The provider library always compiles src/utilities/sha256.*, so its license notice always ships.
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_LICENSES.md" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
 
 # .kpack archives are installed by src/engines/asm_sdpa_engine/CMakeLists.txt.
 
@@ -661,6 +1002,40 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     if(HIPKERNELPROVIDER_ENABLE_TESTS)
         install(DIRECTORY "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/"
                 DESTINATION "${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}/${HIPKERNELPROVIDER_TEST_DESCRIPTOR_SUBDIR}"
-                PATTERN "${HKP_PACK_STAMP_NAME}" EXCLUDE)
+                PATTERN "${HKP_PACK_STAMP_NAME}" EXCLUDE
+                # A census shard also runs in place; the Testing/ directory CTest leaves
+                # beside it is a build-machine log, not content.
+                REGEX "/census/[^/]+/Testing$" EXCLUDE)
     endif()
 endif()
+
+# Production pack dormant: nothing stages or installs arch_content/, so copy the declared-id
+# engines' heuristics into the build tree and install them from the source tree.
+if(HIPKERNELPROVIDER_DECLARED_MODEL_ENGINES AND NOT TARGET hkp_packaging_product)
+    foreach(_engine IN LISTS HIPKERNELPROVIDER_DECLARED_MODEL_ENGINES)
+        set(_staged)
+        foreach(_descriptor IN LISTS HIPKERNELPROVIDER_${_engine}_DESCRIPTOR_FILES)
+            set(_source "${HIPKERNELPROVIDER_${_engine}_DESCRIPTOR_SOURCE_DIR}/${_descriptor}")
+            set(_target "${HIPKERNELPROVIDER_DESCRIPTOR_BUILD_DIR}/${_engine}/${_descriptor}")
+            add_custom_command(
+                OUTPUT "${_target}"
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_source}" "${_target}"
+                DEPENDS "${_source}"
+                COMMENT "Staging ${_engine} heuristic ${_descriptor}"
+                VERBATIM
+            )
+            list(APPEND _staged "${_target}")
+
+            get_filename_component(_descriptor_subdir "${_descriptor}" DIRECTORY)
+            install(
+                FILES "${_source}"
+                DESTINATION
+                    "${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}/${_engine}/${_descriptor_subdir}"
+            )
+        endforeach()
+        add_custom_target(${_engine}_engine_descriptors ALL DEPENDS ${_staged}
+                          COMMENT "Staging ${_engine} engine heuristics")
+    endforeach()
+endif()
+
+hipdnn_apply_long_path_manifest()

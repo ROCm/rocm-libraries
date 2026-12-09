@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx950_attention_tiled_3d.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -275,6 +276,76 @@ static int make_spec(int idx, rocke_unified_attention_3d_tiled_spec_t* s)
         s->use_kv_lds_swizzle = true;
         s->use_wave_page_id_load = true;
         break;
+    case 16:
+        /* num_queries_per_kv=5 does not divide BLOCK_M=16: padded q-block. */
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 40;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->num_segments = 16;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    /* head_size=192 MHA decode selector spec */
+    case 17:
+        s->head_size = 192;
+        s->block_size = 16;
+        s->num_query_heads = 96;
+        s->num_kv_heads = 96;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_segments = 16;
+        s->num_seqs = 1;
+        s->use_decode_grid = true;
+        s->kv_cache_policy = "stream";
+        break;
+    case 18:
+        /* Reduce with emit_lse (see make_reduce_spec): bf16 D128 GQA. */
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->num_segments = 16;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    case 19:
+        /* Reduce with emit_lse (see make_reduce_spec): fp16 D64. */
+        s->head_size = 64;
+        s->block_size = 16;
+        s->num_query_heads = 8;
+        s->num_kv_heads = 8;
+        s->dtype = "fp16";
+        s->num_segments = 8;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        break;
+    case 20:
+        /* Segment AND reduce with emit_lse (see make_reduce_spec): the real
+         * catalog pairing, where the segment's own kernel name also gains the
+         * trailing "lse". Same fields as case 1. */
+        s->head_size = 128;
+        s->block_size = 32;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 16;
+        s->dtype = "bf16";
+        s->num_segments = 16;
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->kv_storage_dtype = NULL;
+        s->emit_lse = true;
+        break;
     default:
         return -1;
     }
@@ -282,8 +353,11 @@ static int make_spec(int idx, rocke_unified_attention_3d_tiled_spec_t* s)
 }
 
 /* Derive the reduce spec from the segment spec, exactly as the Python emitter
- * (head_size / num_query_heads / num_kv_heads / dtype / num_segments). */
-static void make_reduce_spec(const rocke_unified_attention_3d_tiled_spec_t* s,
+ * (head_size / num_query_heads / num_kv_heads / dtype / num_segments /
+ * waves_per_eu; configs 18-20 also set emit_lse, as _REDUCE_LSE does; 20
+ * additionally sets it on the segment, in make_spec). */
+static void make_reduce_spec(int idx,
+                             const rocke_unified_attention_3d_tiled_spec_t* s,
                              rocke_unified_attention_reduce_tiled_spec_t* r)
 {
     *r = rocke_unified_attention_reduce_tiled_spec_default();
@@ -292,6 +366,9 @@ static void make_reduce_spec(const rocke_unified_attention_3d_tiled_spec_t* s,
     r->num_kv_heads = s->num_kv_heads;
     r->dtype = s->dtype;
     r->num_segments = s->num_segments;
+    r->has_waves_per_eu = s->has_waves_per_eu;
+    r->waves_per_eu = s->waves_per_eu;
+    r->emit_lse = (idx == 18 || idx == 19 || idx == 20);
 }
 
 /* Build kernel via `which` (0=segment, 1=reduce), lower to .ll, print to stdout.
@@ -358,6 +435,7 @@ static int emit_reduce(const rocke_unified_attention_reduce_tiled_spec_t* r)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);
@@ -374,7 +452,7 @@ int main(int argc, char** argv)
     }
 
     rocke_unified_attention_reduce_tiled_spec_t r;
-    make_reduce_spec(&s, &r);
+    make_reduce_spec(idx, &s, &r);
 
     if(strcmp(mode, "ll") == 0)
     {

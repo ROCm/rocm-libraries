@@ -26,28 +26,33 @@
 
 #pragma once
 
-#include <hipblaslt/hipblaslt.h>
-#include <hipblaslt/hipblaslt-ext-op.h>
-#include <hipblaslt/hipblaslt-ext.hpp> // Add check for hipblaslt-ext
-#include "hipblaslt_test.hpp"
+#include "client_process.hpp"
 #include "flops.hpp"
 #include "hipblaslt_datatype2string.hpp"
 #include "hipblaslt_init.hpp"
 #include "hipblaslt_math.hpp"
 #include "hipblaslt_random.hpp"
+#include "hipblaslt_test.hpp"
 #include "hipblaslt_vector.hpp"
+#include <hipblaslt/hipblaslt-ext-op.h>
+#include <hipblaslt/hipblaslt-ext.hpp> // Add check for hipblaslt-ext
+#include <hipblaslt/hipblaslt.h>
 #ifdef CODE_COVERAGE
+#include "analytical_utils.hpp"
 #include "check_numerics_matrix.hpp"
 #include "hipblaslt_internal.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocroller_host.hpp"
+#include "solution_selection.hpp"
 #include "status.h"
 #include "tensile_host.hpp"
 #include "utility.hpp"
 #endif
+#include "hipBuffer.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
 #include <limits>
+#include <regex>
 
 void testing_aux_handle_init_bad_arg(const Arguments& arg)
 {
@@ -267,6 +272,25 @@ void testing_aux_mat_get_attr_bad_arg(const Arguments& arg)
         hipblasLtMatrixLayoutGetAttribute(
             mat, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &data64, sizeof(int), &sizeWritten),
         HIPBLAS_STATUS_INVALID_VALUE);
+
+    // Each attribute the setter accepts reports its size, and refuses a buffer one byte short.
+    const std::vector<std::pair<hipblasLtMatrixLayoutAttribute_t, size_t>> attr_sizes
+        = {{HIPBLASLT_MATRIX_LAYOUT_TYPE, sizeof(uint32_t)},
+           {HIPBLASLT_MATRIX_LAYOUT_ORDER, sizeof(int32_t)},
+           {HIPBLASLT_MATRIX_LAYOUT_ROWS, sizeof(uint64_t)},
+           {HIPBLASLT_MATRIX_LAYOUT_COLS, sizeof(uint64_t)},
+           {HIPBLASLT_MATRIX_LAYOUT_LD, sizeof(int64_t)}};
+    for(const auto& [attr, size] : attr_sizes)
+    {
+        sizeWritten = 0;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatrixLayoutGetAttribute(mat, attr, &data64, size - 1, &sizeWritten),
+            HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(sizeWritten, size) << "attribute " << attr;
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatrixLayoutGetAttribute(mat, attr, &data64, size, nullptr),
+                              HIPBLAS_STATUS_SUCCESS);
+    }
+
     // test sizeWritten is nullptr, and the return state should be success
     data = 0;
     EXPECT_HIPBLAS_STATUS(
@@ -317,6 +341,91 @@ void testing_aux_mat_set_get_attr(const Arguments& arg)
             HIPBLAS_STATUS_SUCCESS);
         ASSERT_TRUE(data64_r == data64);
     }
+
+    // The layout was created with these values, so each reads back before it is changed.
+    uint32_t type_r = 0;
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutGetAttribute(
+            mat, HIPBLASLT_MATRIX_LAYOUT_TYPE, &type_r, sizeof(type_r), &sizeWritten),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(sizeWritten, sizeof(uint32_t));
+    EXPECT_EQ(type_r, static_cast<uint32_t>(arg.a_type));
+
+    uint64_t udata64_r = 0;
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutGetAttribute(
+            mat, HIPBLASLT_MATRIX_LAYOUT_ROWS, &udata64_r, sizeof(udata64_r), &sizeWritten),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(sizeWritten, sizeof(uint64_t));
+    EXPECT_EQ(udata64_r, static_cast<uint64_t>(row));
+
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutGetAttribute(
+            mat, HIPBLASLT_MATRIX_LAYOUT_COLS, &udata64_r, sizeof(udata64_r), &sizeWritten),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(udata64_r, static_cast<uint64_t>(col));
+
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutGetAttribute(
+            mat, HIPBLASLT_MATRIX_LAYOUT_LD, &data64_r, sizeof(data64_r), &sizeWritten),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(sizeWritten, sizeof(int64_t));
+    EXPECT_EQ(data64_r, ld);
+
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutGetAttribute(
+            mat, HIPBLASLT_MATRIX_LAYOUT_ORDER, &data_r, sizeof(data_r), &sizeWritten),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(sizeWritten, sizeof(int32_t));
+    EXPECT_EQ(data_r, static_cast<int32_t>(HIPBLASLT_ORDER_COL));
+
+    // A changed value reads back as the new value, including the row-major and swizzled orders
+    // that only some APIs accept.
+    for(int32_t order : {int32_t(HIPBLASLT_ORDER_ROW),
+                         int32_t(HIPBLASLT_ORDER_COL16_4R8),
+                         int32_t(HIPBLASLT_ORDER_COL256_R128_EXT),
+                         int32_t(HIPBLASLT_ORDER_COL)})
+    {
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatrixLayoutSetAttribute(
+                                  mat, HIPBLASLT_MATRIX_LAYOUT_ORDER, &order, sizeof(order)),
+                              HIPBLAS_STATUS_SUCCESS);
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatrixLayoutGetAttribute(
+                mat, HIPBLASLT_MATRIX_LAYOUT_ORDER, &data_r, sizeof(data_r), &sizeWritten),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(data_r, order);
+    }
+
+    const uint32_t type = static_cast<uint32_t>(HIP_R_32F);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutSetAttribute(mat, HIPBLASLT_MATRIX_LAYOUT_TYPE, &type, sizeof(type)),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutGetAttribute(
+            mat, HIPBLASLT_MATRIX_LAYOUT_TYPE, &type_r, sizeof(type_r), &sizeWritten),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(type_r, type);
+
+    for(auto attr : {HIPBLASLT_MATRIX_LAYOUT_ROWS, HIPBLASLT_MATRIX_LAYOUT_COLS})
+    {
+        const uint64_t extent = 96;
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatrixLayoutSetAttribute(mat, attr, &extent, sizeof(extent)),
+                              HIPBLAS_STATUS_SUCCESS);
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatrixLayoutGetAttribute(
+                                  mat, attr, &udata64_r, sizeof(udata64_r), &sizeWritten),
+                              HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(udata64_r, extent) << "attribute " << attr;
+    }
+
+    const int64_t new_ld = 160;
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutSetAttribute(mat, HIPBLASLT_MATRIX_LAYOUT_LD, &new_ld, sizeof(new_ld)),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatrixLayoutGetAttribute(
+            mat, HIPBLASLT_MATRIX_LAYOUT_LD, &data64_r, sizeof(data64_r), &sizeWritten),
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(data64_r, new_ld);
 }
 
 void testing_aux_matmul_init_bad_arg(const Arguments& arg)
@@ -656,6 +765,28 @@ void testing_aux_matmul_set_get_attr(const Arguments& arg)
 
     ASSERT_TRUE(scale_mode_b_r == scale_mode_b); // validate
 
+    // HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT reads back on A and B, through the
+    // descriptor and through the extension API's GemmEpilogue.
+    const hipblasLtMatmulMatrixScale_t scale_mode_vec128
+        = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
+    for(auto attr : {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE})
+    {
+        hipblasLtMatmulMatrixScale_t scale_mode_r = HIPBLASLT_MATMUL_MATRIX_SCALE_END;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulDescSetAttribute(matmul, attr, &scale_mode_vec128, sizeof(uint32_t)),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatmulDescGetAttribute(
+                                  matmul, attr, &scale_mode_r, sizeof(uint32_t), &sizeWritten),
+                              HIPBLAS_STATUS_SUCCESS);
+        ASSERT_TRUE(scale_mode_r == scale_mode_vec128); // validate
+    }
+
+    hipblaslt_ext::GemmEpilogue epilogue_vec128;
+    epilogue_vec128.setScalingAType(scale_mode_vec128);
+    epilogue_vec128.setScalingBType(scale_mode_vec128);
+    ASSERT_TRUE(epilogue_vec128.getScalingAType() == scale_mode_vec128); // validate
+    ASSERT_TRUE(epilogue_vec128.getScalingBType() == scale_mode_vec128); // validate
+
     scale_mode_a = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
     scale_mode_b = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
 
@@ -778,6 +909,20 @@ void testing_aux_matmul_set_get_attr(const Arguments& arg)
         ASSERT_TRUE(modeGot == modeSet);
     }
 
+    for(auto attr : {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE})
+    {
+        uint32_t modeSet = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
+        uint32_t modeGot = 0xFFFFFFFFu;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulDescSetAttribute(matmul, attr, &modeSet, sizeof(uint32_t)),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulDescGetAttribute(
+                matmul, attr, &modeGot, sizeof(uint32_t), &sizeWritten),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(modeGot, modeSet);
+    }
+
     hipStream_t stream;
     CHECK_HIP_ERROR(hipStreamCreate(&stream));
 
@@ -894,6 +1039,16 @@ void testing_aux_matmul_set_get_attr(const Arguments& arg)
         HIPBLAS_STATUS_SUCCESS);
 
     ASSERT_TRUE(pMode_r == pMode); // validate
+
+    pMode = HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_SCALAR_BETA_HOST_EXT;
+    EXPECT_HIPBLAS_STATUS(hipblasLtMatmulDescSetAttribute(
+                              matmul, HIPBLASLT_MATMUL_DESC_POINTER_MODE, &pMode, sizeof(pMode)),
+                          HIPBLAS_STATUS_SUCCESS);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulDescGetAttribute(
+            matmul, HIPBLASLT_MATMUL_DESC_POINTER_MODE, &pMode_r, sizeof(pMode_r), &sizeWritten),
+        HIPBLAS_STATUS_SUCCESS);
+    ASSERT_TRUE(pMode_r == pMode);
 
     // For HIPBLASLT_MATMUL_DESC_BIAS_DATA_TYPE Set Desc Bias Data Type
     int32_t bias_data_type   = HIP_R_16F;
@@ -1154,11 +1309,56 @@ void testing_aux_matmul_pref_get_attr_bad_arg(const Arguments& arg)
                                               &sizeWritten),
         HIPBLAS_STATUS_INVALID_VALUE);
 
+    // A sizeInBytes smaller than the attribute's type is INVALID_VALUE for set and get.
+    // The buffer is a full uint64_t so the calls stay in bounds even without the check.
+    uint64_t wide = 1024;
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceSetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t)),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(hipblasLtMatmulPreferenceSetAttribute(
+                              pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t), &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1, &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+
     // Test with correct size (should be SUCCESS)
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceGetAttribute(
             pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &data, sizeof(uint64_t), &sizeWritten),
         HIPBLAS_STATUS_SUCCESS);
+    // The rejected set above left the default (0) in place.
+    EXPECT_EQ(data, 0u);
+
+    // sizeWritten may be NULL when sizeInBytes is non-zero. Each attribute still returns its value.
+    auto get_with_null_size_written = [&](hipblasLtMatmulPreferenceAttributes_t attr, auto value) {
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulPreferenceSetAttribute(pref, attr, &value, sizeof(value)),
+            HIPBLAS_STATUS_SUCCESS);
+        decltype(value) out = 0;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulPreferenceGetAttribute(pref, attr, &out, sizeof(out), nullptr),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(out, value) << "attribute " << attr;
+    };
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_SEARCH_MODE, uint32_t{1});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, uint64_t{1} << 20);
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET, int32_t{40});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS, int64_t{11});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS, int64_t{12});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM, int64_t{13});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT, int64_t{14});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT, int64_t{15});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT,
+                               int64_t{16});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT,
+                               int64_t{17});
 }
 
 void testing_aux_matmul_pref_get_attr(const Arguments& arg)
@@ -1387,7 +1587,7 @@ void testing_aux_matmul_uniform_summation_order_ext(const Arguments& arg)
     hipblasLtMatmulDesc_t matmul      = nullptr;
     CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescCreate(&matmul, arg.compute_type, arg.scale_type));
 
-    // Default is OFF (0).
+    // Default is -1 (inherit from handle).
     int32_t value_r = -1;
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulDescGetAttribute(matmul,
@@ -1396,7 +1596,7 @@ void testing_aux_matmul_uniform_summation_order_ext(const Arguments& arg)
                                         sizeof(value_r),
                                         &sizeWritten),
         HIPBLAS_STATUS_SUCCESS);
-    ASSERT_TRUE(value_r == 0);
+    ASSERT_TRUE(value_r == -1);
     ASSERT_TRUE(sizeWritten == sizeof(int32_t));
 
     // ON / OFF / ON round-trip.
@@ -1419,8 +1619,8 @@ void testing_aux_matmul_uniform_summation_order_ext(const Arguments& arg)
         ASSERT_TRUE(value_r == value_set);
     }
 
-    // Anything outside {0,1} is rejected and must leave the stored value (1) intact.
-    for(int32_t bad : {int32_t{2}, int32_t{-1}, std::numeric_limits<int32_t>::min()})
+    // Anything outside {-1,0,1} is rejected and must leave the stored value (-1) intact.
+    for(int32_t bad : {int32_t{2}, int32_t{-2}, std::numeric_limits<int32_t>::min()})
     {
         EXPECT_HIPBLAS_STATUS(
             hipblasLtMatmulDescSetAttribute(
@@ -1434,7 +1634,7 @@ void testing_aux_matmul_uniform_summation_order_ext(const Arguments& arg)
                                             sizeof(value_r),
                                             &sizeWritten),
             HIPBLAS_STATUS_SUCCESS);
-        ASSERT_TRUE(value_r == 1);
+        ASSERT_TRUE(value_r == 1); // unchanged (last successful set was 1)
     }
 
     // An undersized get fails, but *sizeWritten is assigned before the size
@@ -1458,7 +1658,7 @@ void testing_aux_matmul_uniform_summation_order_ext(const Arguments& arg)
                                         sizeof(value_r),
                                         nullptr),
         HIPBLAS_STATUS_SUCCESS);
-    ASSERT_TRUE(value_r == 1);
+    ASSERT_TRUE(value_r == 1); // unchanged (last successful set was 1)
 
     // An undersized set is rejected.
     int32_t enable = 1;
@@ -1832,6 +2032,222 @@ void testing_aux_get_sol_with_zero_alpha_null_a_b_ext(const Arguments& arg)
     CHECK_HIP_ERROR(hipStreamDestroy(stream));
 }
 
+// ROCM-31553: a HIP_R_16F alpha is 2 bytes. These tests pass a half scalar into
+// hipblasLtMatmul and hipblaslt_ext::Gemm::setProblem. A 4-byte load of the
+// standalone half fails under AddressSanitizer. The poisoned buffer is a zero
+// half followed by a nonzero neighbor, so a 4-byte load also rejects a legal
+// null A/B (rocblaslt invalid_pointer is returned as HIPBLAS_STATUS_INVALID_VALUE).
+void testing_aux_f16_alpha_null_a_b(const Arguments& arg)
+{
+    const int64_t m           = arg.M[0];
+    const int64_t n           = arg.N[0];
+    const int64_t k           = arg.K[0];
+    const int64_t batch_count = 1;
+
+    hipblasLtHalf alpha_one(1.0f);
+    hipblasLtHalf alpha_zero(0.0f);
+    hipblasLtHalf beta(1.0f);
+    // Little-endian 0x3c000000 is a nonzero float. Its low 16 bits are +0 half.
+    alignas(4) unsigned char zero_half_poison[4] = {0x00, 0x00, 0x00, 0x3c};
+
+    hipStream_t       stream;
+    hipblasLtHandle_t handle;
+    CHECK_HIP_ERROR(hipStreamCreate(&stream));
+    CHECK_HIPBLASLT_ERROR(hipblasLtCreate(&handle));
+
+    void* d_c = nullptr;
+    void* d_d = nullptr;
+    CHECK_HIP_ERROR(hipMalloc(&d_c, m * n * batch_count * sizeof(hipblasLtHalf)));
+    CHECK_HIP_ERROR(hipMalloc(&d_d, m * n * batch_count * sizeof(hipblasLtHalf)));
+
+    hipblasLtMatrixLayout_t matA, matB, matC, matD;
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(&matA, HIP_R_16F, m, k, m));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(&matB, HIP_R_16F, k, n, k));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(&matC, HIP_R_16F, m, n, m));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(&matD, HIP_R_16F, m, n, m));
+
+    hipblasOperation_t    trans_a = HIPBLAS_OP_N;
+    hipblasOperation_t    trans_b = HIPBLAS_OP_T;
+    hipblasLtMatmulDesc_t matmul;
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescCreate(&matmul, HIPBLAS_COMPUTE_16F, HIP_R_16F));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+        matmul, HIPBLASLT_MATMUL_DESC_TRANSA, &trans_a, sizeof(int32_t)));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+        matmul, HIPBLASLT_MATMUL_DESC_TRANSB, &trans_b, sizeof(int32_t)));
+
+    // Nonzero half, null A/B: still rejected, and the load must stay inside 2 bytes.
+    EXPECT_HIPBLAS_STATUS(hipblasLtMatmul(handle,
+                                          matmul,
+                                          &alpha_one,
+                                          nullptr,
+                                          matA,
+                                          nullptr,
+                                          matB,
+                                          &beta,
+                                          d_c,
+                                          matC,
+                                          d_d,
+                                          matD,
+                                          nullptr,
+                                          nullptr,
+                                          0,
+                                          stream),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+
+    hipblasLtMatmulPreference_t pref;
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceCreate(&pref));
+    const int                        request_solutions = 1;
+    hipblasLtMatmulHeuristicResult_t heuristicResult[request_solutions];
+    int                              returnedAlgoCount = 0;
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulAlgoGetHeuristic(handle,
+                                                          matmul,
+                                                          matA,
+                                                          matB,
+                                                          matC,
+                                                          matD,
+                                                          pref,
+                                                          request_solutions,
+                                                          heuristicResult,
+                                                          &returnedAlgoCount));
+    // gfx950 logic has no half-compute kernels, so a loaded library can still
+    // return zero solutions. The zero-alpha acceptance is the ext test. When a
+    // solution does exist, the C API must accept a 2-byte zero half.
+    if(returnedAlgoCount > 0)
+    {
+        auto run_zero = [&](const void* alpha) {
+            return hipblasLtMatmul(handle,
+                                   matmul,
+                                   alpha,
+                                   nullptr,
+                                   matA,
+                                   nullptr,
+                                   matB,
+                                   &beta,
+                                   d_c,
+                                   matC,
+                                   d_d,
+                                   matD,
+                                   &heuristicResult[0].algo,
+                                   nullptr,
+                                   0,
+                                   stream);
+        };
+        CHECK_HIPBLASLT_ERROR(run_zero(&alpha_zero));
+        CHECK_HIPBLASLT_ERROR(run_zero(zero_half_poison));
+    }
+
+    CHECK_HIP_ERROR(hipFree(d_c));
+    CHECK_HIP_ERROR(hipFree(d_d));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescDestroy(matmul));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matA));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matB));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matC));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matD));
+    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceDestroy(pref));
+    CHECK_HIPBLASLT_ERROR(hipblasLtDestroy(handle));
+    CHECK_HIP_ERROR(hipStreamDestroy(stream));
+}
+
+void testing_aux_f16_alpha_null_a_b_ext(const Arguments& arg)
+{
+    const int64_t m           = arg.M[0];
+    const int64_t n           = arg.N[0];
+    const int64_t k           = arg.K[0];
+    const int64_t batch_count = 1;
+
+    hipblasLtHalf alpha_one(1.0f);
+    hipblasLtHalf alpha_zero(0.0f);
+    hipblasLtHalf beta(1.0f);
+    alignas(4) unsigned char zero_half_poison[4] = {0x00, 0x00, 0x00, 0x3c};
+
+    hipblasLtHandle_t handle;
+    CHECK_HIPBLASLT_ERROR(hipblasLtCreate(&handle));
+
+    void* d_c = nullptr;
+    void* d_d = nullptr;
+    CHECK_HIP_ERROR(hipMalloc(&d_c, m * n * batch_count * sizeof(hipblasLtHalf)));
+    CHECK_HIP_ERROR(hipMalloc(&d_d, m * n * batch_count * sizeof(hipblasLtHalf)));
+
+    auto set_problem = [&](const void* alpha) {
+        hipblaslt_ext::Gemm gemm(handle,
+                                 HIPBLAS_OP_N,
+                                 HIPBLAS_OP_T,
+                                 HIP_R_16F,
+                                 HIP_R_16F,
+                                 HIP_R_16F,
+                                 HIP_R_16F,
+                                 HIPBLAS_COMPUTE_16F);
+        hipblaslt_ext::GemmEpilogue epilogue;
+        hipblaslt_ext::GemmInputs   inputs;
+        inputs.setA(nullptr);
+        inputs.setB(nullptr);
+        inputs.setC(d_c);
+        inputs.setD(d_d);
+        inputs.setAlpha(alpha);
+        inputs.setBeta(&beta);
+        return gemm.setProblem(m, n, k, batch_count, epilogue, inputs);
+    };
+
+    EXPECT_HIPBLAS_STATUS(set_problem(&alpha_one), HIPBLAS_STATUS_INVALID_VALUE);
+    CHECK_HIPBLASLT_ERROR(set_problem(&alpha_zero));
+    CHECK_HIPBLASLT_ERROR(set_problem(zero_half_poison));
+
+    CHECK_HIP_ERROR(hipFree(d_c));
+    CHECK_HIP_ERROR(hipFree(d_d));
+    CHECK_HIPBLASLT_ERROR(hipblasLtDestroy(handle));
+}
+
+// Ext API stores no scale type. A complex alpha must be read as complex:
+// 0+1i is not zero, so null A/B stays invalid.
+void testing_aux_c32_alpha_null_a_b_ext(const Arguments& arg)
+{
+    const int64_t m           = arg.M[0];
+    const int64_t n           = arg.N[0];
+    const int64_t k           = arg.K[0];
+    const int64_t batch_count = 1;
+
+    const hipblaslt_complex_float alpha_real(1.f, 0.f);
+    const hipblaslt_complex_float alpha_imag(0.f, 1.f);
+    const hipblaslt_complex_float alpha_zero(0.f, 0.f);
+    const hipblaslt_complex_float beta(1.f, 0.f);
+
+    hipblasLtHandle_t handle;
+    CHECK_HIPBLASLT_ERROR(hipblasLtCreate(&handle));
+
+    void* d_c = nullptr;
+    void* d_d = nullptr;
+    CHECK_HIP_ERROR(hipMalloc(&d_c, m * n * batch_count * sizeof(hipblaslt_complex_float)));
+    CHECK_HIP_ERROR(hipMalloc(&d_d, m * n * batch_count * sizeof(hipblaslt_complex_float)));
+
+    auto set_problem = [&](const void* alpha) {
+        hipblaslt_ext::Gemm gemm(handle,
+                                 HIPBLAS_OP_N,
+                                 HIPBLAS_OP_N,
+                                 HIP_C_32F,
+                                 HIP_C_32F,
+                                 HIP_C_32F,
+                                 HIP_C_32F,
+                                 HIPBLAS_COMPUTE_32F);
+        hipblaslt_ext::GemmEpilogue epilogue;
+        hipblaslt_ext::GemmInputs   inputs;
+        inputs.setA(nullptr);
+        inputs.setB(nullptr);
+        inputs.setC(d_c);
+        inputs.setD(d_d);
+        inputs.setAlpha(alpha);
+        inputs.setBeta(&beta);
+        return gemm.setProblem(m, n, k, batch_count, epilogue, inputs);
+    };
+
+    EXPECT_HIPBLAS_STATUS(set_problem(&alpha_real), HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(set_problem(&alpha_imag), HIPBLAS_STATUS_INVALID_VALUE);
+    CHECK_HIPBLASLT_ERROR(set_problem(&alpha_zero));
+
+    CHECK_HIP_ERROR(hipFree(d_c));
+    CHECK_HIP_ERROR(hipFree(d_d));
+    CHECK_HIPBLASLT_ERROR(hipblasLtDestroy(handle));
+}
+
 void testing_aux_matmul_alg_get_attr_bad_arg(const Arguments& arg) {}
 
 void testing_aux_matmul_alg_null_matmul(const Arguments& arg)
@@ -2087,6 +2503,75 @@ void testing_aux_mat_copy(const Arguments& arg)
     CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescDestroy(matmul_dest));
 }
 
+inline void testing_aux_matmul_swish(const Arguments& arg)
+{
+    hipblaslt_local_handle        handle{arg};
+    hipblaslt_local_matrix_layout mat(128, 128, 128, HIP_R_32F);
+    hipblaslt_local_matmul_descr  desc(HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_32F);
+    HipDeviceBuffer               buffer(HIP_R_32F, 128 * 128);
+    CHECK_HIP_ERROR(buffer.memcheck());
+    void*       data  = buffer.buf();
+    const float alpha = 1.0f, beta = 0.0f;
+
+    for(auto mode : {HIPBLASLT_EPILOGUE_SWISH_AUX_EXT, HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT})
+    {
+        CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+            desc, HIPBLASLT_MATMUL_DESC_EPILOGUE, &mode, sizeof(mode)));
+        hipblasLtEpilogue_t retrieved = HIPBLASLT_EPILOGUE_DEFAULT;
+        size_t              written   = 0;
+        CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescGetAttribute(
+            desc, HIPBLASLT_MATMUL_DESC_EPILOGUE, &retrieved, sizeof(retrieved), &written));
+        EXPECT_EQ(retrieved, mode);
+        EXPECT_EQ(written, sizeof(mode));
+        CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+            desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &data, sizeof(data)));
+
+        struct AuxLayout
+        {
+            void*   pointer;
+            int64_t ld;
+            int64_t stride;
+        };
+        const AuxLayout invalid[] = {
+            {nullptr, 128, 128 * 128}, // Missing AUX pointer.
+            {data, 127, 128 * 128}, // Leading dimension below M.
+            {data, 128, 128 * 128 - 1}, // Batch stride below M * N.
+        };
+        for(auto layout : invalid)
+        {
+            CHECK_HIPBLASLT_ERROR(
+                hipblasLtMatmulDescSetAttribute(desc,
+                                                HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER,
+                                                &layout.pointer,
+                                                sizeof(layout.pointer)));
+            CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD, &layout.ld, sizeof(layout.ld)));
+            CHECK_HIPBLASLT_ERROR(
+                hipblasLtMatmulDescSetAttribute(desc,
+                                                HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE,
+                                                &layout.stride,
+                                                sizeof(layout.stride)));
+            EXPECT_HIPBLAS_STATUS(hipblasLtMatmul(handle,
+                                                  desc,
+                                                  &alpha,
+                                                  data,
+                                                  mat,
+                                                  data,
+                                                  mat,
+                                                  &beta,
+                                                  data,
+                                                  mat,
+                                                  data,
+                                                  mat,
+                                                  nullptr,
+                                                  nullptr,
+                                                  0,
+                                                  nullptr),
+                                  HIPBLAS_STATUS_INVALID_VALUE);
+        }
+    }
+}
+
 #ifdef CODE_COVERAGE
 inline void testing_aux_auxiliary_func(const Arguments& arg)
 {
@@ -2172,6 +2657,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_FAST_16BF) == "f32_bf16_r");
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_PEDANTIC)
                 == "non-supported compute type");
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+                == std::string("f64_emulated_fixedpoint_r"));
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT)
+                == std::string("f32_emulated_fixedpoint_r"));
+#endif
 
     // Test string_to_hip_datatype
     ASSERT_TRUE(string_to_hip_datatype("f8_fnuz_r") == HIP_R_8F_E4M3_FNUZ);
@@ -2199,6 +2690,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(string_to_hipblas_computetype("i32_r") == HIPBLAS_COMPUTE_32I);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_f16_r") == HIPBLAS_COMPUTE_32F_FAST_16F);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_bf16_r") == HIPBLAS_COMPUTE_32F_FAST_16BF);
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(string_to_hipblas_computetype("f64_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
+    ASSERT_TRUE(string_to_hipblas_computetype("f32_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT);
+#endif
     ASSERT_TRUE(string_to_hipblas_computetype("") == HIPBLASLT_COMPUTE_TYPE_INVALID);
 
     // Test string_to_hipblas_computetype_assert
@@ -2234,6 +2731,10 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
                 == HIPBLASLT_EPILOGUE_SWISH_EXT);
     ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT")
                 == HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT);
+    ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_SWISH_AUX_EXT")
+                == HIPBLASLT_EPILOGUE_SWISH_AUX_EXT);
+    ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT")
+                == HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT);
     ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_CLAMP_EXT")
                 == HIPBLASLT_EPILOGUE_CLAMP_EXT);
     ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT")
@@ -2982,6 +3483,11 @@ inline void testing_aux_rocblaslt_utility_func(const Arguments& arg)
                 == "EPILOGUE_SWISH_EXT");
     ASSERT_TRUE(std::string_view{rocblaslt_epilogue_to_string(ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT)}
                 == "EPILOGUE_SWISH_BIAS_EXT");
+    ASSERT_TRUE(std::string_view{rocblaslt_epilogue_to_string(ROCBLASLT_EPILOGUE_SWISH_AUX_EXT)}
+                == "EPILOGUE_SWISH_AUX_EXT");
+    ASSERT_TRUE(
+        std::string_view{rocblaslt_epilogue_to_string(ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT)}
+        == "EPILOGUE_SWISH_AUX_BIAS_EXT");
     ASSERT_TRUE(std::string_view{rocblaslt_epilogue_to_string(static_cast<rocblaslt_epilogue>(999))}
                 == "Invalid epilogue");
 
@@ -3342,6 +3848,12 @@ inline void testing_aux_rocblaslt_utility_func(const Arguments& arg)
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_DRELU_BGRAD) == true);
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_SWISH_EXT) == true);
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT) == true);
+    ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_EXT));
+    ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT));
+    ASSERT_TRUE(is_e_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_EXT));
+    ASSERT_TRUE(is_e_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT));
+    ASSERT_FALSE(is_bias_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_EXT));
+    ASSERT_TRUE(is_bias_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT));
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_CLAMP_EXT) == true);
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT) == true);
     // Test all epilogue values that should return false (activation disabled)
@@ -3395,6 +3907,8 @@ inline void testing_aux_hipblaslt_func(const Arguments& arg)
                 == HIPBLAS_STATUS_INVALID_VALUE);
     ASSERT_TRUE(RocBlasLtStatusToHIPStatus(rocblaslt_status_arch_mismatch)
                 == HIPBLAS_STATUS_ARCH_MISMATCH);
+    ASSERT_TRUE(RocBlasLtStatusToHIPStatus(rocblaslt_status_not_supported)
+                == HIPBLAS_STATUS_NOT_SUPPORTED);
 
     // Test default case - should throw HIPBLAS_STATUS_INVALID_ENUM
     bool            exception_thrown = false;
@@ -3654,34 +4168,8 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
     CHECK_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(&matD, arg.a_type, m, n, m));
     hipDataType a_type, b_type, c_type, d_type;
 
-    const int                        request_solutions = 1;
-    hipblasLtMatmulHeuristicResult_t heuristicResult[request_solutions];
-    int                              returnedAlgoCount  = 0;
-    size_t                           max_workspace_size = 128 * 1024 * 1024;
-    hipblasLtMatmulPreference_t      pref;
-    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceCreate(&pref));
-    CHECK_HIPBLASLT_ERROR(
-        hipblasLtMatmulPreferenceSetAttribute(pref,
-                                              HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
-                                              &max_workspace_size,
-                                              sizeof(max_workspace_size)));
+    size_t max_workspace_size = 128 * 1024 * 1024;
 
-    void* d_workspace;
-    if(max_workspace_size > 0)
-        CHECK_HIP_ERROR(hipMalloc(&d_workspace, max_workspace_size));
-
-    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulAlgoGetHeuristic(handle,
-                                                          matmul,
-                                                          matA,
-                                                          matB,
-                                                          matC,
-                                                          matD,
-                                                          pref,
-                                                          request_solutions,
-                                                          heuristicResult,
-                                                          &returnedAlgoCount));
-
-    CHECK_SOLUTION_FOUND(returnedAlgoCount);
     rocblaslt_matmul_desc matmul_descr = (rocblaslt_matmul_desc)matmul;
     int64_t               batch_count  = 1;
     void *                A, *B, *C, *D, *E, *d_alphaVec; // device
@@ -3819,18 +4307,150 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
                                         batchMode,
                                         0}; // bias_stride
 
-    const hipblasLtMatmulAlgo_t* hip_algo = &heuristicResult[0].algo;
-    const rocblaslt_matmul_algo* roc_algo = (const rocblaslt_matmul_algo*)hip_algo;
-
     ASSERT_TRUE(runRocRollerContractionProblem(roc_handle, nullptr, problem)
                 != rocblaslt_status_success);
-    ASSERT_TRUE(runRocRollerContractionProblem(roc_handle, roc_algo, problem)
-                != rocblaslt_status_success);
+    EXPECT_EQ(isRocRollerSolutionSupported(roc_handle, problem, nullptr, &max_workspace_size),
+              rocblaslt_status_invalid_pointer);
 
-    hipblasLtMatmulAlgo_t* hip_algo2 = &heuristicResult[0].algo;
-    rocblaslt_matmul_algo* roc_algo2 = (rocblaslt_matmul_algo*)hip_algo;
-    ASSERT_TRUE(isRocRollerSolutionSupported(roc_handle, problem, roc_algo2, &max_workspace_size)
-                != rocblaslt_status_success);
+    auto algo_with_index = [](int index) {
+        rocblaslt_matmul_algo algo{};
+        memcpy(algo.data, &index, sizeof(index));
+        return algo;
+    };
+
+    // Indices without the rocRoller marker bit: Tensile indices (80950 decodes to a
+    // 32x1920x1728 tile) and the -1 "no solution" sentinel. Neither entry point may build
+    // or launch a kernel for them.
+    for(int index : {0, 80950, -1})
+    {
+        SCOPED_TRACE(index);
+        auto algo = algo_with_index(index);
+        EXPECT_EQ(runRocRollerContractionProblem(roc_handle, &algo, problem),
+                  rocblaslt_status_invalid_value);
+        EXPECT_EQ(isRocRollerSolutionSupported(roc_handle, problem, &algo, &max_workspace_size),
+                  rocblaslt_status_invalid_value);
+    }
+
+    // Clearing only the marker bit of a real rocRoller index leaves a non-negative index that
+    // decodes to the same kernel, so only the marker check can reject it. No rocRoller tile
+    // divides a 1x1x1 problem, so this needs a larger one; nothing is launched.
+    RocblasltContractionProblem tiled = problem;
+    tiled.m = tiled.n = tiled.k = 256;
+    tiled.col_stride_a = tiled.col_stride_b = tiled.col_stride_c = tiled.col_stride_d
+        = tiled.col_stride_e                                     = 256;
+
+    rocblaslt_matmul_heuristic_result rocroller_result{};
+    int                               rocroller_count = 0;
+    ASSERT_EQ(getRocRollerBestSolutions(
+                  roc_handle, tiled, 1, &rocroller_result, max_workspace_size, &rocroller_count),
+              rocblaslt_status_success);
+    EXPECT_GT(rocroller_count, 0);
+    if(rocroller_count > 0)
+    {
+        int index;
+        memcpy(&index, rocroller_result.algo.data, sizeof(index));
+        EXPECT_LT(index, 0);
+
+        size_t workspace = 0;
+        EXPECT_EQ(
+            isRocRollerSolutionSupported(roc_handle, tiled, &rocroller_result.algo, &workspace),
+            rocblaslt_status_success);
+
+        auto unmarked = algo_with_index(index & 0x7fffffff);
+        EXPECT_EQ(isRocRollerSolutionSupported(roc_handle, tiled, &unmarked, &workspace),
+                  rocblaslt_status_invalid_value);
+    }
+
+    // Runs check on a handle whose device properties edit has changed. Such a handle stands
+    // in for one created on another GPU: it no longer matches what device 0 reports.
+    auto onProps = [](const auto& edit, const auto& check) {
+        hipblasLtHandle_t propsHandle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&propsHandle), HIPBLAS_STATUS_SUCCESS);
+        edit(((rocblaslt_handle)propsHandle)->properties);
+        check((rocblaslt_handle)propsHandle);
+        EXPECT_EQ(hipblasLtDestroy(propsHandle), HIPBLAS_STATUS_SUCCESS);
+    };
+    auto onArch = [&](const char* arch, const auto& check) {
+        onProps(
+            [&](hipDeviceProp_t& props) {
+                strncpy(props.gcnArchName, arch, sizeof(props.gcnArchName));
+            },
+            check);
+    };
+    auto countFor = [&](rocblaslt_handle archHandle, const RocblasltContractionProblem& prob) {
+        int count = -1;
+        EXPECT_EQ(getRocRollerBestSolutions(
+                      archHandle, prob, 1, &rocroller_result, max_workspace_size, &count),
+                  rocblaslt_status_success);
+        return count;
+    };
+
+    // A device without block scaling, or one rocRoller does not know, gets no block-scaled
+    // rocRoller kernels rather than an exception.
+    RocblasltContractionProblem blockScaled = tiled;
+    blockScaled.scaleAType                  = blockScaled.scaleBType
+        = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+    for(const char* arch : {"gfx942", "gfx1100"})
+    {
+        SCOPED_TRACE(arch);
+        onArch(arch, [&](rocblaslt_handle h) { EXPECT_EQ(countFor(h, blockScaled), 0); });
+    }
+
+    // Nor does a device origami has no hardware constants for, for any problem: ranking asks
+    // origami for them, and origami throws. A Stream-K index, whose grid size also comes from
+    // origami, is refused there before a kernel is built.
+    const int streamKIndex = parametersToIndex({{64, 64, 64}, false, true});
+    for(const char* arch : {"gfx908", "gfx1103"})
+    {
+        SCOPED_TRACE(arch);
+        ASSERT_FALSE(origamiHasHardwareModel(arch));
+        onArch(arch, [&](rocblaslt_handle h) {
+            EXPECT_EQ(countFor(h, tiled), 0);
+            auto   streamK   = algo_with_index(streamKIndex);
+            size_t workspace = 0;
+            EXPECT_EQ(isRocRollerSolutionSupported(h, tiled, &streamK, &workspace),
+                      rocblaslt_status_invalid_value);
+        });
+    }
+
+    // Ranking and a Stream-K kernel's grid size model the handle's device, not device 0.
+    auto rankFor = [](rocblaslt_handle h, const RocblasltContractionProblem& prob) {
+        std::vector<int> indices;
+        for(const auto& params :
+            chooseSolutionIndexParameters(genKernelType(prob), prob, -1, h->device, h->properties))
+            indices.push_back(parametersToIndex(params));
+        return indices;
+    };
+    // 1024 output tiles of 64x64, so a 4-CU grid stays far below the tile count. On the
+    // 256x256 problem (16 tiles), gfx950 sized the same workspace for 4 CUs as for all of them.
+    RocblasltContractionProblem streamKProblem = tiled;
+    streamKProblem.m = streamKProblem.n = 2048;
+    streamKProblem.col_stride_c = streamKProblem.col_stride_d = streamKProblem.col_stride_e = 2048;
+    auto streamKWorkspace = [&](rocblaslt_handle h) {
+        auto   streamK   = algo_with_index(streamKIndex);
+        size_t workspace = 0;
+        EXPECT_EQ(isRocRollerSolutionSupported(h, streamKProblem, &streamK, &workspace),
+                  rocblaslt_status_success);
+        return workspace;
+    };
+    RocblasltContractionProblem large = tiled;
+    large.m = large.n = large.k = 8192;
+    large.col_stride_a = large.col_stride_b = large.col_stride_c = large.col_stride_d
+        = large.col_stride_e                                     = 8192;
+
+    const std::vector<int> deviceRanking   = rankFor(roc_handle, large);
+    const size_t           deviceWorkspace = streamKWorkspace(roc_handle);
+    ASSERT_FALSE(deviceRanking.empty());
+
+    // A handle origami has no model for ranks nothing, though device 0 has a model.
+    onArch("gfx1103", [&](rocblaslt_handle h) { EXPECT_TRUE(rankFor(h, large).empty()); });
+
+    // A handle with far fewer compute units than device 0 ranks and sizes Stream-K for them.
+    onProps([](hipDeviceProp_t& props) { props.multiProcessorCount = 4; },
+            [&](rocblaslt_handle h) {
+                EXPECT_NE(rankFor(h, large), deviceRanking);
+                EXPECT_NE(streamKWorkspace(h), deviceWorkspace);
+            });
 
     // Free GPU memory allocations
     CHECK_HIP_ERROR(hipFree(A));
@@ -3838,12 +4458,6 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
     CHECK_HIP_ERROR(hipFree(C));
     CHECK_HIP_ERROR(hipFree(D));
     CHECK_HIP_ERROR(hipFree(E));
-
-    // Free workspace
-    CHECK_HIP_ERROR(hipFree(d_workspace));
-
-    // Destroy preference object
-    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceDestroy(pref));
 
     // Destroy handles
     CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescDestroy(matmul));
@@ -3860,22 +4474,20 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
 // public drain API, and the happy-path NaN detection round-trip.
 inline void testing_aux_check_numerics_func(const Arguments& arg)
 {
-    // setenv/unsetenv are not thread-safe; serialize the body so concurrent
-    // RUN_TEST_ON_THREADS_STREAMS threads can't interleave env mutations with
-    // hipblasLtCreate() reads of those vars.
+    // One worker must finish creating its handle before another changes the process environment.
     static std::mutex           env_mutex;
     std::lock_guard<std::mutex> env_lock(env_mutex);
 
     auto reset_env = []() {
-        unsetenv("HIPBLASLT_CHECK_NUMERICS");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL");
     };
     auto with_env = [](std::initializer_list<std::pair<const char*, const char*>> env,
                        auto                                                       inspect) {
         for(auto& kv : env)
-            setenv(kv.first, kv.second, 1);
+            hipblaslt_clients::setEnv(kv.first, kv.second, 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         inspect((rocblaslt_handle)h);
@@ -3904,7 +4516,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // HIPBLASLT_CHECK_NUMERICS string/numeric forms.
     auto check_mode = [&](const char* val, hipblaslt_check_numerics_mode expected) {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", val, 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", val, 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         ASSERT_TRUE(((rocblaslt_handle)h)->check_numerics == expected);
@@ -3948,7 +4560,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
 
     // Happy path: enable scanning, write NaN, scan_D, drain returns call_id 1.
     reset_env();
-    setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+    hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
     {
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
@@ -3990,7 +4602,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     auto scan_one_with_nan
         = [&reset_env](hipDataType dt, const void* host_buf, size_t elem_size, uint32_t expected_drain) {
               reset_env();
-              setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+              hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
               hipblasLtHandle_t h = nullptr;
               EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
               rocblaslt_handle  rh = (rocblaslt_handle)h;
@@ -4060,7 +4672,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // and must return success without touching the flag.
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle  rh = (rocblaslt_handle)h;
@@ -4088,8 +4700,8 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // the device flag).
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;
@@ -4131,8 +4743,8 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // so drain returns 3.
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY", "3", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY", "3", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;
@@ -4166,9 +4778,9 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // in-window call).
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM", "3", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL", "4", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM", "3", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL", "4", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;

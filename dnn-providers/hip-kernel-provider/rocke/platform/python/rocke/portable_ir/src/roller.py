@@ -28,7 +28,7 @@ import copy
 from fractions import Fraction
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..utils.recipe_expand import magic_division_constants
+from rocke.core.intexpr import magic_division_constants
 
 
 # --------------------------------------------------------------------------
@@ -48,6 +48,8 @@ def _defs(instr: Dict[str, Any]) -> List[str]:
         return [instr.get("bind", instr["name"])]
     if op == "scf_for":
         return list(instr.get("results", []))
+    if op == "scf_if_else":
+        return [result["bind"] for result in instr.get("results", [])]
     return []
 
 
@@ -69,7 +71,7 @@ def _use_slots(instr: Dict[str, Any]):
             )
         for m in instr.get("iter", []):
             yield (lambda m=m: m["init"], lambda v, m=m: m.__setitem__("init", v))
-    elif op == "scf_if":
+    elif op in ("scf_if", "scf_if_else"):
         yield (lambda: instr["cond"], lambda v: instr.__setitem__("cond", v))
     elif op == "alias":
         yield (lambda: instr["from"], lambda v: instr.__setitem__("from", v))
@@ -117,6 +119,8 @@ def _sig(instr: Dict[str, Any]) -> Tuple:
         )
     if op == "scf_for":
         return (op, len(instr.get("iter", [])), len(instr.get("results", [])))
+    if op == "scf_if_else":
+        return (op, len(instr.get("results", [])))
     return (op,)
 
 
@@ -501,6 +505,27 @@ def _merge_type(ta: Any, tb: Any, axis: str, a0: int, a1: int) -> Any:
     return None
 
 
+def _merge_result_types(
+    out: Dict[str, Any],
+    key: str,
+    a: Dict[str, Any],
+    b: Dict[str, Any],
+    axis: str,
+    a0: int,
+    a1: int,
+) -> bool:
+    """Reconcile the types of the ``{bind, type}`` results under ``key`` of
+    ``a`` and ``b`` into ``out`` (a scaling vector or smem shape becomes a
+    linear intexpr); False when a pair cannot be merged."""
+    for i, (ra, rb) in enumerate(zip(a.get(key, []), b.get(key, []))):
+        if ra.get("type") != rb.get("type"):
+            mt = _merge_type(ra["type"], rb["type"], axis, a0, a1)
+            if mt is None:
+                return False
+            out[key][i]["type"] = mt
+    return True
+
+
 def _merge_instr(
     a: Dict[str, Any], b: Dict[str, Any], axis: str, a0: int, a1: int, align
 ):
@@ -539,13 +564,8 @@ def _merge_instr(
                 if mt is None:
                     return None
                 out[okey]["type"] = mt
-        if "outs" in a:
-            for i, (oa, ob) in enumerate(zip(a["outs"], b["outs"])):
-                if oa.get("type") != ob.get("type"):
-                    mt = _merge_type(oa["type"], ob["type"], axis, a0, a1)
-                    if mt is None:
-                        return None
-                    out["outs"][i]["type"] = mt
+        if "outs" in a and not _merge_result_types(out, "outs", a, b, axis, a0, a1):
+            return None
         return out
     if op == "scf_for":
         merged_body = align(a["body"], b["body"])
@@ -558,6 +578,16 @@ def _merge_instr(
         if merged is None:
             return None
         out["then"] = merged
+        return out
+    if op == "scf_if_else":
+        for key in ("then", "else"):
+            merged = align(a.get(key, []), b.get(key, []))
+            if merged is None:
+                return None
+            out[key] = merged
+        # Reconcile result TYPES as an emit's "outs" are.
+        if not _merge_result_types(out, "results", a, b, axis, a0, a1):
+            return None
         return out
     # param / ret / thread_id_x / const_* : must already be identical-by-sig
     return out
@@ -1302,7 +1332,7 @@ class _Roller:
         Builders name a fan's iter-args positionally -- ``acc_m0_n0``,
         ``acc_m0_n1``, ... -- so when every lane `i` is ``<prefix><i>`` the
         roller can carry Python's names through instead of minting synthetic
-        ``__faN_`` ones. The prefix extends to lane counts never sampled, which
+        ``__faN_l<i>`` ones. The prefix extends to lane counts never sampled, which
         is what makes it usable on a parametric fan. Returns None when the names
         are not simply the lane index (a 2-D ``acc_m{m}_n{n}`` fan, say), which
         leaves the synthetic naming in place: still correct, just
@@ -1362,10 +1392,13 @@ class _Roller:
         res_fmt, new_fmt = f"__fr{fid}_", f"__fn{fid}_"
         # The iter-arg names reach the emitted .ll (the loop-carry phis), so
         # prefer Python's own lane naming over a synthetic one. res_/new_ are
-        # internal threading the backend renames, and stay synthetic.
+        # internal threading the backend renames, and stay synthetic. The
+        # synthetic iter-arg names are loop-carried value names, which may not
+        # end in "_" and digits (the form builder names take), hence the "l"
+        # before the lane index.
         acc_fmt = (
             self._lane_prefix([m["name"] for m in iter_a], [m["name"] for m in iter_b])
-            or f"__fa{fid}_"
+            or f"__fa{fid}_l"
         )
         lanes = {"for": {"var": fv, "lo": 0, "hi": count, "step": 1}}
 

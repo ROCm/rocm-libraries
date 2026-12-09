@@ -47,6 +47,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_plugin_sdk/engine_api_version.h>
+#include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 
 using namespace hipdnn_backend;
@@ -298,7 +299,7 @@ TEST_F(TestEnginePredictionTransport, KnobTaggedWithoutItsValueIsInvalidNotUnpac
 
 TEST(TestEngineDetailsWrapper, DestroysPluginDetailsWhenFlatbufferVerificationFails)
 {
-    auto resourceManager = std::make_shared<MockEnginePluginResourceManager>();
+    const auto resourceManager = std::make_shared<MockEnginePluginResourceManager>();
     std::array<uint8_t, 4> malformedBytes{1, 2, 3, 4};
     hipdnnPluginConstData_t returnedDetails{malformedBytes.data(), malformedBytes.size()};
 
@@ -320,9 +321,9 @@ TEST(TestEngineDetailsWrapper, DestroysPluginDetailsWhenFlatbufferVerificationFa
 
 TEST(TestEngineDetailsWrapper, MoveAssignmentDestroysDestinationDetailsAndTransfersSourceDetails)
 {
-    auto resourceManager = std::make_shared<MockEnginePluginResourceManager>();
-    auto detailsA = createValidEngineDetails(100);
-    auto detailsB = createValidEngineDetails(200);
+    const auto resourceManager = std::make_shared<MockEnginePluginResourceManager>();
+    const auto detailsA = createValidEngineDetails(100);
+    const auto detailsB = createValidEngineDetails(200);
     hipdnnPluginConstData_t returnedDetailsA{detailsA.GetBufferPointer(), detailsA.GetSize()};
     hipdnnPluginConstData_t returnedDetailsB{detailsB.GetBufferPointer(), detailsB.GetSize()};
 
@@ -373,7 +374,7 @@ TEST(TestEngineDetailsWrapper, MoveAssignmentDestroysDestinationDetailsAndTransf
 TEST(TestEngineExecutionContextWrapper,
      MoveAssignmentDestroysDestinationContextAndTransfersSourceContext)
 {
-    auto resourceManager = std::make_shared<MockEnginePluginResourceManager>();
+    const auto resourceManager = std::make_shared<MockEnginePluginResourceManager>();
     auto contextA = hipdnnEnginePluginExecutionContext_t(0xaaaaaaaa);
     auto contextB = hipdnnEnginePluginExecutionContext_t(0xbbbbbbbb);
     const hipdnnPluginConstData_t fakeEngineConfig{reinterpret_cast<const void*>("fake_config"),
@@ -444,7 +445,7 @@ TEST(TestEnginePluginResourceManager, StaticPluginPathManagementSetAndGetSingleP
     std::vector<std::filesystem::path> pluginPaths = {"/test/plugin/path"};
 
     EnginePluginResourceManager::setPluginPaths(pluginPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
-    auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
+    const auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
 
     const std::set<std::filesystem::path> expectedPaths(pluginPaths.begin(), pluginPaths.end());
     EXPECT_EQ(retrievedPaths, expectedPaths);
@@ -456,7 +457,7 @@ TEST(TestEnginePluginResourceManager, StaticPluginPathManagementSetAndGetMultipl
         = {"/test/plugin/path1", "/test/plugin/path2", "/test/plugin/path3"};
 
     EnginePluginResourceManager::setPluginPaths(pluginPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
-    auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
+    const auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
 
     const std::set<std::filesystem::path> expectedPaths(pluginPaths.begin(), pluginPaths.end());
     EXPECT_EQ(retrievedPaths, expectedPaths);
@@ -470,7 +471,7 @@ TEST(TestEnginePluginResourceManager, StaticPluginPathManagementAdditiveLoadingM
     const std::vector<std::filesystem::path> additionalPaths = {"/test/path2", "/test/path3"};
     EnginePluginResourceManager::setPluginPaths(additionalPaths, HIPDNN_PLUGIN_LOADING_ADDITIVE);
 
-    auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
+    const auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
 
     const std::set<std::filesystem::path> expectedPaths
         = {"/test/path1", "/test/path2", "/test/path3"};
@@ -485,7 +486,7 @@ TEST(TestEnginePluginResourceManager, StaticPluginPathManagementAbsoluteLoadingM
     std::vector<std::filesystem::path> newPaths = {"/test/path3", "/test/path4"};
     EnginePluginResourceManager::setPluginPaths(newPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
-    auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
+    const auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
 
     const std::set<std::filesystem::path> expectedPaths(newPaths.begin(), newPaths.end());
     EXPECT_EQ(retrievedPaths, expectedPaths);
@@ -499,7 +500,7 @@ TEST(TestEnginePluginResourceManager, StaticPluginPathManagementEmptyPathsCleari
     const std::vector<std::filesystem::path> emptyPaths;
     EnginePluginResourceManager::setPluginPaths(emptyPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
-    auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
+    const auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
     EXPECT_TRUE(retrievedPaths.empty());
 }
 
@@ -622,8 +623,8 @@ TEST(TestEnginePluginResourceManager, RapidCreationDestruction)
 
     for(int i = 0; i < numIterations; ++i)
     {
-        auto pluginManager = std::make_shared<MockEnginePluginManager>();
-        auto mockPlugin = std::make_shared<MockEnginePlugin>();
+        const auto pluginManager = std::make_shared<MockEnginePluginManager>();
+        const auto mockPlugin = std::make_shared<MockEnginePlugin>();
         std::vector<std::shared_ptr<EnginePlugin>> plugins{mockPlugin};
 
         EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
@@ -672,8 +673,8 @@ TEST(TestEnginePluginResourceManager, ConcurrentCreationAndPublicMethods)
                               &successfulCreations]() {
             for(size_t i = 0; i < managersPerThread; ++i)
             {
-                auto pluginManager = std::make_shared<MockEnginePluginManager>();
-                auto mockPlugin = std::make_shared<MockEnginePlugin>();
+                const auto pluginManager = std::make_shared<MockEnginePluginManager>();
+                const auto mockPlugin = std::make_shared<MockEnginePlugin>();
                 const std::vector<std::shared_ptr<EnginePlugin>> plugins{mockPlugin};
 
                 allPluginManagers[t].push_back(pluginManager);
@@ -843,7 +844,7 @@ TEST(TestEnginePluginResourceManager, GetWorkspaceSize)
     {
         const EnginePluginResourceManager resourceManager(pluginManager);
 
-        auto workspaceSize
+        const auto workspaceSize
             = resourceManager.getWorkspaceSize(100, &fakeEngineConfig, &mockGraphDesc);
 
         EXPECT_EQ(workspaceSize, 8192);
@@ -867,7 +868,7 @@ TEST(TestEnginePluginResourceManager, GetWorkspaceSizeFromExecutionContext)
 
     const EnginePluginResourceManager resourceManager(pluginManager);
 
-    auto workspaceSize = resourceManager.getWorkspaceSize(
+    const auto workspaceSize = resourceManager.getWorkspaceSize(
         100, reinterpret_cast<hipdnnEnginePluginExecutionContext_t>(0x12345678));
     EXPECT_EQ(workspaceSize, 4096);
 }
@@ -909,7 +910,7 @@ TEST(TestEnginePluginResourceManager, GetEngineDetails)
                                      const hipdnnPluginConstData_t*,
                                      hipdnnPluginConstData_t* output) {
             // Create valid flatbuffer engine details
-            static auto s_builder = createValidEngineDetails(engineId);
+            static const auto s_builder = createValidEngineDetails(engineId);
             output->ptr = s_builder.GetBufferPointer();
             output->size = s_builder.GetSize();
         }));
@@ -923,7 +924,7 @@ TEST(TestEnginePluginResourceManager, GetEngineDetails)
         EnginePluginResourceManager resourceManager(pluginManager);
 
         // Test getEngineDetails functionality with valid flatbuffer data
-        auto engineDetails = EnginePluginResourceManager::getEngineDetails(
+        const auto engineDetails = EnginePluginResourceManager::getEngineDetails(
             std::make_shared<EnginePluginResourceManager>(std::move(resourceManager)),
             100,
             &mockGraphDesc);
@@ -981,7 +982,7 @@ TEST(TestEnginePluginResourceManager, CreateExecutionContext)
     {
         EnginePluginResourceManager resourceManager(pluginManager);
 
-        auto executionContext = EnginePluginResourceManager::createExecutionContext(
+        const auto executionContext = EnginePluginResourceManager::createExecutionContext(
             std::make_shared<EnginePluginResourceManager>(std::move(resourceManager)),
             100,
             &fakeEngineConfig,
@@ -1302,12 +1303,13 @@ TEST(TestEnginePluginResourceManager, ExecuteOpGraphFailNonFinalizedPlan)
     const std::shared_ptr<MockEnginePluginManager> pluginManager
         = std::make_shared<MockEnginePluginManager>();
 
-    auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
-    auto variantWrapper = createDescriptor<MockVariantDescriptor>();
+    const auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
+    const auto variantWrapper = createDescriptor<MockVariantDescriptor>();
 
-    auto mockExecutionPlan = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
-        executionPlanWrapper.get());
-    auto mockVariantPack
+    const auto mockExecutionPlan
+        = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
+            executionPlanWrapper.get());
+    const auto mockVariantPack
         = MockDescriptorUtility::asDescriptorUnsafe<MockVariantDescriptor>(variantWrapper.get());
 
     const std::vector<int64_t> tensorIds = {1, 2, 3};
@@ -1340,12 +1342,13 @@ TEST(TestEnginePluginResourceManager, ExecuteOpGraphFailNonFinalizedVariant)
     const std::shared_ptr<MockEnginePluginManager> pluginManager
         = std::make_shared<MockEnginePluginManager>();
 
-    auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
-    auto variantWrapper = createDescriptor<MockVariantDescriptor>();
+    const auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
+    const auto variantWrapper = createDescriptor<MockVariantDescriptor>();
 
-    auto mockExecutionPlan = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
-        executionPlanWrapper.get());
-    auto mockVariantPack
+    const auto mockExecutionPlan
+        = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
+            executionPlanWrapper.get());
+    const auto mockVariantPack
         = MockDescriptorUtility::asDescriptorUnsafe<MockVariantDescriptor>(variantWrapper.get());
 
     const std::vector<int64_t> tensorIds = {1, 2, 3};
@@ -1379,12 +1382,13 @@ TEST(TestEnginePluginResourceManager, ExecuteOpGraphFailTensorMismatch)
     const std::shared_ptr<MockEnginePluginManager> pluginManager
         = std::make_shared<MockEnginePluginManager>();
 
-    auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
-    auto variantWrapper = createDescriptor<MockVariantDescriptor>();
+    const auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
+    const auto variantWrapper = createDescriptor<MockVariantDescriptor>();
 
-    auto mockExecutionPlan = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
-        executionPlanWrapper.get());
-    auto mockVariantPack
+    const auto mockExecutionPlan
+        = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
+            executionPlanWrapper.get());
+    const auto mockVariantPack
         = MockDescriptorUtility::asDescriptorUnsafe<MockVariantDescriptor>(variantWrapper.get());
 
     // More data ptrs than tensor ids
@@ -1434,12 +1438,13 @@ TEST(TestEnginePluginResourceManager, ExecuteOpGraphSuccessWithValidDescriptors)
     const std::shared_ptr<MockEnginePluginManager> pluginManager
         = std::make_shared<MockEnginePluginManager>();
 
-    auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
-    auto variantWrapper = createDescriptor<MockVariantDescriptor>();
+    const auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
+    const auto variantWrapper = createDescriptor<MockVariantDescriptor>();
 
-    auto mockExecutionPlan = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
-        executionPlanWrapper.get());
-    auto mockVariantPack
+    const auto mockExecutionPlan
+        = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
+            executionPlanWrapper.get());
+    const auto mockVariantPack
         = MockDescriptorUtility::asDescriptorUnsafe<MockVariantDescriptor>(variantWrapper.get());
 
     std::vector<int64_t> tensorIds = {1, 2, 3};
@@ -1498,12 +1503,13 @@ TEST(TestEnginePluginResourceManager, ExecuteOpGraphThrowsOnMisalignedTensorPoin
     const std::shared_ptr<MockEnginePluginManager> pluginManager
         = std::make_shared<MockEnginePluginManager>();
 
-    auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
-    auto variantWrapper = createDescriptor<MockVariantDescriptor>();
+    const auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
+    const auto variantWrapper = createDescriptor<MockVariantDescriptor>();
 
-    auto mockExecutionPlan = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
-        executionPlanWrapper.get());
-    auto mockVariantPack
+    const auto mockExecutionPlan
+        = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
+            executionPlanWrapper.get());
+    const auto mockVariantPack
         = MockDescriptorUtility::asDescriptorUnsafe<MockVariantDescriptor>(variantWrapper.get());
 
     std::vector<int64_t> tensorIds = {1, 2};
@@ -1551,12 +1557,13 @@ TEST(TestEnginePluginResourceManager, ExecuteOpGraphSucceedsWhenTensorPointersAr
     const std::shared_ptr<MockEnginePluginManager> pluginManager
         = std::make_shared<MockEnginePluginManager>();
 
-    auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
-    auto variantWrapper = createDescriptor<MockVariantDescriptor>();
+    const auto executionPlanWrapper = createDescriptor<MockExecutionPlanDescriptor>();
+    const auto variantWrapper = createDescriptor<MockVariantDescriptor>();
 
-    auto mockExecutionPlan = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
-        executionPlanWrapper.get());
-    auto mockVariantPack
+    const auto mockExecutionPlan
+        = MockDescriptorUtility::asDescriptorUnsafe<MockExecutionPlanDescriptor>(
+            executionPlanWrapper.get());
+    const auto mockVariantPack
         = MockDescriptorUtility::asDescriptorUnsafe<MockVariantDescriptor>(variantWrapper.get());
 
     std::vector<int64_t> tensorIds = {1, 2};
@@ -1768,7 +1775,7 @@ TEST(TestEnginePluginResourceManager, SetPluginPathsWithActiveResourceManager)
         EXPECT_NO_THROW(EnginePluginResourceManager::setPluginPaths(
             pluginPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 
-        auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
+        const auto retrievedPaths = EnginePluginResourceManager::getPluginPaths();
         const std::set<std::filesystem::path> expectedPaths(pluginPaths.begin(), pluginPaths.end());
         EXPECT_EQ(retrievedPaths, expectedPaths);
 
@@ -1806,7 +1813,7 @@ TEST(TestEnginePluginResourceManager, ConstructorSkipsPluginWhenCreateHandleThro
         // Verify no engines were registered
         EXPECT_CALL(mockGraphDesc, getSerializedGraph())
             .WillOnce(::testing::Return(fakeSerializedData));
-        auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+        const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
         EXPECT_TRUE(engineIds.empty());
     }
 }
@@ -1836,7 +1843,7 @@ TEST(TestEnginePluginResourceManager, ConstructorSkipsPluginWhenCreateHandleThro
         // Verify no engines were registered
         EXPECT_CALL(mockGraphDesc, getSerializedGraph())
             .WillOnce(::testing::Return(fakeSerializedData));
-        auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+        const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
         EXPECT_TRUE(engineIds.empty());
     }
 }
@@ -1865,7 +1872,7 @@ TEST(TestEnginePluginResourceManager, ConstructorSkipsPluginWhenCreateHandleRetu
         // Verify no engines were registered
         EXPECT_CALL(mockGraphDesc, getSerializedGraph())
             .WillOnce(::testing::Return(fakeSerializedData));
-        auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+        const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
         EXPECT_TRUE(engineIds.empty());
     }
 }
@@ -1954,9 +1961,26 @@ TEST(TestEnginePluginResourceManager, ConstructorContributesNothingWhenNoEngineW
 
         EXPECT_CALL(mockGraphDesc, getSerializedGraph())
             .WillOnce(::testing::Return(fakeSerializedData));
-        auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+        const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
         EXPECT_TRUE(engineIds.empty());
     }
+}
+
+// Once process exit has begun getOrCreatePluginManager() returns null, and a handle created
+// then still constructs its resource manager.
+TEST(TestEnginePluginResourceManager, ConstructorWithNullPluginManagerHoldsNoPlugins)
+{
+    const std::shared_ptr<EnginePluginManager> noPluginManager;
+    const EnginePluginResourceManager resourceManager(noPluginManager);
+
+    EXPECT_TRUE(resourceManager.getEngineInfos().empty());
+
+    MockGraphDescriptor mockGraphDesc;
+    const hipdnnPluginConstData_t fakeSerializedData
+        = {reinterpret_cast<const void*>("fake_graph_data"), 15};
+    EXPECT_CALL(mockGraphDesc, getSerializedGraph())
+        .WillOnce(::testing::Return(fakeSerializedData));
+    EXPECT_TRUE(resourceManager.getApplicableEngineIds(&mockGraphDesc).empty());
 }
 
 TEST(TestEnginePluginResourceManager, ConstructorContinuesAfterBadPluginWithGoodPlugin)
@@ -2001,6 +2025,278 @@ TEST(TestEnginePluginResourceManager, ConstructorContinuesAfterBadPluginWithGood
         EXPECT_EQ(engineIds[0], 200);
         EXPECT_EQ(engineIds[1], 201);
     }
+}
+
+// A plugin that loads fine but throws when asked which engines apply to a graph must not
+// take the other plugins' engines down with it. ROCm/rocm-libraries#14266.
+TEST(TestEnginePluginResourceManager, GetApplicableEngineIdsSkipsPluginThatThrows)
+{
+    const std::shared_ptr<MockEnginePlugin> badPlugin = std::make_shared<MockEnginePlugin>();
+    const std::shared_ptr<MockEnginePlugin> goodPlugin = std::make_shared<MockEnginePlugin>();
+    std::vector<std::shared_ptr<EnginePlugin>> plugins{badPlugin, goodPlugin};
+    const std::shared_ptr<MockEnginePluginManager> pluginManager
+        = std::make_shared<MockEnginePluginManager>();
+
+    MockGraphDescriptor mockGraphDesc;
+    const hipdnnPluginConstData_t fakeSerializedData
+        = {reinterpret_cast<const void*>("fake_graph_data"), 15};
+
+    EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
+
+    auto badHandle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0xbad);
+    EXPECT_CALL(*badPlugin, name()).WillRepeatedly(::testing::Return("BadPlugin"));
+    EXPECT_CALL(*badPlugin, createHandle()).WillOnce(::testing::Return(badHandle));
+    EXPECT_CALL(*badPlugin, getAllEngineIds())
+        .WillOnce(::testing::Return(std::vector<int64_t>{100}));
+    EXPECT_CALL(*badPlugin, apiVersion())
+        .WillRepeatedly(::testing::Return(hipdnn_plugin_sdk::K_ENGINE_PLUGIN_API_VERSION_BASELINE));
+    EXPECT_CALL(*badPlugin, destroyHandle(badHandle));
+    EXPECT_CALL(*badPlugin, getApplicableEngineIds(badHandle, testing::_))
+        .Times(1)
+        .WillRepeatedly(
+            ::testing::Throw(HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR, "no applicable solver")));
+
+    auto goodHandle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0xcafe);
+    EXPECT_CALL(*goodPlugin, createHandle()).WillOnce(::testing::Return(goodHandle));
+    EXPECT_CALL(*goodPlugin, getAllEngineIds())
+        .WillOnce(::testing::Return(std::vector<int64_t>{200}));
+    EXPECT_CALL(*goodPlugin, apiVersion())
+        .WillRepeatedly(::testing::Return(hipdnn_plugin_sdk::K_ENGINE_PLUGIN_API_VERSION_BASELINE));
+    EXPECT_CALL(*goodPlugin, destroyHandle(goodHandle));
+    EXPECT_CALL(*goodPlugin, getApplicableEngineIds(goodHandle, testing::_))
+        .WillRepeatedly(::testing::Return(std::vector<int64_t>{200}));
+
+    EXPECT_CALL(mockGraphDesc, getSerializedGraph())
+        .WillRepeatedly(::testing::Return(fakeSerializedData));
+
+    {
+        const EnginePluginResourceManager resourceManager(pluginManager);
+
+        std::vector<int64_t> engineIds;
+        EXPECT_NO_THROW(engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc));
+        EXPECT_EQ(engineIds, std::vector<int64_t>{200});
+    }
+}
+
+// A plugin that throws something that is not a std::exception must be skipped just the same.
+TEST(TestEnginePluginResourceManager, GetApplicableEngineIdsSkipsPluginThatThrowsNonStandardType)
+{
+    const std::shared_ptr<MockEnginePlugin> badPlugin = std::make_shared<MockEnginePlugin>();
+    const std::shared_ptr<MockEnginePlugin> goodPlugin = std::make_shared<MockEnginePlugin>();
+    std::vector<std::shared_ptr<EnginePlugin>> plugins{badPlugin, goodPlugin};
+    const std::shared_ptr<MockEnginePluginManager> pluginManager
+        = std::make_shared<MockEnginePluginManager>();
+
+    MockGraphDescriptor mockGraphDesc;
+    const hipdnnPluginConstData_t fakeSerializedData
+        = {reinterpret_cast<const void*>("fake_graph_data"), 15};
+
+    EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
+
+    auto badHandle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0xbad);
+    EXPECT_CALL(*badPlugin, name()).WillRepeatedly(::testing::Return("BadPlugin"));
+    EXPECT_CALL(*badPlugin, createHandle()).WillOnce(::testing::Return(badHandle));
+    EXPECT_CALL(*badPlugin, getAllEngineIds())
+        .WillOnce(::testing::Return(std::vector<int64_t>{100}));
+    EXPECT_CALL(*badPlugin, apiVersion())
+        .WillRepeatedly(::testing::Return(hipdnn_plugin_sdk::K_ENGINE_PLUGIN_API_VERSION_BASELINE));
+    EXPECT_CALL(*badPlugin, destroyHandle(badHandle));
+    EXPECT_CALL(*badPlugin, getApplicableEngineIds(badHandle, testing::_))
+        .Times(1)
+        .WillRepeatedly(::testing::Throw(42));
+
+    auto goodHandle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0xcafe);
+    EXPECT_CALL(*goodPlugin, createHandle()).WillOnce(::testing::Return(goodHandle));
+    EXPECT_CALL(*goodPlugin, getAllEngineIds())
+        .WillOnce(::testing::Return(std::vector<int64_t>{200}));
+    EXPECT_CALL(*goodPlugin, apiVersion())
+        .WillRepeatedly(::testing::Return(hipdnn_plugin_sdk::K_ENGINE_PLUGIN_API_VERSION_BASELINE));
+    EXPECT_CALL(*goodPlugin, destroyHandle(goodHandle));
+    EXPECT_CALL(*goodPlugin, getApplicableEngineIds(goodHandle, testing::_))
+        .WillRepeatedly(::testing::Return(std::vector<int64_t>{200}));
+
+    EXPECT_CALL(mockGraphDesc, getSerializedGraph())
+        .WillRepeatedly(::testing::Return(fakeSerializedData));
+
+    {
+        const EnginePluginResourceManager resourceManager(pluginManager);
+
+        std::vector<int64_t> engineIds;
+        EXPECT_NO_THROW(engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc));
+        EXPECT_EQ(engineIds, std::vector<int64_t>{200});
+    }
+}
+
+// An engine a plugin offers but another plugin owns must be skipped, not fail the query: the
+// owner's engine is still reported, once, along with the offering plugin's own engines, and a
+// pinned query for one of the offering plugin's own engines still answers.
+TEST(TestEnginePluginResourceManager, GetApplicableEngineIdsSurvivesPluginOfferingForeignEngine)
+{
+    const std::shared_ptr<MockEnginePlugin> pluginA = std::make_shared<MockEnginePlugin>();
+    const std::shared_ptr<MockEnginePlugin> pluginB = std::make_shared<MockEnginePlugin>();
+    std::vector<std::shared_ptr<EnginePlugin>> plugins{pluginA, pluginB};
+    const std::shared_ptr<MockEnginePluginManager> pluginManager
+        = std::make_shared<MockEnginePluginManager>();
+
+    MockGraphDescriptor mockGraphDesc;
+    const hipdnnPluginConstData_t fakeSerializedData
+        = {reinterpret_cast<const void*>("fake_graph_data"), 15};
+
+    // Admission kept engine 100 for A and left B with engine 200 only, yet B still
+    // offers 100 for the graph, as a plugin that lost a duplicate engine does.
+    pluginManager->setAcceptedEngineIds(*pluginB, {200});
+
+    EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
+
+    auto handleA = reinterpret_cast<hipdnnEnginePluginHandle_t>(0xaaa);
+    EXPECT_CALL(*pluginA, name()).WillRepeatedly(::testing::Return("PluginA"));
+    EXPECT_CALL(*pluginA, createHandle()).WillOnce(::testing::Return(handleA));
+    EXPECT_CALL(*pluginA, getAllEngineIds())
+        .WillRepeatedly(::testing::Return(std::vector<int64_t>{100}));
+    EXPECT_CALL(*pluginA, apiVersion())
+        .WillRepeatedly(::testing::Return(hipdnn_plugin_sdk::K_ENGINE_PLUGIN_API_VERSION_BASELINE));
+    EXPECT_CALL(*pluginA, destroyHandle(handleA));
+    EXPECT_CALL(*pluginA, getApplicableEngineIds(handleA, testing::_))
+        .WillRepeatedly(::testing::Return(std::vector<int64_t>{100}));
+
+    auto handleB = reinterpret_cast<hipdnnEnginePluginHandle_t>(0xbbb);
+    EXPECT_CALL(*pluginB, name()).WillRepeatedly(::testing::Return("PluginB"));
+    EXPECT_CALL(*pluginB, createHandle()).WillOnce(::testing::Return(handleB));
+    EXPECT_CALL(*pluginB, apiVersion())
+        .WillRepeatedly(::testing::Return(hipdnn_plugin_sdk::K_ENGINE_PLUGIN_API_VERSION_BASELINE));
+    EXPECT_CALL(*pluginB, destroyHandle(handleB));
+    EXPECT_CALL(*pluginB, getApplicableEngineIds(handleB, testing::_))
+        .WillRepeatedly(::testing::Return(std::vector<int64_t>{200, 100}));
+
+    EXPECT_CALL(mockGraphDesc, getSerializedGraph())
+        .WillRepeatedly(::testing::Return(fakeSerializedData));
+
+    {
+        const EnginePluginResourceManager resourceManager(pluginManager);
+
+        std::vector<int64_t> engineIds;
+        EXPECT_NO_THROW(engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc));
+        EXPECT_EQ(std::count(engineIds.begin(), engineIds.end(), 100), 1);
+        EXPECT_EQ(std::count(engineIds.begin(), engineIds.end(), 200), 1);
+
+        bool isApplicable = false;
+        EXPECT_NO_THROW(isApplicable = resourceManager.isEngineApplicable(200, &mockGraphDesc));
+        EXPECT_TRUE(isApplicable);
+    }
+}
+
+// An explicitly chosen engine is answered by the plugin that owns it alone: that plugin's own
+// failure is the answer, and no other plugin's failure can fail the choice.
+class TestEnginePluginResourceManagerPinnedEngine : public ::testing::Test
+{
+protected:
+    static constexpr int64_t OWNER_ENGINE_ID = 100;
+    static constexpr int64_t OWNER_SIBLING_ENGINE_ID = 101;
+    static constexpr int64_t OTHER_ENGINE_ID = 200;
+
+    void SetUp() override
+    {
+        _ownerPlugin = std::make_shared<NiceMock<MockEnginePlugin>>();
+        _otherPlugin = std::make_shared<NiceMock<MockEnginePlugin>>();
+        _plugins = {_ownerPlugin, _otherPlugin};
+        _manager = std::make_shared<NiceMock<MockEnginePluginManager>>();
+        ON_CALL(*_manager, getPlugins()).WillByDefault(ReturnRef(_plugins));
+
+        setUpPlugin(
+            *_ownerPlugin, "OwnerPlugin", _ownerHandle, {OWNER_ENGINE_ID, OWNER_SIBLING_ENGINE_ID});
+        setUpPlugin(*_otherPlugin, "OtherPlugin", _otherHandle, {OTHER_ENGINE_ID});
+
+        ON_CALL(_graph, getSerializedGraph()).WillByDefault(Return(_serializedGraph));
+        _resources = std::make_unique<EnginePluginResourceManager>(_manager);
+    }
+
+    static void setUpPlugin(MockEnginePlugin& plugin,
+                            std::string_view pluginName,
+                            hipdnnEnginePluginHandle_t handle,
+                            const std::vector<int64_t>& engineIds)
+    {
+        ON_CALL(plugin, name()).WillByDefault(Return(pluginName));
+        ON_CALL(plugin, createHandle()).WillByDefault(Return(handle));
+        ON_CALL(plugin, getAllEngineIds()).WillByDefault(Return(engineIds));
+        ON_CALL(plugin, apiVersion())
+            .WillByDefault(Return(hipdnn_plugin_sdk::K_ENGINE_PLUGIN_API_VERSION_BASELINE));
+    }
+
+    std::shared_ptr<NiceMock<MockEnginePlugin>> _ownerPlugin;
+    std::shared_ptr<NiceMock<MockEnginePlugin>> _otherPlugin;
+    std::vector<std::shared_ptr<EnginePlugin>> _plugins;
+    std::shared_ptr<NiceMock<MockEnginePluginManager>> _manager;
+    std::unique_ptr<EnginePluginResourceManager> _resources;
+    MockGraphDescriptor _graph;
+    hipdnnEnginePluginHandle_t _ownerHandle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0xcafe);
+    hipdnnEnginePluginHandle_t _otherHandle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0xbeef);
+    hipdnnPluginConstData_t _serializedGraph{reinterpret_cast<const void*>("fake_graph_data"), 15};
+};
+
+TEST_F(TestEnginePluginResourceManagerPinnedEngine, OwnerPluginFailurePropagatesUnchanged)
+{
+    const std::string message = "Failed to get applicable engine IDs. Status: 7, Error: no solver";
+    EXPECT_CALL(*_ownerPlugin, getApplicableEngineIds(_ownerHandle, _))
+        .Times(1)
+        .WillOnce(Throw(HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR, message)));
+    EXPECT_CALL(*_otherPlugin, getApplicableEngineIds(_, _)).Times(0);
+
+    try
+    {
+        (void)_resources->isEngineApplicable(OWNER_ENGINE_ID, &_graph);
+        FAIL() << "Expected the owning plugin's error to propagate";
+    }
+    catch(const HipdnnException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_STATUS_PLUGIN_ERROR);
+        EXPECT_EQ(e.getMessage(), message);
+    }
+}
+
+TEST_F(TestEnginePluginResourceManagerPinnedEngine, OwnerPluginNonStandardFailurePropagates)
+{
+    EXPECT_CALL(*_ownerPlugin, getApplicableEngineIds(_ownerHandle, _))
+        .Times(1)
+        .WillOnce(Throw(42));
+
+    EXPECT_THROW((void)_resources->isEngineApplicable(OWNER_ENGINE_ID, &_graph), int);
+}
+
+TEST_F(TestEnginePluginResourceManagerPinnedEngine, NonOwnerPluginFailureDoesNotFailTheChoice)
+{
+    EXPECT_CALL(*_otherPlugin, getApplicableEngineIds(_otherHandle, _))
+        .WillRepeatedly(Throw(HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR, "other plugin broke")));
+    EXPECT_CALL(*_ownerPlugin, getApplicableEngineIds(_ownerHandle, _))
+        .Times(1)
+        .WillOnce(Return(std::vector<int64_t>{OWNER_ENGINE_ID}));
+
+    bool applicable = false;
+    EXPECT_NO_THROW(applicable = _resources->isEngineApplicable(OWNER_ENGINE_ID, &_graph));
+    EXPECT_TRUE(applicable);
+}
+
+TEST_F(TestEnginePluginResourceManagerPinnedEngine, InapplicablePinnedEngineIsNotApplicable)
+{
+    EXPECT_CALL(*_ownerPlugin, getApplicableEngineIds(_ownerHandle, _))
+        .WillRepeatedly(Return(std::vector<int64_t>{OWNER_SIBLING_ENGINE_ID}));
+    EXPECT_CALL(*_otherPlugin, getApplicableEngineIds(_, _)).Times(0);
+
+    EXPECT_FALSE(_resources->isEngineApplicable(OWNER_ENGINE_ID, &_graph));
+    EXPECT_TRUE(_resources->isEngineApplicable(OWNER_SIBLING_ENGINE_ID, &_graph));
+}
+
+TEST_F(TestEnginePluginResourceManagerPinnedEngine, UnknownEngineIsNotApplicable)
+{
+    EXPECT_CALL(*_ownerPlugin, getApplicableEngineIds(_, _)).Times(0);
+    EXPECT_CALL(*_otherPlugin, getApplicableEngineIds(_, _)).Times(0);
+
+    EXPECT_FALSE(_resources->isEngineApplicable(999, &_graph));
+}
+
+TEST_F(TestEnginePluginResourceManagerPinnedEngine, NullGraphIsRejected)
+{
+    ASSERT_THROW_HIPDNN_STATUS((void)_resources->isEngineApplicable(OWNER_ENGINE_ID, nullptr),
+                               HIPDNN_STATUS_INTERNAL_ERROR);
 }
 
 TEST(TestEnginePluginResourceManager, GetEngineInfosSinglePlugin)
@@ -2105,7 +2401,7 @@ TEST(TestEnginePluginResourceManager, GetEngineInfosNoPlugins)
     {
         const EnginePluginResourceManager resourceManager(pluginManager);
 
-        auto infos = resourceManager.getEngineInfos();
+        const auto infos = resourceManager.getEngineInfos();
 
         EXPECT_TRUE(infos.empty());
     }
@@ -2122,7 +2418,7 @@ TEST(TestEnginePluginResourceManager, GetEngineInfosNullPluginManager)
 {
     const TestableEnginePluginResourceManager resourceManager;
 
-    auto infos = resourceManager.getEngineInfos();
+    const auto infos = resourceManager.getEngineInfos();
 
     EXPECT_TRUE(infos.empty());
 }
@@ -2261,9 +2557,9 @@ class TestEnginePluginResourceManagerApplicabilityFilter
 TEST_P(TestEnginePluginResourceManagerApplicabilityFilter, SinglePluginVersionAndFlagMatrix)
 {
     const auto& testCase = GetParam();
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
     std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
     EXPECT_CALL(*plugin, createHandle())
@@ -2308,7 +2604,7 @@ TEST_P(TestEnginePluginResourceManagerApplicabilityFilter, SinglePluginVersionAn
         return;
     }
 
-    auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+    const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
     EXPECT_EQ(engineIds, testCase.expectedEngineIds);
 }
 
@@ -2364,10 +2660,10 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(TestEnginePluginResourceManager,
      ApplicabilityFilterIncludesAllOverrideCapablePluginsForOverrideGraph)
 {
-    auto pluginA = std::make_shared<MockEnginePlugin>();
-    auto pluginB = std::make_shared<MockEnginePlugin>();
+    const auto pluginA = std::make_shared<MockEnginePlugin>();
+    const auto pluginB = std::make_shared<MockEnginePlugin>();
     std::vector<std::shared_ptr<EnginePlugin>> plugins{pluginA, pluginB};
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
     EXPECT_CALL(*pluginA, createHandle())
@@ -2411,7 +2707,7 @@ TEST(TestEnginePluginResourceManager,
 TEST(TestEnginePluginResourceManager, ApplicabilityFilterEmptyWhenNoPluginsLoaded)
 {
     std::vector<std::shared_ptr<EnginePlugin>> plugins;
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
 
     MockGraphDescriptor mockGraphDesc;
@@ -2422,7 +2718,7 @@ TEST(TestEnginePluginResourceManager, ApplicabilityFilterEmptyWhenNoPluginsLoade
     programOverrideFlag(mockGraphDesc, /*flag=*/true);
 
     const EnginePluginResourceManager resourceManager(pluginManager);
-    auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+    const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
     EXPECT_TRUE(engineIds.empty());
 }
 
@@ -2504,9 +2800,9 @@ class TestEnginePluginResourceManagerDispatchMatrix : public ::testing::TestWith
 TEST_P(TestEnginePluginResourceManagerDispatchMatrix, RoutesOrRejectsOverrideDispatch)
 {
     const auto& testCase = GetParam();
-    auto h = makeDispatchHarness(/*engineId=*/100,
-                                 hipdnnEnginePluginHandle_t(0xdeadbeef),
-                                 hipdnnEnginePluginExecutionContext_t(0xcafebabe));
+    const auto h = makeDispatchHarness(/*engineId=*/100,
+                                       hipdnnEnginePluginHandle_t(0xdeadbeef),
+                                       hipdnnEnginePluginExecutionContext_t(0xcafebabe));
 
     std::vector<int64_t> tensorIds{1, 2, 3};
     std::vector<const void*> dataPtrs{reinterpret_cast<void*>(0x1000),
@@ -2688,9 +2984,9 @@ INSTANTIATE_TEST_SUITE_P(
 //   - read each variant-pack accessor exactly once (lifetime / mutation safety).
 TEST(TestEnginePluginResourceManager, DispatchRoutesToOverrideEntryWithReconstructedPtrArrays)
 {
-    auto h = makeDispatchHarness(/*engineId=*/100,
-                                 hipdnnEnginePluginHandle_t(0xdeadbeef),
-                                 hipdnnEnginePluginExecutionContext_t(0xcafebabe));
+    const auto h = makeDispatchHarness(/*engineId=*/100,
+                                       hipdnnEnginePluginHandle_t(0xdeadbeef),
+                                       hipdnnEnginePluginExecutionContext_t(0xcafebabe));
 
     std::vector<int64_t> tensorIds{1, 2, 3};
     std::vector<const void*> dataPtrs{reinterpret_cast<void*>(0x1000),
@@ -2822,7 +3118,7 @@ TEST(TestPluginBase, MockPluginCachedNameUsesDeterministicFallback)
 // =============================================================================
 TEST(TestEnginePlugin, ParseApiVersionReturnsNulloptAndWarnsForMalformedString)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -2836,7 +3132,7 @@ TEST(TestEnginePlugin, ParseApiVersionReturnsNulloptAndWarnsForMalformedString)
 
 TEST(TestEnginePlugin, ParseApiVersionReturnsParsedValueForWellFormedString)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -2855,9 +3151,9 @@ TEST(TestEnginePlugin, ParseApiVersionReturnsParsedValueForWellFormedString)
 // K_RAGGED_TENSOR_MIN_API_VERSION is included.
 TEST(TestEnginePluginResourceManager, RaggedTensorGraphExcludesBaselinePlugin)
 {
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
     std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
     EXPECT_CALL(*plugin, createHandle())
@@ -2878,15 +3174,15 @@ TEST(TestEnginePluginResourceManager, RaggedTensorGraphExcludesBaselinePlugin)
     EXPECT_CALL(mockGraphDesc, hasRaggedTensors()).WillRepeatedly(::testing::Return(true));
 
     const EnginePluginResourceManager resourceManager(pluginManager);
-    auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+    const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
     EXPECT_TRUE(engineIds.empty());
 }
 
 TEST(TestEnginePluginResourceManager, RaggedTensorGraphIncludesRaggedCapablePlugin)
 {
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
     std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
     EXPECT_CALL(*plugin, createHandle())
@@ -2915,9 +3211,9 @@ TEST(TestEnginePluginResourceManager, RaggedTensorGraphIncludesRaggedCapablePlug
 
 TEST(TestEnginePluginResourceManager, NonRaggedGraphUnaffectedByRaggedVersionConstant)
 {
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
     std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
     EXPECT_CALL(*plugin, createHandle())
@@ -2951,9 +3247,9 @@ TEST(TestEnginePluginResourceManager, NonRaggedGraphUnaffectedByRaggedVersionCon
 // the multiplier floor is included.
 TEST(TestEnginePluginResourceManager, RaggedOffsetMultiplierGraphExcludesPreMultiplierPlugin)
 {
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
     std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
     EXPECT_CALL(*plugin, createHandle())
@@ -2974,15 +3270,15 @@ TEST(TestEnginePluginResourceManager, RaggedOffsetMultiplierGraphExcludesPreMult
     EXPECT_CALL(mockGraphDesc, hasRaggedOffsetMultiplier()).WillRepeatedly(::testing::Return(true));
 
     const EnginePluginResourceManager resourceManager(pluginManager);
-    auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+    const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
     EXPECT_TRUE(engineIds.empty());
 }
 
 TEST(TestEnginePluginResourceManager, RaggedOffsetMultiplierGraphIncludesMultiplierCapablePlugin)
 {
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
     std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
     EXPECT_CALL(*plugin, createHandle())
@@ -3003,6 +3299,82 @@ TEST(TestEnginePluginResourceManager, RaggedOffsetMultiplierGraphIncludesMultipl
         .WillOnce(::testing::Return(fakeSerializedData));
     programOverrideFlag(mockGraphDesc, /*flag=*/false);
     EXPECT_CALL(mockGraphDesc, hasRaggedOffsetMultiplier()).WillRepeatedly(::testing::Return(true));
+
+    const EnginePluginResourceManager resourceManager(pluginManager);
+    auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+    ASSERT_EQ(engineIds.size(), 1u);
+    EXPECT_EQ(engineIds[0], 100);
+}
+
+// A cu_seq_len graph needs a plugin at or above K_CU_SEQ_LEN_MIN_API_VERSION. Older plugins
+// would silently ignore the fields, so they must be excluded before getApplicableEngineIds.
+// - 1.4.0: the ragged-offset multiplier floor, the newest graph-feature floor below cu_seq_len.
+// - 1.5.0: UHD prediction entry points; a graph-feature-free release with no cu_seq_len support.
+namespace
+{
+void expectCuSeqLenGraphExcludesPluginAt(std::string_view pluginApiVersion)
+{
+    const auto plugin = std::make_shared<MockEnginePlugin>();
+    std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
+
+    EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
+    EXPECT_CALL(*plugin, createHandle())
+        .WillOnce(::testing::Return(hipdnnEnginePluginHandle_t(0xdeadbeef)));
+    EXPECT_CALL(*plugin, getAllEngineIds()).WillOnce(::testing::Return(std::vector<int64_t>{100}));
+    EXPECT_CALL(*plugin, name()).WillRepeatedly(::testing::Return("PreCuSeqLenPlugin"));
+    EXPECT_CALL(*plugin, apiVersion()).WillRepeatedly(::testing::Return(pluginApiVersion));
+    EXPECT_CALL(*plugin, destroyHandle(hipdnnEnginePluginHandle_t(0xdeadbeef)));
+    EXPECT_CALL(*plugin, getApplicableEngineIds(_, _)).Times(0);
+
+    MockGraphDescriptor mockGraphDesc;
+    const hipdnnPluginConstData_t fakeSerializedData
+        = {reinterpret_cast<const void*>("fake_graph_data"), 15};
+    EXPECT_CALL(mockGraphDesc, getSerializedGraph())
+        .WillOnce(::testing::Return(fakeSerializedData));
+    programOverrideFlag(mockGraphDesc, /*flag=*/false);
+    EXPECT_CALL(mockGraphDesc, hasCuSeqLen()).WillRepeatedly(::testing::Return(true));
+
+    const EnginePluginResourceManager resourceManager(pluginManager);
+    const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+    EXPECT_TRUE(engineIds.empty());
+}
+} // namespace
+
+TEST(TestEnginePluginResourceManager, CuSeqLenGraphExcludesPluginAtRaggedOffsetMultiplierFloor)
+{
+    expectCuSeqLenGraphExcludesPluginAt(hipdnn_plugin_sdk::K_RAGGED_OFFSET_MULTIPLIER_MIN_VERSION);
+}
+
+TEST(TestEnginePluginResourceManager, CuSeqLenGraphExcludesUhdApiVersionPlugin)
+{
+    expectCuSeqLenGraphExcludesPluginAt("1.5.0");
+}
+
+TEST(TestEnginePluginResourceManager, CuSeqLenGraphIncludesCuSeqLenCapablePlugin)
+{
+    const auto plugin = std::make_shared<MockEnginePlugin>();
+    std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
+
+    EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
+    EXPECT_CALL(*plugin, createHandle())
+        .WillOnce(::testing::Return(hipdnnEnginePluginHandle_t(0xdeadbeef)));
+    EXPECT_CALL(*plugin, getAllEngineIds()).WillOnce(::testing::Return(std::vector<int64_t>{100}));
+    EXPECT_CALL(*plugin, name()).WillRepeatedly(::testing::Return("CuSeqLenPlugin"));
+    EXPECT_CALL(*plugin, apiVersion())
+        .WillRepeatedly(::testing::Return(hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION));
+    EXPECT_CALL(*plugin, destroyHandle(hipdnnEnginePluginHandle_t(0xdeadbeef)));
+    EXPECT_CALL(*plugin, getApplicableEngineIds(hipdnnEnginePluginHandle_t(0xdeadbeef), _))
+        .WillOnce(::testing::Return(std::vector<int64_t>{100}));
+
+    MockGraphDescriptor mockGraphDesc;
+    const hipdnnPluginConstData_t fakeSerializedData
+        = {reinterpret_cast<const void*>("fake_graph_data"), 15};
+    EXPECT_CALL(mockGraphDesc, getSerializedGraph())
+        .WillOnce(::testing::Return(fakeSerializedData));
+    programOverrideFlag(mockGraphDesc, /*flag=*/false);
+    EXPECT_CALL(mockGraphDesc, hasCuSeqLen()).WillRepeatedly(::testing::Return(true));
 
     const EnginePluginResourceManager resourceManager(pluginManager);
     auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
@@ -3054,9 +3426,9 @@ class TestEnginePluginResourceManagerRaggedApplicabilityMatrix
 TEST_P(TestEnginePluginResourceManagerRaggedApplicabilityMatrix, RoutesOrRejectsRaggedApplicability)
 {
     const auto& testCase = GetParam();
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
     std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillOnce(::testing::ReturnRef(plugins));
     EXPECT_CALL(*plugin, createHandle())
@@ -3104,7 +3476,7 @@ TEST_P(TestEnginePluginResourceManagerRaggedApplicabilityMatrix, RoutesOrRejects
     }
 
     const EnginePluginResourceManager resourceManager(pluginManager);
-    auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
+    const auto engineIds = resourceManager.getApplicableEngineIds(&mockGraphDesc);
     EXPECT_EQ(engineIds, testCase.expectedEngineIds);
 }
 
@@ -3229,6 +3601,100 @@ struct DualEnginePluginHarness
 
 } // namespace
 
+namespace
+{
+struct SdpaBwdRoutingCase
+{
+    const char* name;
+    bool admitsOldPlugin;
+    bool withSink = false;
+    bool withDsink = false;
+    bool withRngDump = false;
+    bool deterministic = false;
+};
+
+class TestEnginePluginResourceManagerSdpaBwdFloor : public TestWithParam<SdpaBwdRoutingCase>
+{
+protected:
+    static constexpr int64_t K_OLD_ENGINE = 100;
+    static constexpr int64_t K_CURRENT_ENGINE = 200;
+
+    void SetUp() override
+    {
+        using hipdnn_flatbuffers_sdk::data_objects::DataType;
+        using hipdnn_test_sdk::utilities::createValidSdpaBwdGraph;
+        const auto& testCase = GetParam();
+        const std::vector<int64_t> dims{2, 8, 16, 64};
+        const std::vector<int64_t> strides{8192, 1024, 64, 1};
+        const auto builder = createValidSdpaBwdGraph(dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     DataType::HALF,
+                                                     /*withScale=*/false,
+                                                     /*alibiMask=*/false,
+                                                     /*paddingMask=*/false,
+                                                     /*causalMask=*/false,
+                                                     /*overrideShapeEnabled=*/false,
+                                                     testCase.withSink,
+                                                     testCase.withDsink,
+                                                     testCase.withRngDump,
+                                                     testCase.deterministic);
+        ASSERT_NO_THROW(_graph.deserializeGraph(builder.GetBufferPointer(), builder.GetSize()));
+        ASSERT_NO_THROW(_graph.buildSerializedGraph());
+
+        EXPECT_CALL(*_plugins.firstPlugin, apiVersion())
+            .WillRepeatedly(Return(std::string_view{"1.6.0"}));
+        EXPECT_CALL(*_plugins.secondPlugin, apiVersion())
+            .WillRepeatedly(Return(std::string_view{"1.7.0"}));
+        ON_CALL(*_plugins.firstPlugin, getApplicableEngineIds(K_HARNESS_HANDLE, _))
+            .WillByDefault(Return(std::vector<int64_t>{K_OLD_ENGINE}));
+        EXPECT_CALL(*_plugins.firstPlugin, getApplicableEngineIds(K_HARNESS_HANDLE, _))
+            .Times(testCase.admitsOldPlugin ? 1 : 0);
+        EXPECT_CALL(*_plugins.secondPlugin, getApplicableEngineIds(K_HARNESS_SECOND_HANDLE, _))
+            .WillOnce(Return(std::vector<int64_t>{K_CURRENT_ENGINE}));
+    }
+
+    const DualEnginePluginHarness _plugins{K_OLD_ENGINE, K_CURRENT_ENGINE};
+    GraphDescriptor _graph;
+};
+} // namespace
+
+TEST_P(TestEnginePluginResourceManagerSdpaBwdFloor, FiltersEnumeration)
+{
+    const EnginePluginResourceManager resources(_plugins.pluginManager);
+    const auto engineIds = resources.getApplicableEngineIds(&_graph, /*findFirst=*/false);
+    if(GetParam().admitsOldPlugin)
+    {
+        EXPECT_THAT(engineIds, UnorderedElementsAre(K_OLD_ENGINE, K_CURRENT_ENGINE));
+    }
+    else
+    {
+        EXPECT_THAT(engineIds, ElementsAre(K_CURRENT_ENGINE));
+    }
+}
+
+TEST_P(TestEnginePluginResourceManagerSdpaBwdFloor, FiltersPinnedEngine)
+{
+    const EnginePluginResourceManager resources(_plugins.pluginManager);
+    EXPECT_EQ(resources.isEngineApplicable(K_OLD_ENGINE, &_graph), GetParam().admitsOldPlugin);
+    EXPECT_TRUE(resources.isEngineApplicable(K_CURRENT_ENGINE, &_graph));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SdpaBwdFeatures,
+    TestEnginePluginResourceManagerSdpaBwdFloor,
+    Values(SdpaBwdRoutingCase{"Default", true},
+           SdpaBwdRoutingCase{"SinkOnly", true, true},
+           SdpaBwdRoutingCase{"Dsink", false, true, true},
+           SdpaBwdRoutingCase{"RngDump", false, false, false, true},
+           SdpaBwdRoutingCase{"Deterministic", false, false, false, false, true}),
+    [](const TestParamInfo<SdpaBwdRoutingCase>& info) { return info.param.name; });
+
 TEST(TestEnginePluginResourceManager, GetEngineInfosUsesPluginSuppliedEngineName)
 {
     const SingleEnginePluginHarness harness(100);
@@ -3281,8 +3747,8 @@ TEST(TestEnginePluginResourceManager, GetEngineInfosNamesAnEngineWhosePluginHasN
     // enumeration walks the accepted set, so its engines are still listed. Names
     // come from load-time ownership, which no handle is involved in, so the
     // engine is listed under its own name rather than the hexadecimal fallback.
-    auto plugin = std::make_shared<MockEnginePlugin>();
-    auto pluginManager = std::make_shared<MockEnginePluginManager>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto pluginManager = std::make_shared<MockEnginePluginManager>();
     const std::vector<std::shared_ptr<EnginePlugin>> plugins{plugin};
 
     EXPECT_CALL(*pluginManager, getPlugins()).WillRepeatedly(::testing::ReturnRef(plugins));
@@ -3718,6 +4184,90 @@ TEST(TestEnginePluginResourceManager, FindEngineIdByNameIsUnambiguousAcrossPlugi
     }
 }
 
+TEST(TestEnginePluginResourceManager, FindEngineIdByNameIsUnambiguousWithAHexadecimalDeclaredName)
+{
+    // The declared name hashes to its own engine's ID, so admission keeps it, yet it
+    // is also the hexadecimal name unnamed engine 100 is listed under.
+    const int64_t unnamedId = 100;
+    const std::string hexName = hipdnn_data_sdk::utilities::formatEngineIdHex(unnamedId);
+    const int64_t declaredId = hipdnn_data_sdk::utilities::engineNameToId(hexName);
+
+    const SingleEnginePluginHarness harness(std::vector<int64_t>{unnamedId, declaredId});
+    harness.stubIdentity("test-plugin", "1.0");
+
+    EXPECT_CALL(*harness.plugin, hasEngineName()).WillRepeatedly(::testing::Return(true));
+    EXPECT_CALL(*harness.plugin, getEngineName(unnamedId))
+        .WillRepeatedly(::testing::Return(std::optional<std::string>()));
+    EXPECT_CALL(*harness.plugin, getEngineName(declaredId))
+        .WillRepeatedly(::testing::Return(std::optional<std::string>(hexName)));
+
+    {
+        const EnginePluginResourceManager resourceManager(harness.pluginManager);
+
+        const auto infos = resourceManager.getEngineInfos();
+        ASSERT_EQ(infos.size(), 2U);
+        EXPECT_NE(infos[0].engineName, infos[1].engineName);
+
+        // The enumeration, the reverse index, the resolver and the string-to-ID
+        // conversion the frontend uses agree on each engine.
+        for(const auto& info : infos)
+        {
+            EXPECT_EQ(resourceManager.findEngineIdByName(info.engineName), info.engineId)
+                << "engine name: " << info.engineName;
+            EXPECT_EQ(resourceManager.resolveEngineName(info.engineId, std::nullopt),
+                      info.engineName);
+            EXPECT_EQ(hipdnn_data_sdk::utilities::engineNameOrIdToId(info.engineName),
+                      info.engineId)
+                << "engine name: " << info.engineName;
+        }
+
+        // engineNameOrIdToId() reads that string as engine 100, so that engine keeps it.
+        EXPECT_EQ(resourceManager.findEngineIdByName(hexName), unnamedId);
+        EXPECT_EQ(resourceManager.findEngineNameById(declaredId),
+                  hipdnn_data_sdk::utilities::formatEngineIdHex(declaredId));
+    }
+}
+
+TEST(TestEnginePluginResourceManager, ResolveEngineNameReplacesADecimalDeclaredName)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const ScopedBackendWarningCapture capture;
+
+    // A decimal spelling reads back as engine 100 rather than as the engine
+    // declaring it, even though it hashes to that engine's ID.
+    const int64_t unnamedId = 100;
+    const std::string decimalName = "100";
+    const int64_t declaredId = hipdnn_data_sdk::utilities::engineNameToId(decimalName);
+    const std::string declaredHex = hipdnn_data_sdk::utilities::formatEngineIdHex(declaredId);
+
+    const SingleEnginePluginHarness harness(std::vector<int64_t>{unnamedId, declaredId});
+    harness.stubIdentity("test-plugin", "1.0");
+
+    EXPECT_CALL(*harness.plugin, hasEngineName()).WillRepeatedly(::testing::Return(true));
+    EXPECT_CALL(*harness.plugin, getEngineName(unnamedId))
+        .WillRepeatedly(::testing::Return(std::optional<std::string>()));
+    EXPECT_CALL(*harness.plugin, getEngineName(declaredId))
+        .WillRepeatedly(::testing::Return(std::optional<std::string>(decimalName)));
+
+    {
+        const EnginePluginResourceManager resourceManager(harness.pluginManager);
+
+        EXPECT_EQ(resourceManager.resolveEngineName(declaredId, std::nullopt), declaredHex);
+        EXPECT_EQ(resourceManager.findEngineNameById(declaredId), declaredHex);
+        EXPECT_EQ(resourceManager.findEngineIdByName(declaredHex), declaredId);
+        EXPECT_FALSE(resourceManager.findEngineIdByName(decimalName).has_value());
+    }
+
+    // The plugin, the engine and the refused name are all named.
+    const std::string recordedLogs = recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "hipdnnEnginePluginGetEngineName"))
+        << recordedLogs;
+    EXPECT_TRUE(recorder.hasLogContaining("mock_plugin")) << recordedLogs;
+    EXPECT_TRUE(recorder.hasLogContaining(declaredHex)) << recordedLogs;
+    EXPECT_TRUE(recorder.hasLogContaining("'100'")) << recordedLogs;
+}
+
 TEST(TestEnginePluginResourceManager, FindEngineIdByNameReturnsNulloptWhenNoEnginesAreLoaded)
 {
     const std::vector<std::shared_ptr<EnginePlugin>> plugins;
@@ -3897,7 +4447,7 @@ TEST(TestEnginePluginResourceManager, ResolveEngineNameReportsEntryPointAndDetai
     // The recorder restores the level in force before the case; the capture nests
     // inside it and is destroyed first, so the two restorations unwind in the
     // order they were applied.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -3928,7 +4478,7 @@ TEST(TestEnginePluginResourceManager, ResolveEngineNameReportsEntryPointAndDetai
 
 TEST(TestEnginePluginResourceManager, ResolveEngineNameStaysSilentWhenEntryPointAndDetailsNameAgree)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -3955,7 +4505,7 @@ TEST(TestEnginePluginResourceManager, ResolveEngineNameStaysSilentWhenEntryPoint
 
 TEST(TestEnginePluginResourceManager, ResolveEngineNameReportsUndeclaredEngineDetailsName)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -3985,7 +4535,7 @@ TEST(TestEnginePluginResourceManager, ResolveEngineNameReportsUndeclaredEngineDe
 
 TEST(TestEnginePluginResourceManager, ResolveEngineNameStaysSilentOnAnEmptyEngineDetailsName)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -4053,7 +4603,7 @@ std::shared_ptr<MockEnginePlugin>
 // manager never sees one whose engine set cannot be read. Only observable here.
 TEST(TestEnginePluginAdmission, ValidateRejectsPluginWhoseEngineIdsCannotBeRead)
 {
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
 
     EXPECT_CALL(*plugin, apiVersion())
         .WillRepeatedly(::testing::Return(hipdnn_plugin_sdk::K_ENGINE_PLUGIN_API_VERSION_BASELINE));
@@ -4075,7 +4625,7 @@ TEST(TestEnginePluginAdmission, ValidateRejectsPluginWhoseEngineIdsCannotBeRead)
 
 TEST(TestEnginePluginAdmission, DroppedEngineErrorNamesTheSiblingEngineHoldingTheName)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -4085,7 +4635,7 @@ TEST(TestEnginePluginAdmission, DroppedEngineErrorNamesTheSiblingEngineHoldingTh
     // The impostor is admitted first, so the engine that owns the name is not yet
     // in the owner index when the error is composed. Only the plugin's own
     // declared list can identify it at that point.
-    auto plugin
+    const auto plugin
         = makeNamingPlugin({impostorId, ownerId},
                            {{impostorId, "SHARED_NAME_ENGINE"}, {ownerId, "SHARED_NAME_ENGINE"}});
 
@@ -4110,15 +4660,15 @@ TEST(TestEnginePluginAdmission, DroppedEngineErrorNamesTheSiblingEngineHoldingTh
 
 TEST(TestEnginePluginAdmission, DroppedEngineErrorNamesTheOtherPluginHoldingTheName)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
     const int64_t ownerId = hipdnn_data_sdk::utilities::engineNameToId("CROSS_PLUGIN_ENGINE");
     const int64_t impostorId = ownerId + 1;
 
-    auto owner = makeNamingPlugin({ownerId}, {{ownerId, "CROSS_PLUGIN_ENGINE"}});
-    auto impostor = makeNamingPlugin({impostorId}, {{impostorId, "CROSS_PLUGIN_ENGINE"}});
+    const auto owner = makeNamingPlugin({ownerId}, {{ownerId, "CROSS_PLUGIN_ENGINE"}});
+    const auto impostor = makeNamingPlugin({impostorId}, {{impostorId, "CROSS_PLUGIN_ENGINE"}});
 
     AdmittingEnginePluginManager pluginManager;
     pluginManager.actionAfterAdding(*owner);
@@ -4133,7 +4683,7 @@ TEST(TestEnginePluginAdmission, DroppedEngineErrorNamesTheOtherPluginHoldingTheN
 
 TEST(TestEnginePluginAdmission, DroppedEngineErrorSaysSoWhenNoEngineHoldsTheName)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -4142,7 +4692,7 @@ TEST(TestEnginePluginAdmission, DroppedEngineErrorSaysSoWhenNoEngineHoldsTheName
     const int64_t mispairedId
         = hipdnn_data_sdk::utilities::engineNameToId("UNCLAIMED_NAME_ENGINE") + 1;
 
-    auto plugin = makeNamingPlugin({mispairedId}, {{mispairedId, "UNCLAIMED_NAME_ENGINE"}});
+    const auto plugin = makeNamingPlugin({mispairedId}, {{mispairedId, "UNCLAIMED_NAME_ENGINE"}});
 
     AdmittingEnginePluginManager pluginManager;
     pluginManager.actionAfterAdding(*plugin);
@@ -4157,8 +4707,8 @@ TEST(TestEnginePluginAdmission, EngineReportingNoNameStaysSubjectToIdUniqueness)
 {
     const int64_t sharedId = 0x5150;
 
-    auto first = makeNamingPlugin({sharedId}, {});
-    auto second = makeNamingPlugin({sharedId}, {});
+    const auto first = makeNamingPlugin({sharedId}, {});
+    const auto second = makeNamingPlugin({sharedId}, {});
 
     AdmittingEnginePluginManager pluginManager;
     pluginManager.actionAfterAdding(*first);
@@ -4172,7 +4722,7 @@ TEST(TestEnginePluginAdmission, EngineReportingNoNameStaysSubjectToIdUniqueness)
 
 TEST(TestEnginePluginAdmission, DuplicateEngineDropsItselfAndNoneOfItsSiblings)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
@@ -4181,8 +4731,8 @@ TEST(TestEnginePluginAdmission, DuplicateEngineDropsItselfAndNoneOfItsSiblings)
 
     // Overlapping on one engine and not the other is the shape that separates
     // dropping an engine from dropping a plugin.
-    auto first = makeNamingPlugin({sharedId}, {{sharedId, "OVERLAPPING_ENGINE"}});
-    auto second = makeNamingPlugin(
+    const auto first = makeNamingPlugin({sharedId}, {{sharedId, "OVERLAPPING_ENGINE"}});
+    const auto second = makeNamingPlugin(
         {sharedId, soleId}, {{sharedId, "OVERLAPPING_ENGINE"}, {soleId, "SURVIVING_ENGINE"}});
 
     AdmittingEnginePluginManager pluginManager;
@@ -4205,11 +4755,11 @@ TEST(TestEnginePluginAdmission, DuplicateEngineDropsItselfAndNoneOfItsSiblings)
 
 TEST(TestEnginePluginAdmission, PluginWithoutTheNameEntryPointIsWarnedAboutOnce)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
-    auto plugin = std::make_shared<MockEnginePlugin>();
+    const auto plugin = std::make_shared<MockEnginePlugin>();
     EXPECT_CALL(*plugin, getAllEngineIds())
         .WillRepeatedly(::testing::Return(std::vector<int64_t>{0x5150, 0x5151}));
     EXPECT_CALL(*plugin, hasEngineName()).WillRepeatedly(::testing::Return(false));
@@ -4236,13 +4786,13 @@ TEST(TestEnginePluginAdmission, PluginWithoutTheNameEntryPointIsWarnedAboutOnce)
 
 TEST(TestEnginePluginAdmission, PluginDecliningEveryEngineNameIsWarnedAboutOnce)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
     // Symbol present, every engine declined: what an SDK plugin whose container
     // defines no getEngineName looks like. A symbol check alone misses it.
-    auto plugin = makeNamingPlugin({0x5150, 0x5151}, {});
+    const auto plugin = makeNamingPlugin({0x5150, 0x5151}, {});
 
     AdmittingEnginePluginManager pluginManager;
     pluginManager.actionAfterAdding(*plugin);
@@ -4260,12 +4810,12 @@ TEST(TestEnginePluginAdmission, PluginDecliningEveryEngineNameIsWarnedAboutOnce)
 
 TEST(TestEnginePluginAdmission, PluginNamingItsEnginesIsNotWarnedAbout)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const ScopedBackendWarningCapture capture;
 
     const int64_t namedId = hipdnn_data_sdk::utilities::engineNameToId("FULLY_NAMED_ENGINE");
-    auto plugin = makeNamingPlugin({namedId}, {{namedId, "FULLY_NAMED_ENGINE"}});
+    const auto plugin = makeNamingPlugin({namedId}, {{namedId, "FULLY_NAMED_ENGINE"}});
 
     AdmittingEnginePluginManager pluginManager;
     pluginManager.actionAfterAdding(*plugin);
@@ -4317,7 +4867,7 @@ TEST(TestEnginePluginResourceManager, CodegenFixtureExportsGeneratedEngineNameEn
 
 TEST(TestEnginePluginResourceManager, CodegenFixtureResolvesToHexThroughResourceManager)
 {
-    auto pluginManager = std::make_shared<EnginePluginManager>();
+    const auto pluginManager = std::make_shared<EnginePluginManager>();
     pluginManager->loadPlugins({CODEGEN_FIXTURE_DIR}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     const auto& plugins = pluginManager->getPlugins();
@@ -4495,7 +5045,7 @@ TEST(TestEnginePluginResourceManager, EnginePluginRejectsEveryMalformedPluginEng
         << "Test precondition: lying-engine-name plugin missing at "
         << LYING_ENGINE_NAME_PLUGIN_PATH;
 
-    auto pluginManager = std::make_shared<EnginePluginManager>();
+    const auto pluginManager = std::make_shared<EnginePluginManager>();
     pluginManager->loadPlugins({LYING_ENGINE_NAME_PLUGIN_PATH}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     const auto& plugins = pluginManager->getPlugins();
@@ -4524,7 +5074,7 @@ TEST(TestEnginePluginResourceManager, LyingEngineNameResolvesToHexThroughResourc
         << "Test precondition: lying-engine-name plugin missing at "
         << LYING_ENGINE_NAME_PLUGIN_PATH;
 
-    auto pluginManager = std::make_shared<EnginePluginManager>();
+    const auto pluginManager = std::make_shared<EnginePluginManager>();
     pluginManager->loadPlugins({LYING_ENGINE_NAME_PLUGIN_PATH}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     const EnginePluginResourceManager resourceManager(pluginManager);
@@ -4549,7 +5099,7 @@ TEST(TestEnginePluginResourceManager, EngineWhoseNameQueryFailsIsDroppedAtLoad)
         << "Test precondition: lying-engine-name plugin missing at "
         << LYING_ENGINE_NAME_PLUGIN_PATH;
 
-    auto pluginManager = std::make_shared<EnginePluginManager>();
+    const auto pluginManager = std::make_shared<EnginePluginManager>();
     pluginManager->loadPlugins({LYING_ENGINE_NAME_PLUGIN_PATH}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     ASSERT_EQ(pluginManager->getPlugins().size(), 1);
@@ -4584,7 +5134,7 @@ TEST(TestEnginePluginResourceManager, MismatchedEngineNameIsDroppedAtLoad)
               K_MISMATCHED_NAME_ENGINE_ID)
         << "This test only proves anything while the fixture violates the hash requirement.";
 
-    auto pluginManager = std::make_shared<EnginePluginManager>();
+    const auto pluginManager = std::make_shared<EnginePluginManager>();
     pluginManager->loadPlugins({MISMATCHED_NAME_PLUGIN_PATH}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     // The plugin itself still loads; only its engine is refused.
@@ -4784,7 +5334,7 @@ TEST_F(TestEnginePluginOptionalCapabilities, PluginWithoutTheExportsReportsNoCap
 TEST(TestEnginePluginResourceManager, CodegenFixturePredictionsThroughResourceManager)
 {
     namespace fb = hipdnn_flatbuffers_sdk::data_objects;
-    auto pluginManager = std::make_shared<EnginePluginManager>();
+    const auto pluginManager = std::make_shared<EnginePluginManager>();
     pluginManager->loadPlugins({CODEGEN_FIXTURE_DIR}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
     ASSERT_EQ(pluginManager->getPlugins().size(), 1);
     const EnginePluginResourceManager resourceManager(pluginManager);
@@ -4816,6 +5366,249 @@ TEST(TestEnginePluginResourceManager, CodegenFixturePredictionsThroughResourceMa
     EXPECT_EQ(failed.status, fb::PredictionStatus::INVALID);
     EXPECT_THAT(failed.reason, HasSubstr("Engine prediction failed"));
     EXPECT_THAT(failed.reason, HasSubstr("valid graph"));
+}
+
+// ---------------------------------------------------------------------------
+// The SDK-generated entry points called directly through the codegen fixture's exports,
+// so a test sees the plugin's own status rather than the backend's PLUGIN_ERROR.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+using CreateHandleFn = hipdnnPluginStatus_t (*)(hipdnnEnginePluginHandle_t*);
+using DestroyHandleFn = hipdnnPluginStatus_t (*)(hipdnnEnginePluginHandle_t);
+using GetApplicableEngineIdsFn = hipdnnPluginStatus_t (*)(
+    hipdnnEnginePluginHandle_t, const hipdnnPluginConstData_t*, int64_t*, uint32_t, uint32_t*);
+using GetEngineDetailsFn = hipdnnPluginStatus_t (*)(hipdnnEnginePluginHandle_t,
+                                                    int64_t,
+                                                    const hipdnnPluginConstData_t*,
+                                                    hipdnnPluginConstData_t*);
+using EnumerateCandidatesFn = hipdnnPluginStatus_t (*)(hipdnnEnginePluginHandle_t,
+                                                       const hipdnnPluginConstData_t*,
+                                                       const hipdnnPluginConstData_t*,
+                                                       uint64_t,
+                                                       uint64_t,
+                                                       hipdnnPluginConstData_t*);
+using GetPredictionFn = hipdnnPluginStatus_t (*)(hipdnnEnginePluginHandle_t,
+                                                 const hipdnnPluginConstData_t*,
+                                                 const hipdnnPluginConstData_t*,
+                                                 hipdnnEnginePredictionKind_t,
+                                                 int32_t,
+                                                 hipdnnPluginConstData_t*);
+using GetWorkspaceSizeFn = hipdnnPluginStatus_t (*)(hipdnnEnginePluginHandle_t,
+                                                    const hipdnnPluginConstData_t*,
+                                                    const hipdnnPluginConstData_t*,
+                                                    size_t*);
+using CreateExecutionContextFn = hipdnnPluginStatus_t (*)(hipdnnEnginePluginHandle_t,
+                                                          const hipdnnPluginConstData_t*,
+                                                          const hipdnnPluginConstData_t*,
+                                                          hipdnnEnginePluginExecutionContext_t*);
+using DestroyExecutionContextFn
+    = hipdnnPluginStatus_t (*)(hipdnnEnginePluginHandle_t, hipdnnEnginePluginExecutionContext_t);
+
+class TestCodegenFixtureEntryPoints : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(std::filesystem::exists(CODEGEN_FIXTURE_PATH))
+            << "Test precondition: plugin missing at " << CODEGEN_FIXTURE_PATH;
+        _library = SharedLibrary(CODEGEN_FIXTURE_PATH);
+        _destroyHandle = _library.getSymbol<DestroyHandleFn>("hipdnnEnginePluginDestroy");
+        _getApplicableEngineIds = _library.getSymbol<GetApplicableEngineIdsFn>(
+            "hipdnnEnginePluginGetApplicableEngineIds");
+        _getEngineDetails
+            = _library.getSymbol<GetEngineDetailsFn>("hipdnnEnginePluginGetEngineDetails");
+        _enumerateCandidates
+            = _library.getSymbol<EnumerateCandidatesFn>("hipdnnEnginePluginEnumerateCandidates");
+        _getPrediction = _library.getSymbol<GetPredictionFn>("hipdnnEnginePluginGetPrediction");
+        _getWorkspaceSize
+            = _library.getSymbol<GetWorkspaceSizeFn>("hipdnnEnginePluginGetWorkspaceSize");
+        _createExecutionContext = _library.getSymbol<CreateExecutionContextFn>(
+            "hipdnnEnginePluginCreateExecutionContext");
+        _destroyExecutionContext = _library.getSymbol<DestroyExecutionContextFn>(
+            "hipdnnEnginePluginDestroyExecutionContext");
+
+        auto* createHandle = _library.getSymbol<CreateHandleFn>("hipdnnEnginePluginCreate");
+        ASSERT_EQ(createHandle(&_handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+        ASSERT_NE(_handle, nullptr);
+
+        hipdnn_flatbuffers_sdk::data_objects::EngineConfigT config;
+        config.engine_id = codegen_fixture::K_FIXTURE_ENGINE_ID;
+        _configBytes.Finish(
+            hipdnn_flatbuffers_sdk::data_objects::EngineConfig::Pack(_configBytes, &config));
+    }
+
+    void TearDown() override
+    {
+        if(_handle != nullptr)
+        {
+            _destroyHandle(_handle);
+        }
+    }
+
+    hipdnnPluginConstData_t validGraph() const
+    {
+        return {_graphBytes.GetBufferPointer(), _graphBytes.GetSize()};
+    }
+
+    hipdnnPluginConstData_t validConfig() const
+    {
+        return {_configBytes.GetBufferPointer(), _configBytes.GetSize()};
+    }
+
+    // A root offset of zero fails FlatBuffers verification for every root type.
+    hipdnnPluginConstData_t unverifiableBuffer() const
+    {
+        return {_unverifiableBytes.data(), _unverifiableBytes.size()};
+    }
+
+    // Runs CreateExecutionContext and releases any context it created, so a call that
+    // wrongly succeeds does not leak.
+    hipdnnPluginStatus_t createExecutionContext(const hipdnnPluginConstData_t& engineConfig,
+                                                const hipdnnPluginConstData_t& opGraph)
+    {
+        hipdnnEnginePluginExecutionContext_t context = nullptr;
+        const auto status = _createExecutionContext(_handle, &engineConfig, &opGraph, &context);
+        if(context != nullptr)
+        {
+            _destroyExecutionContext(_handle, context);
+        }
+        return status;
+    }
+
+    SharedLibrary _library;
+    hipdnnEnginePluginHandle_t _handle = nullptr;
+    DestroyHandleFn _destroyHandle = nullptr;
+    GetApplicableEngineIdsFn _getApplicableEngineIds = nullptr;
+    GetEngineDetailsFn _getEngineDetails = nullptr;
+    EnumerateCandidatesFn _enumerateCandidates = nullptr;
+    GetPredictionFn _getPrediction = nullptr;
+    GetWorkspaceSizeFn _getWorkspaceSize = nullptr;
+    CreateExecutionContextFn _createExecutionContext = nullptr;
+    DestroyExecutionContextFn _destroyExecutionContext = nullptr;
+    flatbuffers::FlatBufferBuilder _graphBytes = createValidGraph();
+    flatbuffers::FlatBufferBuilder _configBytes;
+    std::array<uint8_t, 8> _unverifiableBytes{};
+};
+
+} // namespace
+
+// The caller may only release details from a successful call, so a failure must not
+// leave the caller's earlier contents behind.
+TEST_F(TestCodegenFixtureEntryPoints, FailedGetEngineDetailsLeavesNoDetails)
+{
+    constexpr int64_t UNKNOWN_ENGINE_ID = 0x7777;
+    const auto opGraph = validGraph();
+    int sentinel = 0;
+    hipdnnPluginConstData_t details{&sentinel, 1};
+
+    EXPECT_NE(_getEngineDetails(_handle, UNKNOWN_ENGINE_ID, &opGraph, &details),
+              HIPDNN_PLUGIN_STATUS_SUCCESS);
+    EXPECT_EQ(details.ptr, nullptr);
+    EXPECT_EQ(details.size, 0U);
+}
+
+// The fixture engine never reads the graph, so only the entry point's own check can
+// refuse a buffer that failed verification.
+TEST_F(TestCodegenFixtureEntryPoints, GetApplicableEngineIdsRejectsUnverifiableGraph)
+{
+    const auto opGraph = unverifiableBuffer();
+    std::array<int64_t, 4> engineIds{};
+    uint32_t numEngines = 0;
+
+    EXPECT_EQ(_getApplicableEngineIds(_handle,
+                                      &opGraph,
+                                      engineIds.data(),
+                                      static_cast<uint32_t>(engineIds.size()),
+                                      &numEngines),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+}
+
+TEST_F(TestCodegenFixtureEntryPoints, GetEngineDetailsRejectsUnverifiableGraph)
+{
+    const auto opGraph = unverifiableBuffer();
+    int sentinel = 0;
+    hipdnnPluginConstData_t details{&sentinel, 1};
+
+    EXPECT_EQ(_getEngineDetails(_handle, codegen_fixture::K_FIXTURE_ENGINE_ID, &opGraph, &details),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(details.ptr, nullptr);
+    EXPECT_EQ(details.size, 0U);
+}
+
+TEST_F(TestCodegenFixtureEntryPoints, GetWorkspaceSizeRejectsUnverifiableGraphOrConfig)
+{
+    const auto engineConfig = validConfig();
+    const auto opGraph = validGraph();
+    const auto unverifiable = unverifiableBuffer();
+    size_t workspaceSize = 0;
+
+    EXPECT_EQ(_getWorkspaceSize(_handle, &engineConfig, &unverifiable, &workspaceSize),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(_getWorkspaceSize(_handle, &unverifiable, &opGraph, &workspaceSize),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+}
+
+TEST_F(TestCodegenFixtureEntryPoints, CreateExecutionContextRejectsUnverifiableGraphOrConfig)
+{
+    const auto engineConfig = validConfig();
+    const auto opGraph = validGraph();
+    const auto unverifiable = unverifiableBuffer();
+
+    EXPECT_EQ(createExecutionContext(engineConfig, unverifiable), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(createExecutionContext(unverifiable, opGraph), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+}
+
+// The fixture engine declines enumeration without reading the graph, and the engine
+// manager reads the config's engine ID before any engine runs, so BAD_PARAM for either
+// buffer comes only from the entry point's own check.
+TEST_F(TestCodegenFixtureEntryPoints, EnumerateCandidatesRejectsUnverifiableGraphOrConfig)
+{
+    constexpr uint64_t PAGE_LIMIT = 10;
+    const auto engineConfig = validConfig();
+    const auto opGraph = validGraph();
+    const auto unverifiable = unverifiableBuffer();
+    int sentinel = 0;
+    hipdnnPluginConstData_t page{&sentinel, 1};
+
+    EXPECT_EQ(_enumerateCandidates(_handle, &engineConfig, &unverifiable, 0, PAGE_LIMIT, &page),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(page.ptr, nullptr);
+    EXPECT_EQ(page.size, 0U);
+
+    page = {&sentinel, 1};
+    EXPECT_EQ(_enumerateCandidates(_handle, &unverifiable, &opGraph, 0, PAGE_LIMIT, &page),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(page.ptr, nullptr);
+    EXPECT_EQ(page.size, 0U);
+}
+
+// The fixture answers an ENGINE prediction without reading the graph, and an unverifiable
+// config fails on its engine ID, so each buffer needs the entry point's own check.
+TEST_F(TestCodegenFixtureEntryPoints, GetPredictionRejectsUnverifiableGraphOrConfig)
+{
+    const auto engineConfig = validConfig();
+    const auto opGraph = validGraph();
+    const auto unverifiable = unverifiableBuffer();
+    int sentinel = 0;
+    hipdnnPluginConstData_t prediction{&sentinel, 1};
+
+    EXPECT_EQ(
+        _getPrediction(
+            _handle, &engineConfig, &unverifiable, HIPDNN_ENGINE_PREDICTION_ENGINE, 1, &prediction),
+        HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(prediction.ptr, nullptr);
+    EXPECT_EQ(prediction.size, 0U);
+
+    prediction = {&sentinel, 1};
+    EXPECT_EQ(
+        _getPrediction(
+            _handle, &unverifiable, &opGraph, HIPDNN_ENGINE_PREDICTION_ENGINE, 1, &prediction),
+        HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(prediction.ptr, nullptr);
+    EXPECT_EQ(prediction.size, 0U);
 }
 
 // A page missing a schema-required string is refused at the plugin boundary, and the

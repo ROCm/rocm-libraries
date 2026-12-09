@@ -10,12 +10,20 @@ subclasses in the owning kernel modules.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
 
 from rocke.core.ir import BF16, F16
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 
+from kernels.common._attention_dense_paged import (
+    paged_cache_bytes,
+    paged_tile_check,
+    validate_paged_launch,
+)
+from kernels.common._attention_dense_varlen import validate_varlen_offsets
+from kernels.common._lse_store import validate_dense_lse
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
     PERSIST_DECODES,
@@ -46,6 +54,55 @@ DEFAULT_DENSE_TILE_GEOMETRY = DENSE_TILE_GEOMETRIES["default"]
 # check 4 for why the SIGNED bound binds even though the buffer-resource
 # num_records field is unsigned in hardware.
 INT32_LIMIT = 2**31
+
+# Softmax scales both dense kernels compute correctly: a chosen margin, not a hardware
+# limit. gfx950's reason and known limit are noted in its kernel module, above
+# _EMPTY_ROW_MAX_GRID. gfx942 multiplies each fp32 score by scale * log2(e) and masks
+# with -1e30, so a larger scale can push a visible score below the mask (the row max
+# goes to a masked key) or past FLT_MAX (NaN). The hipDNN packs check the same range
+# as 0x1p-64F / 0x1p4F (isSupportedScale, AttentionDenseNative.cpp); change them
+# together. test_attention_dense_scale.py pins both bounds.
+DENSE_MIN_SCALE = 2.0**-64
+DENSE_MAX_SCALE = 2.0**4
+
+
+def check_dense_scale(scale: float) -> None:
+    """Raise unless ``scale`` is in ``[DENSE_MIN_SCALE, DENSE_MAX_SCALE]``.
+
+    NaN and +-inf are invalid input (``ValueError``); a finite scale outside the
+    range, zero and negatives included, is a kernel limit (``NotImplementedError``).
+    Every dense runner calls this before it builds a kernel."""
+    if not math.isfinite(scale):
+        raise ValueError(f"scale must be finite, got {scale!r}")
+    if not DENSE_MIN_SCALE <= scale <= DENSE_MAX_SCALE:
+        raise NotImplementedError(
+            "NOT_YET_IMPLEMENTED: the dense attention kernels support a softmax "
+            f"scale in [2**-64, 2**4], got {scale!r}"
+        )
+
+
+def partial_tile_reason(spec: "AttentionDenseSpec") -> str:
+    """Say which sequence length leaves a partial tile on a ``ragged`` spec.
+
+    The dense base-spec factories set ``ragged`` for an ordinary graph whose
+    lengths are not tile multiples (Sq == Skv == 384 at block_m 256, say), so a
+    refusal that only says "ragged" reads as a varlen problem. This names the
+    length and the tile instead.
+    """
+    parts = []
+    if spec.seqlen_q % spec.block_m:
+        parts.append(
+            f"seqlen_q {spec.seqlen_q} is not a multiple of block_m {spec.block_m}"
+        )
+    if spec.seqlen_kv % spec.block_n:
+        parts.append(
+            f"seqlen_kv {spec.seqlen_kv} is not a multiple of block_n {spec.block_n}"
+        )
+    return "; ".join(parts) or (
+        f"ragged=True at seqlen_q {spec.seqlen_q} and seqlen_kv {spec.seqlen_kv}, "
+        f"which are already multiples of block_m {spec.block_m} and block_n "
+        f"{spec.block_n}"
+    )
 
 
 @dataclass(frozen=True)
@@ -121,6 +178,10 @@ class AttentionDenseSpec:
         return ()
 
     def __post_init__(self) -> None:
+        # Every flag, the arch subclass's included, changes the kernel or its
+        # ABI: a truthy non-bool such as "false" must be refused, not read as
+        # True.
+        require_annotated_bool_fields(self)
         if self.dtype not in _DTYPE_IR:
             raise ValueError(
                 f"dtype must be one of {sorted(_DTYPE_IR)}, got {self.dtype}"
@@ -164,7 +225,11 @@ class AttentionDenseSpec:
             if self.varlen:
                 raise ValueError("ragged is not supported with varlen")
             if self.sliding_window > 0:
-                raise ValueError("ragged is not supported with sliding_window")
+                raise ValueError(
+                    "sliding_window needs whole tiles: "
+                    f"{partial_tile_reason(self)} (the partial-tile path has no "
+                    "window mask)"
+                )
         else:
             if self.seqlen_q % self.block_m != 0:
                 raise ValueError(
@@ -238,26 +303,14 @@ class AttentionDenseSpec:
                 raise ValueError(
                     f"paged block_size ({self.block_size}) must be a power of two"
                 )
-            if self.block_n % self.block_size:
-                raise ValueError(
-                    f"block_n ({self.block_n}) must be a multiple of page "
-                    f"block_size ({self.block_size})"
-                )
-            rows_per_wave = self.block_n // self.num_waves
-            if self.block_size < rows_per_wave or self.block_size % rows_per_wave:
-                raise ValueError(
-                    f"paged block_size ({self.block_size}) must be >= and a "
-                    f"multiple of ROWS_PER_WAVE ({rows_per_wave})"
-                )
+            if self.block_size < 16:
+                raise ValueError(f"paged block_size ({self.block_size}) must be >= 16")
+            ok, why = paged_tile_check(self.block_size, self.block_m, self.block_n)
+            if not ok:
+                raise ValueError(why)
             if self.num_kv_blocks <= 0:
                 raise ValueError("paged=True requires num_kv_blocks > 0")
-            cache_bytes = (
-                self.num_kv_blocks
-                * self.block_size
-                * self.num_kv_heads
-                * self.head_size
-                * 2
-            )
+            cache_bytes = paged_cache_bytes(self)
             if cache_bytes > 2**31 - 1:
                 raise ValueError(
                     f"paged cache {cache_bytes} B exceeds i32 addressing (2 GiB)"
@@ -271,14 +324,21 @@ class AttentionDenseSpec:
                     "paged + persistent not yet implemented "
                     "(persistent builder is contiguous-only)"
                 )
-            if self.head_size != 128:
-                raise ValueError("paged not yet implemented for head_size != 128")
             if self.dtype not in ("fp16", "bf16"):
                 raise ValueError(f"paged not yet implemented for dtype={self.dtype}")
-            if self.sliding_window <= 0:
+            if self.seqlen_kv % self.block_n:
+                # The padded keys of a partial KV tile would read stale page rows
+                # (or block 0) instead of the zeros the contiguous bound gives.
                 raise ValueError(
-                    "paged not yet implemented for plain-causal "
-                    "(sliding_window>0 only)"
+                    f"paged needs whole KV tiles: seqlen_kv ({self.seqlen_kv}) must be "
+                    f"a multiple of block_n ({self.block_n})"
+                )
+            if not self.causal:
+                raise ValueError("paged attention is causal-only")
+            if self.causal_bottom_right:
+                # The shifted diagonal is untested with paged K/V on both arches.
+                raise ValueError(
+                    "causal_bottom_right is not yet supported with paged KV"
                 )
         if self.use_sinks and self.paged:
             raise ValueError("use_sinks is not yet supported with paged KV")
@@ -294,20 +354,32 @@ class AttentionDenseSpec:
         return _DTYPE_IR[self.dtype]
 
     @property
+    def kv_elem_bytes(self) -> int:
+        """Bytes per stored K/V element.
+
+        2 on the shared spec: KV is stored at the compute dtype. A narrower KV
+        format is an arch-specific knob, so the arch whose loader implements one
+        overrides this (gfx950 fp8).
+
+        Both the paged cache bound and the K/V extent in
+        :func:`check_dense_spec_preflight` use the concrete spec's width.
+        """
+        return 2
+
+    @property
     def num_queries_per_kv(self) -> int:
         return self.num_query_heads // self.num_kv_heads
 
     @property
     def _aligned_causal(self) -> bool:
-        """Causal attention on the plain dense layout: where the auto block
-        orders were measured."""
+        """Causal attention on the plain dense or paged layout: where the auto
+        block orders were measured."""
         moving_diagonal = self.causal_bottom_right and self.seqlen_q != self.seqlen_kv
         return (
             balance_causal(self)
             and not moving_diagonal
             and not self.ragged
             and not self.varlen
-            and not self.paged
         )
 
     @property
@@ -354,7 +426,8 @@ class AttentionDenseSpec:
         nqb = (self.seqlen_q + self.block_m - 1) // self.block_m
         hq = self.num_query_heads
         if (
-            hq == self.num_kv_heads
+            not self.paged  # not measured with paged K/V
+            and hq == self.num_kv_heads
             and hq % self.chiplet_num_xcds == 0
             and nqb >= 16
             and self.batch * hq * nqb >= 8192
@@ -393,6 +466,45 @@ class AttentionDenseSpec:
         """
         return ()
 
+    @property
+    def runtime_shape(self) -> bool:
+        """Whether the body reads the problem shape only from its kernel params.
+        False here, matching the base contract that the whole shape is baked; each
+        arch spec that owns a runtime-shape body overrides it."""
+        return False
+
+    @property
+    def fastdiv_divisors(self) -> tuple[str, ...]:
+        """The runtime divisors the persistent work decode divides by on every
+        grid-stride iteration, in kernarg order. Empty off the runtime-shape
+        persistent grid (the non-persistent grid divides once per CTA).
+
+        Each one gets a host-computed magic multiplier and shift
+        (:func:`~kernels.common.attention_dense_decode.fastdiv_kernargs`), so the
+        in-loop divide stays a mul-hi, an add and a shift instead of the backend's
+        software integer division. Each decode class declares its own
+        (``PersistDecode.fastdiv_divisors``); a decode without the kv head as a digit
+        lists ``gqa`` for ``hkv = hq / gqa``.
+
+        A function of the resolved decode order only, never of the shape, so it is
+        fixed by the cache key: the key carries the resolved order on the persistent
+        grid (``attention_dense_cache_key``)."""
+        if not (self.persistent and self.runtime_shape):
+            return ()
+        return PERSIST_DECODES[self.resolved_persist_decode].fastdiv_divisors
+
+    @property
+    def runtime_kernarg_fields(self) -> tuple[str, ...]:
+        """The full runtime-kernarg ABI after ``scale``: :attr:`runtime_param_fields`,
+        then a ``<divisor>_magic`` / ``<divisor>_shift`` i32 pair per
+        :attr:`fastdiv_divisors` entry. The body's param declarations, the arch's
+        ``attention_dense_signature`` and ``attention_dense_runtime_args`` all read
+        this one tuple. The fast-division pairs are derived values, not spec fields,
+        so they play no part in the cache key."""
+        return self.runtime_param_fields + tuple(
+            f"{d}_{part}" for d in self.fastdiv_divisors for part in ("magic", "shift")
+        )
+
     def _layout_name_parts(self) -> tuple[str, ...]:
         return ()
 
@@ -410,6 +522,15 @@ class AttentionDenseSpec:
     def _algorithm_name_parts(self) -> tuple[str, ...]:
         return ("lazyrs",) if self.lazy_rescale else ()
 
+    def _kv_storage_name_parts(self) -> tuple[str, ...]:
+        """Name tokens for a narrow KV storage format, empty on the shared spec.
+
+        KV at the compute dtype needs no token. The arch whose loader decodes a
+        narrower format overrides this, so the shared spec never reads a field
+        it does not declare and its C++ mirror stays in step with it.
+        """
+        return ()
+
     def _persist_decode_name_part(self) -> str:
         return PERSIST_DECODES[self.resolved_persist_decode].tag
 
@@ -421,6 +542,9 @@ class AttentionDenseSpec:
             f"bn{self.block_n}",
             self.dtype,
         ]
+        # Kept in the shared name, at this position, so an fp8 kernel can never
+        # share a symbol with its bf16 twin. The arch spec supplies the token.
+        parts.extend(self._kv_storage_name_parts())
         if self.block_m != DEFAULT_DENSE_TILE_GEOMETRY["block_m"]:
             parts.append(f"bm{self.block_m}")
         if 128 // self.head_size > 1:
@@ -456,6 +580,237 @@ class AttentionDenseSpec:
         if self.chiplet_num_xcds != 8:
             parts.append(f"xcd{self.chiplet_num_xcds}")
         return kernel_name_join(*parts)
+
+
+#: The one element type an fp8 KV loader decodes. The K/V pointers are declared
+#: OCP fp8e4m3, so a bf16 or FNUZ (``fp8e4m3fnuz``) array is read as OCP and
+#: silently produces wrong output.
+OCP_FP8_KV_DTYPE = "fp8e4m3"
+
+
+def require_ocp_fp8_kv(named_arrays) -> None:
+    """Raise unless every ``(name, array)`` is OCP fp8 K/V.
+
+    The single home of the fp8 K/V dtype rule. It lives beside
+    :attr:`AttentionDenseSpec.kv_elem_bytes`, which is what makes the rule
+    load-bearing, so the dispatch binding and the runner enforce one wording
+    instead of two. ``kernels`` may not import ``dispatch``, so a checker that
+    both layers share has to live here. Each array is anything
+    :func:`rocke.runtime.device_array.array_info` describes.
+    """
+    from rocke.runtime.device_array import array_info
+
+    for name, array in named_arrays:
+        dtype = array_info(array).dtype
+        if dtype != OCP_FP8_KV_DTYPE:
+            raise ValueError(
+                f"fp8 dense expects OCP fp8 {name} ({OCP_FP8_KV_DTYPE}), got "
+                f"{dtype!r}; a bf16 or FNUZ array is read as OCP fp8 and "
+                "silently produces wrong output"
+            )
+
+
+def validate_dense_sinks(spec, q, sinks) -> None:
+    """Raise unless ``sinks`` matches ``spec.use_sinks``.
+
+    With sinks on, ``sinks`` is the per-query-head sink logit: a contiguous
+    ``[num_query_heads]`` GPU array in q's dtype. Without, it must be ``None``.
+    The single home of the rule both dense runners enforce. ``q`` and ``sinks``
+    are anything :func:`rocke.runtime.device_array.array_info` describes.
+    """
+    if not spec.use_sinks:
+        if sinks is not None:
+            raise ValueError("sinks provided but spec.use_sinks is False")
+        return
+    if sinks is None:
+        raise ValueError("spec.use_sinks=True requires sinks that are not None")
+    from rocke.runtime.device_array import array_info
+
+    info = array_info(sinks)
+    if info.shape != (spec.num_query_heads,):
+        raise ValueError(
+            f"sinks must have shape ({spec.num_query_heads},), got {info.shape}"
+        )
+    q_dtype = array_info(q).dtype
+    if info.dtype != q_dtype:
+        raise ValueError(f"sinks dtype {info.dtype} must match q dtype {q_dtype}")
+    if not info.is_contiguous():
+        raise ValueError("sinks must be contiguous")
+    if info.device is None:
+        raise ValueError("sinks must be a GPU array")
+
+
+def validate_dense_launch(
+    spec: AttentionDenseSpec,
+    *,
+    q: object,
+    k: object,
+    v: object,
+    out: object,
+    lse: object = None,
+    cu_seqlens_q: object = None,
+    cu_seqlens_kv: object = None,
+    block_tables: object = None,
+    kv_lens: object = None,
+    sinks: object = None,
+    validate_paged: bool = True,
+    validate_varlen: bool = True,
+) -> None:
+    """Every host check of a dense launch's inputs, in the order both dense
+    runners need: the paged metadata and caches
+    (:func:`kernels.common._attention_dense_paged.validate_paged_launch`), the
+    sinks (:func:`validate_dense_sinks`), the LSE buffer
+    (:func:`kernels.common._lse_store.validate_dense_lse`, whose presence checks
+    must fail before any input is touched), the q/k/v/out shapes
+    (:func:`validate_dense_tensor_shapes`), and a packed launch's offsets
+    against those shapes
+    (:func:`kernels.common._attention_dense_varlen.validate_varlen_offsets`).
+
+    ``validate_paged=False`` skips the synchronized checks of the block-table
+    contents; ``validate_varlen=False`` skips the offsets of a launch without
+    LSE (with LSE they always run). The arrays are anything
+    :func:`rocke.runtime.device_array.array_info` describes, or a raw device
+    address where the checks allow one.
+    """
+    validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
+    validate_dense_sinks(spec, q, sinks)
+    validate_dense_lse(
+        spec,
+        q,
+        k,
+        v,
+        out,
+        lse,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_kv=cu_seqlens_kv,
+        block_tables=block_tables,
+        kv_lens=kv_lens,
+        sinks=sinks,
+    )
+    validate_dense_tensor_shapes(spec, q=q, k=k, v=v, out=out)
+    if spec.varlen and (spec.emit_lse or validate_varlen):
+        validate_varlen_offsets(
+            spec,
+            cu_seqlens_q,
+            cu_seqlens_kv,
+            q_tokens=int(q.shape[0]),
+            kv_tokens=int(k.shape[0]),
+        )
+
+
+def validate_dense_tensor_shapes(
+    spec: AttentionDenseSpec, *, q: object, k: object, v: object, out: object
+) -> None:
+    """Hold q/k/v/out to the shapes the spec sizes the kernel for.
+
+    The spec's batch, sequence lengths and head counts reach the kernel as
+    strides, the GQA divide and the buffer-resource extents (runtime kernargs on
+    the runtime-shape grid, baked constants elsewhere), and nothing on the
+    device checks them against the allocation, so a tensor of another shape or
+    a strided view is read out of range or mis-strided with no error. The rule
+    both dense runners enforce (through :func:`validate_dense_launch`):
+
+    * dense (also ragged, whose spec carries the true lengths): q/out
+      ``[batch, seqlen_q, Hq, D]`` and k/v ``[batch, seqlen_kv, Hkv, D]``;
+    * packed varlen: ``[tokens, heads, D]``, q and out with one token count, k
+      and v with another (the offsets are checked against those counts);
+    * paged: q/out as dense; the K/V caches are
+      :func:`kernels.common._attention_dense_paged.validate_paged_launch`'s.
+
+    A described array (:func:`rocke.runtime.device_array.array_info`) must also
+    be contiguous. A raw device address (an int, as the SDPA replay passes)
+    carries no shape, so a dense launch skips it; a packed launch needs every
+    tensor described.
+    """
+    tensors = {"q": q, "out": out}
+    if not spec.paged:
+        tensors.update(k=k, v=v)
+    token_counts = {}
+    for name, tensor in tensors.items():
+        shape = _launch_shape(spec, name, tensor)
+        if shape is None:
+            continue
+        expected = _expected_dense_dims(spec, name)
+        if len(shape) != len(expected) or any(
+            want is not None and got != want for got, (_, want) in zip(shape, expected)
+        ):
+            layout = ", ".join(
+                dim if want is None else f"{dim}={want}" for dim, want in expected
+            )
+            raise ValueError(
+                f"attention_dense launch failed - {name}.shape={shape}, "
+                f"expected [{layout}]"
+            )
+        token_counts[name] = shape[0]
+    if spec.varlen:
+        for first, second in (("q", "out"), ("k", "v")):
+            if token_counts[second] != token_counts[first]:
+                raise ValueError(
+                    f"attention_dense launch failed - {second}.shape[0]="
+                    f"{token_counts[second]}, expected {first}'s token count "
+                    f"{token_counts[first]}"
+                )
+
+
+def _expected_dense_dims(
+    spec: AttentionDenseSpec, name: str
+) -> tuple[tuple[str, int | None], ...]:
+    """``(dim, size)`` of tensor ``name`` for :func:`validate_dense_tensor_shapes`;
+    a packed launch's token count is ``None`` (the offsets fix it)."""
+    query_side = name in ("q", "out")
+    if spec.varlen:
+        rows = (("tokens", None),)
+    elif query_side:
+        rows = (("batch", spec.batch), ("seqlen_q", spec.seqlen_q))
+    else:
+        rows = (("batch", spec.batch), ("seqlen_kv", spec.seqlen_kv))
+    heads = (
+        ("num_query_heads", spec.num_query_heads)
+        if query_side
+        else ("num_kv_heads", spec.num_kv_heads)
+    )
+    return (*rows, heads, ("head_size", spec.head_size))
+
+
+def _launch_shape(
+    spec: AttentionDenseSpec, name: str, tensor: object
+) -> tuple[int, ...] | None:
+    """The shape of a launch tensor, or ``None`` for a raw device address on a
+    dense launch. A described array must be contiguous: the kernel strides its
+    rows by ``heads * head_size``. A packed launch reads its tensors' token
+    counts, so each of its tensors must be described."""
+    from rocke.runtime.device_array import array_info
+
+    try:
+        info = array_info(tensor)
+    except TypeError:
+        if spec.varlen:
+            raise
+        shape = getattr(tensor, "shape", None)
+        return None if shape is None else tuple(shape)
+    if not info.is_contiguous():
+        raise ValueError(
+            f"attention_dense launch failed - {name}.strides={info.strides}, "
+            f"expected a contiguous array of shape {info.shape}"
+        )
+    return tuple(info.shape)
+
+
+def require_fp8_kv_scale(name: str, value, label: str) -> float:
+    """Return one per-tensor fp8 dequant scale as a float, or raise.
+
+    The companion of :func:`require_ocp_fp8_kv`, and the single home of the
+    missing-scale rule. Both the dispatch binding and the runner enforce it, so
+    it lives here for the same reason the dtype rule does: ``kernels`` may not
+    import ``dispatch``. Defaulting a missing scale to 1.0 would silently
+    dequantize at unit scale and produce wrong output, so it is refused.
+    """
+    if value is None:
+        raise ValueError(
+            f"{label} requires {name!r} (per-tensor dequant scale); pass "
+            f"{name}=1.0 explicitly for unit-scale KV"
+        )
+    return float(value)
 
 
 def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
@@ -533,6 +888,14 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
        emitted through ``const_i32`` (no range check) and the voffset feeding it is
        signed i32 arithmetic, so the signed bound is the binding one on both paths.
 
+       The UNIT differs per operand and is not cosmetic. K/V always go through a
+       buffer resource, so they are bounded in bytes. Q is bounded in bytes only
+       when ``ragged`` (the buffer-resource path, whose voffset is ``addr * 2``)
+       and in elements otherwise (``global_load_vN`` takes an element index). O is
+       element-addressed in every mode, despite ``_emit_o_store`` naming its
+       address argument ``q_row_byte``. Bounding ragged Q in elements lets a spec
+       between 2**30 and 2**31 elements through to a byte offset that overflows.
+
     Order matters between 2 and 4: a negative extent makes the products in 4
     vacuously true, so the sign check has to run first.
 
@@ -568,14 +931,30 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
             f"n_per = {spec.block_m} // block_n floors and drops keys"
         )
 
-    kv_bytes = spec.batch * spec.seqlen_kv * spec.num_kv_heads * spec.head_size * 2
+    kv_bytes = (
+        spec.batch
+        * spec.seqlen_kv
+        * spec.num_kv_heads
+        * spec.head_size
+        * spec.kv_elem_bytes
+    )
     if kv_bytes >= INT32_LIMIT:
         return False, (
             f"K/V extent is {kv_bytes} B, at or past the 32-bit buffer-resource "
             f"limit ({INT32_LIMIT} B)"
         )
     qo_elems = spec.batch * spec.seqlen_q * spec.num_query_heads * spec.head_size
-    if qo_elems >= INT32_LIMIT:
+    if spec.ragged:
+        # A ragged Q goes through a buffer resource whose num_records AND voffset
+        # are both i32 BYTES, so the ceiling is half the element count the
+        # element-offset paths get. O stays element-addressed even here.
+        qo_bytes = qo_elems * 2
+        if qo_bytes >= INT32_LIMIT:
+            return False, (
+                f"Q/O extent is {qo_bytes} B, at or past the 32-bit "
+                f"buffer-resource limit ({INT32_LIMIT} B)"
+            )
+    elif qo_elems >= INT32_LIMIT:
         return False, (
             f"Q/O extent is {qo_elems} elements, at or past the 32-bit addressing "
             f"limit ({INT32_LIMIT})"
@@ -586,8 +965,15 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
 __all__ = [
     "AttentionDenseSpec",
     "DEFAULT_DENSE_TILE_GEOMETRY",
+    "DENSE_MAX_SCALE",
+    "DENSE_MIN_SCALE",
     "DENSE_TILE_GEOMETRIES",
     "INT32_LIMIT",
     "attention_dense_cache_key",
+    "check_dense_scale",
     "check_dense_spec_preflight",
+    "partial_tile_reason",
+    "validate_dense_launch",
+    "validate_dense_sinks",
+    "validate_dense_tensor_shapes",
 ]

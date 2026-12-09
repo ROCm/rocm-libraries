@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <iostream>
+#include <numeric>
 #include <stdint.h>
 #include <type_traits>
 #include <utility>
@@ -87,15 +88,15 @@ template<class KeyType,
          bool UseIndirectIterator = false,
          class Config             = ::rocprim::default_config,
          bool DisableWithValgrind = true>
-struct DeviceSortDisableWithValgrindParams : DeviceSortParams<KeyType,
-                                                              ValueType,
-                                                              CompareFunction,
-                                                              UseGraphs,
-                                                              UseIndirectIterator,
-                                                              Config,
-                                                              DisableWithValgrind>
-{
-};
+struct DeviceSortDisableWithValgrindParams
+    : DeviceSortParams<KeyType,
+                       ValueType,
+                       CompareFunction,
+                       UseGraphs,
+                       UseIndirectIterator,
+                       Config,
+                       DisableWithValgrind>
+{};
 
 // ---------------------------------------------------------
 // Test for reduce ops taking single input value
@@ -172,7 +173,8 @@ struct RocprimDeviceSortTestsNameGenerator
     template<class Config>
     static std::string config_tag()
     {
-        if constexpr(std::is_same_v<Config, ::rocprim::default_config>) return "";
+        if constexpr(std::is_same_v<Config, ::rocprim::default_config>)
+            return "";
         else if constexpr(std::is_same_v<Config,
                                          ::rocprim::merge_sort_config<128, 64, 2, 128, 64, 2>>)
             return "_CfgMs128";
@@ -186,8 +188,10 @@ struct RocprimDeviceSortTestsNameGenerator
     {
         std::string n = type_tag_or_custom<typename Params::key_type>() + "_"
                         + type_tag_or_custom<typename Params::value_type>();
-        if constexpr(Params::use_graphs) n += "_Graphs";
-        if constexpr(Params::use_indirect_iterator) n += "_Indirect";
+        if constexpr(Params::use_graphs)
+            n += "_Graphs";
+        if constexpr(Params::use_indirect_iterator)
+            n += "_Indirect";
         n += config_tag<typename Params::config>();
         return n;
     }
@@ -209,7 +213,7 @@ template<bool CompileTimeDisableWithValgrind = false>
 inline bool should_skip([[maybe_unused]] const bool rt_disable_with_valgrind = false)
 {
 #if HAS_VALGRIND_H
-    if (RUNNING_ON_VALGRIND && (CompileTimeDisableWithValgrind || rt_disable_with_valgrind))
+    if(RUNNING_ON_VALGRIND && (CompileTimeDisableWithValgrind || rt_disable_with_valgrind))
         return true;
 #endif
     return false;
@@ -217,7 +221,7 @@ inline bool should_skip([[maybe_unused]] const bool rt_disable_with_valgrind = f
 
 TYPED_TEST(RocprimDeviceSortTests, SortKey)
 {
-    if (should_skip<TestFixture::disable_with_valgrind>())
+    if(should_skip<TestFixture::disable_with_valgrind>())
         GTEST_SKIP() << "Skipping large test under Valgrind";
 
     int device_id = test_common_utils::obtain_device_from_ctest();
@@ -240,7 +244,8 @@ TYPED_TEST(RocprimDeviceSortTests, SortKey)
 
     for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
     {
-        unsigned int seed_value = seed_index < random_seeds_count  ? rand() : seeds[seed_index - random_seeds_count];
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
@@ -356,7 +361,7 @@ TYPED_TEST(RocprimDeviceSortTests, SortKey)
 // This test also ensures that merge_sort is stable
 TYPED_TEST(RocprimDeviceSortTests, SortKeyValue)
 {
-    if (should_skip<TestFixture::disable_with_valgrind>())
+    if(should_skip<TestFixture::disable_with_valgrind>())
         GTEST_SKIP() << "Skipping large test under Valgrind";
 
     int device_id = test_common_utils::obtain_device_from_ctest();
@@ -374,10 +379,10 @@ TYPED_TEST(RocprimDeviceSortTests, SortKeyValue)
     rocprim::detail::target_arch arch;
     HIP_CHECK(rocprim::detail::host_target_arch(stream, arch));
 
-    // This test currently fails on gfx950 with key types of custom_type when BUILD_CODE_COVERAGE=ON.
+    // This test currently fails on gfx950 with key types of custom_type when ROCPRIM_ENABLE_COVERAGE=ON.
     // Temporarily skip these cases while we investigate.
-#if defined(CODE_COVERAGE)
-    if (common::is_custom_type<key_type>::value && arch == rocprim::detail::target_arch::gfx950)
+#if defined(ROCPRIM_ENABLE_COVERAGE)
+    if(common::is_custom_type<key_type>::value && arch == rocprim::detail::target_arch::gfx950)
     {
         std::cout << "Temporarily skipping custom_type test on gfx950." << std::endl;
         GTEST_SKIP();
@@ -394,7 +399,8 @@ TYPED_TEST(RocprimDeviceSortTests, SortKeyValue)
 
     for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
     {
-        unsigned int seed_value = seed_index < random_seeds_count  ? rand() : seeds[seed_index - random_seeds_count];
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
@@ -461,7 +467,7 @@ TYPED_TEST(RocprimDeviceSortTests, SortKeyValue)
                              { return compare_op(a.first, b.first); });
 
             // These buffers are not needed anymore and can be freed
-            keys_input = std::vector<key_type>();
+            keys_input   = std::vector<key_type>();
             values_input = std::vector<value_type>();
 
             auto input_keys_it
@@ -537,7 +543,7 @@ TYPED_TEST(RocprimDeviceSortTests, SortKeyValue)
             std::vector<value_type> expected_value(expected.size());
             for(size_t i = 0; i < expected.size(); i++)
             {
-                expected_key[i] = expected[i].first;
+                expected_key[i]   = expected[i].first;
                 expected_value[i] = expected[i].second;
             }
             // This buffer is not needed anymore and can be freed
@@ -546,7 +552,7 @@ TYPED_TEST(RocprimDeviceSortTests, SortKeyValue)
             {
                 // Copy output to host.  This is scoped so keys_output is freed immediately.
                 MEMCHECK_OR_BREAK_ALLOC_HOST(key_type, size)
-                const auto keys_output   = d_keys_output.load();
+                const auto keys_output = d_keys_output.load();
                 ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(keys_output, expected_key));
             }
             {
@@ -599,7 +605,7 @@ TEST(RocprimDeviceSortTests, LargeIndices)
         hipError_t malloc_status = common::hipMallocHelper(&d_output, size * sizeof(*d_output));
         if(malloc_status == hipErrorOutOfMemory)
         {
-            (void) hipGetLastError(); // reset internally recorded HIP error
+            (void)hipGetLastError(); // reset internally recorded HIP error
             std::cout << "Out of memory. Skipping size = " << size << std::endl;
             break;
         }
@@ -629,7 +635,7 @@ TEST(RocprimDeviceSortTests, LargeIndices)
         malloc_status = common::hipMallocHelper(&d_temp_storage, temp_storage_size_bytes);
         if(malloc_status == hipErrorOutOfMemory)
         {
-            (void) hipGetLastError(); // reset internally recorded HIP error
+            (void)hipGetLastError(); // reset internally recorded HIP error
             std::cout << "Out of memory. Skipping size = " << size << std::endl;
             HIP_CHECK(hipFree(d_output));
             break;
@@ -677,4 +683,223 @@ TEST(RocprimDeviceSortTests, LargeIndices)
         HIP_CHECK(hipFree(d_output));
         HIP_CHECK(hipFree(d_temp_storage));
     }
+}
+
+// Key type that is copyable and ordered, but not default constructible.
+struct non_default_constructible_key
+{
+    int value;
+
+    ROCPRIM_HOST_DEVICE
+    explicit non_default_constructible_key(int v)
+        : value(v)
+    { }
+
+    ROCPRIM_HOST_DEVICE
+    bool operator<(const non_default_constructible_key& other) const
+    {
+        return value < other.value;
+    }
+};
+static_assert(!std::is_default_constructible<non_default_constructible_key>::value,
+              "non_default_constructible_key must not be default constructible");
+static_assert(std::is_trivially_copyable<non_default_constructible_key>::value,
+              "non_default_constructible_key must be trivially copyable");
+
+template<class Config>
+void test_sort_non_default_constructible()
+{
+    using key_type = non_default_constructible_key;
+
+    hipStream_t stream            = 0; // default
+    const bool  debug_synchronous = false;
+
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            test_utils::MemCheck memcheck;
+
+            // Generate data. Keys are drawn from a small range, so there are many equal keys and
+            // the values (original positions) also verify that the sort is stable.
+            MEMCHECK_OR_BREAK_ALLOC_HOST(int, size)
+            const std::vector<int> raw_keys
+                = test_utils::get_random_data_wrapped<int>(size, -100, 100, seed_value);
+
+            MEMCHECK_OR_BREAK_ALLOC_HOST(key_type, size)
+            std::vector<key_type> keys_input;
+            keys_input.reserve(size);
+            MEMCHECK_OR_BREAK_ALLOC_HOST(key_type, size)
+            std::vector<key_type> values_input;
+            values_input.reserve(size);
+            for(size_t i = 0; i < size; i++)
+            {
+                keys_input.emplace_back(raw_keys[i]);
+                values_input.emplace_back(static_cast<int>(i));
+            }
+
+            // Calculate expected results on host
+            MEMCHECK_OR_BREAK_ALLOC_HOST(size_t, size)
+            std::vector<size_t> expected_order(size);
+            std::iota(expected_order.begin(), expected_order.end(), size_t{0});
+            std::stable_sort(expected_order.begin(),
+                             expected_order.end(),
+                             [&](size_t a, size_t b) { return keys_input[a] < keys_input[b]; });
+            MEMCHECK_OR_BREAK_ALLOC_HOST(int, size)
+            std::vector<int> expected_keys(size);
+            MEMCHECK_OR_BREAK_ALLOC_HOST(int, size)
+            std::vector<int> expected_values(size);
+            for(size_t i = 0; i < size; i++)
+            {
+                expected_keys[i]   = keys_input[expected_order[i]].value;
+                expected_values[i] = static_cast<int>(expected_order[i]);
+            }
+
+            common::device_ptr<key_type> d_keys_input;
+            common::device_ptr<key_type> d_keys_output;
+            common::device_ptr<key_type> d_values_input;
+            common::device_ptr<key_type> d_values_output;
+            MEMCHECK_OR_BREAK_ALLOC_DEVICE(key_type, size)
+            MEMCHECK_OR_BREAK_ALLOC_DEVICE(key_type, size)
+            MEMCHECK_OR_BREAK_ALLOC_DEVICE(key_type, size)
+            MEMCHECK_OR_BREAK_ALLOC_DEVICE(key_type, size)
+            if(!d_keys_input.resize_with_memory_check(size)
+               || !d_keys_output.resize_with_memory_check(size)
+               || !d_values_input.resize_with_memory_check(size)
+               || !d_values_output.resize_with_memory_check(size))
+            {
+                std::cout << "Out of memory. Skipping test for size = " << size << std::endl;
+                break;
+            }
+            d_keys_input.store(keys_input);
+            d_values_input.store(values_input);
+
+            rocprim::less<key_type> compare_op;
+
+            // device_ptr::load() requires a default constructible type, so copy the results
+            // into a vector that already holds size (valid) elements instead.
+            const auto copy_to_host
+                = [](const common::device_ptr<key_type>& d_data, std::vector<key_type> output)
+            {
+                HIP_CHECK(hipMemcpy(output.data(),
+                                    d_data.get(),
+                                    output.size() * sizeof(key_type),
+                                    hipMemcpyDeviceToHost));
+                std::vector<int> result(output.size());
+                for(size_t i = 0; i < output.size(); i++)
+                {
+                    result[i] = output[i].value;
+                }
+                return result;
+            };
+
+            for(const bool with_values : {false, true})
+            {
+                SCOPED_TRACE(testing::Message() << "with values = " << with_values);
+
+                // Get size of d_temp_storage
+                size_t temp_storage_size_bytes;
+                if(with_values)
+                {
+                    HIP_CHECK(rocprim::merge_sort<Config>(nullptr,
+                                                          temp_storage_size_bytes,
+                                                          d_keys_input.get(),
+                                                          d_keys_output.get(),
+                                                          d_values_input.get(),
+                                                          d_values_output.get(),
+                                                          size,
+                                                          compare_op,
+                                                          stream,
+                                                          debug_synchronous));
+                }
+                else
+                {
+                    HIP_CHECK(rocprim::merge_sort<Config>(nullptr,
+                                                          temp_storage_size_bytes,
+                                                          d_keys_input.get(),
+                                                          d_keys_output.get(),
+                                                          size,
+                                                          compare_op,
+                                                          stream,
+                                                          debug_synchronous));
+                }
+
+                // temp_storage_size_bytes must be >0
+                ASSERT_GT(temp_storage_size_bytes, 0);
+
+                // allocate temporary storage
+                common::device_ptr<void> d_temp_storage;
+                MEMCHECK_OR_BREAK_ALLOC_DEVICE_BYTES(temp_storage_size_bytes)
+                if(!d_temp_storage.resize_with_memory_check(temp_storage_size_bytes))
+                {
+                    std::cout << "Out of memory. Skipping test for size = " << size << std::endl;
+                    break;
+                }
+
+                // Run
+                if(with_values)
+                {
+                    HIP_CHECK(rocprim::merge_sort<Config>(d_temp_storage.get(),
+                                                          temp_storage_size_bytes,
+                                                          d_keys_input.get(),
+                                                          d_keys_output.get(),
+                                                          d_values_input.get(),
+                                                          d_values_output.get(),
+                                                          size,
+                                                          compare_op,
+                                                          stream,
+                                                          debug_synchronous));
+                }
+                else
+                {
+                    HIP_CHECK(rocprim::merge_sort<Config>(d_temp_storage.get(),
+                                                          temp_storage_size_bytes,
+                                                          d_keys_input.get(),
+                                                          d_keys_output.get(),
+                                                          size,
+                                                          compare_op,
+                                                          stream,
+                                                          debug_synchronous));
+                }
+                HIP_CHECK(hipGetLastError());
+                HIP_CHECK(hipDeviceSynchronize());
+
+                // Check if output values are as expected
+                ASSERT_NO_FATAL_FAILURE(
+                    test_utils::assert_eq(copy_to_host(d_keys_output, keys_input), expected_keys));
+                if(with_values)
+                {
+                    ASSERT_NO_FATAL_FAILURE(
+                        test_utils::assert_eq(copy_to_host(d_values_output, values_input),
+                                              expected_values));
+                }
+            }
+        }
+    }
+}
+
+TEST(RocprimDeviceSortTests, SortNonDefaultConstructible)
+{
+    const int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    test_sort_non_default_constructible<rocprim::default_config>();
+}
+
+TEST(RocprimDeviceSortTests, SortNonDefaultConstructibleMergepath)
+{
+    const int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    // Use a small MinInputSizeMergepath so that the mergepath block merge is also used for the
+    // smaller input sizes.
+    test_sort_non_default_constructible<rocprim::merge_sort_config<128, 64, 2, 128, 64, 2, 2048>>();
 }

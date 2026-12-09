@@ -19,12 +19,19 @@ from rocke.core.arch.mfma_scale import matrix_layout
 from rocke.core.ir import IRBuilder
 from rocke.core.ir_serialize import serialize
 from rocke.core.lower_hip import lower_kernel_to_hip
-from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.core.lower_llvm import LLVM_FLAVORS, _lower_kernel_to_llvm_python
 from rocke.core.verify import verify
 from rocke.instances.gfx950.block_scaled_gemm import (
     BlockScaledGemmSpec,
     build_block_scaled_gemm,
     is_valid_spec,
+)
+from rocke.tests.arch_marks import arch_specific
+from rocke.tests.engines import native_engine_or_skip
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+from rocke.tests.subprocess_launcher import (
+    rocke_python_command,
+    rocke_subprocess_env,
 )
 
 FORMATS = ("fp8", "bf8", "fp6", "bf6", "fp4")
@@ -47,6 +54,10 @@ class Arithmetic:
         return a + b
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="scaled MFMA exists on gfx950 only; gfx942 refuses it and test_wrong_target_rejection checks the refusal",
+)
 @pytest.mark.parametrize("a,b", list(product(FORMATS, repeat=2)))
 def test_catalog_and_logical_layouts(a, b):
     atom = ArchTarget.from_gfx("gfx950").mma.op_for_shape(
@@ -86,8 +97,12 @@ def test_catalog_and_logical_layouts(a, b):
         assert ArchTarget.from_gfx(target).mma.by_op_id(atom.op_id) is None
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="scaled MFMA exists on gfx950 only; gfx942 refuses it and test_wrong_target_rejection checks the refusal",
+)
 @pytest.mark.parametrize("idx", range(50))
-@pytest.mark.parametrize("flavor", ["llvm20", "llvm22", "llvm23"])
+@pytest.mark.parametrize("flavor", LLVM_FLAVORS)
 def test_complete_kernel_golden_and_native_identity(idx, flavor, monkeypatch):
 
     spec = BlockScaledGemmSpec(
@@ -115,7 +130,7 @@ def test_complete_kernel_golden_and_native_identity(idx, flavor, monkeypatch):
             Path(__file__).with_name("gfx950_scaled_mfma_llvm23.json").read_text()
         )
         assert hashlib.sha256(llvm.encode()).hexdigest() == golden[str(idx)]
-    engine = pytest.importorskip("rocke_engine")
+    engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
     assert engine.gfx950_block_scaled_gemm_serialize_ir(
         asdict(spec), "gfx950"
     ) == serialize(kernel)
@@ -128,17 +143,27 @@ def test_complete_kernel_golden_and_native_identity(idx, flavor, monkeypatch):
 @pytest.mark.parametrize("arch", ["gfx942", "gfx1201", "gfx1250"])
 def test_wrong_target_rejection(arch):
     k = build_block_scaled_gemm(BlockScaledGemmSpec("reject", 32, 32, 64))
-    with pytest.raises(NotImplementedError, match="requires gfx950"):
+    refusal = (
+        rf"tile\.mfma_gfx950_f32_32x32x64_\w+ is not available on {arch}: "
+        "its MMA catalog does not list it"
+    )
+    with pytest.raises(NotImplementedError, match=f"^{refusal}$"):
         _lower_kernel_to_llvm_python(k, arch=arch, llvm_flavor="llvm23")
-    with pytest.raises(NotImplementedError, match="requires gfx950"):
+    with pytest.raises(NotImplementedError, match=f"^{refusal}$"):
         lower_kernel_to_hip(k, arch=arch)
-    engine = pytest.importorskip("rocke_engine")
-    with pytest.raises(RuntimeError, match="requires gfx950"):
+    engine = native_engine_or_skip()
+    with pytest.raises(RuntimeError, match=f": {refusal}$"):
         engine.lower_serialized_ir(serialize(k), arch, "llvm23")
+    with pytest.raises(RuntimeError, match=f": {refusal}$"):
+        engine.lower_serialized_ir_to_hip(serialize(k), arch)
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="scaled MFMA exists on gfx950 only; gfx942 refuses it and test_wrong_target_rejection checks the refusal",
+)
 def test_native_lowering_preserves_diagnostic(tmp_path):
-    pytest.importorskip("rocke_engine")
+    import_or_skip_until("rocke_engine", BUILD_VARIANT)
     compiler = shutil.which("cc")
     if sys.platform != "linux" or not compiler:
         pytest.skip("ELF loader fixture requires Linux and a C compiler")
@@ -158,14 +183,13 @@ def test_native_lowering_preserves_diagnostic(tmp_path):
     # A loadable, unqueryable fixture prevents fallback to an installed COMGR.
     # A fresh process also avoids a previously cached compiler masking failure.
     child = subprocess.run(
-        [
-            sys.executable,
+        rocke_python_command(
             "-c",
             "import rocke_engine; "
             "rocke_engine.gfx950_block_scaled_gemm_lower_llvm("
             "{'name': 'diagnostic', 'M': 32, 'N': 32, 'K': 64}, 'gfx950')",
-        ],
-        env=env,
+        ),
+        env=rocke_subprocess_env(env),
         capture_output=True,
         text=True,
         timeout=30,
@@ -175,9 +199,13 @@ def test_native_lowering_preserves_diagnostic(tmp_path):
     assert "unknown error" not in child.stderr
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="scaled MFMA exists on gfx950 only; gfx942 refuses it and test_wrong_target_rejection checks the refusal",
+)
 @pytest.mark.parametrize("name_bytes", [255, 256, 512])
 def test_long_native_kernel_names(name_bytes):
-    engine = pytest.importorskip("rocke_engine")
+    engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
     empty = BlockScaledGemmSpec("", 32, 32, 64)
     spec = BlockScaledGemmSpec(
         "x" * (name_bytes - len(empty.kernel_name())), 32, 32, 64
@@ -188,12 +216,16 @@ def test_long_native_kernel_names(name_bytes):
     native_ir = engine.gfx950_block_scaled_gemm_serialize_ir(asdict(spec), "gfx950")
     assert native_ir == serialize(kernel)
     assert engine.gfx950_block_scaled_gemm_verify(asdict(spec), "gfx950") == []
-    for flavor in ("llvm20", "llvm22", "llvm23"):
+    for flavor in LLVM_FLAVORS:
         assert engine.lower_serialized_ir(native_ir, "gfx950", flavor) == (
             _lower_kernel_to_llvm_python(kernel, arch="gfx950", llvm_flavor=flavor)
         )
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="scaled MFMA exists on gfx950 only; gfx942 refuses it and test_wrong_target_rejection checks the refusal",
+)
 def test_builder_and_serialized_type_rejection():
     atom = next(
         x for x in ArchTarget.from_gfx("gfx950").mma.ops if x.family == "mfma_scaled"
@@ -212,6 +244,10 @@ def test_builder_and_serialized_type_rejection():
         _lower_kernel_to_llvm_python(k, arch="gfx950", llvm_flavor="llvm23")
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="scaled MFMA exists on gfx950 only; gfx942 refuses it and test_wrong_target_rejection checks the refusal",
+)
 @pytest.mark.parametrize(
     "M,N,K,block_k",
     [
@@ -229,6 +265,10 @@ def test_invalid_shape(M, N, K, block_k):
         build_block_scaled_gemm(s)
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="scaled MFMA exists on gfx950 only; gfx942 refuses it and test_wrong_target_rejection checks the refusal",
+)
 @pytest.mark.parametrize("mutation", ["payload", "acc", "scale", "arity", "result"])
 def test_serialized_native_contract_rejection(mutation):
     from rocke.core.ir import F32, VectorType
@@ -245,14 +285,18 @@ def test_serialized_native_contract_rejection(mutation):
     assert any("scaled MFMA" in str(d) for d in verify(k))
     with pytest.raises(ValueError, match="scaled MFMA"):
         _lower_kernel_to_llvm_python(k, arch="gfx950", llvm_flavor="llvm23")
-    engine = pytest.importorskip("rocke_engine")
+    engine = native_engine_or_skip()
     with pytest.raises(RuntimeError, match="scaled MFMA"):
         engine.lower_serialized_ir(serialize(k), "gfx950", "llvm23")
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="scaled MFMA exists on gfx950 only; gfx942 refuses it and test_wrong_target_rejection checks the refusal",
+)
 @pytest.mark.parametrize("dtype", ["unknown", "fp32", "FP6 ", " BF8", "fp4"])
 def test_native_spec_format_validation(dtype):
-    engine = pytest.importorskip("rocke_engine")
+    engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
     spec = BlockScaledGemmSpec("formats", 32, 32, 64, dtype_a=dtype)
     if dtype.strip().lower() in ("unknown", "fp32"):
         with pytest.raises(RuntimeError, match="invalid gfx950"):

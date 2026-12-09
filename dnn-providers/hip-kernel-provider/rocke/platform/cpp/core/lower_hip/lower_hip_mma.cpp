@@ -8,7 +8,8 @@
  * Each `_op_*` Python method becomes a static `rocke_h_op_*` handler with the
  * (lw, op) signature from lower_hip_internal.h. Shared helpers
  * (rocke_h_emit / rocke_h_emitf / rocke_h_name / rocke_h_type_to_hip /
- * rocke_h_hip_scalar / rocke_h_require_hip_scalar / rocke_h_require_wmma_arch /
+ * rocke_h_hip_scalar / rocke_h_require_hip_scalar / rocke_h_require_wmma_atom /
+ * rocke_h_require_wmma_arch /
  * rocke_h_require_ds_read_tr / rocke_h_lower_region / rocke_h_push_indent /
  * rocke_h_pop_indent / rocke_attr_get_* / rocke_vector_type) are DEFINED elsewhere
  * (bucket 0); only called here.
@@ -21,28 +22,29 @@
  *   - the IR side-table machinery is wired: the ds_read transpose loads
  *     (ds_read_tr16_b64/b128) resolve their LDS storage via rocke_h_smem_storage,
  *     and scf.yield walks the enclosing scf.for via h_find_enclosing_for.
- * The remaining ROCKE_ERR_NOTIMPL handlers here are NOT stubs but FAITHFUL parity
- * with Python's own NotImplementedError: tile.inline_asm and tile.ds_read_tr_b8
- * have no _op_ method in lower_hip.py (the HIP source backend deliberately does
- * not lower raw inline-asm payloads nor the 8-bit transpose read), so Python's
- * getattr-dispatch raises immediately and we reproduce that same rejection.
+ * Inline assembly follows Python's single-output HIP contract, including
+ * empty tied-VGPR value barriers. Multi-output assembly and tile.ds_read_tr_b8
+ * remain unsupported.
  * Every opcode is registered in the dispatch table; none is dropped.
  */
 #include <ctype.h>
+#include <stdio.h> /* snprintf */
+#include <stdlib.h> /* atoi     */
+#include <string.h> /* strcmp   */
 
 #include "rocke/arch_target.h"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h"
+#include "rocke/isa_backend.h"
 #include "rocke/lower_hip.h"
 #include "rocke/lower_hip_internal.h"
+#include "rocke/matrix_calls_internal.h"
+#include "rocke/mfma_internal.h"
 #include "rocke/mfma_scale_internal.h"
 #include "rocke/mma_operand_internal.h"
 #include "rocke/tf32_internal.h"
+#include "rocke/wmma_internal.h"
 #include "rocke/wmma_scale_internal.h"
-
-#include <stdio.h> /* snprintf */
-#include <stdlib.h> /* atoi     */
-#include <string.h> /* strcmp   */
 
 namespace ckc
 {
@@ -92,22 +94,359 @@ static const char* h_mma_operand(rocke_h_lowerer_t* lw,
     return reinterpreted ? reinterpreted : "";
 }
 
-/* def _op_tile_mma(self, op):
- *     op_id = op.attrs["op_id"]
- *     legacy = Op(name=f"tile.{op_id}", operands=list(op.operands),
- *                 results=list(op.results),
- *                 attrs={k: v for k, v in op.attrs.items() if k != "op_id"},
- *                 loc=op.loc)
- *     self.lower_op(legacy)
- *
- * The HIP source path has no ISA backend: the neutral tile.mma op carries the
- * concrete atom name in attrs["op_id"], which we re-form into "tile.<op_id>"
- * and re-dispatch through the regular per-op handler (the mfma_* / wmma_* family
- * + the MX/fp4/fp6 scaled shims, all defined as concrete ROCKE_OP_TILE_* handlers
- * in this and other buckets). The concrete handlers read only op.operands /
- * op.result (and the WMMA gate keys off the op_id *string* it is passed, not
- * op.attrs), so a synthetic op aliasing the same operands/results/regions and
- * reusing the original attrs map reproduces the Python emission exactly. */
+/* An MMA atom's HIP builtin: the clang name the Python handler for `op_id`
+ * calls, without the __builtin_amdgcn_ prefix. The result width is not stored
+ * here; it is the atom's dst frag_len in the arch MMA catalog. */
+typedef struct h_mma_builtin
+{
+    const char* op_id;
+    const char* builtin;
+} h_mma_builtin_t;
+
+/* MFMA atoms whose builtin takes A, B and C exactly as the IR carries them
+ * (Python _op_tile_mfma_f32_* handlers that unpack `a, b, c = op.operands`). */
+static const h_mma_builtin_t H_MFMA_OPERANDS_AS_IS[] = {
+    {"mfma_f32_4x4x4_f16", "mfma_f32_4x4x4f16"},
+    {"mfma_f32_16x16x16_f16", "mfma_f32_16x16x16f16"},
+    {"mfma_f32_16x16x32_f16", "mfma_f32_16x16x32_f16"},
+    {"mfma_f32_16x16x32_bf16", "mfma_f32_16x16x32_bf16"},
+    {"mfma_f32_32x32x8_f16", "mfma_f32_32x32x8f16"},
+    {"mfma_f32_32x32x16_f16", "mfma_f32_32x32x16_f16"},
+    {"mfma_f32_32x32x16_bf16", "mfma_f32_32x32x16_bf16"},
+};
+
+/* bf16 MFMA atoms whose `_1k` builtin takes A and B as i16x4 (Python
+ * _emit_bf16_1k_mfma): each reaches that register type through
+ * h_mma_operand. */
+static const h_mma_builtin_t H_MFMA_BF16_1K[] = {
+    {"mfma_f32_4x4x4_bf16", "mfma_f32_4x4x4bf16_1k"},
+    {"mfma_f32_16x16x16_bf16", "mfma_f32_16x16x16bf16_1k"},
+    {"mfma_f32_32x32x8_bf16", "mfma_f32_32x32x8bf16_1k"},
+};
+
+/* FP8 / BF8 MFMA atoms (Python _emit_fp8_mfma): the packed 8-byte operands are
+ * copied into `long` scalars, the type the ROCm clang builtins take. */
+static const h_mma_builtin_t H_MFMA_FP8[] = {
+    {"mfma_f32_16x16x32_fp8", "mfma_f32_16x16x32_fp8_fp8"},
+    {"mfma_f32_16x16x32_bf8", "mfma_f32_16x16x32_bf8_bf8"},
+    {"mfma_f32_32x32x16_fp8", "mfma_f32_32x32x16_fp8_fp8"},
+    {"mfma_f32_32x32x16_bf8", "mfma_f32_32x32x16_bf8_bf8"},
+};
+
+/* gfx11 / gfx12 f16 WMMA atoms whose builtin takes A, B and C as the IR
+ * carries them (Python _op_tile_wmma_f32_16x16x16_f16 and its gfx12 twin). */
+static const h_mma_builtin_t H_WMMA_OPERANDS_AS_IS[] = {
+    {"wmma_f32_16x16x16_f16", "wmma_f32_16x16x16_f16_w32"},
+    {"wmma_gfx12_f32_16x16x16_f16", "wmma_f32_16x16x16_f16_w32_gfx12"},
+};
+
+/* gfx1250 K=32 WMMA atoms: the 8-operand builtin form
+ * (negA, A, negB, B, fmt, C, reuseA, reuseB). */
+static const h_mma_builtin_t H_WMMA_GFX1250_K32[] = {
+    {"wmma_gfx1250_f32_16x16x32_f16", "wmma_f32_16x16x32_f16"},
+    {"wmma_gfx1250_f32_16x16x32_bf16", "wmma_f32_16x16x32_bf16"},
+};
+
+/* gfx1250 K=64 FP8 / BF8 and K=128 FP8 WMMA atoms (Python
+ * _emit_wmma_gfx1250_fp8). */
+static const h_mma_builtin_t H_WMMA_GFX1250_FP8[] = {
+    {"wmma_gfx1250_f32_16x16x64_fp8_fp8", "wmma_f32_16x16x64_fp8_fp8"},
+    {"wmma_gfx1250_f32_16x16x64_fp8_bf8", "wmma_f32_16x16x64_fp8_bf8"},
+    {"wmma_gfx1250_f32_16x16x64_bf8_fp8", "wmma_f32_16x16x64_bf8_fp8"},
+    {"wmma_gfx1250_f32_16x16x64_bf8_bf8", "wmma_f32_16x16x64_bf8_bf8"},
+    {"wmma_gfx1250_f32_16x16x128_fp8_fp8", "wmma_f32_16x16x128_fp8_fp8"},
+};
+
+/* gfx11 integer WMMA atoms (Python _GFX11_INTEGER_WMMA), under every op_id of
+ * their catalog rows: one per operand signedness, all lowered through the same
+ * builtin. */
+static const h_mma_builtin_t H_WMMA_INTEGER[] = {
+    ROCKE_INTEGER_MMA_ROWS("wmma_i32_16x16x16_iu8", 8, "wmma_i32_16x16x16_iu8_w32"),
+    ROCKE_INTEGER_MMA_ROWS("wmma_i32_16x16x16_iu4", 4, "wmma_i32_16x16x16_iu4_w32"),
+};
+
+template <typename Row, size_t N>
+static const Row* h_find_mma_builtin(const Row (&table)[N], const char* op_id)
+{
+    for(const Row& row : table)
+    {
+        if(strcmp(row.op_id, op_id) == 0)
+        {
+            return &row;
+        }
+    }
+    return NULL;
+}
+
+/* Python validate_mfma for the fixed-signature MFMA `op_id`
+ * (rocke_fixed_mfma_operand_error), failing `lw` with its text. */
+static rocke_status_t
+    h_validate_mfma(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* op_id)
+{
+    char message[160];
+    const char* error = rocke_fixed_mfma_operand_error(op, op_id, message, sizeof(message));
+    return error ? rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", error) : ROCKE_OK;
+}
+
+/* Python validate_unscaled_wmma for the catalog WMMA `catalog_atom` whose A and
+ * B are `source_register`: its accumulator and result are the catalog's result
+ * dtype and width. Fails `lw` with the shared text
+ * (rocke_unscaled_wmma_operand_error) otherwise. */
+static rocke_status_t h_validate_unscaled_wmma(rocke_h_lowerer_t* lw,
+                                               const rocke_op_t* op,
+                                               const rocke_mma_op_t* catalog_atom,
+                                               const rocke_type_t* source_register)
+{
+    char message[160];
+    const char* error
+        = rocke_unscaled_wmma_operand_error(op,
+                                            rocke_require_ir_type(catalog_atom->dst.dtype),
+                                            catalog_atom->dst.frag_len,
+                                            source_register,
+                                            lw->arch.gfx,
+                                            message,
+                                            sizeof(message));
+    return error ? rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", error) : ROCKE_OK;
+}
+
+/* A vector of `words` i32: the register type the WMMA builtins with 8- and
+ * 4-bit operands take, whose catalog frag length counts packed 32-bit words. */
+static const rocke_type_t* h_packed_i32(rocke_h_lowerer_t* lw, int words)
+{
+    return rocke_vector_type(lw->b, rocke_i32(), words);
+}
+
+/* Each h_emit_* below lowers one kind of MMA atom. It returns false, emitting
+ * nothing, when `op_id` is not of its kind; otherwise it lowers the op (or
+ * fails `lw`) and returns true. Each checks the op against its instruction's
+ * fixed signature, operand and result counts first, before reading any
+ * operand, as the Python handler does: IR read through the serialized-IR entry
+ * point is not verified. */
+
+/* The result of MFMA `op` as `builtin` applied to A and B (`a_arg`, `b_arg`,
+ * each a HIP expression) and the accumulator C as the IR carries it. */
+static void h_emit_mfma_call(rocke_h_lowerer_t* lw,
+                             const rocke_op_t* op,
+                             const char* op_id,
+                             const char* builtin,
+                             const char* a_arg,
+                             const char* b_arg)
+{
+    rocke_h_emitf(lw,
+                  "f32x%d %s = __builtin_amdgcn_%s(%s, %s, %s, 0, 0, 0);",
+                  rocke_arch_mma_dst_frag_len(op_id),
+                  rocke_h_name(lw, op->results[0]),
+                  builtin,
+                  a_arg,
+                  b_arg,
+                  rocke_h_name(lw, op->operands[2]));
+}
+
+static bool
+    h_emit_mfma_operands_as_is(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* op_id)
+{
+    const h_mma_builtin_t* atom = h_find_mma_builtin(H_MFMA_OPERANDS_AS_IS, op_id);
+    if(!atom)
+    {
+        return false;
+    }
+    if(h_validate_mfma(lw, op, op_id) != ROCKE_OK)
+    {
+        return true;
+    }
+    h_emit_mfma_call(lw,
+                     op,
+                     op_id,
+                     atom->builtin,
+                     rocke_h_name(lw, op->operands[0]),
+                     rocke_h_name(lw, op->operands[1]));
+    return true;
+}
+
+static bool h_emit_mfma_bf16_1k(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* op_id)
+{
+    const h_mma_builtin_t* atom = h_find_mma_builtin(H_MFMA_BF16_1K, op_id);
+    if(!atom)
+    {
+        return false;
+    }
+    if(h_validate_mfma(lw, op, op_id) != ROCKE_OK)
+    {
+        return true;
+    }
+    const rocke_type_t* register_type = rocke_vector_type(lw->b, rocke_i16(), 4);
+    const char* a_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_SRC0, register_type);
+    const char* b_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_SRC1, register_type);
+    h_emit_mfma_call(lw, op, op_id, atom->builtin, a_arg, b_arg);
+    return true;
+}
+
+static bool h_emit_mfma_fp8(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* op_id)
+{
+    const h_mma_builtin_t* atom = h_find_mma_builtin(H_MFMA_FP8, op_id);
+    if(!atom)
+    {
+        return false;
+    }
+    if(h_validate_mfma(lw, op, op_id) != ROCKE_OK)
+    {
+        return true;
+    }
+    const char* result_name = rocke_h_name(lw, op->results[0]);
+    const char* a_name = rocke_h_name(lw, op->operands[0]);
+    const char* b_name = rocke_h_name(lw, op->operands[1]);
+    rocke_h_emitf(lw,
+                  "long %s_a_pk; __builtin_memcpy(&%s_a_pk, &%s, sizeof(%s_a_pk));",
+                  result_name,
+                  result_name,
+                  a_name,
+                  result_name);
+    rocke_h_emitf(lw,
+                  "long %s_b_pk; __builtin_memcpy(&%s_b_pk, &%s, sizeof(%s_b_pk));",
+                  result_name,
+                  result_name,
+                  b_name,
+                  result_name);
+    rocke_h_emitf(lw,
+                  "f32x%d %s = __builtin_amdgcn_%s(%s_a_pk, %s_b_pk, %s, 0, 0, 0);",
+                  rocke_arch_mma_dst_frag_len(op_id),
+                  result_name,
+                  atom->builtin,
+                  result_name,
+                  result_name,
+                  rocke_h_name(lw, op->operands[2]));
+    return true;
+}
+
+static bool
+    h_emit_wmma_operands_as_is(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* op_id)
+{
+    const h_mma_builtin_t* atom = h_find_mma_builtin(H_WMMA_OPERANDS_AS_IS, op_id);
+    const h_mma_builtin_t* gfx1250_atom = h_find_mma_builtin(H_WMMA_GFX1250_K32, op_id);
+    if(!atom && !gfx1250_atom)
+    {
+        return false;
+    }
+    const rocke_mma_op_t* catalog_atom = rocke_h_require_wmma_atom(lw, op_id);
+    if(!catalog_atom)
+    {
+        return true;
+    }
+    const rocke_type_t* source_register = rocke_vector_type(
+        lw->b, rocke_require_ir_type(catalog_atom->srcs[0].dtype), catalog_atom->srcs[0].frag_len);
+    if(h_validate_unscaled_wmma(lw, op, catalog_atom, source_register) != ROCKE_OK)
+    {
+        return true;
+    }
+    const int result_len = catalog_atom->dst.frag_len;
+    const char* result_name = rocke_h_name(lw, op->results[0]);
+    const char* a_name = rocke_h_name(lw, op->operands[0]);
+    const char* b_name = rocke_h_name(lw, op->operands[1]);
+    const char* acc_name = rocke_h_name(lw, op->operands[2]);
+    if(gfx1250_atom)
+    {
+        rocke_h_emitf(lw,
+                      "f32x%d %s = __builtin_amdgcn_%s(false, %s, false, %s, (int16_t)0, %s, "
+                      "false, false);",
+                      result_len,
+                      result_name,
+                      gfx1250_atom->builtin,
+                      a_name,
+                      b_name,
+                      acc_name);
+    }
+    else
+    {
+        rocke_h_emitf(lw,
+                      "f32x%d %s = __builtin_amdgcn_%s(%s, %s, %s);",
+                      result_len,
+                      result_name,
+                      atom->builtin,
+                      a_name,
+                      b_name,
+                      acc_name);
+    }
+    return true;
+}
+
+static bool h_emit_wmma_gfx1250_fp8(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* op_id)
+{
+    const h_mma_builtin_t* atom = h_find_mma_builtin(H_WMMA_GFX1250_FP8, op_id);
+    if(!atom)
+    {
+        return false;
+    }
+    const rocke_mma_op_t* catalog_atom = rocke_h_require_wmma_atom(lw, op_id);
+    if(!catalog_atom
+       || h_validate_unscaled_wmma(
+              lw, op, catalog_atom, h_packed_i32(lw, catalog_atom->srcs[0].frag_len))
+              != ROCKE_OK)
+    {
+        return true;
+    }
+    const char* a_arg = h_mma_operand(
+        lw, op, op_id, ROCKE_MMA_ROLE_SRC0, h_packed_i32(lw, catalog_atom->srcs[0].frag_len));
+    const char* b_arg = h_mma_operand(
+        lw, op, op_id, ROCKE_MMA_ROLE_SRC1, h_packed_i32(lw, catalog_atom->srcs[1].frag_len));
+    rocke_h_emitf(lw,
+                  "f32x%d %s = __builtin_amdgcn_%s(%s, %s, (int16_t)0, %s, false, false);",
+                  catalog_atom->dst.frag_len,
+                  rocke_h_name(lw, op->results[0]),
+                  atom->builtin,
+                  a_arg,
+                  b_arg,
+                  rocke_h_name(lw, op->operands[2]));
+    return true;
+}
+
+static bool h_emit_wmma_integer(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* op_id)
+{
+    const h_mma_builtin_t* atom = h_find_mma_builtin(H_WMMA_INTEGER, op_id);
+    if(!atom)
+    {
+        return false;
+    }
+    const rocke_mma_op_t* catalog_atom = rocke_h_require_wmma_atom(lw, op_id);
+    if(!catalog_atom
+       || h_validate_unscaled_wmma(
+              lw, op, catalog_atom, h_packed_i32(lw, catalog_atom->srcs[0].frag_len))
+              != ROCKE_OK)
+    {
+        return true;
+    }
+    const char* a_arg = h_mma_operand(
+        lw, op, op_id, ROCKE_MMA_ROLE_SRC0, h_packed_i32(lw, catalog_atom->srcs[0].frag_len));
+    const char* b_arg = h_mma_operand(
+        lw, op, op_id, ROCKE_MMA_ROLE_SRC1, h_packed_i32(lw, catalog_atom->srcs[1].frag_len));
+    /* The builtin's leading bools are the A and B signedness flags. */
+    const char* signed_a
+        = rocke_matrix_operand_is_signed(catalog_atom, ROCKE_MATRIX_ARG_A) ? "true" : "false";
+    const char* signed_b
+        = rocke_matrix_operand_is_signed(catalog_atom, ROCKE_MATRIX_ARG_B) ? "true" : "false";
+    rocke_h_emitf(lw,
+                  "i32x%d %s = __builtin_amdgcn_%s(%s, %s, %s, %s, %s, false);",
+                  catalog_atom->dst.frag_len,
+                  rocke_h_name(lw, op->results[0]),
+                  atom->builtin,
+                  signed_a,
+                  a_arg,
+                  signed_b,
+                  b_arg,
+                  rocke_h_name(lw, op->operands[2]));
+    return true;
+}
+
+/* The MFMA / WMMA atoms Python lowers through its per-atom _op_tile_<op_id>
+ * handlers. Returns false when `op_id` is none of them. */
+static bool h_emit_mma_atom(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* op_id)
+{
+    return h_emit_mfma_operands_as_is(lw, op, op_id) || h_emit_mfma_bf16_1k(lw, op, op_id)
+           || h_emit_mfma_fp8(lw, op, op_id) || h_emit_wmma_operands_as_is(lw, op, op_id)
+           || h_emit_wmma_gfx1250_fp8(lw, op, op_id) || h_emit_wmma_integer(lw, op, op_id);
+}
+
+/* Python _emit_wmma_gfx1250_scaled: a scaled WMMA atom, checked against its
+ * fixed signature, then its builtin with the formats of its catalog row. */
 static rocke_status_t h_emit_gfx1250_scaled_wmma(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     const rocke_mma_op_t* atom = rocke_gfx1250_scaled_wmma_from_op(op);
@@ -121,33 +460,41 @@ static rocke_status_t h_emit_gfx1250_scaled_wmma(rocke_h_lowerer_t* lw, const ro
     const bool scale16 = spec->scales.block_k == 16;
     const char* builtin = scale16 ? "__builtin_amdgcn_wmma_scale16_f32_16x16x128_f8f6f4"
                                   : "__builtin_amdgcn_wmma_scale_f32_16x16x128_f8f6f4";
-    /* Admitted on any target whose MMA catalog lists the atom, never by the
-     * target's name; the rule and message of Python _require_wmma_arch. */
-    const rocke_arch_target_t* target
-        = lw->arch.gfx ? rocke_arch_target_from_gfx(lw->arch.gfx) : NULL;
-    if(!target || !rocke_mma_catalog_by_op_id(&target->mma, op_id))
+    if(rocke_h_require_wmma_arch(lw, op_id) != ROCKE_OK)
     {
-        char family[16] = "(UNKNOWN)";
-        if(target)
-        {
-            size_t i = 0;
-            for(; target->family[i] && i + 1 < sizeof(family); ++i)
-                family[i] = (char)toupper((unsigned char)target->family[i]);
-            family[i] = '\0';
-        }
-        return rocke_h_fail(lw,
-                            ROCKE_ERR_NOTIMPL,
-                            "WMMA op '%s' is not available on %s "
-                            "(WMMA is an RDNA/gfx11 instruction; this is a %s target). "
-                            "The MFMA atoms are the matrix path on CDNA.",
-                            op_id,
-                            lw->arch.gfx ? lw->arch.gfx : "(unknown)",
-                            family);
+        return lw->status;
     }
     if(op->num_operands != 5 || op->num_results != 1)
     {
-        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s expects 5 operands and 1 result", op_id);
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "tile.%s expects 5 operands and 1 result", op_id);
     }
+    const rocke_type_t* acc_types[] = {op->operands[2]->type, op->results[0]->type};
+    for(const auto* type : acc_types)
+        if(!type || type->kind != ROCKE_TYPE_VECTOR || type->count != 8
+           || !rocke_type_eq(type->elem, rocke_f32()))
+            return rocke_h_fail(
+                lw, ROCKE_ERR_VALUE, "scaled WMMA requires src2 and dst to be vec<f32x8>");
+    for(int role = 0; role < 2; ++role)
+    {
+        const auto* type = op->operands[role]->type;
+        if(!type || type->kind != ROCKE_TYPE_VECTOR || type->count != spec->matrix_words[role]
+           || !rocke_type_eq(type->elem, rocke_i32()))
+            return rocke_h_fail(lw,
+                                ROCKE_ERR_VALUE,
+                                "scaled WMMA requires src%d to be vec<i32x%d>",
+                                role,
+                                spec->matrix_words[role]);
+    }
+    const auto* scale_type = scale16 ? rocke_i64() : rocke_i32();
+    if(!rocke_type_eq(op->operands[3]->type, scale_type)
+       || !rocke_type_eq(op->operands[4]->type, scale_type))
+        return rocke_h_fail(lw,
+                            ROCKE_ERR_VALUE,
+                            "tile.%s expects %s scale operands, got %s/%s",
+                            op_id,
+                            scale_type->name,
+                            op->operands[3]->type->name,
+                            op->operands[4]->type->name);
     rocke_h_emitf(lw,
                   "f32x8 %s = %s(%d, %s, %d, %s, (int16_t)0, %s, "
                   "0, %d, %s, 0, %d, %s, false, false);",
@@ -165,6 +512,20 @@ static rocke_status_t h_emit_gfx1250_scaled_wmma(rocke_h_lowerer_t* lw, const ro
     return lw->status;
 }
 
+/* def _op_tile_mma(self, op):
+ *     op_id = op.attrs["op_id"]
+ *     legacy = Op(name=f"tile.{op_id}", operands=list(op.operands),
+ *                 results=list(op.results),
+ *                 attrs={k: v for k, v in op.attrs.items() if k != "op_id"},
+ *                 loc=op.loc)
+ *     self.lower_op(legacy)
+ *
+ * The HIP source path has no ISA backend: the neutral tile.mma op carries the
+ * concrete atom name in attrs["op_id"]. Python re-forms it into "tile.<op_id>"
+ * and dispatches to its per-atom handler. Here every atom with a HIP lowering
+ * is lowered directly, by op_id, before the re-dispatch: no MMA atom has a
+ * concrete ROCKE_OP_TILE_* handler. The re-dispatch remains for an op_id that
+ * names another IR op, which both engines then lower as that op. */
 static rocke_status_t rocke_h_op_tile_mma(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     const char* op_id;
@@ -181,10 +542,18 @@ static rocke_status_t rocke_h_op_tile_mma(rocke_h_lowerer_t* lw, const rocke_op_
     {
         return rocke_h_fail(lw, ROCKE_ERR_KEY, "tile.mma: missing 'op_id' attr");
     }
+    {
+        char refusal[ROCKE_ERR_MSG_CAP];
+        if(rocke_tf32_mma_target_error(op_id, lw->arch.gfx, refusal, sizeof(refusal)))
+            return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", refusal);
+        /* The catalog gate (Python _op_tile_mma -> ISABackend.require_catalog_lists):
+         * an op_id the target's MMA catalog does not list is refused before any
+         * handler below emits. */
+        if(rocke_isa_mma_catalog_refusal(lw->arch.gfx, op_id, refusal, sizeof(refusal)))
+            return rocke_h_fail(lw, ROCKE_ERR_NOTIMPL, "%s", refusal);
+    }
     if(const auto* atom = rocke_gfx950_scaled_mfma(op_id))
     {
-        if(strcmp(lw->arch.gfx, "gfx950") != 0)
-            return rocke_h_fail(lw, ROCKE_ERR_NOTIMPL, "scaled MFMA requires gfx950");
         if(const char* error = rocke_scaled_mfma_error(op_id, op->operands, op->num_operands))
             return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", error);
         if(op->num_results != 1 || strcmp(op->results[0]->type->name, "vec<f32x16>") != 0)
@@ -196,8 +565,8 @@ static rocke_status_t rocke_h_op_tile_mma(rocke_h_lowerer_t* lw, const rocke_op_
                       rocke_h_name(lw, op->operands[0]),
                       rocke_h_name(lw, op->operands[1]),
                       rocke_h_name(lw, op->operands[2]),
-                      rocke_mfma_matrix_format(atom->a_dtype),
-                      rocke_mfma_matrix_format(atom->b_dtype),
+                      rocke_mfma_matrix_format(atom->srcs[0].dtype),
+                      rocke_mfma_matrix_format(atom->srcs[1].dtype),
                       rocke_h_name(lw, op->operands[3]),
                       rocke_h_name(lw, op->operands[4]));
         return ROCKE_OK;
@@ -205,9 +574,13 @@ static rocke_status_t rocke_h_op_tile_mma(rocke_h_lowerer_t* lw, const rocke_op_
     int tf32_count = rocke_tf32_mma_count(op_id);
     if(tf32_count)
     {
-        char tf32_error[ROCKE_ERR_MSG_CAP];
-        if(rocke_tf32_mma_target_error(op_id, lw->arch.gfx, tf32_error, sizeof tf32_error))
-            return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", tf32_error);
+        char message[160];
+        char accumulator_type[32];
+        rocke_mfma_accumulator_type(op_id, accumulator_type, sizeof(accumulator_type));
+        const char* error = rocke_mfma_operand_error(
+            op, "vec<tf32x2>", accumulator_type, accumulator_type, 0, 0, message, sizeof(message));
+        if(error)
+            return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", error);
         rocke_h_emitf(lw,
                       "f32x%d %s = __builtin_amdgcn_%s(__builtin_bit_cast(f32x2, %s), "
                       "__builtin_bit_cast(f32x2, %s), %s, 0, 0, 0);",
@@ -243,8 +616,10 @@ static rocke_status_t rocke_h_op_tile_mma(rocke_h_lowerer_t* lw, const rocke_op_
     if(strcmp(op_id, "mfma_f32_16x16x4_f32") == 0 || strcmp(op_id, "mfma_f32_32x32x2_f32") == 0)
     {
         bool small = strcmp(op_id, "mfma_f32_16x16x4_f32") == 0;
-        const char* a_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_A, rocke_f32());
-        const char* b_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_B, rocke_f32());
+        if(h_validate_mfma(lw, op, op_id) != ROCKE_OK)
+            return lw->status;
+        const char* a_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_SRC0, rocke_f32());
+        const char* b_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_SRC1, rocke_f32());
         rocke_h_emitf(lw,
                       "f32x%d %s = __builtin_amdgcn_%s(%s, %s, %s, 0, 0, 0);",
                       small ? 4 : 16,
@@ -255,25 +630,19 @@ static rocke_status_t rocke_h_op_tile_mma(rocke_h_lowerer_t* lw, const rocke_op_
                       rocke_h_name(lw, op->operands[2]));
         return ROCKE_OK;
     }
-    /* Batched 4x4x4 atoms. No legacy opcode either; Python reaches them as the
-     * tile.mfma_f32_4x4x4_{f16,bf16} handlers, which pass the operands as they are. */
-    if(strcmp(op_id, "mfma_f32_4x4x4_f16") == 0 || strcmp(op_id, "mfma_f32_4x4x4_bf16") == 0)
+    /* The remaining hardware atoms have no legacy opcode; Python reaches them
+     * through its per-atom tile.<op_id> handlers. */
+    if(h_emit_mma_atom(lw, op, op_id))
     {
-        bool bf16 = strcmp(op_id, "mfma_f32_4x4x4_bf16") == 0;
-        rocke_h_emitf(lw,
-                      "f32x4 %s = __builtin_amdgcn_%s(%s, %s, %s, 0, 0, 0);",
-                      rocke_h_name(lw, op->results[0]),
-                      bf16 ? "mfma_f32_4x4x4bf16_1k" : "mfma_f32_4x4x4f16",
-                      rocke_h_name(lw, op->operands[0]),
-                      rocke_h_name(lw, op->operands[1]),
-                      rocke_h_name(lw, op->operands[2]));
-        return ROCKE_OK;
+        return lw->status;
     }
     /* f64 atoms: A and B are passed as f64 (h_mma_operand). */
     if(strcmp(op_id, "mfma_f64_4x4x4_f64") == 0)
     {
-        const char* a_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_A, rocke_f64());
-        const char* b_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_B, rocke_f64());
+        if(h_validate_mfma(lw, op, op_id) != ROCKE_OK)
+            return lw->status;
+        const char* a_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_SRC0, rocke_f64());
+        const char* b_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_SRC1, rocke_f64());
         rocke_h_emitf(lw,
                       "f64x1 %s = {__builtin_amdgcn_mfma_f64_4x4x4f64(%s, %s, %s[0], 0, 0, 0)};",
                       rocke_h_name(lw, op->results[0]),
@@ -284,8 +653,10 @@ static rocke_status_t rocke_h_op_tile_mma(rocke_h_lowerer_t* lw, const rocke_op_
     }
     if(strcmp(op_id, "mfma_f64_16x16x4_f64") == 0)
     {
-        const char* a_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_A, rocke_f64());
-        const char* b_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_B, rocke_f64());
+        if(h_validate_mfma(lw, op, op_id) != ROCKE_OK)
+            return lw->status;
+        const char* a_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_SRC0, rocke_f64());
+        const char* b_arg = h_mma_operand(lw, op, op_id, ROCKE_MMA_ROLE_SRC1, rocke_f64());
         rocke_h_emitf(lw,
                       "f64x4 %s = __builtin_amdgcn_mfma_f64_16x16x4f64(%s, %s, %s, 0, 0, 0);",
                       rocke_h_name(lw, op->results[0]),
@@ -307,8 +678,9 @@ static rocke_status_t rocke_h_op_tile_mma(rocke_h_lowerer_t* lw, const rocke_op_
          * when no _op_tile_<op_id> handler exists. */
         return rocke_h_fail(lw, ROCKE_ERR_NOTIMPL, "no HIP lowering for op '%s'", dotted);
     }
-    /* Build the synthetic "tile.<op_id>" op: same operands/results/regions, the
-     * original attrs map (op_id is simply ignored by the concrete handlers). */
+    /* An op_id naming another IR op: build the synthetic "tile.<op_id>" op with
+     * the same operands/results/regions and the original attrs map (op_id is
+     * ignored by the concrete handlers). */
     legacy = *op;
     legacy.opcode = legacy_opcode;
     legacy.name = rocke_arena_strdup(&lw->b->arena, dotted);
@@ -345,22 +717,322 @@ static rocke_status_t rocke_h_op_tile_register_p_from_qk_c(rocke_h_lowerer_t* lw
     return lw->status;
 }
 
-/* tile.inline_asm has NO _op_tile_inline_asm method in lower_hip.py: the HIP
- * source backend does not lower raw inline-asm payloads. Python's lower_op
- * getattr-dispatch therefore returns None and raises
- *   NotImplementedError(f"no HIP lowering for op {op.name!r}")
- * Faithful parity: set the sticky ROCKE_ERR_NOTIMPL with the same message shape
- * the central dispatcher (rocke_h_lower_op) uses for an unhandled op. */
+/* Python: _escape_hip_asm_string. Fixed-width octal escapes cannot absorb a
+ * following digit. The returned buffer belongs to the lowerer's arena. */
+static const char* h_escape_asm_string(rocke_h_lowerer_t* lw, const char* text)
+{
+    const size_t length = strlen(text);
+    if(length > (SIZE_MAX - 1) / 4)
+    {
+        rocke_h_fail(lw, ROCKE_ERR_OOM, "tile.inline_asm: out of memory");
+        return "";
+    }
+    char* escaped = (char*)rocke_arena_alloc(&lw->b->arena, length * 4 + 1);
+    if(!escaped)
+    {
+        rocke_h_fail(lw, ROCKE_ERR_OOM, "tile.inline_asm: out of memory");
+        return "";
+    }
+    char* out = escaped;
+    for(const unsigned char* c = (const unsigned char*)text; *c; ++c)
+    {
+        switch(*c)
+        {
+        case '\\':
+            *out++ = '\\';
+            *out++ = '\\';
+            break;
+        case '"':
+            *out++ = '\\';
+            *out++ = '"';
+            break;
+        case '\n':
+            *out++ = '\\';
+            *out++ = 'n';
+            break;
+        case '\r':
+            *out++ = '\\';
+            *out++ = 'r';
+            break;
+        case '\t':
+            *out++ = '\\';
+            *out++ = 't';
+            break;
+        default:
+            if(*c < 32 || *c == 127)
+            {
+                *out++ = '\\';
+                *out++ = '0' + ((*c >> 6) & 7);
+                *out++ = '0' + ((*c >> 3) & 7);
+                *out++ = '0' + (*c & 7);
+            }
+            else
+                *out++ = *c;
+        }
+    }
+    *out = '\0';
+    return escaped;
+}
+
+static bool h_asm_contains(const char* const* entries, size_t count, const char* entry)
+{
+    for(size_t i = 0; i < count; ++i)
+        if(strcmp(entries[i], entry) == 0)
+            return true;
+    return false;
+}
+
+static bool h_asm_clobber_supported(const char* name)
+{
+    /* Python: _HIP_ASM_CLOBBERS. Numbered registers and aliases need a separate lowering. */
+    static const char* names[] = {"memory", "m0", "scc", "vcc", "exec"};
+    return h_asm_contains(names, sizeof(names) / sizeof(names[0]), name);
+}
+
+static rocke_status_t h_asm_constraint_error(rocke_h_lowerer_t* lw, const char* entry)
+{
+    const char* escaped = h_escape_asm_string(lw, entry);
+    if(!rocke_h_live(lw))
+        return lw->status;
+    return rocke_h_fail(lw,
+                        ROCKE_ERR_VALUE,
+                        "HIP inline asm constraint failed - constraint=\"%s\", "
+                        "expected a supported output, input, tie, or clobber",
+                        escaped);
+}
+
+/* Arena-owned constraint partitions; clobbers reserve one slot for the default/explicit attr. */
+struct h_asm_constraints_t
+{
+    const char** outputs;
+    const char** inputs;
+    const char** clobbers;
+    size_t num_outputs;
+    size_t num_inputs;
+    size_t num_clobbers;
+};
+
+/* Python: _parse_hip_asm_constraints. Validate before constructing any asm statement. */
+static rocke_status_t h_parse_asm_constraints(rocke_h_lowerer_t* lw,
+                                              const rocke_op_t* op,
+                                              const char* raw,
+                                              h_asm_constraints_t* parsed)
+{
+    size_t capacity = 2;
+    bool any = false;
+    for(const char* c = raw; *c; ++c)
+    {
+        capacity += *c == ',';
+        any |= *c != ',' && !isspace((unsigned char)*c);
+    }
+    if(op->num_results && !any)
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "HIP inline asm requires an output constraint");
+    auto* storage
+        = (const char**)rocke_arena_alloc(&lw->b->arena, 3 * capacity * sizeof(const char*));
+    if(!storage)
+        return rocke_h_fail(lw, ROCKE_ERR_OOM, "tile.inline_asm: out of memory");
+    parsed->outputs = storage;
+    parsed->inputs = storage + capacity;
+    parsed->clobbers = storage + 2 * capacity;
+    if(any || strchr(raw, ','))
+        for(const char* c = raw;;)
+        {
+            const char* end = strchr(c, ',');
+            const char* first = c;
+            const char* last = end ? end : c + strlen(c);
+            while(first < last && isspace((unsigned char)*first))
+                ++first;
+            while(last > first && isspace((unsigned char)last[-1]))
+                --last;
+            const char* entry
+                = rocke_arena_printf(&lw->b->arena, "%.*s", (int)(last - first), first);
+            if(!entry)
+                return rocke_h_fail(lw, ROCKE_ERR_OOM, "tile.inline_asm: out of memory");
+            if(!entry[0])
+                return h_asm_constraint_error(lw, entry);
+            if(entry[0] == '=')
+            {
+                static const char* outputs[] = {"=v", "=s", "=a", "=&v", "=&s", "=&a"};
+                if(parsed->num_inputs || parsed->num_clobbers
+                   || !h_asm_contains(outputs, sizeof(outputs) / sizeof(outputs[0]), entry))
+                    return h_asm_constraint_error(lw, entry);
+                parsed->outputs[parsed->num_outputs++] = entry;
+            }
+            else if(entry[0] == '~')
+            {
+                size_t len = strlen(entry);
+                if(len < 4 || entry[1] != '{' || entry[len - 1] != '}')
+                    return h_asm_constraint_error(lw, entry);
+                const char* name
+                    = rocke_arena_printf(&lw->b->arena, "%.*s", (int)len - 3, entry + 2);
+                if(!name)
+                    return rocke_h_fail(lw, ROCKE_ERR_OOM, "tile.inline_asm: out of memory");
+                if(!h_asm_clobber_supported(name))
+                    return h_asm_constraint_error(lw, entry);
+                if(!h_asm_contains(parsed->clobbers, parsed->num_clobbers, name))
+                    parsed->clobbers[parsed->num_clobbers++] = name;
+            }
+            else
+            {
+                static const char* inputs[] = {"v", "s", "a", "i", "n", "0"};
+                if(parsed->num_clobbers
+                   || !h_asm_contains(inputs, sizeof(inputs) / sizeof(inputs[0]), entry)
+                   || (strcmp(entry, "0") == 0
+                       && (parsed->num_outputs != 1
+                           || h_asm_contains(parsed->inputs, parsed->num_inputs, entry))))
+                    return h_asm_constraint_error(lw, entry);
+                parsed->inputs[parsed->num_inputs++] = entry;
+            }
+            if(!end)
+                break;
+            c = end + 1;
+        }
+    if(op->num_results && !parsed->num_outputs)
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "HIP inline asm requires an output constraint");
+    if(parsed->num_outputs != (size_t)op->num_results)
+        return rocke_h_fail(lw,
+                            ROCKE_ERR_VALUE,
+                            "HIP inline asm outputs failed - constraints=%zu, expected results=%d",
+                            parsed->num_outputs,
+                            op->num_results);
+    if(parsed->num_inputs != (size_t)op->num_operands)
+        return rocke_h_fail(lw,
+                            ROCKE_ERR_VALUE,
+                            "HIP inline asm inputs failed - constraints=%zu, expected operands=%d",
+                            parsed->num_inputs,
+                            op->num_operands);
+    return ROCKE_OK;
+}
+
+/* Count equality is established by h_parse_asm_constraints, never by truncation. */
+static const char* h_asm_operands(rocke_h_lowerer_t* lw,
+                                  const char* const* constraints,
+                                  size_t num_constraints,
+                                  const rocke_op_t* op)
+{
+    const char* text = "";
+    for(size_t i = 0; i < num_constraints; ++i)
+    {
+        text = rocke_arena_printf(&lw->b->arena,
+                                  "%s%s\"%s\"(%s)",
+                                  text,
+                                  i ? ", " : "",
+                                  constraints[i],
+                                  rocke_h_name(lw, op->operands[i]));
+        if(!text)
+        {
+            rocke_h_fail(lw, ROCKE_ERR_OOM, "tile.inline_asm: out of memory");
+            return "";
+        }
+    }
+    return text;
+}
+
+/* Python: _inline_asm_string_attr. The string attr `key` of a tile.inline_asm
+ * op, or NULL after failing with ROCKE_ERR_KEY (absent) or ROCKE_ERR_TYPE (not a
+ * string). The serialized-IR entry point runs no verifier, so both are reachable. */
+static const char*
+    h_inline_asm_string_attr(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* key)
+{
+    if(!rocke_attr_get(&op->attrs, key))
+    {
+        rocke_h_fail(lw, ROCKE_ERR_KEY, "tile.inline_asm: missing '%s' attr", key);
+        return NULL;
+    }
+    const char* value = rocke_attr_get_str(&op->attrs, key);
+    if(!value)
+        rocke_h_fail(lw, ROCKE_ERR_TYPE, "HIP inline asm %s must be a string", key);
+    return value;
+}
+
+/* Python: _op_tile_inline_asm. Translate LLVM $N placeholders to GCC %N,
+ * keeping pure tied-VGPR barriers nonvolatile and free of memory clobbers. */
 static rocke_status_t rocke_h_op_tile_inline_asm(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     if(!rocke_h_live(lw))
-    {
         return lw->status;
+    if(op->num_results > 1)
+        return rocke_h_fail(lw,
+                            ROCKE_ERR_NOTIMPL,
+                            "HIP backend inline asm supports at most one output; got %d "
+                            "(inline_asm_multi not yet lowered)",
+                            op->num_results);
+
+    const auto* side_attr = rocke_attr_get(&op->attrs, "sideeffect");
+    if(side_attr && side_attr->kind != ROCKE_ATTR_BOOL)
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "HIP inline asm sideeffect must be a boolean");
+    const bool sideeffect = side_attr ? side_attr->u.b : true;
+    const char* raw_template = h_inline_asm_string_attr(lw, op, "template");
+    if(!raw_template)
+        return lw->status;
+    const char* raw_constraints = h_inline_asm_string_attr(lw, op, "constraints");
+    if(!raw_constraints)
+        return lw->status;
+
+    const auto* clob_attr = rocke_attr_get(&op->attrs, "clobber");
+    const bool barrier = op->num_results == 1 && op->num_operands == 1
+                         && strcmp(raw_template, "") == 0 && strcmp(raw_constraints, "=v,0") == 0
+                         && !sideeffect;
+    if(barrier && clob_attr
+       && (clob_attr->kind != ROCKE_ATTR_STR || !clob_attr->u.s || clob_attr->u.s[0]))
+        return rocke_h_fail(
+            lw, ROCKE_ERR_VALUE, "HIP optimization barrier clobber must be an empty string");
+    if(clob_attr && (clob_attr->kind != ROCKE_ATTR_STR || !clob_attr->u.s))
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "HIP inline asm clobber must be a string");
+    const char* clobber = clob_attr ? clob_attr->u.s : (sideeffect ? "memory" : "");
+
+    h_asm_constraints_t parsed = {};
+    if(h_parse_asm_constraints(lw, op, raw_constraints, &parsed) != ROCKE_OK)
+        return lw->status;
+    if(clobber[0])
+    {
+        if(!h_asm_clobber_supported(clobber))
+            return h_asm_constraint_error(lw, clobber);
+        if(!h_asm_contains(parsed.clobbers, parsed.num_clobbers, clobber))
+            parsed.clobbers[parsed.num_clobbers++] = clobber;
     }
-    return rocke_h_fail(lw,
-                        ROCKE_ERR_NOTIMPL,
-                        "no HIP lowering for op '%s'",
-                        op->name ? op->name : rocke_opcode_name(op->opcode));
+    const char* clobbers = "";
+    for(size_t i = 0; i < parsed.num_clobbers; ++i)
+    {
+        clobbers = rocke_arena_printf(
+            &lw->b->arena, "%s%s\"%s\"", clobbers, i ? ", " : " : ", parsed.clobbers[i]);
+        if(!clobbers)
+            return rocke_h_fail(lw, ROCKE_ERR_OOM, "tile.inline_asm: out of memory");
+    }
+    char* tmpl = rocke_arena_strdup(&lw->b->arena, raw_template);
+    if(!tmpl)
+        return rocke_h_fail(lw, ROCKE_ERR_OOM, "tile.inline_asm: out of memory");
+    for(char* t = tmpl; *t; ++t)
+        if(t[0] == '$' && isdigit((unsigned char)t[1]))
+            t[0] = '%';
+    const char* escaped_template = h_escape_asm_string(lw, tmpl);
+    const char* ins = h_asm_operands(lw, parsed.inputs, parsed.num_inputs, op);
+    if(!rocke_h_live(lw))
+        return lw->status;
+    const char* side = sideeffect ? "volatile " : "";
+    if(op->num_results == 1)
+    {
+        const auto* res = op->results[0];
+        const char* name = rocke_h_name(lw, res);
+        rocke_h_emitf(lw, "%s %s;", rocke_h_type_to_hip(lw, res->type), name);
+        rocke_h_emitf(lw,
+                      "asm %s(\"%s\" : \"%s\"(%s) : %s%s);",
+                      side,
+                      escaped_template,
+                      parsed.outputs[0],
+                      name,
+                      ins,
+                      clobbers);
+    }
+    else
+        rocke_h_emitf(lw,
+                      "asm %s(\"%s\" : :%s%s%s);",
+                      side,
+                      escaped_template,
+                      ins[0] ? " " : "",
+                      ins,
+                      clobbers);
+    return lw->status;
 }
 
 /* ============================== cross-lane =============================== */
@@ -724,7 +1396,7 @@ static const char* h_tr_vec_prefix(const char* elem)
  * only in the raw type / shim name / lane count / memcpy byte count.
  *   self._require_ds_read_tr(op_id)
  *   smem = op.operands[0]; indices = op.operands[1:]
- *   storage = smem.op.attrs.get("_storage")  -- RuntimeError on miss
+ *   storage = smem.op.attrs.get("_storage")  -- ValueError on miss
  *   idx_str = "][".join(_name(i) for i in indices)
  *   elem = op.attrs.get("elem_type", "f16")
  *   vec_prefix = {"f16":"f16x","bf16":"bf16x"}.get(elem, "f16x")
@@ -862,6 +1534,10 @@ static rocke_status_t rocke_h_op_tile_sync_lds_only(rocke_h_lowerer_t* lw, const
 {
     int mask;
     mask = rocke_h_encode_waitcnt(lw, -1, -1, 0);
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
     rocke_h_emitf(lw, "__builtin_amdgcn_s_waitcnt(%d);", mask);
     rocke_h_emit(lw, "__syncthreads();");
     rocke_h_emit_barrier_clobber(lw, op);
@@ -898,6 +1574,10 @@ static rocke_status_t rocke_h_op_tile_s_waitcnt(rocke_h_lowerer_t* lw, const roc
     rocke_attr_get_int(&op->attrs, "lgkmcnt", &lk);
     rocke_attr_get_int(&op->attrs, "expcnt", &ec);
     mask = rocke_h_encode_waitcnt(lw, (int)vm, (int)ec, (int)lk);
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
     rocke_h_emitf(lw, "__builtin_amdgcn_s_waitcnt(%d);", mask);
     return lw->status;
 }
@@ -943,6 +1623,43 @@ static rocke_status_t rocke_h_op_tile_s_setprio(rocke_h_lowerer_t* lw, const roc
     int64_t level = 0;
     rocke_attr_get_int(&op->attrs, "level", &level);
     rocke_h_emitf(lw, "__builtin_amdgcn_s_setprio(%d);", (int)level);
+    return lw->status;
+}
+
+/* Python _op_tile_trap. */
+static rocke_status_t rocke_h_op_tile_trap(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    char err[64];
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
+    if(const char* error = rocke_i_trap_op_error(op, err, sizeof err))
+    {
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", error);
+    }
+    rocke_h_emitf(lw, "__builtin_trap();");
+    return lw->status;
+}
+
+/* Python _op_tile_gpu_check_failed: store 1 to the kernel's GPU-check word,
+ * then return from the kernel. */
+static rocke_status_t rocke_h_op_tile_gpu_check_failed(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    char err[64];
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
+    if(const char* error = rocke_i_gpu_check_failed_op_error(op, err, sizeof err))
+    {
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", error);
+    }
+    lw->gpu_check_word = rocke_i_gpu_check_word_symbol(&lw->b->arena, lw->kernel->name);
+    rocke_h_emitf(lw,
+                  "__hip_atomic_store(&%s, 1, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);",
+                  lw->gpu_check_word);
+    rocke_h_emit(lw, "return;");
     return lw->status;
 }
 
@@ -1160,13 +1877,18 @@ static rocke_status_t rocke_h_op_vector_shl(rocke_h_lowerer_t* lw, const rocke_o
     return h_vec_binop(lw, op, "<<");
 }
 
-/* def _op_vector_lshr(self, op): res[i] = ((uint32_t)a[i]) >> b[i]. */
+/* def _op_vector_lshr(self, op): res[i] = ((<unsigned elem>)a[i]) >> b[i]. A
+ * logical shift in the element's own width, as LLVM's lshr: each lane is read
+ * through the unsigned type of that width, so no sign bit is shifted in and no
+ * bit above the element is dropped. */
 static rocke_status_t rocke_h_op_vector_lshr(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
     const rocke_value_t* r = h_res(op);
     const char* res_t = rocke_h_type_to_hip(lw, r->type);
+    const rocke_type_t* elem = r->type->kind == ROCKE_TYPE_VECTOR ? r->type->elem : r->type;
+    const char* unsigned_t = rocke_h_require_unsigned_int_type(lw, "vector.lshr", elem->name);
     const char* nice = rocke_h_name(lw, r);
     const char* an = rocke_h_name(lw, a);
     const char* bn = rocke_h_name(lw, b);
@@ -1174,7 +1896,7 @@ static rocke_status_t rocke_h_op_vector_lshr(rocke_h_lowerer_t* lw, const rocke_
     rocke_h_emitf(lw, "%s %s;", res_t, nice);
     for(i = 0; i < n; i++)
     {
-        rocke_h_emitf(lw, "%s[%d] = ((uint32_t)%s[%d]) >> %s[%d];", nice, i, an, i, bn, i);
+        rocke_h_emitf(lw, "%s[%d] = ((%s)%s[%d]) >> %s[%d];", nice, i, unsigned_t, an, i, bn, i);
     }
     return lw->status;
 }
@@ -1224,11 +1946,19 @@ static rocke_status_t rocke_h_op_vector_max(rocke_h_lowerer_t* lw, const rocke_o
     return h_vec_minmax(lw, op, ">");
 }
 
-/* def _op_vector_cmp(self, op): per-lane comparison via pred attr. */
+/* def _op_vector_cmp(self, op): per-lane comparison via pred attr, checked by
+ * the IR rule first (rocke_i_vector_cmp_error). */
 static rocke_status_t rocke_h_op_vector_cmp(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
+    char cmp_buf[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t cmp_status
+        = rocke_i_vector_cmp_error(&op->attrs, a->type, b->type, cmp_buf, sizeof cmp_buf);
+    if(cmp_status != ROCKE_OK)
+    {
+        return rocke_h_fail(lw, cmp_status, "%s", cmp_buf);
+    }
     const rocke_value_t* r = h_res(op);
     const char* res_t = rocke_h_type_to_hip(lw, r->type);
     const char* nice = rocke_h_name(lw, r);
@@ -1373,16 +2103,87 @@ static rocke_status_t rocke_h_op_cf_return(rocke_h_lowerer_t* lw, const rocke_op
 }
 
 /* def _op_scf_if(self, op):
+ *     error = _scf_if_error(op)
+ *     if error is not None: raise ValueError(error)
  *     self._emit(f"if({_name(cond)}) {{")
  *     push; lower_region(op.regions[0]); pop
  *     self._emit("}") */
 static rocke_status_t rocke_h_op_scf_if(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
+    char if_error[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_scf_if_error(op, if_error, sizeof if_error))
+    {
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", if_error);
+    }
     const rocke_value_t* cond = op->operands[0];
     rocke_h_emitf(lw, "if(%s) {", rocke_h_name(lw, cond));
     rocke_h_push_indent(lw);
     rocke_h_lower_region(lw, op->regions[0]);
     rocke_h_pop_indent(lw);
+    rocke_h_emit(lw, "}");
+    return lw->status;
+}
+
+/* def _lower_if_else_branch(self, op, region, yld):
+ *     push; lower every op but the closing yld, then assign each result its
+ *     yielded value (the whole region when yld is None); pop */
+static void h_lower_if_else_branch(rocke_h_lowerer_t* lw,
+                                   const rocke_op_t* op,
+                                   const rocke_region_t* region,
+                                   const rocke_op_t* yld)
+{
+    int i;
+    rocke_h_push_indent(lw);
+    if(!yld)
+    {
+        rocke_h_lower_region(lw, region);
+    }
+    else
+    {
+        for(i = 0; i < region->num_ops - 1; i++)
+        {
+            rocke_h_lower_op(lw, region->ops[i]);
+        }
+        for(i = 0; i < op->num_results; i++)
+        {
+            rocke_h_emitf(lw,
+                          "%s = %s;",
+                          rocke_h_name(lw, op->results[i]),
+                          rocke_h_name(lw, yld->operands[i]));
+        }
+    }
+    rocke_h_pop_indent(lw);
+}
+
+/* def _op_scf_if_else(self, op):
+ *     then_yield, else_yield = _if_else_yields(op)
+ *     for result in op.results:
+ *         self._emit(f"{_type_to_hip(result.type)} {_name(result)};")
+ *     self._emit(f"if({_name(cond)}) {{"); then branch
+ *     self._emit("} else {"); else branch
+ *     self._emit("}")
+ * The results are variables declared before the `if`; the scf.yield that ends
+ * each branch assigns them. */
+static rocke_status_t rocke_h_op_scf_if_else(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    const rocke_op_t* yields[2];
+    char err[ROCKE_ERR_MSG_CAP];
+    int i;
+    const rocke_status_t status = rocke_i_if_else_yields(op, yields, err, sizeof(err));
+    if(status != ROCKE_OK)
+    {
+        return rocke_h_fail(lw, status, "%s", err);
+    }
+    for(i = 0; i < op->num_results; i++)
+    {
+        const rocke_value_t* result = op->results[i];
+        rocke_h_emitf(
+            lw, "%s %s;", rocke_h_type_to_hip(lw, result->type), rocke_h_name(lw, result));
+    }
+    rocke_h_emitf(lw, "if(%s) {", rocke_h_name(lw, op->operands[0]));
+    h_lower_if_else_branch(lw, op, op->regions[0], yields[0]);
+    rocke_h_emit(lw, "} else {");
+    h_lower_if_else_branch(lw, op, op->regions[1], yields[1]);
     rocke_h_emit(lw, "}");
     return lw->status;
 }
@@ -1446,10 +2247,18 @@ static rocke_status_t rocke_h_op_scf_for(rocke_h_lowerer_t* lw, const rocke_op_t
     {
         return lw->status;
     }
+    {
+        char loop_error[ROCKE_ERR_MSG_CAP];
+        const rocke_status_t status = rocke_i_scf_for_error(op, loop_error, sizeof loop_error);
+        if(status != ROCKE_OK)
+        {
+            return rocke_h_fail(lw, status, "%s", loop_error);
+        }
+    }
     rocke_attr_get_int(&op->attrs, "num_iter_args", &num_iter);
 
     iter_meta = rocke_attr_get(&op->attrs, "iter_args");
-    if(iter_meta && iter_meta->kind == ROCKE_ATTR_LIST)
+    if(rocke_i_attr_is_list(iter_meta))
     {
         items = iter_meta->u.list.items;
         meta_n = iter_meta->u.list.count;
@@ -1519,10 +2328,8 @@ static rocke_status_t rocke_h_op_scf_for(rocke_h_lowerer_t* lw, const rocke_op_t
 
 /* def _op_scf_yield(self, op):
  *     parent_for = _find_enclosing_for(self.kernel.body, op)
- *     if parent_for is None: raise RuntimeError("scf.yield without enclosing scf.for")
- *     meta = parent_for.attrs.get("iter_args", [])
- *     if len(op.operands) != len(meta):
- *         raise RuntimeError(f"scf.yield: {len(op.operands)} values vs {len(meta)} iter_args")
+ *     if parent_for is None: raise ValueError(_ORPHAN_YIELD_ERROR)
+ *     meta = parent_for.attrs.get("iter_args", [])  # one entry per yielded value
  *     for m, v in zip(meta, op.operands):
  *         self._emit(f"{m['name'][1:]} = {_name(v)};")
  *
@@ -1592,19 +2399,16 @@ static rocke_status_t rocke_h_op_scf_yield(rocke_h_lowerer_t* lw, const rocke_op
     parent_for = h_find_enclosing_for(lw->kernel->body, op);
     if(!parent_for)
     {
-        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "scf.yield without enclosing scf.for");
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", ROCKE_ORPHAN_YIELD_ERROR);
     }
     meta = rocke_attr_get(&parent_for->attrs, "iter_args");
-    if(meta && meta->kind == ROCKE_ATTR_LIST)
+    if(rocke_i_attr_is_list(meta))
     {
         items = meta->u.list.items;
         meta_n = meta->u.list.count;
     }
-    if(op->num_operands != meta_n)
-    {
-        return rocke_h_fail(
-            lw, ROCKE_ERR_VALUE, "scf.yield: %d values vs %d iter_args", op->num_operands, meta_n);
-    }
+    /* rocke_i_scf_for_error has checked that this yield ends the loop body and
+     * gives one value per iter_args entry. */
     for(i = 0; i < meta_n; i++)
     {
         const char* mname = rocke_attr_get_str(items[i], "name");
@@ -1649,6 +2453,8 @@ const rocke_h_handler_entry_t* rocke_h_handlers_mma(void)
         {ROCKE_OP_TILE_S_BARRIER_BARE, rocke_h_op_tile_s_barrier_bare},
         {ROCKE_OP_TILE_S_WAITCNT, rocke_h_op_tile_s_waitcnt},
         {ROCKE_OP_TILE_S_SETPRIO, rocke_h_op_tile_s_setprio},
+        {ROCKE_OP_TILE_TRAP, rocke_h_op_tile_trap},
+        {ROCKE_OP_TILE_GPU_CHECK_FAILED, rocke_h_op_tile_gpu_check_failed},
         {ROCKE_OP_TILE_IGLP_OPT, rocke_h_op_tile_iglp_opt},
         {ROCKE_OP_TILE_SCHED_BARRIER, rocke_h_op_tile_sched_barrier},
         {ROCKE_OP_TILE_SCHED_GROUP_BARRIER, rocke_h_op_tile_sched_group_barrier},
@@ -1681,6 +2487,7 @@ const rocke_h_handler_entry_t* rocke_h_handlers_mma(void)
         /* control flow */
         {ROCKE_OP_SCF_FOR, rocke_h_op_scf_for},
         {ROCKE_OP_SCF_IF, rocke_h_op_scf_if},
+        {ROCKE_OP_SCF_IF_ELSE, rocke_h_op_scf_if_else},
         {ROCKE_OP_SCF_YIELD, rocke_h_op_scf_yield},
         {ROCKE_OP_CF_RETURN, rocke_h_op_cf_return},
         {ROCKE_OP_INVALID, NULL}, /* terminator */

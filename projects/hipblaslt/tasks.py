@@ -71,7 +71,6 @@ def _supported_distros():
         sys.exit(2)
 
 
-
 def _setup_msvc_env():
     """Initialize the full MSVC build environment from vcvarsall.bat."""
     if "VSINSTALLDIR" in os.environ:
@@ -143,7 +142,7 @@ def _setup_msvc_env():
 def _setup_clang_shims(build_subdir: Path):
     """Create clang.exe/clang++.exe hardlinks pointing to amdclang equivalents.
 
-    Tensile's toolchain validator looks for 'clang.exe' / 'clang++.exe' by name.
+    TensileLite's toolchain validator looks for 'clang.exe' / 'clang++.exe' by name.
     The ROCm Windows SDK ships these as 'amdclang.exe' / 'amdclang++.exe'.
     We create hardlinks in a shims directory and prepend it to PATH.
     """
@@ -166,7 +165,6 @@ def _setup_clang_shims(build_subdir: Path):
                 shutil.copy2(target, link)  # fallback: copy
         print(f"clang shim: {alias} -> {target}")
     os.environ["PATH"] = str(shims_dir) + os.pathsep + os.environ.get("PATH", "")
-
 
 
 def _rmtree(path: Path):
@@ -274,7 +272,7 @@ def _install_msgpack_from_source(c, build_dir: Path, cxx: str, cc: str):
             c.run("git clone -b cpp-3.1.0 https://github.com/msgpack/msgpack-c.git --depth 1")
         with c.cd(str(msgpack_dir)):
             c.run("git fetch --unshallow")
-            c.run(f"CXX={cxx} CC={cc} cmake -DMSGPACK_BUILD_TESTS=OFF -DMSGPACK_BUILD_EXAMPLES=OFF .")
+            c.run(f"CXX={cxx} CC={cc} cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DMSGPACK_BUILD_TESTS=OFF -DMSGPACK_BUILD_EXAMPLES=OFF .")
             c.run("make")
             _elevate(c, "make install")
 
@@ -443,7 +441,9 @@ def _resolve_fortran_compiler(explicit, rocm: Path):
         "no_compress": "Don't compress TensileLite assembly objects.",
         "keep_build_tmp": "Keep the temporary build artifacts.",
         "experimental": "Include 'Experimental' logic directories.",
-        "gemm_a2a_fusion": "Build experimental fused GEMM + all-to-all support.",
+        "emit_occupancy_probe": "Emit the CU-occupancy probe in StreamK hybrid kernels.",
+        "a2a_sdma_clients": "Build the GEMM+A2A clients that create SDMA queues (needs hsakmt).",
+        "gemm_a2a_fusion": "Deprecated alias of --a2a-sdma-clients; GEMM+A2A is always built.",
         "logic_filter": "Logic YAML filter (e.g. 'gfx942/Equality/*').",
         "legacy_hipblas_direct": "Enable legacy HIPBLAS_DIRECT mode.",
         "disable_marker": "Disable hipBLASLt markers.",
@@ -454,6 +454,10 @@ def _resolve_fortran_compiler(explicit, rocm: Path):
         "build_dir": "Override the build directory.",
         "rocm_path": "Override the ROCm installation path.",
         "clean": "Remove the build directory before configuring (default: incremental).",
+        "python": (
+            "Also build the opt-in Python bindings (python/) against this hipBLASLt, and "
+            "pip-install them into the Python environment that is running invoke."
+        ),
         "fortran_compiler": (
             "Fortran compiler for --clients (path or name: flang, gfortran, "
             "/opt/rocm/llvm/bin/flang). Default: FC, else CMAKE_Fortran_COMPILER, "
@@ -499,7 +503,10 @@ def build(
     rocm_path=None,
     clean=False,
     fortran_compiler=None,
+    a2a_sdma_clients=False,
     gemm_a2a_fusion=False,
+    emit_occupancy_probe=False,
+    python=False,
 ):
     _supported_distros()
 
@@ -553,6 +560,10 @@ def build(
 
     if gprof and not static:
         print("--gprof requires --static.")
+        sys.exit(2)
+
+    if python and static:
+        print("--python needs a shared libhipblaslt, so it can't be combined with --static.")
         sys.exit(2)
 
     # PATH setup — use os.pathsep (';' on Windows, ':' on Linux)
@@ -627,7 +638,7 @@ def build(
         new_cxx_flags = f"{(existing_cxx_flags + ' ').lstrip()}-DNOMINMAX --rocm-path={rocm_s}"
         cmake_opts.append(f'"-DCMAKE_CXX_FLAGS={new_cxx_flags}"')
 
-    # Tensile options
+    # TensileLite options
     if no_tensile:
         cmake_opts.append("-DHIPBLASLT_ENABLE_DEVICE=OFF")
     else:
@@ -638,9 +649,6 @@ def build(
             cmake_opts.append(f"-DTENSILELITE_BUILD_PARALLEL_LEVEL={tensile_threads}")
 
     cmake_opts.append(f"-DHIPBLASLT_ENABLE_YAML={'OFF' if not no_msgpack else 'ON'}")
-    cmake_opts.append(
-        f"-DHIPBLASLT_ENABLE_GEMM_A2A_FUSION={'ON' if gemm_a2a_fusion else 'OFF'}"
-    )
 
     if build_type != "Release":
         cmake_opts.append("-DTENSILELITE_ASM_DEBUG=ON")
@@ -652,6 +660,8 @@ def build(
         cmake_opts.append("-DTENSILELITE_NO_COMPRESS=ON")
     if experimental:
         cmake_opts.append("-DTENSILELITE_EXPERIMENTAL=ON")
+    if emit_occupancy_probe:
+        cmake_opts.append("-DTENSILELITE_EMIT_OCCUPANCY_PROBE=ON")
     if disable_marker:
         cmake_opts.append("-DHIPBLASLT_ENABLE_MARKER=OFF")
     if not enable_asm_comments:
@@ -672,6 +682,12 @@ def build(
                 _install_blis(c, bld)
         else:
             client_opts = ["-DHIPBLASLT_ENABLE_BLIS=OFF"]
+        if gemm_a2a_fusion:
+            print("Warning: --gemm-a2a-fusion is deprecated: GEMM+A2A is always built. "
+                  "It now means --a2a-sdma-clients.")
+        client_opts.append(
+            f"-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS={'ON' if a2a_sdma_clients or gemm_a2a_fusion else 'OFF'}"
+        )
         if not use_system_packages and install_deps:
             # LAPACK superbuild installs into deps_prefix (see _install_system_deps), not /usr/local.
             deps_lib = deps_prefix / "lib"
@@ -691,7 +707,7 @@ def build(
             print("Could not find amdclang++/amdclang on PATH. Ensure ROCm SDK is installed.")
             sys.exit(1)
         # Lowercase the filename: shutil.which returns the filesystem case (e.g. .EXE),
-        # but Tensile's validator compares against lowercase extensions (.exe).
+        # but TensileLite's validator compares against lowercase extensions (.exe).
         def _normalized(p: str) -> str:
             pp = Path(p)
             return (pp.parent / pp.name.lower()).as_posix()
@@ -803,6 +819,18 @@ def build(
             _elevate(c, f"dnf install {build_subdir}/hipblaslt-*.rpm {build_subdir}/tensilelite-host-*.rpm {build_subdir}/origami-static-*.rpm")
         elif distro in ("sles", "opensuse-leap"):
             _elevate(c, f"zypper -n --no-gpg-checks install {build_subdir}/hipblaslt-*.rpm {build_subdir}/tensilelite-host-*.rpm {build_subdir}/origami-static-*.rpm")
+
+    # ---------------------------------------------------------------------------
+    # Optional: Python bindings (opt-in; never part of the default build)
+    # ---------------------------------------------------------------------------
+    if python:
+        hipblaslt_root = rocm_s if relocatable else (ROOT_PATH / "hipblaslt-install").as_posix()
+        # pip runs its own CMake configure, so hand it this build's compilers: on Windows the
+        # bindings need clang (hipBLASLt's headers don't compile with MSVC) and Ninja.
+        env = {"ROCM_PATH": rocm_s, "hipblaslt_ROOT": hipblaslt_root, "CXX": compiler, "CC": ccompiler}
+        if sys.platform == "win32":
+            env["CMAKE_GENERATOR"] = "Ninja"
+        c.run(f'"{sys.executable}" -m pip install "{(ROOT_PATH / "python").as_posix()}"', env=env)
 
 
 # ---------------------------------------------------------------------------
@@ -932,5 +960,4 @@ def _install_system_deps(
             f"{fortran_opt}"
             f" {ROOT_PATH}/deps"
         )
-        c.run(f"make -j{os.cpu_count()}")
-        c.run("make install")
+        c.run(f"cmake --build . --target install-deps --parallel {os.cpu_count()}")

@@ -10,7 +10,7 @@
 
 import unittest
 
-from rocke.core.ir import F32, IRBuilder, PtrType
+from rocke.core.ir import F32, I32, IRBuilder, PtrType
 from rocke.portable_ir.examples import export_mha, qk_block
 from rocke.portable_ir.src.kerneldef_to_recipe import kerneldef_to_recipe
 from rocke.portable_ir.utils.recipe_expand import (
@@ -81,9 +81,13 @@ def build_two_runs(N):
     for i in range(N):
         a1 = b.fadd(a1, b.global_load_f32(A, b.add(tid, b.const_i32(i * 4)), align=4))
     m = b.fmul(a1, a1)
+    # The second run indexes through the first run's result, as an i32.
+    m_index = b.bitcast(m, I32)
     a2 = b.const_f32(1.0)
     for j in range(N):
-        a2 = b.fmul(a2, b.global_load_f32(A, b.add(m, b.const_i32(j * 8 + 7)), align=4))
+        a2 = b.fmul(
+            a2, b.global_load_f32(A, b.add(m_index, b.const_i32(j * 8 + 7)), align=4)
+        )
     b.global_store(C, tid, b.fadd(a1, a2), align=4)
     b.ret()
     return b.kernel
@@ -442,7 +446,7 @@ class TestRollGemmCShuffle(unittest.TestCase):
     parameterization (the smem buffer shape + sched-group counts scale)."""
 
     @staticmethod
-    def _gemm(tn):
+    def _gemm(tn, arch="gfx950"):
         from rocke.instances.common.gemm_universal import (
             DataSpec,
             TileSpec,
@@ -459,25 +463,29 @@ class TestRollGemmCShuffle(unittest.TestCase):
             wave_size=64,
             block_size=64,
         )
-        return build_universal_gemm(spec, arch="gfx950")
+        return build_universal_gemm(spec, arch=arch)
 
     def test_gemm_cshuffle_rolls(self):
-        r = roll(
-            self._gemm,
-            axis="TN",
-            sample_points=[32, 64],
-            holdout_points=[128, 256],
-            spec_decl=[{"name": "TN", "kind": "int"}],
-        )
-        self.assertTrue(r.ok, r.reason)
         from rocke.portable_ir.src.recording_builder import record_kernel
 
-        for tn in (96, 192):  # unsampled multiples
-            _, con = record_kernel(lambda tn=tn: self._gemm(tn))
-            exp = expand_recipe(r.recipe, {"TN": tn})
-            self.assertTrue(
-                recipes_equiv(exp, con), f"tn={tn}: {equiv_reason(exp, con)}"
-            )
+        for arch in ("gfx942", "gfx950"):
+            with self.subTest(arch=arch):
+                r = roll(
+                    lambda tn, arch=arch: self._gemm(tn, arch),
+                    axis="TN",
+                    sample_points=[32, 64],
+                    holdout_points=[128, 256],
+                    spec_decl=[{"name": "TN", "kind": "int"}],
+                )
+                self.assertTrue(r.ok, r.reason)
+                for tn in (96, 192):  # unsampled multiples
+                    _, con = record_kernel(
+                        lambda tn=tn, arch=arch: self._gemm(tn, arch)
+                    )
+                    exp = expand_recipe(r.recipe, {"TN": tn})
+                    self.assertTrue(
+                        recipes_equiv(exp, con), f"tn={tn}: {equiv_reason(exp, con)}"
+                    )
 
 
 class TestLaneAnalysis(unittest.TestCase):
@@ -489,34 +497,38 @@ class TestLaneAnalysis(unittest.TestCase):
         from rocke.portable_ir.src import roller
         from rocke.portable_ir.src.recording_builder import record_kernel
 
-        _, rb = record_kernel(lambda: TestRollGemmCShuffle._gemm(64))
-        sf = next(i for i in rb["program"] if i["op"] == "scf_for")
-        body = sf["body"]
-        labels = roller.lane_label_body(body, body[-1]["in"], 4)
-        # The A-tile chain is shared; each B-tile chain is its own lane; the
-        # side-effecting B stores inherit their lane through LDS memory.
-        by_op = {}
-        for j, instr in enumerate(body):
-            op = instr.get("opcode", "")
-            if op in (
-                "memref.global_load_vN",
-                "tile.smem_store_vN",
-                "tile.smem_load_v4",
-                "tile.mma",
-            ):
-                by_op.setdefault(op, []).append(labels.get(j))
-        # 4 mma -> lanes 0..3
-        self.assertEqual(by_op["tile.mma"], [0, 1, 2, 3])
-        # smem loads: 1 shared (A) + 4 per-lane (B)
-        self.assertEqual(
-            sorted(str(x) for x in by_op["tile.smem_load_v4"]),
-            ["0", "1", "2", "3", "S"],
-        )
-        # B stores (side effects) inherit lanes via the scratchpad edge
-        self.assertEqual(
-            sorted(str(x) for x in by_op["tile.smem_store_vN"]),
-            ["0", "1", "2", "3", "S"],
-        )
+        for arch in ("gfx942", "gfx950"):
+            with self.subTest(arch=arch):
+                _, rb = record_kernel(
+                    lambda arch=arch: TestRollGemmCShuffle._gemm(64, arch)
+                )
+                sf = next(i for i in rb["program"] if i["op"] == "scf_for")
+                body = sf["body"]
+                labels = roller.lane_label_body(body, body[-1]["in"], 4)
+                # The A-tile chain is shared; each B-tile chain is its own lane; the
+                # side-effecting B stores inherit their lane through LDS memory.
+                by_op = {}
+                for j, instr in enumerate(body):
+                    op = instr.get("opcode", "")
+                    if op in (
+                        "memref.global_load_vN",
+                        "tile.smem_store_vN",
+                        "tile.smem_load_v4",
+                        "tile.mma",
+                    ):
+                        by_op.setdefault(op, []).append(labels.get(j))
+                # 4 mma -> lanes 0..3
+                self.assertEqual(by_op["tile.mma"], [0, 1, 2, 3])
+                # smem loads: 1 shared (A) + 4 per-lane (B)
+                self.assertEqual(
+                    sorted(str(x) for x in by_op["tile.smem_load_v4"]),
+                    ["0", "1", "2", "3", "S"],
+                )
+                # B stores (side effects) inherit lanes via the scratchpad edge
+                self.assertEqual(
+                    sorted(str(x) for x in by_op["tile.smem_store_vN"]),
+                    ["0", "1", "2", "3", "S"],
+                )
 
 
 class TestRollCoverageTiers(unittest.TestCase):
@@ -587,6 +599,48 @@ class TestRollDelegatesToRollNd(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(sorted(r.traces), [2, 3, 7])
         self.assertIn("3 shapes", roll_report(r))
+
+
+class TestIfElseResultsInTheRoller(unittest.TestCase):
+    """The roller treats an if/else's results like an scf.for's: they are
+    definitions it renames, part of the structural signature, and their types
+    are reconciled across samples as an emit's results are."""
+
+    @staticmethod
+    def _if_else(binds, result_type):
+        return {
+            "op": "scf_if_else",
+            "cond": "c",
+            "then": [],
+            "else": [],
+            "results": [{"bind": bind, "type": result_type} for bind in binds],
+        }
+
+    def test_results_are_definitions_and_part_of_the_signature(self):
+        from rocke.portable_ir.src import roller
+
+        one = self._if_else(["if1"], "f32")
+        self.assertEqual(roller._defs(one), ["if1"])
+        self.assertNotEqual(
+            roller._sig(one), roller._sig(self._if_else(["if1", "if2"], "f32"))
+        )
+
+    def test_result_types_that_scale_are_merged(self):
+        from rocke.portable_ir.src import roller
+
+        a = self._if_else(["if1"], {"kind": "vector", "elem": "f16", "count": 4})
+        b = self._if_else(["if2"], {"kind": "vector", "elem": "f16", "count": 8})
+        merged = roller._merge_instr(a, b, "N", 1, 2, lambda x, y: [])
+        self.assertIsNotNone(merged)
+        # 4 lanes at N=1 and 8 at N=2: 4 * N.
+        self.assertEqual(
+            merged["results"][0]["type"]["count"], {"mul": [{"spec": "N"}, 4]}
+        )
+        self.assertIsNone(
+            roller._merge_instr(
+                a, self._if_else(["if2"], "f32"), "N", 1, 2, lambda x, y: []
+            )
+        )
 
 
 if __name__ == "__main__":

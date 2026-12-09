@@ -14,7 +14,18 @@ from __future__ import annotations
 import re
 import unittest
 
-from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType, VectorType, is_pure_op_name
+from rocke.core.ir import (
+    F32,
+    I32,
+    I64,
+    TDM_PAD_AMOUNT_MAX,
+    TDM_PAD_INTERVAL_MAX,
+    IRBuilder,
+    PtrType,
+    VectorType,
+    encode_tdm_padding,
+    is_pure_op_name,
+)
 from rocke.core.ir_serialize import parse, serialize
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 
@@ -59,14 +70,14 @@ class TestGfx1250Tdm(unittest.TestCase):
         for name in ("src", "dst"):
             with self.subTest(ptr=name):
                 self.assertRegex(
-                    llvm, rf"%gaddr\d+ = ptrtoint ptr addrspace\(1\) %{name} to i64"
+                    llvm, rf"%gaddr_\d+ = ptrtoint ptr addrspace\(1\) %{name} to i64"
                 )
         # hi[24:0] of the global address, type field (bits 31:30) = 2.
-        self.assertRegex(llvm, r"= lshr i64 %gaddr\d+, 32")
-        self.assertRegex(llvm, r"= and i32 %tr\d+, 33554431")
-        self.assertRegex(llvm, r"= or i32 %and\d+, -2147483648")
+        self.assertRegex(llvm, r"= lshr i64 %gaddr_\d+, 32")
+        self.assertRegex(llvm, r"= and i32 %tr_\d+, 33554431")
+        self.assertRegex(llvm, r"= or i32 %and_\d+, -2147483648")
         # The smem i64 address is truncated to the 32-bit LDS byte address.
-        self.assertRegex(llvm, r"%tr\d+ = trunc i64 %lds_addr\d+ to i32")
+        self.assertRegex(llvm, r"%tr_\d+ = trunc i64 %lds_addr_\d+ to i32")
 
     def test_group1_shape_packing(self):
         llvm = _lower(_build_round_trip())
@@ -75,7 +86,7 @@ class TestGfx1250Tdm(unittest.TestCase):
         self.assertRegex(llvm, r"= shl i32 %dim1, 16")
         self.assertRegex(llvm, r"= lshr i32 %dim1, 16")
         # tile_dim0=64 lands in the high half of dword 3.
-        self.assertRegex(llvm, r"= or i32 %lshr\d+, 4194304")
+        self.assertRegex(llvm, r"= or i32 %lshr_\d+, 4194304")
 
     def test_every_descriptor_dword_is_wave_uniform(self):
         args = _readfirstlane_args(_lower(_build_round_trip()))
@@ -98,8 +109,8 @@ class TestGfx1250Tdm(unittest.TestCase):
                 self.assertRegex(
                     llvm,
                     rf"call void @llvm\.amdgcn\.{re.escape(intrinsic)}\("
-                    r"<4 x i32> %vp\d+, <8 x i32> %vp\d+, <4 x i32> (%cz\d+), "
-                    r"<4 x i32> \1, <8 x i32> %cz\d+, i32 0\)",
+                    r"<4 x i32> %vp_\d+, <8 x i32> %vp_\d+, <4 x i32> (%cz\d+_\d+), "
+                    r"<4 x i32> \1, <8 x i32> %cz\d+_\d+, i32 0\)",
                 )
         self.assertEqual(
             llvm.count("call void @llvm.amdgcn.s.wait.tensorcnt(i16 0)"), 2
@@ -126,7 +137,7 @@ class TestGfx1250Tdm(unittest.TestCase):
 
     def test_tile_dim0_high_bit_printed_signed(self):
         llvm = _lower(_build_round_trip(tile_dim0=0xFFFF))
-        self.assertRegex(llvm, r"= or i32 %lshr\d+, -65536")
+        self.assertRegex(llvm, r"= or i32 %lshr_\d+, -65536")
 
     def test_i32_lds_address_used_directly(self):
         b = IRBuilder("i32_lds")
@@ -148,6 +159,31 @@ class TestGfx1250Tdm(unittest.TestCase):
         llvm = _lower(b.kernel)
         self.assertNotIn("trunc i64 %lds", llvm)
         self.assertEqual(_readfirstlane_args(llvm)[1], "%lds")
+
+    def test_i64_global_address_used_directly(self):
+        # An i64 address (from global_addr_of) is packed as is: no ptrtoint.
+        b = IRBuilder("i64_gaddr")
+        gaddr = b.param("gaddr", I64)
+        lds = b.param("lds", I32)
+        n = b.const_i32(64)
+        groups = b.tdm_descriptor_2d(
+            gaddr,
+            lds,
+            elem_bytes=4,
+            tensor_dim0=n,
+            tensor_dim1=n,
+            row_stride=n,
+            tile_dim0=64,
+            tile_dim1=1,
+        )
+        b.tensor_load_to_lds(*groups)
+        b.ret()
+        llvm = _lower(b.kernel)
+        self.assertNotIn("ptrtoint", llvm)
+        lo = re.search(r"(%\w+) = trunc i64 %gaddr to i32", llvm)
+        self.assertIsNotNone(lo)
+        self.assertRegex(llvm, r"= lshr i64 %gaddr, 32")
+        self.assertEqual(_readfirstlane_args(llvm)[2], lo.group(1))
 
     def test_group_types(self):
         b = IRBuilder("types")
@@ -182,7 +218,7 @@ class TestGfx1250Tdm(unittest.TestCase):
         b.global_store(dst, b.const_i32(0), b.global_ptr_to_i64(src))
         b.ret()
         llvm = _lower(b.kernel, arch="gfx950", flavor="llvm22")
-        self.assertRegex(llvm, r"%gaddr\d+ = ptrtoint ptr addrspace\(1\) %src to i64")
+        self.assertRegex(llvm, r"%gaddr_\d+ = ptrtoint ptr addrspace\(1\) %src to i64")
         self.assertIs(b.global_ptr_to_i64(src).type, I64)
         with self.assertRaises(TypeError):
             b.global_ptr_to_i64(b.param("flat", PtrType(F32, "private")))
@@ -257,6 +293,40 @@ class TestGfx1250Tdm(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
                     build(**overrides)
+
+
+class TestTdmPaddingEncode(unittest.TestCase):
+    """encode_tdm_padding: a row pad as the descriptor's two raw fields. A wrong
+    encode shifts every LDS row, which reads as wrong results rather than an
+    error. future_intrinsic_lowering.cpp mirrors these cases."""
+
+    def test_interval_is_a_biased_log2_of_dwords(self):
+        # pad_interval = log2(interval_bytes / 4) - 1
+        for interval_bytes, expected in ((8, 0), (16, 1), (32, 2), (64, 3), (1024, 7)):
+            with self.subTest(interval_bytes=interval_bytes):
+                self.assertEqual(encode_tdm_padding(interval_bytes, 4)[0], expected)
+
+    def test_amount_is_dwords_minus_one(self):
+        for pad_bytes, expected in ((4, 0), (16, 3), (32, 7), (512, 127)):
+            with self.subTest(pad_bytes=pad_bytes):
+                self.assertEqual(encode_tdm_padding(64, pad_bytes)[1], expected)
+
+    def test_field_widths_are_the_documented_maxima(self):
+        self.assertEqual(
+            encode_tdm_padding(1024, 512), (TDM_PAD_INTERVAL_MAX, TDM_PAD_AMOUNT_MAX)
+        )
+
+    def test_rejects_inexpressible_padding(self):
+        for args, message in (
+            ((64, 0), "needs a positive pad"),
+            ((64, 2), "dword-granular"),
+            ((12, 16), "power-of-two dword count"),
+            ((2048, 16), "pad_interval 8 exceeds 7"),
+            ((64, 1024), "pad_amount 255 exceeds 127"),
+        ):
+            with self.subTest(args=args):
+                with self.assertRaisesRegex(ValueError, message):
+                    encode_tdm_padding(*args)
 
 
 if __name__ == "__main__":

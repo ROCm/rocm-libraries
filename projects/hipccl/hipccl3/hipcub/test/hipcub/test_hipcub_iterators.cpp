@@ -66,10 +66,9 @@ static std::vector<int32_t> base_values = {0, 99};
 
 // TODO need to implement the seeding like CUB
 template<typename T>
-__host__ __device__ __forceinline__ void
-InitValue(uint32_t seed, T& value, uint32_t index = 0)
+__host__ __device__ __forceinline__
+void InitValue([[maybe_unused]] uint32_t seed, T& value, uint32_t index = 0)
 {
-    (void) seed;
     value = (index > 0);
 }
 
@@ -87,10 +86,10 @@ struct TransformOp
 
 struct SelectOp
 {
-    template <typename T>
-    __host__ __device__ __forceinline__ bool operator()(T input) const
+    template<typename T>
+    __host__ __device__ __forceinline__
+    bool operator()([[maybe_unused]] T input) const
     {
-        (void) input;
         return true;
     }
 };
@@ -340,10 +339,10 @@ TYPED_TEST(HipcubIteratorTests, TestTexObj)
     HIP_CHECK(hipGetDeviceProperties(&props, device_id));
     std::string deviceName = std::string(props.gcnArchName);
     if(deviceName.rfind("gfx94", 0) == 0 || deviceName.rfind("gfx120", 0) == 0
-       || deviceName.rfind("gfx95", 0) == 0 || deviceName.rfind("gfx1250") == 0)
+       || deviceName.rfind("gfx95", 0) == 0 || deviceName.rfind("gfx1250", 0) == 0 || deviceName.rfind("gfx1251", 0) == 0)
     {
-        // This is a gfx94x gfx120x, or gfx1250 device, so skip this test
-        GTEST_SKIP() << "Test not run on gfx94x, gfx95x, gfx120x, or gfx1250 as texture cache API is not supported";
+        // This is a gfx94x gfx120x, gfx1250, or gfx1251 device, so skip this test
+        GTEST_SKIP() << "Test not run on gfx94x, gfx95x, gfx120x, gfx1250, or gfx1251 as texture cache API is not supported";
     }
 
     HIP_CHECK(hipSetDevice(device_id));
@@ -419,10 +418,10 @@ TYPED_TEST(HipcubIteratorTests, TestTexRef)
     HIP_CHECK(hipGetDeviceProperties(&props, device_id));
     std::string deviceName = std::string(props.gcnArchName);
     if(deviceName.rfind("gfx94", 0) == 0 || deviceName.rfind("gfx120", 0) == 0
-       || deviceName.rfind("gfx95", 0) == 0 || deviceName.rfind("gfx1250") == 0)
+       || deviceName.rfind("gfx95", 0) == 0 || deviceName.rfind("gfx1250", 0) == 0 || deviceName.rfind("gfx1251", 0) == 0)
     {
-        // This is a gfx94x gfx120x, or gfx1250 device, so skip this test
-        GTEST_SKIP() << "Test not run on gfx94x, gfx95x, gfx120x, or gfx1250 as texture cache API is not supported";
+        // This is a gfx94x gfx120x, gfx1250, or gfx1251 device, so skip this test
+        GTEST_SKIP() << "Test not run on gfx94x, gfx95x, gfx120x, gfx1250, or gfx1251 as texture cache API is not supported";
     }
 
     HIP_CHECK(hipSetDevice(device_id));
@@ -498,10 +497,10 @@ TYPED_TEST(HipcubIteratorTests, TestTexTransform)
     HIP_CHECK(hipGetDeviceProperties(&props, device_id));
     std::string deviceName = std::string(props.gcnArchName);
     if(deviceName.rfind("gfx94", 0) == 0 || deviceName.rfind("gfx120", 0) == 0
-       || deviceName.rfind("gfx95", 0) == 0 || deviceName.rfind("gfx1250") == 0)
+       || deviceName.rfind("gfx95", 0) == 0 || deviceName.rfind("gfx1250", 0) == 0 || deviceName.rfind("gfx1251", 0) == 0)
     {
-        // This is a gfx94x gfx120x, or gfx1250 device, so skip this test
-        GTEST_SKIP() << "Test not run on gfx94x, gfx95x, gfx120x, or gfx1250 as texture cache API is not supported";
+        // This is a gfx94x gfx120x, gfx1250, or gfx1251 device, so skip this test
+        GTEST_SKIP() << "Test not run on gfx94x, gfx95x, gfx120x, gfx1250, or gfx1251 as texture cache API is not supported";
     }
 
     HIP_CHECK(hipSetDevice(device_id));

@@ -16,10 +16,10 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/TestTolerances.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 
 #include "LayernormFwdGraphTestUtils.hpp"
 #include "RaggedGraphTestUtils.hpp"
+#include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuLayernormFwdPlan.hpp"
 #include "harness/gpu-graph-executor/detail/GpuLayernormFwdSignatureKey.hpp"
 #include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
@@ -47,25 +47,25 @@ TEST(TestGpuLayernormFwdPlanBuilder, PlanConstruction)
     const double epsilon = LAYERNORM_DEFAULT_EPSILON;
     const int64_t normalizedDimCount = 2;
 
-    auto graphBuilder = createLayernormFwdGraph(X_UID,
-                                                Y_UID,
-                                                SCALE_UID,
-                                                BIAS_UID,
-                                                EPSILON_UID,
-                                                MEAN_UID,
-                                                INV_VARIANCE_UID,
-                                                ioDims,
-                                                layout,
-                                                epsilon,
-                                                normalizedDimCount,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT);
+    const auto graphBuilder = createLayernormFwdGraph(X_UID,
+                                                      Y_UID,
+                                                      SCALE_UID,
+                                                      BIAS_UID,
+                                                      EPSILON_UID,
+                                                      MEAN_UID,
+                                                      INV_VARIANCE_UID,
+                                                      ioDims,
+                                                      layout,
+                                                      epsilon,
+                                                      normalizedDimCount,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT);
 
-    auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
     const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
@@ -75,7 +75,7 @@ TEST(TestGpuLayernormFwdPlanBuilder, PlanConstruction)
                                      DataType::FLOAT>
         planBuilder;
 
-    auto builtPlan = planBuilder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
+    const auto builtPlan = planBuilder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
     const bool result
         = dynamic_cast<GpuLayernormFwdPlan<float, float, float, float, float>*>(builtPlan.get())
@@ -83,9 +83,9 @@ TEST(TestGpuLayernormFwdPlanBuilder, PlanConstruction)
     EXPECT_TRUE(result);
 
     // Layernorm fwd builder should not be able to build a batchnorm fwd graph
-    auto batchnormGraphBuilder = createValidBatchnormFwdTrainingGraph();
+    const auto batchnormGraphBuilder = createValidBatchnormFwdTrainingGraph();
 
-    auto batchnormGraphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto batchnormGraphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         batchnormGraphBuilder.GetBufferPointer(), batchnormGraphBuilder.GetSize());
 
     EXPECT_THROW(planBuilder.buildNodePlan(batchnormGraphWrapper, batchnormGraphWrapper.getNode(0)),
@@ -107,25 +107,25 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicable)
     const double epsilon = LAYERNORM_DEFAULT_EPSILON;
     const int64_t normalizedDimCount = 2;
 
-    auto graphBuilder = createLayernormFwdGraph(X_UID,
-                                                Y_UID,
-                                                SCALE_UID,
-                                                BIAS_UID,
-                                                EPSILON_UID,
-                                                MEAN_UID,
-                                                INV_VARIANCE_UID,
-                                                ioDims,
-                                                layout,
-                                                epsilon,
-                                                normalizedDimCount,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT);
+    const auto graphBuilder = createLayernormFwdGraph(X_UID,
+                                                      Y_UID,
+                                                      SCALE_UID,
+                                                      BIAS_UID,
+                                                      EPSILON_UID,
+                                                      MEAN_UID,
+                                                      INV_VARIANCE_UID,
+                                                      ioDims,
+                                                      layout,
+                                                      epsilon,
+                                                      normalizedDimCount,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT);
 
-    auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
     const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
@@ -166,9 +166,9 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicable)
     EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrapper.getNode(0), tensorMapCopy));
 
     // Layernorm fwd builder should not be applicable for a batchnorm fwd graph
-    auto batchnormGraphBuilder = createValidBatchnormFwdTrainingGraph();
+    const auto batchnormGraphBuilder = createValidBatchnormFwdTrainingGraph();
 
-    auto batchnormGraphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto batchnormGraphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         batchnormGraphBuilder.GetBufferPointer(), batchnormGraphBuilder.GetSize());
 
     EXPECT_FALSE(floatPlanBuilder.isApplicable(batchnormGraphWrapper.getNode(0),
@@ -186,23 +186,23 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsNotApplicableForRaggedTensors)
     constexpr int64_t INV_VARIANCE_UID = 16;
     const double epsilon = LAYERNORM_DEFAULT_EPSILON;
 
-    auto graphBuilder = createLayernormFwdGraph(X_UID,
-                                                Y_UID,
-                                                SCALE_UID,
-                                                BIAS_UID,
-                                                EPSILON_UID,
-                                                MEAN_UID,
-                                                INV_VARIANCE_UID,
-                                                {2, 3, 4, 5},
-                                                TensorLayout::NCHW,
-                                                epsilon,
-                                                2,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT);
+    const auto graphBuilder = createLayernormFwdGraph(X_UID,
+                                                      Y_UID,
+                                                      SCALE_UID,
+                                                      BIAS_UID,
+                                                      EPSILON_UID,
+                                                      MEAN_UID,
+                                                      INV_VARIANCE_UID,
+                                                      {2, 3, 4, 5},
+                                                      TensorLayout::NCHW,
+                                                      epsilon,
+                                                      2,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT);
 
     const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
                                      DataType::FLOAT,
@@ -211,11 +211,11 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsNotApplicableForRaggedTensors)
                                      DataType::FLOAT>
         floatPlanBuilder;
 
-    auto denseWrap = GraphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    const auto denseWrap = GraphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
     ASSERT_TRUE(floatPlanBuilder.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
 
     auto ragged = markFirstTensorRagged(graphBuilder.GetBufferPointer());
-    auto raggedWrap = GraphWrapper(ragged.data(), ragged.size());
+    const auto raggedWrap = GraphWrapper(ragged.data(), ragged.size());
     EXPECT_FALSE(floatPlanBuilder.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
 }
 
@@ -234,25 +234,25 @@ TEST(TestGpuLayernormFwdPlanBuilder, IsApplicableAcceptsEpsilonTypeDifferentFrom
     const double epsilon = LAYERNORM_DEFAULT_EPSILON;
     const int64_t normalizedDimCount = 2;
 
-    auto graphBuilder = createLayernormFwdGraph(X_UID,
-                                                Y_UID,
-                                                SCALE_UID,
-                                                BIAS_UID,
-                                                EPSILON_UID,
-                                                MEAN_UID,
-                                                INV_VARIANCE_UID,
-                                                ioDims,
-                                                layout,
-                                                epsilon,
-                                                normalizedDimCount,
-                                                DataType::FLOAT, // x
-                                                DataType::FLOAT, // y
-                                                DataType::FLOAT, // scale/bias
-                                                DataType::FLOAT, // mean/inv_variance
-                                                DataType::FLOAT, // compute
-                                                DataType::HALF); // epsilon
+    const auto graphBuilder = createLayernormFwdGraph(X_UID,
+                                                      Y_UID,
+                                                      SCALE_UID,
+                                                      BIAS_UID,
+                                                      EPSILON_UID,
+                                                      MEAN_UID,
+                                                      INV_VARIANCE_UID,
+                                                      ioDims,
+                                                      layout,
+                                                      epsilon,
+                                                      normalizedDimCount,
+                                                      DataType::FLOAT, // x
+                                                      DataType::FLOAT, // y
+                                                      DataType::FLOAT, // scale/bias
+                                                      DataType::FLOAT, // mean/inv_variance
+                                                      DataType::FLOAT, // compute
+                                                      DataType::HALF); // epsilon
 
-    auto graphWrapper = GraphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    const auto graphWrapper = GraphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
     const GpuLayernormFwdPlanBuilder<DataType::FLOAT,
                                      DataType::FLOAT,
@@ -310,34 +310,34 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& ioDims,
     constexpr int64_t MEAN_UID = 6;
     constexpr int64_t INV_VARIANCE_UID = 7;
 
-    auto xDataType = nativeTypeToDataType<XType>();
-    auto yDataType = nativeTypeToDataType<YType>();
-    auto scaleBiasDataType = nativeTypeToDataType<ScaleBiasType>();
+    const auto xDataType = nativeTypeToDataType<XType>();
+    const auto yDataType = nativeTypeToDataType<YType>();
+    const auto scaleBiasDataType = nativeTypeToDataType<ScaleBiasType>();
     auto meanInvVarianceDataType = nativeTypeToDataType<MeanInvVarianceType>();
-    auto computeDataType = nativeTypeToDataType<ComputeType>();
+    const auto computeDataType = nativeTypeToDataType<ComputeType>();
     if(epsilonDataType == DataType::UNSET)
     {
         epsilonDataType = computeDataType;
     }
 
     const double epsilon = LAYERNORM_DEFAULT_EPSILON;
-    auto graphBuilder = createLayernormFwdGraph(X_UID,
-                                                Y_UID,
-                                                SCALE_UID,
-                                                BIAS_UID,
-                                                EPSILON_UID,
-                                                MEAN_UID,
-                                                INV_VARIANCE_UID,
-                                                ioDims,
-                                                layout,
-                                                epsilon,
-                                                normalizedDimCount,
-                                                xDataType,
-                                                yDataType,
-                                                scaleBiasDataType,
-                                                meanInvVarianceDataType,
-                                                computeDataType,
-                                                epsilonDataType);
+    const auto graphBuilder = createLayernormFwdGraph(X_UID,
+                                                      Y_UID,
+                                                      SCALE_UID,
+                                                      BIAS_UID,
+                                                      EPSILON_UID,
+                                                      MEAN_UID,
+                                                      INV_VARIANCE_UID,
+                                                      ioDims,
+                                                      layout,
+                                                      epsilon,
+                                                      normalizedDimCount,
+                                                      xDataType,
+                                                      yDataType,
+                                                      scaleBiasDataType,
+                                                      meanInvVarianceDataType,
+                                                      computeDataType,
+                                                      epsilonDataType);
 
     const GraphWrapper graphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
@@ -404,7 +404,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& ioDims,
     cpuVariantPack[MEAN_UID] = cpuMean.rawHostData();
     cpuVariantPack[INV_VARIANCE_UID] = cpuRstd.rawHostData();
 
-    CpuReferenceGraphExecutor cpuExecutor;
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
     cpuExecutor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), cpuVariantPack);
     cpuY.markHostModified();
     cpuMean.markHostModified();
@@ -441,7 +441,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& ioDims,
 // FP32 plan execution tests
 // =========================
 
-TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNchw)
+TEST(TestGpuLayernormFwdPlanDeviceFp32, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -449,7 +449,7 @@ TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNchw)
         {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<float>());
 }
 
-TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNhwc)
+TEST(TestGpuLayernormFwdPlanDeviceFp32, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -457,7 +457,7 @@ TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNhwc)
         {5, 4, 3, 2}, TensorLayout::NHWC, 3, layernorm::getTolerance<float>());
 }
 
-TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNchwWithDoubleEpsilon)
+TEST(TestGpuLayernormFwdPlanDeviceFp32, ExecutePlanNchwWithDoubleEpsilon)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -469,7 +469,7 @@ TEST(TestGpuLayernormFwdPlanFp32, ExecutePlanNchwWithDoubleEpsilon)
 // FP16 plan execution tests
 // =========================
 
-TEST(TestGpuLayernormFwdPlanFp16, ExecutePlanNchw)
+TEST(TestGpuLayernormFwdPlanDeviceFp16, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -477,7 +477,7 @@ TEST(TestGpuLayernormFwdPlanFp16, ExecutePlanNchw)
         {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<half>());
 }
 
-TEST(TestGpuLayernormFwdPlanFp16, ExecutePlanNhwc)
+TEST(TestGpuLayernormFwdPlanDeviceFp16, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -489,7 +489,7 @@ TEST(TestGpuLayernormFwdPlanFp16, ExecutePlanNhwc)
 // BFP16 plan execution tests
 // =========================
 
-TEST(TestGpuLayernormFwdPlanBfp16, ExecutePlanNchw)
+TEST(TestGpuLayernormFwdPlanDeviceBfp16, ExecutePlanNchw)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -497,7 +497,7 @@ TEST(TestGpuLayernormFwdPlanBfp16, ExecutePlanNchw)
         {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<bfloat16>());
 }
 
-TEST(TestGpuLayernormFwdPlanBfp16, ExecutePlanNhwc)
+TEST(TestGpuLayernormFwdPlanDeviceBfp16, ExecutePlanNhwc)
 {
     SKIP_IF_NO_DEVICES();
 

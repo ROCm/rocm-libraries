@@ -2,8 +2,8 @@
 
 - Contributors: Brian Harrison
 - **Status**: In progress
-- **Status notes**: Phase 1 shipped as plumbing only: frontend `execute` overloads, variant-pack attributes 704–707, the optional `hipdnnEnginePluginExecuteOpGraphWithOverrides` entry, and the `1.1.0` plugin version floor (#7279, #8881). No provider exports the override entry yet. Phase 2 (`is_dynamic`, wildcard dims, stride-as-order) is not built.
-- **Last verified**: 2026-10-15 against `develop` (2501d0b28cc)
+- **Status notes**: Phase 1 shipped as plumbing only: frontend `execute` overloads, variant-pack attributes 704–707, the optional `hipdnnEnginePluginExecuteOpGraphWithOverrides` entry, and the `1.1.0` plugin version floor (#7279, #8881). The MIOpen provider exports the override entry as a stub that rejects every call; no provider serves override graphs yet. Phase 2 (`is_dynamic`, wildcard dims, stride-as-order) is not built.
+- **Last verified**: 2026-11-27 against `develop` (c8ffdc11e88)
 
 ## Table of Contents
 1. [Executive Summary](#1-executive-summary)
@@ -351,7 +351,15 @@ with the Phase 1 override flag set requires
 `K_OVERRIDE_EXECUTE_MIN_API_VERSION` (`1.1.0`). Other features use the
 next minor versions: `1.2.0` runtime pass-by-value (RFC 0016), `1.3.0`
 ragged tensors and non-default tensor alignment, `1.4.0` ragged offset
-multiplier. `1.5.0` adds the optional UHD prediction exports; it adds no graph requirement. Phase 2 has no version assigned.
+multiplier. `1.5.0` adds the optional UHD prediction exports; it adds no graph requirement.
+`1.6.0` (`K_CU_SEQ_LEN_MIN_API_VERSION`) is the floor for SDPA forward graphs carrying
+`cu_seq_len_q` / `cu_seq_len_kv` (cumulative sequence lengths). A plugin that
+reports `1.6.0` or newer must honor those fields or decline the graph in its applicability
+check; plugins below it are filtered out before they see the graph, because they would ignore the
+fields and run full-length attention. `1.7.0` (`K_SDPA_BWD_EXTENSIONS_MIN_API_VERSION`)
+is the floor for SDPA backward graphs requesting a sink gradient, an RNG dump, or a deterministic
+algorithm. A plugin at or above that version must honor the request or decline the graph; a sink
+input or packed sequence-length totals alone do not raise the floor. Phase 2 has no version assigned.
 
 The backend reads each plugin's `MAJOR.MINOR.PATCH` via the existing
 `hipdnnPluginGetApiVersion(const char**)` symbol and compares it
@@ -372,10 +380,11 @@ Plugins that do not export `hipdnnPluginGetApiVersion` fall back to
 eligible for non-override graphs but are treated as not implementing
 any of the override-feature contracts. A plugin exports the symbol only
 when it includes `hipdnn_plugin_sdk/EnginePluginImpl.inl` and defines
-`HIPDNN_PLUGIN_API_VERSION`. The MIOpen and hip-kernel providers do
-this and report `1.2.0`. The hipBLASLt provider does not export the
-symbol, so it reads as `1.0.0`. No in-tree provider exports the
-override execute symbol, so no in-tree engine serves an override graph.
+`HIPDNN_PLUGIN_API_VERSION`. The MIOpen and hip-kernel providers do this and
+report `1.2.0` and `1.7.0`, respectively. The hipBLASLt provider does not export
+the symbol, so it reads as `1.0.0`. The MIOpen provider also exports the override
+execute symbol, as a stub that rejects every call: its plan builders decline
+override graphs during applicability. No in-tree engine serves an override graph.
 
 | State | `apiVersion()` | Graphs eligible to be served |
 |-------|----------------|------------------------------|
@@ -765,7 +774,7 @@ until then engines that need them must either over-accept and report
 
 Phase 2's frontend/backend API additions are backwards-compatible
 extensions, so they ship as a **minor** plugin-SDK version bump. The
-version number is not assigned yet; `1.2.0` to `1.5.0` are taken by
+version number is not assigned yet; `1.2.0` to `1.7.0` are taken by
 other features (see [§4.5](#45-applicability-filtering)). The new
 schema field (`is_dynamic`) is additive
 (see [§4.1](#41-graph-flag)); the new optional execute symbol is

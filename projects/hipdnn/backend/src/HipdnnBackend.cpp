@@ -89,6 +89,13 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnDestroy(hipdnnHandle_t handle)
     return hipdnn_backend::tryCatch([&, apiName = __func__]() {
         throwIfNull(handle);
 
+        // A handle released during process exit, after the plugins may have been torn down,
+        // is left to the operating system.
+        if(hipdnn_backend::plugin::EnginePluginResourceManager::isShuttingDown())
+        {
+            return;
+        }
+
         delete handle;
 
         LOG_API_SUCCESS(apiName, "handle destroyed", "");
@@ -144,6 +151,13 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
     return hipdnn_backend::tryCatch([&, apiName = __func__]() {
         throwIfInvalidDescriptor(descriptor);
 
+        // A descriptor released during process exit may hold plugin objects; it is left to
+        // the operating system.
+        if(hipdnn_backend::plugin::EnginePluginResourceManager::isShuttingDown())
+        {
+            return;
+        }
+
         hipdnn_backend::DescriptorFactory::destroy(descriptor);
 
         LOG_API_SUCCESS(apiName, "descriptor destroyed", "");
@@ -164,9 +178,11 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendExecute(hipdnnHandle_t handle,
         throwIfInvalidDescriptor(executionPlan);
         throwIfInvalidDescriptor(variantPack);
 
+        const auto plan = executionPlan->asDescriptor<ExecutionPlanDescriptor>();
+        plan->validateExecutionDevice(*handle);
+
         handle->getPluginResourceManager()->executeOpGraph(executionPlan, variantPack);
-        const auto executionCount
-            = executionPlan->asDescriptor<ExecutionPlanDescriptor>()->recordExecution();
+        const auto executionCount = plan->recordExecution();
 
         LOG_API_SUCCESS(
             apiName, "executionPlan={}, executionCount={}", logPtr(executionPlan), executionCount);
@@ -205,6 +221,10 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
 
     return hipdnn_backend::tryCatch([&, apiName = __func__]() {
         throwIfInvalidDescriptor(descriptor);
+        THROW_IF_LT(requestedElementCount,
+                    0,
+                    HIPDNN_STATUS_BAD_PARAM,
+                    "hipdnnBackendGetAttribute: requestedElementCount must not be negative");
 
         descriptor->getAttribute(
             attributeName, attributeType, requestedElementCount, elementCount, arrayOfElements);
@@ -240,6 +260,10 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
 
     return hipdnn_backend::tryCatch([&, apiName = __func__]() {
         throwIfInvalidDescriptor(descriptor);
+        THROW_IF_LT(elementCount,
+                    0,
+                    HIPDNN_STATUS_BAD_PARAM,
+                    "hipdnnBackendSetAttribute: elementCount must not be negative");
 
         descriptor->setAttribute(attributeName, attributeType, elementCount, arrayOfElements);
 
@@ -299,9 +323,9 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
         throwIfInvalidDescriptor(descriptor);
         throwIfNull(graphByteSize);
 
-        auto graphDesc = descriptor->asDescriptor<hipdnn_backend::GraphDescriptor>();
+        const auto graphDesc = descriptor->asDescriptor<hipdnn_backend::GraphDescriptor>();
         graphDesc->buildSerializedGraph();
-        auto data = graphDesc->getSerializedGraph();
+        const auto data = graphDesc->getSerializedGraph();
 
         *graphByteSize = data.size;
 
@@ -339,11 +363,11 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
         throwIfInvalidDescriptor(descriptor);
         throwIfNull(graphByteSize);
 
-        auto graphDesc = descriptor->asDescriptor<hipdnn_backend::GraphDescriptor>();
+        const auto graphDesc = descriptor->asDescriptor<hipdnn_backend::GraphDescriptor>();
         // buildSerializedGraph() populates the cached binary buffer (no-op if already cached).
         // getSerializedJsonGraph() then converts binary -> JSON on each call (not cached).
         graphDesc->buildSerializedGraph();
-        auto jsonStr = graphDesc->getSerializedJsonGraph();
+        const auto jsonStr = graphDesc->getSerializedJsonGraph();
 
         *graphByteSize = jsonStr.size() + 1;
 
@@ -378,7 +402,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
     return hipdnn_backend::tryCatch([&, apiName = __func__]() {
         throwIfInvalidDescriptor(descriptor);
 
-        auto executionPlanDesc
+        const auto executionPlanDesc
             = descriptor->asDescriptor<hipdnn_backend::ExecutionPlanDescriptor>();
         executionPlanDesc->serializeBackendPlan(requestedByteSize, planByteSize, serializedPlan);
 
@@ -405,15 +429,15 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendGetSerializedBinaryGraphAndPla
         throwIfInvalidDescriptor(graphDescriptor);
         throwIfNull(blobByteSize);
 
-        auto graphDesc = graphDescriptor->asDescriptor<hipdnn_backend::GraphDescriptor>();
+        const auto graphDesc = graphDescriptor->asDescriptor<hipdnn_backend::GraphDescriptor>();
         graphDesc->buildSerializedGraph();
-        auto graphData = graphDesc->getSerializedGraph();
+        const auto graphData = graphDesc->getSerializedGraph();
 
         std::vector<uint8_t> planBytes;
         if(executionPlanDescriptor != nullptr)
         {
             throwIfInvalidDescriptor(executionPlanDescriptor);
-            auto executionPlanDesc
+            const auto executionPlanDesc
                 = executionPlanDescriptor->asDescriptor<hipdnn_backend::ExecutionPlanDescriptor>();
 
             size_t planSize = 0;
@@ -517,9 +541,10 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
             planDataSize = planBlob->size();
         }
 
-        auto executionPlanDesc = std::make_shared<hipdnn_backend::ExecutionPlanDescriptor>();
+        const auto executionPlanDesc = std::make_shared<hipdnn_backend::ExecutionPlanDescriptor>();
         executionPlanDesc->deserializeBackendPlan(
             handle->getPluginResourceManager(), planData, planDataSize);
+        executionPlanDesc->recordDevice(*handle);
         *descriptor = HipdnnBackendDescriptor::packDescriptor(executionPlanDesc);
 
         LOG_API_SUCCESS(apiName, "created_descriptor={}", logPtr(*descriptor));
@@ -554,7 +579,7 @@ HIPDNN_BACKEND_EXPORT void hipdnnGetLastErrorString(char* message, size_t maxSiz
     LOG_API_ENTRY("message_ptr={:p}, maxSize={}", static_cast<void*>(message), maxSize);
     // Ignore status since API doesn't return it.
     // We still want to catch and log if the user provides incorrect parameters.
-    auto _ = hipdnn_backend::tryCatch([&, apiName = __func__] {
+    const auto _ = hipdnn_backend::tryCatch([&, apiName = __func__] {
         throwIfNull(message);
 
         if(maxSize == 0)
@@ -577,7 +602,7 @@ HIPDNN_BACKEND_EXPORT void hipdnnPeekLastErrorString_ext(char* message, size_t m
     LOG_API_ENTRY("message_ptr={:p}, maxSize={}", static_cast<void*>(message), maxSize);
     // Ignore status since API doesn't return it.
     // We still want to catch and log if the user provides incorrect parameters.
-    auto _ = hipdnn_backend::tryCatch([&, apiName = __func__] {
+    const auto _ = hipdnn_backend::tryCatch([&, apiName = __func__] {
         throwIfNull(message);
 
         if(maxSize == 0)
@@ -717,7 +742,10 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendSetGlobalLogLevel_ext(hipdnnSe
     if(level != HIPDNN_SEV_INFO && level != HIPDNN_SEV_WARN && level != HIPDNN_SEV_ERROR
        && level != HIPDNN_SEV_FATAL && level != HIPDNN_SEV_OFF)
     {
-        return HIPDNN_STATUS_BAD_PARAM;
+        return hipdnn_backend::LastErrorManager::setLastError(
+            HIPDNN_STATUS_BAD_PARAM,
+            "hipdnnBackendSetGlobalLogLevel_ext: invalid log level "
+                + std::to_string(static_cast<int>(level)));
     }
 
     return hipdnn_backend::logging::setGlobalLogLevel(level);
@@ -727,7 +755,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendGetGlobalLogLevel_ext(hipdnnSe
 {
     if(level == nullptr)
     {
-        return HIPDNN_STATUS_BAD_PARAM;
+        return hipdnn_backend::LastErrorManager::setLastError(
+            HIPDNN_STATUS_BAD_PARAM, "hipdnnBackendGetGlobalLogLevel_ext: level must not be null");
     }
 
     return hipdnn_backend::logging::getGlobalLogLevel(*level);
@@ -917,7 +946,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetHeuristicPolicyCount_ext(hipdnnHan
         throwIfNull(handle);
         throwIfNull(numPolicies);
 
-        auto policyInfos = handle->getHeuristicPluginResourceManager()->getHeuristicPolicyInfos();
+        const auto policyInfos
+            = handle->getHeuristicPluginResourceManager()->getHeuristicPolicyInfos();
         *numPolicies = policyInfos.size();
 
         LOG_API_SUCCESS(apiName, "retrieved_numPolicies={}", *numPolicies);
@@ -1077,7 +1107,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
             return;
         }
 
-        auto graphDesc = graphDescriptor->asDescriptor<hipdnn_backend::GraphDescriptor>();
+        const auto graphDesc = graphDescriptor->asDescriptor<hipdnn_backend::GraphDescriptor>();
 
         try
         {

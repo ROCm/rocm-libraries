@@ -3,11 +3,13 @@
 """Tests for uhd_gen generate: corpus collection, labels and model emission."""
 import copy
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 pd = pytest.importorskip("pandas")
+np = pytest.importorskip("numpy")
 from uhd_gen.generate import (
     _catalog_label,
     collect_graph,
@@ -16,6 +18,7 @@ from uhd_gen.generate import (
 )
 from uhd_gen.provenance import snapshot_provenance
 from uhd_gen.tests.bench_stub import find_any_bench
+from uhd_gen.tests.model_bin import ENCODING_FLAGS, encoding_of
 
 
 def _cli():
@@ -134,6 +137,19 @@ def test_timing_must_resolve_exact_enrolled_identity(
         timed["results"][0]["kernel_features"] = {"kernel.tile_m": 64}
     with pytest.raises(ValueError, match=refusal):
         _collect(monkeypatch, tmp_path, [_sweep(page, timed["results"][0])])
+
+
+@pytest.mark.parametrize("reported", [2, None])
+def test_catalog_rows_record_the_revision_their_page_reports(
+    monkeypatch, tmp_path, reported
+):
+    """RFC 0019 §6.9: the plugin's candidate page names the feature semantics revision its
+    problem features were computed at; each catalog row records it, or none."""
+    page = _page()
+    if reported is not None:
+        page["feature_semantics_revision"] = reported
+    row = _collect(monkeypatch, tmp_path, [_sweep(page)])[0][0]
+    assert row["feature_semantics_revision"] == reported
 
 
 def test_incomplete_enumeration_is_not_a_training_corpus(monkeypatch, tmp_path):
@@ -611,6 +627,20 @@ def test_one_generate_run_emits_and_installs_one_l1_model_per_metric(
     assert ued["predict_engine"] == {"gfx942": [emitted["tflops"], emitted["time"]]}
 
 
+@pytest.mark.parametrize(("flags", "written"), ENCODING_FLAGS)
+def test_generate_writes_the_encoding_its_flags_ask_for(
+    monkeypatch, tmp_path, evaluator, flags, written
+):
+    """generate trains through `train`, so it takes and passes on the same flags."""
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    _immediate_bench(monkeypatch, snapshot_provenance(tree))
+    output = tmp_path / "out"
+    common = _l1_args(_graphs(tmp_path / "graphs"), tree, output, evaluator)
+    assert main([*common, "--metric", "tflops", *flags]) == 0
+    assert encoding_of(output / "model" / "model.bin") == written
+
+
 TFLOPS_ID = "c47e1b3a-8f60-4a92-b5d4-1e08c9a27f63"
 TIME_ID = "30284ebe-6e15-4f8e-968d-09f92d8a9480"
 
@@ -994,6 +1024,791 @@ def test_generation_offers_kernel_features_only_for_the_shipping_knobs():
     ]
 
 
+def test_a_proposed_tensor_uid_reads_only_whether_the_tensor_is_bound(evaluator):
+    """A matcher binds an optional tensor's uid (-1 when absent) so dispatch can find its
+    buffer; a corpus fixes that uid, so a model reading the number learns the corpus's label
+    for the tensor. The proposal reads it as a presence flag: two graphs that differ only in
+    the uid they gave the bias get the same feature, and a graph without one does not.
+    """
+    from uhd_gen.features import evaluate_feature_maps
+
+    frame = _attention_frame()
+    frame["gfx950_attention_dense.bias.uid"] = [-1, 7, -1, 0]
+    signature, omitted = feature_recipe(
+        frame, set(frame.columns), None, _KMD_FIELDS, _SHIPPING_KNOBS, []
+    )
+
+    assert "$gfx950_attention_dense.bias.uid" not in signature
+    flag = {"!=": ["$gfx950_attention_dense.bias.uid", -1]}
+    assert flag in signature
+    assert {
+        "expression": "$gfx950_attention_dense.bias.uid",
+        "reason": "tensor_identifier",
+        "read_instead": flag,
+    } in omitted
+    rows = [{"gfx950_attention_dense.bias.uid": uid} for uid in (7, 3, 0, -1)]
+    _, values = evaluate_feature_maps(rows, [flag], executable=evaluator)
+    assert [row[0] for row in values] == [1.0, 1.0, 1.0, 0.0]
+
+
+def _rule_frame():
+    """One column per exclusion rule, and the columns the audit decided to keep."""
+    return pd.DataFrame(
+        {
+            "graph.nodes[0].q.dims[0]": [2, 4, 8, 16],
+            "graph.tensors[1].dims[0]": [2, 4, 8, 16],
+            "graph.tensors[0].strides[2]": [8, 8, 8, 8],
+            "graph.nodes[0].q.numel": [16, 32, 64, 128],
+            "graph.nodes[0].attn_scale_value": [0.5, 0.25, 0.125, 0.0625],
+            "flydsl_sdpa_rdna.scale": [1056964608, 1048576000, 1040187392, 1031798784],
+            "gfx1151_wmma_attention.scale_bits": [7, 8, 9, 10],
+            "flydsl_sdpa_rdna.scale_source": [0, 1, 0, 1],
+            "device.total_global_mem": [2**36] * 4,
+            "graph.nodes[0].q.strides[1]": [8, 8, 8, 8],
+            "flydsl_sdpa_rdna.dropout_p": [0, 0, 1036831949, 1036831949],
+            "graph.nodes[0].dropout_probability": [0.0, 0.0, 0.1, 0.1],
+            "graph.nodes[0].q.virtual": [False, False, True, False],
+            "graph.nodes[0].scale.dims[0]": [1, 1, 2, 2],
+            "flydsl_sdpa_rdna.scale.uid": [-1, 11, -1, 11],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("column", "reason"),
+    [
+        ("graph.tensors[1].dims[0]", "positional_tensor"),
+        ("graph.tensors[0].strides[2]", "positional_tensor"),
+        ("graph.nodes[0].q.numel", "derived_numel"),
+        ("graph.nodes[0].attn_scale_value", "caller_value"),
+        ("flydsl_sdpa_rdna.scale", "caller_value"),
+        ("gfx1151_wmma_attention.scale_bits", "caller_value"),
+        ("device.total_global_mem", "board_identity"),
+    ],
+)
+def test_a_proposal_leaves_out_each_excluded_column_and_records_why(column, reason):
+    frame = _rule_frame()
+    signature, omitted = feature_recipe(frame, set(frame.columns), None, None, [], [])
+    assert "$" + column not in signature
+    assert {"expression": "$" + column, "reason": reason} in omitted
+
+
+def test_a_proposal_keeps_strides_dropout_virtual_and_the_columns_the_rules_resemble():
+    """Strides, dropout and `virtual` are not excluded. The corpus varies strides (the
+    `layout` facet) and dropout (the `form` facet), so each can say something about the
+    problem, and the audit kept them. A scale tensor's uid is an identifier, read as
+    presence, not a caller value, and a node's `scale` tensor dims are dims."""
+    frame = _rule_frame()
+    signature, omitted = feature_recipe(frame, set(frame.columns), None, None, [], [])
+    for kept in (
+        "graph.nodes[0].q.dims[0]",
+        "graph.nodes[0].q.strides[1]",
+        "flydsl_sdpa_rdna.dropout_p",
+        "graph.nodes[0].dropout_probability",
+        "graph.nodes[0].q.virtual",
+        "graph.nodes[0].scale.dims[0]",
+        "flydsl_sdpa_rdna.scale_source",
+    ):
+        assert "$" + kept in signature
+        assert kept not in [e["expression"][1:] for e in omitted]
+    assert {"!=": ["$flydsl_sdpa_rdna.scale.uid", -1]} in signature
+    assert [
+        entry["reason"]
+        for entry in omitted
+        if entry["expression"] == "$flydsl_sdpa_rdna.scale.uid"
+    ] == ["tensor_identifier"]
+
+
+@pytest.mark.parametrize(
+    ("name", "caller_value"),
+    [
+        ("graph.nodes[0].attn_scale_value", True),
+        ("graph.nodes[12].attn_scale_value", True),
+        ("engine.scale", True),
+        ("engine.scale_bits", True),
+        ("engine.scale_value", True),
+        ("engine.sm_scale", True),
+        ("engine.sm_scale_bits", True),
+        ("engine.sm_scale_value", True),
+        ("engine.softmax_scale", True),
+        ("engine.softmax_scale_bits", True),
+        ("engine.softmax_scale_value", True),
+        # A mode, a tensor of the scale, and tokens that only start or end like one.
+        ("engine.scale_source", False),
+        ("engine.scale.uid", False),
+        ("engine.scale.dims[0]", False),
+        ("engine.softmax_scale_x", False),
+        ("engine.scale_bitsx", False),
+        ("engine.x_scale", False),
+        ("engine.rescale", False),
+        ("graph.nodes[0].my_attn_scale_value", False),
+        ("graph.nodes[0].attn_scale_value[0]", False),
+        # `graph`, `device` and `kernel` are not a matcher's namespace.
+        ("graph.scale", False),
+        ("device.scale", False),
+        ("kernel.scale", False),
+    ],
+)
+def test_the_caller_value_rule_matches_whole_scale_tokens_of_a_matcher_namespace(
+    name, caller_value
+):
+    from uhd_gen.proposal import is_caller_value
+
+    assert is_caller_value(name) is caller_value
+
+
+def test_a_search_names_a_flag_read_instead_only_when_its_recipe_reads_it():
+    from uhd_gen.proposal import identifier_omissions, presence_flag, settle_omissions
+
+    board = {"expression": "$device.total_global_mem", "reason": "board_identity"}
+    omitted = [board, *identifier_omissions(["a.uid", "b.uid"], {"b.uid": -1})]
+    recipe = ["$graph.flops", presence_flag("b.uid", -1)]
+    assert settle_omissions(omitted, recipe) == [
+        board,
+        {"expression": "$a.uid", "reason": "tensor_identifier"},
+        omitted[2],
+    ]
+
+
+def test_an_authored_recipe_is_never_filtered_by_the_exclusion_rules():
+    frame = _rule_frame()
+    authored = [
+        "$graph.tensors[1].dims[0]",
+        "$graph.nodes[0].attn_scale_value",
+        "$device.total_global_mem",
+    ]
+    signature, omitted = feature_recipe(
+        frame, set(frame.columns), authored, None, [], []
+    )
+    assert (signature, omitted) == (authored, [])
+
+
+def _search_args(*args, **keywords):
+    """`_l1_args` without its authored `--features`."""
+    common = _l1_args(*args, **keywords)
+    position = common.index("--features")
+    return common[:position] + common[position + 2 :]
+
+
+def _bench_publishing_excluded_columns(monkeypatch, provenance):
+    """The L1 stand-in, publishing a positional copy, a scale value and a board field too."""
+    import uhd_gen.generate
+
+    requested = _immediate_bench(monkeypatch, provenance)
+    bench = uhd_gen.generate._run_json
+
+    def publishing(*arguments, **keywords):
+        response = bench(*arguments, **keywords)
+        size = response["features"]["graph.nodes[0].dy.dims[0]"]
+        response["features"].update(
+            {
+                "graph.tensors[0].dims[0]": size,
+                "graph.nodes[0].attn_scale_value": 1 / size,
+                "device.total_global_mem": 2**36,
+            }
+        )
+        return response
+
+    monkeypatch.setattr("uhd_gen.generate._run_json", publishing)
+    return requested
+
+
+@pytest.mark.parametrize("authored", ["--features", "--feature-signature"])
+def test_feature_search_with_an_authored_recipe_is_refused_naming_both(
+    monkeypatch, tmp_path, evaluator, caplog, authored
+):
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    requested = _bench_publishing_excluded_columns(
+        monkeypatch, snapshot_provenance(tree)
+    )
+    recipe = tmp_path / "recipe.json"
+    recipe.write_text(json.dumps(["$graph.flops"]), encoding="utf-8")
+    command = _search_args(
+        _graphs(tmp_path / "graphs"), tree, tmp_path / "out", evaluator
+    )
+    value = ["graph.flops"] if authored == "--features" else [str(recipe)]
+    assert main([*command, authored, *value, "--feature-search"]) == 1
+    assert "--feature-search" in caplog.text and authored in caplog.text
+    # Refused before anything was measured.
+    assert not requested
+
+
+@pytest.mark.parametrize("authored", ["--features", "--feature-signature"])
+def test_an_authored_recipe_skips_the_search_and_trains_as_written(
+    monkeypatch, tmp_path, evaluator, authored
+):
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    _bench_publishing_excluded_columns(monkeypatch, snapshot_provenance(tree))
+
+    def searched(*arguments, **keywords):
+        raise AssertionError("an authored recipe must not be searched")
+
+    monkeypatch.setattr("uhd_gen.feature_search.search_features", searched)
+    recipe = tmp_path / "recipe.json"
+    recipe.write_text(
+        json.dumps(["$graph.flops", "$graph.nodes[0].attn_scale_value"]),
+        encoding="utf-8",
+    )
+    output = tmp_path / "out"
+    command = _search_args(_graphs(tmp_path / "graphs"), tree, output, evaluator)
+    value = (
+        ["graph.flops", "graph.nodes[0].attn_scale_value"]
+        if authored == "--features"
+        else [str(recipe)]
+    )
+    assert main([*command, authored, *value]) == 0
+    manifest = json.loads(
+        (output / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    # Taken as written, the excluded column included.
+    assert manifest["features_signature"] == [
+        "$graph.flops",
+        "$graph.nodes[0].attn_scale_value",
+    ]
+    assert manifest["feature_search"] is None
+    assert not (output / "feature_search").exists()
+
+
+def test_the_search_never_sees_the_evaluation_benchmarks(
+    monkeypatch, tmp_path, evaluator
+):
+    import uhd_gen.feature_search as feature_search
+
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    _bench_publishing_excluded_columns(monkeypatch, snapshot_provenance(tree))
+    held = [f"graph-{index}" for index in range(4)]
+    listing = tmp_path / "eval.json"
+    listing.write_text(json.dumps(held), encoding="utf-8")
+    seen = []
+    real = feature_search.search_features
+
+    def spy(frame, **options):
+        seen.append((frame, options["groups"]))
+        return real(frame, **options)
+
+    monkeypatch.setattr("uhd_gen.feature_search.search_features", spy)
+    command = _search_args(
+        _graphs(tmp_path / "graphs"),
+        tree,
+        tmp_path / "out",
+        evaluator,
+        "--eval-benchmarks",
+        str(listing),
+    )
+    assert main([*command, "--feature-search"]) == 0
+    [(frame, groups)] = seen
+    trained = set(frame["benchmark"])
+    assert trained and not trained & set(held)
+    # Folds hold whole graphs: the group of a row is its benchmark.
+    assert groups.tolist() == frame["benchmark"].astype(str).tolist()
+
+
+def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra, unbound=False):
+    """`generate --feature-search` over a tree whose KDP kernels carry tile values, with a
+    bench that also publishes two tensor uids (one optional) and an optional attribute
+    (`unbound`: only on the graphs whose dim is even, as an SDPA binds its attn_mask).
+    Returns what `search_features` was called with (its frame and keywords), the columns the
+    bench published and the metric asked for.
+    """
+    import uhd_gen.feature_search as feature_search
+    import uhd_gen.generate
+    from uhd_gen.tests.kdp_stub import kdp
+
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    (tree / "engine.kdp.json").write_text(
+        json.dumps(kdp("33333333-3333-4333-8333-333333333330", UED, [64, 128, 64])),
+        encoding="utf-8",
+    )
+    requested = _immediate_bench(monkeypatch, snapshot_provenance(tree))
+    bench = uhd_gen.generate._run_json
+    published = {
+        "graph.nodes[0].dy.dims[0]",
+        "device.cu_count",
+        "graph.flops",
+        "graph.nodes[0].in_1.uid",
+        "graph.nodes[0].swish_beta",
+        "engine7.bias.uid",
+    }
+
+    def publishing(*arguments, **keywords):
+        response = bench(*arguments, **keywords)
+        size = response["features"]["graph.nodes[0].dy.dims[0]"]
+        response["features"].update(
+            {
+                # The matcher binds -1 to an absent optional tensor.
+                "graph.nodes[0].in_1.uid": -1 if size % 2 else 5,
+                "engine7.bias.uid": 3,
+            }
+        )
+        if not (unbound and size % 2):
+            response["features"]["graph.nodes[0].swish_beta"] = 1.0 + size / 10
+        return response
+
+    monkeypatch.setattr("uhd_gen.generate._run_json", publishing)
+    seen = []
+    real = feature_search.search_features
+
+    def spy(frame, **options):
+        seen.append((frame, options))
+        return real(frame, **options)
+
+    monkeypatch.setattr("uhd_gen.feature_search.search_features", spy)
+    command = _search_args(
+        _graphs(tmp_path / "graphs"), tree, tmp_path / "out", evaluator, *extra
+    )
+    assert main([*command, "--feature-search"]) == 0
+    [(frame, options)] = seen
+    assert published <= set(frame.columns)
+    return frame, options, published, requested[0], tree
+
+
+def test_feature_search_forwards_the_callers_options_to_the_search(
+    monkeypatch, tmp_path, evaluator
+):
+    from uhd_gen.feature_search import catalog_values_from_tree
+    from uhd_gen.optional import optional_features
+    from uhd_gen.proposal import search_inputs
+
+    frame, options, published, metric, tree = _spied_feature_search(
+        monkeypatch,
+        tmp_path,
+        evaluator,
+        "--adapter",
+        "mlp_data",
+        "--num-boost-round",
+        "40",
+        "--seed",
+        "5",
+        "--mlp-hidden",
+        "8",
+        "--mlp-epochs",
+        "3",
+        "--mlp-max-rows",
+        "50",
+        "--mlp-members",
+        "2",
+        "--mlp-seed",
+        "4",
+        "--max-candidates",
+        "123",
+    )
+    assert options["seed"] == 5
+    assert options["adapter"] == "mlp_data"
+    assert options["boost_rounds"] == 40
+    assert options["max_candidates"] == 123
+    # The gate fits the ensemble the model will be, --mlp-members included, and seeds each
+    # fit itself, whatever --mlp-seed asks of the final model.
+    assert options["mlp_options"] == {
+        "hidden": (8,),
+        "epochs": 3,
+        "max_rows": 50,
+        "members": 2,
+    }
+    # An engine estimate: scored by its error, never a regret within a problem.
+    assert options["problems"] is None
+    assert options["catalog_values"] == {"tile": [64, 128]}
+    assert options["catalog_values"] == catalog_values_from_tree(tree, None)
+    assert options["catalog_source"] == str(tree)
+    # What the search may read is what the proposal rules leave: the identifiers only as
+    # presence flags, the optional ones with the default an unbound row takes.
+    columns, identifiers, guards, _ = search_inputs(
+        frame, published, None, [], metric, evaluator
+    )
+    assert identifiers == ["engine7.bias.uid", "graph.nodes[0].in_1.uid"]
+    assert guards == {"graph.nodes[0].in_1.uid": -1, "graph.nodes[0].swish_beta": 1.0}
+    assert options["columns"] == columns
+    assert options["presence_columns"] == identifiers
+    assert options["guards"] == guards
+    # The omissions it records are the proposal's.
+    _, proposal_omitted = feature_recipe(
+        frame, published, None, None, [], [], optional_features(evaluator)
+    )
+    assert options["omitted"] == proposal_omitted
+    # The proposal is read as `train` reads it, for the run's metric.
+    assert options["metric"] == metric
+    # The search adds to the recipe generate proposes without it.
+    proposal = [entry for entry in options["baseline"] if isinstance(entry, str)]
+    assert "$graph.flops" in proposal and "$graph.nodes[0].dy.dims[0]" in proposal
+
+
+def test_a_search_scores_a_proposed_optional_feature_some_graphs_leave_unbound(
+    monkeypatch, tmp_path, evaluator
+):
+    """The proposal reads an optional attribute bare, and `train` reads it through
+    value_or_default. The search scores the proposal the same way, so a corpus where some
+    graphs leave the attribute unbound is searched and trained rather than refused by the
+    evaluator; the recipe keeps the proposal's entry as written."""
+    frame, options, _, metric, _ = _spied_feature_search(
+        monkeypatch, tmp_path, evaluator, unbound=True
+    )
+    assert frame["graph.nodes[0].swish_beta"].isna().any()
+    assert frame["graph.nodes[0].swish_beta"].notna().any()
+    assert "$graph.nodes[0].swish_beta" in options["baseline"]
+    assert options["metric"] == metric
+    manifest = json.loads(
+        (tmp_path / "out" / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    assert "$graph.nodes[0].swish_beta" in manifest["features_signature"]
+
+
+def test_feature_search_without_options_searches_for_the_tree_with_the_runs_seed(
+    monkeypatch, tmp_path, evaluator
+):
+    from uhd_gen.feature_search import MAX_CANDIDATES
+
+    _, options, _, _, _ = _spied_feature_search(monkeypatch, tmp_path, evaluator)
+    assert options["seed"] == 0
+    assert options["adapter"] == "tree_data"
+    assert options["max_candidates"] == MAX_CANDIDATES
+    assert options["mlp_options"] == {}
+    assert options["catalog_values"] == {"tile": [64, 128]}
+
+
+@pytest.mark.parametrize(
+    ("metric", "target", "objective"),
+    [("tflops", "tflops", "max"), ("time", "avgTimeMs", "min")],
+)
+def test_feature_search_scores_the_label_of_the_metric_it_was_asked_for(
+    monkeypatch, tmp_path, evaluator, metric, target, objective
+):
+    _, options, _, requested, _ = _spied_feature_search(
+        monkeypatch, tmp_path, evaluator, "--metric", metric
+    )
+    assert requested == metric
+    assert (options["target"], options["objective"]) == (target, objective)
+
+
+def test_a_search_names_the_flag_read_instead_only_for_a_flag_the_recipe_reads(
+    monkeypatch, tmp_path, evaluator
+):
+    _spied_feature_search(monkeypatch, tmp_path, evaluator)
+    output = tmp_path / "out"
+    manifest = json.loads(
+        (output / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    recipe = manifest["features_signature"]
+    entries = {
+        entry["expression"]: entry
+        for entry in manifest["omitted_proposals"]
+        if entry["reason"] == "tensor_identifier"
+    }
+    assert set(entries) == {"$engine7.bias.uid", "$graph.nodes[0].in_1.uid"}
+    # The search keeps every flag the proposal reads, so each identifier names the flag
+    # read instead, and only a flag the recipe reads is named.
+    for entry in entries.values():
+        flag = entry.get("read_instead")
+        assert flag is not None and flag in recipe
+    # The report beside the model says the same.
+    report = json.loads(
+        (output / "feature_search" / "feature_search_report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert report["exclusions"] == manifest["omitted_proposals"]
+
+
+def test_the_default_proposal_records_its_exclusions_in_the_manifest(
+    monkeypatch, tmp_path, evaluator
+):
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    _bench_publishing_excluded_columns(monkeypatch, snapshot_provenance(tree))
+    output = tmp_path / "out"
+    command = _search_args(_graphs(tmp_path / "graphs"), tree, output, evaluator)
+    assert main(command) == 0
+    manifest = json.loads(
+        (output / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    assert {
+        (entry["expression"], entry["reason"])
+        for entry in manifest["omitted_proposals"]
+    } == {
+        ("$graph.tensors[0].dims[0]", "positional_tensor"),
+        ("$graph.nodes[0].attn_scale_value", "caller_value"),
+        ("$device.total_global_mem", "board_identity"),
+    }
+    assert manifest["feature_search"] is None
+    assert "graph.tensors" not in json.dumps(manifest["features_signature"])
+
+
+def test_a_search_is_not_started_for_a_promotion_arch_the_corpus_lacks(
+    monkeypatch, tmp_path, evaluator, caplog
+):
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    _bench_publishing_excluded_columns(monkeypatch, snapshot_provenance(tree))
+    searched = []
+    monkeypatch.setattr(
+        "uhd_gen.feature_search.search_features",
+        lambda *arguments, **options: searched.append(options),
+    )
+    command = _search_args(
+        _graphs(tmp_path / "graphs"),
+        tree,
+        tmp_path / "out",
+        evaluator,
+        "--arch",
+        "gfx999",
+        "--feature-search",
+    )
+    assert main(command) == 1
+    assert "absent from the observed device architectures" in caplog.text
+    assert not searched
+
+
+def test_a_search_reads_only_the_kernel_fields_a_model_may_rank_on(evaluator):
+    from uhd_gen.proposal import search_inputs
+
+    frame = pd.DataFrame(
+        {
+            "graph.nodes[0].q.dims[0]": [64, 128, 256],
+            "kernel.block_m": [64, 128, 64],
+            "kernel.ragged": [0, 1, 0],
+        }
+    )
+    published = set(frame.columns)
+    # A catalog run offers a shipping knob (block_m), not every KMD field (ragged).
+    columns, *_ = search_inputs(
+        frame, published, _KMD_FIELDS, _SHIPPING_KNOBS, "tflops", evaluator
+    )
+    assert columns == ["graph.nodes[0].q.dims[0]", "kernel.block_m"]
+    # An engine-level run offers none.
+    columns, *_ = search_inputs(frame, published, None, [], "tflops", evaluator)
+    assert columns == ["graph.nodes[0].q.dims[0]"]
+
+
+def test_feature_search_trains_on_its_recipe_and_records_the_report(
+    monkeypatch, tmp_path, evaluator
+):
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    _bench_publishing_excluded_columns(monkeypatch, snapshot_provenance(tree))
+    output = tmp_path / "out"
+    command = _search_args(_graphs(tmp_path / "graphs"), tree, output, evaluator)
+    assert main([*command, "--feature-search"]) == 0
+
+    manifest = json.loads(
+        (output / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    searched = manifest["feature_search"]
+    assert Path(searched["report"]) == (
+        output.resolve() / "feature_search" / "feature_search_report.json"
+    )
+    recipe = json.loads(
+        (output / "feature_search" / "recipe.json").read_text(encoding="utf-8")
+    )
+    assert manifest["features_signature"] == recipe
+    assert searched["features"] == len(recipe)
+    # The search adds to the proposal, and says whether the gate let it.
+    assert searched["schema"] == "uhd_gen.feature_search/2"
+    assert (searched["chosen"] == "searched") == bool(searched["added"])
+    assert searched["decision"]
+    assert len(recipe) == searched["baseline_features"] + len(searched["added"])
+    # The model trained on the searched recipe, and nothing a rule excludes entered it.
+    assert json.loads((output / "features.json").read_text(encoding="utf-8")) == recipe
+    assert not {
+        "$graph.tensors[0].dims[0]",
+        "$graph.nodes[0].attn_scale_value",
+        "$device.total_global_mem",
+    } & set(json.dumps(recipe).replace('"', " ").split())
+    reasons = {
+        entry["expression"]: entry["reason"] for entry in manifest["omitted_proposals"]
+    }
+    assert reasons["$graph.tensors[0].dims[0]"] == "positional_tensor"
+    assert reasons["$graph.nodes[0].attn_scale_value"] == "caller_value"
+    assert reasons["$device.total_global_mem"] == "board_identity"
+
+
+def _catalog_train_frame(graphs=40):
+    """A catalog's training rows: each graph (an extent M) on one board, timed with four
+    `block_m` configurations. M is padded to the block, so the fill orders a problem's rows.
+    An optional attribute is unbound on every third graph."""
+    rows = []
+    for graph in range(graphs):
+        extent = 40 + 37 * graph
+        for tile in (16, 32, 64, 128):
+            padded = -(-extent // tile) * tile
+            rows.append(
+                {
+                    "benchmark": f"graph-{graph}",
+                    "device": "board",
+                    "graph.nodes[0].x.dims[0]": extent,
+                    "graph.nodes[0].swish_beta": (
+                        None if graph % 3 == 0 else 1.0 + graph / 10
+                    ),
+                    "device.cu_count": 120,
+                    "kernel.block_m": tile,
+                    "tflops": extent / (padded * (1 + tile / 256)),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _catalog_recipe(monkeypatch, tmp_path, evaluator, *extra):
+    """generate's recipe for a catalog ranker (`_recipe`, as `run_generate` calls it) with
+    `--feature-search`: the training rows, what `search_features` was called with, and the
+    recipe, omissions and search the run would record."""
+    import uhd_gen.feature_search as feature_search
+    from uhd_gen.evaluate import resolve_grouping
+    from uhd_gen.generate import _recipe
+
+    frame = _catalog_train_frame()
+    published = set(frame.columns) - {"benchmark", "device", "tflops"}
+    args = _generate_arguments(
+        "--role",
+        "sort_kernel_catalog",
+        "--feature-search",
+        "--num-boost-round",
+        "20",
+        "--feature-evaluator",
+        evaluator,
+        *extra,
+    )
+    seen = []
+    real = feature_search.search_features
+
+    def spy(train, **options):
+        seen.append(options)
+        return real(train, **options)
+
+    monkeypatch.setattr("uhd_gen.feature_search.search_features", spy)
+    signature, omitted, _, search = _recipe(
+        args,
+        frame,
+        published,
+        ["block_m"],
+        ["block_m"],
+        False,
+        ("tflops", "tflops"),
+        resolve_grouping(frame),
+        _ued_tree(tmp_path / "descriptors"),
+        tmp_path / "stage",
+    )
+    [options] = seen
+    return frame, options, signature, omitted, search
+
+
+def test_a_catalog_ranker_search_is_scored_by_the_regret_within_each_problem(
+    monkeypatch, tmp_path, evaluator
+):
+    from uhd_gen.evaluate import problem_keys, resolve_grouping
+
+    frame, options, _, _, search = _catalog_recipe(monkeypatch, tmp_path, evaluator)
+    # A problem is a graph on a device, as `evaluate` groups one.
+    assert (
+        options["problems"].tolist()
+        == problem_keys(frame, resolve_grouping(frame)).tolist()
+    )
+    assert search["summary"]["loss"] == "regret"
+    # The proposal reads the optional attribute bare, as `train` is handed it; the search
+    # scores it through its default on the graphs that leave it unbound.
+    assert "$graph.nodes[0].swish_beta" in options["baseline"]
+    assert frame["graph.nodes[0].swish_beta"].isna().any()
+
+
+def test_dim_tiles_join_the_proposal_the_search_adds_to_and_their_omissions_are_kept(
+    monkeypatch, tmp_path, evaluator
+):
+    _, options, signature, omitted, _ = _catalog_recipe(
+        monkeypatch,
+        tmp_path,
+        evaluator,
+        "--dim-tile",
+        "graph.nodes[0].x.dims[0]=kernel.block_m",
+    )
+    grid = {"ceil_div": ["$graph.nodes[0].x.dims[0]", "$kernel.block_m"]}
+    remainder = {"%": ["$graph.nodes[0].x.dims[0]", "$kernel.block_m"]}
+    assert grid in options["baseline"] and remainder in options["baseline"]
+    assert signature[: len(options["baseline"])] == options["baseline"]
+    # One board: the grid per CU would read a device field that never varies, so the
+    # proposal omits it, and the searched run records that as the proposal does.
+    assert {
+        "expression": {"/": [grid, "$device.cu_count"]},
+        "constant_device_fields": ["device.cu_count"],
+    } in omitted
+
+
+def test_a_searched_run_records_the_proposals_omissions_not_the_searchs(
+    monkeypatch, tmp_path, evaluator
+):
+    """The search reads no column the proposal does not and keeps every proposal entry, so
+    an exclusion only the search makes (an optional column holding strings, which the
+    proposal reads as written) would name a column the recipe reads: the run records the
+    proposal's omissions, and the search's own exclusions stay out of the manifest."""
+    import uhd_gen.generate
+    from uhd_gen.optional import optional_features
+
+    real = uhd_gen.generate.search_inputs
+    excluded = {
+        "expression": "$graph.nodes[0].swish_beta",
+        "reason": "optional_categorical",
+    }
+
+    def search_inputs(*arguments):
+        columns, identifiers, guards, omitted = real(*arguments)
+        return columns, identifiers, guards, [*omitted, excluded]
+
+    monkeypatch.setattr(uhd_gen.generate, "search_inputs", search_inputs)
+    frame, options, signature, omitted, _ = _catalog_recipe(
+        monkeypatch, tmp_path, evaluator
+    )
+    assert "$graph.nodes[0].swish_beta" in signature
+    assert excluded not in options["omitted"] and excluded not in omitted
+    _, proposal_omitted = feature_recipe(
+        frame,
+        set(frame.columns) - {"benchmark", "device", "tflops"},
+        None,
+        ["block_m"],
+        ["block_m"],
+        [],
+        optional_features(evaluator),
+    )
+    assert omitted == proposal_omitted
+
+
+def _passing_gate(monkeypatch):
+    """Script the search's scores so the gate passes: cross-validation prefers every prefix,
+    and on the gate the candidate's per-graph loss is the baseline's less 0.1."""
+    import uhd_gen.feature_search as feature_search
+
+    widths = []
+    noise = np.linspace(-0.01, 0.01, 50)
+
+    def cross_validate(trainer, loss, matrix, label, fold_of):
+        widths.append(matrix.shape[1])
+        return np.full(50, 0.5) - 0.1 * (matrix.shape[1] > widths[0])
+
+    def predict(self, adapter, matrix, label, groups, train, test, seed=None):
+        return np.full(len(test), float(matrix.shape[1]))
+
+    def per_graph(self, rows, predicted):
+        base = np.full(50, 0.5)
+        return base if int(predicted[0]) == widths[0] else base - 0.1 + noise
+
+    monkeypatch.setattr(feature_search, "_cross_validate", cross_validate)
+    monkeypatch.setattr(feature_search._Trainer, "predict", predict)
+    monkeypatch.setattr(feature_search._Loss, "per_graph", per_graph)
+
+
+def test_a_search_that_passes_its_gate_is_the_recipe_the_run_trains(
+    monkeypatch, tmp_path, evaluator
+):
+    _passing_gate(monkeypatch)
+    _, options, signature, omitted, search = _catalog_recipe(
+        monkeypatch, tmp_path, evaluator
+    )
+    summary = search["summary"]
+    assert summary["chosen"] == "searched" and summary["added"], summary["decision"]
+    assert signature == search["recipe"]
+    assert signature[: len(options["baseline"])] == options["baseline"]
+    assert len(signature) == len(options["baseline"]) + len(summary["added"])
+    assert omitted == search["omitted"]
+
+
 @pytest.mark.parametrize(
     "authored",
     [
@@ -1032,12 +1847,18 @@ def test_an_authored_recipe_reading_kernel_priority_is_admitted():
         )
 
 
-def test_the_bench_is_run_for_real_and_a_failing_exit_is_refused(tmp_path):
+def test_the_bench_is_run_for_real_and_a_failing_exit_is_refused(tmp_path, monkeypatch):
     """Every other test replaces `_run_json`; this one runs a stand-in executable, so the
-    exit status and the one-JSON-object rule are what is checked."""
+    exit status and the one-JSON-object rule are what is checked. The child gets this
+    process's environment, as `bench_environment` gives it: an interpreter that finds its
+    libpython through LD_LIBRARY_PATH cannot start without it."""
+    import os
     import sys
 
     from uhd_gen.generate import _run_json
+
+    monkeypatch.delenv("HIPDNN_CACHE_DIR", raising=False)
+    environment = dict(os.environ)
 
     def bench(body: str) -> list:
         script = tmp_path / f"bench{len(list(tmp_path.glob('bench*')))}.py"
@@ -1046,26 +1867,35 @@ def test_the_bench_is_run_for_real_and_a_failing_exit_is_refused(tmp_path):
 
     commands: list = []
     answered = _run_json(
-        bench("print('{\"avg_time_ms\": 1.5}')"), {}, tmp_path / "logs", 0, commands
+        bench("print('{\"avg_time_ms\": 1.5}')"),
+        environment,
+        tmp_path / "logs",
+        0,
+        commands,
     )
     assert answered == {"avg_time_ms": 1.5} and commands[0]["returncode"] == 0
 
     with pytest.raises(ValueError, match=r"hipdnn_bench failed \(3\)"):
         _run_json(
             bench("import sys\nprint('{}')\nsys.exit(3)"),
-            {},
+            environment,
             tmp_path / "logs",
             1,
             commands,
         )
     with pytest.raises(ValueError, match="one JSON response"):
-        _run_json(bench("print('not json')"), {}, tmp_path / "logs", 2, commands)
+        _run_json(
+            bench("print('not json')"), environment, tmp_path / "logs", 2, commands
+        )
 
 
-def test_a_bench_that_outlasts_its_timeout_is_killed_and_refused(tmp_path):
+def test_a_bench_that_outlasts_its_timeout_is_killed_and_refused(tmp_path, monkeypatch):
+    import os
     import sys
 
     from uhd_gen.generate import _run_json
+
+    monkeypatch.delenv("HIPDNN_CACHE_DIR", raising=False)
 
     script = tmp_path / "hang.py"
     script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
@@ -1073,7 +1903,7 @@ def test_a_bench_that_outlasts_its_timeout_is_killed_and_refused(tmp_path):
     with pytest.raises(ValueError, match="timed out after 0.5 s"):
         _run_json(
             [sys.executable, str(script)],
-            {},
+            dict(os.environ),
             tmp_path / "logs",
             0,
             commands,
@@ -1170,3 +2000,256 @@ def test_the_bench_sweep_entry_is_read_as_the_bench_writes_it(monkeypatch, tmp_p
     ) == (2.0, 2.75, 2.5, 0.125, 40)
     assert row["is_valid"] is True and row["numerically_valid"] is True
     assert row["validation"] == entry["validation"]
+
+
+def _generate_arguments(*extra):
+    import argparse
+
+    # add_generate_arguments imports uhd_gen's command line, and with it the training stack.
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.generate import add_generate_arguments
+
+    parser = argparse.ArgumentParser()
+    add_generate_arguments(parser)
+    return parser.parse_args(
+        [
+            "--graphs",
+            "g",
+            "--descriptor-tree",
+            "t",
+            "--engine-id",
+            "7",
+            "--output-dir",
+            "o",
+            *extra,
+        ]
+    )
+
+
+def test_generate_hands_train_every_mlp_option_it_was_given_and_only_those():
+    """`generate` trains through `train`, so an option it parsed but did not forward would
+    silently fit the defaults."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import adapter_args
+
+    given = _generate_arguments(
+        "--adapter",
+        "mlp_data",
+        "--mlp-hidden",
+        "16,8",
+        "--mlp-members",
+        "2",
+        "--mlp-epochs",
+        "5",
+        "--mlp-seed",
+        "9",
+        "--mlp-max-rows",
+        "100",
+    )
+    assert adapter_args(given) == [
+        "--adapter",
+        "mlp_data",
+        "--mlp-hidden",
+        "16,8",
+        "--mlp-members",
+        "2",
+        "--mlp-epochs",
+        "5",
+        "--mlp-seed",
+        "9",
+        "--mlp-max-rows",
+        "100",
+    ]
+    assert adapter_args(_generate_arguments("--adapter", "mlp_data")) == [
+        "--adapter",
+        "mlp_data",
+    ]
+    assert adapter_args(_generate_arguments("--mlp-epochs", "5")) == [
+        "--adapter",
+        "tree_data",
+        "--mlp-epochs",
+        "5",
+    ]
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (["--mlp-epochs", "5"], "--mlp-epochs apply only to --adapter mlp_data"),
+        (
+            ["--adapter", "linear_data", "--mlp-seed", "1", "--mlp-members", "2"],
+            "--mlp-members, --mlp-seed apply only to --adapter mlp_data",
+        ),
+        (
+            ["--adapter", "mlp_data", "--group-by-feature", "kernel.tile"],
+            "tree_data option",
+        ),
+    ],
+)
+def test_generate_refuses_an_adapter_option_that_does_not_apply_before_measuring(
+    extra, message
+):
+    """Checked on the arguments alone: no corpus is read and no GPU is touched."""
+    from uhd_gen.generate import _check_generate_arguments
+
+    with pytest.raises(ValueError, match=message):
+        _check_generate_arguments(
+            _generate_arguments(*extra), False, Path("nonexistent-output"), Path("t")
+        )
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (
+            ["--feature-search", "--adapter", "linear_data"],
+            "--feature-search scores its candidates for a tree_data or mlp_data model, "
+            "not --adapter linear_data",
+        ),
+        (
+            ["--feature-search", "--metric", "tflops", "time"],
+            "scored for one metric's label.*pass one --metric",
+        ),
+        (["--dim-tile", "no_separator"], "--dim-tile requires DIMENSION=KERNEL_FIELD"),
+    ],
+)
+def test_generate_refuses_a_search_it_cannot_score_and_a_malformed_dim_tile_before_measuring(
+    extra, message
+):
+    from uhd_gen.generate import _check_generate_arguments
+
+    with pytest.raises(ValueError, match=message):
+        _check_generate_arguments(
+            _generate_arguments(*extra), False, Path("nonexistent-output"), Path("t")
+        )
+
+
+@pytest.mark.parametrize("adapter", ["tree_data", "mlp_data"])
+def test_generate_accepts_a_search_with_dim_tiles_for_each_adapter_and_a_repeated_metric(
+    adapter,
+):
+    from uhd_gen.generate import _check_generate_arguments
+
+    _check_generate_arguments(
+        _generate_arguments(
+            "--feature-search",
+            "--dim-tile",
+            "dim=tile",
+            "--adapter",
+            adapter,
+            "--metric",
+            "time",
+            "time",
+            "--metric",
+            "time",
+        ),
+        False,
+        Path("nonexistent-output"),
+        Path("t"),
+    )
+
+
+def test_both_entry_points_take_the_search_options_with_the_same_spellings():
+    import argparse
+
+    from uhd_gen.feature_search import SEARCH_ADAPTERS, add_feature_search_arguments
+
+    standalone = argparse.ArgumentParser()
+    add_feature_search_arguments(standalone)
+    for adapter in SEARCH_ADAPTERS:
+        given = [
+            "--adapter",
+            adapter,
+            "--seed",
+            "3",
+            "--max-candidates",
+            "9",
+            "--num-boost-round",
+            "40",
+        ]
+        searching = standalone.parse_args(["--input", "x", "--output-dir", "o", *given])
+        generating = _generate_arguments("--feature-search", *given)
+        options = ("adapter", "seed", "max_candidates", "num_boost_round")
+        assert [getattr(searching, name) for name in options] == [adapter, 3, 9, 40]
+        assert [getattr(generating, name) for name in options] == [adapter, 3, 9, 40]
+
+
+def test_generate_trains_the_adapter_it_was_asked_for_on_the_metric_it_was_asked_for(
+    monkeypatch, tmp_path, evaluator
+):
+    """`generate` trains through `train`: an mlp_data run must come out as an mlp_data model
+    that names the requested metric, not a tree_data one."""
+    main = _cli()
+    tree = _ued_tree(tmp_path / "descriptors")
+    _immediate_bench(monkeypatch, snapshot_provenance(tree))
+    output = tmp_path / "out"
+    common = _l1_args(_graphs(tmp_path / "graphs"), tree, output, evaluator)
+    assert (
+        main(
+            [
+                *common,
+                "--adapter",
+                "mlp_data",
+                "--metric",
+                "time",
+                "--mlp-epochs",
+                "5",
+                "--mlp-members",
+                "1",
+            ]
+        )
+        == 0
+    )
+    uhd = json.loads(
+        (output / "model" / "heuristic.uhd.json").read_text(encoding="utf-8")
+    )
+    assert uhd["adapter"] == "mlp_data" and "tree_data" not in uhd
+    assert (uhd["score"]["metric"], uhd["objective"]) == ("time", "min")
+
+
+MLP_REFUSALS = [
+    (
+        ["--dataset", "ds", "--slot", "dkdv"],
+        "a slot has no time of its own.*metric-less.*names the metric.*tree_data or "
+        "linear_data",
+    ),
+    (["--role", "sort_kernel_catalog"], "pass --metric tflops or --metric time"),
+    (
+        ["--role", "sort_kernel_catalog", "--dataset", "ds"],
+        "pass --metric tflops or --metric time",
+    ),
+]
+
+
+@pytest.mark.parametrize(("extra", "message"), MLP_REFUSALS)
+def test_an_mlp_data_run_that_cannot_train_is_refused_before_anything_is_measured(
+    monkeypatch, tmp_path, caplog, extra, message
+):
+    """A slot ranker must be metric-less and an mlp_data model names a metric; a catalog
+    run with no --metric could fall back to the metric-less robustMeanMs label only after the
+    sweep. Both are decided on the arguments, before the bench or a dataset is touched.
+    """
+    main = _cli()
+    touched = []
+    for name in ("_measure", "load_dataset"):
+        monkeypatch.setattr(
+            f"uhd_gen.generate.{name}",
+            lambda *args, name=name, **kwargs: touched.append(name),
+        )
+    arguments = [
+        "generate",
+        "--adapter",
+        "mlp_data",
+        "--descriptor-tree",
+        str(tmp_path / "tree"),
+        "--output-dir",
+        str(tmp_path / "out"),
+        *(["--graphs", str(tmp_path)] if "--dataset" not in extra else []),
+        *extra,
+    ]
+    assert main(arguments) == 1
+    assert not touched
+    assert re.search(message, caplog.text)
+    assert not (tmp_path / "out").exists()

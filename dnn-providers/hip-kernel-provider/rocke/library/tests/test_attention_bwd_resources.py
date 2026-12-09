@@ -12,11 +12,24 @@ missing.
 from __future__ import annotations
 
 import copy
+import dataclasses
+import os
 import struct
+import unittest
 
 import pytest
+from rocke.tests.compiler_tools import require_tools_or_skip
 
 from tests import _attention_bwd_resources as res
+
+# Flavors measured to compile ``agpr_alloc=(128, 128)`` to zero AGPRs. Measured
+# 2026-11-18: llvm20 (comgr3.0, ROCm 7.1) gives agpr == 0, and its plain build
+# of this kernel also spills (vgpr_spill_count 17 at vgpr_count 256), which the
+# ``r0`` spill check below would report; the skip covers both. A newer compiler
+# honours the attribute on gfx942 and gfx950 (its flavor
+# reads "unknown" there). llvm22 is not measured, so it is not listed and every
+# assertion stays active there.
+_AGPR_ALLOC_IGNORED = frozenset({"llvm20"})
 
 
 # --------------------------------------------------------------------------- builders
@@ -219,7 +232,44 @@ def test_agpr_copy_ceiling_model():
     assert (c.reads, c.writes) == (2 * 32 * 128 // 256, 0)
 
 
+# --------------------------------------------------------------------------- tools
+def test_find_objdump_accepts_relocated_rocm_lib_layout(tmp_path, monkeypatch):
+    executable = tmp_path / "lib" / "llvm" / "bin" / "llvm-objdump"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    monkeypatch.setenv("LLVM_OBJDUMP", "")
+    monkeypatch.delenv("ROCM_HOME", raising=False)
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path))
+    monkeypatch.setattr(res.shutil, "which", lambda _name: None)
+    assert res.find_objdump() == str(executable)
+    assert os.environ["LLVM_OBJDUMP"] == str(executable)
+
+
 # --------------------------------------------------------------------------- gate
+def test_validate_objdump_reports_execution_failure_once(monkeypatch):
+    def denied(*_args, **_kwargs):
+        raise PermissionError("not executable")
+
+    monkeypatch.setattr(res.subprocess, "run", denied)
+    assert "PermissionError" in res.validate_objdump("llvm-objdump")
+
+
+def test_validate_objdump_accepts_version_probe(monkeypatch):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+
+    monkeypatch.setattr(res.subprocess, "run", run)
+    assert res.validate_objdump("llvm-objdump") is None
+    assert calls == [
+        (
+            ["llvm-objdump", "--version"],
+            {"check": True, "capture_output": True, "timeout": 60},
+        )
+    ]
+
+
 def test_gate_flags_copy_traffic_and_records_flavor():
     blob = _elf(META, _kd(128), "k0")
     g = res.evaluate_resource_gate(
@@ -230,20 +280,24 @@ def test_gate_flags_copy_traffic_and_records_flavor():
         block_n=128,
         waves=4,
         isa_text=ASM.replace("<kern>", "<k0>"),
-        flavor="llvm22",
-        comgr="comgr3.0/rocm7.2",
+        flavor="llvm24",
+        comgr="LLVM 24.0.0 via COMGR preprocessing",
     )
-    assert "agpr_copy_traffic" in g.failures and not g.passed and g.valid
+    assert "agpr_copy_traffic" in g.failures
     rec = g.record()
-    assert rec["flavor"] == "llvm22" and rec["q_loop_agpr_copies"]["reads"] == 1
+    assert rec["flavor"] == "llvm24" and rec["q_loop_agpr_copies"]["reads"] == 1
+    assert rec["comgr"] == "LLVM 24.0.0 via COMGR preprocessing"
 
 
-def test_gate_is_invalid_off_the_production_flavor():
+def test_gate_judges_the_kernel_on_any_compiler():
+    """The rules hold on any compiler: a clean kernel passes whatever flavor
+    and compiler the result records."""
     blob = _elf(META, _kd(128), "k0")
-    g = res.evaluate_resource_gate(
-        blob, arch="gfx942", lds_capacity_bytes=65536, flavor="llvm20"
-    )
-    assert not g.failures and not g.valid and not g.passed
+    for flavor in ("llvm20", "llvm22", "llvm24"):
+        g = res.evaluate_resource_gate(
+            blob, arch="gfx942", lds_capacity_bytes=65536, flavor=flavor, comgr="x"
+        )
+        assert not g.failures and g.record()["flavor"] == flavor
 
 
 @pytest.mark.parametrize(
@@ -310,6 +364,7 @@ def _compile_dense_gfx942(agpr_alloc=None):
         pytest.skip(f"comgr unavailable: {exc}")
 
 
+@pytest.mark.compiler_integration
 def test_compiled_code_object_resources_and_loop_copies():
     """The AGPR-reserving variant splits arch VGPR / AGPR and shows loop copies."""
     if res.find_objdump() is None:
@@ -319,6 +374,11 @@ def test_compiled_code_object_resources_and_loop_copies():
     r0 = res.read_code_object_resources(plain, arch="gfx942")
     r1 = res.read_code_object_resources(forced, arch="gfx942")
     assert r0.agpr == 0 and r0.arch_vgpr == r0.vgpr_total
+    if r1.agpr == 0 and res.current_flavor() in _AGPR_ALLOC_IGNORED:
+        require_tools_or_skip(
+            f"{res.current_flavor()} compiles agpr_alloc=(128, 128) to 0 AGPRs "
+            "and its plain build spills (measured)"
+        )
     assert r1.agpr > 0 and r1.arch_vgpr + r1.agpr <= r1.vgpr_total
     assert r0.scratch_bytes == 0 and r0.vgpr_spill == 0
     for blob, expect_copies in ((plain, False), (forced, True)):
@@ -459,23 +519,76 @@ def test_gate_budget_comes_from_the_spec():
     )
 
 
-def test_gate_is_invalid_with_a_non_production_comgr(monkeypatch):
-    """A preset llvm22 flavor is not enough: a kernel compiled by another comgr
-    vintage (a newer system ROCm loaded by a process without torch) allocates
-    registers differently, so its result is not a gate result. ``comgr=None``
-    autodetects the loaded comgr; the case pins that to unknown, so the
-    verdict does not depend on the host's comgr."""
-    monkeypatch.setattr(res, "comgr_version", lambda: None)
+def test_registry_allowances_drop_only_the_measured_failures(monkeypatch):
+    """A kernel whose scratch is within its measured bytes on the loaded
+    compiler is allowed ``scratch`` and ``vgpr_spill``, one whose spilled SGPRs
+    are within its measured count ``sgpr_spill``; more than measured, another
+    kernel, or any other failure stays."""
+    from types import SimpleNamespace
+
+    import rocke.tests.pending_lanes as lanes
+
+    budgets = {
+        "a": SimpleNamespace(scratch_bytes=64, sgpr_spills=0),
+        "b": SimpleNamespace(scratch_bytes=0, sgpr_spills=2),
+    }
+    monkeypatch.setattr(lanes, "measured_budget", lambda p, k, b: budgets.get(k))
+    path = "library/tests/test_x.py"
     blob = _elf(META, _kd(128), "k0")
-    for comgr, ok in (
-        ("comgr3.0/rocm7.2", True),
-        ("comgr3.1/rocm7.14", False),
-        ("comgr2.8/rocm6.4", False),
-        (None, False),
-    ):
-        g = res.evaluate_resource_gate(
-            blob, arch="gfx942", lds_capacity_bytes=65536, flavor="llvm22", comgr=comgr
+    g = res.evaluate_resource_gate(
+        blob, arch="gfx942", lds_capacity_bytes=65536, flavor="llvm24", comgr="x"
+    )
+
+    def kernel(name, scratch=0, sgpr_spill=0):
+        return dataclasses.replace(
+            g.resources, name=name, scratch_bytes=scratch, sgpr_spill=sgpr_spill
         )
-        assert g.valid is ok, comgr
-    assert res.comgr_is_production("comgr3.0/rocm7.2")
-    assert not res.comgr_is_production("comgr3.0/rocm7.21")
+
+    assert res.gate_allowances(path, kernel("a", scratch=64)) == {
+        "scratch",
+        "vgpr_spill",
+    }
+    assert res.gate_allowances(path, kernel("a", scratch=65)) == frozenset()
+    assert res.gate_allowances(path, kernel("b", sgpr_spill=2)) == {"sgpr_spill"}
+    assert res.gate_allowances(path, kernel("b", sgpr_spill=3)) == frozenset()
+    assert res.gate_allowances(path, kernel("c", scratch=8)) == frozenset()
+    fails = dataclasses.replace(
+        g, failures=("scratch", "vgpr_spill", "sgpr_spill", "lds")
+    )
+    assert fails.unallowed({"scratch", "vgpr_spill"}) == ("sgpr_spill", "lds")
+    assert fails.unallowed() == fails.failures
+
+
+def test_gate_findings_names_the_calling_test_file(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        res, "gate_allowances", lambda p, r: seen.append((p, r.name)) or {"scratch"}
+    )
+    blob = _elf(META, _kd(128), "k0")
+    g = res.evaluate_resource_gate(
+        blob, arch="gfx942", lds_capacity_bytes=65536, flavor="llvm24", comgr="x"
+    )
+    g = dataclasses.replace(g, failures=("scratch", "lds"))
+    assert res.gate_findings(g, __file__) == ("lds",)
+    assert seen == [("library/tests/test_attention_bwd_resources.py", g.resources.name)]
+
+
+def test_gate_tools_are_required_before_any_build(monkeypatch):
+    """``require_gate_tools`` skips without llvm-objdump (fails under
+    ``ROCKE_REQUIRE_COMPILER_TOOLS=1``), then asks the loaded COMGR for the
+    target."""
+    import rocke.tests.comgr as tc
+
+    asked = []
+    monkeypatch.setattr(tc, "require_comgr_target", asked.append)
+    monkeypatch.delenv("ROCKE_REQUIRE_COMPILER_TOOLS", raising=False)
+    monkeypatch.setattr(res, "find_objdump", lambda: None)
+    with pytest.raises(unittest.SkipTest, match="llvm-objdump"):
+        res.require_gate_tools("gfx942")
+    monkeypatch.setenv("ROCKE_REQUIRE_COMPILER_TOOLS", "1")
+    with pytest.raises(AssertionError, match="llvm-objdump"):
+        res.require_gate_tools("gfx942")
+    assert asked == []
+    monkeypatch.setattr(res, "find_objdump", lambda: "/bin/llvm-objdump")
+    res.require_gate_tools("gfx950")
+    assert asked == ["gfx950"]

@@ -4,14 +4,15 @@
 """C++/Python byte-identity gate for the library attention kernels.
 
 The IR-sha256 golden for these kernels lives in the platform parity harness
-(``platform/tests/instances/rocke_ir_parity_harness.py``, families
-``attention_dense`` / ``attention_d256``) and is gated in CI by the
+(``platform/tests/instances/rocke_ir_parity_harness.py``, the families in
+``_FAMILIES`` below) and is gated in CI by the
 ``rocke_golden_static`` CTest entry. That golden pins the *Python* lowering only.
 This file adds the other half for the same case set: the C++ engine
 (``rocke_engine``) must lower each of those kernels to byte-identical IR.
 The harness also pins representative ``emit_lse`` cases in that golden (gfx942 LSE
-cases live in ``tests/golden/attention_dense_gfx942_ir_sha256.json``); the extra
-LSE-enabled dense cases declared below widen only the cross-engine check.
+cases live in ``tests/golden/attention_dense_gfx942_ir_sha256.json``); the extra dense
+cases declared below (LSE on, and the sliding-window cases with LSE off) widen only
+the cross-engine check.
 
 The original cases are read back from the harness rather than redeclared.
 Importing the harness is the allowed ``library -> platform`` direction (the
@@ -28,20 +29,26 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
 
-_HARNESS_DIR = Path(__file__).resolve().parents[2] / "platform" / "tests" / "instances"
+from rocke.assets import platform_instances_dir
+from rocke.tests.engines import skip_without_cpp_engine
 
 # Families whose cases this gate covers (the ones built from library kernels).
 # lightning_indexer is a Python-authored, generically-lowered family (no
 # hand-written C++ emitter), so this gate is what actually proves its Python and
 # C++ lowerings agree -- the representative golden only pins the Python side.
-_FAMILIES = ("attention_dense", "attention_d256", "lightning_indexer")
+_FAMILIES = (
+    "attention_dense",
+    "attention_d256",
+    "attention_d128_swa",
+    "lightning_indexer",
+)
 
 
 def _harness():
-    if str(_HARNESS_DIR) not in sys.path:
-        sys.path.insert(0, str(_HARNESS_DIR))
+    harness_dir = str(platform_instances_dir())
+    if harness_dir not in sys.path:
+        sys.path.insert(0, harness_dir)
     import rocke_ir_parity_harness
 
     return rocke_ir_parity_harness
@@ -69,8 +76,6 @@ def test_attention_ir_cpp_python_byte_identity():
     """
     import pytest
 
-    if not _HARNESS_DIR.is_dir():
-        pytest.skip(f"platform parity harness not found at {_HARNESS_DIR}")
     try:
         from rocke.core.backend import BackendCoverageGap, BackendError
         from rocke.helpers.compile import _lower_llvm_via_backend
@@ -133,7 +138,8 @@ def test_attention_ir_cpp_python_byte_identity():
         )
 
     # gfx942 has one shared epilogue for both grids; cover each grid with and
-    # without keyless rows, with LSE on (the harness's gfx942 cases run without it).
+    # without keyless rows, with LSE on (the harness's gfx942 cases run without it),
+    # and the window cases with LSE off too: the same store mask zeroes their rows.
     from kernels.gfx942.attention_dense import (
         Gfx942AttentionDenseSpec,
         build_attention_dense as build_gfx942_dense,
@@ -163,14 +169,57 @@ def test_attention_ir_cpp_python_byte_identity():
                 "sliding_window": 64,
             },
         ),
+        (
+            "empty_window",
+            {
+                "emit_lse": False,
+                "seqlen_q": 256,
+                "seqlen_kv": 64,
+                "sliding_window": 64,
+            },
+        ),
+        (
+            "persistent_empty_window",
+            {
+                "emit_lse": False,
+                "persistent": True,
+                "num_persistent": 304,
+                "seqlen_q": 256,
+                "seqlen_kv": 64,
+                "sliding_window": 64,
+            },
+        ),
     ):
         spec = Gfx942AttentionDenseSpec(**{**gfx942_base, **overrides})
         cases.append(
             {
                 "family": "attention_dense",
-                "case_id": f"attention_dense_gfx942_lse_{label}",
+                "case_id": (
+                    f"attention_dense_gfx942_{'lse' if spec.emit_lse else 'nolse'}_{label}"
+                ),
                 "arch": "gfx942",
                 "build": lambda spec=spec: build_gfx942_dense(spec, arch="gfx942"),
+            }
+        )
+
+    # Opt-in K LDS double buffering / V register prefetch (bf16 D128 persistent
+    # CFVST): the gfx942 golden's pipeline cases, which the harness and the LSE
+    # cases above build with both levers off.
+    import test_attention_dense_gfx942_golden as gfx942_golden
+
+    pipeline = {
+        cid: build
+        for cid, build in gfx942_golden._cases().items()
+        if "_kdb" in cid or "_vpf" in cid
+    }
+    assert pipeline, "gfx942 golden declares no KDB/VPF cases"
+    for cid, build in pipeline.items():
+        cases.append(
+            {
+                "family": "attention_dense",
+                "case_id": cid,
+                "arch": "gfx942",
+                "build": build,
             }
         )
 
@@ -191,7 +240,7 @@ def test_attention_ir_cpp_python_byte_identity():
                 gaps.append(f"{case['case_id']} ({arch})")
                 continue
             except BackendError as e:  # engine absent -- same for every case
-                pytest.skip(f"C++ engine not importable: {str(e)[:200]}")
+                skip_without_cpp_engine(e, f"C++ engine not importable: {str(e)[:200]}")
             if py != cpp:
                 mism.append(case["case_id"])
     finally:
@@ -245,7 +294,9 @@ def test_mla_prefill_ir_cpp_python_byte_identity():
                         gaps.append(f"{flavor}/{cid}")
                         continue
                     except BackendError as e:
-                        pytest.skip(f"C++ engine not importable: {str(e)[:200]}")
+                        skip_without_cpp_engine(
+                            e, f"C++ engine not importable: {str(e)[:200]}"
+                        )
                     compared += 1
                     if py != cpp:
                         mism.append(f"{flavor}/{cid}")

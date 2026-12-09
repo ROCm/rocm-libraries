@@ -20,6 +20,9 @@ GlobalParameters:
   DataInitTypeBeta: 2
   PrintLevel: 2
 
+# Groups 1-13 hold A resident (ReuseAcrossPersistent 1); groups B1-B11, at the
+# end, hold B resident (ReuseAcrossPersistent 2) and have their own header.
+#
 # Two things to know before reading a green run here.
 #
 # MX says nothing about batch handling. The client routes MX tensors through
@@ -31,12 +34,15 @@ GlobalParameters:
 # can fail on it. DataInitTypeA does not help -- SerialIdx is mapped away too.
 #
 # A rejected size looks like a pass. Sizes are a union across the MacroTiles in a
-# group, so each tile rejects the ones that miss its RAP predicates (M == MT0,
-# N % MT1 == 0, K a whole number of resident k-tiles). Those come back as
+# group, so each tile rejects the ones that miss its RAP predicate (K beyond its
+# resident block) or its ASEM multiple. Those come back as
 # DID_NOT_SATISFY_ASSERTS, which leaves clientExit at 0 -- and so does a build
 # that silently produced no kernel. Check the per-size verdicts, not the exit
-# code. A full run is 252 rows: 202 PASSED, 50 rejected, 0 FAILED, about 33
-# minutes. No size is dead: every one of them runs on some tile.
+# code. Groups 1-13 are 752 rows: 722 PASSED, 30 rejected, 0 FAILED. 22 of
+# the rejections are the K-ceiling misses in groups 1-6, the other 8 the ASEM
+# 256 kernels of group 4 at K 384; groups 7-13 should pass every row. No size
+# is dead: every one of them runs on some tile. With the RAP 2 groups a full
+# run is 1416 rows: 1376 PASSED, 40 rejected, 0 FAILED.
 
 BenchmarkProblems:
 
@@ -176,6 +182,30 @@ BenchmarkProblems:
           # Few enough tiles that a workgroup gets one: exercises the fill copy
           # alone, with the reuse copy never entered.
           - Exact: [64, 2048, 1, 512]
+          # More than one M-tile, which is what the entry guard's M-tile half is
+          # for. 3 is deliberate: the CU count is even, so NumWorkGroups0 of 2
+          # divides the walk stride and the M-tile never turns over, whereas 3
+          # does not divide it and every tile takes the guard. Removing that half
+          # of the guard fails this size and passes the 2 below it.
+          - Exact: [192, 4096, 1, 512]    # nWG0=3, 48 tiles
+          - Exact: [128, 6144, 1, 512]    # nWG0=2, 48 tiles
+          # RAP adds no N predicate, so the store's edge path is reachable. Even
+          # N only: these kernels derive GlobalReadVectorWidthB 2 and so assert
+          # Free1ElementMultiple 2, which is ordinary edge machinery and nothing
+          # to do with RAP -- an odd N is refused here and taken by group 3,
+          # whose kernels derive 1.
+          - Exact: [64, 12416, 1, 512]    # last N-tile half full
+          - Exact: [64, 128, 1, 512]      # a single half-full N-tile
+          # All three at once: several M-tiles, an N edge, and a batch boundary.
+          - Exact: [192, 4098, 2, 512]
+          # A partial M-tile, which leaves most of the resident A block holding
+          # another M-tile's rows for the whole persistent walk. 130 is chosen to
+          # make that as bad as it gets: the last tile holds 2 rows of 64, so 97%
+          # of the block is stale, and NumWorkGroups0 3 means the guard refills
+          # from a different M-tile every tile.
+          - Exact: [130, 4096, 1, 512]    # 2 of 64 rows valid in the last M-tile
+          - Exact: [190, 4096, 1, 512]    # 62 of 64, the other end of the range
+          - Exact: [130, 4098, 2, 512]    # partial M-tile, N edge and a batch
         - ActivationArgs:
           - [Enum: none]
 
@@ -241,16 +271,31 @@ BenchmarkProblems:
           - Exact: [64, 12288, 1, 2304]   # ceiling for 64x256
           - Exact: [128, 12288, 4, 256]
           - Exact: [128, 12288, 2, 1024]  # ceiling for 128x128
+          # The M-tile and N-edge relaxations against the one data type whose A
+          # really does differ per batch, so both halves of the entry guard are
+          # under load at once. MT 128x128 takes the M=192 row as an M edge.
+          - Exact: [192, 4096, 2, 512]    # nWG0=3 at 64x256, batch 2
+          # Odd N, which these kernels can take because they derive
+          # GlobalReadVectorWidthB 1 and so assert Free1ElementMultiple 1. The
+          # narrowest N edge that exists, on top of several M-tiles.
+          - Exact: [128, 6145, 2, 512]
+          # Both dims odd and both partial, against the one data type whose A
+          # really differs per batch. The narrowest edge on each side at once.
+          - Exact: [129, 6145, 2, 512]
         - ActivationArgs:
           - [Enum: none]
 
   ########################################################################
-  # 4. A=F8 B=F8 at MT 64x512 -- the passing half of that tile.
-  #    Split out of group 3 because PAP 1 fails here at batch > 1, at RAP 0 as
-  #    well as RAP 1, which is a PAP/batch defect older than RAP. Keeping PAP 0
-  #    holds on to the RAP coverage this tile does give: kTiles is 3, the
-  #    smallest resident block of any tile in this file, so it is the one that
-  #    exercises the k-tile floor and ceiling closest together.
+  # 4. A=F8 B=F8 at MT 64x512. B's local reads span more than the 64 KB
+  #    ds_load offset reach, so they go through LocalReadAddrB+1/+2 as well;
+  #    PAP's move to the high LDS bank used to shift only +0, and the tile
+  #    after a high-bank prefetch read half of B from the other buffer. kTiles
+  #    is 3, the smallest resident block of any tile in this file, so it is the
+  #    one that exercises the k-tile floor and ceiling closest together. ASEM
+  #    128 at K 384 adds a K remainder: a tail loop at RAP 0, which moves the
+  #    same addresses to the TDM write bank, and tail folding at RAP 1. With
+  #    TENSILE_PERSISTENT_MAX_CUS 17 or 32 a workgroup walks several tiles; at
+  #    the full CU count these sizes give each workgroup one.
   ########################################################################
   -
     - # ProblemType, TN
@@ -281,11 +326,11 @@ BenchmarkProblems:
         - WorkAssignment: [StaticGrid]
         - TDMInst: [3]
         - DepthU: [256]
-        - AssertSummationElementMultiple: [256]
+        - AssertSummationElementMultiple: [128, 256]
         - ExpandPointerSwap: [False]
         - PrefetchGlobalRead: [1,2]
         - ReuseAcrossPersistent: [0,1]
-        - PrefetchAcrossPersistent: [0]
+        - PrefetchAcrossPersistent: [0,1]
         # Rest of the audited configuration.
         - ScheduleIterAlg: [4]
         - StaggerU: [0]
@@ -303,7 +348,1620 @@ BenchmarkProblems:
           # kTiles 3 caps K at 768, so these are the floor, the middle and the
           # ceiling of everything this tile can run.
           - Exact: [64, 12288, 4, 256]    # K floor
+          - Exact: [64, 12288, 4, 384]    # K remainder (ASEM 128 only)
           - Exact: [64, 12288, 4, 512]
           - Exact: [64, 12288, 4, 768]    # K ceiling
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 5. A=F8 B=F4 (MX) -- K % DepthU != 0.
+  #    ASEM 32 leaves a partial last k-tile, which RAP runs through the resident
+  #    loop: each TDM descriptor's K dim shrinks with its address, so the clamp
+  #    stops that k-tile at K. A and B step K by 256 and 128 bytes, so each wave
+  #    shrinks by its own address increment. kTiles: 64x256 -> 8, 64x512 -> 3.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256
+          - [16, 16, 128, 1,  1,  2, 16,  2, 2] # MT 64x512
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [32]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,1]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 12288, 4, 32]     # the whole K is one partial k-tile
+          - Exact: [64, 12288, 4, 288]    # the second prologue load is the partial one
+          - Exact: [64, 12288, 2, 512]    # a whole number of k-tiles on a tracking kernel
+          - Exact: [64, 12288, 2, 736]    # the partial k-tile is 64x512's last
+          - Exact: [64, 12288, 1, 2016]   # the partial k-tile is 64x256's last
+          - Exact: [192, 4096, 1, 416]    # nWG0=3, the guard refills A every tile
+          - Exact: [130, 4098, 2, 288]    # M edge, N edge and a batch
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 6. A=F8 B=F8 -- K % DepthU != 0, with the batch coverage MX lacks.
+  #    A partial k-tile past the first is where the K dim shrink matters:
+  #    without it that k-tile reads the next row's real data instead of zeros.
+  #    MX hides much of that behind the zero-padded scales of the blocks past
+  #    K, so this group is the discriminating one. kTiles: 64x256 -> 9,
+  #    128x128 -> 4.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256, kTiles 9
+          - [16, 16, 128, 1,  1,  4,  4,  2, 2] # MT 128x128, kTiles 4
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [32]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [1,2]
+        - ReuseAcrossPersistent: [0,1]
+        - PrefetchAcrossPersistent: [0,1]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 12288, 4, 160]    # the whole K is one partial k-tile
+          - Exact: [64, 12288, 2, 480]    # the second prologue load is the partial one
+          - Exact: [128, 12288, 2, 992]   # the partial k-tile is 128x128's last
+          - Exact: [64, 12288, 1, 2272]   # the partial k-tile is 64x256's last
+          - Exact: [192, 4096, 2, 416]    # several M-tiles and a batch
+          - Exact: [129, 6145, 2, 288]    # both dims odd and partial, and a batch
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 7. A=F8 B=F8 -- WorkGroupMapping other than 1.
+  #    Groups 1-6 pin WGM at 1, so the remap is the identity and the phase
+  #    walk's period is NumWorkGroups0. This group is what checks that the
+  #    guard, the fill and the walk agree once DefaultWGM actually moves the
+  #    M-tile. F8/F8 rather than MX so a stale A across a batch is visible.
+  #    WGM 8 blocks N-tiles: P = min(8, nWG1) * nWG0. WGM -4 blocks M-tiles:
+  #    a period exists only when the block height divides nWG0, else the walk
+  #    keeps the plain stride and the guard still has to use the remap.
+  #    ASEM 32 so one size also runs a partial last k-tile through the same
+  #    walk. MT 64x256, kTiles 9. 8 kernels x 4 sizes = 32 rows.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256, kTiles 9
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [32]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        # 8: N-tile blocks, phases in M' order. -4: M-tile blocks.
+        - WorkGroupMapping: [8, -4]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # nWG0=3, nWG1=16, batch 2. WGM 8 => P=24. WGM -4 => block height 3
+          # divides nWG0, P=9, and the phases are not in M' order.
+          - Exact: [192, 4096, 2, 512]
+          # nWG0=5. WGM -4's block height 4 does not divide 5, so that kernel
+          # keeps the plain stride while the guard still remaps.
+          - Exact: [320, 4096, 1, 512]
+          # One M-tile: the walk is the plain stride for either WGM.
+          - Exact: [64, 8192, 1, 512]
+          # Same grid as the first size, with a partial last k-tile.
+          - Exact: [192, 4096, 2, 416]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 8. A=F8 B=F8, 2D MX scales: MXBlock [128, 128], one E8 per 128x128 tile.
+  #    At MXBlock 128 each thread splats its scale byte in place right before
+  #    the first WMMA that reads it, so the fill copy has to splat every
+  #    resident k-tile's scales and the reuse copy must leave them alone.
+  #    MT0 64 puts two M-tiles on one scale row, and WGM 8 moves the row a
+  #    tile reads. The second size group is ASEM 128, so K remainders fold.
+  #    MT 64x256, kTiles 9. 2 size groups x 8 kernels x 4 sizes = 64 rows.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: [128, 128]
+      MXBlockB: [128, 128]
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup, whole k-tiles
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256, kTiles 9
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        # Required by 2D scales.
+        - AssertFree0ElementMultiple: [128]
+        - AssertFree1ElementMultiple: [128]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1, 8]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 4096, 1, 512]    # nWG0=2: both M-tiles read scale row 0
+          - Exact: [384, 4096, 1, 512]    # nWG0=6: three scale rows
+          - Exact: [384, 4096, 2, 1024]
+          - Exact: [256, 4096, 1, 1536]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup, K remainders
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256, kTiles 9
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        # Required by 2D scales.
+        - AssertFree0ElementMultiple: [128]
+        - AssertFree1ElementMultiple: [128]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1, 8]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [384, 4096, 1, 128]    # the whole K is one partial k-tile
+          - Exact: [384, 4096, 1, 640]    # partial last k-tile
+          - Exact: [384, 4096, 2, 896]
+          - Exact: [128, 4096, 1, 1408]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 9. A=F8 B=F8, 1D MX scales at MXBlock 128: one E8 per (row, 128 K).
+  #    The same in-place splat as group 8, here unpacking several WaveTiles'
+  #    bytes from one loaded dword, whose raw bytes the last splat overwrites.
+  #    Each WaveTile's byte still takes a whole VGPR, which the resident block
+  #    has to budget for. kTiles: 64x256 -> 8, 64x128 -> 11, 64x64 -> 13.
+  #    12 kernels x 3 sizes = 36 rows.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: [128]
+      MXBlockB: [128]
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256
+          - [16, 16, 128, 1,  1,  2,  4,  2, 2] # MT 64x128
+          - [16, 16, 128, 1,  1,  2,  2,  2, 2] # MT 64x64
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [384, 4096, 1, 512]
+          - Exact: [128, 4096, 1, 1024]
+          - Exact: [384, 4096, 2, 2048]   # ceiling for 64x256
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 10. A=F8 B=F8, 2D MX scales with MT1 192, which is neither a multiple nor
+  #     a divisor of 128: N-tiles start partway into a scale row, and the
+  #     phase fixup that points B's scale reads at the right row runs per tile.
+  #     The phase path rejects PrefetchAcrossPersistent, so PAP stays 0.
+  #     MT 64x192. 2 kernels x 3 sizes = 6 rows.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: [128, 128]
+      MXBlockB: [128, 128]
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  6,  2, 2] # MT 64x192
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        # Required by 2D scales.
+        - AssertFree0ElementMultiple: [128]
+        - AssertFree1ElementMultiple: [128]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [384, 4224, 1, 512]    # 22 N-tiles of 192
+          - Exact: [128, 4224, 1, 1024]
+          - Exact: [384, 4224, 2, 768]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 11. A=F8 B=F8 (MX), off the audited configuration: the GL2 prefetch on.
+  #     RAP emits the compute section twice, so the GL2 prefetch's skip
+  #     label has to be suffixed in the second copy. MT 64x256, kTiles 8.
+  #     8 kernels x 2 sizes = 16 rows.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256, kTiles 8
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGL2: [1, 2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [8]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [192, 4096, 2, 512]
+          - Exact: [320, 4096, 1, 1024]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 12. A=BF16 B=BF16, LoopIters 4 against two prefetch slots: MatrixInstK 32
+  #     at DepthU 128, PrefetchLocalRead 1 without ClusterLocalRead. The
+  #     resident block still needs a buffer set per iteration of every
+  #     k-tile. MIWaveGroup [1,4]: MT 64x256 with each wave on all 64 rows of
+  #     A. kTiles 5. 2 kernels x 3 sizes = 6 rows.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      DataType: B
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16,  32, 1,  1,  4,  4,  1, 4] # MT 64x256, kTiles 5
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [128]
+        - AssertSummationElementMultiple: [128]
+        - PrefetchLocalRead: [1]
+        - ClusterLocalRead: [0]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [8]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [192, 4096, 2, 512]    # nWG0=3 and a batch
+          - Exact: [320, 4096, 1, 640]    # ceiling for kTiles 5
+          - Exact: [64, 8192, 1, 256]     # one M-tile
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # 13. A=F8 B=F8 at PrefetchLocalRead 0. A k-tile section then reads only
+  #     its own k-tile, from the LDS buffer that the TDM it issues for the
+  #     k-tile PrefetchGlobalRead ahead overwrites, so that load has to wait
+  #     for every read in the section. K of 3 k-tiles issues it from the
+  #     first section only, 4 k-tiles from the first two; the one-tile sizes
+  #     run the fill copy alone, the 4096-wide one the reuse copy too. The
+  #     second size group is DepthU 128 = MatrixInstK, where LoopIters 1
+  #     clamps PrefetchLocalRead to 0. MT 64x256.
+  #     2 size groups x 4 kernels x 3 sizes = 24 rows.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup, DepthU 256 (LoopIters 2)
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256, kTiles 9
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - PrefetchLocalRead: [0]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [8]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 256, 1, 768]      # one tile, 3 k-tiles
+          - Exact: [64, 256, 1, 1024]     # one tile, 4 k-tiles
+          - Exact: [320, 4096, 1, 1024]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup, DepthU 128 = MatrixInstK (LoopIters 1)
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  2,  8,  2, 2] # MT 64x256
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [128]
+        - AssertSummationElementMultiple: [128]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [8]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 256, 1, 384]      # one tile, 3 k-tiles
+          - Exact: [64, 256, 1, 512]      # one tile, 4 k-tiles
+          - Exact: [320, 4096, 1, 1024]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # RAP 2 -- groups B1 onward.
+  #
+  # ReuseAcrossPersistent = 2: B and its MX scales stay resident across the tiles a
+  # persistent workgroup visits. The mirror of groups 1-13, for M large and N small:
+  # MacroTile 256x64 and 512x64 mirror 64x256 and 64x512, 128x128 is its own
+  # mirror.
+  #
+  # Served: any M and N, edge tiles included, and any K up to the resident block;
+  # a K remainder is tail-folded into the last resident k-tile (groups B6 and B7).
+  # MX scales at MXBlock 32, 1D MXBlock 128 and 2D [128, 128] (groups B8-B10); a 2D
+  # B scale whose workgroup phase falls on the resident side is rejected.
+  # A resident B is indexed by the N-tile and the batch, so the entry guard
+  # compares both, after the same DefaultWGM remap B's address is built from, and
+  # refills B through the fill copy when either changes. Group B5 holds the tile
+  # count fixed and varies only NumWorkGroups1, across runtime WGMs. A partial
+  # N-tile leaves the resident B block holding stale columns past N for the whole
+  # walk; they only reach C columns the edge store masks, which the N-edge sizes
+  # test at their worst (2 valid columns of 64).
+  #
+  # Both warnings at the top of this file hold here too:
+  # - MX says nothing about batch handling: every batch gets byte-identical MX
+  #   data, so a kernel that keeps batch 0's B for the whole grid passes groups B1,
+  #   B2 and B4. Only group B3 (F8/F8) can fail on it.
+  # - A rejected size looks like a pass (DID_NOT_SATISFY_ASSERTS leaves clientExit
+  #   at 0). Sizes are a union across the MacroTiles in a group, so each tile
+  #   rejects the N that is not its MacroTile1 and the K beyond its resident block.
+  #   Check the per-size verdicts, not the exit code. These groups are 664 rows:
+  #   654 PASSED, 10 rejected (K beyond MacroTile 128x128's resident block),
+  #   0 FAILED.
+  #
+  # MacroTile 512x64 runs at PrefetchAcrossPersistent 0 only. With PAP 1 it fails
+  # on develop without any RAP (RAP 0, batch 1 included), the mirror of the PAP
+  # defect group 4 sidesteps for 64x512; with RAP 2 it trips on other
+  # sizes. The 512x64 groups below are split out for that reason.
+  #
+  # Resident k-tiles (K ceiling = kTiles * 256):
+  #   256x64: F8 x F4 16, F8 x F8 8, F8/F8 9; 512x64: 5, 3, 3; 128x128: 8, 4, 4.
+  ########################################################################
+
+  ########################################################################
+  # B1. A=F8 B=F4 (MX) -- MacroTile sweep. The resident B is F4, half the
+  #     registers per k-tile of an F8 B, so the K ceiling doubles.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64
+          - [16, 16, 128, 1,  1,  4,  4,  2, 2] # MT 128x128
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 4, 256]    # one k-tile: the K floor
+          - Exact: [12288, 64, 2, 2048]
+          - Exact: [12288, 64, 1, 4096]   # ceiling for 256x64
+          - Exact: [12288, 128, 4, 256]
+          - Exact: [12288, 128, 2, 2048]  # ceiling for 128x128
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B1b. A=F8 B=F4 (MX) -- MT 512x64, kTiles 5, PrefetchAcrossPersistent 0.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 16,  2,  2, 2] # MT 512x64
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [1,2]
+        - PrefetchAcrossPersistent: [0]
+        - ReuseAcrossPersistent: [0,2]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 4, 256]    # one k-tile: the K floor
+          - Exact: [12288, 64, 4, 1280]   # ceiling
+          - Exact: [12288, 64, 2, 768]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B2. A=F8 B=F4 (MX) -- prefetch and persistence sweep at MT 256x64.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64, kTiles 16
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchAcrossPersistent: [0,1]
+        - PrefetchGlobalRead: [1,2]
+        - ReuseAcrossPersistent: [0,2]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 4, 256]    # K floor, many tiles per workgroup
+          - Exact: [12288, 64, 4, 2560]
+          - Exact: [12288, 64, 4, 4096]   # K ceiling
+          - Exact: [12288, 64, 1, 1024]   # batch 1
+          - Exact: [12288, 64, 2, 1536]   # batch 2
+          # Few enough tiles that a workgroup gets one: exercises the fill copy
+          # alone, with the reuse copy never entered.
+          - Exact: [2048, 64, 1, 512]
+          # More than one N-tile, which is what the entry guard's N-tile half is
+          # for. Under the plain WGM the N-tile is constant over runs of
+          # NumWorkGroups0 tiles, so a workgroup's walk crosses them.
+          - Exact: [4096, 192, 1, 512]    # nWG1=3, 48 tiles
+          - Exact: [6144, 128, 2, 1024]   # nWG1=2 and a batch boundary
+          # Edges. Even M and N only: these kernels assert Free0/1ElementMultiple
+          # 2, ordinary edge machinery; odd sizes are group B3's.
+          - Exact: [12288, 130, 1, 512]   # last N-tile holds 2 of 64 columns
+          - Exact: [12288, 190, 1, 512]   # last N-tile holds 62 of 64
+          - Exact: [4160, 64, 1, 512]     # last M-tile holds 64 of 256 rows
+          - Exact: [4160, 130, 2, 512]    # M edge, N edge and a batch
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B3. F8/F8 -- the only group with discriminating batches. Batch 2 and 4 put a
+  #     batch boundary inside each workgroup's walk, so the guard's batch half
+  #     has to refill B there.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64, kTiles 9
+          - [16, 16, 128, 1,  1,  4,  4,  2, 2] # MT 128x128, kTiles 4
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 2, 256]
+          - Exact: [12288, 64, 4, 768]
+          - Exact: [12288, 64, 2, 2304]   # ceiling for 256x64
+          - Exact: [6144, 64, 3, 512]     # batch boundaries mid-walk
+          - Exact: [12288, 128, 2, 1024]  # ceiling for 128x128
+          - Exact: [6144, 128, 3, 512]
+          - Exact: [6144, 192, 2, 512]    # nWG1=3 with a batch boundary
+          - Exact: [12288, 128, 2, 1024]  # nWG1=1 for 128x128, 2 for 256x64
+          - Exact: [4097, 129, 2, 512]    # both dims odd and partial, and a batch
+          - Exact: [6145, 66, 1, 768]     # 1 valid row and 2 valid columns at the edges
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B3b. F8/F8 -- MT 512x64, kTiles 3, PrefetchAcrossPersistent 0.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 16,  2,  2, 2] # MT 512x64, kTiles 3
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0]
+        - ReuseAcrossPersistent: [0,2]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 2, 256]
+          - Exact: [12288, 64, 4, 768]    # ceiling
+          - Exact: [6144, 64, 3, 512]     # batch boundaries mid-walk
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B4. A=F8 B=F8 (MX) -- runtime WGM. With one N-tile every remap leaves the
+  #     N-tile at 0, so these must pass for any WGM; the guard still runs the
+  #     remap, and a negative WGM takes the other branch of it.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64, kTiles 8
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        - WorkGroupMapping: [1, 8, -4]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 4, 512]
+          - Exact: [12288, 64, 1, 2048]   # K ceiling
+          - Exact: [6144, 64, 2, 1024]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B5. A=F8 B=F8 (MX) -- several N-tiles. The tile count is held at 48 while
+  #     NumWorkGroups1 goes 1, 2, 3 (and 4 for the WGM blocks), so whether the
+  #     entry guard's N-tile half is needed depends only on how the walk meets
+  #     the N-tile: with WGM 1 the N-tile is constant over runs of NumWorkGroups0
+  #     tiles; with WGM > 1 it repeats with period min(WGM, NumWorkGroups1) inside
+  #     each block, and WGM 3 against NumWorkGroups1 4 leaves a short last block;
+  #     a negative WGM takes the other branch of the remap.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64, kTiles 8
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        - WorkGroupMapping: [1, 8, 2, 3, -4]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 1, 512]    # nWG1=1, 48 tiles
+          - Exact: [6144, 128, 1, 512]    # nWG1=2, 48 tiles
+          - Exact: [4096, 192, 1, 512]    # nWG1=3, 48 tiles
+          - Exact: [3072, 256, 1, 512]    # nWG1=4, 48 tiles
+          - Exact: [4096, 192, 2, 1024]   # nWG1=3 and a batch boundary
+          - Exact: [4096, 130, 2, 512]    # nWG1=3 with a partial last N-tile
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B6. A=F8 B=F4 (MX) -- tail folding. fp4 forces ASEM to 32, so K may stop
+  #     mid k-tile; the partial last k-tile takes a resident slot and TDM clamps
+  #     it at K. kTiles: 256x64 16, 128x128 8.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64
+          - [16, 16, 128, 1,  1,  4,  4,  2, 2] # MT 128x128
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [32]
+        - ExpandPointerSwap: [False]
+        - PrefetchAcrossPersistent: [0,1]
+        - PrefetchGlobalRead: [2]
+        - ReuseAcrossPersistent: [0,2]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 4, 32]     # the whole K is one partial k-tile
+          - Exact: [12288, 64, 4, 288]    # the second prologue load is the partial one
+          - Exact: [12288, 64, 2, 512]    # a whole number of k-tiles on a tracking kernel
+          - Exact: [12288, 64, 2, 2016]   # the partial k-tile is 128x128's last
+          - Exact: [12288, 64, 1, 4064]   # the partial k-tile is 256x64's last
+          - Exact: [4096, 192, 1, 416]    # nWG1=3, the guard refills B every few tiles
+          - Exact: [4160, 130, 2, 288]    # M edge, N edge and a batch
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B7. F8/F8 -- tail folding with discriminating batches, ASEM 32,
+  #     PrefetchGlobalRead 1 and 2. kTiles: 256x64 9, 128x128 4.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64
+          - [16, 16, 128, 1,  1,  4,  4,  2, 2] # MT 128x128
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [32]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [1,2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [12288, 64, 2, 288]
+          - Exact: [12288, 64, 4, 992]    # the partial k-tile is 128x128's last
+          - Exact: [12288, 64, 2, 2272]   # the partial k-tile is 256x64's last
+          - Exact: [6144, 128, 3, 480]    # batch boundaries mid-walk
+          - Exact: [4097, 129, 2, 160]    # both dims odd and partial, K below one k-tile
+          - Exact: [4096, 192, 2, 736]    # nWG1=3 and a batch boundary
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B8. A=F8 B=F8, 2D MX scales: MXBlock [128, 128], one E8 per 128x128 tile.
+  #     At MXBlock 128 each thread splats its scale byte in place right before
+  #     the first WMMA that reads it, so the fill copy has to splat every
+  #     resident k-tile's B scales and the reuse copy must leave them alone.
+  #     MT1 64 puts two N-tiles on one scale column, and WGM 8 moves the
+  #     column a tile reads. The second size group is ASEM 128, so K
+  #     remainders fold. MT 256x64.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: [128, 128]
+      MXBlockB: [128, 128]
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup, whole k-tiles
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        # Required by 2D scales.
+        - AssertFree0ElementMultiple: [128]
+        - AssertFree1ElementMultiple: [128]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        - WorkGroupMapping: [1, 8]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 128, 1, 512]    # nWG1=2: both N-tiles read scale column 0
+          - Exact: [4096, 384, 1, 512]    # nWG1=6: three scale columns
+          - Exact: [4096, 384, 2, 1024]
+          - Exact: [4096, 256, 1, 1536]
+        - ActivationArgs:
+          - [Enum: none]
+
+    - # BenchmarkProblemSizeGroup, K remainders
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - ExpandPointerSwap: [False]
+        # Required by 2D scales.
+        - AssertFree0ElementMultiple: [128]
+        - AssertFree1ElementMultiple: [128]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        - WorkGroupMapping: [1, 8]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 384, 1, 128]    # the whole K is one partial k-tile
+          - Exact: [4096, 384, 1, 640]    # partial last k-tile
+          - Exact: [4096, 384, 2, 896]
+          - Exact: [4096, 128, 1, 1408]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B9. A=F8 B=F8, 1D MX scales at MXBlock 128: one E8 per (column, 128 K).
+  #     The same in-place splat as group B8, here unpacking several WaveTiles'
+  #     bytes from one loaded dword, whose raw bytes the last splat overwrites.
+  #     Each WaveTile's byte still takes a whole VGPR, which the resident block
+  #     has to budget for.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: [128]
+      MXBlockB: [128]
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64
+          - [16, 16, 128, 1,  1,  4,  2,  2, 2] # MT 128x64
+          - [16, 16, 128, 1,  1,  2,  2,  2, 2] # MT 64x64
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        - WorkGroupMapping: [1]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 384, 1, 512]
+          - Exact: [4096, 128, 1, 1024]
+          - Exact: [4096, 384, 2, 2048]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B10. A=F8 B=F8, 2D MX scales with MT0 192, which is neither a multiple
+  #      nor a divisor of 128: M-tiles start partway into a scale row, and the
+  #      phase fixup that points A's scale reads at the right row runs per tile
+  #      while B stays resident. The phase path rejects PrefetchAcrossPersistent,
+  #      so PAP stays 0. A resident B with such a phase on its own side is
+  #      rejected. MT 192x64.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: [128, 128]
+      MXBlockB: [128, 128]
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  6,  2,  2, 2] # MT 192x64
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        # Required by 2D scales.
+        - AssertFree0ElementMultiple: [128]
+        - AssertFree1ElementMultiple: [128]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0]
+        - ReuseAcrossPersistent: [0,2]
+        - WorkGroupMapping: [1]
+        # Rest of the audited configuration.
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [384, 4096, 1, 512]    # nWG0=2: the second M-tile starts mid scale row
+          - Exact: [768, 4096, 1, 512]
+          - Exact: [384, 4096, 2, 1024]
+        - ActivationArgs:
+          - [Enum: none]
+
+  ########################################################################
+  # B11. A=F8 B=F8 (MX), off the audited configuration: the GL2 prefetch on.
+  #      The mirror of group 11. The reuse copy prefetches
+  #      only A and its scales into GL2, and suffixes the prefetch's skip label.
+  #      MT 256x64, kTiles 8. 8 kernels x 2 sizes = 16 rows.
+  ########################################################################
+  -
+    - # ProblemType, TN
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F8
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1,  8,  2,  2, 2] # MT 256x64, kTiles 8
+        # Required by RAP.
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - ExpandPointerSwap: [False]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGL2: [1, 2]
+        - PrefetchAcrossPersistent: [0,1]
+        - ReuseAcrossPersistent: [0,2]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - InitCIterWmma: [1]
+        - WorkGroupMapping: [8]
+        - WavefrontSize: [32]
+        - UseSgprForGRO: [0]
+        - ForceDisableShadowInit: [True]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 192, 2, 512]
+          - Exact: [4096, 320, 1, 1024]
         - ActivationArgs:
           - [Enum: none]

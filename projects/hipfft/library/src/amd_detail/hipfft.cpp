@@ -1107,14 +1107,25 @@ catch(...)
     return HIPFFT_INTERNAL_ERROR;
 }
 
+// like cuFFT, a plan that can't be made is destroyed and its handle is reset
+template <typename MakePlan>
+static hipfftResult create_and_make_plan(hipfftHandle* plan, MakePlan make_plan)
+{
+    hipfftHandle_wrapper_t handle;
+    HIPFFT_EXPECT_SUCCESS(handle.alloc_with_err());
+    const auto ret = make_plan(handle);
+    if(ret == HIPFFT_SUCCESS)
+        *plan = handle.release();
+    else
+        *plan = nullptr;
+    return ret;
+}
+
 hipfftResult hipfftPlan1d(hipfftHandle* plan, int nx, hipfftType type, int batch)
 try
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
-    *plan = handle;
-
-    return hipfftMakePlan1d(*plan, nx, type, batch, nullptr);
+    return create_and_make_plan(
+        plan, [=](hipfftHandle h) { return hipfftMakePlan1d(h, nx, type, batch, nullptr); });
 }
 catch(...)
 {
@@ -1124,11 +1135,8 @@ catch(...)
 hipfftResult hipfftPlan2d(hipfftHandle* plan, int nx, int ny, hipfftType type)
 try
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
-    *plan = handle;
-
-    return hipfftMakePlan2d(*plan, nx, ny, type, nullptr);
+    return create_and_make_plan(
+        plan, [=](hipfftHandle h) { return hipfftMakePlan2d(h, nx, ny, type, nullptr); });
 }
 catch(...)
 {
@@ -1138,11 +1146,8 @@ catch(...)
 hipfftResult hipfftPlan3d(hipfftHandle* plan, int nx, int ny, int nz, hipfftType type)
 try
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
-    *plan = handle;
-
-    return hipfftMakePlan3d(*plan, nx, ny, nz, type, nullptr);
+    return create_and_make_plan(
+        plan, [=](hipfftHandle h) { return hipfftMakePlan3d(h, nx, ny, nz, type, nullptr); });
 }
 catch(...)
 {
@@ -1162,12 +1167,10 @@ hipfftResult hipfftPlanMany(hipfftHandle* plan,
                             int           batch)
 try
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
-    *plan = handle;
-
-    return hipfftMakePlanMany(
-        *plan, rank, n, inembed, istride, idist, onembed, ostride, odist, type, batch, nullptr);
+    return create_and_make_plan(plan, [=](hipfftHandle h) {
+        return hipfftMakePlanMany(
+            h, rank, n, inembed, istride, idist, onembed, ostride, odist, type, batch, nullptr);
+    });
 }
 catch(...)
 {
@@ -1481,10 +1484,10 @@ try
     //
     static_assert(sizeof(hipfftHandle) >= sizeof(void*),
                   "hipfftHandle type not wide enough for pointer");
-    // cppcheck-suppress AssignmentAddressToInteger
-    hipfftHandle h = new hipfftHandle_t;
+    auto h = std::make_unique<hipfftHandle_t>();
     ROCFFT_EXPECT_SUCCESS(h->info.alloc_with_err());
-    *plan = h;
+    // cppcheck-suppress AssignmentAddressToInteger
+    *plan = h.release();
     return HIPFFT_SUCCESS;
 }
 catch(...)
@@ -2219,6 +2222,11 @@ try
     if(!plan)
         return HIPFFT_INVALID_PLAN;
 
+    // JIT callback settings are consumed at plan init and cannot be changed afterwards
+    if(plan->initialized()
+       && (plan->load_callback.jit_enabled() || plan->store_callback.jit_enabled()))
+        return HIPFFT_INVALID_PLAN;
+
     switch(cbtype)
     {
     case HIPFFT_CB_LD_COMPLEX:
@@ -2513,57 +2521,6 @@ catch(...)
     return handle_exception();
 }
 
-struct p2p_enabler
-{
-    p2p_enabler(std::pair<int, int> src_and_peer_id)
-        : src_id(src_and_peer_id.first)
-        , peer_id(src_and_peer_id.second)
-    {
-        if(peer_id < 0 || src_id < 0 || peer_id >= rocfft_scoped_device::device_count()
-           || src_id >= rocfft_scoped_device::device_count())
-            throw std::out_of_range("p2p_enabler: a given device ID is out of range");
-        if(peer_id == src_id)
-            return;
-        rocfft_scoped_device scoped_dev(src_id);
-        int                  can_access = 0;
-        HIP_EXPECT_SUCCESS(hipDeviceCanAccessPeer(&can_access, src_id, peer_id));
-        if(can_access == 1)
-        {
-            const auto err = hipDeviceEnablePeerAccess(peer_id, 0);
-            if(err == hipSuccess)
-                enabled_by_us = true;
-            else if(err != hipErrorPeerAccessAlreadyEnabled)
-                HIP_EXPECT_SUCCESS(err);
-        }
-        else
-        {
-            // peer access not supported between the two devices
-            throw HIPFFT_INTERNAL_ERROR;
-        }
-    }
-    ~p2p_enabler()
-    try
-    {
-        if(enabled_by_us && peer_id != src_id)
-        {
-            rocfft_scoped_device scoped_dev(src_id);
-            (void)hipDeviceDisablePeerAccess(peer_id);
-        }
-    }
-    catch(...)
-    {
-    }
-
-    p2p_enabler(const p2p_enabler&) = delete;
-    p2p_enabler& operator=(const p2p_enabler&) = delete;
-    p2p_enabler& operator=(p2p_enabler&&) = delete;
-
-private:
-    bool      enabled_by_us = false;
-    const int src_id        = hipInvalidDeviceId;
-    const int peer_id       = hipInvalidDeviceId;
-};
-
 hipfftResult hipfftXtMemcpy(hipfftHandle plan, void* dest, void* src, hipfftXtCopyType cptype)
 try
 {
@@ -2581,9 +2538,6 @@ try
         // no implementation yet for unbatched 1D
         if(plan->batch == 1 && plan->transform_lengths.size() == 1)
             return HIPFFT_NOT_IMPLEMENTED;
-        // P2P enablers for D2D copies between devices (enablers mustn't
-        // be destructed before final synchronizations).
-        std::map<std::pair<int, int>, p2p_enabler> p2p_enablers;
         switch(cptype)
         {
         case HIPFFT_COPY_HOST_TO_DEVICE:
@@ -2687,9 +2641,6 @@ try
                     if(overlap.full_rank() != 2)
                         throw std::logic_error(
                             "hipfftXtMemcpy: unexpected rank of overlap in D2D copy");
-                    auto dev_pair
-                        = std::make_pair(src_brick.get_device_id(), dst_brick.get_device_id());
-                    p2p_enablers.try_emplace(dev_pair, dev_pair);
                     const auto spans       = overlap.get_spans();
                     const auto src_strides = src_brick.get_strides();
                     const auto dst_strides = dst_brick.get_strides();

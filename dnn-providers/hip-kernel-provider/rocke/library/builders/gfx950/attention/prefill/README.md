@@ -1,4 +1,4 @@
-# Dense flash-attention prefill (gfx950 / MI355X)
+# Dense flash-attention prefill (gfx950)
 
 Productized dense causal flash-attention prefill kernel for gfx950, authored in the
 rocke IR DSL. Forward-only, bf16/fp16, head_dim 64/128, MHA or GQA.
@@ -27,15 +27,20 @@ rocke IR DSL. Forward-only, bf16/fp16, head_dim 64/128, MHA or GQA.
   slab-padded K/V layouts. IGLP-1 owns this loop schedule and K-major PV traversal
   keeps the 256-VGPR kernel spill-free.
 
-Heads / head_dim / causal / dtype are baked at build time. On the aligned, unshifted path
-`batch`, `seqlen_q`, and `seqlen_kv` are **runtime kernel params** — the spec
-declares them in `runtime_param_fields`, the launcher cache key excludes them, and
-one compiled binary therefore serves every shape (see
+head_dim / causal / window size / dtype are baked at build time. On the aligned,
+unshifted path `batch`, `seqlen_q`, `seqlen_kv`, `num_query_heads` and
+`num_kv_heads` are **runtime kernel params**, on both the grid and the persistent
+body — the spec declares them in `runtime_param_fields`, the launcher cache key
+excludes them, and one compiled binary therefore serves every shape and head count
+(see
 [runtime param field](../../../../../platform/dsl_docs/instances/attention.md#runtime-param-fields)).
-Sub-modes that still bake seqlen into the body — persistent, ragged, varlen,
-paged, sliding-window, and moving bottom-right causal — keep per-shape identity.
-Non-persistent kernels still take the shape parameters; that ABI does not make
-a baked diagonal safe to reuse for a different sequence-length difference.
+The persistent body also takes a host-computed fast-division magic/shift pair per
+work-decode divisor, so its grid-stride decode does no runtime division.
+Sub-modes that still bake the shape into the body — ragged, varlen, paged, moving
+bottom-right causal, and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their
+CTA count is a formula of the shape) — keep per-shape identity. Baked grid kernels
+still take batch and both seqlens as parameters; that ABI does not make a baked
+diagonal safe to reuse for a different sequence-length difference.
 
 Tile/resource knobs are `block_n`, `waves_per_eu`, and `lds_k_group_pad`;
 persistent scheduling knobs are `num_persistent`, `interleave`, and `wide_lds_dma`;
@@ -49,7 +54,7 @@ a 1-D grid of `num_persistent` long-lived CTAs grid-strides over the
 `W = (seqlen_q // 256) * Hq * B` work items, so the per-CTA launch/dispatch + scalar
 setup + K/V-prime cold-start is amortized once per CU instead of once per query-block.
 This closes the causal fixed-cost amortization gap. `num_persistent=256` = one 8-wave
-block per CU on MI355X (256 CUs) at 2 waves/SIMD; larger oversubscribes the CUs (tail
+block per CU on gfx950 (256 CUs) at 2 waves/SIMD; larger oversubscribes the CUs (tail
 loss). The work-item decode is `persist_decode="auto"` by default. For aligned
 causal attention auto selects `hq_minor_swz` for large MHA, else `bt_hkv_minor`
 with fewer batches than XCDs; otherwise `hkv_major` for GQA with enough work per
@@ -89,14 +94,14 @@ The dispatcher enables it for aligned persistent causal D128/BN64 fp16 and bf16
 shapes without sliding windows, sinks, or ragged lengths, whatever the block
 order.
 
-## Measured (MI355X, bf16, D=128, Hq=128, Hkv=8, causal, Sq=8192)
+## Measured (gfx950, bf16, D=128, Hq=128, Hkv=8, causal, Sq=8192)
 
 > These measurements predate the current block orders. Where they show
 > `hkv-major` as the default or `gqa-pair` as auto-selected, auto now picks
 > `bt_hkv_minor` / `qb_major`, which measured ahead of the pair decodes on
 > their shapes.
 
-Absolute MI355X TFLOPS swing **±25–30% with auto-clock**, so only **same-session
+Absolute gfx950 TFLOPS swing **widely with auto-clock**, so only **same-session
 ratios are load-bearing**; the table below is one representative session, with each
 number pinned to its exact config (grid / decode / V-pad / lazy):
 
@@ -114,7 +119,7 @@ The load-bearing, clock-invariant deltas: hkv-major vs qb-major ≈ **1.04×** (
 spill and parity-identical vs `torch.nn.functional.scaled_dot_product_attention`
 (max abs err ~1.46e-3 at Sq=8192).
 
-## Measured Llama-3-8B target (MI355X, fp16)
+## Measured Llama-3-8B target (gfx950, fp16)
 
 For `B=1, Sq=Skv=8192, Hq=32, Hkv=8, D=128, causal`, five-round same-GPU
 ABBA measurements repeated twice for the final wide-DMA+IGLP kernel:
@@ -131,7 +136,7 @@ The gqa-pair step raised estimated L2 hit rate 32.0%→65.1%, halved fetch volum
 wide DMA + IGLP reducing LDS-wait share 30.3%→7.6% and the mapped PV MFMA
 callsite 19.4%→5.3%.
 
-## Ungated dashboard sweep (MI355X)
+## Ungated dashboard sweep (gfx950)
 
 The capability-gated policy was measured against the previous exact-shape policy
 on the 90 unique dense shapes from the 2026-09-02 Solera export. Both runs used
@@ -238,9 +243,9 @@ pass the buffer as `tensors["lse"]`; `dispatch_attention(req).bind_torch(tensors
 then launches the LSE kernel. A candidate whose kernel cannot write LSE does not
 declare the `lse` feature, so an LSE request is refused rather than routed to a
 kernel without the output. The prefill CLI, hipDNN, and the standalone split-KV
-decode kernels do not write LSE; unified attention writes it on its split-KV path
-only (see `dispatch/attention/README.md`). The gfx942 dense kernel has the same
-opt-in.
+decode kernels do not write LSE; unified attention writes it on its split-KV and
+tiled 2D paths on gfx942/gfx950 (see `dispatch/attention/README.md`). The gfx942
+dense kernel has the same opt-in.
 
 Through the dispatcher (opt-in: pin the candidate by `algorithm` and `spec_id`,
 and optionally a swept point by `tuning_id`):
@@ -316,7 +321,8 @@ and the sinks / softcap options compose; ALiBi and QQ-bias are only defined for
 causal masks. At `seqlen_q == 1` top-left attends only key 0, which is the
 definition of top-left, not a bug. A row whose band holds no key outputs zeros (the
 same in the unified and dense kernels, and what PyTorch SDPA returns for a fully
-masked row).
+masked row), except in packed varlen dense launches without LSE: the launcher rejects
+a keyless-window or empty-KV sequence on the host there instead of zeroing it.
 
 The standalone dense kernel (`algorithm="attention_dense_grid"` / `"attention_dense_persist"`) implements the same band
 on the top-left diagonal -- full attention (including ragged cross-attention
@@ -339,13 +345,13 @@ Known gap: the C++ engine (`platform/cpp/instances/`, the tiled 2D / 3D and unif
 bodies, with the `library/tests/parity/*_emit` pairs) does not yet mirror the
 `causal_top_left` / `right_bound` bodies. The default mask is unchanged, so the
 Python/C++ byte-identity gate still holds, and the new variants' lowered IR is pinned
-by representative cases in `platform/tests/golden/rocke_representative_ir_sha256.json`
+by representative cases in `platform/tests/golden/rocke_representative_ir_sha256/`
 (Python only). Mirroring them in C++ and adding emit pairs is tracked as a follow-up.
 
 Every alias above (causal kinds fix the right bound at 0, full attention ignores the
 alignment, single-token full attention is causal, equal-length top-left folds for the
 dense kernel only) is resolved in one place, `normalize_band` in
-[common.py](dispatch/attention/common.py), into a frozen `AttentionBand(left_bound,
+[common.py](../../../../dispatch/attention/common.py), into a frozen `AttentionBand(left_bound,
 right_bound, alignment)`. The unified problem fields, the feature set and the dense
 band all read that value. The feature vocabulary is `causal`, `full_attention`
 (no bound on either side), and `band` (a lookahead or non-causal window); a candidate

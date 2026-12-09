@@ -30,6 +30,7 @@
 #include "RunListener.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 
 namespace TensileLite
@@ -74,6 +75,9 @@ namespace TensileLite
             const std::string LDB = "ldb";
             const std::string LDC = "ldc";
             const std::string LDD = "ldd";
+
+            const std::string World          = "world";
+            const std::string FusedA2AExtent = "fused-a2a-extent";
 
             const std::string TotalFlops   = "total-flops";
             const std::string ProblemSizes = "problem-sizes";
@@ -189,6 +193,15 @@ namespace TensileLite
                                                 std::vector<std::vector<size_t>> const& value)
                 = 0;
 
+            /**
+   * Reports the current solution's row values that are only worth computing if the row is
+   * output: a reporter that outputs the row calls the provider with itself as the target,
+   * the others ignore it. Valid until the end of the solution (postSolution).
+   */
+            using RowValueProvider = std::function<void(ResultReporter&)>;
+
+            virtual void setRowValueProvider(RowValueProvider const& provider) {}
+
             virtual bool logAtLevel(LogLevel level)
             {
                 return false;
@@ -247,13 +260,12 @@ namespace TensileLite
             virtual void setNumWarmupRuns(size_t count) override {}
             virtual void preWarmup() override {}
             virtual void postWarmup(TimingEvents const& startEvents,
-                                    TimingEvents const& stopEvents,
-                                    hipStream_t const&  stream) override
+                                    TimingEvents const& stopEvents) override
             {
             }
-            virtual void validateWarmups(std::shared_ptr<ProblemInputs> inputs,
-                                         TimingEvents const&            startEvents,
-                                         TimingEvents const&            stopEvents) override
+            virtual void validateWarmups(std::vector<size_t> const& slots,
+                                         TimingEvents const&        startEvents,
+                                         TimingEvents const&        stopEvents) override
             {
             }
 
@@ -270,15 +282,14 @@ namespace TensileLite
                 return 0;
             }
             virtual void setNumEnqueuesPerSync(size_t count) override {}
-            virtual void preEnqueues(hipStream_t const& stream) override {}
+            virtual void preEnqueues() override {}
             virtual void postEnqueues(TimingEvents const& startEvents,
-                                      TimingEvents const& stopEvents,
-                                      hipStream_t const&  stream) override
+                                      TimingEvents const& stopEvents) override
             {
             }
-            virtual void validateEnqueues(std::shared_ptr<ProblemInputs> inputs,
-                                          TimingEvents const&            startEvents,
-                                          TimingEvents const&            stopEvents) override
+            virtual void validateEnqueues(std::vector<size_t> const& slots,
+                                          TimingEvents const&        startEvents,
+                                          TimingEvents const&        stopEvents) override
             {
             }
 
