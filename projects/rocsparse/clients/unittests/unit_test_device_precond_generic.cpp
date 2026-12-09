@@ -572,7 +572,10 @@ TEST_F(PrecondGeneric, spilu0_four_byte_boost_tolerance_ignores_the_next_bytes)
     const auto set = [&](rocsparse_spilu0_input key, const void* data, size_t size) {
         return rocsparse_spilu0_set_input(handle, descr, key, data, size, nullptr);
     };
-    const int32_t alg = 0, policy = 1, compute = rocsparse_datatype_f32_r, enable = 1;
+    const auto    alg     = rocsparse_spilu0_alg_default;
+    const auto    policy  = rocsparse_analysis_policy_force;
+    const auto    compute = rocsparse_datatype_f32_r;
+    const int32_t enable  = 1;
     ASSERT_EQ(set(rocsparse_spilu0_input_alg, &alg, sizeof(alg)), rocsparse_status_success);
     ASSERT_EQ(set(rocsparse_spilu0_input_analysis_policy, &policy, sizeof(policy)),
               rocsparse_status_success);
