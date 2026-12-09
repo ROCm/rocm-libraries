@@ -271,7 +271,7 @@ TEST(HostUnitMXDataGenKAlongColumns, smoke_Gfx950SwizzlesAPartialKBlock)
     size_t const      padded  = DGen::preSwizzleScalesGFX950PaddedSize(mn, kBlocks);
     hipDataType const fp4     = static_cast<hipDataType>(HIP_R_4F_E2M1);
     for(bool isMatrixA : {true, false})
-        for(char const* method : {"hpl", "maf2_0"})
+        for(char const* method : {"hpl", "maf2_0", "maf2_1"})
         {
             SCOPED_TRACE(std::string(method) + (isMatrixA ? " A" : " B"));
             Operand const natural
@@ -308,49 +308,51 @@ TEST(HostUnitMXDataGenKAlongColumns, smoke_Gfx1250SwizzleGroupsKBlocks)
     {
         uint64_t mn, k;
     };
-    for(Shape s : {Shape{40, 64}, Shape{64, 33}, Shape{128, 512}})
-        for(bool isMatrixA : {true, false})
-            for(bool kAlongRows : {true, false})
-            {
-                SCOPED_TRACE("mn " + std::to_string(s.mn) + " k " + std::to_string(s.k)
-                             + (isMatrixA ? " A" : " B") + (kAlongRows ? " K rows" : " K cols"));
-                size_t const               block    = 32;
-                size_t const               dimk     = 128 / block;
-                size_t const               kBlocks  = (s.k + block - 1) / block;
-                size_t const               padded   = s.mn * ((kBlocks + dimk - 1) / dimk * dimk);
-                uint64_t const             ld       = kAlongRows ? s.k : s.mn;
-                Operand const              natural  = generate(HIP_R_8F_E4M3,
-                                                 HIP_R_8U,
-                                                 "maf2_0",
-                                                 isMatrixA,
-                                                 kAlongRows,
-                                                 s.mn,
-                                                 s.k,
-                                                 ld,
-                                                 block,
-                                                 s.mn * kBlocks);
-                Operand const              swizzled = generate(HIP_R_8F_E4M3,
-                                                  HIP_R_8U,
-                                                  "maf2_0",
-                                                  isMatrixA,
-                                                  kAlongRows,
-                                                  s.mn,
-                                                  s.k,
-                                                  ld,
-                                                  block,
-                                                  padded,
-                                                  MXScaleLayout::GFX1250);
-                // Natural scales are [MN][K block] with K along the rows, [K block][MN] with K
-                // along the columns; padding scales are zero.
-                std::vector<uint8_t> expected(padded, 0);
-                for(size_t mn = 0; mn < s.mn; mn++)
-                    for(size_t kb = 0; kb < kBlocks; kb++)
-                        expected[(kb / dimk) * s.mn * dimk + mn * dimk + kb % dimk]
-                            = natural.scale[kAlongRows ? mn * kBlocks + kb : kb * s.mn + mn];
-                EXPECT_EQ(unwrittenFrom(swizzled.scale, padded), 0u);
-                for(size_t i = 0; i < padded; i++)
-                    ASSERT_EQ(swizzled.scale[i], expected[i]) << "swizzled scale " << i;
-            }
+    for(char const* method : {"maf2_0", "maf2_1"})
+        for(Shape s : {Shape{40, 64}, Shape{64, 33}, Shape{128, 512}})
+            for(bool isMatrixA : {true, false})
+                for(bool kAlongRows : {true, false})
+                {
+                    SCOPED_TRACE(std::string(method) + " mn " + std::to_string(s.mn) + " k "
+                                 + std::to_string(s.k) + (isMatrixA ? " A" : " B")
+                                 + (kAlongRows ? " K rows" : " K cols"));
+                    size_t const   block    = 32;
+                    size_t const   dimk     = 128 / block;
+                    size_t const   kBlocks  = (s.k + block - 1) / block;
+                    size_t const   padded   = s.mn * ((kBlocks + dimk - 1) / dimk * dimk);
+                    uint64_t const ld       = kAlongRows ? s.k : s.mn;
+                    Operand const  natural  = generate(HIP_R_8F_E4M3,
+                                                     HIP_R_8U,
+                                                     method,
+                                                     isMatrixA,
+                                                     kAlongRows,
+                                                     s.mn,
+                                                     s.k,
+                                                     ld,
+                                                     block,
+                                                     s.mn * kBlocks);
+                    Operand const  swizzled = generate(HIP_R_8F_E4M3,
+                                                      HIP_R_8U,
+                                                      method,
+                                                      isMatrixA,
+                                                      kAlongRows,
+                                                      s.mn,
+                                                      s.k,
+                                                      ld,
+                                                      block,
+                                                      padded,
+                                                      MXScaleLayout::GFX1250);
+                    // Natural scales are [MN][K block] with K along the rows, [K block][MN] with K
+                    // along the columns; padding scales are zero.
+                    std::vector<uint8_t> expected(padded, 0);
+                    for(size_t mn = 0; mn < s.mn; mn++)
+                        for(size_t kb = 0; kb < kBlocks; kb++)
+                            expected[(kb / dimk) * s.mn * dimk + mn * dimk + kb % dimk]
+                                = natural.scale[kAlongRows ? mn * kBlocks + kb : kb * s.mn + mn];
+                    EXPECT_EQ(unwrittenFrom(swizzled.scale, padded), 0u);
+                    for(size_t i = 0; i < padded; i++)
+                        ASSERT_EQ(swizzled.scale[i], expected[i]) << "swizzled scale " << i;
+                }
 }
 
 #endif // HIPBLASLT_ENABLE_MXDATAGENERATOR
