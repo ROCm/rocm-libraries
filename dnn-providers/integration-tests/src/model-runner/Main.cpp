@@ -137,7 +137,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--list").flag().help("print the cases (name, key, values)");
     parser.add_argument("--list-file").help("write the --list rows to this file");
     parser.add_argument("--generator")
-        .help("case generator: settings_stepwise_near_base (default), shapes_at_base, plan or "
+        .help("case generator: settings_stepwise_near_base (default), shapes_at_base or "
               "random; without --tier it runs the benchmark");
     parser.add_argument("--shapes")
         .help("with --tier: all (default) keeps every case; real keeps only the real-model cases "
@@ -291,10 +291,9 @@ std::optional<Options> parseOptions(int argc, char** argv)
     }
 
     if(!options.generator.empty() && options.generator != mr::SETTINGS_STEPWISE_NEAR_BASE
-       && options.generator != mr::SHAPES_AT_BASE && options.generator != "plan"
-       && options.generator != "random")
+       && options.generator != mr::SHAPES_AT_BASE && options.generator != "random")
     {
-        std::cerr << "--generator must be settings_stepwise_near_base, shapes_at_base, plan or "
+        std::cerr << "--generator must be settings_stepwise_near_base, shapes_at_base or "
                      "random\n";
         return std::nullopt;
     }
@@ -463,11 +462,7 @@ int runBenchmark(const Options& options)
     const mr::PairCoverage validPairs(model, builder);
 
     std::unique_ptr<mr::CaseGenerator> generator;
-    if(options.generator == "plan")
-    {
-        generator = mr::makePlanGenerator(model, base, validPairs);
-    }
-    else if(options.generator == mr::SETTINGS_STEPWISE_NEAR_BASE)
+    if(options.generator == mr::SETTINGS_STEPWISE_NEAR_BASE)
     {
         generator = mr::makeSettingsStepwiseNearBaseGenerator(
             model, base, options.maxChanges, model.seed);

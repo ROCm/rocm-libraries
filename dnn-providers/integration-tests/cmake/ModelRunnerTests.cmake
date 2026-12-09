@@ -76,7 +76,7 @@ endfunction()
 
 # ~~~
 # hipdnn_add_model_runner_test(OP <op> TIER <tier>
-#                              [GENERATOR <settings_stepwise_near_base|plan|random>]
+#                              [GENERATOR <settings_stepwise_near_base|random>]
 #                              [ENGINE <name> [PLUGIN_TARGET <target>] [TEST_CONFIG <toml>]
 #                               [INSTALL_SUBDIR <subdir>] [CONFIG_INSTALL_DIR <dir>]
 #                               [EXTRA_ARGS <arg>...]])

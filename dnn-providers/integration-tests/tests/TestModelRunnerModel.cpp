@@ -46,7 +46,7 @@ using ::testing::HasSubstr;
 namespace
 {
 
-const char* const GENERATORS[] = {"settings_stepwise_near_base", "plan", "random"};
+const char* const GENERATORS[] = {"settings_stepwise_near_base", "random"};
 
 // Rules, a child axis, a group, size classes, a named base, variables, tensors and bindings.
 std::string modelText(const std::string& tiers
@@ -432,7 +432,7 @@ TEST(TestModelRunnerGenerators, StartAndCountSliceTheLongerList)
     slice.start = 4;
     slice.count = 3;
     const mr::RunSequence sequence(model, {}, "full", false, slice);
-    const std::vector<std::uint64_t> full = generate(model, "plan", 40);
+    const std::vector<std::uint64_t> full = generate(model, "random", 40);
     std::vector<std::uint64_t> picked;
     for(std::uint64_t j = 0; j < sequence.size(); ++j)
     {
@@ -454,7 +454,7 @@ TEST(TestModelRunnerGenerators, StartAndCountSliceTheLongerList)
 TEST(TestModelRunnerGenerators, NamedBaseChangesTheListBase)
 {
     const mr::Model model = mr::parseModel(modelText(), "unit");
-    for(const char* name : {"settings_stepwise_near_base", "plan"})
+    for(const char* name : {"settings_stepwise_near_base"})
     {
         SCOPED_TRACE(name);
         auto plain = mr::makeGenerator(name, model, model.baseCase());
@@ -3163,7 +3163,7 @@ TEST(TestModelRunnerShapesGenerator, RealModeGivesTheOtherGeneratorsNoCase)
 {
     const mr::Model model = mr::parseModel(modelText(), "unit");
     const mr::Case base = model.baseCase();
-    for(const char* name : {mr::SETTINGS_STEPWISE_NEAR_BASE, "plan", "random"})
+    for(const char* name : {mr::SETTINGS_STEPWISE_NEAR_BASE, "random"})
     {
         auto real = mr::makeGenerator(name, model, base, 3, std::nullopt, mr::ShapesMode::Real);
         mr::Case c;
@@ -3180,6 +3180,15 @@ TEST(TestModelRunnerShapesGenerator, RealModeGivesTheOtherGeneratorsNoCase)
         }
     }
     EXPECT_THROW(mr::makeGenerator("nope", model, base, 3, std::nullopt, mr::ShapesMode::Real),
+                 std::invalid_argument);
+}
+
+TEST(TestModelRunnerShapesGenerator, PlanIsNoLongerAGeneratorName)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    const mr::Case base = model.baseCase();
+    EXPECT_THROW(mr::makeGenerator("plan", model, base), std::invalid_argument);
+    EXPECT_THROW(mr::makeGenerator("plan", model, base, 3, std::nullopt, mr::ShapesMode::Real),
                  std::invalid_argument);
 }
 

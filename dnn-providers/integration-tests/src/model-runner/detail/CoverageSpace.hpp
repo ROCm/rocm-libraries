@@ -122,6 +122,5 @@ private:
 };
 
 using PairSpace = CombinationSpace<2>;
-using TripleSpace = CombinationSpace<3>;
 
 } // namespace hipdnn_integration_tests::model_runner::detail

@@ -23,22 +23,6 @@ public:
     // pair valid when such a case with that shape tier breaks no rule.
     PairCoverage(const Model& model, const detail::CaseBuilder& builder);
 
-    const detail::PairSpace& space() const
-    {
-        return _space;
-    }
-
-    std::uint64_t index(int a, int va, int b, int vb) const;
-
-    bool valid(std::uint64_t i) const
-    {
-        return _valid[i] != 0;
-    }
-    bool covered(std::uint64_t i) const
-    {
-        return _covered[i] != 0;
-    }
-
     // Marks every pair and shape tier pair of `c` covered (and valid). Returns the number of
     // newly covered axis pairs.
     std::uint64_t add(const Case& c);
@@ -62,6 +46,7 @@ public:
     }
 
 private:
+    std::uint64_t index(int a, int va, int b, int vb) const;
     void markValid(const Case& c);
     void markShapeTierValid(const Case& c, std::size_t tier);
     // The index of the shape tier pair of axis `a` value `va` and shape tier `tier`.

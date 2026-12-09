@@ -30,7 +30,7 @@ using ::testing::HasSubstr;
 namespace
 {
 
-const char* const GENERATORS[] = {"settings_stepwise_near_base", "plan", "random"};
+const char* const GENERATORS[] = {"settings_stepwise_near_base", "random"};
 
 // `extraDtype` adds one value to the dtype axis. `rules` replaces the rules section. `sizes` adds
 // sections such as size_classes.

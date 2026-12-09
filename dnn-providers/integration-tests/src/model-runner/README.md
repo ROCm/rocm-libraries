@@ -61,12 +61,12 @@ repeating it.
     start at the full tier's count and run with `--tier full --start`/`--count`. The seed selects
     the walk and breaks ties in the pair step. It is the model's seed, or `--seed N` on a tier run.
     The walk is robustness fuzzing, not production coverage.
-  - `plan` — a pairwise/n-wise coverage sweep from the base.
   - `random` — rejection-sampled random cases; case `i` depends only on `(seed, i)`.
 - **Seeds** — two kinds. `model.yaml` sets a fixed generation seed that drives the
-  generators (`plan`, `settings_stepwise_near_base`, `shapes_at_base` and `random` all use it),
-  so a tier/plan/stepwise/random run of the same model always produces the same cases. Fuzzing's
-  `--seed` is a different, caller-chosen seed with its own semantics — see [Fuzzing](#fuzzing).
+  generators (`settings_stepwise_near_base`, `shapes_at_base` and `random` all use it),
+  so a tier run of the same model with the same generator always produces the same cases.
+  Fuzzing's `--seed` is a different, caller-chosen seed with its own semantics — see
+  [Fuzzing](#fuzzing).
   On a `settings_stepwise_near_base` or `shapes_at_base` tier run, `--seed N` replaces the model's
   seed and changes the cases.
 

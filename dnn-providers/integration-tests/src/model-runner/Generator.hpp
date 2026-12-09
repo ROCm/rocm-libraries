@@ -13,7 +13,6 @@
 #include <string>
 #include <vector>
 
-#include "model-runner/Coverage.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/Positions.hpp"
 
@@ -64,13 +63,6 @@ public:
     }
 };
 
-// From `base`, pairwise over common values (size classes are values too, so common means small
-// sizes), then over common and rare values, then 3-way over common and rare values, then the
-// remaining valid pairs (fringe values, large sizes), then a usage-weighted random fill with no
-// repeated keys. `pairs` gives the valid pairs.
-std::unique_ptr<CaseGenerator>
-    makePlanGenerator(const Model& model, const Case& base, const PairCoverage& pairs);
-
 // The name of the default generator.
 inline constexpr const char* SETTINGS_STEPWISE_NEAR_BASE = "settings_stepwise_near_base";
 
@@ -107,7 +99,7 @@ std::unique_ptr<CaseGenerator> makeSettingsStepwiseNearBaseGenerator(const Model
 // Random sampling with rule rejection. Case i depends only on (seed, i).
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed);
 
-// The generator named settings_stepwise_near_base, shapes_at_base, plan or random. `maxChanges`
+// The generator named settings_stepwise_near_base, shapes_at_base or random. `maxChanges`
 // applies to settings_stepwise_near_base only. `seed` applies to settings_stepwise_near_base
 // and shapes_at_base. Without `seed`, they use the model's seed. `shapes` selects the steps of
 // shapes_at_base: Real runs only the shape group step, Synthetic skips it, All runs every step.

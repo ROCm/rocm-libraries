@@ -20,7 +20,6 @@
 #include "model-runner/detail/CaseBuilder.hpp"
 #include "model-runner/detail/CoverageSpace.hpp"
 #include "model-runner/detail/PocListing.hpp"
-#include "model-runner/detail/Sampler.hpp"
 #include "model-runner/detail/ShapesGenerator.hpp"
 
 namespace hipdnn_integration_tests::model_runner
@@ -31,8 +30,6 @@ namespace
 using detail::Assignment;
 using detail::BuildLimits;
 
-constexpr std::array<std::uint64_t, 3> USAGE_WEIGHTS = {4, 2, 1};
-
 std::size_t sz(int i)
 {
     return static_cast<std::size_t>(i);
@@ -41,11 +38,6 @@ std::size_t sz(int i)
 int toInt(std::size_t i)
 {
     return static_cast<int>(i);
-}
-
-Usage usageOf(const Model& m, int axis, int value)
-{
-    return m.axes[sz(axis)].values[sz(value)].usage;
 }
 
 Usage maxUsage(Usage a, Usage b)
@@ -81,317 +73,6 @@ std::vector<bool> lockedAxes(const Model& m, const std::vector<Assignment>& fixe
     }
     return locked;
 }
-
-std::vector<std::size_t> axisValueCounts(const Model& m)
-{
-    std::vector<std::size_t> counts;
-    for(const Axis& axis : m.axes)
-    {
-        counts.push_back(axis.values.size());
-    }
-    return counts;
-}
-
-class PlanGenerator final : public CaseGenerator
-{
-public:
-    PlanGenerator(const Model& model, const Case& base, const PairCoverage& pairs)
-        : _m(model)
-        , _builder(model, base)
-        , _pairs(pairs)
-        , _pairFailed(pairs.space().size(), 0)
-        , _triples(axisValueCounts(model))
-        , _tripleState(_triples.size(), 0)
-        , _sampler(model, USAGE_WEIGHTS)
-        , _rng(splitMix64(model.seed ^ 0x504c414eULL))
-    {
-    }
-
-    bool next(Case& out) override
-    {
-        while(_phase != Phase::Done)
-        {
-            bool got = false;
-            switch(_phase)
-            {
-            case Phase::PairsCommon:
-                got = nextPairCase(Usage::Common, out);
-                break;
-            case Phase::PairsRare:
-                got = nextPairCase(Usage::Rare, out);
-                break;
-            case Phase::Triples:
-                got = nextTripleCase(out);
-                break;
-            case Phase::PairsAll:
-                got = nextPairCase(Usage::Fringe, out);
-                break;
-            case Phase::Fill:
-                got = nextFillCase(out);
-                break;
-            default:
-                break;
-            }
-            if(got)
-            {
-                record(out);
-                return true;
-            }
-            _phase = static_cast<Phase>(static_cast<int>(_phase) + 1);
-            _block = 0;
-            _local = 0;
-        }
-        return false;
-    }
-
-    const char* phase() const override
-    {
-        static constexpr const char* NAMES[]
-            = {"pairs_common", "pairs_rare", "triples_rare", "pairs_all", "fill", "done"};
-        return NAMES[static_cast<int>(_phase)];
-    }
-
-private:
-    enum class Phase
-    {
-        PairsCommon,
-        PairsRare,
-        Triples,
-        PairsAll,
-        Fill,
-        Done
-    };
-
-    static constexpr std::uint8_t TRIPLE_OPEN = 0;
-    static constexpr std::uint8_t TRIPLE_COVERED = 1;
-    static constexpr std::uint8_t TRIPLE_CLOSED = 2;
-
-    bool pairTarget(int a, int va, int b, int vb, Usage u) const
-    {
-        const std::uint64_t i = _pairs.index(a, va, b, vb);
-        return _pairs.valid(i) && !_pairs.covered(i)
-               && maxUsage(usageOf(_m, a, va), usageOf(_m, b, vb)) <= u;
-    }
-
-    std::uint64_t tripleIndex(std::array<std::pair<int, int>, 3> t) const
-    {
-        std::sort(t.begin(), t.end());
-        return _triples.index({sz(t[0].first), sz(t[1].first), sz(t[2].first)},
-                              {sz(t[0].second), sz(t[1].second), sz(t[2].second)});
-    }
-
-    bool tripleOpen(int a, int va, int b, int vb, int c, int vc) const
-    {
-        if(maxUsage(maxUsage(usageOf(_m, a, va), usageOf(_m, b, vb)), usageOf(_m, c, vc))
-           > Usage::Rare)
-        {
-            return false;
-        }
-        return _tripleState[tripleIndex({{{a, va}, {b, vb}, {c, vc}}})] == TRIPLE_OPEN;
-    }
-
-    long gain(const Case& c, int x, int oldValue, int newValue, Usage u, int strength) const
-    {
-        long total = 0;
-        const int n = toInt(_m.axes.size());
-        for(int b = 0; b < n; ++b)
-        {
-            if(b == x || c[sz(b)] == INACTIVE)
-            {
-                continue;
-            }
-            if(strength == 2)
-            {
-                total += pairTarget(x, newValue, b, c[sz(b)], u) ? 1 : 0;
-                total -= pairTarget(x, oldValue, b, c[sz(b)], u) ? 1 : 0;
-                continue;
-            }
-            for(int d = b + 1; d < n; ++d)
-            {
-                if(d == x || c[sz(d)] == INACTIVE)
-                {
-                    continue;
-                }
-                total += tripleOpen(x, newValue, b, c[sz(b)], d, c[sz(d)]) ? 1 : 0;
-                total -= tripleOpen(x, oldValue, b, c[sz(b)], d, c[sz(d)]) ? 1 : 0;
-            }
-        }
-        return total;
-    }
-
-    // One pass over the axes; each free axis takes the value that adds the most targets.
-    void extend(Case& c, const std::vector<bool>& locked, Usage u, int strength) const
-    {
-        for(std::size_t x = 0; x < _m.axes.size(); ++x)
-        {
-            if(locked[x] || c[x] == INACTIVE)
-            {
-                continue;
-            }
-            const int oldValue = c[x];
-            int best = oldValue;
-            long bestGain = 0;
-            for(std::size_t w = 0; w < _m.axes[x].values.size(); ++w)
-            {
-                const int value = toInt(w);
-                if(value == oldValue || _m.dead[x][w] || _m.axes[x].values[w].usage > u
-                   || !keepsActivation(_m, c, toInt(x), value))
-                {
-                    continue;
-                }
-                c[x] = value;
-                if(rulesOfAxisHold(_m, c, toInt(x)))
-                {
-                    const long g = gain(c, toInt(x), oldValue, value, u, strength);
-                    if(g > bestGain)
-                    {
-                        bestGain = g;
-                        best = value;
-                    }
-                }
-                c[x] = oldValue;
-            }
-            c[x] = best;
-        }
-    }
-
-    bool isNew(const Case& c) const
-    {
-        return _seen.count(caseKeyOf(_m, c)) == 0;
-    }
-
-    bool nextPairCase(Usage u, Case& out)
-    {
-        const auto& blocks = _pairs.space().blocks();
-        for(; _block < blocks.size(); ++_block, _local = 0)
-        {
-            const auto& block = blocks[_block];
-            for(; _local < block.size; ++_local)
-            {
-                const std::uint64_t i = block.offset + _local;
-                if(!_pairs.valid(i) || _pairs.covered(i) || _pairFailed[i] >= level(u))
-                {
-                    continue;
-                }
-                const auto v = _pairs.space().decode(block, _local);
-                const std::vector<Assignment> fixed
-                    = {{toInt(block.dims[0]), toInt(v[0])}, {toInt(block.dims[1]), toInt(v[1])}};
-                if(maxUsage(usageOf(_m, fixed[0].first, fixed[0].second),
-                            usageOf(_m, fixed[1].first, fixed[1].second))
-                   > u)
-                {
-                    continue;
-                }
-                if(_builder.buildWithRetries(fixed, BuildLimits{u, -1}, 4, out))
-                {
-                    extend(out, lockedAxes(_m, fixed), u, 2);
-                    if(isNew(out))
-                    {
-                        return true;
-                    }
-                }
-                _pairFailed[i] = level(u);
-            }
-        }
-        return false;
-    }
-
-    bool nextTripleCase(Case& out)
-    {
-        const auto& blocks = _triples.blocks();
-        for(; _block < blocks.size(); ++_block, _local = 0)
-        {
-            const auto& block = blocks[_block];
-            for(; _local < block.size; ++_local)
-            {
-                const std::uint64_t i = block.offset + _local;
-                if(_tripleState[i] != TRIPLE_OPEN)
-                {
-                    continue;
-                }
-                const auto v = _triples.decode(block, _local);
-                const std::vector<Assignment> fixed = {{toInt(block.dims[0]), toInt(v[0])},
-                                                       {toInt(block.dims[1]), toInt(v[1])},
-                                                       {toInt(block.dims[2]), toInt(v[2])}};
-                Usage u = Usage::Common;
-                for(const auto& [axis, value] : fixed)
-                {
-                    u = maxUsage(u, usageOf(_m, axis, value));
-                }
-                const bool pairsValid
-                    = _pairs.valid(_pairs.index(
-                          fixed[0].first, fixed[0].second, fixed[1].first, fixed[1].second))
-                      && _pairs.valid(_pairs.index(
-                          fixed[0].first, fixed[0].second, fixed[2].first, fixed[2].second))
-                      && _pairs.valid(_pairs.index(
-                          fixed[1].first, fixed[1].second, fixed[2].first, fixed[2].second));
-                if(u <= Usage::Rare && pairsValid
-                   && _builder.buildWithRetries(fixed, BuildLimits{Usage::Rare, -1}, 2, out))
-                {
-                    extend(out, lockedAxes(_m, fixed), Usage::Rare, 3);
-                    if(isNew(out))
-                    {
-                        return true;
-                    }
-                }
-                _tripleState[i] = TRIPLE_CLOSED;
-            }
-        }
-        return false;
-    }
-
-    bool nextFillCase(Case& out)
-    {
-        constexpr int MAX_TRIES = 1000000;
-        for(int tries = 0; tries < MAX_TRIES; ++tries)
-        {
-            _sampler.sample(_rng, out);
-            if(isNew(out))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    void record(const Case& c)
-    {
-        _seen.insert(caseKeyOf(_m, c));
-        _pairs.add(c);
-        if(_phase > Phase::Triples)
-        {
-            return;
-        }
-        const std::size_t n = c.size();
-        for(std::size_t a = 0; a < n; ++a)
-        {
-            for(std::size_t b = a + 1; b < n && c[a] != INACTIVE; ++b)
-            {
-                for(std::size_t d = b + 1; d < n && c[b] != INACTIVE; ++d)
-                {
-                    if(c[d] != INACTIVE)
-                    {
-                        _tripleState[_triples.index({a, b, d}, {sz(c[a]), sz(c[b]), sz(c[d])})]
-                            = TRIPLE_COVERED;
-                    }
-                }
-            }
-        }
-    }
-
-    const Model& _m;
-    detail::CaseBuilder _builder;
-    PairCoverage _pairs;
-    std::vector<std::uint8_t> _pairFailed;
-    detail::TripleSpace _triples;
-    std::vector<std::uint8_t> _tripleState;
-    detail::Sampler _sampler;
-    SplitMix64 _rng;
-    std::unordered_set<std::uint64_t> _seen;
-    Phase _phase = Phase::PairsCommon;
-    std::size_t _block = 0;
-    std::uint64_t _local = 0;
-};
 
 struct SettingValue
 {
@@ -1347,12 +1028,6 @@ private:
 
 } // namespace
 
-std::unique_ptr<CaseGenerator>
-    makePlanGenerator(const Model& model, const Case& base, const PairCoverage& pairs)
-{
-    return std::make_unique<PlanGenerator>(model, base, pairs);
-}
-
 std::unique_ptr<CaseGenerator> makeSettingsStepwiseNearBaseGenerator(const Model& model,
                                                                      const Case& base,
                                                                      int maxChanges,
@@ -1411,15 +1086,10 @@ std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
     {
         return detail::makeShapesGenerator(model, base, seed.value_or(model.seed), shapes);
     }
-    const bool known = name == "plan" || name == SETTINGS_STEPWISE_NEAR_BASE || name == "random";
+    const bool known = name == SETTINGS_STEPWISE_NEAR_BASE || name == "random";
     if(known && shapes == ShapesMode::Real)
     {
         return std::make_unique<EmptyGenerator>();
-    }
-    if(name == "plan")
-    {
-        const detail::CaseBuilder builder(model, base);
-        return makePlanGenerator(model, base, PairCoverage(model, builder));
     }
     if(name == SETTINGS_STEPWISE_NEAR_BASE)
     {
@@ -1430,9 +1100,8 @@ std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
     {
         return makeRandomGenerator(model, model.seed);
     }
-    throw std::invalid_argument(
-        "unknown generator '" + name
-        + "'; use settings_stepwise_near_base, shapes_at_base, plan or random");
+    throw std::invalid_argument("unknown generator '" + name
+                                + "'; use settings_stepwise_near_base, shapes_at_base or random");
 }
 
 std::uint64_t tierStart(CaseGenerator& generator, const TierCounts& counts, std::size_t tier)
