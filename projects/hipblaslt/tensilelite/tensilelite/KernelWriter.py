@@ -585,6 +585,8 @@ class StateValues:
   tailloopInNll: bool                    = False
   tailloopInNllmaxUnit: int              = 0
   postLoopStoreInNll: bool               = False
+  # A register overflow drops the kernel instead of exiting (see exitOnPostLoopStoreInNllRegisterOverflow).
+  dropsOnRegisterOverflow: bool          = False
   postLoopStoreInjected: bool            = False
   postLoopSrdDHoisted: bool              = False
   # PostLoopStoreInNll (PLSIN) store/init-weave state. Declared here rather than
@@ -9000,6 +9002,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # NLL. Solution-level gating already narrowed this to eligible configs; here we
     # just snapshot it and reset the per-kernel "already injected" flag.
     self.states.postLoopStoreInNll = kernel["PostLoopStoreInNll"]
+    self.states.dropsOnRegisterOverflow = bool(kernel["UseSubtileImpl"]) and kernel["PrefetchLocalRead"] >= 2
     self.states.postLoopStoreInjected = False
     # Step 4b-2: set True once SrdD's value is computed before the main loop, so
     # the post-loop store-init emits only the C channel (D already done) instead

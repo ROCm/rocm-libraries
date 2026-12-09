@@ -3309,8 +3309,13 @@ class KernelWriterAssembly(KernelWriter):
 
     Raising before the verdict settles costs nothing: no StinkyTofu backend
     reaches a PLSIN kernel, so it never defers.
+
+    A subtile kernel with PrefetchLocalRead >= 2 is the exception. Its deeper
+    operand sets can overflow registers that the partition search could not
+    foresee, and no shipped kernel relies on it, so it is rejected as too many
+    registers like any search candidate instead of aborting the run.
     """
-    if not self.states.postLoopStoreInNll:
+    if not self.states.postLoopStoreInNll or self.states.dropsOnRegisterOverflow:
       return
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
       printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "

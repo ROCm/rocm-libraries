@@ -42,6 +42,7 @@ def _writer(vgprs=128, forceGenerateKernel=False, printSolutionRejectionReason=F
         overflowedResources=0,
         overflowPendingRA=0,
         postLoopStoreInNll=False,
+        dropsOnRegisterOverflow=False,
         invalidLSUCode=False,
         doubleVgpr=False,
         kernelName="KernelUnderTest",
@@ -237,6 +238,17 @@ def test_a_plsin_register_overflow_exits_when_generation_stops_early(capsys, ove
     with pytest.raises(SystemExit):
         overflow(kw)
     assert "PostLoopStoreInNll kernel KernelUnderTest " + message in capsys.readouterr().out
+
+
+def test_a_deep_plr_plsin_register_overflow_is_dropped_not_fatal():
+    """A PrefetchLocalRead >= 2 candidate can overflow registers the partition search cannot foresee,
+    so it is rejected as too many registers instead of aborting the run."""
+    kw = _writer()
+    kw.states.postLoopStoreInNll = True
+    kw.states.dropsOnRegisterOverflow = True
+    kw.exitOnPostLoopStoreInNllRegisterOverflow(MAX_VGPR + 1, MAX_SGPR + 1)
+    with pytest.raises(RuntimeError, match="resulted in error 1$"):
+        _overflowStaticVgprs(kw)
 
 
 def test_a_plsin_kernel_rejected_without_a_register_overflow_stops_as_usual():
