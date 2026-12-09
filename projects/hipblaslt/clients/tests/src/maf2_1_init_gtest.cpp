@@ -36,6 +36,8 @@ namespace
     {
         T* d = nullptr;
         EXPECT_EQ(hipMalloc(&d, elements * sizeof(T)), hipSuccess);
+        if(d == nullptr) // the failure is recorded; don't hand the fill a null pointer
+            return std::vector<T>(elements);
         EXPECT_EQ(hipMemset(d, 0xFF, elements * sizeof(T)), hipSuccess);
         hipblaslt_init_device(
             abc, init, false, d, M, N, lda, type, stride, batch_count, -1, batch_index);

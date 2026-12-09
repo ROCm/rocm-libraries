@@ -143,6 +143,7 @@ TEST(HostUnitMXDataGenKAlongColumns, smoke_IsTheTransposeOfTheKAlongRowsOperand)
                              "integer_exact",
                              "maf2_0",
                              "maf2_0_unit_scale",
+                             "maf2_1",
                              "Ones"};
     for(Type t : types)
         for(char const* method : methods)
