@@ -1126,7 +1126,7 @@ def resolve_wgrad_identity_split_k(identity, problem: ConvProblem) -> int:
             epilogue=None,
             allow_unsplit=False,
         )
-        return max(1, resolved.split_k)
+        return _positive_degree(resolved.split_k, identity)
     if identity.split_k <= 1:
         return 1
     resolved = resolve_conv_split_k(
@@ -1143,7 +1143,16 @@ def resolve_wgrad_identity_split_k(identity, problem: ConvProblem) -> int:
         epilogue=identity.epilogue,
         allow_unsplit=True,
     )
-    return max(1, resolved.split_k)
+    return _positive_degree(resolved.split_k, identity)
+
+
+def _positive_degree(split_k: int, identity) -> int:
+    """Reject a resolver result below 1 instead of clamping it to a valid degree."""
+    if split_k < 1:
+        raise ValueError(
+            f"split-K resolver returned a nonpositive degree {split_k} for {identity!r}"
+        )
+    return split_k
 
 
 # A benchmark resolves the same (problem, kernel) once per binary and degree

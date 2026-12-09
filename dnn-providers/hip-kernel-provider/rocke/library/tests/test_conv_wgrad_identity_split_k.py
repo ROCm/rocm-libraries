@@ -59,3 +59,33 @@ def test_split_capable_degree_is_not_the_catalog_placeholder_by_construction():
     assert resolve_wgrad_identity_split_k(
         _identity(split_k=2), _LONG_K
     ) == resolve_wgrad_identity_split_k(_identity(split_k=8), _LONG_K)
+
+
+def _resolver_returning(degree):
+    return lambda *a, **k: SimpleNamespace(split_k=degree)
+
+
+def test_nonpositive_resolver_result_is_rejected_not_clamped(monkeypatch):
+    import pytest
+
+    import kernels.common.conv_split_k as mod
+
+    monkeypatch.setattr(mod, "resolve_conv_split_k", _resolver_returning(0))
+    for ident in (
+        _identity(split_k=2),
+        _identity(split_k=2, two_stage=1, ws_replicas=4),
+    ):
+        with pytest.raises(ValueError, match="nonpositive"):
+            resolve_wgrad_identity_split_k(ident, _LONG_K)
+
+
+def test_stage2_reduce_identity_is_keyed_by_replicas_and_dtype():
+    """One Stage 2 identity (``DIRECT_WGRAD_REDUCE``): a different replica count
+    or fold dtype must resolve to a different binary, never alias Stage 1's."""
+    from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
+    from kernels.conv.direct_variants import DIRECT_WGRAD_REDUCE
+
+    r8 = wgrad_reduce_identity("gfx950", 64, 8, "bf16", dtype_d="bf16")
+    assert r8.algorithm == DIRECT_WGRAD_REDUCE
+    assert r8 != wgrad_reduce_identity("gfx950", 64, 4, "bf16", dtype_d="bf16")
+    assert r8 != wgrad_reduce_identity("gfx950", 64, 8, "fp16", dtype_d="fp16")
