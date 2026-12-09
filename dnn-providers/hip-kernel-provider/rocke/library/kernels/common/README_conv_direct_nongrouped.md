@@ -73,7 +73,7 @@ p_A_stride_{n,hi,wi}, p_D_stride_{n,ho,wo}
 
 | Runtime (kernarg) | Baked (capability / knob) |
 |-------------------|---------------------------|
-| `N`, `H`, `W`, `Ho`, `Wo`, NHWC / NHWK strides | `KH`, `KW`, `stride`, `PAD`, dilation, dtype |
+| `N`, `H`, `W`, `Ho`, `Wo`, NHWC / NHWK strides, `PAD` with `runtime_pad` | `KH`, `KW`, `stride`, dilation, dtype, `PAD` unless `runtime_pad` |
 | `C` (`p_total_c`), `K` (`p_total_k`) | tile, waves, atom, `ck`, `lds_pad`, swizzle, schedule knobs |
 
 Dilation (`DirectConvProblem.dil_h` / `dil_w`) widens the staged halo to
