@@ -43,6 +43,11 @@ Only the PrefetchAcrossPersistent=0 / PrefetchGL2=0 variants are generated with 
 StaggerU code; those are the ones the stagger prologue and the WrapUA hoist are
 checked on.
 
+The second half of the file measures the SGPR peak of each persistent-kernel feature
+(TDMIterateMode, PrefetchGL2SAddr, LDSSegmentBRotate, TDMStoreInst, paired
+LDSSegmentInterleave, a cluster, PrefetchAcrossPersistent) under DataParallel and StreamK,
+alone and on the tight corner; see "Persistent-kernel SGPR budget, feature by feature".
+
 CPU-only: no GPU required.
 """
 
@@ -454,3 +459,330 @@ def test_streamk_gl2_prefetch_starts_at_work_item_k_start(emitted):
                 f"{variant}: GL2 prefetch K-start offset for {tc} "
                 f"{'missing' if offsetExpected else 'unexpectedly emitted'}"
             )
+
+
+################################################################################
+# Persistent-kernel SGPR budget, feature by feature
+################################################################################
+# A persistent kernel (DataParallel or StreamK with StaticGrid work assignment) holds more
+# SGPRs than the same non-persistent kernel, and several features add their own on top. A
+# kernel that runs out is only found at code generation, so each feature is generated here
+# under both persistent modes, on three carriers of increasing pressure, and its SGPR peak
+# is measured.
+#
+# Every case is one fork permutation of the MX-FP8 config above with PrefetchGlobalRead=1
+# and ScheduleIterAlg=0 (the tight corner's values), then the carrier's and the feature's
+# parameters on top. A case has exactly one of four outcomes:
+#
+#   fits      the kernel generates with the feature active, sgprPool.size() <= MaxSgpr and
+#             overflowedResources == 0. Its peak and headroom are recorded.
+#   overflow  validation accepts the solution and code generation rejects it for SGPRs
+#             (overflowedResources == 2). Listed in _BUDGET_OVERFLOWS; the peak recorded is
+#             the one ForceGenerateKernel reaches, since generation otherwise stops at the
+#             first allocation past the limit.
+#   reject    validation refuses the combination before code generation. Listed in
+#             _BUDGET_REJECTS with the rejection it must give.
+#   fallback  validation accepts the solution but resolves the feature off. Listed in
+#             _BUDGET_FALLBACKS. The kernel that results is not a measurement of the feature.
+#
+# The three tables are exact: a case that stops overflowing, stops being rejected or starts
+# keeping its feature fails until it is taken out of its table, and a case that is in no
+# table has to fit.
+#
+# The measured peaks are attached to each test as the properties sgpr_peak and
+# sgpr_headroom (JUnit XML), and printed as one "SGPR budget" line per case (pytest -rA).
+
+_BUDGET_CONFIG = _CONFIGS["mxf8"]
+
+_BUDGET_MODES = {"streamk": "StreamK", "dp": "DataParallel"}
+
+# What the feature is added to. "tight" is the tightest tested configuration
+# (_TIGHT_VARIANT under StreamK); "gl2" is the tightest one left for the features that
+# PrefetchAcrossPersistent excludes.
+_BUDGET_CARRIERS = {
+    "alone": {"PrefetchGL2": 0, "PrefetchAcrossPersistent": 0},
+    "gl2": {"PrefetchGL2": 1, "PrefetchAcrossPersistent": 0},
+    "tight": {"PrefetchGL2": 1, "PrefetchAcrossPersistent": 1},
+}
+
+# Fork parameters every case pins, before the carrier and the feature.
+_BUDGET_COMMON = {"PrefetchGlobalRead": 1, "ScheduleIterAlg": 0}
+
+
+def _feature(fork, active, mx=True):
+    """fork: parameters the feature sets, with whatever it needs to be valid. active: the
+    derived kernel state that shows the feature survived validation. mx: False drops the
+    MX scales from the problem."""
+    return {"fork": fork, "active": active, "mx": mx}
+
+
+# TDMIterateMode is only accepted for a tensor whose LDS block is over the 1024-byte pad
+# interval: DepthU 512 with a 4-wide vector on that tensor.
+_ITERATE = {"DepthU": 512}
+# B rotation needs MIWaveTile[1] / VectorWidthB == 2.
+_BROTATE = {"LDSSegmentInterleave": 1, "LDSSegmentBRotate": 1, "VectorWidthB": 2}
+# The interleave pairs each component's ping/pong buffers only on a layout that is not
+# segment-aligned. The TDMIterateMode1 layout is one, so this case is that one plus the
+# interleave and its swap masks (PairedTDMSwap, PairedTDMScaleSwap).
+_PAIRED = dict(_ITERATE, VectorWidthA=4, TDMIterateMode=1, LDSSegmentInterleave=1)
+
+_BUDGET_FEATURES = {
+    "none": _feature({}, {}),
+    "TDMIterateMode1": _feature(dict(_ITERATE, VectorWidthA=4, TDMIterateMode=1), {"TDMIterateMode": 1}),
+    "TDMIterateMode2": _feature(dict(_ITERATE, VectorWidthB=4, TDMIterateMode=2), {"TDMIterateMode": 2}),
+    "TDMIterateMode3": _feature(
+        dict(_ITERATE, VectorWidthA=4, VectorWidthB=4, TDMIterateMode=3), {"TDMIterateMode": 3}
+    ),
+    "PrefetchGL2SAddr": _feature(
+        {"PrefetchGL2": 1, "PrefetchGL2SAddr": True}, {"PrefetchGL2": 1, "PrefetchGL2SAddr": True}
+    ),
+    "LDSSegmentBRotate-mx": _feature(_BROTATE, {"LDSSegmentBRotate": 1}),
+    "LDSSegmentBRotate-nomx": _feature(_BROTATE, {"LDSSegmentBRotate": 1}, mx=False),
+    "TDMStoreInst": _feature({"TDMStoreInst": True}, {"TDMStoreInst": True}),
+    "PairedInterleave": _feature(
+        _PAIRED, {"TDMIterateMode": 1, "LDSSegmentInterleave": 1, "pairedBuffers": True}
+    ),
+    "Cluster2x1": _feature({"ClusterDim": [2, 1]}, {"ClusterDim": [2, 1]}),
+    "PrefetchAcrossPersistent": _feature(
+        {"PrefetchAcrossPersistent": 1}, {"PrefetchAcrossPersistent": 1}
+    ),
+}
+
+_BUDGET_CASES = [
+    (mode, carrier, feature)
+    for mode in _BUDGET_MODES
+    for carrier in _BUDGET_CARRIERS
+    for feature in _BUDGET_FEATURES
+]
+
+# (mode, carrier, feature) -> why code generation runs out of SGPRs today. No Solution rule
+# refuses these: a tuning sweep drops the kernel and a library build stops on it. Quote the
+# peak measured when the entry is written; the test reports the current one. Every case
+# fits today: the tightest is StreamK PrefetchGL2SAddr on the tight carrier at 103 of 106.
+_BUDGET_OVERFLOWS = {}
+
+# (mode, carrier, feature) -> the rejection validation gives (a substring of it). All of
+# them are features that exclude PrefetchAcrossPersistent, which the tight carrier has; the
+# "gl2" carrier is their tightest measurable configuration.
+_BUDGET_REJECTS = {
+    ("streamk", "tight", "Cluster2x1"): "StreamK spatial clustering requires PrefetchAcrossPersistent=0",
+}
+for _mode in _BUDGET_MODES:
+    _BUDGET_REJECTS.update({
+        (_mode, "tight", "LDSSegmentBRotate-mx"): "LDSSegmentBRotate: PrefetchAcrossPersistent not supported",
+        (_mode, "tight", "LDSSegmentBRotate-nomx"): "LDSSegmentBRotate: PrefetchAcrossPersistent not supported",
+        (_mode, "tight", "TDMStoreInst"): "TDMStoreInst does not support PrefetchAcrossPersistent",
+    })
+
+# (mode, carrier, feature) -> why validation resolves the feature off.
+_BUDGET_FALLBACKS = {
+    (_mode, "tight", "PairedInterleave"): (
+        "paired LDS buffers do not support PrefetchAcrossPersistent; a persistent kernel "
+        "keeps the unpaired interleave instead of being rejected"
+    )
+    for _mode in _BUDGET_MODES
+}
+
+
+def _budget_config(mode, carrier, feature):
+    """The designed MX-FP8 config narrowed to the one fork permutation of this case."""
+    spec = _BUDGET_FEATURES[feature]
+    config = _cfgh._load_config(_BUDGET_CONFIG)
+    config["GlobalParameters"]["PrintSolutionRejectionReason"] = True
+    problemType, sizeGroup = config["BenchmarkProblems"][0][:2]
+    fork = {}
+    for entry in sizeGroup["ForkParameters"]:
+        fork.update(entry)
+    if not spec["mx"]:
+        for key in ("MXBlockA", "MXBlockB"):
+            del problemType[key]
+        for key in ("MXLoadInst", "MXScaleFormat"):
+            del fork[key]
+    values = dict(_BUDGET_COMMON, TileProcessingStrategy=_BUDGET_MODES[mode])
+    values.update(_BUDGET_CARRIERS[carrier])
+    values.update(spec["fork"])
+    fork.update({key: [value] for key, value in values.items()})
+    sizeGroup["ForkParameters"] = [{key: value} for key, value in fork.items()]
+    return config
+
+
+def _budget_active_state(kernel):
+    """The derived state the features' `active` checks read."""
+    state = {key: kernel[key] for spec in _BUDGET_FEATURES.values() for key in spec["active"]
+             if key != "pairedBuffers"}
+    state["ClusterDim"] = list(state["ClusterDim"])
+    state["pairedBuffers"] = bool((kernel["LDSSegInterleaveOffsets"] or {}).get("pairedBuffers"))
+    return state
+
+
+def _budget_measure(mode, carrier, feature, configPath):
+    """Derive and generate one case; returns its outcome and the SGPR numbers behind it."""
+    import contextlib
+    import io
+
+    import rocisa  # noqa: F401
+    import yaml
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.create_library.run import (
+        generateKernelObjectsFromSolutions,
+        processKernelSource,
+    )
+
+    spec = _BUDGET_FEATURES[feature]
+    configPath.write_text(yaml.safe_dump(_budget_config(mode, carrier, feature)))
+
+    def generate(kernel, **debug):
+        kwa = KernelWriterAssembly(assembler, DebugConfig(**debug))
+        ri = _ch._init_rocisa_for(kernel)
+        _ch._prepare_kernel(kernel, False)
+        res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
+        src = res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
+        return kwa, res, src or ""
+
+    assembler, isaInfoMap = _cfgh._toolchain_for(_ARCH)
+    log = io.StringIO()
+    # One fork permutation: runBuildStages derives it inline, in this process, so a
+    # rejection's reason is in `log`.
+    with contextlib.redirect_stdout(log), _cfgh._isolated_globals_with_isa(isaInfoMap):
+        solutions = _cfgh._solutions_from_config_unguarded(
+            str(configPath), assembler, isaInfoMap, expected_fork_count=1
+        )
+        if not solutions:
+            reasons = sorted({line.strip() for line in log.getvalue().splitlines()
+                              if line.startswith("reject:")})
+            return {"outcome": "reject", "reasons": reasons}
+
+        kernels = generateKernelObjectsFromSolutions(solutions)
+        assert len(kernels) == 1, [str(kernel) for kernel in kernels]
+        kernel = kernels[0]
+        assert kernel["TileProcessingStrategy"] == _BUDGET_MODES[mode]
+        assert kernel["WorkAssignment"] == "StaticGrid"
+        assert bool(kernel["ProblemType"]["MXBlockA"]) == spec["mx"]
+        state = _budget_active_state(kernel)
+        result = {"state": state}
+        # The carrier has to survive as asked, or the case measures a different kernel.
+        wanted = dict(_BUDGET_CARRIERS[carrier], **spec["fork"])
+        carried = {key: state[key] for key in _BUDGET_CARRIERS[carrier]}
+        assert carried == {key: wanted[key] for key in carried}, (carried, wanted)
+        lost = {key: state[key] for key, value in spec["active"].items() if state[key] != value}
+        if lost:
+            return dict(result, outcome="fallback", lost=lost)
+
+        kwa, res, src = generate(kernel)
+        result.update(
+            err=res.err,
+            maxSgpr=kwa.states.regCaps["MaxSgpr"],
+            overflowed=kwa.states.overflowedResources,
+            reason=res.errReason,
+            src=src,
+        )
+        if res.err == 0:
+            return dict(result, outcome="fits", peak=kwa.sgprPool.size())
+        # Generation stopped at the first allocation past the limit: generate the whole
+        # kernel anyway to see how far past it the kernel ends up.
+        forced, _, _ = generate(kernel, forceGenerateKernel=True)
+        return dict(result, outcome="overflow", peak=forced.sgprPool.size())
+
+
+def _budget_expected(case):
+    tables = (("overflow", _BUDGET_OVERFLOWS), ("reject", _BUDGET_REJECTS),
+              ("fallback", _BUDGET_FALLBACKS))
+    found = [(outcome, table[case]) for outcome, table in tables if case in table]
+    assert len(found) <= 1, f"{case} is in more than one expectation table: {found}"
+    return found[0] if found else ("fits", None)
+
+
+def test_budget_tables_name_real_cases():
+    """A table entry whose case went away would otherwise sit there unnoticed."""
+    known = set(_BUDGET_CASES)
+    for table in (_BUDGET_OVERFLOWS, _BUDGET_REJECTS, _BUDGET_FALLBACKS):
+        assert set(table) <= known, sorted(set(table) - known)
+    # The tight carrier with no feature is the kernel _TIGHT_VARIANT names.
+    assert _TIGHT_VARIANT == "PAP1/PGL1/StrategyStreamK/PGR1/SIA0"
+    assert dict(_BUDGET_COMMON, **_BUDGET_CARRIERS["tight"]) == {
+        "PrefetchGL2": 1, "PrefetchAcrossPersistent": 1, "PrefetchGlobalRead": 1,
+        "ScheduleIterAlg": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    "mode,carrier,feature", _BUDGET_CASES, ids=["-".join(case) for case in _BUDGET_CASES]
+)
+def test_persistent_feature_sgpr_budget(mode, carrier, feature, tmp_path, record_property):
+    case = (mode, carrier, feature)
+    expected, why = _budget_expected(case)
+    measured = _budget_measure(mode, carrier, feature, tmp_path / "case.yaml")
+    outcome = measured["outcome"]
+    label = "/".join(case)
+
+    record_property("sgpr_outcome", outcome)
+    if "peak" in measured:
+        headroom = measured["maxSgpr"] - measured["peak"]
+        record_property("sgpr_peak", measured["peak"])
+        record_property("sgpr_headroom", headroom)
+        print(f"SGPR budget {label}: {outcome}, peak {measured['peak']} of "
+              f"{measured['maxSgpr']} (headroom {headroom})")
+    else:
+        detail = measured.get("reasons") or measured.get("lost")
+        print(f"SGPR budget {label}: {outcome}, {detail}")
+
+    if outcome == "reject":
+        assert expected == "reject", (
+            f"{label}: validation rejects this combination ({measured['reasons']}) where a "
+            f"kernel was expected ({expected}). A reject is not a pass: record it in "
+            "_BUDGET_REJECTS if it is intended."
+        )
+        assert any(why in reason for reason in measured["reasons"]), (
+            f"{label}: rejected for {measured['reasons']}, not for {why!r}"
+        )
+        return
+
+    if outcome == "fallback":
+        assert expected == "fallback", (
+            f"{label}: validation resolved the feature off ({measured['lost']}) where "
+            f"{expected} was expected, so this kernel does not measure the feature. Record "
+            "it in _BUDGET_FALLBACKS if it is intended."
+        )
+        return
+
+    assert expected in ("fits", "overflow"), (
+        f"{label}: expected {expected} ({why}) but the solution was derived with the feature "
+        f"active ({outcome}, peak {measured['peak']}). Take the case out of its table."
+    )
+
+    if outcome == "overflow":
+        assert measured["err"] == -2 and measured["overflowed"] == 2, (
+            f"{label}: code generation failed for something other than SGPRs: "
+            f"err={measured['err']}, overflowedResources={measured['overflowed']}, "
+            f"{measured['reason']}"
+        )
+        assert "too many sgprs" in measured["reason"], measured["reason"]
+        assert not measured["src"], f"{label}: a rejected kernel still produced source"
+        assert expected == "overflow", (
+            f"{label}: SGPR overflow, peak {measured['peak']} of {measured['maxSgpr']} "
+            f"({measured['reason']}). The kernel is dropped from a tuning sweep and fails a "
+            "library build. If this combination is known not to fit, record it in "
+            "_BUDGET_OVERFLOWS with the reason."
+        )
+        return
+
+    assert expected == "fits", (
+        f"{label}: this combination now fits (peak {measured['peak']} of "
+        f"{measured['maxSgpr']}) but is recorded as an expected overflow: {why}. Take it "
+        "out of _BUDGET_OVERFLOWS."
+    )
+    assert measured["peak"] <= measured["maxSgpr"], (
+        f"{label}: sgprPool.size()={measured['peak']} exceeds MaxSgpr={measured['maxSgpr']}"
+    )
+    assert measured["overflowed"] == 0, (
+        f"{label}: overflowedResources={measured['overflowed']}"
+    )
+    src = measured["src"]
+    assert "overflowed resources" not in src, f"{label}: body replaced by the overflow stub"
+    declared = re.search(r"\.amdhsa_next_free_sgpr\s+(\d+)", src)
+    assert declared is not None, f"{label}: no .amdhsa_next_free_sgpr in emitted source"
+    assert int(declared.group(1)) <= measured["maxSgpr"], (
+        f"{label}: .amdhsa_next_free_sgpr={declared.group(1)} exceeds "
+        f"MaxSgpr={measured['maxSgpr']}"
+    )
