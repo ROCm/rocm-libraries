@@ -17358,7 +17358,8 @@ class KernelWriterAssembly(KernelWriter):
         self.graSilenceLastPrefetch(
             kernel, imod.header,
             tdm=bool(kernel["_HalfPLR"] or kernel["ReuseAcrossPersistent"]),
-            metadata=bool(kernel["_HalfPLR"]))
+            metadata=bool(kernel["_HalfPLR"]),
+            papLastTrip=self.halfPlrPapIssuesInLastTrip(kernel))
 
     if tc == "A" and kernel["enableTDMA"]:
       comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
@@ -31448,7 +31449,7 @@ class KernelWriterAssembly(KernelWriter):
       comment="no increment on the last iters"))
     return mod
 
-  def graSilenceLastPrefetch(self, kernel, mod, *, tdm: bool, metadata: bool) -> None:
+  def graSilenceLastPrefetch(self, kernel, mod, *, tdm: bool, metadata: bool, papLastTrip: bool = False) -> None:
     """Zero the last PGR iterations' loads, appended to ``mod``.
 
     ``tdm`` selects the mover. A TDM kernel zeroes the descriptor enable word. A buffer-load
@@ -31458,6 +31459,9 @@ class KernelWriterAssembly(KernelWriter):
     is a second caller decision for the same reason ``tdm`` is: the legacy arm silences it
     only under HalfPLR, which repairs the descriptor afterwards, while the loop model silences
     every descriptor its body loads through and rebuilds them all for the tail.
+
+    ``papLastTrip`` keeps the descriptors enabled in a last trip the HalfPLR PAP block primed
+    (halfPlrPapIssuesInLastTrip). Only the legacy arm has that block.
     """
     loopIdx = self.states.unrollIdx
     if tdm:
@@ -31470,6 +31474,12 @@ class KernelWriterAssembly(KernelWriter):
         if kernel["NumWaves"] > 1:
           for name in self.tdmLastIterDisableSgprs(kernel):
             mod.add(SCMovB32(dst=sgpr(name), src=0, comment=""))
+          if papLastTrip:
+            # Only the HalfPLR PAP block primes inside the loop, right before the last trip.
+            mod.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0,
+                                comment="PAP primed: the last trip issues the next tile's first group"))
+            for name in self.tdmLastIterDisableSgprs(kernel):
+              mod.add(SCMovB32(dst=sgpr(name), src=1, comment="PAP: keep the refreshed descriptor enabled"))
         else:
           mod.add(SCMovB32(dst=sgpr("tdmAGroup0+0"), src=0, comment=""))
           mod.add(SCMovB32(dst=sgpr("tdmBGroup0+0"), src=0, comment=""))
