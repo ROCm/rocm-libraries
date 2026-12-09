@@ -47,6 +47,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace precond_ut;
@@ -55,62 +56,119 @@ class PrecondAuxiliary : public HandleTest
 {
 };
 
-// Issue #15935: the copy owns its csrilu0 tolerance; changing or destroying the source
-// afterwards must not change how the copy detects near-singular pivots.
-TEST_F(PrecondAuxiliary, copy_mat_info_owns_the_csrilu0_tolerance)
+// Issue #15935: the copy owns the tolerance set with the legacy API, so changing or
+// destroying the source afterwards must not change the near-singular pivot of the copy.
+static void check_copy_mat_info_owns_the_tolerance(rocsparse_handle handle, bool ic0)
 {
+    const auto set_tolerance = [&](rocsparse_mat_info info, double tol) {
+        return ic0 ? rocsparse_csric0_set_tolerance(handle, info, tol)
+                   : rocsparse_csrilu0_set_tolerance(handle, info, tol);
+    };
+
+    // The 1 x 1 matrix [0.5] is near-singular for a tolerance of 1.0 but not of 0.1.
     device_vector<rocsparse_int> dptr{std::vector<rocsparse_int>{0, 1}};
     device_vector<rocsparse_int> dind{std::vector<rocsparse_int>{0}};
-    device_vector<float>         dval{std::vector<float>{-0.5f}};
-    ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr);
+    ASSERT_TRUE(dptr.ptr && dind.ptr);
 
     descr_info dest;
     ASSERT_TRUE(dest.descr && dest.info);
-    rocsparse_mat_info src = nullptr;
-    ASSERT_EQ(rocsparse_create_mat_info(&src), rocsparse_status_success);
+    std::vector<float>   init{0.5f};
+    device_vector<float> dval{init};
+    ASSERT_TRUE(dval.ptr);
 
     size_t buffer_size = 0;
-    ASSERT_EQ(rocsparse_scsrilu0_buffer_size(
-                  handle, 1, 1, dest.descr, dval.ptr, dptr.ptr, dind.ptr, src, &buffer_size),
-              rocsparse_status_success);
+    ASSERT_EQ(
+        ic0 ? rocsparse_scsric0_buffer_size(
+                  handle, 1, 1, dest.descr, dval.ptr, dptr.ptr, dind.ptr, dest.info, &buffer_size)
+            : rocsparse_scsrilu0_buffer_size(
+                  handle, 1, 1, dest.descr, dval.ptr, dptr.ptr, dind.ptr, dest.info, &buffer_size),
+        rocsparse_status_success);
     device_vector<char> buffer{buffer_size ? buffer_size : size_t{1}};
     ASSERT_TRUE(buffer.ptr);
-    ASSERT_EQ(rocsparse_scsrilu0_analysis(handle,
+
+    const auto factorized_pivot = [&](rocsparse_int* pivot) {
+        ASSERT_EQ(hipMemcpy(dval.ptr, init.data(), sizeof(float), hipMemcpyHostToDevice),
+                  hipSuccess);
+        ASSERT_EQ(ic0 ? rocsparse_scsric0(handle,
                                           1,
                                           1,
                                           dest.descr,
                                           dval.ptr,
                                           dptr.ptr,
                                           dind.ptr,
-                                          src,
-                                          rocsparse_analysis_policy_force,
+                                          dest.info,
                                           rocsparse_solve_policy_auto,
-                                          buffer.ptr),
-              rocsparse_status_success);
-    ASSERT_EQ(rocsparse_csrilu0_set_tolerance(handle, src, 0.1), rocsparse_status_success);
-    ASSERT_EQ(rocsparse_copy_mat_info(dest.info, src), rocsparse_status_success);
-    ASSERT_EQ(rocsparse_csrilu0_set_tolerance(handle, src, 1.0), rocsparse_status_success);
-    ASSERT_EQ(rocsparse_destroy_mat_info(src), rocsparse_status_success);
+                                          buffer.ptr)
+                      : rocsparse_scsrilu0(handle,
+                                           1,
+                                           1,
+                                           dest.descr,
+                                           dval.ptr,
+                                           dptr.ptr,
+                                           dind.ptr,
+                                           dest.info,
+                                           rocsparse_solve_policy_auto,
+                                           buffer.ptr),
+                  rocsparse_status_success);
+        *pivot = 123;
+        ASSERT_EQ(ic0 ? rocsparse_csric0_singular_pivot(handle, dest.info, pivot)
+                      : rocsparse_csrilu0_singular_pivot(handle, dest.info, pivot),
+                  rocsparse_status_success);
+    };
+
+    {
+        descr_info src;
+        ASSERT_TRUE(src.info);
+        ASSERT_EQ(ic0 ? rocsparse_scsric0_analysis(handle,
+                                                   1,
+                                                   1,
+                                                   dest.descr,
+                                                   dval.ptr,
+                                                   dptr.ptr,
+                                                   dind.ptr,
+                                                   src.info,
+                                                   rocsparse_analysis_policy_force,
+                                                   rocsparse_solve_policy_auto,
+                                                   buffer.ptr)
+                      : rocsparse_scsrilu0_analysis(handle,
+                                                    1,
+                                                    1,
+                                                    dest.descr,
+                                                    dval.ptr,
+                                                    dptr.ptr,
+                                                    dind.ptr,
+                                                    src.info,
+                                                    rocsparse_analysis_policy_force,
+                                                    rocsparse_solve_policy_auto,
+                                                    buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(set_tolerance(src.info, 1.0), rocsparse_status_success);
+        ASSERT_EQ(rocsparse_copy_mat_info(dest.info, src.info), rocsparse_status_success);
+        ASSERT_EQ(set_tolerance(src.info, 0.1), rocsparse_status_success);
+
+        // The pivot tells the copied 1.0 apart from the source's 0.1 and the default 0.
+        rocsparse_int pivot;
+        factorized_pivot(&pivot);
+        if(::testing::Test::HasFatalFailure())
+            return;
+        EXPECT_EQ(pivot, 0) << "while the source is alive";
+    }
 
     double tolerance = -1.0;
-    ASSERT_EQ(rocsparse_csrilu0_get_tolerance(handle, dest.info, &tolerance),
+    ASSERT_EQ(ic0 ? rocsparse_csric0_get_tolerance(handle, dest.info, &tolerance)
+                  : rocsparse_csrilu0_get_tolerance(handle, dest.info, &tolerance),
               rocsparse_status_success);
-    EXPECT_EQ(tolerance, 0.1);
-    ASSERT_EQ(rocsparse_scsrilu0(handle,
-                                 1,
-                                 1,
-                                 dest.descr,
-                                 dval.ptr,
-                                 dptr.ptr,
-                                 dind.ptr,
-                                 dest.info,
-                                 rocsparse_solve_policy_auto,
-                                 buffer.ptr),
-              rocsparse_status_success);
-    rocsparse_int pivot = 123;
-    ASSERT_EQ(rocsparse_csrilu0_singular_pivot(handle, dest.info, &pivot),
-              rocsparse_status_success);
-    EXPECT_EQ(pivot, -1);
+    EXPECT_EQ(tolerance, 1.0);
+    rocsparse_int pivot;
+    factorized_pivot(&pivot);
+    if(::testing::Test::HasFatalFailure())
+        return;
+    EXPECT_EQ(pivot, 0) << "after the source is destroyed";
+}
+
+TEST_F(PrecondAuxiliary, copy_mat_info_owns_the_csrilu0_tolerance)
+{
+    check_copy_mat_info_owns_the_tolerance(handle, false);
 }
 
 TEST_F(PrecondAuxiliary, copy_mat_info_keeps_the_iterative_triangular_solve_analysis)
@@ -249,7 +307,7 @@ namespace
                 (void)rocsparse_destroy_hyb_mat(hyb);
         }
 
-        hyb_guard(const hyb_guard&) = delete;
+        hyb_guard(const hyb_guard&)            = delete;
         hyb_guard& operator=(const hyb_guard&) = delete;
     };
 
@@ -669,7 +727,7 @@ namespace
                 (void)rocsparse_destroy_dnmat_descr(descr);
         }
 
-        dn_matrix(const dn_matrix&) = delete;
+        dn_matrix(const dn_matrix&)            = delete;
         dn_matrix& operator=(const dn_matrix&) = delete;
 
         size_t position(int64_t b, int64_t i, int64_t j) const
@@ -707,7 +765,7 @@ namespace
                 (void)rocsparse_destroy_dnvec_descr(descr);
         }
 
-        dn_scalars(const dn_scalars&) = delete;
+        dn_scalars(const dn_scalars&)            = delete;
         dn_scalars& operator=(const dn_scalars&) = delete;
     };
 
