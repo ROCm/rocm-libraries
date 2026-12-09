@@ -64,6 +64,35 @@ static const tensile_params_t& tparams(const config_t& config) {
   return config.has_tensile_params() ? config.tensile() : kDefaultTensile;
 }
 
+// TemporalHint of an operand's global reads as the kernel emits it (gfx1250 TH field).  With
+// TDMFuse 0 on more than one wave, outside the subtile path, one tensor_load_to_lds per wave moves
+// both A and B, and TensileLite keeps the hint only when TemporalHintA == TemporalHintB
+// (Components/TDMFuse.py tdmABShareOneLoad, Components/NonTemporal.py tdmCacheModifiers), else the
+// default TH_RT.  One-wave and subtile kernels load A and B separately, each with its own hint.
+// A hint the config does not carry comes from the cache_hints code (>= 4: NT).
+static int load_temporal_hint(const config_t& config, bool b_operand) {
+  const tensile_params_t& tp = tparams(config);
+  const int ta = tp.temporal_hint_a >= 0 ? tp.temporal_hint_a : (config.cache_hints_a >= 4 ? 1 : 0);
+  const int tb = tp.temporal_hint_b >= 0 ? tp.temporal_hint_b : (config.cache_hints_b >= 4 ? 1 : 0);
+  // TensileLite NumWaves: the wave group x LocalSplitU.
+  const int waves =
+      std::max(tp.wave_group_m, 1) * std::max(tp.wave_group_n, 1) * std::max(tp.local_split_u, 1);
+  const bool shared_load =
+      (tp.tdm_inst & 3) == 3 && tp.tdm_fuse == 0 && waves > 1 && !config.subtile;
+  if (shared_load) return ta == tb ? ta : 0;
+  return b_operand ? tb : ta;
+}
+
+// TemporalHint of the D stores (and of parallel-reduction partials, which take the D store code).
+static int store_temporal_hint(const config_t& config) {
+  const int td = tparams(config).temporal_hint_d;
+  return td >= 0 ? td : (config.cache_hints_d >= 4 ? 1 : 0);
+}
+
+// gfx1250 has no MALL, so its L2 takes the near-cache half of a hint: NT, LU, NT_RT and NT_HT loads
+// keep their lines at the low retention priority, RT, HT and RT_NT at the regular one.
+static bool l2_low_priority_load(int th) { return th == 1 || th == 3 || th == 4 || th == 6; }
+
 // Threads per wavefront of the kernel: the WavefrontSize it was built with when the config
 // carries it, otherwise the architecture's default.
 static size_t kernel_wavefront_size(const hardware_t& hardware, const config_t& config) {
@@ -630,6 +659,52 @@ bool check_lds_capacity(const hardware_t& hardware,
   return LDS_usage <= hardware.lds_capacity;
 }
 
+bool is_config_feasible(const problem_t& problem,
+                        const hardware_t& hardware,
+                        const config_t& config) {
+  const size_t M = problem.size.m;
+  const size_t N = problem.size.n;
+  const size_t K = problem.size.k;
+
+  const size_t MT_M = config.mt.m;
+  const size_t MT_N = config.mt.n;
+  const size_t MT_K = config.mt.k;
+  const size_t MI_M = config.mi.m;
+  const size_t MI_N = config.mi.n;
+  const size_t MI_K = config.mi.k;
+
+  const bool a_trans = problem.a_transpose == transpose_t::T;
+  const bool b_trans = problem.b_transpose == transpose_t::T;
+
+  const int a_bits = datatype_to_bits(problem.a_dtype);
+  const int b_bits = datatype_to_bits(problem.b_dtype);
+  if (a_bits < 0 || b_bits < 0) return false;
+
+  // Use Dot2 only for M < 3
+  if (MI_M == 1 && MI_N == 1 && MI_K == 64 && M > 2) return false;
+
+  // gfx1250 loads carry TemporalHints, not the glc/slc/nt bits these rules were fit on.
+  if (hardware.is_cdna5()) return true;
+
+  // Reject the non-temporal variant only when the library actually has one to use.
+  constexpr size_t cache_line_bits = heuristic_defaults_t::CACHE_LINE_BYTES * 8;  // 128 B in bits
+  const size_t K_mod_128bytes      = K * static_cast<size_t>(a_bits) % cache_line_bits;
+  const size_t MT_K_mod_128bytes   = MT_K * static_cast<size_t>(a_bits) % cache_line_bits;
+  if (K_mod_128bytes == 0 && MT_K_mod_128bytes == 0) {
+    // avoid division by 0 if K == 0
+    if (M <= MT_M * 2 && !b_trans && ((N * b_bits) / (M * a_bits) > 5)) {
+      if (config.non_temporal_b_available && !(config.cache_hints_b == 4)) return false;
+    } else if (N <= MT_N * 2 && a_trans && ((M * a_bits) / (N * b_bits) > 5)) {
+      if (config.non_temporal_a_available && !(config.cache_hints_a == 4)) return false;
+    } else if (config.cache_hints_a || config.cache_hints_b) {
+      return false;
+    }
+  } else if (config.cache_hints_a || config.cache_hints_b) {
+    return false;
+  }
+  return true;
+}
+
 // Compute limited achievable memory bandwidth based on active CUs
 double compute_mem_bw_from_occupancy(const hardware_t& hardware, size_t num_active_cus) {
   if (num_active_cus > hardware.N_CU) return 1.0;
@@ -1176,6 +1251,86 @@ double compute_cvt_overhead_x1(const problem_t& problem,
   return overhead;
 }
 
+// The type A has in LDS. A kernel writes A to LDS as it reads it, unless it converts it in
+// between: a W4A16 kernel dequantizes its int4 A between the global read and the LDS write, so
+// the tile sits in LDS (and is read from it) as the MI type. Any other quantized-A scheme
+// (W4A8, ...) belongs here.
+data_type_t lds_dtype_a(const problem_t& problem, const hardware_t& hardware) {
+  return is_w4a16(problem, hardware) ? problem.mi_dtype : problem.a_dtype;
+}
+
+// W4A16 dequantize cost per MT_MxMT_NxMT_K iteration, in the same serial-MI cycle
+// units as compute_mt_compute_latency. Every workgroup expands its MT_M x MT_K int4 A
+// tile into the MI type between the global read and the LDS write, with VALU
+// instructions that issue on the SIMDs that run the MIs (RDNA has no separate matrix
+// pipe), so the cost adds to the MI time rather than hiding under it. Relative to the
+// MI time it is 4 * I / MT_N, I being VALU instructions per dequantized element: the A
+// tile is expanded once per output tile, so a wider N tile spreads it over more MI
+// work. Only for W4A16 problems: the caller checks is_w4a16.
+static double compute_w4a16_dequant_latency(const problem_t& problem,
+                                            [[maybe_unused]] const hardware_t& hardware,
+                                            const config_t& config) {
+  assert(is_w4a16(problem, hardware));
+  const double per_elem = problem.mi_dtype == data_type_t::BFloat16 ? w4a16_params_t::BF16_DEQUANT_VALU_PER_ELEM
+                                                                    : w4a16_params_t::F16_DEQUANT_VALU_PER_ELEM;
+  constexpr double lanes = 32.0;  // wave32: one VALU instruction covers 32 elements
+  return static_cast<double>(config.mt.m) * static_cast<double>(config.mt.k) * per_elem / lanes;
+}
+
+// W4A16 decode kernels: dot2 (no MI) WaveSplitK kernels, one wave per workgroup that
+// owns MT_M weight rows x MT_N tokens and splits K over its lanes. They stream the
+// weights once per token tile, so they are bound by DRAM bandwidth or by the rounds of
+// resident waves, whichever is longer. The tile model
+// (MI tiles, LDS, workgroup waves) does not describe them and rejects them.
+static bool is_w4a16_decode(const problem_t& problem,
+                            const hardware_t& hardware,
+                            const config_t& config) {
+  return is_w4a16(problem, hardware) && w4a16_decode_dram_bytes_per_us(hardware).has_value() && config.mi.m == 1
+         && config.mi.n == 1 && config.mi.k == 64;
+}
+
+// Latency of a W4A16 decode kernel, in the cycles of compute_total_latency (2200 per us,
+// as KERNEL_LAUNCH_OVERHEAD). problem.size: m weight rows, n tokens, k. The longer of the
+// weight stream at the DRAM bandwidth and the rounds of resident waves, plus the launch.
+static double compute_w4a16_decode_latency(const problem_t& problem,
+                                           const hardware_t& hardware,
+                                           const config_t& config) {
+  const double dram_bytes_per_us = *w4a16_decode_dram_bytes_per_us(hardware);
+  // 2200 is not the device clock (hardware.compute_clock_ghz is 2.9 GHz on gfx1150 and
+  // gfx1151).  It cancels in the wave term, whose constants are cycles, so all it sets is what
+  // the DRAM stream costs against the waves and against the tiles: 2200 cycles per us, 24%
+  // less than the device's 2900.  With the device clock the picks that change get slower,
+  // measured 1.04x on gfx1151 and 1.08x on gfx1150 on 1-5 token shapes.  The factor makes up
+  // for the memory rates of hardware_t, which the tile model is calibrated with and which are
+  // wrong on these devices (their DRAM bandwidth is 2.5x too high on gfx1151).  Keep it until
+  // those are fixed, then use the device clock.
+  constexpr double CYCLES_PER_US = 2200.0;
+  const double m                 = static_cast<double>(problem.size.m);
+  const double k                 = static_cast<double>(problem.size.k);
+  const double depth_u           = static_cast<double>(config.mt.k);
+  const double batch             = static_cast<double>(std::max<size_t>(problem.batch, 1));
+  const double token_tiles
+      = static_cast<double>(math::safe_ceil_div(problem.size.n, std::max<size_t>(config.mt.n, 1)));
+  const double waves = static_cast<double>(math::safe_ceil_div(problem.size.m, std::max<size_t>(config.mt.m, 1)))
+                       * token_tiles * batch;
+  // The weights (half a byte each) are read once per token tile, at the DRAM bandwidth.
+  const double t_dram = token_tiles * m * k * batch * 0.5 / dram_bytes_per_us;
+  // The waves run in rounds of the resident ones (one per workgroup), each one K iteration
+  // after another (the last one whole when DepthU does not divide K).  The kernel's occupancy
+  // counts the workgroups on hardware_t::OCCUPANCY_SIMDS SIMDs, a CU has simds_per_cu of them.
+  const double resident = static_cast<double>(resolve_num_cus(problem.num_cus, hardware.N_CU))
+                          * static_cast<double>(hardware.simds_per_cu()) / static_cast<double>(hardware_t::OCCUPANCY_SIMDS)
+                          * static_cast<double>(std::max(config.occupancy, 1));
+  // The cost of a wave has no term in MT_M x MT_N (the dot products of an iteration).  Most
+  // problems are DRAM bound and never reach this term: 9 of 10 measured cases of 30 us or
+  // more.  Where the waves do bound the time (small problems), an iteration is mostly the
+  // load-to-use latency of its global reads: from 1 to 10 elements per wave the measured time
+  // over the predicted one shows no trend (0.72-1.08 on gfx1151, 0.85-1.19 on gfx1150).
+  const double wave_cycles = w4a16_params_t::DECODE_WAVE_CYCLES + std::ceil(k / depth_u) * w4a16_params_t::DECODE_ITER_CYCLES;
+  const double t_waves     = std::ceil(waves / resident) * wave_cycles / CYCLES_PER_US;
+  return std::max(t_dram, t_waves) * CYCLES_PER_US + heuristic_defaults_t::KERNEL_LAUNCH_OVERHEAD;
+}
+
 // Compute cvt overhead in tf32 emulation
 double compute_cvt_overhead(const problem_t& problem,
                             const hardware_t& hardware,
@@ -1279,7 +1434,7 @@ double compute_local_read_latency(const problem_t& problem,
   // A is K-contiguous when transposed, B when not.
   const double lds_a = operand_bytes(static_cast<double>(config.mt.m),
                                      wg_n,
-                                     problem.a_dtype,
+                                     lds_dtype_a(problem, hardware),
                                      tp.direct_to_vgpr_a,
                                      tp.unroll_major_lds_a,
                                      problem.a_transpose == transpose_t::T,
@@ -1714,18 +1869,15 @@ static double soft_min(double x, double y, double sharpness) {
 //      blocks, at the measured tensor-DMA (or per-lane) bandwidths.
 //   3. Multicast clusters cut the L2 request bytes.  Every peer still receives its whole tile,
 //      so *delivery_floor bounds the time from below at the measured multicast delivery rates.
-//   4. TemporalHint is not modeled: no isolated measurement explains its effect on GEMMs.
-// Load latency is charged by compute_tile_latency from *l2_hit_rate, *l2_cycles and the per-
-// iteration bytes; *dram_cycles is the DRAM read time alone.
+//   4. TemporalHint: the narrow tensor-DMA rows of a low-priority (NT, LU) operand refetch the
+//      rest of the DRAM block (below).  The hit rates of step 1 do not read the hints.
+// *l2_cycles is the L2 read time and *dram_cycles the DRAM read time alone.
 static double compute_memory_latency_cdna5(const problem_t& problem,
                                            const hardware_t& hardware,
                                            const config_t& config,
                                            const context_t& context,
-                                           double* l2_hit_rate,
-                                           double* l2_cycles,
+                                           double* l2_cycles      = nullptr,
                                            double* delivery_floor = nullptr,
-                                           double* l2_bytes       = nullptr,
-                                           double* dram_bytes     = nullptr,
                                            double* dram_cycles    = nullptr) {
   using h                 = heuristic_defaults_t;
   const size_t grid_m     = std::max<size_t>(context.grid_m, 1);
@@ -1769,25 +1921,28 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
   double Ld_b_l2        = cus * b_l2_wg * std::min(1.0, problem.size.n * context.b_bytes / 128.0);
   double Ld_dram        = cus * ((1.0 - H_a) * traffic.a_iter_bytes * traffic.a_cl_share +
                                 (1.0 - H_b) * traffic.b_iter_bytes * traffic.b_cl_share);
-  // TH_LOAD_NT on both tensor-DMA operands: a row narrower than the DRAM block leaves the rest of the block for
-  // the next K-iterations, which L2 keeps only while little other traffic arrives.
-  if (tdm && (tparams(config).tdm_inst & 3) == 3 && config.cache_hints_a >= 4 &&
-      config.cache_hints_b >= 4 && cus > 0.0) {
+  // A low-priority (NT, LU) tensor-DMA operand: a row narrower than the DRAM block leaves the rest
+  // of the block for the next K-iterations, which L2 keeps only while little other traffic arrives.
+  const bool a_low = l2_low_priority_load(load_temporal_hint(config, false));
+  const bool b_low = l2_low_priority_load(load_temporal_hint(config, true));
+  if (tdm && (tparams(config).tdm_inst & 3) == 3 && (a_low || b_low) && cus > 0.0) {
     const double block = static_cast<double>(h::GFX1250_DRAM_BLOCK_BYTES);
     const double D1    = cus * (a_l2_wg + b_l2_wg) / static_cast<double>(1 << 20);
-    auto refetch = [&](double row) {
+
+    auto refetch = [&](double row, bool low) {
       double f = 1.0;
-      for (int j = 1; row > 0.0 && j < static_cast<int>(block / row); ++j)
+      for (int j = 1; low && row > 0.0 && j < static_cast<int>(block / row); ++j)
         f += 1.0 / (1.0 + std::pow(h::GFX1250_TDM_NT_REFETCH_D0_MIB / (j * D1), h::GFX1250_TDM_NT_REFETCH_N));
       return f;
     };
-    Ld_dram = cus * ((1.0 - H_a) * traffic.a_iter_bytes * traffic.a_cl_share * refetch(a_row) +
-                     (1.0 - H_b) * traffic.b_iter_bytes * traffic.b_cl_share * refetch(b_row));
+    Ld_dram =
+        cus * ((1.0 - H_a) * traffic.a_iter_bytes * traffic.a_cl_share * refetch(a_row, a_low) +
+               (1.0 - H_b) * traffic.b_iter_bytes * traffic.b_cl_share * refetch(b_row, b_low));
   }
 
   // Tensor DMA, measured with tensor loads on gfx1250: a row holds a WGP's DMA path for
   // max(row bytes, the level's minimum) / its row rate, and the WGPs' rate meets the level's
-  // peak in a soft minimum.  Per-lane loads: L2 scales with the active CUs, DRAM with the
+  // peak in a hard minimum.  Per-lane loads: L2 scales with the active CUs, DRAM with the
   // occupancy quadratic.
   // Everything below is in engine cycles and bytes per engine cycle (B/clk), the units of
   // hardware.mem1_perf_ratio / mem3_perf_ratio.
@@ -1801,9 +1956,7 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
     const double dram_row_clk = (a_rows * std::max(a_row, block) +
                                  b_rows * std::max(b_row, block)) /
                                 h::GFX1250_TDM_DRAM_ROW_B_PER_CLK;
-    l2_bw = soft_min(cus * (a_l2_wg + b_l2_wg) / l2_row_clk,
-                     hardware.mem1_perf_ratio,
-                     h::GFX1250_TDM_L2_SHARPNESS);
+    l2_bw = std::min(cus * (a_l2_wg + b_l2_wg) / l2_row_clk, hardware.mem1_perf_ratio);
     dram_bw = std::min(cus * (traffic.a_iter_bytes + traffic.b_iter_bytes) / dram_row_clk, hardware.mem3_perf_ratio);
   }
 
@@ -1824,9 +1977,8 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
     const double l2_row_clk = (a_rows * std::max(a_row, block) +
                                b_rows * std::max(b_row, block)) /
                               h::GFX1250_TDM_L2_ROW_B_PER_CLK;
-    L_mem_l2 = Ld_delivered / soft_min(cus * (a_l2_wg + b_l2_wg) / l2_row_clk,
-                                       hardware.mem1_perf_ratio * Ld_delivered / Ld_l2,
-                                       h::GFX1250_TDM_L2_SHARPNESS);
+    L_mem_l2 = Ld_delivered / std::min(cus * (a_l2_wg + b_l2_wg) / l2_row_clk,
+                                       hardware.mem1_perf_ratio * Ld_delivered / Ld_l2);
   }
   if (delivery_floor) {
     *delivery_floor = 0.0;
@@ -1836,10 +1988,7 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
                    L_mem_dram / h::GFX1250_MULTICAST_DRAM_GAIN);
   }
 
-  if (l2_bytes) *l2_bytes = Ld_l2;
-  if (dram_bytes) *dram_bytes = Ld_dram;
   if (dram_cycles) *dram_cycles = L_mem_dram;
-  if (l2_hit_rate) *l2_hit_rate = (Ld_l2 > 0.0) ? (H_a * Ld_a_l2 + H_b * Ld_b_l2) / Ld_l2 : 0.0;
   if (l2_cycles) *l2_cycles = L_mem_l2;
   if (context.debug) {
     OLOG_DEBUG("L2HitA: " << H_a);
@@ -1859,8 +2008,7 @@ double compute_memory_latency(const problem_t& problem,
                               const hardware_t& hardware,
                               const config_t& config,
                               const context_t& context) {
-  if (hardware.is_cdna5())
-    return compute_memory_latency_cdna5(problem, hardware, config, context, nullptr, nullptr);
+  if (hardware.is_cdna5()) return compute_memory_latency_cdna5(problem, hardware, config, context);
   const bool debug = context.debug;
 
   // Extract parameters from structured types
@@ -1962,9 +2110,10 @@ double compute_memory_latency(const problem_t& problem,
 // vector width of the store ladder (full, full / 2, ..., 1; only full and 1 with LocalSplitU) that
 // divides M; N-only edge tiles store at full width.  An edge tile costs its full-width store plus
 // the measured in-kernel extra time of each edge-path store instruction at its width.
-// A K-split partial tile is stored as f32.  With the in-kernel fixup it goes to the flat workspace layout and
-// the tile's owner waits for the peers' flags (a DRAM round trip), reads their partials with per-lane loads
-// and then stores D.  With parallel (post-kernel) reduction it goes through the D store code instead.
+// A K-split partial tile is stored as f32.  With the in-kernel fixup it goes to the flat workspace
+// layout and the tile's owner waits for the peers' flags (the wait is not charged), reads their
+// partials with per-lane loads and then stores D.  With parallel (post-kernel) reduction it goes
+// through the D store code instead.
 static double compute_epilogue_latency_cdna5(const problem_t& problem,
                                              const hardware_t& hardware,
                                              const config_t& config,
@@ -1994,42 +2143,82 @@ static double compute_epilogue_latency_cdna5(const problem_t& problem,
 
   const double writers = static_cast<double>(std::max<size_t>(context.active_cus, 1));
   size_t vw            = vw_full;
-  // Without SourceSwap a 16 B-lane store instruction writes 32 B into each of 16 columns: each instruction
-  // takes longer, the device ceiling is lower (both per TemporalHintD), and a column that is not a whole
-  // number of 128 B lines touches more lines than it fills.
-  const bool d_nt = config.cache_hints_d >= 4;
+  // Without SourceSwap a 16 B-lane store instruction writes 32 B into each of 16 columns: each
+  // instruction takes longer, the device ceiling is lower (both per TemporalHintD), and a tile
+  // column of more than a line that is not a whole number of 128 B lines touches more lines than it
+  // fills.  A column under a line shares its lines with the next tiles' columns and costs only the
+  // instruction's line requests (nonswap_sep).
+  const int d_th        = store_temporal_hint(config);
   auto nonswap_line_eff = [&](double col_bytes) {
     const double line = static_cast<double>(h::CACHE_LINE_BYTES);
-    if (std::fmod(col_bytes, line) == 0.0) return 1.0;
+    if (std::fmod(col_bytes, line) == 0.0 || col_bytes < line) return 1.0;
     double touched = 0.0;
     for (double o = 0.0; o < line; o += h::GFX1250_NONSWAP_STORE_COLUMN_BYTES)
       touched += std::ceil((o + col_bytes) / line);
     return (col_bytes / line) / (touched / (line / h::GFX1250_NONSWAP_STORE_COLUMN_BYTES));
   };
-  // Cycles to store `elems` elements of `elem_bytes` from one WGP at full width (lanes of min(vw x bytes, 16 B));
-  // `rows`: the tile's rows (M) for the non-SourceSwap D layout, 0 for the SourceSwap layout.
-  auto store_clk = [&](double elems, double elem_bytes, size_t rows = 0) {
+  // Share of a non-SourceSwap instruction's line requests beyond one contiguous run.  Its 32 B
+  // column chunks sit M elements apart (D's leading dimension is taken as M): from a pitch of one
+  // line up each takes its own line (16 lines, the fitted case); a narrower pitch packs them into
+  // fewer lines, down to inst_bytes / 128 B (4) for one contiguous run, which stores like the
+  // SourceSwap layout.  Lines are averaged over the instruction start offsets in the matrix
+  // (16-column groups, 32 B row blocks).
+  auto nonswap_sep = [&](double inst_bytes, double elem_bytes) {
+    const double line  = static_cast<double>(h::CACHE_LINE_BYTES);
+    const double chunk = h::GFX1250_NONSWAP_STORE_COLUMN_BYTES;
+    const double pitch = static_cast<double>(M) * elem_bytes;
+    const int cols     = static_cast<int>(inst_bytes / chunk);
+    const double lmin  = inst_bytes / line;
+    if (pitch >= line || !(cols > lmin)) return 1.0;
+    double lines = 0.0;
+    int starts   = 0;
+    for (int g = 0; g < 8; ++g)
+      for (double r = 0.0; r < pitch; r += chunk, ++starts) {
+        double last = -1.0;
+        for (int c = 0; c < cols; ++c) {
+          const double s     = std::fmod(g * cols * pitch + r, line) + c * pitch;
+          const double first = std::max(std::floor(s / line), last + 1.0);
+          const double end   = std::floor((s + chunk - 1.0) / line);
+          if (end >= first) {
+            lines += end - first + 1.0;
+            last = end;
+          }
+        }
+      }
+    return std::clamp((lines / starts - lmin) / (cols - lmin), 0.0, 1.0);
+  };
+  // Cycles to store `elems` elements of `elem_bytes` from one WGP at full width (lanes of min(vw x
+  // bytes, 16 B)) with TemporalHint `th`; `rows`: the tile's rows (M), 0 outside the D layout;
+  // `nonswap_layout`: the non-SourceSwap D layout.
+  auto store_clk = [&](double elems, double elem_bytes, size_t rows, bool nonswap_layout, int th) {
     if (!(elems > 0.0)) return 0.0;
     const double lane_bytes = std::min(static_cast<double>(vw) * elem_bytes,
                                        static_cast<double>(h::EPILOGUE_BYTES_PER_VECTORIZED_STORE));
     const double inst_bytes = lanes * lane_bytes;
     const double bytes      = elems * elem_bytes;
-    const bool nonswap      = rows > 0 && lane_bytes == h::EPILOGUE_BYTES_PER_VECTORIZED_STORE;
-    const double extra_clk  = !nonswap ? 0.0
-                              : d_nt   ? h::GFX1250_NONSWAP_STORE_EXTRA_CLK_NT
+    const bool nonswap     = nonswap_layout && lane_bytes == h::EPILOGUE_BYTES_PER_VECTORIZED_STORE;
+    const double extra_clk = !nonswap  ? 0.0
+                             : th == 1 ? h::GFX1250_NONSWAP_STORE_EXTRA_CLK_NT
                                        : h::GFX1250_NONSWAP_STORE_EXTRA_CLK_RT;
-    const double peak       = !nonswap ? h::GFX1250_STORE_PEAK_B_PER_CLK
-                              : d_nt   ? h::GFX1250_NONSWAP_STORE_PEAK_B_PER_CLK_NT
+    const double peak      = !nonswap  ? h::GFX1250_STORE_PEAK_B_PER_CLK
+                             : th == 1 ? h::GFX1250_NONSWAP_STORE_PEAK_B_PER_CLK_NT
                                        : h::GFX1250_NONSWAP_STORE_PEAK_B_PER_CLK_RT;
+    // Non-SourceSwap: the extra time and the lower ceiling apply to the share of line requests
+    // beyond a run.
+    const double sep = nonswap ? nonswap_sep(inst_bytes, elem_bytes) : 1.0;
+    const double ceiling =
+        sep < 1.0 ? 1.0 / ((1.0 - sep) / h::GFX1250_STORE_PEAK_B_PER_CLK + sep / peak) : peak;
     // The wave and WGP rates are the WGP's own (the same on the 8- and 6-XCD parts); only the
     // device ceiling scales with the part's DRAM peak.
     const double wgp_rate =  // B/clk
-        1.0 / ((h::GFX1250_STORE_INST_CLK + extra_clk + inst_bytes / h::GFX1250_STORE_WAVE_B_PER_CLK) /
+        1.0 / ((h::GFX1250_STORE_INST_CLK + sep * extra_clk +
+                inst_bytes / h::GFX1250_STORE_WAVE_B_PER_CLK) /
                    (waves * inst_bytes) +
                1.0 / h::GFX1250_STORE_WGP_B_PER_CLK);
-    double device = soft_min(writers * wgp_rate, peak * scale, h::GFX1250_STORE_SHARPNESS);
-    if (nonswap) device *= nonswap_line_eff(static_cast<double>(rows) * elem_bytes);
-    return bytes / (device / writers);
+    double device = soft_min(writers * wgp_rate, ceiling * scale, h::GFX1250_STORE_SHARPNESS);
+    if (nonswap)
+      return bytes / (device * nonswap_line_eff(static_cast<double>(rows) * elem_bytes) / writers);
+    return bytes / device * writers;
   };
   // Extra time of a wave's edge-path store instruction of `lane_bytes` per lane, cycles.
   auto edge_extra_clk = [&](double lane_bytes) {
@@ -2052,7 +2241,7 @@ static double compute_epilogue_latency_cdna5(const problem_t& problem,
     // The D store path with elements of `elem_bytes`: the full-width store in the kernel's lane layout plus,
     // on an edge path, the extra time of each edge-path store instruction (lanes of min(ew x bytes, 16 B)).
     auto store_path_clk = [&](double elem_bytes) {
-      double clk = store_clk(elems, elem_bytes, nonswap ? tm : 0);
+      double clk = store_clk(elems, elem_bytes, tm, nonswap, d_th);
       if (m_path || tn < MT_N) {
         const double lane_bytes = std::min(static_cast<double>(ew) * elem_bytes,
                                            static_cast<double>(h::EPILOGUE_BYTES_PER_VECTORIZED_STORE));
@@ -2067,17 +2256,17 @@ static double compute_epilogue_latency_cdna5(const problem_t& problem,
     // Parallel reduction: every split workgroup stores its f32 partial through the D store code (SrdD moved
     // to the split's slice of the workspace): D's lane layout, edge paths and temporal hint, 4 B elements.
     if (context.reduction_strategy == reduction_t::parallel) return store_path_clk(ws);
-    // In-kernel linear fixup (Components/StreamK.py storeBranchesCommon): peers store their f32 partials in the
-    // flat workspace layout and set a device-scope flag; the tile's owner then, once per peer, busy-polls that
-    // flag, resets it and reads the partial with per-lane loads, and finally stores D.  The handshake repeats
-    // for each of the F - 1 partials (measured: fixed time per partial, linear in F - 1, the same for 1x1 and
-    // cluster kernels); only the tiles' owners read, so they share the per-lane L2 peak.
+    // In-kernel linear fixup (Components/StreamK.py storeBranchesCommon): peers store their f32
+    // partials in the flat workspace layout and set a device-scope flag; the tile's owner then,
+    // once per peer, busy-polls that flag, resets it and reads the partial with per-lane loads, and
+    // finally stores D.  The fixup is priced by the partial's store and the F - 1 partial reads (no
+    // fixed time per partial is charged); only the tiles' owners read, so they share the per-lane
+    // L2 peak.
     const double n_partials = static_cast<double>(context.splitting_factor - 1);
     const double partials   = n_partials * elems * ws;
     const double owners     = std::max(writers / static_cast<double>(context.splitting_factor), 1.0);
     const double read_bw    = std::min(h::GFX1250_LANE_LOAD_WGP_B_PER_CLK, h::GFX1250_LANE_LOAD_L2_B_PER_CLK / owners);
-    return store_clk(elems, ws) + (h::GFX1250_DRAM_LATENCY_CLK + n_partials * h::GFX1250_SK_FIXUP_HANDSHAKE_CLK +
-                                   partials / read_bw + t);
+    return store_clk(elems, ws, 0, false, 0) + (partials / read_bw + t);
   };
 
   // A grid within one wave finishes with its slowest tile; a longer one averages the tile types.
@@ -2475,13 +2664,21 @@ double compute_epilogue_latency(const problem_t& problem,
 // WGs resident on one CU at a time: the kernel's occupancy caps them, and so does the
 // grid when it hands an active CU fewer.  The dynamic stream-K sub-path launches its
 // own grid, min(tiles, CUs x min(occupancy, DYNAMIC_MAX_WGS_PER_CU)), not num_wgs.
-static size_t compute_resident_wgs(const config_t& config, const context_t& context) {
-  const size_t occupancy = static_cast<size_t>(config.occupancy);
+// W4A16 logic entries declare CUOccupancy per WGP (hardware_t::OCCUPANCY_SIMDS SIMDs), so a CU
+// holds its share of it, which can be a fraction (one 16-wave workgroup per WGP is half a
+// workgroup per CU).
+static double compute_resident_wgs(const problem_t& problem,
+                                   const hardware_t& hardware,
+                                   const config_t& config,
+                                   const context_t& context) {
+  double occupancy = static_cast<double>(config.occupancy);
+  if (is_w4a16(problem, hardware))
+    occupancy *= static_cast<double>(hardware.simds_per_cu()) / static_cast<double>(hardware_t::OCCUPANCY_SIMDS);
   if (context.tile_schedule == hybrid_mode_t::dynamic)
-    return std::min(occupancy, streamk_hybrid_defaults_t::DYNAMIC_MAX_WGS_PER_CU);
-  const size_t wgs_per_cu = math::safe_ceil_div(std::max<size_t>(context.num_wgs, 1),
-                                                std::max<size_t>(context.active_cus, 1));
-  return std::clamp<size_t>(wgs_per_cu, 1, occupancy);
+    return std::min(occupancy, static_cast<double>(streamk_hybrid_defaults_t::DYNAMIC_MAX_WGS_PER_CU));
+  const double wgs_per_cu = static_cast<double>(
+      math::safe_ceil_div(std::max<size_t>(context.num_wgs, 1), std::max<size_t>(context.active_cus, 1)));
+  return std::min(wgs_per_cu, occupancy);
 }
 
 // Compute the latency to compute a tile.
@@ -2518,13 +2715,13 @@ double compute_tile_latency(const problem_t& problem,
 
   // Per-K-iter cycle costs (simple MFMA-only compute model; bytes/BW memory).
   double L_compute = static_cast<double>(compute_mt_compute_latency(problem, hardware, config));
-  double l2_hit = 0.0, l2_cycles = 0.0, L_mem_floor = 0.0, l2_iter_bytes = 0.0, dram_iter_bytes = 0.0,
-         dram_cycles = 0.0;
-  double L_mem  = hardware.is_cdna5()
-                      ? compute_memory_latency_cdna5(problem, hardware, config, context, &l2_hit,
-                                                     &l2_cycles, &L_mem_floor, &l2_iter_bytes,
-                                                     &dram_iter_bytes, &dram_cycles)
-                      : compute_memory_latency(problem, hardware, config, context);
+  if (is_w4a16(problem, hardware)) L_compute += compute_w4a16_dequant_latency(problem, hardware, config);
+  double l2_cycles = 0.0, L_mem_floor = 0.0, dram_cycles = 0.0;
+  double L_mem =
+      hardware.is_cdna5()
+          ? compute_memory_latency_cdna5(
+                problem, hardware, config, context, &l2_cycles, &L_mem_floor, &dram_cycles)
+          : compute_memory_latency(problem, hardware, config, context);
   // gfx1250 refit: scale of the read times (L_mem is the max of the L2 and DRAM times).
   if (hardware.is_cdna5()) {
     const double mem_scale = heuristic_defaults_t::GFX1250_FIT_MEM_SCALE;
@@ -2551,17 +2748,21 @@ double compute_tile_latency(const problem_t& problem,
   // Both count the WGs actually resident, which the kernel's occupancy caps, so
   // register-starved kernels are still penalised.
   // ---------------------------------------------------------------------------
-  const double wgs_per_cu = static_cast<double>(compute_resident_wgs(config, context));
-  const double wg_score =
-      std::clamp(wgs_per_cu / heuristic_defaults_t::TARGET_WG_SLOTS_PER_CU, 0.0, 1.0);
-  constexpr double PER_WAVE_MIN_SCORE = 1.0 / 1.5;
-  const double per_wave_score =
-      hardware.is_cdna5() ? 1.0 : std::max(wg_score, PER_WAVE_MIN_SCORE);
-
+  const double wgs_per_cu = compute_resident_wgs(problem, hardware, config, context);
   const auto& tp            = tparams(config);
   const dim3_t& waves       = context.wave_group;
   const double simds_per_cu = static_cast<double>(hardware.simds_per_cu());
   const double waves_per_wg = static_cast<double>(waves.m * waves.n * waves.k);
+  // W4A16 counts the co-residency target in waves (the workgroup slots on every SIMD): its
+  // one-WG/CU kernels are the 16-wave tiles.
+  const bool w4 = is_w4a16(problem, hardware);
+  const double wg_score = w4
+      ? std::clamp(wgs_per_cu * waves_per_wg / (heuristic_defaults_t::TARGET_WG_SLOTS_PER_CU * simds_per_cu), 0.0, 1.0)
+      : std::clamp(wgs_per_cu / heuristic_defaults_t::TARGET_WG_SLOTS_PER_CU, 0.0, 1.0);
+  constexpr double PER_WAVE_MIN_SCORE = 1.0 / 1.5;
+  const double per_wave_score =
+      hardware.is_cdna5() ? 1.0 : std::max(wg_score, PER_WAVE_MIN_SCORE);
+
   const double simds_busy = std::min(simds_per_cu, waves_per_wg * wgs_per_cu);
 
   // gfx1250 BF16 WMMA: the workgroup's waves issue on their own SIMDs at the measured interval for the number of
@@ -2577,33 +2778,6 @@ double compute_tile_latency(const problem_t& problem,
     L_compute = L_compute / per_wave_score * (simds_per_cu / simds_busy);
   L_compute += L_local_read;
 
-  // LDS-read latency the WMMAs of one sub-iteration (MI_K of K) leave uncovered.
-  // PrefetchLocalRead issues the next sub-iteration's reads before this one's WMMAs; HalfPLR
-  // (1 = A, 2 = B, 3 = both) issues only half of the selected operand's reads early and the
-  // rest mid-MAC, giving that operand half the WMMA time.  Each operand's exposure is weighted
-  // by its share of the sub-iteration's LDS reads (wave.m rows of A, wave.n rows of B).
-  double L_lds_latency          = 0.0;
-  const double lds_read_latency =
-      hardware.is_cdna5() ? heuristic_defaults_t::GFX1250_LDS_READ_LATENCY_CLK : 0.0;
-  if (lds_read_latency > 0.0 && tp.prefetch_local_read >= 0) {
-    const dim3_t wave        = compute_wave_share(config);
-    const double sub_iters   = std::max(1.0, static_cast<double>(wave.k) / config.mi.k);
-    const double wmma_cycles = static_cast<double>(hardware.get_mi_latency(
-                                   config.mi.m, config.mi.n, config.mi.k, problem.mi_dtype)) *
-                               static_cast<double>(hardware.parallel_mi_cu);
-    const double sub_iter_wmma = (static_cast<double>(wave.m) / config.mi.m) *
-                                 (static_cast<double>(wave.n) / config.mi.n) * wmma_cycles;
-    auto exposed = [&](bool half) {
-      const double cover = (tp.prefetch_local_read == 0) ? 0.0
-                           : half                         ? 0.5 * sub_iter_wmma
-                                                          : sub_iter_wmma;
-      return std::max(0.0, lds_read_latency - cover);
-    };
-    const double share_a = static_cast<double>(wave.m) / static_cast<double>(wave.m + wave.n);
-    L_lds_latency = (share_a * exposed(tp.half_plr & 1) + (1.0 - share_a) * exposed(tp.half_plr & 2)) *
-                    sub_iters;
-  }
-  L_compute += L_lds_latency;
   // gfx1250 refit: scale of the per-K-iteration compute time.
   if (hardware.is_cdna5()) L_compute *= heuristic_defaults_t::GFX1250_FIT_COMPUTE_SCALE;
 
@@ -2645,60 +2819,22 @@ double compute_tile_latency(const problem_t& problem,
   // of useful problem volume to launched volume; the kernel still pays for
   // the launched volume, so per-iter latency scales by 1/utilization.
   const double utilization = calculate_work_utilization(problem, config);
+  // gfx1250 charges no edge-waste penalty.
   const double effective_tile_penalty =
-      (utilization > 1e-9) ? (1.0 / utilization) : 1.0;
+      (!hardware.is_cdna5() && utilization > 1e-9) ? (1.0 / utilization) : 1.0;
   // The compute terms' penalty leaves out sub-MFMA waste, which L_compute already pays.
   const double compute_utilization = calculate_compute_utilization(problem, config);
   const double compute_tile_penalty =
-      (compute_utilization > 1e-9) ? (1.0 / compute_utilization) : 1.0;
+      (!hardware.is_cdna5() && compute_utilization > 1e-9) ? (1.0 / compute_utilization) : 1.0;
 
   // ---------------------------------------------------------------------------
   // 1. Prologue (PGR first-load stall)
   // ---------------------------------------------------------------------------
-  // Load-to-use latency the global-read prefetch leaves uncovered (zero unless the hardware
-  // has measured memory latencies).  A tile's load issues PGR-1 iterations before the tile is
-  // used and lands after its latency plus its own transfer through L2.  While the device is
-  // DRAM-bound the other CUs' loads overlap that latency, so the shared DRAM time is not part
-  // of it.  PrefetchGL2 pulls the tile into L2 that many iterations earlier, so its load then
-  // sees only L2 latency.  (Tensor-DMA kernels with PGR >= 2 replace L_latency_iter in the L_main
-  // block below with the stall of the kernel's issue/wait recurrence.)
-  double L_latency_iter  = 0.0;
-  double L_latency_first = 0.0;
-  if (hardware.is_cdna5()) {
-    const double L_iter   = (pgr <= 1) ? L_mem + L_compute * compute_tile_penalty
-                                       : std::max(L_mem, L_compute * compute_tile_penalty);
-    double lat_l2   = heuristic_defaults_t::GFX1250_L2_LATENCY_CLK;
-    double lat_dram = heuristic_defaults_t::GFX1250_DRAM_LATENCY_CLK;
-    // A tensor-DMA load waits its measured loaded latency, which grows with the device's
-    // throughput at that level (bytes per K-iteration over the iteration time, B/clk).
-    if (tp.tdm_inst != 0 && L_iter > 0.0) {
-      lat_l2   = heuristic_defaults_t::GFX1250_TDM_L2_LAT0_CLK +
-                 heuristic_defaults_t::GFX1250_TDM_L2_LAT_CLK_PER_BPC * l2_iter_bytes / L_iter;
-      lat_dram = heuristic_defaults_t::GFX1250_TDM_DRAM_LAT0_CLK +
-                 heuristic_defaults_t::GFX1250_TDM_DRAM_LAT_CLK_PER_BPC * dram_iter_bytes / L_iter;
-    }
-    // gfx1250 refit: scale of the load-to-use latencies.
-    lat_l2 *= heuristic_defaults_t::GFX1250_FIT_LATENCY_SCALE;
-    lat_dram *= heuristic_defaults_t::GFX1250_FIT_LATENCY_SCALE;
-    const double lat_load = l2_hit * lat_l2 + (1.0 - l2_hit) * lat_dram;
-    const double gl2_lead = hardware.is_cdna5()
-                                ? static_cast<double>(std::max(tp.prefetch_gl2, 0)) * L_iter
-                                : 0.0;
-    const double lat_eff  = std::max(lat_l2, lat_load - gl2_lead);
-    L_latency_iter =
-        (pgr <= 1)
-            ? lat_eff
-            : std::max(0.0, lat_eff + l2_cycles - static_cast<double>(pgr - 1) * L_iter);
-    L_latency_first = lat_load;
-  }
-
   // The prologue stalls at vmcnt only on the oldest PGR load (~1 x L_mem);
   // skipped when k_iters == 0.  No ETP: loads are bounded to active lanes, so
   // OOB lanes generate no DRAM traffic (compute-only ETP is applied below).
-  // On gfx1250 the prologue's prefetch is issued and waited on even when K is shorter than DepthU;
-  // the tail loop then loads the window again.
-  const bool prologue_any = hardware.is_cdna5() && problem.size.k > 0;
-  const double L_prologue = (k_iters > 0 || prologue_any) ? L_mem + L_latency_first : 0.0;
+  // gfx1250 charges no prologue.
+  const double L_prologue = (!hardware.is_cdna5() && k_iters > 0) ? L_mem : 0.0;
 
   // ---------------------------------------------------------------------------
   // 2. MainLoop = L_main + L_ngll + L_nll + L_tail + L_pgr_stall + bookkeeping
@@ -2729,53 +2865,7 @@ double compute_tile_latency(const problem_t& problem,
     L_main = std::max({smax(c, l, heuristic_defaults_t::GFX1250_KLOOP_L2_OVERLAP),
                        smax(c, d, heuristic_defaults_t::GFX1250_KLOOP_DRAM_OVERLAP),
                        L_mem_floor * static_cast<double>(num_main_iters)});
-    // gfx1250 tensor-DMA load-latency stall, from the kernel's issue/wait recurrence.
-    // Code fact (KernelWriter.py: "wait for previous set of global reads", tdmWait(PGR - 1), then the
-    // workgroup barrier; in the disassembled gfx1250 library kernels the loop is  tensor_load_to_lds ...
-    // s_wait_tensorcnt 1 ... s_barrier ... ds_load): an iteration issues the load of the tile PGR
-    // iterations ahead and then waits only for the load issued PGR-1 iterations earlier; the prologue
-    // issues PGR loads back to back.  With e[j] the issue time in iteration j, c_it the wave's own time
-    // per iteration (math + the iteration's fixed cost) and a load landing lat + S after its issue,
-    //     e[j+1] = max(e[j], e[j-PGR+1] + lat + S) + c_it,
-    // so PGR iterations span one load:  T = max(T_nostall, (c_it + lat + S) / PGR).  The former charge
-    // (lat + S - (PGR-1) * L_iter) priced every iteration as if its own load had to land within it.
-    // Microbenchmark (tensor-DMA bandwidth): without math (c_it = 0) this is the fitted
-    // latency-bound law T = (lat0 + c X + S) / depth, where the loaded latency grows with the device
-    // throughput X = bytes per iteration / T; T therefore solves a quadratic, as in the fit.
-    // PrefetchGL2 issues the L2 prefetch of a tile that many iterations (of T) before its load, which then
-    // waits the L2 latency at least.  No constant is introduced: lat0, c, S and the fixed cost are the
-    // existing tensor-DMA bandwidth / K-loop numbers.  Per-lane loads and PGR <= 1 keep the charge above.
-    if (tp.tdm_inst != 0) {
-      const double depth = static_cast<double>(pgr);
-      const double c1    = L_compute * compute_tile_penalty;
-      const double fixed = heuristic_defaults_t::GFX1250_KITER_FIXED_CLK;
-      const double c_it  = c1 + fixed;
-      // Iteration time without a latency stall: what L_main and L_loop_overhead charge per iteration.
-      const double T_nostall = std::max({smax(c1, l2_cycles, heuristic_defaults_t::GFX1250_KLOOP_L2_OVERLAP),
-                                         smax(c1, dram_cycles, heuristic_defaults_t::GFX1250_KLOOP_DRAM_OVERLAP),
-                                         L_mem_floor}) +
-                               fixed;
-      // Loaded latency in cycles at iteration time T: lat0 + clk_per_bpc * bytes / T.
-      // (gfx1250 refit: the latencies, lat0 and the throughput-dependent part, are scaled.)
-      const double lat_scale = heuristic_defaults_t::GFX1250_FIT_LATENCY_SCALE;
-      const double l2_lat0   = lat_scale * heuristic_defaults_t::GFX1250_TDM_L2_LAT0_CLK;
-      const double dram_lat0 = lat_scale * heuristic_defaults_t::GFX1250_TDM_DRAM_LAT0_CLK;
-      const double l2_load   = lat_scale * heuristic_defaults_t::GFX1250_TDM_L2_LAT_CLK_PER_BPC * l2_iter_bytes;
-      const double dram_load = lat_scale * heuristic_defaults_t::GFX1250_TDM_DRAM_LAT_CLK_PER_BPC * dram_iter_bytes;
-      // Root of  (depth + lead) T = c_it + S + lat0 + load / T.
-      auto period = [&](double lat0, double load, double lead) {
-        const double a = c_it + l2_cycles + lat0;
-        const double d = depth + lead;
-        return (a + std::sqrt(a * a + 4.0 * d * load)) / (2.0 * d);
-      };
-      const double T_l2   = period(l2_lat0, l2_load, 0.0);
-      const double T_load = period(l2_hit * l2_lat0 + (1.0 - l2_hit) * dram_lat0,
-                                   l2_hit * l2_load + (1.0 - l2_hit) * dram_load,
-                                   static_cast<double>(std::max(tp.prefetch_gl2, 0)));
-      L_latency_iter = std::max({T_nostall, T_l2, T_load}) - T_nostall;
-    }
   }
-  L_main += L_latency_iter * static_cast<double>(num_main_iters);
   // gfx1250: a multicast cluster's peers advance through the K-loop in lockstep, so its main loop runs slower than
   // its 1x1 twin's by the measured factor for the peers along the cluster's larger axis.
   if (hardware.is_cdna5() && config.cluster_dim.m * config.cluster_dim.n > 1 &&
@@ -2847,9 +2937,9 @@ double compute_tile_latency(const problem_t& problem,
       (pgr >= 3) ? (1.0 / static_cast<double>(pgr - 1)) : 1.0;
   const double L_loop_overhead =
       hardware.is_cdna5()
-          ? heuristic_defaults_t::GFX1250_KITER_FIXED_CLK *
-                static_cast<double>(k_iters)
-          : heuristic_defaults_t::K_ITER_LOOP_OVERHEAD * static_cast<double>(k_iters) * pgr_loop_overlap;
+          ? heuristic_defaults_t::GFX1250_KITER_FIXED_CLK * static_cast<double>(k_iters)
+          : heuristic_defaults_t::K_ITER_LOOP_OVERHEAD * static_cast<double>(k_iters) *
+                pgr_loop_overlap;
 
   // A multicast load completes only when every peer has issued it, so cluster peers advance in
   // lockstep through a cluster-barrier handshake at each in-loop tensor load, plus one before
@@ -2875,7 +2965,7 @@ double compute_tile_latency(const problem_t& problem,
                               (static_cast<double>(wave.n) / static_cast<double>(config.mi.n)) *
                               static_cast<double>(hardware.get_mi_latency(
                                   config.mi.m, config.mi.n, config.mi.k, problem.mi_dtype));
-    const double tile_write = (static_cast<double>(config.mt.m) * context.a_bytes +
+    const double tile_write = (static_cast<double>(config.mt.m) * data_type_to_bytes(lds_dtype_a(problem, hardware)) +
                                static_cast<double>(config.mt.n) * context.b_bytes) *
                               static_cast<double>(MT_K) /
                               static_cast<double>(heuristic_defaults_t::LDS_XFER_BYTES);
@@ -2984,7 +3074,9 @@ double compute_tile_latency(const problem_t& problem,
     if (!xcd_aligned) weight_tile_total = 1.0;
   }
   // LocalSplitU LDS reduction, charged once per tile (0 when lsu <= 1).
-  const double L_lsu_reduce = compute_lsu_reduction_latency(problem, hardware, config, context);
+  const double L_lsu_reduce =
+      compute_lsu_reduction_latency(problem, hardware, config, context) *
+      (hardware.is_cdna5() ? heuristic_defaults_t::GFX1250_LSU_REDUCTION_SCALE : 1.0);
   double L_tile_total = (L_prologue + L_mainloop + L_epilogue + L_lsu_reduce) * weight_tile_total;
   // gfx1250: work outside the tile model that every tile round repeats, growing with the output tile and one
   // K-iteration of A and B (time vs tile rounds of real kernels).
@@ -3007,18 +3099,21 @@ double compute_tile_latency(const problem_t& problem,
                      heuristic_defaults_t::GFX1250_ODD_K_CLK_PER_KIB_ITER * static_cast<double>(k_iters)) *
                     win_kib;
   }
-  // gfx1250: r workgroups resident on a WGP overlap everything but the WGP's shared LDS port (operand reads and
-  // tensor-DMA writes at its bandwidth), matrix pipes and store path, so r of them take one tile's time plus r - 1
-  // such busy times (measured up to 4 workgroups per WGP).
+  // gfx1250: r workgroups resident on a WGP overlap everything but the WGP's shared LDS port
+  // (operand reads and tensor-DMA writes at its bandwidth), matrix pipes and store path, so r of
+  // them take one tile's time plus r - 1 such busy times x GFX1250_RESIDENT_BUSY_SCALE (measured up
+  // to 4 workgroups per WGP; applied up to GFX1250_MAX_RESIDENT_WGS).
   if (wmma_bf16 && wgs_per_cu > 1.0 && k_iters > 0) {
-    const double r     = std::min(wgs_per_cu, heuristic_defaults_t::GFX1250_MAX_MEASURED_RESIDENT_WGS);
+    const double r     = std::min(wgs_per_cu, heuristic_defaults_t::GFX1250_MAX_RESIDENT_WGS);
     const double mt_k  = static_cast<double>(MT_K);
     const double lds_b = (static_cast<double>(config.mt.m) * (static_cast<double>(waves.n) + 1.0) +
                           static_cast<double>(config.mt.n) * (static_cast<double>(waves.m) + 1.0)) *
                          mt_k * context.a_bytes;
     const double busy  = lds_b / static_cast<double>(hardware_t::get_lds_read_bytes_per_clk(hardware.arch)) +
                         n_mi / wg_simds * wmma_bf16_issue(wg_wps * r);
-    L_tile_total = (L_tile_total + (r - 1.0) * (busy * static_cast<double>(k_iters) + L_epilogue)) / r;
+    L_tile_total = (L_tile_total + (r - 1.0) * heuristic_defaults_t::GFX1250_RESIDENT_BUSY_SCALE *
+                                       (busy * static_cast<double>(k_iters) + L_epilogue)) /
+                   r;
   }
 
   if (debug) {
@@ -3034,10 +3129,6 @@ double compute_tile_latency(const problem_t& problem,
     OLOG_DEBUG("L_lds_read: " << L_lds_read);
     OLOG_DEBUG("L_lds_floor: " << L_lds_floor);
     OLOG_DEBUG("L_local_read: " << L_local_read);
-    OLOG_DEBUG("L_lds_latency: " << L_lds_latency);
-    OLOG_DEBUG("l2_hit: " << l2_hit);
-    OLOG_DEBUG("L_latency_iter: " << L_latency_iter);
-    OLOG_DEBUG("L_latency_first: " << L_latency_first);
     OLOG_DEBUG("L_cluster_sync: " << L_cluster_sync);
     OLOG_DEBUG("L_compute: " << L_compute);
     OLOG_DEBUG("L_cvt: " << L_cvt);
@@ -3177,7 +3268,7 @@ double compute_total_latency(const problem_t& problem,
 
   // Heuristic-driven kernel rejection (e.g. subtile kernels with small K).
   // When a matching heuristic marks the config as rejected, report the maximum
-  // latency so rank_configs() drops the kernel from selection entirely.
+  // latency so rank_configs() places the kernel after non-rejected candidates.
   if (get_heuristic_params(problem, hardware, config).reject) {
     return std::numeric_limits<double>::max();
   }
@@ -3196,57 +3287,12 @@ double compute_total_latency(const problem_t& problem,
     return compute_formocast_latency(problem, hardware, config);
   }
 
-  // Extract parameters from structured types
-  size_t M     = problem.size.m;
-  size_t N     = problem.size.n;
-  size_t K     = problem.size.k;
+  // W4A16 decode kernels have their own model (and none of the tile model's rules).
+  if (is_w4a16_decode(problem, hardware, config)) return compute_w4a16_decode_latency(problem, hardware, config);
 
-  bool a_trans = problem.a_transpose == transpose_t::T;
-  bool b_trans = problem.b_transpose == transpose_t::T;
-
-  size_t MT_M = config.mt.m;
-  size_t MT_N = config.mt.n;
-  size_t MT_K = config.mt.k;
-  size_t MI_M = config.mi.m;
-  size_t MI_N = config.mi.n;
-  size_t MI_K = config.mi.k;
-
-  const int a_bits  = datatype_to_bits(problem.a_dtype);
-  const int b_bits  = datatype_to_bits(problem.b_dtype);
-
-  // 0) Short-circuit
-  // We don't need to compute latency for all MTs. With this, we can shortcut.
-  bool shortCircuit = true;
-  if (shortCircuit) {
-    // Use Dot2 only for M < 3
-    if (MI_M == 1 && MI_N == 1 && MI_K == 64 && M > 2) return std::numeric_limits<double>::max();
-
-    // gfx1250 loads carry TemporalHints, not the glc/slc/nt bits these rules were fit on.
-    const bool nt_rules              = !hardware.is_cdna5();
-    constexpr size_t cache_line_bits = heuristic_defaults_t::CACHE_LINE_BYTES * 8;  // 128 B in bits
-    size_t K_mod_128bytes    = K * a_bits % cache_line_bits;
-    size_t MT_K_mod_128bytes = MT_K * a_bits % cache_line_bits;
-    if (nt_rules && K_mod_128bytes == 0 && MT_K_mod_128bytes == 0) {
-      // avoid division by 0 if K == 0
-      if (M <= MT_M * 2 && !b_trans && ((N * b_bits) / (M * a_bits) > 5)) {
-        // Use nontemporal B, if the library has one to use
-        if (config.non_temporal_b_available && !(config.cache_hints_b == 4)) {
-          return std::numeric_limits<double>::max();
-        }
-      } else if (N <= MT_N * 2 && a_trans && ((M * a_bits) / (N * b_bits) > 5)) {
-        // Use Non Temporal A, if the library has one to use
-        if (config.non_temporal_a_available && !(config.cache_hints_a == 4)) {
-          return std::numeric_limits<double>::max();
-        }
-      } else {
-        // Never use Non Temporal
-        if (config.cache_hints_a || config.cache_hints_b) {
-          return std::numeric_limits<double>::max();
-        }
-      }
-    } else if (nt_rules && (config.cache_hints_a || config.cache_hints_b)) {
-      return std::numeric_limits<double>::max();
-    }
+  // 0) Short-circuit — drop infeasible configs before latency work.
+  if (!is_config_feasible(problem, hardware, config)) {
+    return std::numeric_limits<double>::max();
   }
 
   // 1) Setup context (computes grid dims, launch params, WGM, etc.)
@@ -3258,7 +3304,34 @@ double compute_total_latency(const problem_t& problem,
   // 3) Latency for all scheduling rounds.  num_timesteps = WG waves passing
   // through the CUs.  Occupancy hides stalls inside a tile but doesn't cut the
   // round count, so it belongs in the per-tile model, not as a divisor here.
-  double total_latency             = L_timestep * context.num_timesteps;
+  double timesteps = static_cast<double>(context.num_timesteps);
+  // A W4A16 Stream-K grid of at most one workgroup per CU that shares more tiles
+  // than workgroups runs tiles / workgroups tiles per workgroup (its partial tiles
+  // are charged below), not whole waves: below a few tiles per CU, where data
+  // parallel pays a partly idle last wave, counting it as whole waves made Origami
+  // pick the data-parallel kernel, measured up to 2x slower on gfx1151.
+  // Token-tile grids (one workgroup per SIMD, streamk.cpp) are left out and charged whole
+  // waves: two workgroups share a CU's SIMDs, so each runs its tiles at half the rate.
+  const size_t usable_cus = resolve_num_cus(problem.num_cus, hardware.N_CU);
+  const bool w4 = is_w4a16(problem, hardware);
+  if (w4 && config.stream_k > 0 && context.num_wgs < context.num_output_tiles
+      && context.num_wgs <= usable_cus)
+    timesteps = static_cast<double>(context.num_output_tiles) / static_cast<double>(context.num_wgs);
+  double total_latency             = L_timestep * timesteps;
+
+  // W4A16 Stream-K partial tiles: the workgroup that finishes a tile waits for, reads and adds
+  // the MT_M x MT_N f32 partial of every other workgroup that worked on it, on the critical
+  // path. A tile split over s workgroups has s - 1 partials; a grid that shares tiles unevenly
+  // has one. Without it, splitting a few large tiles' K over every CU looked as fast as
+  // splitting many small ones, and was measured up to 2.3x slower.
+  if (w4 && config.stream_k > 0 && context.num_wgs != context.num_output_tiles) {
+    const double tiles    = static_cast<double>(context.num_output_tiles);
+    const double wgs      = static_cast<double>(context.num_wgs);
+    const double partials = wgs > tiles ? std::ceil(wgs / tiles) - 1.0
+                                        : (context.num_output_tiles % context.num_wgs ? 1.0 : 0.0);
+    total_latency += partials * w4a16_params_t::SK_FIXUP_CYCLES_PER_ELEM
+                     * static_cast<double>(config.mt.m * config.mt.n);
+  }
 
 
   //  4) Kernel launch overhead

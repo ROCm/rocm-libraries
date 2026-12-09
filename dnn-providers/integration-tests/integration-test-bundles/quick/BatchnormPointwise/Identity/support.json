@@ -1,12 +1,22 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:BatchnormTraining": [
       {
         "cases": [
           "2_3_4_4_fp32_nchw"
         ],
         "support": {
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
           "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
             "linux"
           ]
         }
