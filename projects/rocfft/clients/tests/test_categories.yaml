@@ -13,7 +13,7 @@ test_categories:
       - "quick"
 
   standard:
-    description: "Pre-checkin - rocfft-test --test_prob 0.02"
+    description: "Pre-checkin - rocfft-test --test_prob 0.02 --R 80"
     test_patterns:
       - "*"
     exclude:
@@ -21,6 +21,8 @@ test_categories:
     extra_args:
       - "--test_prob"
       - "0.02"
+      - "--R"
+      - "80"
     labels:
       - "standard"
 
@@ -28,7 +30,7 @@ test_categories:
   # level at under 2 hours of total test time on one shard; test_prob is sized
   # to fit that on every platform TheRock CI tests rocFFT on.
   comprehensive:
-    description: "Nightly and full - rocfft-test --test_prob 0.03"
+    description: "Nightly and full - rocfft-test --test_prob 0.03 --nrand 10 --R 80"
     test_patterns:
       - "*"
     exclude:
@@ -36,6 +38,10 @@ test_categories:
     extra_args:
       - "--test_prob"
       - "0.03"
+      - "--nrand"
+      - "10"
+      - "--R"
+      - "80"
     labels:
       - "comprehensive"
       - "full"
@@ -74,7 +80,7 @@ execution_settings:
   # timeout per shard.
   category_timeouts:
     quick: 600           # 10 min
-    standard: 10800      # 3 hours, keep it conservative until oversubscription concerns in CI are addressed
+    standard: 10800      # 3 hours
     comprehensive: 21600 # 6 hours
     ffm-quick: 7200      # 2 hours
     multigpu_tests: 3600 # 1 hour
