@@ -1189,8 +1189,14 @@ namespace
 
 // One row per supported target. Wave size is the compiler default (RDNA and gfx1250 run wave32).
 // LDS is the per-workgroup allocation limit. Sources: LLVM AMDGPUUsage processor table; the gfx1250
-// row (wave32 WMMA, 320 KB LDS, classed with CDNA as datacenter) is derived from rocKE
-// platform/python/rocke/core/arch/data/arch_specs.json.
+// row (wave32 WMMA, 320 KB LDS) is derived from rocKE platform/python/rocke/core/arch/data/arch_specs.json.
+// is_cdna is the gfx9 CDNA ISA family (wave64, MFMA, AGPRs); is_rdna the consumer RDNA family (gfx10-gfx12).
+// gfx1250 is neither: a datacenter GPU (MI455X class) from the converging RDNA / CDNA line, not a continuation of
+// gfx942 / gfx950. Its ISA heritage is gfx12 (wave32, WMMA, gfx12-style split wait counters and encodings), so gfx12
+// code paths are its natural starting point; its resources are datacenter-scale (320 KiB LDS a workgroup, up to
+// 1024 VGPRs a wave, HIP reports CUs not WGPs, many units), so consumer-RDNA sizing rules (256-VGPR waves,
+// 64 KiB LDS, WGP units) must not reach it. A gfx1250 rule keys on wmma_layout "gfx1250", wave_size, lds_bytes or
+// the std.target facts.
 // Generic targets carry the facts every member of the family shares. gfx is the ISA major
 // generation (gfx9 / gfx10 / gfx11 / gfx12). wmma layout is the WMMA operand/result lane layout family:
 // gfx11 (RDNA3/3.5: A/B lanes 16-31 replicate lanes 0-15, result row 2r + lane/16), gfx12 (RDNA4:
@@ -1200,19 +1206,25 @@ namespace
 // clang-format off
 constexpr auto TARGETS = std::to_array<TargetInfo>({
     // Buffer resource DWORD3: 0x00027000 on gfx9 (CDNA), 0x31014000 on gfx10.3+ (CK Tile; the
-    // gfx9 value makes every gfx11 buffer access out of range).
+    // gfx9 value makes every gfx11 buffer access out of range), 0 on gfx1250 (CK, CK Tile and the hip kernel
+    // provider's gfx1250 kernels: no legacy format / out-of-range bits; LLVM repacks the gfx1250 resource and
+    // maps 0x31014000 to 0 as well, tests/gfx1250/check_gfx1250.py). gfx1250 register file (LLVM 24's model,
+    // measured by compiles): up to 1024 VGPRs a wave through s_set_vgpr_msb; LLVM's per-wave budget follows
+    // the workgroup size (1024 threads: 128, 256: 512, 64 or fewer: 1024). LDS: 327680 bytes a workgroup
+    // (327684 is refused: "local memory exceeds limit (327680)").
     // Register-file facts (from LLVM's occupancy model, clang 23 / TheRock 10.3.0a20261121): vgprFile
     // registers per lane that the waves of a SIMD share (VGPRs, plus AGPRs where unified), vgprGranule the
     // allocation unit, maxWaves per SIMD, agpr "none" / "separate" (its own file of vgprFile) / "unified",
     // sgprFullOccupancy the largest code-object SGPR count (.sgpr_count) that keeps maxWaves. gfx1250 is
-    // LLVM's model (no hardware).
+    // LLVM's model (no hardware). packedFp32: LLVM's packed-fp32-ops (gfx90a, gfx942, gfx950, gfx9-4-generic,
+    // gfx1250; tests/unit/check_target_packed_fp32.py compiles an llvm.fma.v2f32 for every target).
     // name            wave  lds      wmma   mfma   rdna   cdna   gfx  rsrc word3  wmma layout  min LLVM
     {.name="gfx906",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=false, .isCdna=false, .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=256, .vgprGranule=4, .maxWaves=10, .agpr="none", .sgprFullOccupancy=64}, // GCN5 (Vega 20): no matrix cores
     {.name="gfx908",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=256, .vgprGranule=4, .maxWaves=10, .agpr="separate", .sgprFullOccupancy=64}, // CDNA1 (MI100)
-    {.name="gfx90a",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80},
-    {.name="gfx942",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80},
-    {.name="gfx950",          .waveSize=64,  .ldsBytes=163840,  .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80},
-    {.name="gfx9-4-generic",  .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80}, // gfx942 + gfx950 (LDS of gfx942)
+    {.name="gfx90a",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80, .packedFp32=true},
+    {.name="gfx942",          .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80, .packedFp32=true},
+    {.name="gfx950",          .waveSize=64,  .ldsBytes=163840,  .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80, .packedFp32=true},
+    {.name="gfx9-4-generic",  .waveSize=64,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=true,  .isRdna=false, .isCdna=true,  .gfxMajor=9,  .bufferRsrcWord3=0x00027000, .wmmaLayout="",          .minLlvm=20, .vgprFile=512, .vgprGranule=8, .maxWaves=8, .agpr="unified", .sgprFullOccupancy=80, .packedFp32=true}, // gfx942 + gfx950 (LDS of gfx942)
     {.name="gfx1030",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106}, // RDNA2: no WMMA
     {.name="gfx1031",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx1032",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=false, .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=10, .bufferRsrcWord3=0x31014000, .wmmaLayout="",          .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
@@ -1230,7 +1242,7 @@ constexpr auto TARGETS = std::to_array<TargetInfo>({
     {.name="gfx1153",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx1200",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx1201",         .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
-    {.name="gfx1250",         .waveSize=32,  .ldsBytes=327680,  .hasWmma=true,  .hasMfma=false, .isRdna=false, .isCdna=true,  .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx1250",   .minLlvm=22, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106}, // LLVM 20 lacks it
+    {.name="gfx1250",         .waveSize=32,  .ldsBytes=327680,  .hasWmma=true,  .hasMfma=false, .isRdna=false, .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x00000000, .wmmaLayout="gfx1250",   .minLlvm=22, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106, .packedFp32=true}, // LLVM 20 lacks it
     {.name="gfx11-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=11, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx11",     .minLlvm=20, .vgprFile=1024, .vgprGranule=16, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
     {.name="gfx12-generic",   .waveSize=32,  .ldsBytes=65536,   .hasWmma=true,  .hasMfma=false, .isRdna=true,  .isCdna=false, .gfxMajor=12, .bufferRsrcWord3=0x31014000, .wmmaLayout="gfx12",     .minLlvm=20, .vgprFile=1536, .vgprGranule=24, .maxWaves=16, .agpr="none", .sgprFullOccupancy=106},
 });
@@ -1404,6 +1416,10 @@ std::optional<Val> targetFact(const std::string& target, const std::string& name
     if(name == "sgpr_full_occupancy")
     {
         return Val(t->sgprFullOccupancy);
+    }
+    if(name == "has_packed_fp32")
+    {
+        return Val(t->packedFp32);
     }
     return std::nullopt;
 }

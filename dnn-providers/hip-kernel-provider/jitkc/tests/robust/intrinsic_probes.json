@@ -932,6 +932,10 @@
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.wmma.f32.16x16x32.f16.v8f32.v16f16', 'vec<f32,8>', false, jitkc.splat(jitkc.thread_id(0):cast('f16'), 16), false, jitkc.splat(jitkc.thread_id(0):cast('f16'), 16), jitkc.const('i16', 0), jitkc.splat(jitkc.thread_id(0):cast('f32'), 8), false, false) c:bitcast('ptr<f32,global>'):store(0, r)"
  },
  {
+  "name": "wmma.f32.16x16x4.f32.v8f32.v2f32",
+  "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.wmma.f32.16x16x4.f32.v8f32.v2f32', 'vec<f32,8>', false, jitkc.splat(jitkc.thread_id(0):cast('f32'), 2), false, jitkc.splat(jitkc.thread_id(0):cast('f32'), 2), jitkc.const('i16', 0), jitkc.splat(jitkc.thread_id(0):cast('f32'), 8), false, false) c:bitcast('ptr<f32,global>'):store(0, r)"
+ },
+ {
   "name": "wmma.f32.16x16x64.bf8.bf8.v8f32.v8i32",
   "snippet": "local r = jitkc.intrinsic('llvm.amdgcn.wmma.f32.16x16x64.bf8.bf8.v8f32.v8i32', 'vec<f32,8>', jitkc.splat(jitkc.thread_id(0), 8), jitkc.splat(jitkc.thread_id(0), 8), jitkc.const('i16', 0), jitkc.splat(jitkc.thread_id(0):cast('f32'), 8), false, false) c:bitcast('ptr<f32,global>'):store(0, r)"
  },

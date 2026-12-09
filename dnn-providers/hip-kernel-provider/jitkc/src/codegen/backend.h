@@ -68,9 +68,9 @@ const std::vector<std::string>& debugLlvmArgs();
 
 // The backend half of a compile, run under the caller's guard on a module already in memory (the
 // caller owns mod and its context; the module is lowered in place): applies the kernel's LLVM
-// options, runs the backend's own O3 pipeline (what comgr's clang -cc1 did) and emits the
-// relocatable object into out.relocatable. No bitcode hand-off, so the module keeps its use-list
-// order, as clang's -emit-llvm-uselists bitcode keeps it between comgr's jobs.
+// options and emits the relocatable object from the optimized module into out.relocatable. No
+// optimization pipeline runs here; the module's one O3 ran in llvm_emit.cpp. No bitcode hand-off, so
+// the module keeps the use-list order the optimizer left.
 // llvmErrors is the string the module's context diagnostic handler appends to.
 std::string codegenModule(LLVMModuleRef mod,
                           const std::string& llvmErrors,

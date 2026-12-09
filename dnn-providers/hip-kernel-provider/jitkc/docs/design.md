@@ -153,8 +153,8 @@ kernels/
 
 ## 4. Code generation through the LLVM C API
 
-The compiler builds LLVM IR through the LLVM C API, optimizes it, and emits a relocatable object, all through
-the C API. The final link, from the relocatable object to the executable code object, runs through the
+The compiler builds LLVM IR through the LLVM C API, optimizes it with one O3 pipeline (as hipcc and FlyDSL do),
+and emits a relocatable object, all through the C API. The final link, from the relocatable object to the executable code object, runs through the
 code-object manager (comgr), with its link action and nothing else. Both libraries come from the ROCm
 installation, and both are linked dynamically: LLVM's shared library (`libLLVM.so` on Linux, `LLVM-C.dll` on
 Windows) and comgr's. The compiler does not generate textual LLVM IR.

@@ -93,6 +93,20 @@ HAND = {
         "<16 x float>",
         ["i64", "i64", "<16 x float>", "i32=0", "i32=0", "i32=0"],
     ),
+    # gfx1250 exact-fp32 WMMA (no corpus call): neg_a, A, neg_b, B, c_mod, C, reuse_a, reuse_b
+    "wmma.f32.16x16x4.f32.v8f32.v2f32": (
+        "<8 x float>",
+        [
+            "i1=false",
+            "<2 x float>",
+            "i1=false",
+            "<2 x float>",
+            "i16=0",
+            "<8 x float>",
+            "i1=false",
+            "i1=false",
+        ],
+    ),
     "mfma.f32.16x16x8.xf32": (
         "<4 x float>",
         ["<2 x float>", "<2 x float>", "<4 x float>", "i32=0", "i32=0", "i32=0"],

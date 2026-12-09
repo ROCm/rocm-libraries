@@ -462,7 +462,7 @@ Stage compilePrepared(const CompileRequest& req,
     {
         std::fprintf(stderr,
                      "jitkc-phase-times kernel=%s target=%s ops=%zu gen_ms=%.1f emit_ms=%.1f "
-                     "front_o3_ms=%.1f back_ms=%.1f link_ms=%.1f back_o3_ms=%.1f codegen_ms=%.1f\n",
+                     "front_o3_ms=%.1f back_ms=%.1f link_ms=%.1f codegen_ms=%.1f\n",
                      d.name.c_str(),
                      req.target.c_str(),
                      k.ops.size(),
@@ -471,7 +471,6 @@ Stage compilePrepared(const CompileRequest& req,
                      cg.frontO3Ms,
                      cg.backMs,
                      cg.linkMs,
-                     cg.backO3Ms,
                      cg.codegenMs);
     }
     if(const auto& e = cgErr; !e.empty())

@@ -30,14 +30,14 @@
     "buffer.store.b32": 2,
     "buffer.store.b64": 16,
     "global.load.b128": 12,
-    "instructions": 1583,
+    "instructions": 1584,
     "lds.load.b32": 32,
     "lds.load.b64": 30,
     "lds.store.b32": 8,
     "lds.store.b64": 4,
     "matrix": 64,
     "s_waitcnt": 64,
-    "salu": 414,
+    "salu": 415,
     "scalar_load": 19,
     "valu": 890
    }
@@ -69,9 +69,9 @@
     "lds.store.b128": 8,
     "matrix": 32,
     "s_waitcnt": 49,
-    "salu": 348,
+    "salu": 347,
     "scalar_load": 18,
-    "valu": 735
+    "valu": 736
    }
   }
  },

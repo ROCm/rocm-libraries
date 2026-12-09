@@ -21,7 +21,7 @@
 -- emits none; mainloop's prime commits tile 0 with its barrier.
 -- Hook contract: store passes every f32 element through jitkc.epilogue(hook, v, {m = row, n = col}).
 -- Evidence: the test kernel tests/kernels/gemm_blocks (all matrix-core families, split-K by two passes).
--- Targets: wmma_gfx11, wmma_gfx12, mfma (any std.mma matrix atom); "dot" and gfx1250 decline
+-- Targets: wmma_gfx11, wmma_gfx12, wmma_gfx1250 (COMPILED), mfma (any std.mma matrix atom); "dot" declines
 -- (jitkc.require). Parity with tuned kernels needs schedule control (R-SCHED): this block is the portable,
 -- correct form; gemm_mfma / gemm_wmma_lds keep their hand-scheduled loops.
 -- Do not use when: K is not a multiple of bk (no K tail masking), or the operands need a transform on
@@ -45,7 +45,7 @@ end
 
 function M.new(p)
   local A = p.atom
-  jitkc.require(A.kind == "mfma" or A.kind == "wmma_gfx11" or A.kind == "wmma_gfx12",
+  jitkc.require(A.kind == "mfma" or A.kind == "wmma_gfx11" or A.kind == "wmma_gfx12" or A.kind == "wmma_gfx1250",
               "std.block.gemm: needs a matrix atom (mfma / wmma), got " .. tostring(A.kind))
   jitkc.require((A.blocks or 1) == 1, "std.block.gemm: the atom is " .. tostring(A.blocks) .. " independent blocks (4x4x4)")
   local WMn, WNn = p.waves_m or 1, p.waves_n or 1

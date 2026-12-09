@@ -26,7 +26,7 @@
     {"name": "splits", "type": "int", "values": [1, 2, 4], "default": 1, "doc": "split-K factor"}
   ],
   "constraints": [
-    "target.has_mfma || target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\"",
+    "target.has_mfma || target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\"",
     "bm % ((target.has_mfma ? 32 : 16) * waves_m) == 0",
     "bn % ((target.has_mfma ? 32 : 16) * waves_n) == 0",
     "bk % 16 == 0"

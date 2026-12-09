@@ -5,15 +5,30 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] buffer: `Resource:load_partial`'s dword loads take opaque offsets (as `store_partial`), so LLVM cannot merge
+  them back into one straddling vector load on gfx1250. Other targets' code objects are unchanged.
+- [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource
+  with its in-range dwords needed: dword by dword on targets whose range check covers the whole vector (gfx1250,
+  `buffer_whole_vector_range`; for stores UNVERIFIED, the sources state it for loads), one store elsewhere. Code objects that do
+  not call it are unchanged.
+- [minor] buffer (4), target (3): `Resource:load_partial(off, t)` for a vector load that may straddle the end of the
+  resource with its in-range dwords needed: dword by dword on targets whose range check covers the whole vector
+  (new std.target fact `buffer_whole_vector_range`: gfx1250, SOURCED from the hip kernel provider's gfx1250 code),
+  one load elsewhere. The header states the per-dword (gfx9-gfx12) and whole-vector (gfx1250) semantics. Code
+  objects that do not call it are unchanged.
+- [patch] shuffle, reduce: the DPP row_xmask / permlanex16 paths (std.shuffle.reduce, std.reduce "auto" / "dpp") run
+  on gfx1250 too (gfx12 ISA heritage; std.target's has_dpp_row_xmask / has_permlanex16); it took the ds_swizzle /
+  bpermute fallback, keyed on is_rdna. Code objects of other targets are unchanged.
+- [minor] wmma (3), mma (3), block.gemm: gfx1250 atoms. `std.wmma` has a `gfx1250` family: 16x16x32 f16 / bf16 and
+  exact-fp32 16x16x4 (`atom("f32")`, no TF32 rounding), with the instruction's operand modifiers (all off).
+  `std.mma` admits family `wmma_gfx1250` (it declined it); `std.block.gemm` accepts the atom. New contract field
+  `run_is_hw` and method `k_run(ln, e)`: on gfx1250 16-bit a contiguous run load (`lane_offset`, `k0`) is a K
+  permutation of the hardware map that A and B share, so products are unchanged; `a_coord` / `b_coord` give the
+  hardware map (CK Tile's gfx1250 traits), `publish` adds the `k_run` map. COMPILED; no hardware run.
 - [patch] lds: `Plan:load_global` reads the tile's first chunk for an idle chunk of the last round (`valid`
   false) instead of its own place past the tile, which could lie past the end of the matrix (a 64 x 16 16-bit
   tile on 256 threads read 64 rows past it). The values were never stored; the reads could fault. Code objects of
   plans whose chunks fill every round are unchanged.
-- [patch] rng, index, convert, mfma: the compiler makes i32 / i64 add, sub and mul `nsw` by default; the code that
-  relies on wraparound is built in `jitkc.ir_flags("wrap")`: Philox rounds (rng), `mulhi64` and the `divisor64`
-  setup and the magic bias of `divisor_from` / `divisor64_from` (index), the bf16 rounding adds (convert) and the
-  TF32 rounding add (mfma). The magic-division sums `mulhi(m, x) + x` are `nuw` (unsigned, below 2^32 / 2^64).
-  No API change; the code objects that use them keep the wrapping form.
 - [patch] rng, index, convert, mfma: the compiler makes i32 / i64 add, sub and mul `nsw` by default; the code that
   relies on wraparound is built in `jitkc.ir_flags("wrap")`: Philox rounds (rng), `mulhi64` and the `divisor64`
   setup and the magic bias of `divisor_from` / `divisor64_from` (index), the bf16 rounding adds (convert) and the

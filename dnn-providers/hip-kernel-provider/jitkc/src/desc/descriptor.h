@@ -212,6 +212,10 @@ struct TargetInfo
     int64_t maxWaves;
     const char* agpr; // "none", "separate" (gfx908: its own file of vgprFile), "unified"
     int64_t sgprFullOccupancy; // the largest .sgpr_count that keeps maxWaves
+    // LLVM's packed-fp32-ops subtarget feature: v_pk_fma_f32 / v_pk_mul_f32 / v_pk_add_f32 on 64-bit register
+    // pairs, two f32 lanes an instruction (an llvm.fma.v2f32 selects to one v_pk_fma_f32). Checked against LLVM
+    // on every table target (tests/unit/check_target_packed_fp32.py).
+    bool packedFp32 = false;
 };
 
 // The table entry for a target, or nullptr when jitkc does not know it. A ":feature"
@@ -227,7 +231,7 @@ std::string parseTargetFeatures(const std::string& target,
                                 std::string* llvmFeatures = nullptr);
 
 // Target facts usable from expressions as target.<name>: name, wave_size, lds_bytes, has_wmma,
-// has_mfma, is_rdna, is_cdna, gfx_major, buffer_rsrc_word3, wmma_layout. Unknown targets and unknown
+// has_mfma, is_rdna, is_cdna, gfx_major, buffer_rsrc_word3, wmma_layout, has_packed_fp32 (and the register file). Unknown targets and unknown
 // fact names give nullopt.
 std::optional<Val> targetFact(const std::string& target, const std::string& name);
 

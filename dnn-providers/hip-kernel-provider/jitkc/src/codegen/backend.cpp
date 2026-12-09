@@ -1,8 +1,8 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 // Optimized module -> relocatable (+ ISA) with the LLVM C API, then comgr's link action -> code object,
-// then the code object's metadata note -> launch metadata JSON. The back half reproduces what
-// comgr's in-process `clang -cc1 -O3 -x ir` job produced; the link is comgr's own.
+// then the code object's metadata note -> launch metadata JSON. The module arrives optimized by the
+// single O3 pipeline (llvm_emit.cpp); the back half is code generation only. The link is comgr's own.
 #include "codegen/backend.h"
 #include "codegen/amdgpu_metadata.h"
 #include "codegen/toolchain.h"
@@ -16,7 +16,6 @@
 #include <llvm-c/Support.h>
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
-#include <llvm-c/Transforms/PassBuilder.h>
 
 #include <array>
 #include <atomic>
@@ -50,14 +49,6 @@ std::string takeMessage(char* m, const char* fallback)
 {
     std::string s = (m != nullptr) ? m : fallback;
     LLVMDisposeMessage(m);
-    return s;
-}
-
-std::string takeError(LLVMErrorRef err)
-{
-    char* m = LLVMGetErrorMessage(err);
-    std::string s = (m != nullptr) ? m : "unknown LLVM error";
-    LLVMDisposeErrorMessage(m);
     return s;
 }
 
@@ -250,8 +241,8 @@ const std::vector<std::string>& debugLlvmArgs()
 namespace
 {
 
-// The back half on one parsed module: the internalize invariant, the backend's O3, then the object
-// (isa = false) or the ISA text (isa = true) into out. Consumes nothing; the caller owns mod.
+// The back half on one optimized module: the internalize invariant, then code generation of the
+// object (isa = false) or the ISA text (isa = true) into out. Consumes nothing; the caller owns mod.
 std::string runBackend(LLVMModuleRef mod,
                        LLVMTargetRef tgt,
                        const std::string& target,
@@ -298,25 +289,6 @@ std::string runBackend(LLVMModuleRef mod,
         {
             diag = "codegen: cannot create a target machine for " + target;
         }
-    }
-    if(diag.empty())
-    {
-        // clang -cc1 -O3 on IR input: the default O3 pipeline with loop + SLP vectorization and
-        // unrolling on (-vectorize-loops -vectorize-slp), no merge-functions.
-        LLVMPassBuilderOptionsRef po = LLVMCreatePassBuilderOptions();
-        LLVMPassBuilderOptionsSetLoopVectorization(po, 1);
-        LLVMPassBuilderOptionsSetSLPVectorization(po, 1);
-        LLVMPassBuilderOptionsSetLoopUnrolling(po, 1);
-        LLVMPassBuilderOptionsSetLoopInterleaving(po, 1);
-        LLVMPassBuilderOptionsSetMergeFunctions(po, 0);
-        setPhase("LLVM backend optimization (O3)");
-        const auto t0 = std::chrono::steady_clock::now();
-        if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
-        {
-            diag = "codegen: backend optimization failed: " + takeError(e);
-        }
-        out.backO3Ms = msSince(t0);
-        LLVMDisposePassBuilderOptions(po);
     }
     const auto tCodegen = std::chrono::steady_clock::now();
     if(diag.empty())
@@ -413,10 +385,8 @@ std::string codegenIsa(LLVMModuleRef mod,
         return e;
     }
     // The phase times describe the object run that ships, not this listing run.
-    const double backO3Ms = out.backO3Ms;
     const double codegenMs = out.codegenMs;
     std::string diag = runBackend(mod, tgt, target, cpu, features, true, llvmErrors, out);
-    out.backO3Ms = backO3Ms;
     out.codegenMs = codegenMs;
     return diag;
 }
@@ -556,9 +526,9 @@ const char* ignoreDenormalMdKind()
 
 } // namespace backend
 
-// The compile pipeline's shape: emission round trip (AutoUpgrade) through bitcode, front O3,
-// in-memory hand-off, back O3, comgr link. Bump on any change that alters bytes for the same libraries.
-const char* const PIPELINE = "upgrade-rt=bc,handoff=memory,o3x2,link=comgr";
+// The compile pipeline's shape: emission round trip (AutoUpgrade) through bitcode, one O3, in-memory
+// hand-off to code generation, comgr link. Bump on any change that alters bytes for the same libraries.
+const char* const PIPELINE = "upgrade-rt=bc,handoff=memory,o3x1,link=comgr";
 
 const std::string& toolchainVersion()
 {

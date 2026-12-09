@@ -70,6 +70,10 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_run_unit PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_check_mm COMMAND ${_py} ${_B}/tests/mm/check_mm.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_mm PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # gfx1250 codegen without hardware: WMMA atoms and lane maps, the buffer resource (tests/gfx1250).
+  add_test(NAME jitkc_check_gfx1250 COMMAND ${_py} ${_B}/tests/gfx1250/check_gfx1250.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_gfx1250 PROPERTIES LABELS "nogpu" TIMEOUT 600
+                       ENVIRONMENT "ROCM_PATH=${ROCM_PATH}")
   # Device loop exits (while_, break_, continue_): every case on every target, layout, ISA, diagnostics.
   add_test(NAME jitkc_check_ctl COMMAND ${_py} ${_B}/tests/ctl/check_ctl.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_ctl PROPERTIES LABELS "nogpu" TIMEOUT 600)
@@ -95,7 +99,14 @@ if(Python3_FOUND)
   # std.index.divisor64's arithmetic against exact division (the device check is std_test_index64).
   add_test(NAME jitkc_divisor64_model COMMAND ${_py} ${_B}/tests/unit/check_divisor64.py)
   set_tests_properties(jitkc_divisor64_model PROPERTIES LABELS "nogpu" TIMEOUT 300)
+  # target.has_packed_fp32 against LLVM's instruction selection (v_pk_fma_f32), every table target
+  add_test(NAME jitkc_target_packed_fp32 COMMAND ${_py} ${_B}/tests/unit/check_target_packed_fp32.py ${CMAKE_BINARY_DIR}
+                                                 ${_jitkc_targets_csv})
+  set_tests_properties(jitkc_target_packed_fp32 PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # register-file target facts against LLVM's occupancy (recorded, and live with the build's clang)
+  # jitkc.fma is one rounding per call on every target: no further fusion (fdot2 combine) of an explicit FMA chain
+  add_test(NAME jitkc_fma_exact COMMAND ${_py} ${_B}/tests/unit/check_fma_exact.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_fma_exact PROPERTIES LABELS "nogpu" TIMEOUT 300)
   add_test(NAME jitkc_target_regfile COMMAND ${_py} ${_B}/tests/unit/check_target_regfile.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_target_regfile PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # golden.py budgets over a stratified sample of knob vectors (not only the defaults)

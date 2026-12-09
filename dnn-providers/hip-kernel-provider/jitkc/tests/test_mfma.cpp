@@ -14,7 +14,8 @@
 //    exact product bit for bit; random inputs must stay within the rounding bound. Each run prints an FNV-1a
 //    hash of the output bits; the integer runs' hash equals the CPU's on every target, so gfx908 and gfx90a
 //    agree bit for bit.
-// Exit 77 (skipped) on a target without MFMA.
+// gfx1250 (no MFMA, its own WMMA atoms) runs part 2 only: std.block.gemm over its std.mma atom.
+// Exit 77 (skipped) on any other target without MFMA.
 #include "jitkc/jitkc.h"
 
 #include <hip/hip_runtime_api.h>
@@ -521,16 +522,24 @@ int main(int argc, char** argv)
 {
     const std::string root = argc > 1 ? argv[1] : "tests";
     const std::string target = argc > 2 ? argv[2] : "gfx1151";
-    if(!listed(ALL_MFMA, baseName(target)))
+    const bool mfma = listed(ALL_MFMA, baseName(target));
+    const bool gfx1250 = baseName(target) == "gfx1250";
+    if(!mfma && !gfx1250)
     {
         std::printf("skipped: no MFMA on %s\n", target.c_str());
         return jitkc_test::SKIP_EXIT;
     }
     jitkcContext_t* ctx = nullptr;
     jitkcContextCreate(nullptr, &ctx);
-    std::printf("MFMA forms on %s\n", target.c_str());
-    int failures = formTests(ctx, root, target);
-    std::printf("GEMM tile through std.block.gemm (std.mma -> std.mfma) on %s\n", target.c_str());
+    int failures = 0;
+    if(mfma)
+    {
+        std::printf("MFMA forms on %s\n", target.c_str());
+        failures += formTests(ctx, root, target);
+    }
+    std::printf("GEMM tile through std.block.gemm (std.mma -> %s) on %s\n",
+                mfma ? "std.mfma" : "std.wmma",
+                target.c_str());
     failures += gemmTests(ctx, root, target);
     jitkcContextDestroy(ctx);
     std::printf("%s on %s: %d failure(s)\n",

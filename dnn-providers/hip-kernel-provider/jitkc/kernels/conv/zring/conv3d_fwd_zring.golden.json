@@ -29,7 +29,7 @@
     "lds_bytes": 42000,
     "occupancy": 2,
     "scratch_bytes": 0,
-    "sgpr": 100,
+    "sgpr": 98,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -41,14 +41,14 @@
     "branch": 69,
     "buffer.load.b128": 90,
     "buffer.store.b64": 16,
-    "instructions": 3543,
+    "instructions": 3546,
     "lds.load.b128": 216,
     "lds.store.b128": 12,
     "matrix": 1152,
     "s_waitcnt": 438,
     "salu": 713,
     "scalar_load": 5,
-    "valu": 827
+    "valu": 830
    }
   },
   "gfx950": {
@@ -71,7 +71,7 @@
     "lds_bytes": 43024,
     "occupancy": 2,
     "scratch_bytes": 0,
-    "sgpr": 98,
+    "sgpr": 96,
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
@@ -83,14 +83,14 @@
     "branch": 69,
     "buffer.load.b128": 94,
     "buffer.store.b64": 16,
-    "instructions": 2623,
+    "instructions": 2626,
     "lds.load.b128": 216,
     "lds.store.b128": 12,
     "matrix": 576,
     "s_waitcnt": 441,
     "salu": 682,
     "scalar_load": 5,
-    "valu": 507
+    "valu": 510
    }
   }
  },

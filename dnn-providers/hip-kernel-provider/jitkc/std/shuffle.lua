@@ -204,16 +204,19 @@ function M.readfirstlane(x)
 end
 
 -- Butterfly reduction of x over groups of `lanes` lanes (2, 4, ..., wave size) with op(a, b);
--- every lane of a group ends with the result. RDNA: DPP row_xmask inside a row, permlanex16
--- across rows; other targets: ds_swizzle (and ds_bpermute across 32 lanes on wave64).
+-- every lane of a group ends with the result. RDNA and gfx1250 (gfx12 ISA heritage; std.target has_dpp_row_xmask /
+-- has_permlanex16): DPP row_xmask inside a row, permlanex16 across rows; other targets: ds_swizzle (and ds_bpermute
+-- across 32 lanes on wave64).
 function M.reduce(x, op, lanes)
   lanes = lanes or target.wave_size
+  -- std.target's has_permlanex16 / has_dpp_row_xmask, computed here (std.target has no facts for gfx906)
+  local rows = target.is_rdna or target.wmma_layout == "gfx1250"
   local m = 1
   while m < lanes do
     local other
-    if m == 16 and target.wave_size == 32 and target.is_rdna then
+    if m == 16 and target.wave_size == 32 and rows then
       other = M.xor16(x)
-    elseif m < 16 and target.is_rdna then
+    elseif m < 16 and rows then
       other = M.dpp(x, M.DPP.row_xmask(m))
     elseif m < 32 then
       other = M.swizzle(x, M.SWIZZLE.xor(m))

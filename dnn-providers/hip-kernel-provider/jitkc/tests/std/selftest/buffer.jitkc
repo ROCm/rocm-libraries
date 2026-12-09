@@ -6,6 +6,13 @@
 #   slot 2  load_elem f16 bits                       slot 3  store_elem bf16 to scratch, read back plainly
 #   slot 4  explicit flags = the target's default    slot 5  (CDNA) load_lds: buffer -> LDS DMA
 #   slot 6  unsigned (zero-extended) device extent
+#   slots 7, 8  load_partial vec<i32,4> at lane x 16 bytes over a 98-dword resource: lane 24's vector straddles
+#           its end (dwords 96, 97 in range, 98, 99 past it); components 0 and 1 must read x (in range) or 0
+#   slot 9  (gfx1250 only) the plain vec<i32,4> load at the same place, component 0: the whole-vector range check
+#           (std.target buffer_whole_vector_range, SOURCED) reads 0 in lane 24; elsewhere the dword loads. A probe of
+#           the hardware (or emulator) semantics: a mismatch in lane 24 says the target checks per dword.
+#   slots 10-13  store_partial vec<i32,4> at lane x 16 bytes into a 98-dword resource (scratch dword 1024 on): lane
+#           24's vector straddles; its in-range dwords land, the dwords past the end stay 0
 kernel: std_test_buffer
 language: jkl
 code:
@@ -31,6 +38,27 @@ code:
   U:put(4, r2:load(tid * 4, "i32"), jitkc.select(inb, plain, 0))
   local r3 = buffer.resource(x, n * 0 + 400, {unsigned = true})     -- device extent, zero-extended
   U:put(6, r3:load(tid * 4, "i32"), jitkc.select(inb, plain, 0))
+  local r4 = buffer.resource(x, 392)
+  for e = 0, 1 do
+    local dw = tid * 4 + e
+    local inr = dw:lt(98)
+    local ref = jitkc.select(inr, x[jitkc.select(inr, dw, 0)], 0)
+    U:put(7 + e, r4:load_partial(tid * 16, "vec<i32,4>"):extract(e), ref)
+  end
+  -- store_partial: a vec<i32,4> per lane into a 98-dword resource at scratch dword 1024; lane 24's vector
+  -- straddles the end: its in-range dwords land, the rest stay zero (scratch starts zeroed).
+  local r5 = buffer.resource(scratch:at(1024), 392)
+  r5:store_partial(tid * 16, jitkc.vec(tid * 4 + 1, tid * 4 + 2, tid * 4 + 3, tid * 4 + 4))
+  jitkc.barrier()
+  for e = 0, 3 do
+    local dw = tid * 4 + e
+    U:put(10 + e, scratch[1024 + dw], jitkc.select(dw:lt(98), dw + 1, 0))
+  end
+  if F.buffer_whole_vector_range then
+    local dw = tid * 4
+    local whole = (dw + 3):lt(98)                  -- the vector lies wholly in range
+    U:put(9, r4:load(tid * 16, "vec<i32,4>"):extract(0), jitkc.select(whole, x[jitkc.select(whole, dw, 0)], 0))
+  end
   if F.has_buffer_load_lds then
     r:load_lds(dma:at(0), 4, tid * 4)
     jitkc.barrier()

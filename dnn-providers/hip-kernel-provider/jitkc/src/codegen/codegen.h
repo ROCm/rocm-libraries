@@ -33,11 +33,12 @@ struct Output
     std::string isa; // disassembly (when requested)
     std::string llvmVersion;
     // Wall time of each codegen phase in ms (emit: BIR -> LLVM module incl. fragments and the
-    // AutoUpgrade round trip; front_o3; back: second O3 + object (+ ISA); link: comgr link + metadata).
-    // Reported on stderr with JITKC_PHASE_TIMES=1 (core/compiler.cpp); never in the metadata.
+    // AutoUpgrade round trip; front_o3: the O3 pipeline; back: object (+ ISA) code generation; link:
+    // comgr link + metadata). Reported on stderr with JITKC_PHASE_TIMES=1 (core/generate.cpp); never in
+    // the metadata.
     double emitMs = 0, frontO3Ms = 0, backMs = 0, linkMs = 0;
-    // The parts of backMs: the second O3 and code generation of the shipped object.
-    double backO3Ms = 0, codegenMs = 0;
+    // The part of backMs that is code generation of the shipped object.
+    double codegenMs = 0;
 };
 
 // Version of the LLVM codegen links: {major, minor, patch}.

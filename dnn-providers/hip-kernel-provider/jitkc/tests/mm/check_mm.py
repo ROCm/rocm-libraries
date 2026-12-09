@@ -165,6 +165,21 @@ CASES = [
             ]
         },
     ),
+    # gfx1250 has gfx12's split counters except expcnt (and adds XCNT, which LLVM places itself)
+    (
+        "wait",
+        "gfx1250",
+        {
+            "s": [
+                "s_wait_loadcnt 0x0",
+                "s_wait_storecnt 0x0",
+                "dscnt 0x0",
+                "s_wait_kmcnt 0x0",
+            ],
+            # no export counter on gfx1250: the exp wait emits nothing
+            "not_s": ["s_waitcnt vmcnt", "s_waitcnt lgkmcnt", "s_wait_expcnt"],
+        },
+    ),
     ("lds_nowait", "gfx1151", {"s": ["s_barrier"]}),
     ("lds_nowait", "gfx1201", {"s": ["s_barrier", "s_wait_dscnt"]}),
     ("cluster", "gfx1250", {"ll": ['syncscope("cluster")']}),
