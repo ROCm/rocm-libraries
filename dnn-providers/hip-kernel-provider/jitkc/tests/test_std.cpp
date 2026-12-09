@@ -254,9 +254,10 @@ const char* emulatorDivergence(const std::string& module, size_t slot)
     }
     if(module == "buffer" && slot == 9)
     {
-        return "rocjitsu range-checks buffer loads per dword, not gfx1250's whole-vector check "
-               "(lane 24's straddling "
-               "vector reads its in-range dword)";
+        return "rocjitsu range-checks a straddling buffer access dword by dword but drops its last "
+               "in-range "
+               "dword, not gfx1250's whole-vector check (lane 24's straddling vector reads its "
+               "first dword)";
     }
     if(module == "convert" && slot == 0)
     {
