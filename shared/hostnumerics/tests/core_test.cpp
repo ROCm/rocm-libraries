@@ -11,14 +11,6 @@
 #include <limits>
 #include <memory>
 #include <ostream>
-#include <roc/hostnumerics/detail/prime.hpp>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/sampling.hpp>
-#include <roc/hostnumerics/scalar_type.hpp>
-#include <roc/hostnumerics/shape.hpp>
-#include <roc/hostnumerics/version.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -28,6 +20,15 @@
 #include <typeindex>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/detail/prime.hpp>
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/sampling.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/version.hpp>
 
 namespace roc::hostnumerics {
 void PrintTo(const Shape& shape, std::ostream* output) {
@@ -953,12 +954,12 @@ TEST(LayoutCpp, OffsetFailuresCarryContextWithoutThrowing) {
 TEST(LayoutCpp, ReachableBoundsAndOverflowContext) {
     using namespace roc::hostnumerics::detail;
     static_assert(noexcept(std::declval<const Layout&>().getElementBounds()));
+    using Bounds = std::optional<ElementOffsetBounds>;
     for (const auto& [layout, expected] :
-         {std::pair{Layout{}, std::pair<ptrdiff_t, ptrdiff_t>{0, 0}},
-          std::pair{Layout(Shape{}, {}, -7), std::pair<ptrdiff_t, ptrdiff_t>{-7, -7}},
-          std::pair{Layout(Shape{2, 3}, {-3, 1}, 3), std::pair<ptrdiff_t, ptrdiff_t>{0, 5}},
-          std::pair{Layout(Shape{2, 3}, {0, 0}, 4), std::pair<ptrdiff_t, ptrdiff_t>{4, 4}},
-          std::pair{Layout(Shape{2, 0}, {1, 1}, 9), std::pair<ptrdiff_t, ptrdiff_t>{0, -1}}}) {
+         {std::pair{Layout{}, Bounds{{0, 0}}}, std::pair{Layout(Shape{}, {}, -7), Bounds{{-7, -7}}},
+          std::pair{Layout(Shape{2, 3}, {-3, 1}, 3), Bounds{{0, 5}}},
+          std::pair{Layout(Shape{2, 3}, {0, 0}, 4), Bounds{{4, 4}}},
+          std::pair{Layout(Shape{2, 0}, {1, 1}, 9), Bounds{}}}) {
         const auto bounds = layout.getElementBounds();
         ASSERT_TRUE(bounds);
         EXPECT_EQ(*bounds, expected);
@@ -967,9 +968,8 @@ TEST(LayoutCpp, ReachableBoundsAndOverflowContext) {
     const size_t halfRange = (static_cast<size_t>(maximum) + 1) / 2;
     const auto boundary =
         Layout(Shape{2, halfRange}, {static_cast<ptrdiff_t>(halfRange), 1}, 0).getElementBounds();
-    ASSERT_TRUE(boundary);
-    EXPECT_EQ(boundary->first, 0);
-    EXPECT_EQ(boundary->second, maximum);
+    ASSERT_TRUE(boundary && *boundary);
+    EXPECT_EQ(**boundary, (ElementOffsetBounds{0, maximum}));
     const auto multiply = Layout(Shape{2, 3}, {0, maximum}, 0).getElementBounds();
     ASSERT_FALSE(multiply);
     EXPECT_EQ(multiply.error().error, LayoutError::OffsetMultiplyOverflow);
@@ -980,9 +980,8 @@ TEST(LayoutCpp, ReachableBoundsAndOverflowContext) {
     EXPECT_EQ(add.error().dimension, 1);
     const auto minimum = std::numeric_limits<ptrdiff_t>::min();
     const auto negative = Layout(Shape{2}, {minimum}, 0).getElementBounds();
-    ASSERT_TRUE(negative);
-    EXPECT_EQ(negative->first, minimum);
-    EXPECT_EQ(negative->second, 0);
+    ASSERT_TRUE(negative && *negative);
+    EXPECT_EQ(**negative, (ElementOffsetBounds{minimum, 0}));
     const auto negativeOverflow = Layout(Shape{2, 2}, {0, -1}, minimum).getElementBounds();
     ASSERT_FALSE(negativeOverflow);
     EXPECT_EQ(negativeOverflow.error().error, LayoutError::OffsetAddOverflow);
