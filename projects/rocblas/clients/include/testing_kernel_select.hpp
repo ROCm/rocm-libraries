@@ -469,3 +469,144 @@ inline void testing_kernel_select_check_only(const Arguments& arg)
     EXPECT_TRUE(t.lines.empty()) << t.text;
 #endif
 }
+
+namespace kernel_select
+{
+    // Fills A, B and C of an m x n x k non-transposed strided-batched GEMM.
+    template <typename T>
+    struct gemm_strided_batched_data
+    {
+        host_strided_batch_matrix<T>   hA, hB, hC;
+        device_strided_batch_matrix<T> dA, dB, dC;
+
+        gemm_strided_batched_data(
+            const Arguments& arg, int64_t m, int64_t n, int64_t k, int64_t batch_count)
+            : hA(m, k, m, m * k, batch_count)
+            , hB(k, n, k, k * n, batch_count)
+            , hC(m, n, m, m * n, batch_count)
+            , dA(m, k, m, m * k, batch_count)
+            , dB(k, n, k, k * n, batch_count)
+            , dC(m, n, m, m * n, batch_count)
+        {
+            rocblas_init_matrix(
+                hA, arg, rocblas_client_never_set_nan, rocblas_client_general_matrix, true);
+            rocblas_init_matrix(
+                hB, arg, rocblas_client_never_set_nan, rocblas_client_general_matrix);
+            rocblas_init_matrix(
+                hC, arg, rocblas_client_never_set_nan, rocblas_client_general_matrix);
+            EXPECT_EQ(dA.transfer_from(hA), hipSuccess);
+            EXPECT_EQ(dB.transfer_from(hB), hipSuccess);
+            EXPECT_EQ(dC.transfer_from(hC), hipSuccess);
+        }
+    };
+
+    // Fills A, B and C of an m x n x k non-transposed pointer-array-batched GEMM.
+    template <typename T>
+    struct gemm_batched_data
+    {
+        host_batch_matrix<T>   hA, hB, hC;
+        device_batch_matrix<T> dA, dB, dC;
+
+        gemm_batched_data(const Arguments& arg, int64_t m, int64_t n, int64_t k, int64_t batch_count)
+            : hA(m, k, m, batch_count)
+            , hB(k, n, k, batch_count)
+            , hC(m, n, m, batch_count)
+            , dA(m, k, m, batch_count)
+            , dB(k, n, k, batch_count)
+            , dC(m, n, m, batch_count)
+        {
+            rocblas_init_matrix(
+                hA, arg, rocblas_client_never_set_nan, rocblas_client_general_matrix, true);
+            rocblas_init_matrix(
+                hB, arg, rocblas_client_never_set_nan, rocblas_client_general_matrix);
+            rocblas_init_matrix(
+                hC, arg, rocblas_client_never_set_nan, rocblas_client_general_matrix);
+            EXPECT_EQ(dA.transfer_from(hA), hipSuccess);
+            EXPECT_EQ(dB.transfer_from(hB), hipSuccess);
+            EXPECT_EQ(dC.transfer_from(hC), hipSuccess);
+        }
+    };
+} // namespace kernel_select
+
+// With hipBLASLt forced on, strided-batched and pointer-array-batched GEMM (hipBLASLt's
+// "grouped GEMM") must select the hipBLASLt backend rather than silently falling back to
+// Tensile. batch_count > 1 exercises the grouped-GEMM path, whose workspace must be sized
+// for every GEMM in the group plus the host kernel-args bytes, not just gemms[0].
+template <typename T>
+inline void testing_kernel_select_hipblaslt_grouped(const Arguments& arg)
+{
+#ifndef BUILD_WITH_HIPBLASLT
+    GTEST_SKIP() << "hipBLASLt is not built in";
+#else
+    using namespace kernel_select;
+    constexpr int64_t d           = c_dim;
+    constexpr int64_t batch_count = 3;
+    constexpr int64_t stride      = d * d;
+
+    T c_one  = T(1);
+    T c_zero = T(0);
+
+    {
+        gemm_strided_batched_data<T> g(arg, d, d, d, batch_count);
+        const trace                  t = capture(arg, "0x10", [&](rocblas_handle handle) {
+            CHECK_ROCBLAS_ERROR(rocblas_gemm_strided_batched<T>(handle,
+                                                                rocblas_operation_none,
+                                                                rocblas_operation_none,
+                                                                d,
+                                                                d,
+                                                                d,
+                                                                &c_one,
+                                                                g.dA,
+                                                                d,
+                                                                stride,
+                                                                g.dB,
+                                                                d,
+                                                                stride,
+                                                                &c_zero,
+                                                                g.dC,
+                                                                d,
+                                                                stride,
+                                                                batch_count));
+        });
+        expect_schema(t);
+        ASSERT_EQ(t.lines.size(), size_t(1)) << t.text;
+        EXPECT_TRUE(contains(t.lines[0], "# source=hipblaslt ")) << t.lines[0];
+        EXPECT_TRUE(contains(t.lines[0], " fallback_from=none ")) << t.lines[0];
+    }
+
+    {
+        gemm_batched_data<T> g(arg, d, d, d, batch_count);
+        const trace          t = capture(arg, "0x10", [&](rocblas_handle handle) {
+            CHECK_ROCBLAS_ERROR(rocblas_gemm_batched<T>(handle,
+                                                        rocblas_operation_none,
+                                                        rocblas_operation_none,
+                                                        d,
+                                                        d,
+                                                        d,
+                                                        &c_one,
+                                                        g.dA.ptr_on_device(),
+                                                        d,
+                                                        g.dB.ptr_on_device(),
+                                                        d,
+                                                        &c_zero,
+                                                        g.dC.ptr_on_device(),
+                                                        d,
+                                                        batch_count));
+        });
+        expect_schema(t);
+        ASSERT_EQ(t.lines.size(), size_t(1)) << t.text;
+        EXPECT_TRUE(contains(t.lines[0], "# source=hipblaslt ")) << t.lines[0];
+        EXPECT_TRUE(contains(t.lines[0], " fallback_from=none ")) << t.lines[0];
+    }
+#endif
+}
+
+inline void testing_kernel_select_hipblaslt_grouped_sgemm(const Arguments& arg)
+{
+    testing_kernel_select_hipblaslt_grouped<float>(arg);
+}
+
+inline void testing_kernel_select_hipblaslt_grouped_zgemm(const Arguments& arg)
+{
+    testing_kernel_select_hipblaslt_grouped<rocblas_double_complex>(arg);
+}
