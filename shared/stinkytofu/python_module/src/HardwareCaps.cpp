@@ -343,11 +343,11 @@ std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     rv["HasMXScaleSwizzle"] = checkInList(v, {{9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     rv["HasInvWbDevFences"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     // The target may use non-coherent (MTYPE NC) mappings. Non-strict gfx1250
-    // excludes NC; consult concrete identity so a gfx1250v0/strict-only build
-    // stays conservative despite sharing the ISA tuple.
+    // and gfx1251 exclude NC; consult concrete identity so a gfx1250v0/strict-only
+    // build stays conservative despite sharing gfx1250's ISA tuple.
     // Tuple queries normally select gfx1250; TensileLite layers named overrides.
     const auto* archInfo = ArchHelper::getInstance().getArchInfo(archID);
-    rv["MTypeNC"] = !archInfo || archInfo->name != "gfx1250";
+    rv["MTypeNC"] = !archInfo || (archInfo->name != "gfx1250" && archInfo->name != "gfx1251");
     rv["RequiresXCntForVolatileVMEM"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     rv["EnableXnackReplay"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     rv["DefaultScopeIsCULocal"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
