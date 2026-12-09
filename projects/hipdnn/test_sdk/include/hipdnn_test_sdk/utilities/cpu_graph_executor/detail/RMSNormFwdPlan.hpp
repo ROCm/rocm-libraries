@@ -11,11 +11,12 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceRMSNorm.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/RMSNormRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -28,7 +29,9 @@ struct RMSNormFwdParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& epsilonAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& yAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invRmsAttributes = nullptr,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* biasAttributes = nullptr)
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* biasAttributes = nullptr,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : xTensor(unpackTensorAttributes(xAttributes))
         , scaleTensor(unpackTensorAttributes(scaleAttributes))
         , epsilonTensor(unpackTensorAttributes(epsilonAttributes))
@@ -39,6 +42,7 @@ struct RMSNormFwdParams
         , biasTensor(biasAttributes != nullptr
                          ? std::make_optional(unpackTensorAttributes(*biasAttributes))
                          : std::nullopt)
+        , computeType(computeType)
     {
     }
 
@@ -48,16 +52,17 @@ struct RMSNormFwdParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT yTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> invRmsTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> biasTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename XDataType,
-          typename ScaleDataType,
-          typename OutputDataType,
-          typename ComputeDataType>
+// The tensor data types are read at run time: every operand is loaded into a compute-type copy
+// (or used in place when it already is one), the normalization runs in the node's compute type,
+// and y (and the inverse RMS, which is a compute-type tensor) are stored back.
 class RMSNormFwdPlan : public IGraphNodePlanExecutor
 {
 public:
-    RMSNormFwdPlan(RMSNormFwdParams&& params)
+    explicit RMSNormFwdPlan(RMSNormFwdParams&& params)
         : _params(std::move(params))
     {
     }
@@ -74,71 +79,63 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        const auto shallowXTensor
-            = createShallowTensor<XDataType>(_params.xTensor, variantPack.at(_params.xTensor.uid));
-
-        const auto shallowYTensor = createShallowTensor<OutputDataType>(
-            _params.yTensor, variantPack.at(_params.yTensor.uid));
-
-        const auto shallowScaleTensor = createShallowTensor<ScaleDataType>(
-            _params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
-
         const double epsilon
             = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
                 _params.epsilonTensor, variantPack, "Epsilon");
 
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<ScaleDataType>> shallowBiasTensor;
-        if(_params.biasTensor.has_value())
-        {
-            shallowBiasTensor = createShallowTensor<ScaleDataType>(
-                *_params.biasTensor, variantPack.at(_params.biasTensor->uid));
-        }
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
+            using Operand = ComputeTypeTensor<ComputeType>;
 
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<ComputeDataType>>
-            shallowInvRmsTensor;
-        if(_params.invRmsTensor.has_value())
-        {
-            shallowInvRmsTensor = createShallowTensor<ComputeDataType>(
-                *_params.invRmsTensor, variantPack.at(_params.invRmsTensor->uid));
-        }
+            auto x = Operand::load(_params.xTensor, variantPack.at(_params.xTensor.uid));
+            auto scale
+                = Operand::load(_params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+            auto y = Operand::output(_params.yTensor, variantPack.at(_params.yTensor.uid));
 
-        utilities::CpuFpReferenceRMSNorm::
-            forward<XDataType, ScaleDataType, OutputDataType, ComputeDataType>(
-                *shallowXTensor,
-                *shallowScaleTensor,
-                *shallowYTensor,
-                epsilon,
-                shallowInvRmsTensor.get(),
-                shallowBiasTensor.get());
+            std::optional<Operand> bias;
+            if(_params.biasTensor.has_value())
+            {
+                bias.emplace(
+                    Operand::load(*_params.biasTensor, variantPack.at(_params.biasTensor->uid)));
+            }
+
+            std::optional<Operand> invRms;
+            if(_params.invRmsTensor.has_value())
+            {
+                invRms.emplace(Operand::output(*_params.invRmsTensor,
+                                               variantPack.at(_params.invRmsTensor->uid)));
+            }
+
+            utilities::CpuFpReferenceRMSNorm::
+                forward<ComputeType, ComputeType, ComputeType, ComputeType>(
+                    x.tensor(),
+                    scale.tensor(),
+                    y.tensor(),
+                    epsilon,
+                    invRms.has_value() ? &invRms->tensor() : nullptr,
+                    bias.has_value() ? &bias->tensor() : nullptr);
+
+            y.store(_params.yTensor, variantPack.at(_params.yTensor.uid));
+            if(invRms.has_value())
+            {
+                invRms->store(*_params.invRmsTensor, variantPack.at(_params.invRmsTensor->uid));
+            }
+        });
     }
 
 private:
     RMSNormFwdParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType XDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType OutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class RMSNormFwdPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using XDataType = utilities::DataTypeToNative<XDataTypeEnum>;
-    using ScaleDataType = utilities::DataTypeToNative<ScaleDataTypeEnum>;
-    using OutputDataType = utilities::DataTypeToNative<OutputDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_RMSNormAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -150,24 +147,23 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), XDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), OutputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleDataTypeEnum);
-
         // bias is optional
         if(nodeAttributes->bias_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->bias_tensor_uid().value());
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->bias_tensor_uid().value(), ScaleDataTypeEnum);
         }
 
         // inv_rms is optional
         if(nodeAttributes->inv_rms_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_rms_tensor_uid().value());
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->inv_rms_tensor_uid().value(), ComputeDataTypeEnum);
+        }
+
+        if(!utilities::reference_rules::acceptsRMSNormFwd(
+               utilities::reference_rules::resolveRMSNormFwdDataTypes(
+                   utilities::reference_rules::rmsNormFwdDataTypes(node, tensorMap))))
+        {
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
@@ -194,14 +190,14 @@ public:
                                   ? tensorMap.at(nodeAttributes->bias_tensor_uid().value())
                                   : nullptr;
 
-        return std::make_unique<
-            RMSNormFwdPlan<XDataType, ScaleDataType, OutputDataType, ComputeDataType>>(
+        return std::make_unique<RMSNormFwdPlan>(
             RMSNormFwdParams(*tensorMap.at(nodeAttributes->x_tensor_uid()),
                              *tensorMap.at(nodeAttributes->scale_tensor_uid()),
                              *tensorMap.at(nodeAttributes->epsilon_tensor_uid()),
                              *tensorMap.at(nodeAttributes->y_tensor_uid()),
                              invRmsPtr,
-                             biasPtr));
+                             biasPtr,
+                             node.compute_data_type()));
     }
 };
 } // namespace hipdnn_test_sdk::detail
