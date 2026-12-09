@@ -241,9 +241,9 @@ allowance, not the SDK's:
   CK grouped backward-weights kernels (2D and 3D), the CK grouped backward-data
   kernels (2D), the assembly backward-data kernels for half (`_gkgs`) and the
   GEMM solvers that add partial results per sample or per column in the output
-  type (`GemmBwdRest`, whose `Col2Im` adds overlapping columns; for half the
-  per-sample loop of `GemmWrwUniversal` and of `GemmWrw1x1_stride1` in NCHW with
-  more than one sample).
+  type (`GemmBwdRest`, whose `Col2Im` adds overlapping columns; with more than
+  one sample, the per-sample loop of `GemmWrw1x1_stride1` in NCHW and, for half
+  only, of `GemmWrwUniversal`).
 - Kernels that round the operands below the io type: on gfx90a, MIOpen's
   backward fp16 alternate implementation rounds the operands to bfloat16.
 
@@ -309,9 +309,12 @@ MIOpen's allowances are in
 family and ticket (ALMIOPEN-3243 for Winograd, ALMIOPEN-3380 for the split-K
 kernels). Each keeps a headroom of 1.5 or more over the largest need of its
 solver family on the calibration data (forward: gfx942 and gfx90a; backward: the
-MI250, MI308X and MI325X), except forward half: its 12 is 1.48 times
-Winograd's 8.09, and the smallest headroom measured over every output is 1.437
-(see "Calibration"). Where gfx90a needs more, an arch table holds its own value.
+MI250, MI308X and MI325X), with two near-1.5 exceptions: forward half (its 12 is
+1.48 times Winograd's 8.09, and the smallest headroom measured over every output
+is 1.437; see "Calibration") and backward data, half (15 against a 1.5-headroom
+need of 15.05 on `R197`, an MI308X seed, for a headroom of 1.496; see "Which
+backward solvers need lambda"). Where gfx90a needs more, an arch table holds its
+own value.
 
 | Direction | float | half | bfloat16 |
 |---|---|---|---|
@@ -620,11 +623,11 @@ A graph input's statistics come from, in this order:
 - the value baked into the graph, for a scalar constant (in the test-plan
   bundles 40 of the 48 Variant3 cases, 27 of the 33 in half and bfloat16, bake
   their scale as 0.5; the `F27runtime` and `F27channel` cases fill it
-  instead): `v^2`, `|v|` and `v`;
+  instead): `v^2` and `|v|`;
 - the fill recipe, for a tensor the harness fills: `(lo^2 + lo*hi + hi^2) / 3`
-  and `(lo + hi) / 2` for a uniform draw on `[lo, hi]`, `v^2` and `v` for a
-  fixed value, the mean square and mean of the list for a value list, so no
-  tensor is read;
+  and `max(|lo|, |hi|)` for a uniform draw on `[lo, hi]`, `v^2` and `|v|` for a
+  fixed value, and the mean square and largest `|v|` of the list for a value
+  list, so no tensor is read;
 - a scan on the host, for an input loaded from golden blobs, which is
   already there.
 
@@ -1040,9 +1043,9 @@ assembly implicit GEMM is not a need of conforming arithmetic: with the solver
 of each output taken from the log of its own run (below) it is not there. The
 SDK's forward half `lambda` is 0, as its bfloat16 one is (see "SDK defaults and
 an engine's allowance"). The gfx950 AOT conv-forward engine
-(`hipkernel:Gfx950ConvFwdAot`), which sets no allowance, passed the same 346
-cases at 3 as at 12 on an MI355X (gfx950), every conv-forward bundle case it
-accepts; it has not been run at 0.
+(`hipkernel:Gfx950ConvFwdAot`), which sets no allowance, passed the same 354
+cases at 0 as at 3 on an MI355X (gfx950), every conv-forward bundle case it
+accepts.
 
 A later check on 5 new input seeds per architecture, MI308X (gfx942) and MI250
 (gfx90a), took the solver of each output from the MIOpen log of the same run
@@ -1050,9 +1053,9 @@ that produced it. The conforming solvers (`GemmFwdRest`, `GemmFwd1x1_0_1`, the
 CK xdlops solvers, the non-split assembly implicit GEMM, naive and depthwise:
 2,544 of the 4,235 half outputs on gfx942 and 2,401 of the 3,260 on gfx90a)
 needed at most 0.005 `eps * sigma` at a headroom of 1, and none on
-gfx942. At the SDK's 3 their smallest headroom was 2.59 on gfx942 and 2.87 on
-gfx90a, with no correct output failing. At the SDK's 0 it is 1.64 on gfx942 with
-no output failing; on gfx90a it is 0.71 and 8 outputs fail (6 of
+gfx942. At the prior default of 3 their smallest headroom was 2.59 on gfx942 and
+2.87 on gfx90a, with no correct output failing. At the SDK's 0 it is 1.64 on
+gfx942 with no output failing; on gfx90a it is 0.71 and 8 outputs fail (6 of
 `ConvHipImplicitGemm3DGroupFwdXdlops` and 2 of
 `ConvAsmImplicitGemmGTCDynamicFwdXdlopsNHWC`, each an element of `|ref|` below
 0.013 whose error, 6.3e-5 to 1.1e-4, is 1.0 to 1.8 times the smallest normal
@@ -1152,11 +1155,13 @@ defaults and an engine's allowance"); `c` = 4 for float is the forward base, a
 margin over the summation theory (below). The other backward `lambda` values
 are fitted. The SDK's float value is the smallest that leaves a headroom of at
 least 1.5 on the conforming solvers of the calibration data (1 for backward
-data, 0 for backward weights), with `c` held at its value; MIOpen's is the
-smallest that leaves 1.5 on every clean output, of the three GPUs (an arch
-table where gfx90a needs more). Each traces to particular solvers (see "Which
-backward solvers need lambda"), and none of them is a law of the arithmetic: a
-solver that sums the `K` products in float and rounds once needs only the SDK's.
+data, 0 for backward weights), with `c` held at its value; MIOpen's leaves at
+least 1.5 on every clean output of the three GPUs (an arch table where gfx90a
+needs more), except backward data, half, where 15 leaves a headroom of 1.496
+against a 1.5-headroom need of 15.05 (`R197`, an MI308X seed). Each traces to
+particular solvers (see "Which backward solvers need lambda"), and none of them
+is a law of the arithmetic: a solver that sums the `K` products in float and
+rounds once needs only the SDK's.
 The backward-weights half and bfloat16 allowance of MIOpen grows as `K^(1/4)`
 because the split-K kernels that set it split longer reductions into more
 parts, up to a ceiling, `lambda_max`, because the split count stops at 128 (see
@@ -1355,12 +1360,12 @@ fails grows with its element count.
 ### Which backward solvers need lambda
 
 `lambda` needed, in units of `eps * sigma`, is the error left after `2 * eps *
-|ref|` and the summation term, over `eps * sigma`, over every element, from
-the MIOpen log's solver of each output (the calibration set above; the log is
-that of the run that produced the output). Every output of this calibration has
-zero-mean inputs, so `eps * sigma` and `eps` times the root mean square of the
-output are the same unit here, and the measured numbers are the same in both.
-The largest need per class of solver at a headroom of 1, MI250 /
+|ref|`, the summation term and `minNormal`, divided by `eps * sigma`, over every
+element, from the MIOpen log's solver of each output (the calibration set above;
+the log is that of the run that produced the output). Every output of this
+calibration has zero-mean inputs, so `eps * sigma` and `eps` times the root mean
+square of the output are the same unit here, and the measured numbers are the
+same in both. The largest need per class of solver at a headroom of 1, MI250 /
 MI308X / MI325X, and the allowances:
 
 | Direction, output | Not conforming: largest need, MI250 / MI308X / MI325X | Conforming: largest need, MI250 / MI308X / MI325X | SDK | MIOpen |
@@ -1405,7 +1410,7 @@ GEMM), so 15 keeps a headroom of 1.88 at the smallest. On gfx90a `L16a` runs
 Winograd, and its table is higher than gfx942's for that case alone; on the
 MI308X `L16a` runs the assembly implicit GEMM (a need of -39).
 
-Two GEMM solvers are not conforming by their code. `GemmBwdRest` writes the
+Three GEMM solvers are not conforming by their code. `GemmBwdRest` writes the
 column results of the GEMM to a workspace in the io type and `Col2Im` adds the
 overlapping columns (`projects/miopen/src/solver/conv/gemm_bwd.cpp`): two
 roundings, where the float workspace is float. `GemmWrwUniversal` loops over
@@ -1629,7 +1634,7 @@ Every backward failure is an output MIOpen computes wrongly, the same cases on
 both seeds: the classes `F15`, `F16plane`, `F16chan` and `F16fast` (values of
 1e4 to 1e38, infinities, NaNs, wrong signs or doubled values), `F21large` and
 `F21tiny` outputs that overflow or underflow, and on gfx90a the float
-backward-weights cases of the multipass Winograd and asm igemm solvers and
+backward-weights cases of the multipass Winograd solver and
 bfloat16 backward-weights outputs of the asm igemm solver on NCHW 3x3 shapes
 that are off by 0.7 to 27 on outputs of 2 to 53 (see "Calibration: backward
 data and backward weights"). No correct output fails. The forward outputs in the

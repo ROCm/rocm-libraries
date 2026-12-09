@@ -22,9 +22,10 @@ summation_order = 9.0
 # and kernels that round the operands below the io type. An engine value replaces the SDK's value
 # whole and is in units of eps times sigma too. Each value below keeps a headroom of 1.5 or
 # more on the calibration data (gfx942 and gfx90a) over the solvers named with it, except forward
-# half: its 12 is 1.48 times Winograd's 8.09. A table named by an arch applies to the devices
-# whose gcnArchName contains it (a case-sensitive substring; a misspelt name loads and never
-# matches), in place of the table of its type.
+# half (its 12 is 1.48 times Winograd's 8.09) and backward data, half (15 against a 1.5-headroom
+# need of 15.05 on R197, an MI308X seed, for a headroom of 1.496). A table named by an arch
+# applies to the devices whose gcnArchName contains it (a case-sensitive substring; a misspelt
+# name loads and never matches), in place of the table of its type.
 # See dnn-providers/integration-tests/docs/tolerances.md.
 
 # Forward, half: Winograd reaches 8.09 eps sigma and the split-K asm implicit-GEMM solvers 5.21
@@ -78,8 +79,8 @@ lambda_max = 62.0
 
 # Backward weights, bfloat16: the CK grouped backward-weights split-K kernels add their partial
 # results in bf16 (ALMIOPEN-3380). The need grows with the number of splits, which MIOpen caps
-# at 128, so the allowance stops growing at lambda_max; without that ceiling the band would pass
-# an error of sigma / 4 (the calibration's rule for a wrong output) above K of about 58,000. On
+# at 128, so the allowance stops growing at lambda_max; without that ceiling atol would pass
+# sigma / 4 (the calibration's rule for a wrong output) above K of about 51,000. On
 # the two 3D cases 8_16_16_16_16_bfp16_ncdhw_* and _ndhwc_* of ConvolutionWrw (K = 32,768) MIOpen
 # can pick such a kernel with 64 to 128 splits added by atomics, so the output differs from run
 # to run by up to about 2 on a sigma of about 60: correct by the calibration's rule (an error below
