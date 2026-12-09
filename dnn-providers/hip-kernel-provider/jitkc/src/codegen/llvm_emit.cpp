@@ -1153,7 +1153,11 @@ private:
         const auto set = [&](LLVMValueRef x) {
             if(op.fmf && LLVMIsAInstruction(x) && LLVMCanValueUseFastMathFlags(x))
             {
-                LLVMSetFastMathFlags(x, op.fmf);
+                // An explicit fused multiply-add already has the rounding the kernel asked for: no `contract` on it,
+                // so the backend cannot fuse it further (AMDGPU folds two FMAs of f16-extended operands into
+                // v_dot2c_f32_f16 on gfx942 / gfx950 but not gfx90a, which changes the bits per target family).
+                LLVMSetFastMathFlags(
+                    x, op.kind == OpKind::FMA ? (op.fmf & ~LLVMFastMathAllowContract) : op.fmf);
             }
             // jitkc.ir_flags (constant-folded results are not instructions and carry no flags).
             if(op.irFlags && LLVMIsAInstruction(x))
