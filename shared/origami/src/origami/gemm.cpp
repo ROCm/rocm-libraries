@@ -1417,7 +1417,25 @@ static double compute_dot_kernel_latency(const problem_t& problem,
   // over the predicted one shows no trend (0.72-1.08 on gfx1151, 0.85-1.19 on gfx1150).
   const double wave_cycles = dot_kernel_params_t::WAVE_CYCLES + std::ceil(k / depth_u) * dot_kernel_params_t::ITER_CYCLES;
   const double t_waves     = std::ceil(waves / resident) * wave_cycles / CYCLES_PER_US;
-  return std::max(t_dram, t_waves) * CYCLES_PER_US + heuristic_defaults_t::KERNEL_LAUNCH_OVERHEAD;
+  const double total_latency = std::max(t_dram, t_waves) * CYCLES_PER_US + heuristic_defaults_t::KERNEL_LAUNCH_OVERHEAD;
+  if (runtime_options::get().debug_enabled) {
+    OLOG_DEBUG("======== Origami Debug Info ========");
+    OLOG_DEBUG("ProblemSize (MxNxBxK): " << problem.size.m << "x" << problem.size.n << "x" << problem.batch << "x"
+                                         << problem.size.k);
+    OLOG_DEBUG("MacroTile: " << config.mt.m << "x" << config.mt.n << "x" << config.mt.k);
+    OLOG_DEBUG("MatrixInstruction: " << config.mi.m << "x" << config.mi.n << "x" << config.mi.k);
+    OLOG_DEBUG("CUOccupancy(cfg): " << config.occupancy);
+    OLOG_DEBUG("DotWaves: " << waves);
+    OLOG_DEBUG("DotResidentWaves: " << resident);
+    OLOG_DEBUG("DotWaveCycles: " << wave_cycles);
+    OLOG_DEBUG("DotDramBytesPerUs: " << dram_bytes_per_us);
+    OLOG_DEBUG("L_dot_dram: " << t_dram * CYCLES_PER_US);
+    OLOG_DEBUG("L_dot_waves: " << t_waves * CYCLES_PER_US);
+    OLOG_DEBUG("L_launch: " << heuristic_defaults_t::KERNEL_LAUNCH_OVERHEAD);
+    OLOG_DEBUG("total_latency: " << total_latency);
+    OLOG_DEBUG("=================================");
+  }
+  return total_latency;
 }
 
 // Compute cvt overhead in tf32 emulation
