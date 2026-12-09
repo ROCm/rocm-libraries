@@ -22,6 +22,8 @@
 #
 ################################################################################
 import re
+import hashlib
+import base64
 from functools import lru_cache
 
 from ..Common.Constants import MAX_FILENAME_LENGTH
@@ -405,12 +407,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     state["WorkGroupMappingXCC"] = wgmxccBackup
 
 
-def shortenFileBase(splitGSU, kernel):
-  base = getKernelNameMin(kernel, splitGSU)
+def shortenFileBaseName(base: str) -> str:
   if len(base) <= MAX_FILENAME_LENGTH:
     return base
-  import hashlib
-  import base64
   pivot = MAX_FILENAME_LENGTH * 3 // 4
   firstPart = base[:pivot]
   secondPart = base[pivot:]
@@ -419,14 +418,22 @@ def shortenFileBase(splitGSU, kernel):
   return firstPart + secondPart
 
 
-def getKernelFileBase(splitGSU: bool, kernel):
+def shortenFileBase(splitGSU, kernel):
+  return shortenFileBaseName(getKernelNameMin(kernel, splitGSU))
+
+
+def getKernelFileBase(splitGSU: bool, kernel, kernelName=None):
   ck = kernel.get("CustomKernel")
   if isinstance(ck, dict) and ck.get("name") and not ck.get("generated", False):
     fileBase = ck["name"]
   elif kernel.get("CustomKernelName", ""):
     fileBase = kernel["CustomKernelName"]
   else:
-    fileBase = shortenFileBase(splitGSU, kernel)
+    fileBase = (
+        shortenFileBaseName(kernelName)
+        if kernelName is not None
+        else shortenFileBase(splitGSU, kernel)
+    )
   return fileBase
 
 

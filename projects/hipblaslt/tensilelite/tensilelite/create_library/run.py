@@ -74,6 +74,9 @@ from ..Common.GlobalParameters import assignGlobalParameters, globalParameters
 from ..Common.TimingInstrumentation import timing_context
 from ..SolutionStructs.Naming import RegisterAllocationMerges, getKernelCompileKey, \
     getKernelFileBase, getKeyNoInternalArgs, getKernelNameMin
+_DEFAULT_GET_KERNEL_COMPILE_KEY = getKernelCompileKey
+_DEFAULT_GET_KERNEL_NAME_MIN = getKernelNameMin
+_DEFAULT_GET_KERNEL_FILE_BASE = getKernelFileBase
 from ..SolutionStructs import CompactSolution as _compact
 from ..SolutionStructs.CompactSolution import CompactSolution, compactLibrarySolutions, hydrateSolution
 
@@ -339,10 +342,21 @@ def groupKernelRecords(kernels, splitGSU: bool):
     groups = {}
     artifactOwners = {}
     merges = RegisterAllocationMerges()
+    fastNaming = (
+        getKernelCompileKey is _DEFAULT_GET_KERNEL_COMPILE_KEY
+        and getKernelNameMin is _DEFAULT_GET_KERNEL_NAME_MIN
+        and getKernelFileBase is _DEFAULT_GET_KERNEL_FILE_BASE
+    )
     for kernel in kernels:
-        key = _compileKey(kernel, splitGSU)
-        symbol = _symbolName(kernel, splitGSU)
-        base = _fileBase(splitGSU, kernel)
+        if fastNaming and not isinstance(kernel, CompactSolution):
+            state = kernel._state if hasattr(kernel, "_state") else kernel
+            symbol = getKernelNameMin(state, splitGSU)
+            key = symbol
+            base = getKernelFileBase(splitGSU, state, kernelName=symbol)
+        else:
+            key = _compileKey(kernel, splitGSU)
+            symbol = _symbolName(kernel, splitGSU)
+            base = _fileBase(splitGSU, kernel)
         owner = artifactOwners.setdefault(base, key)
         if owner != key:
             raise RuntimeError(
@@ -548,7 +562,9 @@ def _checkInvalidSolutions(splitGSU, removeKernelNames, solutions):
         invalids.append(False)
     return invalids
 
-def removeInvalidSolutionsAndKernels(results, kernels, solutions, errorTolerant, printLevel: bool, splitGSU: bool):
+def removeInvalidSolutionsAndKernels(
+    results, kernels, solutions, errorTolerant, printLevel: bool, splitGSU: bool, *, groups=None
+):
     # In the parent: the check is one attribute test per kernel. In a process pool each task
     # pickled the codegen result and the kernel's state to a worker and back, and the pool had to
     # be restarted or shrunk to the number of kernels and grown again for the next step.
@@ -560,37 +576,71 @@ def removeInvalidSolutionsAndKernels(results, kernels, solutions, errorTolerant,
     if any(removeKernelsAndResultsFlag) and not errorTolerant:
         printExit("** kernel generation failure **")
 
-    removeKernelNames = {getKernelCompileKey(kernel, splitGSU) for invalid, kernel in zip(removeKernelsAndResultsFlag, kernels) if invalid}
+    failedAliasIds = set()
+    validAliasIds = set()
+    if groups is not None:
+        removeKernelNames = set()
+        for invalid, group in zip(removeKernelsAndResultsFlag, groups):
+            if invalid:
+                removeKernelNames.add(group.key)
+                for alias in group.aliases:
+                    failedAliasIds.add(id(alias))
+            else:
+                for alias in group.aliases:
+                    validAliasIds.add(id(alias))
+    else:
+        removeKernelNames = {
+            getKernelCompileKey(kernel, splitGSU)
+            for invalid, kernel in zip(removeKernelsAndResultsFlag, kernels)
+            if invalid
+        }
     kernels[:] = [kernel for invalid, kernel in zip(removeKernelsAndResultsFlag, kernels) if not invalid]
 
-    removeSolutionsFlag = []
-    for solution in (
-        tqdm(solutions, "Finding invalid solutions")
-        if printLevel > 1
-        else solutions
-    ):
-        solutionKernels = solution.getKernels()
-        flag = False
-        for kernel in solutionKernels:
-            kName = getKernelCompileKey(kernel, splitGSU)
-            if kName in removeKernelNames:
-                flag = True
-                break
-        removeSolutionsFlag.append(flag)
+    if removeKernelNames:
+        removeSolutionsFlag = []
+        for solution in (
+            tqdm(solutions, "Finding invalid solutions")
+            if printLevel > 1
+            else solutions
+        ):
+            solutionKernels = solution.getKernels()
+            flag = False
+            for kernel in solutionKernels:
+                kid = id(kernel)
+                if kid in failedAliasIds:
+                    flag = True
+                    break
+                if kid in validAliasIds:
+                    continue
+                if getKernelCompileKey(kernel, splitGSU) in removeKernelNames:
+                    flag = True
+                    break
+            removeSolutionsFlag.append(flag)
 
-    solutions[:] = [solut for invalid, solut in zip(removeSolutionsFlag, solutions) if not invalid]
+        solutions[:] = [solut for invalid, solut in zip(removeSolutionsFlag, solutions) if not invalid]
     results[:] = [rel for invalid, rel in zip(removeKernelsAndResultsFlag, results) if not invalid]
 
-def passPostKernelInfoToSolution(results, kernels, solutions, splitGSU: bool):
+def passPostKernelInfoToSolution(results, kernels, solutions, splitGSU: bool, *, groups=None):
+    aliasMap = {}
     resultDict = {}
-    for kernIdx, r in enumerate(results):
-        kName = getKernelCompileKey(kernels[kernIdx], splitGSU)
-        resultDict["%s"%kName] = (r, kernels[kernIdx])
+    if groups is not None:
+        for group, r in zip(groups, results):
+            entry = (r, group.representative)
+            resultDict[group.key] = entry
+            for alias in group.aliases:
+                aliasMap[id(alias)] = entry
+    else:
+        for kernIdx, r in enumerate(results):
+            kName = getKernelCompileKey(kernels[kernIdx], splitGSU)
+            resultDict["%s"%kName] = (r, kernels[kernIdx])
     for solution in solutions:
         solutionKernels = solution.getKernels()
         for kernel in solutionKernels:
-            kName = getKernelCompileKey(kernel, splitGSU)
-            result, generated = resultDict["%s"%kName]
+            entry = aliasMap.get(id(kernel))
+            if entry is None:
+                kName = getKernelCompileKey(kernel, splitGSU)
+                entry = resultDict["%s"%kName]
+            result, generated = entry
             solution._state["CUOccupancy"] = result.cuoccupancy
             solution._state["PrefetchGlobalRead"] = result.pgr
             solution._state["MathClocksUnrolledLoop"] = result.mathclk
@@ -1143,10 +1193,13 @@ def benchmarkKernelStages(build: BenchmarkKernelBuild):
     results = yield BuildStage(Phase.GENERATE, generate, build.asmKernels)
 
     with timing_context("python_kernel_validate"):
-        build.asmGroups[:] = [group for group, result in zip(build.asmGroups, results) if not result.err]
+        allGroups = list(build.asmGroups)
+        build.asmGroups[:] = [group for group, result in zip(allGroups, results) if not result.err]
         removeInvalidSolutionsAndKernels(results, build.asmKernels, build.solutions,
-                                         build.errorTolerant, getVerbosity(), build.splitGSU)
-        passPostKernelInfoToSolution(results, build.asmKernels, build.solutions, build.splitGSU)
+                                         build.errorTolerant, getVerbosity(), build.splitGSU,
+                                         groups=allGroups)
+        passPostKernelInfoToSolution(results, build.asmKernels, build.solutions, build.splitGSU,
+                                     groups=build.asmGroups)
     if not results:
         return []
 
