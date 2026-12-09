@@ -94,6 +94,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_wgrad_cached_candidate_filter.py"
     "test_conv_wgrad_prefetch_addr.py"
     "test_conv_wgrad_prefetch_global_regs.py"
+    "test_conv_fwd_prefetch_global_regs.py"
     "test_conv_dgrad_spec_policy.py"
     "test_streamk_sweep_launch.py"
     "test_conv_build_signatures.py"
@@ -125,6 +126,8 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_direct_depthwise_fwd_cpl.py"
     "test_conv_direct_grouped_backend_parity.py"
     "test_conv_engine_bridge_sched.py"
+    "test_conv_engine_bridge_python_lowerer.py"
+    "test_direct_lds_dma_mfma_caps.py"
     "test_direct_wgrad_specs.py"
     "test_conv_gradient_contract.py"
     "test_builder_signature_contract.py"
@@ -1023,6 +1026,16 @@ rocke_library_pytest_entry(rocke_library_conv_dgrad_sweep_gpu_pytest WORKERS GPU
 # and its one-binary check.
 rocke_library_pytest_entry(rocke_library_conv_sweep_gpu_pytest GPU
   TESTS test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_sweep_candidates
+  ARGUMENTS -v -rs
+  LABELS ckc python conv gpu comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+
+# GPU numerics of the gfx950-only cells of the conv AOT grids (the direct
+# GFX950_EXTRA_CELLS, the windowed depthwise dense twins, the width-8 and
+# chiplet_swizzle patch dgrads): about 900 compiles. Scheduled CI only (the
+# comprehensive tier); skips off gfx950.
+rocke_library_pytest_entry(rocke_library_conv_gfx950_wip_gpu_pytest GPU
+  TESTS test_conv_gfx950_wip_cells_numeric.py
   ARGUMENTS -v -rs
   LABELS ckc python conv gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})

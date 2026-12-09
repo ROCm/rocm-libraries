@@ -53,6 +53,12 @@ bool IsAvailable();
 // calls use the handle's state without holding the map lock.
 void ReleaseHandle(miopenHandle_t handle) noexcept;
 
+// Records the current device as the device of a handle that was just created, so forwarded
+// calls run there whichever device the caller has current, as MIOpen's own calls do. Called
+// by the miopenCreate stubs on success; does nothing unless forwarding is enabled.
+// ReleaseHandle forgets it.
+void RecordHandleDevice(miopenHandle_t handle) noexcept;
+
 // Replacement text for miopenGetErrorString when the last wrapped call on this
 // thread was forwarded and failed with `status`, or null otherwise. The text is
 // fixed per status and lives for the whole process, like MIOpen's own strings,

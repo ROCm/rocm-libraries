@@ -12,8 +12,13 @@
  *   _dw_toeplitz_lanes(...)                      -> dw_toeplitz_lanes()
  *   _dw_toeplitz_atom(...)                       -> dw_toeplitz_atom()
  *   _build_dw_dgrad_win_toeplitz(...)            -> dw_win_build_toeplitz()
+ *   _dw_win_swz_layout(...) / swz_chunks()       -> dw_win_swz_layout() / dw_win_swz_chunks()
  *
- * Stride 1, cpg = kpg = 1. The kernel takes the direct dgrad kernarg block
+ * Stride 1, cpg = kpg = 1; the Toeplitz form also runs the grouped forward
+ * (cpg = kpg a multiple of 8, or 2 / 4 packed into one 8-channel chunk), the
+ * grouped dgrad and the stride-2 dgrad (both WIP, wave64 MFMA), the dense
+ * channel form (WIP), swizzled LDS staging and the XCD tile order. The kernel
+ * takes the direct dgrad kernarg block
  * (rocke_dconv_emit_params(direction "dgrad")): N, H, W, Ho, Wo, groups and the
  * dY/dX strides are runtime; KH, KW and PAD are baked capabilities, the tile
  * and the forms (dot2, mfma) are knobs.
@@ -28,7 +33,12 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
+#include <array>
+#include <map>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "rocke/arch_target.h" /* rocke_set_unknown_arch_reason */
@@ -63,6 +73,9 @@ rocke_direct_depthwise_dgrad_win_spec_t rocke_direct_depthwise_dgrad_win_spec_de
     s.wave_size = 64;
     s.fwd = false;
     s.out_stride = 1;
+    s.dense = false;
+    s.lds_swz = false;
+    s.xcd_tiles = false;
     return s;
 }
 
@@ -75,12 +88,14 @@ int rocke_direct_depthwise_dgrad_win_threads_per_block(
 int rocke_direct_depthwise_dgrad_win_block_ch(const rocke_direct_depthwise_dgrad_win_spec_t* spec)
 {
     if(spec->mfma)
-        return spec->block_waves * ROCKE_DW_DGRAD_MFMA_CH;
+        return spec->block_waves * (spec->dense ? ROCKE_DW_WIN_DENSE_CH : ROCKE_DW_DGRAD_MFMA_CH);
     return rocke_direct_depthwise_dgrad_win_threads_per_block(spec) * spec->ch_per_lane;
 }
 
 int rocke_direct_depthwise_dgrad_win_tile_w(const rocke_direct_depthwise_dgrad_win_spec_t* spec)
 {
+    if(spec->mfma && spec->dense)
+        return spec->w_fold > 0 ? 16 / spec->w_fold : 0;
     return spec->mfma ? rocke_dw_mfma_tile_w(spec->w_fold) : spec->block_w;
 }
 
@@ -118,10 +133,12 @@ long rocke_dw_mfma_lds_bytes(int in_passes, int threads, int block_ch, int w_fol
     return 2L * (in_px + out_px) * (block_ch + ROCKE_DW_DGRAD_MFMA_CH) * 2;
 }
 
-/* 8-channel input chunks a wave contracts (1 for depthwise). */
+/* 8-channel input chunks a wave contracts (1 for depthwise and for the
+ * sub-chunk groups cpg 2 / 4). */
 static int dw_win_cin_chunks(const rocke_direct_conv_problem_t* p)
 {
-    return p->cpg > 1 ? p->cpg / ROCKE_DW_DGRAD_MFMA_CH : 1;
+    const int c = p->cpg / ROCKE_DW_DGRAD_MFMA_CH;
+    return c > 1 ? c : 1;
 }
 
 long long rocke_direct_depthwise_dgrad_win_unrolled_fmas(
@@ -135,6 +152,8 @@ long long rocke_direct_depthwise_dgrad_win_unrolled_mfmas(
     const rocke_direct_depthwise_dgrad_win_spec_t* spec)
 {
     const rocke_direct_conv_problem_t* p = &spec->problem;
+    if(spec->dense)
+        return (long long)spec->block_h * p->KH * p->KW * (p->cpg / ROCKE_DW_WIN_DENSE_K);
     return (long long)spec->block_h * p->KH * rocke_dw_mfma_passes(p->KW) * dw_win_cin_chunks(p);
 }
 
@@ -169,6 +188,15 @@ static int dw_toeplitz_frag_vgprs(const dw_toeplitz_atom_t* atom)
 
 static int dw_win_mfma_in_passes(const rocke_direct_depthwise_dgrad_win_spec_t* spec)
 {
+    if(spec->dense)
+    {
+        const int threads = rocke_direct_depthwise_dgrad_win_threads_per_block(spec);
+        if(threads <= 0)
+            return 0;
+        const int win = rocke_direct_depthwise_dgrad_win_tile_w(spec) + spec->problem.KW - 1;
+        const int per_px = rocke_direct_depthwise_dgrad_win_block_ch(spec) / ROCKE_DW_DGRAD_MFMA_CH;
+        return (int)rocke_ceil_div((long long)spec->w_fold * win * per_px, threads);
+    }
     return rocke_dw_mfma_in_passes(rocke_direct_depthwise_dgrad_win_tile_w(spec),
                                    spec->problem.KW,
                                    spec->w_fold,
@@ -180,16 +208,262 @@ int rocke_direct_depthwise_dgrad_win_mfma_frag_vgprs(
     const rocke_direct_depthwise_dgrad_win_spec_t* spec)
 {
     const rocke_direct_conv_problem_t* p = &spec->problem;
-    const int kwp = rocke_dw_mfma_passes(p->KW) * dw_win_cin_chunks(p);
+    int kwp = rocke_dw_mfma_passes(p->KW) * dw_win_cin_chunks(p);
+    if(spec->dense)
+        kwp = p->KW * (p->cpg / ROCKE_DW_WIN_DENSE_K);
     const int rows = spec->prefetch_rows * dw_win_mfma_in_passes(spec);
     const dw_toeplitz_atom_t lanes = dw_toeplitz_lanes(spec->wave_size);
     const int frag = dw_toeplitz_frag_vgprs(&lanes);
     return frag * (p->KH * kwp + p->KH + kwp) + 4 * rows;
 }
 
+/* Swizzled LDS staging of the Toeplitz form (lds_swz, wave64 MFMA): both
+ * staging buffers hold 16-byte channel chunks without the per-pixel pad,
+ * chunk c of local pixel lo of image f at f * IMG + lo * Q + (c + lo / ROT) % Q
+ * (Q = block_ch / 8). ROT and the image pitch IMG are picked per kernel
+ * against the gfx950 LDS rules over the four access shapes (mirrors
+ * _dw_lds_phase, _dw_lds_cycles, _dw_swz_chunk and _dw_win_swz_layout). */
+typedef struct dw_swz_side
+{
+    int w; /* pixels per image row of the buffer */
+    int img; /* chunk pitch of one image */
+    int rot; /* pixels per chunk rotation (0: none) */
+} dw_swz_side_t;
+
+typedef struct dw_swz_lane
+{
+    int lane, px, ch;
+} dw_swz_lane_t;
+
+typedef struct dw_swz_shape
+{
+    bool read;
+    int width; /* bytes per lane */
+    std::vector<dw_swz_lane_t> lanes;
+} dw_swz_shape_t;
+
+/* The LDS phase of a lane, packed (one width per instruction). */
+static int dw_lds_phase(bool read, int width, int lane)
+{
+    const int b5 = (lane >> 5) & 1, b4 = (lane >> 4) & 1, b3 = (lane >> 3) & 1,
+              b2 = (lane >> 2) & 1;
+    if(read)
+        return width == 8 ? b5 : (b5 << 1) | (b4 ^ b3 ^ b2);
+    return width == 8 ? (b5 << 1) | b4 : (b5 << 2) | (b4 << 1) | b3;
+}
+
+static int dw_swz_chunk(int px, int c, int w, int img, int q, int rot)
+{
+    const int f = px / w, lo = px % w;
+    return f * img + lo * q + (rot ? (c + lo / rot) % q : c);
+}
+
+/* Predicted bank cycles of one wave instruction over (lane, byte address). */
+static int dw_lds_cycles(bool read, int width, const std::vector<std::pair<int, int>>& addrs)
+{
+    const int banks_n = read ? 64 : 32;
+    std::map<int, std::vector<int>> phases;
+    for(const std::pair<int, int>& la : addrs)
+        phases[dw_lds_phase(read, width, la.first)].push_back(la.second);
+    int tot = 0;
+    for(std::pair<const int, std::vector<int>>& ph : phases)
+    {
+        std::vector<int>& v = ph.second;
+        std::sort(v.begin(), v.end());
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+        std::map<int, std::vector<int>> banks;
+        for(int a : v)
+            for(int d = 0; d < width / 4; ++d)
+            {
+                const int dw = a / 4 + d;
+                banks[dw % banks_n].push_back(dw);
+            }
+        int mx = 0;
+        for(std::pair<const int, std::vector<int>>& bk : banks)
+        {
+            std::vector<int>& x = bk.second;
+            std::sort(x.begin(), x.end());
+            const int n = (int)(std::unique(x.begin(), x.end()) - x.begin());
+            mx = n > mx ? n : mx;
+        }
+        tot += mx;
+    }
+    return tot;
+}
+
+static dw_swz_side_t dw_swz_pick(int w, int q, int F, const std::vector<dw_swz_shape_t>& shapes)
+{
+    const int span = w * q;
+    static const int rots_q[4] = {0, 1, 2, 4};
+    const int n_rot = q > 1 ? 4 : 1;
+    const int n_img = F > 1 ? 17 : 1;
+    bool have = false;
+    int best_cy = 0, best_img = 0, best_rot = 0;
+    std::vector<std::pair<int, int>> addrs;
+    for(int ri = 0; ri < n_rot; ++ri)
+        for(int ii = 0; ii < n_img; ++ii)
+        {
+            const int rot = rots_q[ri], img = span + ii;
+            int cy = 0;
+            for(const dw_swz_shape_t& sh : shapes)
+            {
+                addrs.clear();
+                for(const dw_swz_lane_t& l : sh.lanes)
+                    addrs.push_back(std::make_pair(l.lane,
+                                                   dw_swz_chunk(l.px, l.ch / 8, w, img, q, rot) * 16
+                                                       + (l.ch % 8) * 2));
+                cy += dw_lds_cycles(sh.read, sh.width, addrs);
+            }
+            const bool better = !have || cy < best_cy || (cy == best_cy && img < best_img)
+                                || (cy == best_cy && img == best_img && rot < best_rot);
+            if(better)
+            {
+                have = true;
+                best_cy = cy;
+                best_img = img;
+                best_rot = rot;
+            }
+        }
+    dw_swz_side_t side = {w, best_img, best_rot};
+    return side;
+}
+
+/* (dY staging, dX staging) sides of _dw_win_swz_layout(KW, F, waves, cpg,
+ * dense, S). */
+static void
+    dw_win_swz_layout(int KW, int F, int waves, int cpg, bool dense, int S, dw_swz_side_t out[2])
+{
+    const int SUB = 16 / F;
+    const int TW = dense ? 16 / F : 32 / F;
+    const int KWP = (KW + 4) / 4;
+    const int U = dense ? TW + KW - 1 : TW + 4 * KWP - 2;
+    const int WCH = dense ? ROCKE_DW_WIN_DENSE_CH : ROCKE_DW_DGRAD_MFMA_CH;
+    const int Q = waves * WCH / ROCKE_DW_DGRAD_MFMA_CH;
+    const int T = waves * 64;
+    std::vector<dw_swz_shape_t> ins, outs;
+    for(int wv = 0; wv < waves; ++wv)
+    {
+        const int wch = wv * WCH;
+        if(dense)
+        {
+            const int grp = wch / cpg * cpg;
+            for(int s_ = 0; s_ < KW; ++s_)
+                for(int h = 0; h < cpg / ROCKE_DW_WIN_DENSE_K; ++h)
+                {
+                    dw_swz_shape_t sh = {true, 16, {}};
+                    for(int l = 0; l < 64; ++l)
+                        sh.lanes.push_back({l,
+                                            (l % 16) / SUB * U + (l % 16) % SUB + s_,
+                                            grp + 8 * (l / 16) + ROCKE_DW_WIN_DENSE_K * h});
+                    ins.push_back(sh);
+                }
+            dw_swz_shape_t sh = {false, 8, {}};
+            for(int l = 0; l < 64; ++l)
+                sh.lanes.push_back({l, (l % 16) / SUB * TW + (l % 16) % SUB, wch + 4 * (l / 16)});
+            outs.push_back(sh);
+        }
+        else
+        {
+            const int g = cpg > ROCKE_DW_DGRAD_MFMA_CH ? cpg : ROCKE_DW_DGRAD_MFMA_CH;
+            const int grp = cpg > 1 ? wch / g * g : wch;
+            const int hn = cpg / ROCKE_DW_DGRAD_MFMA_CH > 1 ? cpg / ROCKE_DW_DGRAD_MFMA_CH : 1;
+            for(int ph = 0; ph < KWP; ++ph)
+                for(int h = 0; h < hn; ++h)
+                {
+                    dw_swz_shape_t sh = {true, 16, {}};
+                    for(int l = 0; l < 64; ++l)
+                        sh.lanes.push_back(
+                            {l,
+                             (l % 16) / SUB * U + 2 * ((l % 16) % SUB) + l / 16 + 4 * ph,
+                             grp + 8 * h});
+                    ins.push_back(sh);
+                }
+            dw_swz_shape_t sh = {false, 8, {}};
+            for(int l = 0; l < 64; ++l)
+                sh.lanes.push_back({l,
+                                    (l % 16) / SUB * TW + 2 * ((l % 16) % SUB) + (l / 16) / 2,
+                                    wch + 4 * ((l / 16) % 2)});
+            outs.push_back(sh);
+        }
+        for(int side = 0; side < 2; ++side)
+        {
+            const bool read = side == 1;
+            const int n = side == 0 ? F * U * Q : F * (TW / S) * Q;
+            std::vector<dw_swz_shape_t>& shapes = side == 0 ? ins : outs;
+            for(int i = 0; i < (n + T - 1) / T; ++i)
+            {
+                dw_swz_shape_t sh = {read, 16, {}};
+                for(int l = 0; l < 64; ++l)
+                {
+                    const int idx = wv * 64 + l + i * T;
+                    if(idx >= n)
+                        continue;
+                    int px = idx / Q;
+                    if(read && S > 1)
+                        px = px / (TW / S) * TW + px % (TW / S) * S;
+                    sh.lanes.push_back({l, px, (idx % Q) * 8});
+                }
+                if(!sh.lanes.empty())
+                    shapes.push_back(sh);
+            }
+        }
+    }
+    out[0] = dw_swz_pick(U, Q, F, ins);
+    out[1] = dw_swz_pick(TW, Q, F, outs);
+}
+
+static void dw_win_swz_spec_layout(const rocke_direct_depthwise_dgrad_win_spec_t* spec,
+                                   dw_swz_side_t out[2])
+{
+    dw_win_swz_layout(spec->problem.KW,
+                      spec->w_fold,
+                      spec->block_waves,
+                      spec->problem.cpg,
+                      spec->dense,
+                      spec->out_stride,
+                      out);
+}
+
+/* 16-byte chunks per buffer of the swizzled dY and dX staging (swz_chunks). */
+static void dw_win_swz_chunks(const rocke_direct_depthwise_dgrad_win_spec_t* spec,
+                              const dw_swz_side_t lay[2],
+                              int* n_in,
+                              int* n_out)
+{
+    const int q = rocke_direct_depthwise_dgrad_win_block_ch(spec) / ROCKE_DW_DGRAD_MFMA_CH;
+    const int in_px
+        = (int)rocke_ceil_div((long long)dw_win_mfma_in_passes(spec)
+                                  * rocke_direct_depthwise_dgrad_win_threads_per_block(spec),
+                              q);
+    int mi = 0, mo = 0;
+    for(int px = 0; px < in_px; ++px)
+        for(int c = 0; c < q; ++c)
+        {
+            const int v = dw_swz_chunk(px, c, lay[0].w, lay[0].img, q, lay[0].rot);
+            mi = v > mi ? v : mi;
+        }
+    const int out_px = spec->w_fold * rocke_direct_depthwise_dgrad_win_tile_w(spec);
+    for(int px = 0; px < out_px; ++px)
+        for(int c = 0; c < q; ++c)
+        {
+            const int v = dw_swz_chunk(px, c, lay[1].w, lay[1].img, q, lay[1].rot);
+            mo = v > mo ? v : mo;
+        }
+    *n_in = mi + 1;
+    *n_out = mo + 1;
+}
+
 int rocke_direct_depthwise_dgrad_win_mfma_lds_bytes(
     const rocke_direct_depthwise_dgrad_win_spec_t* spec)
 {
+    if(spec->lds_swz)
+    {
+        dw_swz_side_t lay[2];
+        int n_in = 0, n_out = 0;
+        dw_win_swz_spec_layout(spec, lay);
+        dw_win_swz_chunks(spec, lay, &n_in, &n_out);
+        return 2 * (n_in + n_out) * 16;
+    }
     return (int)rocke_dw_mfma_lds_bytes(dw_win_mfma_in_passes(spec),
                                         rocke_direct_depthwise_dgrad_win_threads_per_block(spec),
                                         rocke_direct_depthwise_dgrad_win_block_ch(spec),
@@ -213,7 +487,7 @@ rocke_status_t rocke_direct_depthwise_dgrad_win_kernel_name(
     if(spec->mfma)
         n = snprintf(out,
                      out_cap,
-                     "%s_r%ds%dp%d_wv%d_bh%d_f%d_pf%d_mfma%s%s%s%s",
+                     "%s_r%ds%dp%d_wv%d_bh%d_f%d_pf%d_mfma%s%s%s%s%s%s%s",
                      name,
                      p->KH,
                      p->KW,
@@ -225,7 +499,10 @@ rocke_status_t rocke_direct_depthwise_dgrad_win_kernel_name(
                      rocke_direct_conv_problem_is_bf16(p) ? "_bf16" : "",
                      spec->fwd ? "_fwd" : "",
                      gtag,
-                     spec->out_stride == 2 ? "_s2" : "");
+                     spec->out_stride == 2 || (!spec->fwd && p->stride == 2) ? "_s2" : "",
+                     spec->dense ? "_dn" : "",
+                     spec->lds_swz ? "_sw" : "",
+                     spec->xcd_tiles ? "_xc" : "");
     else
         n = snprintf(out,
                      out_cap,
@@ -256,9 +533,13 @@ static bool
     const char* dtype = rocke_direct_conv_problem_dtype(p);
     if(strcmp(dtype, "fp16") != 0 && strcmp(dtype, "bf16") != 0)
         ROCKE_SPEC_FAIL(reason, cap, "unsupported dtype '%s'; expected fp16 or bf16", dtype);
-    const bool grouped8 = spec->mfma && spec->fwd && p->cpg == p->kpg
-                          && p->cpg % ROCKE_DW_DGRAD_MFMA_CH == 0
-                          && p->cpg <= ROCKE_DW_WIN_MAX_GROUP_CH;
+    /* WIP: the dgrad form (not fwd) is grouped too, on the wave64 MFMA. The
+     * forward form also packs 2 or 4 small groups into one 8-channel chunk
+     * (block-diagonal A rows). */
+    const bool grouped8
+        = spec->mfma && (spec->fwd || spec->wave_size == 64) && p->cpg == p->kpg
+          && (p->cpg % ROCKE_DW_DGRAD_MFMA_CH == 0 || (spec->fwd && (p->cpg == 2 || p->cpg == 4)))
+          && p->cpg <= ROCKE_DW_WIN_MAX_GROUP_CH;
     if((p->cpg != 1 || p->kpg != 1) && !grouped8)
         ROCKE_SPEC_FAIL(reason, cap, "requires cpg=kpg=1 (got %d, %d)", p->cpg, p->kpg);
     if(grouped8 && rocke_direct_depthwise_dgrad_win_block_ch(spec) % p->cpg != 0)
@@ -267,8 +548,13 @@ static bool
                         "a block must hold whole groups (block_ch=%d, cpg=%d)",
                         rocke_direct_depthwise_dgrad_win_block_ch(spec),
                         p->cpg);
-    if(p->stride != 1)
-        ROCKE_SPEC_FAIL(reason, cap, "requires stride=1 (got %d)", p->stride);
+    /* WIP: a stride-2 dgrad walks the zero-upsampled dY (wave64 MFMA, an even
+     * row tile so every tile starts on a real dY row). */
+    if(p->stride != 1
+       && !(p->stride == 2 && spec->mfma && !spec->fwd && spec->wave_size == 64
+            && spec->block_h % 2 == 0))
+        ROCKE_SPEC_FAIL(
+            reason, cap, "requires stride=1, or 2 on the mfma dgrad form (got %d)", p->stride);
     if(rocke_direct_dilation_reason(p, reason, cap))
         return false;
     const long long Ho = rocke_direct_conv_problem_Ho(p);
@@ -332,8 +618,23 @@ static bool
                                 "fwd at wave_size=32 needs out_stride=1 (got %d)",
                                 spec->out_stride);
         }
+        if(spec->dense
+           && !(p->cpg > 1 && spec->wave_size == 64 && p->cpg % ROCKE_DW_WIN_DENSE_K == 0))
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "dense needs the wave64 grouped form with cpg %% %d == 0 (got cpg=%d, "
+                            "wave_size=%d)",
+                            ROCKE_DW_WIN_DENSE_K,
+                            p->cpg,
+                            spec->wave_size);
         if(!rocke_dw_mfma_w_fold_ok(spec->w_fold))
             ROCKE_SPEC_FAIL(reason, cap, "w_fold must be 1, 2 or 4 (got %d)", spec->w_fold);
+        if(spec->lds_swz && spec->wave_size != 64)
+            ROCKE_SPEC_FAIL(
+                reason, cap, "lds_swz needs the wave64 MFMA (got wave_size=%d)", spec->wave_size);
+        if(spec->xcd_tiles && spec->wave_size != 64)
+            ROCKE_SPEC_FAIL(
+                reason, cap, "xcd_tiles needs the wave64 MFMA (got wave_size=%d)", spec->wave_size);
         if(spec->prefetch_rows > ROCKE_DW_DGRAD_MFMA_MAX_PREFETCH_ROWS)
             ROCKE_SPEC_FAIL(reason,
                             cap,
@@ -346,7 +647,7 @@ static bool
                             "mfma needs block_waves <= %d (got %d)",
                             ROCKE_DW_DGRAD_MFMA_MAX_WAVES,
                             spec->block_waves);
-        if(!grouped8 && p->groups % ROCKE_DW_DGRAD_MFMA_CH != 0)
+        if(p->cpg <= 1 && p->groups % ROCKE_DW_DGRAD_MFMA_CH != 0)
             ROCKE_SPEC_FAIL(reason,
                             cap,
                             "mfma needs groups %% %d == 0 (got %d)",
@@ -361,12 +662,16 @@ static bool
                 frag,
                 ROCKE_DW_DGRAD_MFMA_MAX_FRAG_VGPRS);
     }
-    else if(spec->w_fold != 1 || spec->prefetch_rows != 1)
+    else if(spec->w_fold != 1 || spec->prefetch_rows != 1 || spec->dense)
         ROCKE_SPEC_FAIL(reason,
                         cap,
-                        "w_fold and prefetch_rows require mfma (got w_fold=%d, prefetch_rows=%d)",
+                        "w_fold, prefetch_rows and dense require mfma (got w_fold=%d, "
+                        "prefetch_rows=%d, dense=%s)",
                         spec->w_fold,
-                        spec->prefetch_rows);
+                        spec->prefetch_rows,
+                        spec->dense ? "True" : "False");
+    else if(spec->lds_swz || spec->xcd_tiles)
+        ROCKE_SPEC_FAIL(reason, cap, "lds_swz and xcd_tiles require mfma");
     {
         const long long dy = (long long)p->N * Ho * Wo * p->groups * p->cpg * 2;
         const long long dx = (long long)p->N * p->H * p->W * p->groups * p->cpg * 2;
@@ -463,6 +768,12 @@ bool rocke_direct_depthwise_dgrad_win_is_valid_spec(
             return false;
         }
     }
+    if(spec->xcd_tiles && rocke_direct_conv_xcd_tiles_count(arch) == 0)
+    {
+        if(reason != NULL && reason_cap > 0)
+            snprintf(reason, reason_cap, "xcd_tiles is built for ['gfx950'] only (got %s)", arch);
+        return false;
+    }
     return dw_win_check(spec, reason, reason_cap);
 }
 
@@ -481,9 +792,10 @@ void rocke_dw_win_byte_strides(rocke_ir_builder_t* b, const rocke_dconv_params_t
     out[5] = rocke_b_mul(b, prm->p_D_stride_wo, c2); /* p_dX_stride_wi */
 }
 
-void rocke_dw_win_tile(rocke_ir_builder_t* b, V* p_Hi, int rows, V** n_tile, V** h0)
+void rocke_dw_win_tile(rocke_ir_builder_t* b, V* p_Hi, int rows, V** n_tile, V** h0, V* bz)
 {
-    V* bz = rocke_b_block_id_z(b);
+    if(bz == NULL)
+        bz = rocke_b_block_id_z(b);
     V* c_rows = rocke_b_const_i32(b, rows);
     V* c_rm1 = rocke_b_const_i32(b, rows - 1);
     V* sum = rocke_b_add(b, p_Hi, c_rm1);
@@ -888,15 +1200,23 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     const int SUB = 16 / F;
     const int TW = rocke_direct_depthwise_dgrad_win_tile_w(spec);
     const int KWP = rocke_dw_mfma_passes(KW);
-    const int U = TW + 4 * KWP - 2;
+    const bool DN = spec->dense;
+    /* Window columns per image. */
+    const int U = DN ? TW + KW - 1 : TW + 4 * KWP - 2;
     const int ROWS = spec->block_h;
     const int THREADS = rocke_direct_depthwise_dgrad_win_threads_per_block(spec);
     const int BLOCK_CH = rocke_direct_depthwise_dgrad_win_block_ch(spec);
     const int PER_PX = BLOCK_CH / ROCKE_DW_DGRAD_MFMA_CH;
     const int CH_PAD = BLOCK_CH + ROCKE_DW_DGRAD_MFMA_CH;
     const int PF = spec->prefetch_rows;
+    const bool SW = spec->lds_swz;
     const bool FWD = spec->fwd;
     const int S = spec->out_stride;
+    /* WIP: a stride-2 dgrad is the stride-1 dgrad over dY upsampled with zeros
+     * (dY_up[2 i] = dY[i], odd rows/columns zero). The kernel walks dY_up: odd
+     * window rows are skipped at build time (block_h is even, so h0 is), odd
+     * window columns read zero. */
+    const int IS = FWD ? 1 : p->stride;
     /* First window column relative to the tile: the forward pads both axes by
      * the same amount, the row's (equal to the dgrad's for a square filter). */
     const int COL0 = FWD ? PAD - (KH - 1) : PAD - (KW - 1);
@@ -932,7 +1252,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     V* p_G = prm.p_groups;
     const bool G8 = p->cpg > 1;
     const int CPG = p->cpg;
-    const int H8 = G8 ? CPG / ROCKE_DW_DGRAD_MFMA_CH : 1;
+    const int H8 = dw_win_cin_chunks(p);
     if(G8)
     {
         /* The channel count bounding every access: cpg channels per group. */
@@ -955,9 +1275,49 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     V* tid = rocke_b_thread_id_x(b);
     V* bx = rocke_b_block_id_x(b);
     V* by = rocke_b_block_id_y(b);
+    V* bz = NULL;
+    if(spec->xcd_tiles)
+    {
+        /* Launch order is column tile fastest, then channel block, then (image
+         * tile, row band). Remap it to XCD-contiguous runs so the column tiles
+         * sharing a window halo land in one L2; the grid comes from the
+         * kernargs, only the XCD count is baked. */
+        V* c_tw1 = rocke_b_const_i32(b, TW - 1);
+        V* gx_s = rocke_b_add(b, p_Wi, c_tw1);
+        V* c_tw0 = rocke_b_const_i32(b, TW);
+        V* xc_gx = rocke_b_div(b, gx_s, c_tw0);
+        V* c_bc1 = rocke_b_const_i32(b, BLOCK_CH - 1);
+        V* gy_s = rocke_b_add(b, p_G, c_bc1);
+        V* c_bc0 = rocke_b_const_i32(b, BLOCK_CH);
+        V* xc_gy = rocke_b_div(b, gy_s, c_bc0);
+        V* c_f1 = rocke_b_const_i32(b, F - 1);
+        V* gn_s = rocke_b_add(b, p_N, c_f1);
+        V* c_f0 = rocke_b_const_i32(b, F);
+        V* gn = rocke_b_div(b, gn_s, c_f0);
+        V* c_r1 = rocke_b_const_i32(b, ROWS - 1);
+        V* gh_s = rocke_b_add(b, p_Hi, c_r1);
+        V* c_r0 = rocke_b_const_i32(b, ROWS);
+        V* gh = rocke_b_div(b, gh_s, c_r0);
+        V* xc_gz = rocke_b_mul(b, gn, gh);
+        V* xc_gxy = rocke_b_mul(b, xc_gx, xc_gy);
+        V* l_y = rocke_b_mul(b, by, xc_gx);
+        V* bz0 = rocke_b_block_id_z(b);
+        V* l_z = rocke_b_mul(b, bz0, xc_gxy);
+        V* l_yz = rocke_b_add(b, l_y, l_z);
+        V* xc_lin = rocke_b_add(b, bx, l_yz);
+        V* num_wgs = rocke_b_mul(b, xc_gxy, xc_gz);
+        xc_lin = rocke_chiplet_transform_chunked_runtime(
+            b, xc_lin, num_wgs, rocke_direct_conv_xcd_tiles_count(arch), NULL);
+        if(xc_lin == NULL)
+            return NULL;
+        bx = rocke_b_mod(b, xc_lin, xc_gx);
+        V* ly = rocke_b_div(b, xc_lin, xc_gx);
+        by = rocke_b_mod(b, ly, xc_gy);
+        bz = rocke_b_div(b, xc_lin, xc_gxy);
+    }
     V* n_tile = NULL;
     V* h0 = NULL;
-    rocke_dw_win_tile(b, p_Hi, ROWS, &n_tile, &h0);
+    rocke_dw_win_tile(b, p_Hi, ROWS, &n_tile, &h0, bz);
     V* c_wave_size = rocke_b_const_i32(b, atom.wave);
     V* lane = rocke_b_mod(b, tid, c_wave_size);
     V* wave = rocke_b_div(b, tid, c_wave_size);
@@ -967,7 +1327,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     V* img0 = rocke_b_mul(b, n_tile, c_f);
     V* c_bch = rocke_b_const_i32(b, BLOCK_CH);
     V* ch_blk = rocke_b_mul(b, by, c_bch);
-    V* c_mch = rocke_b_const_i32(b, ROCKE_DW_DGRAD_MFMA_CH);
+    V* c_mch = rocke_b_const_i32(b, DN ? ROCKE_DW_WIN_DENSE_CH : ROCKE_DW_DGRAD_MFMA_CH);
     V* wave_ch = rocke_b_mul(b, wave, c_mch);
     V* c_wave = rocke_b_add(b, ch_blk, wave_ch);
     V* ch_ok = rocke_b_cmp_lt(b, c_wave, p_G);
@@ -988,11 +1348,29 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
 
     /* One-hot A fragments weights[r][ph]: W[k, r, KW - 1 - s] at slot 8 j + k,
      * s = 4 ph + u - q; or (grouped form, wave64 only) the group's dense row
-     * W[k, ., ., 0..7] as one 16-byte load. */
+     * W[k, ., ., 8h .. 8h + 7] as one 16-byte load of input chunk h. */
     const int tap_bytes = CPG * 2;
+    const int kk_bytes = KH * KW * tap_bytes;
     V* ck = rocke_b_add(b, c_wave, k);
-    V* c_taps = rocke_b_const_i32(b, KH * KW * tap_bytes);
+    V* c_taps = rocke_b_const_i32(b, kk_bytes);
     V* w_base = rocke_b_mul(b, ck, c_taps);
+    if(G8 && !FWD)
+    {
+        /* The grouped dgrad (WIP) contracts the group's dY channels: slot j of
+         * input chunk h is W[kb + 8 h + j, r, KW - 1 - s, c_loc], gathered with
+         * 16-bit loads (the forward layout [K][KH][KW][cpg] keeps the dX
+         * channel innermost). */
+        V* c_cpg_w = rocke_b_const_i32(b, CPG);
+        V* kd = rocke_b_div(b, c_wave, c_cpg_w);
+        V* kb = rocke_b_mul(b, kd, c_cpg_w);
+        V* cm = rocke_b_mod(b, c_wave, c_cpg_w);
+        V* c_loc = rocke_b_add(b, cm, k);
+        V* c_kk = rocke_b_const_i32(b, kk_bytes);
+        V* kbb = rocke_b_mul(b, kb, c_kk);
+        V* c2 = rocke_b_const_i32(b, 2);
+        V* clb = rocke_b_mul(b, c_loc, c2);
+        w_base = rocke_b_add(b, kbb, clb);
+    }
     V* c_KW = rocke_b_const_i32(b, KW);
     V* is_k[ROCKE_DW_DGRAD_MFMA_CH];
     if(!G8)
@@ -1002,9 +1380,68 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
             is_k[j] = rocke_b_cmp_eq(b, k, c);
         }
     std::vector<std::vector<V*>> weights(KH, std::vector<V*>(KWP));
+    /* gweights[r][ph][h] (grouped) or, dense, gweights[r][s][h]. */
+    const int H32 = DN ? CPG / ROCKE_DW_WIN_DENSE_K : 0;
     std::vector<std::vector<std::vector<V*>>> gweights(
-        KH, std::vector<std::vector<V*>>(KWP, std::vector<V*>(H8)));
-    for(int r = 0; r < KH; ++r)
+        KH, std::vector<std::vector<V*>>(DN ? KW : KWP, std::vector<V*>(DN ? H32 : H8)));
+    if(DN)
+    {
+        /* Dense A fragments: lane (m, t) holds output channel c_wave + m
+         * against the 8 input channels 32 h + 8 t .. + 7 of its group at tap
+         * (r, s) (s = window column - output column). */
+        V* c_m = rocke_b_add(b, c_wave, col16);
+        V* kb = NULL;
+        V* c_loc2 = NULL;
+        if(!FWD)
+        {
+            V* c_cpg_w = rocke_b_const_i32(b, CPG);
+            V* kd = rocke_b_div(b, c_m, c_cpg_w);
+            kb = rocke_b_mul(b, kd, c_cpg_w);
+            V* cm = rocke_b_mod(b, c_m, c_cpg_w);
+            V* c2 = rocke_b_const_i32(b, 2);
+            c_loc2 = rocke_b_mul(b, cm, c2);
+        }
+        for(int r = 0; r < KH; ++r)
+            for(int s_ = 0; s_ < KW; ++s_)
+                for(int h = 0; h < H32; ++h)
+                {
+                    V* t8 = rocke_b_mul(b, t, c8);
+                    V* c32h = rocke_b_const_i32(b, ROCKE_DW_WIN_DENSE_K * h);
+                    V* kin = rocke_b_add(b, t8, c32h);
+                    if(FWD)
+                    {
+                        const int tap = (KH - 1 - r) * KW + s_;
+                        V* c_kk = rocke_b_const_i32(b, kk_bytes);
+                        V* mo = rocke_b_mul(b, c_m, c_kk);
+                        V* c_tap = rocke_b_const_i32(b, tap * tap_bytes);
+                        V* c2 = rocke_b_const_i32(b, 2);
+                        V* ki = rocke_b_mul(b, kin, c2);
+                        V* ti = rocke_b_add(b, c_tap, ki);
+                        V* off = rocke_b_add(b, mo, ti);
+                        V* so = rocke_b_select(b, ch_ok, off, oob_lane);
+                        gweights[r][s_][h] = rocke_dconv_buf_load_vN(b, bf16, b_rsrc, so, c0, 4);
+                        continue;
+                    }
+                    const int tap = r * KW + KW - 1 - s_;
+                    V* kk = rocke_b_add(b, kb, kin);
+                    V* c_kk = rocke_b_const_i32(b, kk_bytes);
+                    V* mo = rocke_b_mul(b, kk, c_kk);
+                    V* c_tap = rocke_b_const_i32(b, tap * tap_bytes);
+                    V* ti = rocke_b_add(b, c_tap, c_loc2);
+                    V* base = rocke_b_add(b, mo, ti);
+                    V* halves[ROCKE_DW_DGRAD_MFMA_CH];
+                    for(int i = 0; i < ROCKE_DW_DGRAD_MFMA_CH; ++i)
+                    {
+                        V* ci = rocke_b_const_i32(b, i * kk_bytes);
+                        V* a = rocke_b_add(b, base, ci);
+                        V* so = rocke_b_select(b, ch_ok, a, oob_lane);
+                        halves[i] = rocke_dconv_buf_load_half(b, bf16, b_rsrc, so, c0);
+                    }
+                    gweights[r][s_][h]
+                        = rocke_b_vec_pack(b, halves, ROCKE_DW_DGRAD_MFMA_CH, io_type);
+                }
+    }
+    for(int r = 0; r < (DN ? 0 : KH); ++r)
         for(int ph = 0; ph < KWP; ++ph)
         {
             V* comps[2 * ROCKE_DW_DGRAD_MFMA_CH];
@@ -1039,6 +1476,47 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
                 V* tb = rocke_b_mul(b, tap, c2);
                 V* a = rocke_b_add(b, w_base, tb);
                 V* off = rocke_b_select(b, ok, a, oob_lane);
+                if(G8 && !FWD)
+                {
+                    for(int h = 0; h < H8; ++h)
+                    {
+                        V* halves[ROCKE_DW_DGRAD_MFMA_CH];
+                        for(int i = 0; i < ROCKE_DW_DGRAD_MFMA_CH; ++i)
+                        {
+                            V* ci = rocke_b_const_i32(b, (8 * h + i) * kk_bytes);
+                            V* oi = rocke_b_add(b, off, ci);
+                            V* so = rocke_b_select(b, ok, oi, oob_lane);
+                            halves[i] = rocke_dconv_buf_load_half(b, bf16, b_rsrc, so, c0);
+                        }
+                        gweights[r][ph][h]
+                            = rocke_b_vec_pack(b, halves, ROCKE_DW_DGRAD_MFMA_CH, io_type);
+                    }
+                    continue;
+                }
+                if(G8 && CPG < ROCKE_DW_DGRAD_MFMA_CH)
+                {
+                    /* Block-diagonal chunk: slot i (channel c_wave + i) is in
+                     * channel k's group iff i / cpg == k / cpg; its weight is
+                     * W[k, ., ., i % cpg]. */
+                    std::vector<V*> ws(CPG);
+                    for(int i = 0; i < CPG; ++i)
+                    {
+                        V* ci = rocke_b_const_i32(b, 2 * i);
+                        V* oi = rocke_b_add(b, off, ci);
+                        ws[i] = rocke_dconv_buf_load_half(b, bf16, b_rsrc, oi, c0);
+                    }
+                    V* c_cpg_k = rocke_b_const_i32(b, CPG);
+                    V* k_grp = rocke_b_div(b, k, c_cpg_k);
+                    V* sel[ROCKE_DW_DGRAD_MFMA_CH];
+                    for(int i = 0; i < ROCKE_DW_DGRAD_MFMA_CH; ++i)
+                    {
+                        V* cg = rocke_b_const_i32(b, i / CPG);
+                        V* eq = rocke_b_cmp_eq(b, k_grp, cg);
+                        sel[i] = rocke_b_select(b, eq, ws[i % CPG], zero_half);
+                    }
+                    gweights[r][ph][0] = rocke_b_vec_pack(b, sel, ROCKE_DW_DGRAD_MFMA_CH, io_type);
+                    continue;
+                }
                 if(G8)
                 {
                     for(int h = 0; h < H8; ++h)
@@ -1061,7 +1539,8 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     if(G8)
     {
         /* The first channel of the wave's group inside the block. */
-        V* c_cpg = rocke_b_const_i32(b, CPG);
+        V* c_cpg
+            = rocke_b_const_i32(b, CPG > ROCKE_DW_DGRAD_MFMA_CH ? CPG : ROCKE_DW_DGRAD_MFMA_CH);
         V* gd = rocke_b_div(b, wave_ch, c_cpg);
         grp_ch = rocke_b_mul(b, gd, c_cpg);
     }
@@ -1073,10 +1552,51 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     V* pair2 = rocke_b_mul(b, cm, c2a);
     V* c_per_px = rocke_b_const_i32(b, PER_PX);
 
+    /* Swizzled staging (lds_swz): (chunk, element) of channel ch of pixel px,
+     * memoized per (buffer layout, px, ch) value like the Python sw_at (the
+     * element is emitted on every call). */
+    dw_swz_side_t lay[2] = {{0, 0, 0}, {0, 0, 0}};
+    int sw_in_n = 0, sw_out_n = 0;
+    std::map<std::tuple<int, V*, V*>, V*> sw_memo;
+    auto sw_at = [&](int li, V* px, V* ch, V** out) {
+        const std::tuple<int, V*, V*> key(li, px, ch);
+        auto it = sw_memo.find(key);
+        if(it == sw_memo.end())
+        {
+            const dw_swz_side_t& L = lay[li];
+            V* cw = rocke_b_const_i32(b, L.w);
+            V* fi = rocke_b_div(b, px, cw);
+            V* cw2 = rocke_b_const_i32(b, L.w);
+            V* lo = rocke_b_mod(b, px, cw2);
+            V* c = rocke_b_div(b, ch, c8);
+            if(L.rot)
+            {
+                V* cr = rocke_b_const_i32(b, L.rot);
+                V* lr = rocke_b_div(b, lo, cr);
+                V* cl = rocke_b_add(b, c, lr);
+                V* cp = rocke_b_const_i32(b, PER_PX);
+                c = rocke_b_mod(b, cl, cp);
+            }
+            V* ci = rocke_b_const_i32(b, L.img);
+            V* fm = rocke_b_mul(b, fi, ci);
+            V* cp2 = rocke_b_const_i32(b, PER_PX);
+            V* lm = rocke_b_mul(b, lo, cp2);
+            V* fl = rocke_b_add(b, fm, lm);
+            it = sw_memo.emplace(key, rocke_b_add(b, fl, c)).first;
+        }
+        out[0] = it->second;
+        out[1] = rocke_b_mod(b, ch, c8);
+    };
+
     /* dX staging [buffer, image column, channel]: lane (n, t) writes its D
      * fragment (MFMA: 4 channels of column 2 (n % SUB) + t / 2; WMMA: the
      * wave's 8 channels of column 2 (n % SUB) + t). */
-    const int o_shape[3] = {2, F * TW, CH_PAD};
+    if(SW)
+    {
+        dw_win_swz_spec_layout(spec, lay);
+        dw_win_swz_chunks(spec, lay, &sw_in_n, &sw_out_n);
+    }
+    const int o_shape[3] = {2, SW ? sw_out_n : F * TW, SW ? ROCKE_DW_DGRAD_MFMA_CH : CH_PAD};
     V* o_smem = rocke_b_smem_alloc(b, io_type, o_shape, 3, "dx_stage");
     V* c_tw2 = rocke_b_const_i32(b, TW);
     V* fo = rocke_b_mul(b, f, c_tw2);
@@ -1097,6 +1617,20 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
         V* tm4 = rocke_b_mul(b, tm, c4);
         o_ch = rocke_b_add(b, wave_ch, tm4);
     }
+    if(DN)
+    {
+        /* Lane (n, t): channels wave_ch + 4 t .. + 3 of column n % SUB. */
+        V* c_tw3 = rocke_b_const_i32(b, TW);
+        V* fo2 = rocke_b_mul(b, f, c_tw3);
+        V* cs = rocke_b_mod(b, col16, c_sub);
+        o_col = rocke_b_add(b, fo2, cs);
+        V* c4 = rocke_b_const_i32(b, 4);
+        V* t4 = rocke_b_mul(b, t, c4);
+        o_ch = rocke_b_add(b, wave_ch, t4);
+    }
+    V* o_at[2] = {o_col, o_ch};
+    if(SW)
+        sw_at(1, o_col, o_ch, o_at);
     const int n_out = F * (TW / S) * PER_PX;
     V* c_TW = rocke_b_const_i32(b, TW);
     V* c_TWS = NULL;
@@ -1161,7 +1695,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     const int n_in = F * U * PER_PX;
     const int in_passes = rocke_ceil_div(n_in, THREADS);
     const int in_px = rocke_ceil_div(in_passes * THREADS, PER_PX);
-    const int i_shape[3] = {2, in_px, CH_PAD};
+    const int i_shape[3] = {2, SW ? sw_in_n : in_px, SW ? ROCKE_DW_DGRAD_MFMA_CH : CH_PAD};
     V* i_smem = rocke_b_smem_alloc(b, io_type, i_shape, 3, "dy_stage");
     V* c_U = rocke_b_const_i32(b, U);
     std::vector<rocke_dw_win_plan_t> in_plan;
@@ -1182,13 +1716,22 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
         V* cn = rocke_b_const_i32(b, n_in);
         V* l1 = rocke_b_cmp_lt(b, idx, cn);
         V* l2 = rocke_b_cmp_lt(b, img_i, p_N);
-        V* a1 = rocke_b_land(b, l1, l2);
+        V* ok = rocke_b_land(b, l1, l2);
+        if(IS > 1)
+        {
+            /* dY_up column wo is dY column wo / 2 when even, zero when odd. */
+            V* c_IS = rocke_b_const_i32(b, IS);
+            V* wm = rocke_b_mod(b, wo, c_IS);
+            V* ev = rocke_b_cmp_eq(b, wm, c0);
+            ok = rocke_b_land(b, ok, ev);
+            wo = rocke_b_div(b, wo, c_IS);
+        }
         V* g1 = rocke_b_cmp_ge(b, wo, c0);
         V* l3 = rocke_b_cmp_lt(b, wo, p_Wo);
         V* a2 = rocke_b_land(b, g1, l3);
         V* l4 = rocke_b_cmp_lt(b, ch_i, p_G);
         V* a3 = rocke_b_land(b, a2, l4);
-        V* ok = rocke_b_land(b, a1, a3);
+        ok = rocke_b_land(b, ok, a3);
         V* m1 = rocke_b_mul(b, img_i, dy_img);
         V* m2 = rocke_b_mul(b, wo, dy_px);
         V* c2 = rocke_b_const_i32(b, 2);
@@ -1215,29 +1758,64 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
             V* pt2 = rocke_b_add(b, pair2, tc);
             b_px[ph][j] = rocke_b_add(b, f_u, pt2);
         }
-    /* The B fragment of pass ph: one 8-channel read per K chunk. */
-    auto b_frag = [&](V* buf, int ph, V* ch) -> V* {
-        V* idx0[3] = {buf, b_px[ph][0], ch};
-        V* x = rocke_b_smem_load_vN(b, i_smem, idx0, 3, io_type, 8);
-        if(J == 1)
-            return x;
-        V* idx1[3] = {buf, b_px[ph][1], ch};
-        V* hi = rocke_b_smem_load_vN(b, i_smem, idx1, 3, io_type, 8);
-        return rocke_b_vec_concat(b, x, hi);
+    /* Dense form: lane (n, t) reads window column n % SUB + s of image n / SUB. */
+    std::vector<V*> b_px_dn;
+    if(DN)
+        for(int s_ = 0; s_ < KW; ++s_)
+        {
+            V* cs = rocke_b_mod(b, col16, c_sub);
+            V* c = rocke_b_const_i32(b, s_);
+            V* sc = rocke_b_add(b, cs, c);
+            b_px_dn.push_back(rocke_b_add(b, f_u, sc));
+        }
+    /* Dense form: lane (n, t) reads channels grp_ch + 8 t + 32 h. */
+    auto dn_chan = [&](int h) -> V* {
+        V* t8 = rocke_b_mul(b, t, c8);
+        V* c = rocke_b_const_i32(b, ROCKE_DW_WIN_DENSE_K * h);
+        V* tc = rocke_b_add(b, t8, c);
+        return rocke_b_add(b, grp_ch, tc);
     };
+    std::vector<V*> dn_ch;
+    if(DN && SW)
+        for(int h = 0; h < H32; ++h)
+            dn_ch.push_back(dn_chan(h));
 
     const int n_rows = ROWS + KH - 1;
     std::vector<V*> row_ok(n_rows, NULL);
+    /* A zero row of dY_up (IS > 1): never loaded, staged or multiplied. */
+    std::vector<bool> zero_row(n_rows, false);
 
     auto load_row = [&](int y) -> std::vector<V*> {
         const int rel_ho = y + PAD - (KH - 1);
-        V* c = rocke_b_const_i32(b, rel_ho);
-        V* ho = rocke_b_add(b, h0, c);
-        V* ok = rocke_b_cmp_lt(b, ho, p_Ho);
-        if(rel_ho < 0)
+        V* ok;
+        V* ho;
+        if(IS > 1)
         {
+            /* dY_up row h0 + rel_ho (h0 even): an odd one is zero, an even
+             * one is dY row h0 / IS + rel_ho / IS. */
+            if(rel_ho % IS)
+            {
+                zero_row[y] = true;
+                return std::vector<V*>();
+            }
+            V* c_IS = rocke_b_const_i32(b, IS);
+            V* hd = rocke_b_div(b, h0, c_IS);
+            V* c = rocke_b_const_i32(b, rel_ho / IS);
+            ho = rocke_b_add(b, hd, c);
             V* ge = rocke_b_cmp_ge(b, ho, c0);
-            ok = rocke_b_land(b, ge, ok);
+            V* lt = rocke_b_cmp_lt(b, ho, p_Ho);
+            ok = rocke_b_land(b, ge, lt);
+        }
+        else
+        {
+            V* c = rocke_b_const_i32(b, rel_ho);
+            ho = rocke_b_add(b, h0, c);
+            ok = rocke_b_cmp_lt(b, ho, p_Ho);
+            if(rel_ho < 0)
+            {
+                V* ge = rocke_b_cmp_ge(b, ho, c0);
+                ok = rocke_b_land(b, ge, ok);
+            }
         }
         row_ok[y] = ok;
         V* m = rocke_b_mul(b, ho, dy_row_bytes);
@@ -1265,7 +1843,10 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     auto drain_out = [&](V* buf, V* dx_row) {
         for(const rocke_dw_win_plan_t& e : drain)
         {
-            V* idx[3] = {buf, e.px, e.ch8};
+            V* at[2] = {e.px, e.ch8};
+            if(SW)
+                sw_at(1, e.px, e.ch8, at);
+            V* idx[3] = {buf, at[0], at[1]};
             V* v = rocke_b_smem_load_vN(b, o_smem, idx, 3, io_type, 8);
             V* off = rocke_b_add(b, e.g_off, dx_row);
             rocke_dconv_buf_store_vN(b, bf16, d_rsrc, off, c0, v, 4);
@@ -1276,6 +1857,61 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     for(int y = 0; y < (PF < n_rows ? PF : n_rows); ++y)
         pending[y] = load_row(y);
 
+    /* Swizzled form: every B-read address once, ahead of the guarded rows;
+     * sw_b[(ph * hn + h) * J + j]. */
+    const int hn = G8 ? H8 : 1;
+    std::vector<std::array<V*, 2>> sw_b;
+    if(SW && !DN)
+    {
+        sw_b.resize((size_t)KWP * hn * J);
+        for(int ph = 0; ph < KWP; ++ph)
+            for(int h = 0; h < hn; ++h)
+            {
+                V* ch_h = wave_ch;
+                if(G8)
+                {
+                    V* c8h = rocke_b_const_i32(b, 8 * h);
+                    ch_h = rocke_b_add(b, grp_ch, c8h);
+                }
+                for(int j = 0; j < J; ++j)
+                {
+                    V* at[2];
+                    sw_at(0, b_px[ph][j], ch_h, at);
+                    sw_b[((size_t)ph * hn + h) * J + j] = {at[0], at[1]};
+                }
+            }
+    }
+
+    /* The B fragment of pass ph: one 8-channel read per K chunk. */
+    auto b_frag = [&](V* buf, int ph, V* ch, int h) -> V* {
+        V* x[2] = {NULL, NULL};
+        for(int j = 0; j < J; ++j)
+        {
+            V* idx[3] = {buf, b_px[ph][j], ch};
+            if(SW)
+            {
+                idx[1] = sw_b[((size_t)ph * hn + h) * J + j][0];
+                idx[2] = sw_b[((size_t)ph * hn + h) * J + j][1];
+            }
+            x[j] = rocke_b_smem_load_vN(b, i_smem, idx, 3, io_type, 8);
+        }
+        return J == 1 ? x[0] : rocke_b_vec_concat(b, x[0], x[1]);
+    };
+
+    if(SW)
+    {
+        /* Every other swizzled address ahead of the guarded rows too (the
+         * memo must not hand a value defined inside a guard to a later row). */
+        V* at[2];
+        for(const rocke_dw_win_plan_t& e : in_plan)
+            sw_at(0, e.px, e.ch8, at);
+        for(const rocke_dw_win_plan_t& e : drain)
+            sw_at(1, e.px, e.ch8, at);
+        for(int s_ = 0; s_ < (DN ? KW : 0); ++s_)
+            for(int h = 0; h < H32; ++h)
+                sw_at(0, b_px_dn[s_], dn_ch[h], at);
+    }
+
     V* c1 = rocke_b_const_i32(b, 1);
     bool have_out = false;
     V* pend_val = NULL;
@@ -1283,6 +1919,8 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     std::vector<V*> acc(KH, zero_acc);
     for(int y = 0; y < n_rows; ++y)
     {
+        /* Output rows y + r - (KH - 1) of the tile; a stride-S output keeps
+         * every S-th one. */
         std::vector<int> rs, slots;
         for(int r = 0; r < KH; ++r)
         {
@@ -1301,11 +1939,32 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
         auto stage_row = [&]() {
             for(size_t i = 0; i < in_plan.size(); ++i)
             {
-                V* idx[3] = {buf, in_plan[i].px, in_plan[i].ch8};
+                V* at[2] = {in_plan[i].px, in_plan[i].ch8};
+                if(SW)
+                    sw_at(0, in_plan[i].px, in_plan[i].ch8, at);
+                V* idx[3] = {buf, at[0], at[1]};
                 rocke_b_smem_store_vN(b, i_smem, idx, 3, raw[i], 8);
             }
         };
         auto multiply = [&](const std::vector<V*>& accs) -> std::vector<V*> {
+            std::vector<V*> out = accs;
+            if(DN)
+            {
+                for(int s_ = 0; s_ < KW; ++s_)
+                    for(int h = 0; h < H32; ++h)
+                    {
+                        V* ch_dn = SW ? dn_ch[h] : dn_chan(h);
+                        V* at[2] = {b_px_dn[s_], ch_dn};
+                        if(SW)
+                            sw_at(0, b_px_dn[s_], ch_dn, at);
+                        V* idx[3] = {buf, at[0], at[1]};
+                        V* x = rocke_b_smem_load_vN(b, i_smem, idx, 3, io_type, 8);
+                        for(size_t i = 0; i < rs.size(); ++i)
+                            out[i] = dw_toeplitz_mma(
+                                b, &atom, bf16, gweights[rs[i]][s_][h], x, out[i]);
+                    }
+                return out;
+            }
             if(G8)
             {
                 /* Input chunk h of the wave's group: its 8 channels at grp_ch + 8h. */
@@ -1313,11 +1972,14 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
                 for(int ph = 0; ph < KWP; ++ph)
                     for(int h = 0; h < H8; ++h)
                     {
-                        V* c8h = rocke_b_const_i32(b, 8 * h);
-                        V* chh = rocke_b_add(b, grp_ch, c8h);
-                        gx[ph][h] = b_frag(buf, ph, chh);
+                        V* chh = NULL;
+                        if(!SW)
+                        {
+                            V* c8h = rocke_b_const_i32(b, 8 * h);
+                            chh = rocke_b_add(b, grp_ch, c8h);
+                        }
+                        gx[ph][h] = b_frag(buf, ph, chh, h);
                     }
-                std::vector<V*> out = accs;
                 for(int ph = 0; ph < KWP; ++ph)
                     for(int h = 0; h < H8; ++h)
                         for(size_t i = 0; i < rs.size(); ++i)
@@ -1327,15 +1989,20 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
             }
             std::vector<V*> xs(KWP);
             for(int ph = 0; ph < KWP; ++ph)
-                xs[ph] = b_frag(buf, ph, wave_ch);
-            std::vector<V*> out = accs;
+                xs[ph] = b_frag(buf, ph, wave_ch, 0);
             for(int ph = 0; ph < KWP; ++ph)
                 for(size_t i = 0; i < rs.size(); ++i)
                     out[i] = dw_toeplitz_mma(b, &atom, bf16, weights[rs[i]][ph], xs[ph], out[i]);
             return out;
         };
 
-        if(halo)
+        if(zero_row[y])
+        {
+            /* A zero row of dY_up (IS > 1): no staging, no MFMAs. */
+            rs.clear();
+            slots.clear();
+        }
+        else if(halo)
         {
             rocke_if_t g = rocke_b_scf_if(b, row_ok[y]);
             rocke_b_region_enter(b, g.then_region);
@@ -1346,7 +2013,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
             stage_row();
         if(have_out)
         {
-            V* idx[3] = {buf, o_col, o_ch};
+            V* idx[3] = {buf, o_at[0], o_at[1]};
             rocke_b_smem_store_vN(b, o_smem, idx, 3, pend_val, ACC);
         }
         rocke_b_sync_lds_only(b);
@@ -1384,7 +2051,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     if(have_out)
     {
         V* buf = rocke_b_const_i32(b, n_rows % 2);
-        V* idx[3] = {buf, o_col, o_ch};
+        V* idx[3] = {buf, o_at[0], o_at[1]};
         rocke_b_smem_store_vN(b, o_smem, idx, 3, pend_val, ACC);
         rocke_b_sync_lds_only(b);
         drain_out(buf, pend_row);

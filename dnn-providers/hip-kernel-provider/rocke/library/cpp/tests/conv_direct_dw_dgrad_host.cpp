@@ -48,10 +48,13 @@
  *   - rocke_build_direct_dw_fwd_wmma called with a NULL arch on an
  *     initialised builder, which must default to gfx1250 (as the _new and
  *     lower entries do) and build the same IR as an explicit "gfx1250";
+ *   - the spatial depthwise validator's refusal of a negative block_h and
+ *     of a row tile whose grid z (N * ceil(Ho / block_h)) passes 65535;
  *   - the specs the Toeplitz form of the windowed depthwise dgrad refuses
  *     (parity configs 68..72 of conv_direct_dgrad_ext_emit): the CI goldens
  *     run the Python engine only, so the C++ reasons are checked here.
  */
+#include <ctype.h>
 #include <initializer_list>
 #include <stdint.h>
 #include <stdio.h>
@@ -645,9 +648,15 @@ static void check_grid_cap(const char* kernel,
           "%s accepted grid %s 65536",
           kernel,
           axis);
+    /* Compare case-blind: validators spell the axis "grid Z" or "grid z". */
     char needle[32];
-    snprintf(needle, sizeof(needle), "grid %s", axis);
-    CHECK(strstr(reason, needle) != NULL, "%s reason names %s: %s", kernel, needle, reason);
+    char lower[ERR_CAP];
+    size_t i = 0;
+    snprintf(needle, sizeof(needle), "grid %c", tolower((unsigned char)axis[0]));
+    for(; reason[i] != '\0' && i + 1 < sizeof(lower); ++i)
+        lower[i] = (char)tolower((unsigned char)reason[i]);
+    lower[i] = '\0';
+    CHECK(strstr(lower, needle) != NULL, "%s reason names %s: %s", kernel, needle, reason);
 }
 
 /* Grid Z of the scalar depthwise forward kernels: N (row-streaming, spatial) or
@@ -1370,6 +1379,58 @@ static void check_problem_dims(const char* kernel, Spec spec, Valid is_valid)
     }
 }
 
+/* The spatial depthwise validator refuses a negative block_h and a row tile
+ * whose grid z, N * ceil(Ho / block_h), passes 65535, with Python's reasons
+ * (test_conv_direct_grouped_backend_parity.py's TestDepthwiseSpatialRowTile). */
+static void test_spatial_row_tile_refused(void)
+{
+    rocke_direct_depthwise_spatial_spec_t base = rocke_direct_depthwise_spatial_spec_default();
+    base.problem.H = 64;
+    base.problem.W = 64;
+    base.problem.groups = 8;
+    base.problem.cpg = 1;
+    base.problem.kpg = 1;
+    base.problem.KH = 3;
+    base.problem.KW = 3;
+    base.problem.PAD = 1;
+    base.problem.stride = 1;
+    const struct
+    {
+        int N, block_h;
+        const char* reason; /* NULL: accepted */
+    } cases[] = {
+        {2, -1, "block_h must be >= 0 (got -1)"},
+        {4096, 1, "grid z 262144 > 65535 (N * row tiles)"},
+        {4096, 4, "grid z 65536 > 65535 (N * row tiles)"},
+        {65536, 0, "grid z 65536 > 65535 (N * row tiles)"},
+        {4096, 8, NULL},
+        {65535, 0, NULL},
+        {1023, 64, NULL},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_direct_depthwise_spatial_spec_t s = base;
+        s.problem.N = c.N;
+        s.block_h = c.block_h;
+        char reason[ERR_CAP];
+        reason[0] = '\0';
+        const bool ok
+            = rocke_direct_depthwise_spatial_is_valid_spec(&s, "gfx950", reason, sizeof(reason));
+        CHECK(ok == (c.reason == NULL),
+              "spatial N=%d block_h=%d: ok=%d (%s)",
+              c.N,
+              c.block_h,
+              (int)ok,
+              reason);
+        if(c.reason != NULL)
+            CHECK(strcmp(reason, c.reason) == 0,
+                  "spatial N=%d block_h=%d reason: %s",
+                  c.N,
+                  c.block_h,
+                  reason);
+    }
+}
+
 static void test_problem_dims_refused(void)
 {
     rocke_direct_dw_fwd_wmma_spec_t dw = rocke_direct_dw_fwd_wmma_spec_default();
@@ -1403,6 +1464,7 @@ int main(void)
 {
     test_problem_dims_refused();
     test_channel_totals_refused();
+    test_spatial_row_tile_refused();
     test_wgrad_dilation_reason();
     test_wgrad_tiled_geometry();
     test_total_channels_past_i32();

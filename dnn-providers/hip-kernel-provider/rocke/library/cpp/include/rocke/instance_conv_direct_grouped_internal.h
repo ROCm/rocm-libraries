@@ -107,6 +107,15 @@ void rocke_dconv_emit_params(rocke_ir_builder_t* b,
                              rocke_dconv_params_t* params,
                              const char* direction,
                              const rocke_type_t* io_type);
+/* emit_direct_params(..., d16=, d16_atomic=) (WIP): under wgrad, d16 makes D
+ * the io_type dW a kernel stores whole (writeonly, 2-byte aligned) and
+ * d16_atomic the io_type dW it adds packed pairs into (4-byte aligned). */
+void rocke_dconv_emit_params_ex(rocke_ir_builder_t* b,
+                                rocke_dconv_params_t* params,
+                                const char* direction,
+                                const rocke_type_t* io_type,
+                                bool d16,
+                                bool d16_atomic);
 
 /* A[N,H,W,total_c] with runtime extents + the two conv-spatial embeds.
  * w_upper_0 / w_upper_1 name the column pair ("q_pos"/"W_lds_pos" for the
@@ -1208,7 +1217,7 @@ rocke_kernel_def_t* rocke_dconv_dwcol_col_loop(rocke_dconv_dwcol_ctx_t* ctx);
  *    _dw_mfma_lds_bytes(...)                rocke_dw_mfma_lds_bytes
  *    DW_DGRAD_MFMA_W_FOLDS                  rocke_dw_mfma_w_fold_ok
  *    _dw_win_byte_strides(b, params, ...)   rocke_dw_win_byte_strides
- *    _dw_win_tile(b, p_Hi, rows)            rocke_dw_win_tile
+ *    _dw_win_tile(b, p_Hi, rows, bz)        rocke_dw_win_tile
  *    _buf_load_vN(b, dtype, ...)            rocke_dconv_buf_load_vN
  *    _buf_store_vN(b, dtype, ...)           rocke_dconv_buf_store_vN
  *    _trunc_f32(b, dtype, val)              rocke_dconv_trunc_f32
@@ -1247,12 +1256,14 @@ void rocke_dw_win_byte_strides(rocke_ir_builder_t* b,
                                rocke_value_t* out[6]);
 
 /* (image_tile, h0) of this block: block z is image_tile * h_tiles + h_tile
- * with h_tiles = ceil(p_Hi / rows). */
+ * with h_tiles = ceil(p_Hi / rows). bz: the block z to decode (NULL: the
+ * block's own, read here). */
 void rocke_dw_win_tile(rocke_ir_builder_t* b,
                        rocke_value_t* p_Hi,
                        int rows,
                        rocke_value_t** n_tile,
-                       rocke_value_t** h0);
+                       rocke_value_t** h0,
+                       rocke_value_t* bz = NULL);
 
 rocke_value_t* rocke_dconv_buf_load_half(rocke_ir_builder_t* b,
                                          bool bf16,

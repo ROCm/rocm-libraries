@@ -503,4 +503,4 @@ def test_scalar_depthwise_refuses_a_grid_z_past_the_cap(at_cap, over_cap, valida
     assert ok, why
     ok, why = validate(over_cap, _ARCH)
     assert not ok
-    assert "grid Z" in why and str(DIRECT_MAX_GRID_DIM) in why, why
+    assert "grid z" in why.lower() and str(DIRECT_MAX_GRID_DIM) in why, why
