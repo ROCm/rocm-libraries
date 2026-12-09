@@ -37,6 +37,25 @@ namespace rocisa
         return getGfxNameTuple(arch);
     }
 
+    // Pure per-ISA capability queries. Unlike getArchCaps()/getRegCaps() (which read the
+    // current thread's set kernel) and getIsaInfo() (which needs the ISA to have been
+    // init'd), these recompute the caps directly from the ISA version via the same
+    // initArchCaps/initRegisterCaps used at init time. No init()/setKernel()/assembler is
+    // needed, so callers (e.g. OccupancyMeasure's custom-kernel fallback) can obtain the
+    // single-source caps for an ISA the singleton was never setKernel'd for.
+    std::map<std::string, int> archCapsForIsa(const nb::tuple& arch)
+    {
+        return initArchCaps(
+            IsaVersion{nb::cast<int>(arch[0]), nb::cast<int>(arch[1]), nb::cast<int>(arch[2])});
+    }
+
+    std::map<std::string, int> regCapsForIsa(const nb::tuple& arch)
+    {
+        IsaVersion isa{nb::cast<int>(arch[0]), nb::cast<int>(arch[1]), nb::cast<int>(arch[2])};
+        auto       archCaps = initArchCaps(isa);
+        return initRegisterCaps(isa, archCaps);
+    }
+
     std::string getGlcBitName()
     {
         auto hasGLCModifier = capOrDefault(rocIsa::getInstance().getAsmCaps(), "HasGLCModifier");
@@ -70,6 +89,12 @@ void init_base(nb::module_ m)
     m.def("isaToGfx", nb::overload_cast<const IsaVersion&>(&rocisa::isaToGfx));
     m.def("getGlcBitName", &rocisa::getGlcBitName);
     m.def("getSlcBitName", &rocisa::getSlcBitName);
+    m.def("archCapsForIsa",
+          &rocisa::archCapsForIsa,
+          "Pure arch caps for an ISA tuple (no init/setKernel/assembler needed).");
+    m.def("regCapsForIsa",
+          &rocisa::regCapsForIsa,
+          "Pure register caps for an ISA tuple (no init/setKernel/assembler needed).");
 
     nb::class_<rocisa::IsaInfo>(m, "IsaInfo")
         .def(nb::init<>())
