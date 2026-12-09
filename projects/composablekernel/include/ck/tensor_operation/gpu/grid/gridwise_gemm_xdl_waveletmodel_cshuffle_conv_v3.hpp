@@ -308,30 +308,27 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
     // MergeLoadWaves = false: wave specialization, the workgroup has TileLoad + TileMath threads.
     //   The math threads are the first TileMath threads and run RunMathWavePipeline, the load
     //   threads are the last TileLoad threads and run RunLoadWavePipeline.
-    //   1. UseNamedBarrier = false: no ping-pong.
-    //   2. UseNamedBarrier = true:  ping-pong of the math waves with one barrier, if the math waves
-    //   can use it (see
-    //                               NamedBarrierPossible), otherwise as 1. The load waves never use
-    //                               a barrier.
+    //   1. UseNamedBarrier = false:
+    //        no ping-pong.
+    //   2. UseNamedBarrier = true:
+    //        ping-pong of the math waves with one barrier, if the math waves can use it (see
+    //        NamedBarrierPossible), otherwise as 1. The load waves never use a barrier.
     //
     // MergeLoadWaves = true: no wave specialization, the workgroup has TileMath threads (needs
-    // DirectLoad and
-    //   TileLoad <= TileMath): the first TileLoad threads also issue the loads of the next tile, in
-    //   the same loop as their GEMM (RunLoadAndMathWave).
-    //   3. UseNamedBarrier = false: one loop for all the waves, the load work is behind a wave
-    //   uniform branch (is_load_wave).
-    //                               No ping-pong.
-    //   4. UseNamedBarrier = true, TileLoad == TileMath: as 3., with ping-pong of all the waves
-    //   with one barrier (if
-    //                               possible).
-    //   5. UseNamedBarrier = true, TileLoad <  TileMath (UsePerGroupNamedBarrier): two loops,
-    //   selected once by the wave
-    //                               outside of the loop (no branch on the group in the loop): the
-    //                               load waves (first TileLoad threads) run RunLoadAndMathWave with
-    //                               the barrier of the load group, the other waves (compute only)
-    //                               run RunMathWavePipeline with the barrier of the compute group.
-    //                               Each group ping-pongs inside itself with its own barrier (see
-    //                               below).
+    //   DirectLoad and TileLoad <= TileMath): the first TileLoad threads also issue the loads of
+    //   the next tile, in the same loop as their GEMM (RunLoadAndMathWave).
+    //   3. UseNamedBarrier = false, TileLoad <= TileMath:
+    //        one loop for all the waves, the load work is behind a wave uniform branch
+    //        (is_load_wave, always true if TileLoad == TileMath but the compiler does not know
+    //        it). No ping-pong.
+    //   4. UseNamedBarrier = true, TileLoad == TileMath:
+    //        as 3., with ping-pong of all the waves with one barrier (if possible).
+    //   5. UseNamedBarrier = true, TileLoad < TileMath (UsePerGroupNamedBarrier):
+    //        two loops, selected once by the wave outside of the loop (no branch on the group in
+    //        the loop): the load waves (first TileLoad threads) run RunLoadAndMathWave with the
+    //        barrier of the load group, the other waves (compute only) run RunMathWavePipeline
+    //        with the barrier of the compute group. Each group ping-pongs inside itself with its
+    //        own barrier (see below).
     //
     // The ping-pong named barrier of a group of waves is enabled only if the group has an even
     // number of waves per SIMD (see NamedBarrierPossible); a group that cannot use it runs without
@@ -1402,16 +1399,15 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
         if constexpr(MergeLoadWaves)
         {
             // =====================================================================
-            // Load side setup: the transfers and the sync function of the load waves.
-            // pipeline(a_blockwise_copy, b_blockwise_copy, block_sync_func) runs what the load
-            // waves do with them.
+            // Load side setup: the transfers of the load waves.
+            // pipeline(a_blockwise_copy, b_blockwise_copy) runs what the load waves do with them
+            // (with the sync of the load waves, load_wave_sync).
             // =====================================================================
             const auto run_with_load_transfers = [&](auto&& pipeline) {
                 auto a_blockwise_copy = get_a_blockwise_copy();
                 auto b_blockwise_copy = get_b_blockwise_copy();
-                auto block_sync_func  = load_wave_sync;
 
-                pipeline(a_blockwise_copy, b_blockwise_copy, block_sync_func);
+                pipeline(a_blockwise_copy, b_blockwise_copy);
             };
 
             // MFMA objects of the math waves
@@ -1446,9 +1442,7 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
                 // once, outside the loop
                 if(TileLoadThreadGroup::IsBelong())
                 {
-                    run_with_load_transfers([&](auto& a_blockwise_copy,
-                                                auto& b_blockwise_copy,
-                                                auto& block_sync_func) {
+                    run_with_load_transfers([&](auto& a_blockwise_copy, auto& b_blockwise_copy) {
                         GridwiseGemmMerged::template RunLoadAndMathWave<HasMainKBlockLoop, TailNum>(
                             a_grid_desc_ak0_m_ak1,
                             a_block_desc_transfer,
@@ -1465,7 +1459,7 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
                             blockwise_gemm,
                             c_thread_buf,
                             num_k_block_main_loop,
-                            block_sync_func,
+                            load_wave_sync,
                             barrier.At(I0),
                             true);
                     });
@@ -1487,28 +1481,27 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
                 // waves use them) and the load work of the pipeline is behind a wave uniform branch
                 const bool is_load_wave =
                     __builtin_amdgcn_readfirstlane(TileLoadThreadGroup::IsBelong());
-                run_with_load_transfers(
-                    [&](auto& a_blockwise_copy, auto& b_blockwise_copy, auto& block_sync_func) {
-                        GridwiseGemmMerged::template RunLoadAndMathWave<HasMainKBlockLoop, TailNum>(
-                            a_grid_desc_ak0_m_ak1,
-                            a_block_desc_transfer,
-                            a_blockwise_copy,
-                            a_grid_buf,
-                            a_block_bufs,
-                            a_block_slice_copy_step,
-                            b_grid_desc_bk0_n_bk1,
-                            b_block_desc_transfer,
-                            b_blockwise_copy,
-                            b_grid_buf,
-                            b_block_bufs,
-                            b_block_slice_copy_step,
-                            blockwise_gemm,
-                            c_thread_buf,
-                            num_k_block_main_loop,
-                            block_sync_func,
-                            barrier,
-                            is_load_wave);
-                    });
+                run_with_load_transfers([&](auto& a_blockwise_copy, auto& b_blockwise_copy) {
+                    GridwiseGemmMerged::template RunLoadAndMathWave<HasMainKBlockLoop, TailNum>(
+                        a_grid_desc_ak0_m_ak1,
+                        a_block_desc_transfer,
+                        a_blockwise_copy,
+                        a_grid_buf,
+                        a_block_bufs,
+                        a_block_slice_copy_step,
+                        b_grid_desc_bk0_n_bk1,
+                        b_block_desc_transfer,
+                        b_blockwise_copy,
+                        b_grid_buf,
+                        b_block_bufs,
+                        b_block_slice_copy_step,
+                        blockwise_gemm,
+                        c_thread_buf,
+                        num_k_block_main_loop,
+                        load_wave_sync,
+                        barrier,
+                        is_load_wave);
+                });
             }
 
             Base::template RunEpilogue<CGlobalMemoryDataOperation, false, true>(
@@ -1530,7 +1523,6 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
             {
                 auto a_blockwise_copy = get_a_blockwise_copy();
                 auto b_blockwise_copy = get_b_blockwise_copy();
-                auto block_sync_func  = load_wave_sync;
 
                 GridwiseGemmLoad::template RunLoadWavePipeline<HasMainKBlockLoop, TailNum>(
                     a_grid_desc_ak0_m_ak1,
@@ -1546,7 +1538,7 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
                     b_block_bufs,
                     b_block_slice_copy_step,
                     num_k_block_main_loop,
-                    block_sync_func);
+                    load_wave_sync);
 
                 // Match epilogue LDS syncs: RunEpilogue calls block_sync_lds() twice per
                 // SFC access iteration (once before VGPR->LDS, once before LDS->global).
