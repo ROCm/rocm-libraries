@@ -169,8 +169,8 @@ class TestTuningSpace(unittest.TestCase):
             seqlen_k=4096,
         )
         # waves_per_eu (5) x kv_cache_policy ("stream" or "all") x
-        # use_kv_lds_swizzle x use_wave_page_id_load.
-        self.assertEqual(len(specs), 40)
+        # use_kv_lds_swizzle x use_wave_page_id_load x use_scalar_reduce.
+        self.assertEqual(len(specs), 80)
 
     def test_3d_space_drops_kv_lds_swizzle_at_head_size_192(self):
         """24 chunks per K/V row: the XOR swizzle would leave the row."""
@@ -211,7 +211,7 @@ class TestTuningSpace(unittest.TestCase):
                 prefix = f"attention_{arch}_u3d_splitkv_seg64_t1xb"
                 kw = dict(arch=arch, batch=batch, seqlen_q=seqlen_q, seqlen_k=4096)
                 specs = _sampled(prefix, 1000, **kw)
-                kernels = {repr(s.kernel_spec) for s in specs}
+                kernels = {(repr(s.kernel_spec), repr(s.reduce_spec)) for s in specs}
                 self.assertEqual(len(kernels), len(specs))
                 self.assertEqual(
                     {s.kernel_spec.kv_cache_policy for s in specs},

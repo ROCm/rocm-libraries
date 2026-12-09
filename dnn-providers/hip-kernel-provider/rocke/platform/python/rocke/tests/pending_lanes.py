@@ -1218,6 +1218,15 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
+        "its cases that read code objects need llvm-objdump, which the CI test step "
+        "does not put on PATH; its cases that lower through the C++ engine's Python "
+        "module (rocke_engine) skip in CI, whose build's Python has no pybind11 to "
+        "build it",
+        _LIBRARY,
+        "library/tests/test_attention_tiled_3d_scalar_reduce.py",
+    ),
+    *_waiting(
+        _BUILD_VARIANT_TOOLS,
         "its cases whose subject is the hipcc compile route need hipcc, which the CI "
         "test image does not have",
         _LIBRARY,
@@ -1399,6 +1408,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_dense_gfx950_numeric.py",
         "library/tests/test_attention_tiled_2d_gfx950_biased_numeric.py",
         "library/tests/test_attention_tiled_3d_kv_lds_swizzle.py",
+        "library/tests/test_attention_tiled_3d_scalar_reduce.py",
         "library/tests/test_attention_tiled_3d_wave_page_id_load.py",
         "library/tests/test_attention_tiled_runtime_shape_numeric.py",
         "library/tests/test_attention_unified_2d_masked_tile_numeric.py",

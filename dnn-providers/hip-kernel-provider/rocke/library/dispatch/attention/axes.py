@@ -134,6 +134,7 @@ _3D_AXES: Tuple[KnobAxis, ...] = (
     _flag("use_kv_lds_swizzle"),
     _flag("use_wave_page_id_load"),
 )
+_GFX950_3D_AXES: Tuple[KnobAxis, ...] = _3D_AXES + (_flag("use_scalar_reduce"),)
 
 # Dense-kernel spec fields the tuning space never varies. Problem fields come
 # from the request; variant fields are fixed by the registered dense candidate
@@ -407,7 +408,7 @@ _RDNA_WMMA_DECODE_AXES: Tuple[KnobAxis, ...] = (
 _AXES: Mapping[Tuple[str, str], Tuple[KnobAxis, ...]] = {
     ("gfx950", "2d"): _GFX950_2D_AXES,
     ("gfx942", "2d"): _GFX942_2D_AXES,
-    ("gfx950", "3d"): _3D_AXES,
+    ("gfx950", "3d"): _GFX950_3D_AXES,
     ("gfx942", "3d"): _3D_AXES,
     ("gfx950", "dense"): _GFX950_DENSE_AXES,
     ("gfx942", "dense"): _GFX942_DENSE_AXES,
