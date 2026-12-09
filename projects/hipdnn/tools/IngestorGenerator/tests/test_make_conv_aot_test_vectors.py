@@ -126,3 +126,28 @@ def test_the_tool_rejects_conflicting_options(tmp_path, args):
     result = _run("--instances", *map(str, _INSTANCES), *args, cwd=tmp_path)
     assert result.returncode == 2, result.stderr
     assert not any(tmp_path.iterdir()), "a rejected invocation wrote output"
+
+
+_SHAPE_ARGS = (
+    "-n 2 -c 64 -H 28 -W 28 -k 128 -y 3 -x 3 -p 1 -q 1 -u 1 -v 1 -l 1 -j 1 -g 1"
+)
+
+
+def test_parse_shapes_reads_fp16_and_bf16_lines(tmp_path):
+    shapes = tmp_path / "shapes.txt"
+    shapes.write_text(f"# comment\nconvfp16 {_SHAPE_ARGS}\nconvbfp16 {_SHAPE_ARGS}\n")
+    problems = vectors._parse_shapes(shapes)
+    assert [p["dtype"] for p in problems] == ["fp16", "bf16"]
+    assert problems[0] == dict(
+        N=2, C=64, K=128, H=28, W=28, Y=3, X=3, G=1, sh=1, sw=1, ph=1, pw=1, dh=1, dw=1,
+        dtype="fp16",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("prefix", ["conv", "convint8", "convfp32"])
+def test_parse_shapes_rejects_a_dtype_it_cannot_record(tmp_path, prefix):
+    # The header records only fp16 or bf16; any other conv line must not land as fp16.
+    shapes = tmp_path / "shapes.txt"
+    shapes.write_text(f"convfp16 {_SHAPE_ARGS}\n{prefix} {_SHAPE_ARGS}\n")
+    with pytest.raises(ValueError, match="unrecognised dtype prefix"):
+        vectors._parse_shapes(shapes)
