@@ -4,10 +4,3 @@
 # Standalone pointwise uses the harness's standard datatype tolerances.
 [meta]
 version = 1
-
-[[defect_skips]]
-ticket = "greenfield-spike-findings.md#F1"
-op = "pointwise"
-cause = "reference"
-reason = "the GPU allClose validator has no BOOLEAN type, so a cmp_gt output cannot be graded on the device"
-when = { dtype_out = "boolean" }

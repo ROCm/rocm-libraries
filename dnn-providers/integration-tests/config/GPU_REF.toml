@@ -6,33 +6,38 @@
 [meta]
 version = 1
 
-[[defect_skips]]
+[[tolerance_overrides]]
 ticket = "greenfield-spike-findings.md#F3"
 op = "sdpa_bwd"
-cause = "reference"
-reason = "the GPU and CPU references differ by up to 1.2e-4 on long fp32 SDPA backward reductions; the fp32 tolerance is 1e-5"
+reason = "the GPU and CPU references differ by up to 1.2e-4 on long fp32 SDPA backward reductions; the fp32 tolerance is 1e-5, so these cases use atol 2e-4 (measured on a thin basis: the quick and standard tiers only)"
 when = { dtype_io = "fp32", size_class = ["medium", "large"] }
+tensors = ["sdpa_bwd::dQ", "sdpa_bwd::dK", "sdpa_bwd::dV"]
+atol = 2e-4
+rtol = 1e-5
 
-# Findings entry F3 in greenfield-spike-findings.md: the small head-dim-256 case.
-[[defect_skips]]
+[[tolerance_overrides]]
 ticket = "greenfield-spike-findings.md#F3"
 op = "sdpa_bwd"
-cause = "reference"
-reason = "the GPU and CPU references differ by 1.04e-5 on a small unscaled fp32 SDPA backward with head dim 256; the fp32 tolerance is 1e-5"
+reason = "an fp32 dBias is an fp32 output like dQ, dK and dV, so it gets the atol of the entry above; that value was measured on dQ, dK and dV and not on a dBias output; a 16-bit dBias keeps its default tolerance"
+when = { dtype_io = "fp32", bias_dtype = "fp32", size_class = ["medium", "large"] }
+tensors = ["sdpa_bwd::dBias"]
+atol = 2e-4
+rtol = 1e-5
+
+[[tolerance_overrides]]
+ticket = "greenfield-spike-findings.md#F3"
+op = "sdpa_bwd"
+reason = "the GPU and CPU references differ by 1.04e-5 on a small unscaled fp32 SDPA backward with head dim 256; the fp32 tolerance is 1e-5, so these cases use atol 4e-5 (measured on a thin basis: the quick and standard tiers only)"
 when = { dtype_io = "fp32", head_dim_qk = "d256", size_class = "small", scale_source = "unset" }
+tensors = ["sdpa_bwd::dQ", "sdpa_bwd::dK", "sdpa_bwd::dV"]
+atol = 4e-5
+rtol = 1e-5
 
-# Findings entry F1 in greenfield-spike-findings.md.
-[[defect_skips]]
-ticket = "greenfield-spike-findings.md#F1"
-op = "pointwise"
-cause = "reference"
-reason = "the GPU allClose validator has no BOOLEAN type, so a cmp_gt output cannot be graded on the device"
-when = { mode = "cmp_gt" }
-
-# Findings entry F1 in greenfield-spike-findings.md: FP8 outputs.
-[[defect_skips]]
-ticket = "greenfield-spike-findings.md#F1"
-op = "sdpa_fwd"
-cause = "reference"
-reason = "the GPU allClose validator has no FP8 type, so a padded FP8 SDPA output cannot be graded on the device"
-when = { dtype_o = ["fp8_e4m3", "fp8_e4m3_fnuz", "fp8_e5m2", "fp8_e5m2_fnuz"], batch_packing = "padded" }
+[[tolerance_overrides]]
+ticket = "greenfield-spike-findings.md#F3"
+op = "sdpa_bwd"
+reason = "an fp32 dBias is an fp32 output like dQ, dK and dV, so it gets the atol of the entry above; that value was measured on dQ, dK and dV and not on a dBias output; a 16-bit dBias keeps its default tolerance"
+when = { dtype_io = "fp32", bias_dtype = "fp32", head_dim_qk = "d256", size_class = "small", scale_source = "unset" }
+tensors = ["sdpa_bwd::dBias"]
+atol = 4e-5
+rtol = 1e-5

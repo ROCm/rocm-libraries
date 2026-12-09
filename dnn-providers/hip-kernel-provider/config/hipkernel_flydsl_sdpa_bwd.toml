@@ -8,7 +8,7 @@ version = 1
 
 # -- Tolerance Overrides --
 # Each entry requires:
-#   filters: array of glob patterns matched against the full GTest name
+#   filters: array of glob patterns matched against the full GTest name (required unless 'when' is present)
 #   atol: absolute tolerance
 #   rtol: relative tolerance
 #
@@ -136,29 +136,29 @@ filters = ["full_SdpaBackward_Default.x06_b1h1k1v1_64x65536_d128_fp16_none_dom12
 reason = "gfx90a MFMA flushes fp16 subnormal operands: P is about 1.5e-5 (below 2^-14) for this shape, so dV is 0"
 
 # -- Model runner --
-# Findings entry F2 in greenfield-spike-findings.md. ASM_SDPA_ENGINE.toml holds the same skip.
-[[defect_skips]]
+[[tolerance_overrides]]
 ticket = "greenfield-spike-findings.md#F2"
 op = "sdpa_bwd"
-cause = "reference"
-reason = "an unscaled bf16 SDPA backward needs the test plan's class U tolerance; the runner grades with the default SDPA tolerance"
+reason = "an unscaled bf16 SDPA backward needs this engine's class U tolerance; the runner's default SDPA tolerance is too tight. Measured on the split engine; not measured on gfx942 for the merged engine (it is gfx950-only)"
 when = { dtype_io = "bf16", scale_source = "unset" }
+atol = 4e-2
+rtol = 1.6e-2
 
-# Findings entry F2 in greenfield-spike-findings.md: head dim 256 with a positive scale other than 1/sqrt(d).
-[[defect_skips]]
+[[tolerance_overrides]]
 ticket = "greenfield-spike-findings.md#F2"
 op = "sdpa_bwd"
-cause = "reference"
-reason = "a bf16 SDPA backward with head dim 256 and a positive scale other than 1/sqrt(d) is class U as well; the runner grades with the default SDPA tolerance"
+reason = "a bf16 SDPA backward with head dim 256 and a positive scale other than 1/sqrt(d) is class U as well; the runner's default SDPA tolerance is too tight. Measured on the split engine; not measured on gfx942 for the merged engine (it is gfx950-only)"
 when = { dtype_io = "bf16", head_dim_qk = "d256", scale_value = "other_positive" }
+atol = 4e-2
+rtol = 1.6e-2
 
-# Findings entry F15 in greenfield-spike-findings.md.
-[[defect_skips]]
+[[tolerance_overrides]]
 ticket = "greenfield-spike-findings.md#F15"
 op = "sdpa_bwd"
-cause = "reference"
-reason = "an unscaled fp32 SDPA backward differs from the reference by up to 1.9e-5, above the fp32 tolerance of 1e-5; the two references differ by 1.04e-5 on one of these cases"
+reason = "an unscaled fp32 SDPA backward differs from the reference by up to 1.9e-5, above the fp32 tolerance of 1e-5, so these cases use atol 5e-5 (measured on a thin basis: the quick and standard tiers only). Measured on the split engine; not measured on gfx942 for the merged engine (it is gfx950-only)"
 when = { dtype_io = "fp32", scale_source = "unset" }
+atol = 5e-5
+rtol = 1e-5
 
 [[defect_skips]]
 ticket = "greenfield-spike-findings.md#F19"

@@ -18,7 +18,7 @@ version = 1
 # -- Tolerance Overrides --
 # Override default tolerances for specific tests or groups of tests.
 # Each entry requires:
-#   filters: array of glob patterns matched against the full GTest name
+#   filters: array of glob patterns matched against the full GTest name (required unless 'when' is present)
 #   atol: absolute tolerance
 #   rtol: relative tolerance
 #
@@ -140,12 +140,13 @@ filters = [
 reason = "ALMIOPEN-3132: no reference accepts a Q, K or V descale on non-fp8 inputs, so the result cannot be checked"
 
 # -- Model runner --
-[[defect_skips]]
+[[tolerance_overrides]]
 ticket = "greenfield-spike-findings.md#F2"
 op = "sdpa_bwd"
-cause = "reference"
-reason = "an unscaled bf16 SDPA backward needs the test plan's class U tolerance; the runner grades with the default SDPA tolerance"
+reason = "an unscaled bf16 SDPA backward needs the test plan's class U tolerance; the runner's default SDPA tolerance is too tight"
 when = { dtype_io = "bf16", scale_source = "unset" }
+atol = 2.5e-2
+rtol = 1.6e-2
 
 [[defect_skips]]
 ticket = "greenfield-spike-findings.md#F11"
@@ -162,13 +163,6 @@ cause = "engine"
 reason = "with 17 key rows and 1500 or more query rows, bf16 dK and dV differ from the reference by 1 to 2 bf16 steps near 2, above the default SDPA tolerance"
 archs = ["gfx942", "gfx950"]
 when = { dtype_io = "bf16", seq_q_vs_seq_kv = "kv_short" }
-
-[[defect_skips]]
-ticket = "greenfield-spike-findings.md#F17"
-op = "sdpa_bwd"
-cause = "reference"
-reason = "the device input fill fails on a tensor of more than 2^31 elements, and the next filled case then fails too; these settings hold such K and V tensors"
-when = { seq_q = "one", seq_q_vs_seq_kv = "shorter", batch_size = ["b64", "b128", "b256", "b512"] }
 
 [[defect_skips]]
 ticket = "greenfield-spike-findings.md#F18"
