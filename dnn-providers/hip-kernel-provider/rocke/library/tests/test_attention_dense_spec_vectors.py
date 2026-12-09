@@ -1463,6 +1463,369 @@ def test_gfx950_vectors_cover_host_boundaries():
     assert names[None] != names["d_major"]
 
 
+GFX942_VECTORS = VECTORS.with_name("attention_dense_gfx942_spec_vectors.json")
+_GFX942_SEED = 2710
+_GFX942_COUNT = 192
+
+
+def _gfx942_cases():
+    cases = [dict(c) for c in _CASES if all(v is not None for v in c.values())]
+    cases += [
+        {},
+        dict(arch="gfx950"),
+        dict(arch="gfx950", lds_num_buffers=3),
+        dict(causal_bottom_right=True, sliding_window=128),
+        dict(dtype="fp8e4m3"),
+        dict(head_size=256),
+        dict(varlen=True),
+        dict(ragged=True, seqlen_q=500),
+        dict(ragged=True, seqlen_kv=500),
+        dict(ragged=True),
+        dict(use_additive_bias=True, kv_segments=2),
+        dict(
+            use_additive_bias=True,
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            sliding_window=128,
+        ),
+        dict(use_additive_bias=True, persistent=True, lds_num_buffers=2),
+        dict(use_additive_bias=True, persistent=True, v_reg_prefetch=True),
+        dict(use_additive_bias=False, use_bias_x4=True),
+        dict(use_additive_bias=False, use_bias_x4=False),
+        dict(use_additive_bias=True),
+        dict(use_additive_bias=True, use_bias_x4=False),
+        dict(use_additive_bias=True, use_bias_x4=True),
+        dict(use_additive_bias=True, persistent=True, num_persistent=304),
+        dict(use_additive_bias=True, head_size=64, dtype="fp16", causal=False),
+        dict(block_m=0),
+        dict(block_m=48),
+        dict(block_m=544),
+        dict(seqlen_q=384, block_m=256),
+        dict(lds_row_pad=-4),
+        dict(lds_row_pad=2),
+        dict(lds_row_pad=0),
+        dict(lds_row_pad=16),
+        dict(v_row_pad=-4),
+        dict(v_row_pad=2),
+        dict(v_row_pad=8, use_v_swizzle=False),
+        dict(v_row_pad=8, use_v_swizzle=True),
+        dict(v_row_pad=0, block_n=32, use_v_swizzle=True),
+        dict(v_row_pad=32, block_n=32),
+        dict(waves_per_eu=0),
+        dict(waves_per_eu=-1),
+        dict(waves_per_eu=4),
+        dict(head_size=64, use_cfvst=True),
+        dict(
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            sliding_window=128,
+            use_cfvst=True,
+        ),
+        dict(use_cfvst=False),
+        dict(use_cfvst=False, use_v_swizzle=True),
+        dict(head_size=64, use_v_swizzle=True),
+        dict(use_v_swizzle=False),
+        dict(use_exp2_fast=True),
+        dict(use_exp2_fast=False, persistent=True),
+        dict(lds_num_buffers=0),
+        dict(lds_num_buffers=3),
+        dict(lds_num_buffers=2),
+        dict(v_reg_prefetch=True),
+        dict(lds_num_buffers=2, persistent=True, dtype="fp16"),
+        dict(lds_num_buffers=2, persistent=True, head_size=64),
+        dict(lds_num_buffers=2, persistent=True, causal=False),
+        dict(lds_num_buffers=2, persistent=True, causal_bottom_right=True),
+        dict(lds_num_buffers=2, persistent=True, sliding_window=128),
+        dict(lds_num_buffers=2, persistent=True, use_sinks=True),
+        dict(lds_num_buffers=2, persistent=True, use_cfvst=False),
+        dict(lds_num_buffers=2, persistent=True, block_n=32),
+        dict(lds_num_buffers=2, persistent=True, num_persistent=304),
+        dict(v_reg_prefetch=True, persistent=True, num_persistent=304),
+        dict(
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            persistent=True,
+            num_persistent=304,
+            causal_diag_split=True,
+            emit_lse=True,
+        ),
+        dict(iglp_mode=-1),
+        dict(iglp_mode=2),
+        dict(iglp_mode=1),
+        dict(iglp=True),
+        dict(iglp=True, iglp_mode=1),
+        dict(pv_loop_order="it's"),
+        dict(pv_loop_order='x"y'),
+        dict(pv_loop_order="x" * 700),
+        dict(pv_loop_order="k_major"),
+        dict(o_store_width=0),
+        dict(o_store_width=8),
+        dict(dtype="fp16", o_store_width=2),
+        dict(dtype="bf16", o_store_width=1),
+        dict(dtype="bf16", o_store_width=2),
+        dict(pv_priority=-1),
+        dict(pv_priority=4),
+        dict(pv_priority=2),
+        dict(pv_sched_fence_mask=-1),
+        dict(pv_sched_fence_mask=0x800),
+        dict(pv_sched_fence_mask=0x7FF),
+        dict(pv_sched_fence_mask=0x10, iglp=True),
+        dict(window_wave_skip=True),
+        dict(window_wave_skip=True, causal=False, sliding_window=128),
+        dict(window_wave_skip=True, sliding_window=128),
+        dict(causal_diag_split=True, causal=False),
+        dict(causal_diag_split=True, sliding_window=128),
+        dict(causal_diag_split=True),
+        dict(causal_diag_split=True, causal_bottom_right=True),
+        *[dict(kv_segments=s) for s in (0, 1, 3, 64, 65)],
+        *[
+            dict(kv_segments=3, **{k: v})
+            for k, v in (
+                ("persistent", True),
+                ("sliding_window", 128),
+                ("use_sinks", True),
+                ("emit_lse", True),
+                ("use_additive_bias", True),
+            )
+        ],
+        # Divisibility & CFVST block count & LDS capacity gates.
+        dict(block_m=256, block_n=32, head_size=64),
+        dict(block_m=512, block_n=32, head_size=128),
+        dict(block_m=128, block_n=32, head_size=128),
+        dict(block_n=256, head_size=128),
+        dict(block_n=128, head_size=128, lds_row_pad=64),
+        dict(block_n=128, head_size=64, lds_k_group_pad=0),
+        dict(block_n=128, head_size=64, lds_k_group_pad=8),
+        dict(
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            sliding_window=128,
+            dtype="fp16",
+        ),
+        dict(
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            sliding_window=0,
+            dtype="bf16",
+            head_size=64,
+            block_m=64,
+        ),
+        dict(use_sinks=True, emit_lse=True, sliding_window=128),
+        dict(use_sinks=True, emit_lse=True, persistent=True, num_persistent=304),
+        dict(persistent=True, persist_decode="gqa_pair"),
+        dict(persistent=True, persist_decode="gqa_pair_2phase"),
+        dict(persistent=True, persist_decode="hq_minor_swz", num_persistent=304),
+        dict(persistent=True, persist_decode="hkv_major", num_persistent=304),
+        dict(persistent=True, persist_decode="bt_hkv_minor", num_persistent=304),
+        dict(persistent=True, persist_decode="qb_major", num_persistent=304),
+        dict(nonpersist_decode="qb_minor"),
+        dict(nonpersist_decode="bt_hkv_minor"),
+        dict(nonpersist_decode="hq_minor_swz"),
+        dict(block_m=64, block_n=64, head_size=64),
+        # Constructor/support pass; the decode's gqa*Hq bound reaches 2**30.
+        *[
+            dict(
+                persistent=True,
+                persist_decode="bt_hkv_minor",
+                seqlen_q=256,
+                num_query_heads=h,
+                num_kv_heads=1,
+                head_size=64,
+                seqlen_kv=64,
+            )
+            for h in (32767, 32768)
+        ],
+    ]
+    rng = random.Random(_GFX942_SEED)
+    for _ in range(_GFX942_COUNT):
+        use_bias = rng.choice((False, False, True))
+        cases.append(
+            dict(
+                batch=rng.choice((1, 2, 16, 128)),
+                seqlen_q=rng.choice((256, 512, 1024, 2048)),
+                seqlen_kv=rng.choice((256, 512, 1024, 2048)),
+                num_query_heads=rng.choice((8, 16, 32)),
+                num_kv_heads=rng.choice((2, 4, 8)),
+                head_size=rng.choice((64, 128)),
+                dtype=rng.choice(("bf16", "fp16")),
+                causal=rng.choice((False, True)),
+                causal_bottom_right=rng.choice((False, False, True)),
+                sliding_window=rng.choice((0, 0, 128, 256)),
+                block_m=rng.choice((64, 128, 256)),
+                block_n=rng.choice((32, 64, 128)),
+                waves_per_eu=rng.choice((2, 4)),
+                lds_k_group_pad=rng.choice((0, 8)),
+                lds_row_pad=rng.choice((0, 4, 8, 16)),
+                v_row_pad=rng.choice((None, 0, 8, 32)),
+                use_cfvst=rng.choice((None, False, True)),
+                use_v_swizzle=rng.choice((None, False, True)),
+                use_exp2_fast=rng.choice((None, False, True)),
+                persistent=rng.choice((False, True)),
+                num_persistent=rng.choice((152, 304)),
+                persist_decode=rng.choice(
+                    ("auto", "qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz")
+                ),
+                nonpersist_decode=rng.choice(
+                    ("auto", "qb_minor", "bt_hkv_minor", "hq_minor_swz")
+                ),
+                interleave=rng.choice((False, True)),
+                use_sinks=rng.choice((False, False, True)),
+                emit_lse=rng.choice((False, True)),
+                kv_segments=rng.choice((1, 1, 2, 4)),
+                lds_num_buffers=rng.choice((1, 1, 2)),
+                v_reg_prefetch=rng.choice((False, False, True)),
+                iglp=rng.choice((False, False, True)),
+                iglp_mode=rng.choice((0, 0, 1)),
+                pv_loop_order=rng.choice(("d_major", "k_major")),
+                o_store_width=rng.choice((1, 2, 4)),
+                pv_priority=rng.choice((0, 1, 2, 3)),
+                pv_sched_fence_mask=rng.choice((None, 0, 0x10, 0x7FF)),
+                causal_diag_split=rng.choice((False, True)),
+                window_wave_skip=rng.choice((False, True)),
+                use_additive_bias=use_bias,
+                use_bias_x4=rng.choice((None, False, True)) if use_bias else None,
+            )
+        )
+    return cases
+
+
+def _gfx942_spec(overrides):
+    spec = object.__new__(Gfx942AttentionDenseSpec)
+    for f in fields(Gfx942AttentionDenseSpec):
+        value = overrides.get(f.name, _BASE.get(f.name, f.default))
+        object.__setattr__(spec, f.name, value)
+    return spec
+
+
+def _gfx942_expect(spec, arch="gfx942"):
+    from kernels.gfx942 import attention_dense as gfx
+
+    try:
+        spec.__post_init__()
+        valid, reason = True, ""
+    except ValueError as e:
+        valid, reason = False, str(e)
+    except ZeroDivisionError:
+        valid, reason = False, None
+    ok, why = gfx.supports_attention_dense(spec, arch=arch)
+    if reason is None and arch == "gfx942":
+        why = None
+    result = dict(
+        valid=valid,
+        reason=reason,
+        supports=ok,
+        supports_reason=why,
+    )
+    if not ok:
+        return result
+    result.update(
+        resolved_use_cfvst=spec.resolved_use_cfvst(),
+        resolved_v_row_pad=spec.resolved_v_row_pad(),
+        resolved_use_v_swizzle=spec.resolved_use_v_swizzle(),
+        resolved_use_exp2_fast=spec.resolved_use_exp2_fast(),
+        resolved_use_bias_x4=spec.resolved_use_bias_x4(),
+        resolved_waves_per_eu=spec.resolved_waves_per_eu(),
+        resolved_persist_decode=spec.resolved_persist_decode,
+        resolved_nonpersist_decode=spec.resolved_nonpersist_decode,
+        runtime_shape=spec.runtime_shape,
+        reads_strides=gfx.body_serves_strides(spec),
+        bf16_cfvst_supported=gfx.bf16_cfvst_supported(spec),
+        lds_row_stride=gfx._lds_row_stride(spec),
+        k_group_pad_active=gfx._k_group_pad_active(spec),
+        k_group_stride=gfx._k_group_stride(spec),
+        runtime_param_fields=list(spec.runtime_param_fields),
+        runtime_kernarg_fields=list(spec.runtime_kernarg_fields),
+        kernel_name=spec.kernel_name(),
+        name_parts=_name_parts(spec),
+        lds_bytes=gfx._lds_bytes(spec),
+        grid=list(gfx.attention_dense_grid(spec)),
+        block=list(gfx.attention_dense_block(spec)),
+        signature=gfx.attention_dense_signature(spec),
+    )
+    try:
+        result["runtime_args"] = list(
+            map(list, gfx.attention_dense_runtime_args(spec).items())
+        )
+        result["runtime_args_reason"] = ""
+    except ValueError as e:
+        result["runtime_args"] = None
+        result["runtime_args_reason"] = str(e)
+    return result
+
+
+def _gfx942_build():
+    from kernels.gfx942 import attention_dense as gfx
+
+    cases = []
+    signatures = []
+    for raw in _gfx942_cases():
+        overrides = dict(raw)
+        arch = overrides.pop("arch", "gfx942")
+        expect = _gfx942_expect(_gfx942_spec(overrides), arch)
+        if "signature" in expect:
+            signature = expect.pop("signature")
+            if signature not in signatures:
+                signatures.append(signature)
+            expect["signature_id"] = signatures.index(signature)
+        cases.append(dict(spec=overrides, arch=arch, expect=expect))
+    return {
+        "_comment": "Generated with --regenerate; concrete gfx942 declared-type C contract. "
+        "int32/bool/optional-string only, no Python numeric-kind coercion.",
+        "fields": [f.name for f in fields(Gfx942AttentionDenseSpec)],
+        "defaults": {
+            f.name: f.default
+            for f in fields(Gfx942AttentionDenseSpec)
+            if f.default is not MISSING
+        },
+        "tuned_waves_per_eu": {
+            f"{d}_{dt}": gfx._tuned_waves_per_eu(d, dt)
+            for d in (64, 128)
+            for dt in ("bf16", "fp16")
+        },
+        "v_swizzle_width": {
+            str(bn): gfx._v_swizzle_width(bn) for bn in (1, 16, 32, 48, 64, 96, 128, 256)
+        },
+        "generated": {"seed": _GFX942_SEED, "count": _GFX942_COUNT},
+        "base": _BASE,
+        "signatures": signatures,
+        "cases": cases,
+    }
+
+
+def test_gfx942_contract_matches_current_python():
+    recorded = json.loads(GFX942_VECTORS.read_text(encoding="utf-8"))
+    current = stamp_fingerprint(_gfx942_build())
+    assert recorded == current, (
+        f"gfx942 native contract drift: review, then run `{rerecord_command(GOLDEN_NAME)}` "
+        "from the rocke directory and rerun rocke_attention_dense_gfx942_spec"
+    )
+
+
+def test_gfx942_vectors_cover_host_boundaries():
+    """Keep important gfx942 consumer paths represented, not just the table's size."""
+    data = json.loads(GFX942_VECTORS.read_text(encoding="utf-8"))
+    cases = [
+        dict(c, spec={**data["defaults"], **data["base"], **c["spec"]})
+        for c in data["cases"]
+    ]
+    supported = [c for c in cases if c["expect"]["supports"]]
+    assert any("LDS capacity" in (c["expect"]["supports_reason"] or "") for c in cases)
+    assert {c["spec"]["kv_segments"] for c in supported} >= {1, 3, 64}
+    assert {c["spec"]["dtype"] for c in supported} == {"bf16", "fp16"}
+    assert {c["spec"]["head_size"] for c in supported} == {64, 128}
+    assert {c["spec"]["block_m"] for c in supported} >= {64, 128, 256}
+    assert any(c["spec"]["paged"] and c["spec"]["sliding_window"] for c in supported)
+    assert any(c["spec"]["use_sinks"] and c["spec"]["emit_lse"] for c in supported)
+    assert any(c["spec"]["lds_num_buffers"] == 2 and c["spec"]["v_reg_prefetch"] for c in supported)
+    assert any(c["spec"]["use_additive_bias"] and c["expect"]["resolved_use_bias_x4"] for c in supported)
+    assert any(c["spec"]["use_additive_bias"] and not c["expect"]["resolved_use_bias_x4"] for c in supported)
+    assert any(c["expect"]["runtime_args"] is None for c in supported)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--regenerate"]:
         VECTORS.write_text(_dump(stamp_fingerprint(_build())), encoding="utf-8")
@@ -1476,6 +1839,16 @@ if __name__ == "__main__":
             f"wrote {GFX950_VECTORS}: {len(gfx950_data['cases'])} cases, "
             f"{len(supported)} supported, "
             f"{sum(c['expect']['runtime_args'] is None for c in supported)} runtime-args rejects"
+        )
+        gfx942_data = _gfx942_build()
+        GFX942_VECTORS.write_text(
+            _dump(stamp_fingerprint(gfx942_data)), encoding="utf-8"
+        )
+        supported942 = [c for c in gfx942_data["cases"] if c["expect"]["supports"]]
+        print(
+            f"wrote {GFX942_VECTORS}: {len(gfx942_data['cases'])} cases, "
+            f"{len(supported942)} supported, "
+            f"{sum(c['expect']['runtime_args'] is None for c in supported942)} runtime-args rejects"
         )
     else:
         sys.exit("usage: test_attention_dense_spec_vectors.py --regenerate")

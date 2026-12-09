@@ -1264,4 +1264,9 @@ rocke_status_t block(const rocke_attention_dense_spec_t* base, int out[3])
     out[2] = 1;
     return ROCKE_OK;
 }
+
+std::string partial_tile_reason(const rocke_attention_dense_spec_t* base)
+{
+    return ::partial_tile_reason(base);
+}
 } // namespace rocke_dense_detail
