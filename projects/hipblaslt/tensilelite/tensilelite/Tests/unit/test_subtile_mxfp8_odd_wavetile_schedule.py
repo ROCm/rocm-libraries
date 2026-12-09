@@ -28,6 +28,17 @@ import pytest
 
 from subtile_mxfp8_odd_test_helpers import emit as _emit, solve as _solve
 
+
+@pytest.fixture(autouse=True)
+def _gfx950_rocisa(gfx950_iim):
+    """Point rocisa at gfx950 for every test of this file.  The tests that
+    build instructions by hand compare mnemonics (v_mfma_scale..., not
+    v_wmma_scale...), and the spelling follows rocisa's active kernel, which
+    an earlier test of the same worker may have left on another ISA.
+    conftest restores it after the test."""
+    import rocisa
+    rocisa.rocIsa.getInstance().setKernel((9, 5, 0), 64)
+
 pytestmark = pytest.mark.unit
 
 
