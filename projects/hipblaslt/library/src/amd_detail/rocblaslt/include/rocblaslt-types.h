@@ -704,13 +704,15 @@ struct RocblasltContractionProblem
     // sm_count_target came from the adaptive estimator rather than the user.
     bool adaptive_sm_count = false;
 
-    // The five below are set post-construction, not through the constructor.
-    // fused_epilogue, fused_prologue and fused_a2a_peer_flag are non-owning.
+    // The six below are set post-construction, not through the constructor.
+    // fused_epilogue, fused_prologue, fused_a2a_peer_flag and fused_a2a_direct are
+    // non-owning.
     const struct hipblasLtExperimentalFusionDescriptor* fused_epilogue      = nullptr;
     const struct hipblasLtExperimentalFusionDescriptor* fused_prologue      = nullptr;
     uint32_t                                            fused_a2a_world     = 0;
     uint32_t                                            fused_a2a_rank      = 0;
     void* const*                                        fused_a2a_peer_flag = nullptr;
+    const bool*                                         fused_a2a_direct    = nullptr;
 
     // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
     static hipDataType defaultBiasType(hipDataType            a_type,
