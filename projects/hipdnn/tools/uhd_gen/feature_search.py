@@ -24,8 +24,8 @@ otherwise the search returns the baseline. Standard errors are
 over graphs, the losses of a graph's problems averaged first. Every LightGBM fit stops early:
 it holds out a seeded share of its own graphs, whole, as `fit_mlp` does, stops once its RMSE
 there has not fallen for `early_stopping_rounds` rounds, and predicts with its best round; a
-patience below 1 keeps every round, as `train` does. The result is a canonical
-features-signature array, usable as `uhd_gen generate --feature-signature`.
+patience below 1 keeps every round and holds no graph out, as `train` does. The result is a
+canonical features-signature array, usable as `uhd_gen generate --feature-signature`.
 """
 from __future__ import annotations
 
@@ -596,6 +596,17 @@ def _folds(group_ids: np.ndarray, seed: int, folds: int) -> np.ndarray:
     return fold_of_problem[np.searchsorted(problems, group_ids)]
 
 
+def _rounds_summary(rounds: list[int]) -> dict:
+    """The report's summary of the LightGBM fits' best rounds: how many fits, and the least,
+    median and most round."""
+    return {
+        "fits": len(rounds),
+        "min": min(rounds, default=None),
+        "median": float(np.median(rounds)) if rounds else None,
+        "max": max(rounds, default=None),
+    }
+
+
 class _Trainer:
     """Fits the model a recipe is scored with on the log of the target and predicts it:
     LightGBM with `train`'s parameters (`tree_data`), or the MLP ensemble `train` fits
@@ -852,7 +863,7 @@ def search_features(
     `seed` deals the folds and seeds every fit. `adapter` is the model the recipe will train,
     and the gate fits it; LightGBM ranks and cross-validates the candidates whatever the
     adapter, each fit at most `boost_rounds` rounds and stopped after `early_stopping_rounds`
-    without a fall in its validation RMSE (below 1: never stopped early). A gain needs
+    without a fall in its validation RMSE (below 1: every round on every row). A gain needs
     MIN_SCORED_GRAPHS graphs the loss scores in the selection folds and in the gate's; with
     fewer the search keeps the baseline and says why."""
     from .train_uhd import TREE_PARAMS
@@ -1116,14 +1127,7 @@ def search_features(
             "lightgbm": TREE_PARAMS,
             "boost_rounds": boost_rounds,
             "early_stopping_rounds": early_stopping_rounds,
-            # A summary of the best rounds of the LightGBM fits (the screen,
-            # cross-validation and a tree gate): how many, and the least, median and most.
-            "trees": {
-                "fits": len(trainer.trees),
-                "min": min(trainer.trees, default=None),
-                "median": (float(np.median(trainer.trees)) if trainer.trees else None),
-                "max": max(trainer.trees, default=None),
-            },
+            "trees": _rounds_summary(trainer.trees),
             "mlp_options": {
                 k: list(v) if isinstance(v, tuple) else v
                 for k, v in trainer.mlp_options.items()
@@ -1407,8 +1411,8 @@ def add_feature_search_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=DEFAULT_EARLY_STOPPING,
         help="Rounds without a fall in a LightGBM fit's RMSE on its held-out graphs after "
-        "which it stops; 0 or less keeps every round, as `train --early-stopping` "
-        f"(default: {DEFAULT_EARLY_STOPPING})",
+        "which it stops; 0 or less keeps every round and holds no graph out, as "
+        f"`train --early-stopping` (default: {DEFAULT_EARLY_STOPPING})",
     )
     add_search_budget_arguments(parser)
     parser.add_argument(

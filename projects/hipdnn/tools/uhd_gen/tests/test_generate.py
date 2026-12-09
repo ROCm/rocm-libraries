@@ -1298,12 +1298,8 @@ def test_the_search_groups_a_graphs_rows_by_its_stripped_id(
 ):
     """A graph id with surrounding whitespace is the same graph, as `evaluate` keys its
     problems: the search's folds read the stripped id."""
-    import uhd_gen.feature_search as feature_search
     import uhd_gen.generate
 
-    main = _cli()
-    tree = _ued_tree(tmp_path / "descriptors")
-    _bench_publishing_excluded_columns(monkeypatch, snapshot_provenance(tree))
     real_recipe = uhd_gen.generate._search_recipe
 
     def padding(args, train_frame, *rest, **keywords):
@@ -1314,22 +1310,22 @@ def test_the_search_groups_a_graphs_rows_by_its_stripped_id(
             args, train_frame.assign(benchmark=padded), *rest, **keywords
         )
 
-    seen = []
-    real = feature_search.search_features
-
-    def spy(frame, **options):
-        seen.append((frame, options["groups"]))
-        return real(frame, **options)
-
     monkeypatch.setattr("uhd_gen.generate._search_recipe", padding)
-    monkeypatch.setattr("uhd_gen.feature_search.search_features", spy)
-    command = _search_args(
-        _graphs(tmp_path / "graphs"), tree, tmp_path / "out", evaluator
-    )
-    assert main([*command, "--feature-search"]) == 0
-    [(frame, groups)] = seen
+    frame, options, *_ = _spied_feature_search(monkeypatch, tmp_path, evaluator)
     assert frame["benchmark"].str.endswith(" ").any()
-    assert groups.tolist() == frame["benchmark"].str.strip().tolist()
+    assert options["groups"].tolist() == frame["benchmark"].str.strip().tolist()
+
+
+def test_a_feature_search_with_a_patience_of_zero_runs_as_train_does(
+    monkeypatch, tmp_path, evaluator
+):
+    """`generate --feature-search --early-stopping 0` measures and trains: the search reads
+    a patience below 1 as `train` does, no early stop, rather than failing after the bench
+    has run."""
+    _, options, *_ = _spied_feature_search(
+        monkeypatch, tmp_path, evaluator, "--early-stopping", "0"
+    )
+    assert options["early_stopping_rounds"] == 0
 
 
 def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra, unbound=False):

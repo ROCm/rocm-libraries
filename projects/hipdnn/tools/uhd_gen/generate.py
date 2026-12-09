@@ -288,7 +288,7 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         default=50,
         help="Early stopping patience of train's LightGBM fits and, with "
         "--feature-search, of the search's for any --adapter; 0 or less keeps every "
-        "round (default: 50)",
+        "round and holds no graph out (default: 50)",
     )
     add_model_encoding_arguments(parser)
     add_adapter_arguments(parser)

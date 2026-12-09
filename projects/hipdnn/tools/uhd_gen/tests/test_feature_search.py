@@ -442,6 +442,8 @@ def test_the_gate_keeps_the_baseline_unless_the_candidate_wins_by_two_standard_e
         ([0.05, 0.005], "baseline", "a refit's gain does not clear 1 standard error"),
         # Both refits gain, but their average falls short of two standard errors.
         ([0.015, 0.015], "baseline", "the gate gain is within 2 standard errors"),
+        # The average falls short and one refit loses: the average, not a veto, decides.
+        ([0.015, -0.005], "baseline", "the gate gain is within 2 standard errors"),
         # One refit alone falls short of two standard errors; their average clears it, and
         # each refit shows the gain.
         ([0.025, 0.019], "searched", "the gate passed"),
@@ -712,17 +714,19 @@ def test_a_lightgbm_fit_stops_once_its_held_out_graphs_stop_improving(monkeypatc
     assert booster.current_iteration() == booster.best_iteration
 
 
-@pytest.mark.parametrize("patience", [0, -1])
-def test_a_patience_below_one_keeps_every_round_on_every_row(monkeypatch, patience):
-    """As `train --early-stopping 0`: no early stop, so a fit reads all its rows for every
-    round and holds none out."""
+@pytest.mark.parametrize("patience, stops", [(0, False), (-1, False), (1, True)])
+def test_only_a_patience_below_one_keeps_every_round_on_every_row(
+    monkeypatch, patience, stops
+):
+    """As `train --early-stopping 0`: below 1 there is no early stop, so a fit reads all its
+    rows for every round and holds none out; a patience of 1 still stops early."""
     import lightgbm
 
     calls = []
     real = lightgbm.train
 
     def train(params, data, num_boost_round, **options):
-        calls.append((len(data.label), num_boost_round, options))
+        calls.append((len(data.label), num_boost_round, "valid_sets" in options))
         return real(params, data, num_boost_round=num_boost_round, **options)
 
     monkeypatch.setattr(lightgbm, "train", train)
@@ -730,8 +734,40 @@ def test_a_patience_below_one_keeps_every_round_on_every_row(monkeypatch, patien
     matrix, label = rng.random((80, 2)), rng.standard_normal(80)
     trainer = feature_search._Trainer(30, patience, None, seed=0)
     booster = trainer.tree(matrix, label, np.repeat(np.arange(20), 4), np.arange(8, 72))
-    assert calls == [(64, 30, {})]
-    assert trainer.trees == [booster.current_iteration()] == [30]
+    # 64 rows of 16 graphs; an early stop holds out 2 of them.
+    assert calls == [(56, 30, True)] if stops else [(64, 30, False)]
+    assert trainer.trees == [booster.current_iteration()]
+    assert (trainer.trees[0] < 30) if stops else (trainer.trees == [30])
+
+
+def test_the_report_summarises_the_fits_best_rounds():
+    assert feature_search._rounds_summary([9, 1, 2, 3]) == {
+        "fits": 4,
+        "min": 1,
+        "median": 2.5,
+        "max": 9,
+    }
+    assert feature_search._rounds_summary([]) == {
+        "fits": 0,
+        "min": None,
+        "median": None,
+        "max": None,
+    }
+
+
+def test_a_search_with_a_patience_of_zero_runs_every_round(tmp_path):
+    """`feature-search --early-stopping 0`, as `train --early-stopping 0`, is no early stop:
+    the search runs and every LightGBM fit keeps every round."""
+    _evaluator_path()
+    code, report = _run_search(
+        _csv(tmp_path, _rows(count=300)),
+        tmp_path / "out",
+        *("--loss", "relative_error", "--early-stopping", 0),
+    )
+    assert code == 0
+    assert report["model"]["early_stopping_rounds"] == 0
+    trees = report["model"]["trees"]
+    assert trees["fits"] > 0 and trees["min"] == trees["max"] == ROUNDS
 
 
 def test_a_search_for_another_adapter_is_refused():
@@ -1221,7 +1257,16 @@ def test_the_target_objective_columns_and_seed_options_reach_the_report(tmp_path
     assert report["seed"] == 5
     assert report["model"]["early_stopping_rounds"] == 7
     trees = report["model"]["trees"]
-    assert trees["fits"] > 0
+    # The screen, a cross-validation fit per selection fold for the baseline and each
+    # ladder step, and the tree gate's refits.
+    selection_folds = feature_search.FOLDS - len(feature_search.GATE_FOLDS)
+    ladder = report["ladder"]
+    expected = (
+        1
+        + (selection_folds * (1 + len(ladder)) if ladder else 0)
+        + (2 * feature_search.GATE_REPEATS if report["gate"] else 0)
+    )
+    assert trees["fits"] == expected
     assert 1 <= trees["min"] <= trees["median"] <= trees["max"] <= ROUNDS
     # Only the named columns are read; the other published ones are not searched.
     assert report["recipe"][: report["baseline"]["features"]] == [
