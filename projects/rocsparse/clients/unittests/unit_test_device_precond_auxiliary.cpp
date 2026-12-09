@@ -171,6 +171,11 @@ TEST_F(PrecondAuxiliary, copy_mat_info_owns_the_csrilu0_tolerance)
     check_copy_mat_info_owns_the_tolerance(handle, false);
 }
 
+TEST_F(PrecondAuxiliary, copy_mat_info_owns_the_csric0_tolerance)
+{
+    check_copy_mat_info_owns_the_tolerance(handle, true);
+}
+
 TEST_F(PrecondAuxiliary, copy_mat_info_keeps_the_iterative_triangular_solve_analysis)
 {
     // Lower triangular matrix, strictly diagonally dominant.
