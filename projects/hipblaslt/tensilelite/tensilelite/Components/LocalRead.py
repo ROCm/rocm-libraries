@@ -28,7 +28,7 @@ from rocisa.enum import HighBitSel, SelectBit, InstType
 from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftOrB32, \
                             VMovB32, VMovB64, VLShiftRightB32, VCvtFP8toF16, VCvtScalePkFP8toF16, VCvtFP8toF32, VCvtScaleFP8toF16, VCvtScalePkFP8toF16, \
                             VCvtPkF32toBF16, VCvtBF16toFP32, PVCvtBF16toFP32, VDot2CF32BF16, VSubF32, VSwapB32, MFMAInstruction, \
-                            VBfiB32, VCmpClassF32, VCndMaskB32, \
+                            VAndB32, VCmpClassF32, VCndMaskB32, \
                             ECvtPkFP8toF32, ECvtF32toF16, DSLoadU8
 
 from ..Component import LocalRead
@@ -560,16 +560,18 @@ class LocalReadMFMA(LocalRead):
                 # reg; srcPk1 needs its own scratch, otherwise the second v_cndmask
                 # writes back onto vb in place and the later low-bit subtraction reads
                 # the clobbered value (breaking Inf preservation for that element).
-                # The scratch also holds copysign(1.0, va) until the first v_cndmask has
-                # read it, and v_bfi_b32 leaves VCC alone.
+                # copysign(1.0, x) for an Inf x is x AND 0xbf800000 (the bits of -1.0, an
+                # inline constant); for any other x the AND result isn't selected.
+                # The scratch also holds that value for va until the first v_cndmask has
+                # read it, and v_and_b32 leaves VCC alone.
                 srcPk0 = dstPk # reuse dst reg to reduce vgpr usage
                 tmpSrcPk1 = writer.vgprPool.checkOut(1, "tf32 inf srcPk1 scratch")
                 srcPk1 = vgpr(tmpSrcPk1)
                 module.add(VCmpClassF32(dst=VCC(), src0=va, src1=vgpr(writer.states.startVgprInfCheck), comment="Check if input is Inf"))
-                module.add(VBfiB32(dst=srcPk1, src0="0x7fffffff", src1=1.0, src2=va, comment="copysign(1.0, input)"))
+                module.add(VAndB32(dst=srcPk1, src0=-1.0, src1=va, comment="copysign(1.0, input) if input is Inf"))
                 module.add(VCndMaskB32(dst=srcPk0, src0=va, src1=srcPk1, src2=VCC(), comment="if input was inf, set high bits to copysign(1.0, input) to avoid 0*inf=nan"))
                 module.add(VCmpClassF32(dst=VCC(), src0=vb, src1=vgpr(writer.states.startVgprInfCheck), comment="Check if input is Inf"))
-                module.add(VBfiB32(dst=srcPk1, src0="0x7fffffff", src1=1.0, src2=vb, comment="copysign(1.0, input)"))
+                module.add(VAndB32(dst=srcPk1, src0=-1.0, src1=vb, comment="copysign(1.0, input) if input is Inf"))
                 module.add(VCndMaskB32(dst=srcPk1, src0=vb, src1=srcPk1, src2=VCC(), comment="if input was inf, set high bits to copysign(1.0, input) to avoid 0*inf=nan"))
             module.add(VCvtPkF32toBF16(dst=dstPk, src0=srcPk0, src1=srcPk1, comment=comment))
             if tmpSrcPk1 is not None:
