@@ -6,7 +6,8 @@
 `_reference_*` below is that build, as it stood: every stored row a dict, every cell through
 `_native`. The store reads only the columns that decide and takes the kept rows from the frame
 whole; both must give the same rows, the same summary, the same `training.parquet` bytes and
-the same errors.
+the same errors. The reference is frozen as it was before the store read by column: an intended
+change to the selection rules (the tie, the record filter, a message) is made here too.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ pytest.importorskip("pyarrow")
 from uhd_gen.dataset import store  # noqa: E402
 from uhd_gen.dataset.training_table import (  # noqa: E402
     BEST_STATISTIC,
+    DECISION_FIELDS,
+    PUBLISHED_PREFIX,
+    best_per_shape,
     measurement_error,
     measurement_key,
 )
@@ -435,6 +439,14 @@ CASES = {
     "a column nothing kept holds": _one(
         [_measured(1.0, unused=None), _measured(None, unused=3.5)]
     ),
+    # `to_dict` boxes a numpy number in an object column, so it keys as the Python float.
+    "a numpy number in an object column is the Python number": _one(
+        [
+            {**_measured(1.0), "kernel": None, "kernel.alpha": np.float32(0.1)},
+            {**_measured(2.0), "kernel": None, "kernel.alpha": float(np.float32(0.1))},
+            {**_measured(3.0), "kernel": None, "kernel.alpha": True},
+        ]
+    ),
 }
 
 
@@ -454,6 +466,44 @@ def test_no_rows_give_an_empty_view(frame):
         _outcome(store._training_view, manifest, frame),
         _outcome(_reference_training_view, manifest, frame),
     )
+
+
+class _Reads(dict):
+    """A row that records every field read from it."""
+
+    def __init__(self, row, read):
+        super().__init__(row)
+        self._read = read
+
+    def __getitem__(self, key):
+        self._read.add(key)
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        self._read.add(key)
+        return super().get(key, default)
+
+    def __contains__(self, key):
+        self._read.add(key)
+        return super().__contains__(key)
+
+
+def test_the_selection_reads_only_the_fields_the_store_keeps():
+    """The store hands the selection rows narrowed to `DECISION_FIELDS` and the published
+    fields. A field the selection also read would be missing there and present in `generate`'s
+    recompute over whole rows, so the two would keep different rows."""
+    rng = random.Random(0)
+    read: set = set()
+    rows = [
+        _Reads({**_row(rng, "text", True), "unrelated": 1}, read) for _ in range(300)
+    ]
+    best_per_shape([((0, row["device"]), row) for row in rows])
+    outside = sorted(
+        key
+        for key in read
+        if key not in DECISION_FIELDS and not str(key).startswith(PUBLISHED_PREFIX)
+    )
+    assert not outside, f"add {outside} to training_table.DECISION_FIELDS"
 
 
 # ---------------------------------------------------------------------------------------------
