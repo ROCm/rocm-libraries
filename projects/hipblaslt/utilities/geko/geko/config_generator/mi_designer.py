@@ -687,7 +687,13 @@ class MIDesign:
         else:
             depthu_to_emit = [(None, False)]
 
-        for depthu, pin_pgr in depthu_to_emit:
+        # One group per pinned PrefetchLocalRead value: Ductile expands a list-valued group entry into
+        # several group entries, which would no longer match the one cost weight per group.
+        pinned = [(depthu, pin_pgr, plr)
+                  for depthu, pin_pgr in depthu_to_emit
+                  for plr in (self._deep_plr_values(mfma_cand, depthu, pin_pgr) if depthu is not None else None) or [None]]
+        for depthu, pin_pgr, plr_value in pinned:
+            plr_values = None if plr_value is None else [plr_value]
             mfma_dict = dict(base_mfma_dict)  # Copy base dict
 
             if depthu is not None:
@@ -695,7 +701,6 @@ class MIDesign:
             # A group key replaces the global fork parameter of the same name, so the other groups keep the global PGR values.
             if pin_pgr:
                 mfma_dict["PrefetchGlobalRead"] = [2]
-            plr_values = self._deep_plr_values(mfma_cand, depthu, pin_pgr) if depthu is not None else None
             if plr_values is not None:
                 mfma_dict["PrefetchLocalRead"] = plr_values
 

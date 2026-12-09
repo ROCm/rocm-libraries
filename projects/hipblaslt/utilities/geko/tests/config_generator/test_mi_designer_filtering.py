@@ -569,7 +569,7 @@ def test_deep_plr_is_kept_only_where_tl_reads_ahead(mxfp8_groups: list) -> None:
     TL rejects PrefetchLocalRead >= 2 with the dual-period schedule and with a multi-DU split (a macro tile wider
     than half the DepthU), and rejects 3 when a LocalSplitU group has fewer than three loop iterations.
     """
-    seen = set()
+    pins: dict = {}
     for group in mxfp8_groups:
         meta = group["MatrixInstruction"].metadata
         mi = group["MatrixInstruction"].values
@@ -578,13 +578,25 @@ def test_deep_plr_is_kept_only_where_tl_reads_ahead(mxfp8_groups: list) -> None:
         multi_du = not dual_period and max(meta["MT"]) > depthu * mi[2] // 256
         iterations = depthu // (mi[2] * meta["LSU"])
         if dual_period or multi_du:
-            expected = [1]
+            expected = {1}
         elif iterations < 3:
-            expected = [1, 2]
+            expected = {1, 2}
         else:
             expected = None
-        assert (group["PrefetchLocalRead"].values if "PrefetchLocalRead" in group else None) == expected
-        seen.add("global" if expected is None else tuple(expected))
+        key = (tuple(mi), depthu, meta["LSU"], dual_period)
+        value = group["PrefetchLocalRead"].values if "PrefetchLocalRead" in group else None
+        # One group per pinned value, each a single value.
+        assert value is None or len(value) == 1
+        pins.setdefault(key, [expected, []])[1].append(None if value is None else value[0])
+    seen = set()
+    for expected, values in pins.values():
+        if expected is None:
+            assert values == [None]
+            seen.add("global")
+            continue
+        assert set(values) == expected
+        assert len(values) == len(expected)
+        seen.add(tuple(sorted(expected)))
     assert seen == {"global", (1,), (1, 2)}
 
 
