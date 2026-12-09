@@ -265,6 +265,11 @@ void fill_universal_spec(rocke_gemm_universal_spec_t* spec,
             = dict_bool(tr, "tdm_alternate_issuers", spec->trait.tdm_alternate_issuers);
         spec->trait.tdm_early_refill
             = dict_bool(tr, "tdm_early_refill", spec->trait.tdm_early_refill);
+        /* peel_ktail is Python-engine only (no C++ mirror): refuse rather than
+         * silently lower the masked K loop. */
+        if(dict_bool(tr, "peel_ktail", false))
+            throw std::runtime_error(
+                "peel_ktail is not implemented in the C++ engine; use the Python engine");
         spec->trait.split_k = dict_int(tr, "split_k", spec->trait.split_k);
         /* Optional[bool]: absent or None leaves the hints arch-resolved. */
         if(tr.contains("emit_sched_hints") && !tr["emit_sched_hints"].is_none())

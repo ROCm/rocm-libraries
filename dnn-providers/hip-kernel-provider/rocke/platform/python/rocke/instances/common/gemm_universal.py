@@ -321,6 +321,14 @@ class TraitSpec:
     # than the early refill saves. False (default) keeps the current loop and
     # byte-identical output.
     tdm_early_refill: bool = False
+    # Peel the K-tail mask out of the compv4 double-buffered K loop. The loop
+    # body loads full tiles unmasked; only the last K tile is loaded through the
+    # mask, in one iteration after the loop. Needs ``pad_k`` (the mask it moves),
+    # a K slice of at least ``block_k`` elements at run time (so the prologue tile
+    # is full), and the compv4 double-buffered K loop. Python engine only: the
+    # C++ spec binding refuses it. False (default) keeps the masked loop and
+    # byte-identical output.
+    peel_ktail: bool = False
 
 
 @dataclass(frozen=True)
@@ -404,6 +412,7 @@ class UniversalGemmSpec(WarpTileBlockSizeMixin):
                 "spb": tr.split_barrier,
                 "alti": tr.tdm_alternate_issuers,
                 "erf": tr.tdm_early_refill,
+                "ktp": tr.peel_ktail,
                 # The C dtype, named only when it differs from A's (the fp8/bf8
                 # path), so fp8 with bf16 C and fp8 with fp16 C are two symbols
                 # and every other kernel keeps its name.
@@ -1749,6 +1758,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         k_off: Value,
         lds_parity=0,
         before_issue: Optional[Callable[[], None]] = None,
+        use_mask: Optional[bool] = None,
     ) -> None:
         """Coalesced global -> LDS copy for one K tile.
 
@@ -1764,6 +1774,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         an i32 :class:`Value` for runtime parity. Ignored when prefetch
         is off.
         """
+        _pk = spec.trait.pad_k if use_mask is None else use_mask
         if spec.trait.tdm:
             # One descriptor per operand. The tile origin rides in the global
             # address; the tensor extents are what remains of the tensor from
@@ -2092,7 +2103,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             if load_vec == 1:
                 a_val = (
                     _load_a_pad_k(row, col, 1)
-                    if spec.trait.pad_k
+                    if _pk
                     else a_global_tile.load_scalar(b, b.const_i32(0), row, col)
                 )
                 a_lds_tile.store_scalar(
@@ -2101,7 +2112,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
             else:
                 a_val = (
                     _load_a_pad_k(row, col, load_vec)
-                    if spec.trait.pad_k
+                    if _pk
                     else a_global_tile.load_vec(b, b.const_i32(0), row, col, n=load_vec)
                 )
                 a_lds_tile.store_vec(
@@ -2142,7 +2153,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 if load_vec == 1:
                     b_val = (
                         _load_preshuffled_b_pad_k(base_off, vec_idx, col, 1)
-                        if spec.trait.pad_k
+                        if _pk
                         else b.global_load(Bp, glob_off, storage_dtype)
                     )
                     b_lds_tile.store_scalar(
@@ -2151,7 +2162,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 else:
                     b_val = (
                         _load_preshuffled_b_pad_k(base_off, vec_idx, col, load_vec)
-                        if spec.trait.pad_k
+                        if _pk
                         else b.global_load_vN(Bp, glob_off, storage_dtype, load_vec)
                     )
                     b_lds_tile.store_vec(
@@ -2164,7 +2175,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 if load_vec == 1:
                     b_val = (
                         _load_b_pad_k(row, col, 1)
-                        if spec.trait.pad_k
+                        if _pk
                         else b_global_tile.load_scalar(b, b.const_i32(0), row, col)
                     )
                     b_lds_tile.store_scalar(
@@ -2173,7 +2184,7 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
                 else:
                     b_val = (
                         _load_b_pad_k(row, col, load_vec)
-                        if spec.trait.pad_k
+                        if _pk
                         else b_global_tile.load_vec(
                             b, b.const_i32(0), row, col, n=load_vec
                         )
@@ -2528,6 +2539,13 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         bucket_head = b.add(b.mul(b.block_id_z(), slot_size_p), block_m_off)
         first_token = b.global_load_i32(sorted_token_ids, bucket_head)
         do_work_cond = b.cmp_ge(first_token, c0)
+    if spec.trait.peel_ktail and not (
+        spec.trait.pad_k and _db and not _prefetch and not spec.trait.tdm
+    ):
+        raise ValueError(
+            "peel_ktail needs pad_k and the compv4 double-buffered K loop "
+            f"(not tdm, not prefetch) on {spec.name!r}"
+        )
 
     def emit_compute_and_epilogue() -> None:
         nonlocal _for_results
@@ -2552,10 +2570,64 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
         elif _prefetch:
             _emit_kloop_prefetch()
         elif _db:
-            _emit_kloop_db()
+            _emit_kloop_db_peeled() if spec.trait.peel_ktail else _emit_kloop_db()
         else:
             _emit_kloop_simple()
         _emit_epilogue()
+
+    def _emit_kloop_db_peeled() -> None:
+        """compv4 double-buffered K-loop with the K-tail mask peeled (``peel_ktail``).
+
+        Same pipeline as :func:`_emit_kloop_db`, but the loop body loads full K tiles
+        unmasked. Only the last K tile (partial when K % block_k != 0) is loaded
+        through the mask, in one iteration after the loop. Needs ``pad_k`` (the mask
+        it moves) and a K slice of at least ``block_k`` elements, so the prologue
+        tile is always full.
+        """
+        nonlocal _for_results
+        c1_i32 = b.const_i32(1)
+        c2_i32 = b.const_i32(2)
+        emit_load_phase(A_smem, B_smem, k_lo, lds_parity=0, use_mask=False)
+        # The slice holds n K tiles. The unmasked loop loads tiles 1 .. n-2; k_last
+        # is the start of tile n-2, so the loop stops there and the peeled load takes n-1.
+        n_k = b.sub(_k_upper, k_lo)
+        n_tiles = b.div(b.add(n_k, b.const_i32(block_k - 1)), c_block_k)
+        k_last = b.add(k_lo, b.mul(b.sub(n_tiles, c2_i32), c_block_k))
+        loop_args = [("par", c0)] + list(accs)
+        for_op = b.scf_for_iter(k_lo, k_last, c_block_k, loop_args, iv_name="k0")
+        with for_op as (k0, iter_vars):
+            parity = iter_vars[0]
+            acc_iter = iter_vars[1:]
+            next_parity = b.sub(c1_i32, parity)
+            b.sync()
+            emit_load_phase(
+                A_smem,
+                B_smem,
+                b.add(k0, c_block_k),
+                lds_parity=next_parity,
+                use_mask=False,
+            )
+            new_accs = emit_mfma_phase(A_smem, B_smem, acc_iter, lds_parity=parity)
+            b.scf_yield(next_parity, *new_accs)
+        # Peeled last iteration: the tile at k_last sits in half for_op.results[0].
+        parity = for_op.results[0]
+        next_parity = b.sub(c1_i32, parity)
+        b.sync()
+        emit_load_phase(
+            A_smem,
+            B_smem,
+            b.add(k_last, c_block_k),
+            lds_parity=next_parity,
+            use_mask=True,
+        )
+        tail_accs = emit_mfma_phase(
+            A_smem, B_smem, for_op.results[1:], lds_parity=parity
+        )
+        # Epilogue: drain the masked tail load, then MFMA the last tile.
+        b.sync()
+        _for_results = emit_mfma_phase(
+            A_smem, B_smem, tail_accs, lds_parity=next_parity
+        )
 
     def _emit_kloop_db() -> None:
         """compv4 double-buffered K-loop (non-DTL, VGPR-staged).
