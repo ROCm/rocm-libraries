@@ -158,7 +158,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBase
 
     // Softmax, or a GDPA activation: P = act(scale_s * S) elementwise, O = P V with no
     // normalization (see BlockAttentionActivationEnum). The ping/pong main loop is softmax
-    // only; the GDPA q-loop pipeline builds on this base.
+    // only; the GDPA stream kernel pipeline builds on this base.
     static constexpr auto Activation      = Problem::Activation;
     using ActivationTraits                = BlockAttentionActivationTraits<Activation>;
     static constexpr bool kIsSoftmax      = ActivationTraits::is_softmax;

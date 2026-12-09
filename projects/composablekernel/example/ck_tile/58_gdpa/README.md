@@ -21,7 +21,7 @@ polynomial, which follows GELU to the precision of a 16-bit P. Since `act(0) = 0
 length contributes nothing. There is no LSE output.
 
 The kernels are `FmhaFwdKernel` running the GDPA pipeline
-`BlockFmhaPipelineQRKSVSTdmGdpaQLoop` (`include/ck_tile/ops/fmha`), the TDM pipeline of
+`BlockFmhaPipelineQRKSVSTdmGdpa` (`include/ck_tile/ops/fmha`), the TDM pipeline of
 `01_fmha`'s `qr_tdm_pingpong` with the activation in place of the online softmax. This example
 has its own code generator, API and runner, separate from `01_fmha`'s.
 
@@ -43,7 +43,7 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
 
 ## Dispatch
 
-`gdpa_fwd()` has two plain kernels per data type and mode (and the mega kernel below):
+`gdpa_fwd()` has two plain kernels per data type and mode (and the pre-norm kernel below):
 
 - **K/V resident** (`BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy`, occupancy 1): one workgroup
   of three teams of four waves a CU, which stages a batch's K and V in LDS once and walks the
@@ -51,7 +51,7 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
   `max_seqlen_k <= 384` (what fits in LDS) when the grid, counting one workgroup per 12288
   (128 x 96) queries of a batch and head, fills the CUs at least twice over:
   `batch * nhead_q * ceil(max_seqlen_q / 12288) >= 2 * num_cus`.
-- **q-loop** (`BlockFmhaPipelineQRKSVSTdmGdpaQLoopPolicy`): every other call. A workgroup
+- **stream** (`BlockFmhaPipelineQRKSVSTdmGdpaStreamPolicy`): every other call. A workgroup
   takes several 128-row query tiles of a batch and head, streaming the keys through LDS for
   each.
 
@@ -62,20 +62,20 @@ loops. The other copy takes every argument at run time and serves all other call
 `gdpa_fwd()` launches the copy a call is for (`FmhaFwdKernel::IsDefaultCall`); the caller sets
 its arguments and does not choose.
 
-## Fused norms (the mega kernel)
+## Fused norms (the pre-norm kernel)
 
-With `gdpa_fwd_traits::fused_rms_norm` the kernel also normalizes its output, each query row
-over all its heads (`nhead_q * 128` values):
+With `gdpa_fwd_traits::fused_prenorm` the kernel runs the pre-norm block around the attention,
+each norm over a query row's every head (`nhead_q * 128` values):
 
 ```
-Q' = LayerNorm(Q) * w_ln + b_ln                        (fused_layernorm; else Q' = Q)
-O  = RMSNorm(GDPA(Q', K, V) + Q') * w_rms + residual   (the + Q' with fused_q_residual_add)
+Q' = LayerNorm(Q) * w_ln + b_ln
+O  = RMSNorm(GDPA(Q', K, V) + Q') * w_rms + residual
 ```
 
 The weights, the bias, the residual (a tensor of O's layout, added to the RMS norm in fp32)
 and the eps of each norm are `gdpa_fwd_args` (`rms_norm_weight_ptr`, `layernorm_weight_ptr`,
 `layernorm_bias_ptr`, `norm_residual_ptr`, `rms_norm_eps`, `layernorm_eps`; null pointers: 1,
-0 and no residual). The Q residual and the layer norm come with the RMS norm only.
+0 and no residual).
 
 It is the resident workgroup with a head a team: every team runs the same query tiles on its
 head, and between two tiles the teams exchange their heads' row sums through LDS. With fewer
@@ -88,25 +88,24 @@ cluster: past its teams' exchange each workgroup writes its rows' sums to
 the others'. The caller provides that scratch, `gdpa_fwd_norm_scratch_floats()` floats whose
 contents do not matter (the runner and the Python module allocate it).
 
-The kernels fuse the pre-norm block, `y = RMSNorm(GDPA(LayerNorm(x), K, V) + LayerNorm(x))`
-and `x + y`: the layer norm, the Q residual and the RMS norm together, with the norms' weights
-and bias or none. There are two instances per data type and mode
-(`BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy<kQKept>`): one stages up to 128 keys a batch in
-LDS (`max_seqlen_k <= 128`, without the outer `x`); the other (`_resq`) keeps a tile's Q in
-LDS until its O takes it, for the outer `x` (`norm_residual_ptr == q_ptr`, Q and O of one
-layout: it is not read from memory a second time) and for keys that stream. A residual tensor
-of its own needs the staged keys.
+There are two instances per data type and mode
+(`BlockFmhaPipelineQRKSVSTdmGdpaPreNormPolicy<kQKept>`): `prenorm` stages up to 128 keys a
+batch in LDS (`max_seqlen_k <= 128`); `prenorm_qkept` keeps a tile's Q in LDS until its O
+takes it, for a residual that is Q itself (`norm_residual_ptr == q_ptr`, Q and O of one
+layout: the block `x + RMSNorm(GDPA(LayerNorm(x), K, V) + LayerNorm(x))`, whose `x` is not
+read from memory a second time) and for keys that stream. A residual tensor of its own needs
+the staged keys.
 
-A call of another combination of the norms is not served by `gdpa_fwd()`; `ck_tile_gdpa`
-then runs the attention's kernel and the norms as PyTorch operators around it. The run-time
-arguments (the activation, the mask, `out_scale`, the head count) are every instance's.
+Another combination of the norms has no kernel; `ck_tile_gdpa` then runs the attention's
+kernel and the norms as PyTorch operators around it. The run-time arguments (the activation,
+the mask, `out_scale`, the head count) are every instance's.
 
-Runner: `-rms_norm=1`, `-q_residual=1`, `-layernorm=1`, `-norm_weights=1`,
-`-norm_residual=1` (a tensor of its own) or `2` (Q), `-norm_eps=`.
+Runner: `-prenorm=1`, `-norm_weights=1`, `-norm_residual=1` (a tensor of its own) or `2`
+(Q), `-norm_eps=`.
 
 `max_seqlen_k` bounds the batches' keys, and is a dispatch hint as well: a caller that knows
 its batches' key lengths are short passes them so the resident kernel can be chosen. The
-fused norms on up to 128 keys keep to the bound: keys past it are left out.
+pre-norm kernel on up to 128 keys keeps to the bound: keys past it are left out.
 
 ## Build
 
@@ -119,7 +118,7 @@ ninja tile_example_gdpa_fwd        # the example (and the instances, tile_gdpa_f
 (e.g. `*_bf16_group_*`; `|` between alternatives).
 
 `script/smoke_test_fwd.sh`, run from the CK root or the build directory, checks the example
-against its CPU reference over the q-loop, the K/V-resident kernel and every fused-norm
+against its CPU reference over the stream kernel, the K/V-resident kernel and every fused-norm
 combination; CI runs it on gfx1250 under `RUN_CK_TILE_GDPA_TESTS`.
 
 ## Usage

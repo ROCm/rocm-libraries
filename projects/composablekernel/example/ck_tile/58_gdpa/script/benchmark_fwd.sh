@@ -2,8 +2,8 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-# Benchmarks of the GDPA forward example: the plain kernels and the fused norms (the mega
-# kernel) over query heads, keys and data types. Run from the CK root or the build directory.
+# Benchmarks of the GDPA forward example: the plain kernels and the fused pre-norm block
+# over query heads, keys and data types. Run from the CK root or the build directory.
 #   GDPA_BENCH_PRECS  data types (default "fp16 bf16")
 EXE="$(find . -name tile_example_gdpa_fwd -type f | head -n 1)"
 VALID=0
@@ -15,11 +15,9 @@ for prec in $PRECS; do
             for mode in 0 1; do
                 $EXE -prec=$prec -mode=$mode -b=768 -h=$nhead -s=5252 -s_k=$keys -v=$VALID
                 $EXE -prec=$prec -mode=$mode -b=768 -h=$nhead -s=5252 -s_k=$keys -v=$VALID \
-                    -rms_norm=1
+                    -prenorm=1
                 $EXE -prec=$prec -mode=$mode -b=768 -h=$nhead -s=5252 -s_k=$keys -v=$VALID \
-                    -rms_norm=1 -q_residual=1 -layernorm=1
-                $EXE -prec=$prec -mode=$mode -b=768 -h=$nhead -s=5252 -s_k=$keys -v=$VALID \
-                    -rms_norm=1 -q_residual=1 -layernorm=1 -norm_weights=1 -norm_residual=2
+                    -prenorm=1 -norm_weights=1 -norm_residual=2
             done
         done
     done

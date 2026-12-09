@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 // gdpa_fwd against the CPU reference on gfx1250: both kernels (the K/V-resident one on a grid
-// that fills the CUs twice over with at most 384 keys, the q-loop otherwise), batch and group
-// mode, MHA and GQA, key lengths around a key tile and the resident limit; and the mega kernel
-// (the RMS norm over a row's three heads, with the Q residual and the layer norm of Q) around
-// the keys a team keeps staged.
+// that fills the CUs twice over with at most 384 keys, the stream kernel otherwise), batch and
+// group mode, MHA and GQA, key lengths around a key tile and the resident limit; and the pre-norm
+// kernel (the RMS norm over a row's three heads, with the Q residual and the layer norm of Q)
+// around the keys a team keeps staged.
 
 #include "gdpa_fwd_runner.hpp"
 
@@ -48,7 +48,7 @@ void run_case(gdpa_fwd_problem problem, int max_seqlen_q, int max_seqlen_k)
     ASSERT_EQ(result, gdpa_fwd_result::success);
     const bool resident =
         expect_resident(problem.batch, problem.nhead_q, max_seqlen_q, max_seqlen_k);
-    EXPECT_NE(kname.find(resident ? "_resident_" : "_qloop_"), std::string::npos) << kname;
+    EXPECT_NE(kname.find(resident ? "_resident_" : "_stream_"), std::string::npos) << kname;
 }
 
 // (dtype, group mode, (nhead_q, nhead_k), keys, queries, grid big enough for the resident kernel)
@@ -101,18 +101,18 @@ std::string param_name(const testing::TestParamInfo<Param>& info)
     return s.str();
 }
 
-// (dtype, group mode, Q residual, layer norm, nhead_k, keys, queries, the norms' arguments: 0,
-// or weights, a bias, another eps and a residual, 1: a tensor of its own, 2: Q, 3: none)
-using MegaParam = std::tuple<std::string, bool, bool, bool, int, int, int, int>;
+// The pre-norm block in the kernel.
+// (dtype, group mode, nhead_k, keys, queries, the norms' arguments: 0, or weights, a bias,
+// another eps and a residual, 1: a tensor of its own, 2: Q, 3: none)
+using PreNormParam = std::tuple<std::string, bool, int, int, int, int>;
 
-class GdpaFwdMega : public testing::TestWithParam<MegaParam>
+class GdpaFwdPreNorm : public testing::TestWithParam<PreNormParam>
 {
 };
 
-TEST_P(GdpaFwdMega, MatchesReference)
+TEST_P(GdpaFwdPreNorm, MatchesReference)
 {
-    const auto [dtype, group, q_residual, layernorm, nhead_k, keys, queries, norm_args] =
-        GetParam();
+    const auto [dtype, group, nhead_k, keys, queries, norm_args] = GetParam();
 
     gdpa_fwd_problem p;
     p.norm_weights  = norm_args != 0;
@@ -123,9 +123,7 @@ TEST_P(GdpaFwdMega, MatchesReference)
     p.nhead_k       = nhead_k;
     p.batch         = 5;
     p.scale         = 1.f / 16;
-    p.rms_norm      = true;
-    p.q_residual    = q_residual;
-    p.layernorm     = layernorm;
+    p.prenorm       = true;
     if(group)
     {
         p.seqlen_q.clear();
@@ -147,29 +145,26 @@ TEST_P(GdpaFwdMega, MatchesReference)
     config.selected_kernel       = &kname;
     const gdpa_fwd_result result = dtype == "fp16" ? run_gdpa_fwd<GdpaFwdFp16>(p, config)
                                                    : run_gdpa_fwd<GdpaFwdBf16>(p, config);
-    // The kernels fuse the pre-norm block (the layer norm, the Q residual, the RMS norm:
-    // GDPA_FWD_NORMS prenorm), in two instances: the keys staged (up to 128, and no residual
-    // that is Q), and Q kept in LDS (the rest). A residual tensor of its own needs the keys
-    // staged; any other combination of the norms has no instance.
+    // Two instances: the keys staged (up to 128, and no residual that is Q), and Q kept in
+    // LDS (the rest). A residual tensor of its own needs the keys staged.
     const bool kept = norm_args == 2 || keys > 128;
-    if(!(q_residual && layernorm) || (norm_args == 1 && kept))
+    if(norm_args == 1 && kept)
     {
         EXPECT_EQ(result, gdpa_fwd_result::no_instance);
         return;
     }
     ASSERT_EQ(result, gdpa_fwd_result::success);
-    const std::string path = std::string("_mega_qres_ln_affine") + (kept ? "_stream_resq" : "") +
-                             (group ? "_pssk_" : "_npad_");
+    const std::string path =
+        std::string("_prenorm") + (kept ? "_qkept" : "") + (group ? "_pssk_" : "_npad_");
     EXPECT_NE(kname.find(path), std::string::npos) << kname;
 }
 
-std::string mega_param_name(const testing::TestParamInfo<MegaParam>& info)
+std::string prenorm_param_name(const testing::TestParamInfo<PreNormParam>& info)
 {
-    const auto [dtype, group, q_residual, layernorm, nhead_k, keys, queries, norm_args] =
-        info.param;
+    const auto [dtype, group, nhead_k, keys, queries, norm_args] = info.param;
     std::ostringstream s;
-    s << dtype << (group ? "_group" : "_batch") << (q_residual ? "_qres" : "")
-      << (layernorm ? "_ln" : "") << "_hk" << nhead_k << "_k" << keys << "_q" << queries
+    s << dtype << (group ? "_group" : "_batch") << "_hk" << nhead_k << "_k" << keys << "_q"
+      << queries
       << (norm_args == 3   ? "_args_nores"
           : norm_args == 2 ? "_args_resq"
           : norm_args == 1 ? "_args"
@@ -180,96 +175,82 @@ std::string mega_param_name(const testing::TestParamInfo<MegaParam>& info)
 // The cases of up to a few query tiles are cheap and take every combination; those of more
 // than a workgroup's 4096 rows (5252 queries: their CPU reference is most of the test's time)
 // take the combinations of the norms on a few key counts.
-const auto kMegaDtypes = testing::Values("fp16", "bf16");
+const auto kPreNormDtypes = testing::Values("fp16", "bf16");
 
 // up to 128 keys a batch (staged once) and more (streaming); one query tile, a partial one,
 // several
 INSTANTIATE_TEST_SUITE_P(Norms,
-                         GdpaFwdMega,
-                         testing::Combine(kMegaDtypes,
-                                          testing::Bool(),
-                                          testing::Bool(),
+                         GdpaFwdPreNorm,
+                         testing::Combine(kPreNormDtypes,
                                           testing::Bool(),
                                           testing::Values(3, 1),
                                           testing::Values(1, 33, 128, 129, 256, 500),
                                           testing::Values(1, 128, 300),
                                           testing::Values(0)),
-                         mega_param_name);
+                         prenorm_param_name);
 INSTANTIATE_TEST_SUITE_P(NormsLongQueries,
-                         GdpaFwdMega,
-                         testing::Combine(kMegaDtypes,
-                                          testing::Bool(),
-                                          testing::Bool(),
+                         GdpaFwdPreNorm,
+                         testing::Combine(kPreNormDtypes,
                                           testing::Bool(),
                                           testing::Values(3),
                                           testing::Values(128, 500),
                                           testing::Values(5252),
                                           testing::Values(0)),
-                         mega_param_name);
+                         prenorm_param_name);
 
 // ... with weights, a bias and another eps, and a residual past the RMS norm (1) or none (3)
 INSTANTIATE_TEST_SUITE_P(NormArguments,
-                         GdpaFwdMega,
-                         testing::Combine(kMegaDtypes,
-                                          testing::Bool(),
-                                          testing::Bool(),
+                         GdpaFwdPreNorm,
+                         testing::Combine(kPreNormDtypes,
                                           testing::Bool(),
                                           testing::Values(3),
                                           testing::Values(128, 500),
                                           testing::Values(300),
                                           testing::Values(1, 3)),
-                         mega_param_name);
+                         prenorm_param_name);
 INSTANTIATE_TEST_SUITE_P(NormArgumentsLongQueries,
-                         GdpaFwdMega,
-                         testing::Combine(kMegaDtypes,
-                                          testing::Bool(),
-                                          testing::Bool(),
+                         GdpaFwdPreNorm,
+                         testing::Combine(kPreNormDtypes,
                                           testing::Bool(),
                                           testing::Values(3),
                                           testing::Values(500),
                                           testing::Values(5252),
                                           testing::Values(1, 3)),
-                         mega_param_name);
+                         prenorm_param_name);
 
 // ... the residual Q itself: a tile's Q kept in LDS for it (one tile, a partial one, several;
 // keys within a key tile and many)
 INSTANTIATE_TEST_SUITE_P(QResidualKept,
-                         GdpaFwdMega,
-                         testing::Combine(kMegaDtypes,
-                                          testing::Bool(),
-                                          testing::Bool(),
+                         GdpaFwdPreNorm,
+                         testing::Combine(kPreNormDtypes,
                                           testing::Bool(),
                                           testing::Values(3),
                                           testing::Values(1, 33, 128, 129, 500),
                                           testing::Values(1, 128, 300),
                                           testing::Values(2)),
-                         mega_param_name);
+                         prenorm_param_name);
 INSTANTIATE_TEST_SUITE_P(QResidualKeptSharedKeys,
-                         GdpaFwdMega,
-                         testing::Combine(kMegaDtypes,
+                         GdpaFwdPreNorm,
+                         testing::Combine(kPreNormDtypes,
                                           testing::Bool(),
-                                          testing::Values(true),
-                                          testing::Values(true),
                                           testing::Values(1),
                                           testing::Values(1, 129),
                                           testing::Values(1, 300),
                                           testing::Values(2)),
-                         mega_param_name);
+                         prenorm_param_name);
 INSTANTIATE_TEST_SUITE_P(QResidualKeptLongQueries,
-                         GdpaFwdMega,
-                         testing::Combine(kMegaDtypes,
-                                          testing::Bool(),
-                                          testing::Bool(),
+                         GdpaFwdPreNorm,
+                         testing::Combine(kPreNormDtypes,
                                           testing::Bool(),
                                           testing::Values(3),
                                           testing::Values(500),
                                           testing::Values(5252),
                                           testing::Values(2)),
-                         mega_param_name);
+                         prenorm_param_name);
 
 const std::vector<std::tuple<int, int>> kHeads{{3, 3}, {4, 1}};
 
-// the q-loop on a small grid; with 5252 queries (several query tiles a workgroup) on a few
+// the stream kernel on a small grid; with 5252 queries (several query tiles a workgroup) on a few
 // key counts
 INSTANTIATE_TEST_SUITE_P(SmallGrid,
                          GdpaFwd,
@@ -290,7 +271,7 @@ INSTANTIATE_TEST_SUITE_P(SmallGridLongQueries,
                                           testing::Values(false)),
                          param_name);
 
-// a grid that fills the CUs twice over: resident up to 384 keys, the q-loop past them
+// a grid that fills the CUs twice over: resident up to 384 keys, the stream kernel past them
 INSTANTIATE_TEST_SUITE_P(BigGrid,
                          GdpaFwd,
                          testing::Combine(testing::Values("fp16", "bf16"),
@@ -331,11 +312,9 @@ TEST_P(GdpaFwdRunTime, MatchesReference)
         for(std::string name; std::getline(names, name, ',');)
             p.head_activations.push_back(name);
     }
-    p.rms_norm   = norms;
-    p.q_residual = norms;
-    p.layernorm  = norms;
-    p.seqlen_q   = {300, 1, 129, 257};
-    p.seqlen_k   = {keys, std::max(1, keys - 1), 64, std::max(1, keys - 37)};
+    p.prenorm  = norms;
+    p.seqlen_q = {300, 1, 129, 257};
+    p.seqlen_k = {keys, std::max(1, keys - 1), 64, std::max(1, keys - 37)};
     gdpa_fwd_run_config config;
     config.repeat = 0; // no timing
     EXPECT_EQ(dtype == "fp16" ? run_gdpa_fwd<GdpaFwdFp16>(p, config)
@@ -421,21 +400,19 @@ TEST(GdpaFwdEdge, EmptyBatches)
     }
 }
 
-// ... and the mega kernel's: the norms of no keys' O (0, or the Q residual)
-TEST(GdpaFwdEdge, MegaEmptyBatches)
+// ... and the pre-norm kernel's: the norms of no keys' O (0, or the Q residual)
+TEST(GdpaFwdEdge, PreNormEmptyBatches)
 {
     // (the keys staged, and streaming)
     for(int keys : {100, 256})
     {
         gdpa_fwd_problem p;
-        p.mode       = mode_enum::group;
-        p.nhead_q    = 3;
-        p.nhead_k    = 3;
-        p.batch      = 4;
-        p.scale      = 1.f / 16;
-        p.rms_norm   = true;
-        p.q_residual = true;
-        p.layernorm  = true;
+        p.mode    = mode_enum::group;
+        p.nhead_q = 3;
+        p.nhead_k = 3;
+        p.batch   = 4;
+        p.scale   = 1.f / 16;
+        p.prenorm = true;
         p.seqlen_q.assign(p.batch, 200);
         p.seqlen_k.assign(p.batch, keys);
         p.seqlen_k[1] = 0;

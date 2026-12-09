@@ -30,10 +30,10 @@ _EXPECTED_BLOBS = sorted(
     for mode, pad in (("batch", "npad"), ("group", "pssk"))
     for path in (
         # the fused norms, the pre-norm block: the keys staged, and Q kept in LDS
-        "o1_mega_qres_ln_affine",
-        "o1_mega_qres_ln_affine_stream_resq",
+        "o1_prenorm",
+        "o1_prenorm_qkept",
         "o1_resident",
-        "qloop",
+        "stream",
     )
 )
 
@@ -91,18 +91,18 @@ class TestConstraints(unittest.TestCase):
         for k in gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None):
             src = k.render()
             resident = "resident" in k.filename
-            mega = "_mega" in k.filename
+            prenorm = "_prenorm" in k.filename
             self.assertEqual(
-                src.startswith("#define CK_TILE_WARP_TEAM_SIZE 4\n"), resident or mega
+                src.startswith("#define CK_TILE_WARP_TEAM_SIZE 4\n"), resident or prenorm
             )
             policy = (
                 "GdpaResidentPolicy"
                 if resident
                 else (
-                    "GdpaQLoopPolicy"
-                    if not mega
-                    else "GdpaMegaPolicy<{}>".format(
-                        "true" if "_resq" in k.filename else "false"
+                    "GdpaStreamPolicy"
+                    if not prenorm
+                    else "GdpaPreNormPolicy<{}>".format(
+                        "true" if "_qkept" in k.filename else "false"
                     )
                 )
             )
@@ -163,7 +163,7 @@ struct GdpaFwdBf16 {};
 struct gdpa_fwd_traits {
     int hdim_q; int hdim_v; std::string data_type; bool is_group_mode;
     ck_tile::BlockAttentionActivationEnum activation;
-    bool fused_rms_norm = false; bool fused_q_residual_add = false; bool fused_layernorm = false;
+    bool fused_prenorm = false;
 };
 struct gdpa_fwd_args {
     const void* o_ptr; int batch; int max_seqlen_q; int max_seqlen_k; int hdim_q; int hdim_v;
@@ -176,8 +176,7 @@ struct gdpa_fwd_args {
 };
 template <ck_tile::index_t HDim_, typename DataType_, bool kIsGroupMode_, ck_tile::index_t kBlockPerCu_,
           bool kPadS_, bool kPadSK_, ck_tile::BlockAttentionActivationEnum Activation_,
-          bool kRmsNorm_ = false, bool kQResidual_ = false, bool kLayerNorm_ = false,
-          bool kAffine_ = false, bool kStreamKV_ = false, bool kQKept_ = false>
+          bool kPreNorm_ = false, bool kQKept_ = false>
 struct gdpa_fwd_traits_ {};
 template <typename Traits_, typename Arch_>
 float gdpa_fwd_(const ck_tile::stream_config&, gdpa_fwd_args) {
@@ -190,13 +189,13 @@ float gdpa_fwd(gdpa_fwd_traits, gdpa_fwd_args, const ck_tile::stream_config&);
 _HOST_MAIN = """#include "gdpa_fwd.hpp"
 int main(int argc, char** argv) {
     // dtype hdim group activation batch nhead max_seqlen_q max_seqlen_k o_misalign nhead_k
-        // norms (1: RMS norm, 2: Q residual, 4: layer norm; arguments: 8: an RMS norm weight,
+    // norms (1: the pre-norm block; arguments: 8: an RMS norm weight,
     // 16: a layer norm weight, 32: a layer norm bias, 64: a residual, 128: the residual is Q,
     // 256: ... at another row stride)
     gdpa_fwd_traits t{std::atoi(argv[2]), std::atoi(argv[2]), argv[1], std::atoi(argv[3]) != 0,
                       static_cast<ck_tile::BlockAttentionActivationEnum>(std::atoi(argv[4]))};
     const int norms = std::atoi(argv[11]);
-    t.fused_rms_norm = norms & 1; t.fused_q_residual_add = norms & 2; t.fused_layernorm = norms & 4;
+    t.fused_prenorm = norms & 1;
     alignas(16) static char o[64];
     const int nhead = std::atoi(argv[6]);
     gdpa_fwd_args a{o + std::atoi(argv[9]), std::atoi(argv[5]), std::atoi(argv[7]), std::atoi(argv[8]),
@@ -291,23 +290,20 @@ class TestDispatch(unittest.TestCase):
         m = re.search(
             r"gdpa_fwd_traits_<128, (GdpaFwd\w+), (\w+), (-?\d+), (\w+), (\w+), "
             r"ck_tile::BlockAttentionActivationEnum::FAST_GELU, "
-            r"(\w+), (\w+), (\w+), (\w+), (\w+), (\w+)>",
+            r"(\w+), (\w+)>",
             out,
         )
         self.assertIsNotNone(m, out)
-        dt, grp, occ, pad_s, pad_sk, rms, qres, ln, affine, stream, kept = m.groups()
-        mega = (
-            "mega"
-            + ("_qres" if qres == "true" else "")
-            + ("_ln" if ln == "true" else "")
-            + ("_affine" if affine == "true" else "")
-            + ("_stream" if stream == "true" else "")
-            + ("_resq" if kept == "true" else "")
+        dt, grp, occ, pad_s, pad_sk, prenorm, kept = m.groups()
+        path = (
+            "prenorm" + ("_qkept" if kept == "true" else "")
+            if prenorm == "true"
+            else "resident" if occ == "1" else "stream"
         )
         return (
             dt,
             grp == "true",
-            mega if rms == "true" else "resident" if occ == "1" else "qloop",
+            path,
             pad_s == "true",
             pad_sk == "true",
         )
@@ -331,43 +327,43 @@ class TestDispatch(unittest.TestCase):
         )
         self.assertEqual(
             self.select(group=0, seqlen_k=385),
-            ("GdpaFwdBf16", False, "qloop", False, False),
+            ("GdpaFwdBf16", False, "stream", False, False),
         )
 
-    def test_long_keys_select_qloop(self):
+    def test_long_keys_select_stream(self):
         self.assertEqual(self.select(seqlen_k=384)[2], "resident")
-        self.assertEqual(self.select(seqlen_k=385)[2], "qloop")
+        self.assertEqual(self.select(seqlen_k=385)[2], "stream")
 
-    def test_small_grid_selects_qloop(self):
+    def test_small_grid_selects_stream(self):
         # 2 * 256 CUs: 512 blocks of 12288 rows at least
         self.assertEqual(self.select(batch=256, nhead=2, seqlen_q=1000)[2], "resident")
-        self.assertEqual(self.select(batch=255, nhead=2, seqlen_q=1000)[2], "qloop")
+        self.assertEqual(self.select(batch=255, nhead=2, seqlen_q=1000)[2], "stream")
         self.assertEqual(self.select(batch=128, nhead=2, seqlen_q=12289)[2], "resident")
-        self.assertEqual(self.select(batch=256, nhead=2, num_cus=257)[2], "qloop")
+        self.assertEqual(self.select(batch=256, nhead=2, num_cus=257)[2], "stream")
 
-    def test_norms_select_mega(self):
-        # The fused norms: the layer norm, the Q residual and the RMS norm (7), with the norms'
-        # arguments or none. The keys staged up to 128; Q kept for a residual that is Q
+    def test_prenorm_selects_its_kernels(self):
+        # The pre-norm block (1), with the norms' arguments or none. The keys staged up to 128; Q kept for a residual that is Q
         # (64 + 128) and for streaming keys. A residual tensor of its own (64) needs the keys
         # staged; any other combination of the norms has no instance.
         def sel(**kw):
             r = self.select(**kw)
             return None if r is None else r[2]
 
-        staged, kept = "mega_qres_ln_affine", "mega_qres_ln_affine_stream_resq"
+        staged, kept = "prenorm", "prenorm_qkept"
         for args in (0, 8, 8 + 16 + 32):
-            self.assertEqual(sel(norms=7 + args, seqlen_k=128), staged)
-            self.assertEqual(sel(norms=7 + args, seqlen_k=129), kept)
-            self.assertEqual(sel(norms=7 + args + 64 + 128, seqlen_k=100), kept)
-            self.assertEqual(sel(norms=7 + args + 64 + 128, seqlen_k=1000), kept)
-        self.assertEqual(sel(norms=7 + 8 + 64, seqlen_k=100), staged)
-        self.assertIsNone(sel(norms=7 + 8 + 64, seqlen_k=300))
-        for norms in (1, 3, 5, 1 + 8, 3 + 8 + 64 + 128):
+            self.assertEqual(sel(norms=1 + args, seqlen_k=128), staged)
+            self.assertEqual(sel(norms=1 + args, seqlen_k=129), kept)
+            self.assertEqual(sel(norms=1 + args + 64 + 128, seqlen_k=100), kept)
+            self.assertEqual(sel(norms=1 + args + 64 + 128, seqlen_k=1000), kept)
+        self.assertEqual(sel(norms=1 + 8 + 64, seqlen_k=100), staged)
+        self.assertIsNone(sel(norms=1 + 8 + 64, seqlen_k=300))
+        # the norms' arguments come with the block
+        for norms in (8, 16, 64):
             self.assertIsNone(sel(norms=norms), norms)
         # one to three heads in the workgroup; more are a cluster of workgroups, which needs
         # the caller's scratch for the rows' sums (norm_scratch_ptr: none here)
-        self.assertEqual(sel(norms=7, nhead=2), kept)
-        self.assertIsNone(sel(norms=7, nhead=6, nhead_k=3))
+        self.assertEqual(sel(norms=1, nhead=2), kept)
+        self.assertIsNone(sel(norms=1, nhead=6, nhead_k=3))
         # without the norms: the plain kernels
         self.assertEqual(sel(), "resident")
 

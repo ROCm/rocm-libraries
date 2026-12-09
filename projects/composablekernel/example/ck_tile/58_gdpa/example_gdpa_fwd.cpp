@@ -41,9 +41,10 @@ int main(int argc, char* argv[])
                 "causal, positive is swa\n"
                 "'xb:window_size', xformer style masking from bottom-r, window_size negative is "
                 "causal, positive is swa")
-        .insert("rms_norm", "0", "1: O = RMSNorm(O) over a query row's every head (mega kernel)")
-        .insert("q_residual", "0", "1: O + Q before the RMS norm (with -rms_norm=1)")
-        .insert("layernorm", "0", "1: Q = LayerNorm(Q) over a row's heads (with -rms_norm=1)")
+        .insert("prenorm",
+                "0",
+                "1: the pre-norm block in the kernel, O = RMSNorm(GDPA(LN(Q), K, V) + LN(Q)), "
+                "each norm over a query row's every head")
         .insert("norm_weights", "0", "1: the norms take weights (the layer norm a bias too)")
         .insert("norm_residual", "0", "a residual added past the RMS norm, 1: a tensor, 2: Q")
         .insert("norm_eps", "1e-5", "eps of the norms")
@@ -79,9 +80,7 @@ int main(int argc, char* argv[])
     }
     problem.out_scale     = arg_parser.get_float("out_scale");
     problem.mask          = mask_info::decode(arg_parser.get_str("mask"));
-    problem.rms_norm      = arg_parser.get_bool("rms_norm");
-    problem.q_residual    = arg_parser.get_bool("q_residual");
-    problem.layernorm     = arg_parser.get_bool("layernorm");
+    problem.prenorm       = arg_parser.get_bool("prenorm");
     problem.norm_weights  = arg_parser.get_bool("norm_weights");
     problem.norm_residual = arg_parser.get_int("norm_residual");
     problem.norm_eps      = arg_parser.get_float("norm_eps");

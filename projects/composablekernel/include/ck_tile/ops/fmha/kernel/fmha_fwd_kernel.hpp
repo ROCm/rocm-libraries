@@ -652,10 +652,10 @@ struct FmhaFwdKernel
     };
     static constexpr bool kHasPingPongGroupKargs = kPipelineName == "qr_tdm_pingpong";
 
-    // The mega GDPA kernel's norms (is_head_teams_v): weights and a bias of num_head_q * hdim
+    // The GDPA pre-norm kernel's norms (is_head_teams_v): weights and a bias of num_head_q * hdim
     // values of the tensors' type (or null), and a residual in O's layout (o_ptr's strides),
     // added past the RMS norm (or null).
-    struct FmhaFwdRowNormKargs
+    struct FmhaFwdGdpaNormKargs
     {
         const void* rms_norm_weight_ptr  = nullptr;
         const void* layernorm_weight_ptr = nullptr;
@@ -663,13 +663,13 @@ struct FmhaFwdKernel
         const void* norm_residual_ptr    = nullptr;
         float rms_norm_eps               = 1e-5f;
         float layernorm_eps              = 1e-5f;
-        // more heads than the pipeline's teams: kHeadGroupFloats floats a (query row, workgroup
+        // more heads than the pipeline's teams: kHeadClusterFloats floats a (query row, workgroup
         // of the row's heads), the rows as O's are counted (group mode: every batch's, one
         // after another; batch mode: seqlen_q a batch). The kernel's scratch: what the
         // workgroups of a row's heads tell each other.
         void* norm_scratch_ptr = nullptr;
     };
-    static constexpr bool kHasRowNormKargs = detail::is_head_teams_v<FmhaPipeline>;
+    static constexpr bool kHasGdpaNormKargs = detail::is_head_teams_v<FmhaPipeline>;
     // GDPA with its activation picked at run time (a pipeline's kSelectableActivation): an
     // AttentionActivationId, and optionally one a query head (num_head_q of them), which then
     // takes its place.
@@ -681,7 +681,7 @@ struct FmhaFwdKernel
     // - broadcast_q: every batch's queries are batch 0's;
     // - seqstart_o_ptr: batch b's first row of O (null: its queries' first row);
     // - max_seqlen_q: a batch's queries past it are left out (0: none are).
-    struct FmhaFwdActivationKargs
+    struct FmhaFwdGdpaKargs
     {
         int32_t activation                 = 3;
         const int32_t* head_activation_ptr = nullptr;
@@ -700,7 +700,7 @@ struct FmhaFwdKernel
         int32_t window_size_right = -1;
         int32_t mask_type         = 0;
     };
-    static constexpr bool kHasActivationKargs = detail::selectable_activation_v<FmhaPipeline>;
+    static constexpr bool kHasGdpaKargs = detail::selectable_activation_v<FmhaPipeline>;
 
     struct FmhaFwdBatchModeKargs
         : FmhaFwdCommonKargs,
@@ -727,8 +727,8 @@ struct FmhaFwdKernel
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
           std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<7>>,
-          std::conditional_t<kHasRowNormKargs, FmhaFwdRowNormKargs, FmhaFwdEmptyKargs<8>>,
-          std::conditional_t<kHasActivationKargs, FmhaFwdActivationKargs, FmhaFwdEmptyKargs<9>>
+          std::conditional_t<kHasGdpaNormKargs, FmhaFwdGdpaNormKargs, FmhaFwdEmptyKargs<8>>,
+          std::conditional_t<kHasGdpaKargs, FmhaFwdGdpaKargs, FmhaFwdEmptyKargs<9>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -770,8 +770,8 @@ struct FmhaFwdKernel
           std::conditional_t<kHasPingPongGroupKargs,
                              FmhaFwdPingPongGroupKargs,
                              FmhaFwdEmptyKargs<9>>,
-          std::conditional_t<kHasRowNormKargs, FmhaFwdRowNormKargs, FmhaFwdEmptyKargs<10>>,
-          std::conditional_t<kHasActivationKargs, FmhaFwdActivationKargs, FmhaFwdEmptyKargs<11>>
+          std::conditional_t<kHasGdpaNormKargs, FmhaFwdGdpaNormKargs, FmhaFwdEmptyKargs<10>>,
+          std::conditional_t<kHasGdpaKargs, FmhaFwdGdpaKargs, FmhaFwdEmptyKargs<11>>
     {
         const int32_t* seqstart_q_ptr;
         const int32_t* seqstart_k_ptr;
@@ -1907,15 +1907,16 @@ struct FmhaFwdKernel
         }
         if constexpr(detail::is_q_tile_loop_v<FmhaPipeline>)
         {
-            // the GDPA q-loop's async O store (its codegen constraint repeats this)
+            // the GDPA stream kernel's async O store (its codegen constraint repeats this)
             if(!IsAsyncOStoreLayout(kargs))
                 return false;
             // a head a team
             if constexpr(detail::is_head_teams_v<FmhaPipeline>)
             {
-                // (the heads past a workgroup's teams: a cluster of workgroups, kHeadGroupsMax at
+                // (the heads past a workgroup's teams: a cluster of workgroups, kHeadClusterMax at
                 // most)
-                if(kargs.num_head_q < 1 || kargs.num_head_q > FmhaPipeline::kTeams * kHeadGroupsMax)
+                if(kargs.num_head_q < 1 ||
+                   kargs.num_head_q > FmhaPipeline::kTeams * kHeadClusterMax)
                     return false;
                 // (a cluster's workgroups exchange their rows' sums through the scratch)
                 if(kargs.num_head_q > FmhaPipeline::kTeams &&
@@ -2106,7 +2107,7 @@ struct FmhaFwdKernel
         return true;
     }
 
-    // The mega GDPA kernel's norm arguments of head i_nhead (FmhaFwdRowNormKargs), its
+    // The GDPA pre-norm kernel's norm arguments of head i_nhead (FmhaFwdGdpaNormKargs), its
     // residual the rows from i_m0 on of the (batch, head) whose O is at o_ptr; general: not the
     // default call's kernel; row_base: the
     // batch's first row as norm_scratch_ptr counts the rows.
@@ -2119,7 +2120,7 @@ struct FmhaFwdKernel
     {
         typename FmhaPipeline::NormArgs norm{};
         // (the default call's kernel knows them: FmhaFwdKernel::IsDefaultCall)
-        if constexpr(kHasActivationKargs)
+        if constexpr(kHasGdpaKargs)
         {
             if(general)
             {
@@ -2136,7 +2137,7 @@ struct FmhaFwdKernel
                                       : kargs.activation;
             }
         }
-        if constexpr(kHasRowNormKargs)
+        if constexpr(kHasGdpaNormKargs)
         {
             const auto head = [&](const void* ptr, index_t hdim) -> const void* {
                 return ptr == nullptr ? nullptr
@@ -2161,7 +2162,7 @@ struct FmhaFwdKernel
                 return inv;
             };
             // (the default call's kernel: a workgroup's teams are the row's heads, IsDefaultCall)
-            if(!general && kHasActivationKargs)
+            if(!general && kHasGdpaKargs)
             {
                 norm.inv_heads   = 1.f / static_cast<float>(kTeams);
                 norm.head_counts = true;
@@ -2177,18 +2178,18 @@ struct FmhaFwdKernel
                 norm.head_counts          = group * kTeams + get_warp_team_id() < kargs.num_head_q;
                 // More heads than the teams: the workgroups of a query tile's heads are a cluster
                 // (GridSize), and exchange their rows' sums through norm_scratch_ptr:
-                // kHeadGroupFloats floats a workgroup of a row.
+                // kHeadClusterFloats floats a workgroup of a row.
                 norm.clustered = groups > 1;
                 if(norm.clustered)
                 {
-                    norm.exchange_stride       = groups * kHeadGroupFloats;
-                    norm.exchange_group_stride = kHeadGroupFloats;
+                    norm.exchange_stride       = groups * kHeadClusterFloats;
+                    norm.exchange_group_stride = kHeadClusterFloats;
                     norm.exchange              = static_cast<float*>(kargs.norm_scratch_ptr) +
                                     (row_base + i_m0) * norm.exchange_stride;
                     norm.groups           = groups;
                     norm.group            = group;
                     norm.last_group_heads = static_cast<float>(last_heads);
-                    norm.inv_row_heads    = inverse(kargs.num_head_q, kTeams * kHeadGroupsMax);
+                    norm.inv_row_heads    = inverse(kargs.num_head_q, kTeams * kHeadClusterMax);
                     norm.heads_share      = static_cast<float>(group_heads) * norm.inv_row_heads;
                 }
             }
@@ -2203,10 +2204,10 @@ struct FmhaFwdKernel
     }
     // A head a team (is_head_teams_v): the workgroups a query tile's nhead heads take, kTeams
     // heads each. More than one are launched as a cluster along grid x (the caller's part:
-    // make_kernel_in_clusters with HeadGroups workgroups a cluster), kHeadGroupsMax at most.
-    static constexpr ck_tile::index_t kHeadGroupsMax   = 16;
-    static constexpr ck_tile::index_t kHeadGroupFloats = 3;
-    CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t HeadGroups(ck_tile::index_t nhead)
+    // make_kernel_in_clusters with HeadGroups workgroups a cluster), kHeadClusterMax at most.
+    static constexpr ck_tile::index_t kHeadClusterMax    = 16;
+    static constexpr ck_tile::index_t kHeadClusterFloats = 3;
+    CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t HeadClusterSize(ck_tile::index_t nhead)
     {
         if constexpr(detail::is_head_teams_v<FmhaPipeline>)
             return (nhead + FmhaPipeline::kTeams - 1) / FmhaPipeline::kTeams;
@@ -2241,7 +2242,7 @@ struct FmhaFwdKernel
         // (a head a team: a workgroup takes kTeams heads of a query tile group; more heads are
         // more workgroups along grid x, a cluster: HeadGroups)
         if constexpr(detail::is_head_teams_v<FmhaPipeline>)
-            nhead_ = HeadGroups(nhead_);
+            nhead_ = HeadClusterSize(nhead_);
         if constexpr(detail::is_persistent_v<FmhaPipeline>)
         {
             // A workgroup a slot (kBlockPerCu a CU), the batches split evenly between them (see
@@ -2578,23 +2579,23 @@ struct FmhaFwdKernel
             run_(std::move(kargs));
         }
     }
-    // GDPA with its arguments at run time (kHasActivationKargs) is two kernels of one code:
+    // GDPA with its arguments at run time (kHasGdpaKargs) is two kernels of one code:
     // this one, compiled for the default call alone (the tanh GELU, no mask, no scale past the
     // activation, the batches' rows as they are, and with the fused norms a head a team of
-    // one workgroup), and FmhaFwdGeneralKernel for any other call, which reads its arguments
+    // one workgroup), and FmhaFwdRunTimeKernel for any other call, which reads its arguments
     // at run time. The caller launches the one a call is for (IsDefaultCall), so the default call
     // shares no register with the others.
     // (the fused norms' default call: a head a team of one workgroup)
     CK_TILE_HOST static bool DefaultHeads([[maybe_unused]] index_t num_head_q)
     {
-        if constexpr(kHasRowNormKargs)
+        if constexpr(kHasGdpaNormKargs)
             return num_head_q == FmhaPipeline::kTeams;
         else
             return true;
     }
     CK_TILE_HOST static bool IsDefaultCall([[maybe_unused]] const Kargs& kargs)
     {
-        if constexpr(kHasActivationKargs)
+        if constexpr(kHasGdpaKargs)
             return kargs.head_activation_ptr == nullptr && kargs.kv_batch_ptr == nullptr &&
                    kargs.seqstart_o_ptr == nullptr && !kargs.seqstart_pairs && !kargs.broadcast_q &&
                    DefaultHeads(kargs.num_head_q) &&
@@ -3659,14 +3660,14 @@ struct FmhaFwdKernel
             {
                 // get starting offset for each batch - use seqstart_q_ptr/seqstart_k_ptr for
                 // physical starts
-                // (GDPA: the batch's rows as FmhaFwdActivationKargs maps them)
+                // (GDPA: the batch's rows as FmhaFwdGdpaKargs maps them)
                 long_index_t query_start                 = kargs.seqstart_q_ptr[i_batch];
                 long_index_t key_start                   = kargs.seqstart_k_ptr[i_batch];
                 long_index_t out_start                   = query_start;
                 [[maybe_unused]] index_t mapped_seqlen_q = 0;
                 [[maybe_unused]] index_t mapped_seqlen_k = 0;
                 // (the default call's kernel has none of the maps: IsDefaultCall)
-                if constexpr(kHasActivationKargs && !kDefaultCall)
+                if constexpr(kHasGdpaKargs && !kDefaultCall)
                 {
                     const index_t step    = kargs.seqstart_pairs ? 2 : 1;
                     const index_t q_batch = kargs.broadcast_q ? 0 : i_batch;
@@ -3706,7 +3707,7 @@ struct FmhaFwdKernel
                     batch_offset_randval = query_start * kargs.stride_randval;
 
                 // get real # queries & # keys under group mode
-                if constexpr(kHasActivationKargs && !kDefaultCall)
+                if constexpr(kHasGdpaKargs && !kDefaultCall)
                     kargs.seqlen_q = mapped_seqlen_q;
                 else if(kargs.seqlen_q_ptr != nullptr)
                 {
@@ -3724,7 +3725,7 @@ struct FmhaFwdKernel
                 }
                 // (GDPA's default call: a batch's queries past max_seqlen_q are left out, as
                 // the mapped batches' are above)
-                if constexpr(kHasActivationKargs && kDefaultCall)
+                if constexpr(kHasGdpaKargs && kDefaultCall)
                 {
                     if(kargs.max_seqlen_q > 0)
                         kargs.seqlen_q = ck_tile::min(kargs.seqlen_q, kargs.max_seqlen_q);
@@ -3743,7 +3744,7 @@ struct FmhaFwdKernel
                     return;
                 }
 
-                if constexpr(kHasActivationKargs && !kDefaultCall)
+                if constexpr(kHasGdpaKargs && !kDefaultCall)
                     kargs.seqlen_k = mapped_seqlen_k;
                 else if(kargs.seqlen_k_ptr != nullptr)
                 {
@@ -5022,7 +5023,7 @@ struct FmhaFwdKernel
 // FmhaFwdKernel's general copy (see FmhaFwdKernel::IsDefaultCall): the same kernel with its GDPA
 // arguments taken at run time.
 template <typename FmhaPipeline_, typename EpiloguePipeline_>
-struct FmhaFwdGeneralKernel : FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>
+struct FmhaFwdRunTimeKernel : FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>
 {
     using Base  = FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>;
     using Kargs = typename Base::Kargs;

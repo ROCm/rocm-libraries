@@ -16,7 +16,7 @@
 
 // GDPA forward: O = act(scale_s * Q K^T) V per head, an activation in place of softmax and no
 // row normalization. It runs FmhaFwdKernel's GDPA pipeline
-// (BlockFmhaPipelineQRKSVSTdmGdpaQLoop): gfx1250, fp16/bf16, head dim 128, FAST_GELU, no mask.
+// (BlockFmhaPipelineQRKSVSTdmGdpa): gfx1250, fp16/bf16, head dim 128, FAST_GELU, no mask.
 
 struct GdpaFwdFp16
 {
@@ -69,12 +69,10 @@ struct gdpa_fwd_traits
     bool is_group_mode;
     ck_tile::BlockAttentionActivationEnum activation =
         ck_tile::BlockAttentionActivationEnum::FAST_GELU;
-    // Fused norms: O = RMSNorm(GDPA(Q', K, V) [+ Q']) [+ residual], Q' = Q or LayerNorm(Q), each
-    // norm over a query row's every head (nhead_q * hdim values), with gdpa_fwd_args' weights,
-    // bias, eps and residual. The Q residual and the layer norm come with the RMS norm only.
-    bool fused_rms_norm       = false;
-    bool fused_q_residual_add = false;
-    bool fused_layernorm      = false;
+    // The pre-norm block, fused: O = RMSNorm(GDPA(Q', K, V) + Q') [+ residual],
+    // Q' = LayerNorm(Q), each norm over a query row's every head (nhead_q * hdim values), with
+    // gdpa_fwd_args' weights, bias, eps and residual.
+    bool fused_prenorm = false;
 };
 
 // Q [*, nhead_q, hdim_q], K [*, nhead_k, hdim_q], V [*, nhead_k, hdim_v], O [*, nhead_q, hdim_v],
@@ -307,7 +305,7 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
         }
     }();
 
-    if constexpr(Kernel::kHasActivationKargs)
+    if constexpr(Kernel::kHasGdpaKargs)
     {
         kargs.activation          = args.activation_id;
         kargs.head_activation_ptr = args.head_activation_ptr;
@@ -324,7 +322,7 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
             kargs.max_seqlen_q   = args.max_seqlen_q;
         }
     }
-    if constexpr(Kernel::kHasRowNormKargs)
+    if constexpr(Kernel::kHasGdpaNormKargs)
     {
         kargs.rms_norm_weight_ptr  = args.rms_norm_weight_ptr;
         kargs.layernorm_weight_ptr = args.layernorm_weight_ptr;
@@ -335,7 +333,7 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
         kargs.layernorm_eps        = args.layernorm_eps;
     }
 
-    // (the q-loop orders its tiles itself: no uniform_seqlens hint, no padded-seqlen_k grid)
+    // (the stream kernel orders its tiles itself: no uniform_seqlens hint, no padded-seqlen_k grid)
     const dim3 grids = Kernel::GridSize(args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v);
     return ck_tile::make_tuple(kargs, grids);
 }
@@ -344,16 +342,12 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
 template <ck_tile::index_t HDim_,
           typename DataType_,
           bool kIsGroupMode_,
-          ck_tile::index_t kBlockPerCu_, // 1: K and V resident, -1: the q-loop
+          ck_tile::index_t kBlockPerCu_, // 1: K and V resident, -1: the stream kernel
           bool kPadS_,
           bool kPadSK_,
           ck_tile::BlockAttentionActivationEnum Activation_,
-          bool kRmsNorm_   = false, // the mega kernel, with ...
-          bool kQResidual_ = false, // ... the Q residual
-          bool kLayerNorm_ = false, // ... the layer norm of Q
-          bool kAffine_    = false, // ... the norms' weights and bias
-          bool kStreamKV_  = false, // ... the keys streaming through LDS
-          bool kQKept_     = false>     // ... the residual past the RMS norm Q itself
+          bool kPreNorm_ = false, // the pre-norm block's kernel ...
+          bool kQKept_   = false>   // ... that keeps a tile's Q in LDS
 struct gdpa_fwd_traits_
 {
     static constexpr ck_tile::index_t HDim        = HDim_;
@@ -363,11 +357,7 @@ struct gdpa_fwd_traits_
     static constexpr bool kPadS                   = kPadS_;
     static constexpr bool kPadSK                  = kPadSK_;
     static constexpr auto Activation              = Activation_;
-    static constexpr bool kRmsNorm                = kRmsNorm_;
-    static constexpr bool kQResidual              = kQResidual_;
-    static constexpr bool kLayerNorm              = kLayerNorm_;
-    static constexpr bool kAffine                 = kAffine_;
-    static constexpr bool kStreamKV               = kStreamKV_;
+    static constexpr bool kPreNorm                = kPreNorm_;
     static constexpr bool kQKept                  = kQKept_;
 };
 

@@ -40,9 +40,7 @@ struct gdpa_fwd_problem
     mask_info mask;
     // the fused norms (gdpa_fwd_traits), with weights (and a bias) or not, and a residual
     // past the RMS norm
-    bool rms_norm     = false;
-    bool q_residual   = false;
-    bool layernorm    = false;
+    bool prenorm      = false;
     bool norm_weights = false;
     int norm_residual = 0; // 1: a tensor of its own, 2: Q (the tensor the kernel reads)
     float norm_eps    = 1e-5f;
@@ -156,14 +154,14 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     // the norms' weights and bias [nhead_q * d] (around 1 and 0) and residual (O's layout)
     const size_t row_values = static_cast<size_t>(p.nhead_q) * d;
     std::vector<T> rms_w, ln_w, ln_b, residual;
-    if(p.norm_weights && p.rms_norm)
+    if(p.norm_weights && p.prenorm)
     {
         rms_w.resize(row_values);
         gdpa_fwd_fill(rms_w, "uf", 0.5f, c.seed + 3);
         for(auto& w : rms_w)
             w = ck_tile::type_convert<T>(1.f + ck_tile::type_convert<float>(w));
     }
-    if(p.norm_weights && p.layernorm)
+    if(p.norm_weights && p.prenorm)
     {
         ln_w.resize(row_values);
         ln_b.resize(row_values);
@@ -211,9 +209,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     if(!head_acts.empty())
         head_acts_buf.ToDevice(head_acts.data());
     gdpa_fwd_traits traits{d, d, prec, group, ck_tile::BlockAttentionActivationEnum::FAST_GELU};
-    traits.fused_rms_norm       = p.rms_norm;
-    traits.fused_q_residual_add = p.q_residual;
-    traits.fused_layernorm      = p.layernorm;
+    traits.fused_prenorm = p.prenorm;
     gdpa_fwd_args args{};
     args.q_ptr                = q_buf.GetDeviceBuffer();
     args.k_ptr                = k_buf.GetDeviceBuffer();
@@ -261,9 +257,8 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         head_acts.empty() ? nullptr : static_cast<const int32_t*>(head_acts_buf.GetDeviceBuffer());
     // (the fused norms on more than three heads: the kernel's scratch)
     const std::size_t scratch_floats =
-        p.rms_norm
-            ? gdpa_fwd_norm_scratch_floats(p.nhead_q, group ? rows_q : p.batch * max_seqlen_q)
-            : 0;
+        p.prenorm ? gdpa_fwd_norm_scratch_floats(p.nhead_q, group ? rows_q : p.batch * max_seqlen_q)
+                  : 0;
     ck_tile::DeviceMem norm_scratch_buf(scratch_floats * sizeof(float));
     args.norm_scratch_ptr = scratch_floats > 0 ? norm_scratch_buf.GetDeviceBuffer() : nullptr;
     std::string kname;
@@ -273,8 +268,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     std::cout << "[" << prec << "|" << p.mode << "] b:" << p.batch << ", h:" << p.nhead_q << "/"
               << nhead_k << ", s:" << max_seqlen_q << "/" << max_seqlen_k << ", d:" << d << "/" << d
               << ", scale_s:" << p.scale << ", mask:" << p.mask << ", act:" << p.activation
-              << ", rms_norm:" << p.rms_norm << ", q_residual:" << p.q_residual
-              << ", layernorm:" << p.layernorm << ", norm_weights:" << p.norm_weights
+              << ", prenorm:" << p.prenorm << ", norm_weights:" << p.norm_weights
               << ", norm_residual:" << p.norm_residual << std::flush;
 
     // one untimed run for the check (it prints the instance's name at log level 1), then the
@@ -311,7 +305,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         return gdpa_fwd_result::success;
     }
     const int n = static_cast<int>(row_values);
-    if(p.layernorm)
+    if(p.prenorm)
         q = ck_tile::reference_gdpa_layernorm(q.data(),
                                               static_cast<size_t>(rows_q),
                                               n,
@@ -336,9 +330,9 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                             p.mask.type != mask_enum::no_mask ? p.mask.left : -1,
                             p.mask.type != mask_enum::no_mask ? p.mask.right : -1,
                             p.mask.type == mask_enum::mask_bottom_right);
-    if(p.rms_norm)
+    if(p.prenorm)
         ck_tile::reference_gdpa_rms_norm(ref.data(),
-                                         p.q_residual ? q.data() : nullptr,
+                                         p.prenorm ? q.data() : nullptr,
                                          static_cast<size_t>(rows_q),
                                          n,
                                          p.norm_eps,

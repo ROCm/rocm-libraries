@@ -99,12 +99,12 @@ struct BlockAttentionActivationTraits
 //   RELU_SQUARE      in = 1                   f = max(w, 0)                     out = 1
 //   RELU, LEAKY_RELU, RAW                     in = 1, w f(w) = max(w, 0), max(w, 0.01 w), w
 // So with x a score and y = scale x, a caller takes the constants where they are cheapest
-// (attention_activation_selected_core computes the rest):
+// (attention_activation computes the rest):
 // - a gemm operand of the scores scaled by in * scale, once: the scores are w, p = w f(w), and
 //   `out` goes on the other gemm's operand;
 // - or p = x f(w), and lead * scale on that gemm's output, lead = in * out;
 // - or p = (lead scale x) f(w), the activation itself.
-CK_TILE_DEVICE constexpr float attention_activation_selected_in(int32_t id)
+CK_TILE_DEVICE constexpr float attention_activation_in(int32_t id)
 {
     switch(static_cast<AttentionActivationId>(id))
     {
@@ -122,7 +122,7 @@ CK_TILE_DEVICE constexpr float attention_activation_selected_in(int32_t id)
     default: return 1.f;
     }
 }
-CK_TILE_DEVICE constexpr float attention_activation_selected_out(int32_t id)
+CK_TILE_DEVICE constexpr float attention_activation_out(int32_t id)
 {
     switch(static_cast<AttentionActivationId>(id))
     {
@@ -141,7 +141,7 @@ CK_TILE_DEVICE constexpr float attention_activation_selected_out(int32_t id)
     }
 }
 // (in * out)
-CK_TILE_DEVICE constexpr float attention_activation_selected_lead(int32_t id)
+CK_TILE_DEVICE constexpr float attention_activation_lead(int32_t id)
 {
     switch(static_cast<AttentionActivationId>(id))
     {
@@ -166,12 +166,12 @@ CK_TILE_DEVICE constexpr float attention_activation_selected_lead(int32_t id)
 // hardware tanh waits on its own input or feeds the next instruction), `in` and the scale
 // within their polynomial's coefficients.
 template <typename SBuf, typename PBuf>
-CK_TILE_DEVICE void attention_activation_selected_core(
+CK_TILE_DEVICE void attention_activation(
     const SBuf& s, PBuf& p, int32_t id, float scale, float lead, bool scaled, bool led)
 {
     constexpr index_t kN = SBuf::size();
     static_assert(PBuf::size() == kN && kN % 2 == 0);
-    const float in = attention_activation_selected_in(id);
+    const float in = attention_activation_in(id);
     // An element at a time, each settled before the next is begun: the buffers are a wave's
     // whole tile, and the elements' intermediate values all at once would not fit in the
     // registers beside it.

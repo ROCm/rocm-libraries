@@ -235,34 +235,36 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                 " of them, got ",
                 activation_ids.size());
     gdpa_fwd_args args{};
-    args.q_ptr                  = q.data_ptr();
-    args.k_ptr                  = k.data_ptr();
-    args.v_ptr                  = v.data_ptr();
-    args.o_ptr                  = out.data_ptr();
-    args.seqstart_q_ptr         = cu_seqlens_q.data_ptr();
-    args.seqstart_k_ptr         = cu_seqlens_k.data_ptr();
-    args.seqlen_q               = total_q;
-    args.seqlen_k               = total_k;
-    args.batch                  = batch_size;
-    args.max_seqlen_q           = max_seqlen_q;
-    args.max_seqlen_k           = max_seqlen_k; // also the hint for the K/V-resident kernel
-    args.hdim_q                 = head_size;
-    args.hdim_v                 = head_size;
-    args.nhead_q                = num_heads;
-    args.nhead_k                = num_heads_k;
-    args.scale_s                = scale;
-    args.stride_q               = static_cast<ck_tile::index_t>(q.stride(0));
-    args.stride_k               = static_cast<ck_tile::index_t>(k.stride(0));
-    args.stride_v               = static_cast<ck_tile::index_t>(v.stride(0));
-    args.stride_o               = static_cast<ck_tile::index_t>(out.stride(0));
-    args.nhead_stride_q         = static_cast<ck_tile::index_t>(q.stride(1));
-    args.nhead_stride_k         = static_cast<ck_tile::index_t>(k.stride(1));
-    args.nhead_stride_v         = static_cast<ck_tile::index_t>(v.stride(1));
-    args.nhead_stride_o         = static_cast<ck_tile::index_t>(out.stride(1));
-    traits.fused_rms_norm       = fused_rms_norm;
-    traits.fused_q_residual_add = fused_q_residual_add;
-    traits.fused_layernorm      = fused_layernorm;
-    const auto data_ptr         = [](const std::optional<at::Tensor>& t) -> const void* {
+    args.q_ptr          = q.data_ptr();
+    args.k_ptr          = k.data_ptr();
+    args.v_ptr          = v.data_ptr();
+    args.o_ptr          = out.data_ptr();
+    args.seqstart_q_ptr = cu_seqlens_q.data_ptr();
+    args.seqstart_k_ptr = cu_seqlens_k.data_ptr();
+    args.seqlen_q       = total_q;
+    args.seqlen_k       = total_k;
+    args.batch          = batch_size;
+    args.max_seqlen_q   = max_seqlen_q;
+    args.max_seqlen_k   = max_seqlen_k; // also the hint for the K/V-resident kernel
+    args.hdim_q         = head_size;
+    args.hdim_v         = head_size;
+    args.nhead_q        = num_heads;
+    args.nhead_k        = num_heads_k;
+    args.scale_s        = scale;
+    args.stride_q       = static_cast<ck_tile::index_t>(q.stride(0));
+    args.stride_k       = static_cast<ck_tile::index_t>(k.stride(0));
+    args.stride_v       = static_cast<ck_tile::index_t>(v.stride(0));
+    args.stride_o       = static_cast<ck_tile::index_t>(out.stride(0));
+    args.nhead_stride_q = static_cast<ck_tile::index_t>(q.stride(1));
+    args.nhead_stride_k = static_cast<ck_tile::index_t>(k.stride(1));
+    args.nhead_stride_v = static_cast<ck_tile::index_t>(v.stride(1));
+    args.nhead_stride_o = static_cast<ck_tile::index_t>(out.stride(1));
+    // (the kernels fuse the pre-norm block: the three options together)
+    TORCH_CHECK_NOT_IMPLEMENTED(!fused_rms_norm || (fused_q_residual_add && fused_layernorm),
+                                "No GDPA forward kernel fuses the RMS norm without the Q "
+                                "residual and the layer norm");
+    traits.fused_prenorm = fused_rms_norm;
+    const auto data_ptr  = [](const std::optional<at::Tensor>& t) -> const void* {
         return t.has_value() ? t->data_ptr() : nullptr;
     };
     args.rms_norm_weight_ptr  = data_ptr(rms_norm_weight);
