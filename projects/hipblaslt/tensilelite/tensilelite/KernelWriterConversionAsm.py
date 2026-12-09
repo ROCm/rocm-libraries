@@ -31,7 +31,7 @@ from rocisa.instruction import (
     BufferLoadB128, BufferLoadB32, BufferLoadB64, BufferLoadU16,
     BufferStoreB16, BufferStoreB32, BufferStoreB64,
     SAddCU32, SAddU32, SAndB32, SAndSaveExecB32, SBranch, SCBranchExecZ, SCBranchSCC0,
-    SCBranchSCC1, SCmpEQU32, SCmpGeU32, SCmpLeI32, SCmpLeU32, SCmpLtI32, SCmpLtU32,
+    SCBranchSCC1, SCmpEQU32, SCmpGeU32, SCmpGtI32, SCmpLtI32, SCmpLtU32,
     SCSelectB32, SEndpgm, SLShiftLeftB32, SLShiftRightB32, SLoadB256, SLoadB32, SLoadB512,
     SLoadB64, SMovB32, SMulHIU32, SMulI32, SOrB32, SSetRegIMM32B32, SSubU32, SWaitCnt,
     VAddF32, VAddPKF32, VAddU32, VAndB32, VCmpGEU32, VCmpLtU32, VCndMaskB32, VCvtF32toU32,
@@ -422,8 +422,6 @@ class PostGSUAsmWriter:
     def _offsets(self, module):
         G = self.spec.gsu
         self._linearOffset(module, self.vOffW, "StrideW1J", "StrideWK", 4)
-        self._linearOffset(module, self.vOffD, "StrideD1J", "StrideDKEff", self.destBpe)
-        self._linearOffset(module, self.vOffC, "StrideC1J", "StrideCKEff", self.destBpe)
         # Slice stride of W: 1 + (size0-1) + (size1-1)*strideW1J + (sizeK-1)*strideWK elements.
         module.add(SSubU32(_s("Tmp"), _s("Size1J"), 1))
         module.add(SMulI32(_s("Tmp"), _s("Tmp"), _s("StrideW1J")))
@@ -435,15 +433,19 @@ class PostGSUAsmWriter:
         module.add(SMulI32(_s("BatchBytes"), _s("SliceBytes"), G))
         module.add(SMulI32(_s("RecordsW"), _s("SliceBytes"), _s("GSU"), comment="W bytes"))
         self._srdInit(module, "SrdW", "AddressW", "RecordsW")
-        for g in range(1, G):
-            module.add(VAddU32(vgpr(self.vOffW + g), _s("SliceBytes"), vgpr(self.vOffW + g - 1)))
 
     def _sumSlices(self, module):
         G, vw = self.spec.gsu, self.spec.vw
+        # Issue the first G slices as early as possible; D and C offsets are only
+        # needed by the epilogue and are computed while the loads are in flight.
+        for g in range(G):
+            if g:
+                module.add(VAddU32(vgpr(self.vOffW + g), _s("SliceBytes"), vgpr(self.vOffW + g - 1)))
+            self._loadSlice(module, g)
+        self._linearOffset(module, self.vOffD, "StrideD1J", "StrideDKEff", self.destBpe)
+        self._linearOffset(module, self.vOffC, "StrideC1J", "StrideCKEff", self.destBpe)
         for i in range(vw):
             module.add(VMovB32(vgpr(self.vAcc + i), 0))
-        for g in range(G):
-            self._loadSlice(module, g)
         if self.spec.unrollOnly:
             for g in range(G):
                 module.add(SWaitCnt(vlcnt=G - 1 - g))
@@ -452,7 +454,7 @@ class PostGSUAsmWriter:
         # While G more slices remain: consume each slice and reload its registers.
         loop = Label("GSULoop", "")
         loopEnd = Label("GSULoopEnd", "")
-        noTail = Label("GSUNoTail", "")
+        tail = Label("GSUTail", "")
         done = Label("GSUSumEnd", "")
         module.add(SSubU32(_s("GSURemain"), _s("GSU"), G, comment="slices after the first G"))
         module.add(loop)
@@ -466,25 +468,34 @@ class PostGSUAsmWriter:
             self._loadSlice(module, g)
         module.add(SBranch(loop.getLabelName()))
         module.add(loopEnd)
+        module.add(SCmpGtI32(_s("GSURemain"), 0))
+        module.add(SCBranchSCC1(tail.getLabelName()))
+        # No slices left past the last batch: the common path falls through.
         for g in range(G):
             module.add(SWaitCnt(vlcnt=G - 1 - g))
             self._addSlice(module, g)
-        module.add(SCmpLeI32(_s("GSURemain"), 0))
-        module.add(SCBranchSCC1(done.getLabelName()))
-        # 0 < GSURemain < G slices left.
+        module.add(SBranch(done.getLabelName()))
+        # 0 < r < G slices left: one case per r, like the HIP kernel's switch, so
+        # the r reloads overlap the sums of the last batch and every wait is exact.
+        module.add(tail)
         self._advanceSrdW(module)
-        self._loadSlice(module, 0)
-        for g in range(1, G):
-            module.add(SCmpLeU32(_s("GSURemain"), g))
-            module.add(SCBranchSCC1(noTail.getLabelName()))
-            self._loadSlice(module, g)
-        module.add(noTail)
-        module.add(SWaitCnt(vlcnt=0))
-        self._addSlice(module, 0)
-        for g in range(1, G):
-            module.add(SCmpLeU32(_s("GSURemain"), g))
-            module.add(SCBranchSCC1(done.getLabelName()))
-            self._addSlice(module, g)
+        cases = [Label("GSUTail_%u" % r, "") for r in range(1, G)]
+        for r in range(1, G):
+            module.add(SCmpEQU32(_s("GSURemain"), r))
+            module.add(SCBranchSCC1(cases[r - 1].getLabelName()))
+        for r in range(1, G):
+            module.add(cases[r - 1])
+            for g in range(G):
+                # Newer than slice g: the G-1-g older-batch loads after it and min(g, r) reloads.
+                module.add(SWaitCnt(vlcnt=G - 1 - g + min(g, r)))
+                self._addSlice(module, g)
+                if g < r:
+                    self._loadSlice(module, g)
+            for g in range(r):
+                module.add(SWaitCnt(vlcnt=r - 1 - g))
+                self._addSlice(module, g)
+            if r < G - 1:
+                module.add(SBranch(done.getLabelName()))
         module.add(done)
 
     def _epilogue(self, module):
