@@ -337,8 +337,9 @@ TEST(TestLayernormFwdKernel, DefaultLocalSizeOfWideAccessesHasOneThreadPerAccess
     EXPECT_EQ(defaultFwdLocalSize(4096, 1, 4), 1024);
     EXPECT_EQ(defaultFwdLocalSize(1024, 1, 2), 128);
     EXPECT_EQ(defaultFwdLocalSize(1 << 20, 1, 2), 1024);
-    // A row that only vectorizes by 2 keeps 4 elements per thread
-    EXPECT_EQ(defaultFwdLocalSize(4098, 1, 2), 1024);
+    // A row that only vectorizes by 2 keeps 4 elements per thread: 1026 rounds up to 2048, which
+    // dividing by 4 (not vec alone, which would give 1024) distinguishes from the clamp
+    EXPECT_EQ(defaultFwdLocalSize(1026, 1, 2), 512);
 }
 
 TEST(TestLayernormFwdKernelBfp16, WideRowsLoadSixteenBytesPerThread)

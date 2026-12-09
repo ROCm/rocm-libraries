@@ -18,10 +18,7 @@ using ScaleType = HIP_PLUGIN_RMSNORM_SCALE_TYPE;
 using ComputeType = HIP_PLUGIN_RMSNORM_COMPUTE_TYPE;
 
 template <typename T>
-struct alignas(sizeof(T) * VEC_SIZE) Vec
-{
-    T v[VEC_SIZE];
-};
+using Vec = hip_kernel_provider::AlignedVec<T, VEC_SIZE>;
 
 extern "C" __global__ void RMSnormFwd(const InputType* __restrict__ x,
                                       const ScaleType* __restrict__ scale,
