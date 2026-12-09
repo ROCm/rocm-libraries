@@ -158,6 +158,9 @@ namespace TensileLite
             case rocisa::DataType::E8:
             case rocisa::DataType::E5M3:
                 return 8;
+            case rocisa::DataType::Float6:
+            case rocisa::DataType::BFloat6:
+                return 6;
             case rocisa::DataType::Float4:
                 return 4;
             default:
@@ -1053,12 +1056,8 @@ namespace TensileLite
                         if((problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A)
                            || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
                         {
-                            //TODO: support more swizzle types,
-                            //      currently, if A then it means MiM = 16, if B then it means MiN = 16
-                            size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
-                            detail::calculateKforSwizzling(dataType, MiK, MiKv, PackK);
-                            numAllocatedElements = detail::getSwizzledTensorNumAllocatedElements(
-                                problem.tensors()[i], MiM_N, MiK, PackK, /*padTo64Bytes=*/true);
+                            numAllocatedElements = detail::swizzledTensorNumAllocatedElements(
+                                problem.tensors()[i], /*padTo64Bytes=*/true);
                         }
                         if (i == ContractionProblemGemm::TENSOR::MXSA && problem.mxBlockA() != 0)
                         {
@@ -1714,13 +1713,9 @@ namespace TensileLite
                     if((problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A)
                        || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
                     {
-                        //TODO: support more swizzle types,
-                        //      currently, if A then it means MiM = 16, if B then it means MiN = 16
-                        size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
-                        detail::calculateKforSwizzling(problem.tensors()[i].dataType(), MiK, MiKv, PackK);
                         padding = pUnit.maxElements
-                                  - detail::getSwizzledTensorNumAllocatedElements(
-                                      problem.tensors()[i], MiM_N, MiK, PackK, /*padTo64Bytes=*/true);
+                                  - detail::swizzledTensorNumAllocatedElements(
+                                      problem.tensors()[i], /*padTo64Bytes=*/true);
                     }
                 }
                 padding = multiplyElementSize(
@@ -3087,11 +3082,9 @@ namespace TensileLite
                || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
             {
                 // Same swizzle shape as the allocation in the constructor.
-                size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
-                detail::calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
                 elements = std::max(elements,
-                                    detail::getSwizzledTensorNumAllocatedElements(
-                                        desc, MiM_N, MiK, PackK, /*padTo64Bytes=*/true));
+                                    detail::swizzledTensorNumAllocatedElements(
+                                        desc, /*padTo64Bytes=*/true));
             }
             return std::min(elements, p.maxElements);
         }
@@ -3167,13 +3160,9 @@ namespace TensileLite
                         if(problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A
                            || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
                         {
-                            //TODO: support more swizzle types,
-                            //      currently, if A then it means MiM = 16, if B then it means MiN = 16
-                            size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
-                            detail::calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
                             swizzlePadding
-                                = detail::getSwizzledTensorNumAllocatedElements(
-                                      desc, MiM_N, MiK, PackK, /*padTo64Bytes=*/true)
+                                = detail::swizzledTensorNumAllocatedElements(
+                                      desc, /*padTo64Bytes=*/true)
                                   - desc.totalAllocatedElements();
                         }
 
@@ -3462,7 +3451,43 @@ namespace TensileLite
 
                 void* ptr{};
 
-                if(needSwizzle)
+                if(needSwizzle && detail::isTiled128x4Fp6(desc.dataType()))
+                {
+                    if(!detail::canTile128x4Fp6(desc))
+                        throw std::runtime_error(
+                            "HIPBLASLT_ORDER_COL256_R128_EXT needs rows % 256 == 0 and K % 128 == 0: "
+                            + desc.getName());
+                    using Tensor = Tensor::Manipulation::Tensor;
+                    // padUnitK 0 marks the c0c1 image in the shared cache key.
+                    auto swizzleKey = std::make_tuple(i,
+                                                      toBitWidth(desc.dataType()),
+                                                      Size(desc.sizes()[0]),
+                                                      Size(desc.sizes()[1]),
+                                                      Size(desc.dimensions() > 2 ? desc.sizes()[2] : 1),
+                                                      Size(desc.dimensions() > 2 ? desc.strides()[2] : 0),
+                                                      Size(desc.strides()[1]),
+                                                      Size(0));
+                    const size_t numElements = desc.totalAllocatedElements();
+                    if(g_swizzleCache.count(swizzleKey) && swizzleKey == g_swizzleCache.back())
+                    {
+                        ptr = p.gpuInput.valid.get();
+                    }
+                    else
+                    {
+                        if(!g_swizzleCache.count(swizzleKey))
+                            g_swizzleCache.emplace(
+                                swizzleKey,
+                                detail::stageTiled128x4Fp6(desc, p.cpuInput.valid.get()));
+                        Tensor& staged = g_swizzleCache.at(swizzleKey);
+                        invalidateGPUValid(p);
+                        ptr = copyInputBuffers(desc,
+                                               p.gpuInput.valid.get(),
+                                               staged.as<void>(),
+                                               numElements,
+                                               hipMemcpyHostToDevice);
+                    }
+                }
+                else if(needSwizzle)
                 {
                     using Tensor = Tensor::Manipulation::Tensor;
                     // The K padding follows the selected kernel (subtile swizzle of F4: 32 B, else 64 B); with
@@ -3542,6 +3567,30 @@ namespace TensileLite
                             m_mxPreswizzledB = false;
                         m_mxPreswizzleMiK = -1;
                         ptr = uploadValidToGPU(desc, p, p.maxElements);
+                    }
+                    else if(kernelMxScaleFormat
+                            == static_cast<int>(MXScaleFormat::HostPreSwizzle128x4))
+                    {
+                        if(!detail::canShuffleScales128x4(desc, unrollMajor))
+                            throw std::runtime_error(
+                                "HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT needs rows % 128 "
+                                "== 0 and K blocks % 4 == 0: "
+                                + desc.getName());
+                        // gpuInput.valid will no longer hold the GFX950 layout, so drop the
+                        // state that says it does, as the NoSwizzle branch above does.
+                        m_mxSwizzledDescriptor.erase(i);
+                        if(isMXSA)
+                            m_mxPreswizzledA = false;
+                        if(isMXSB)
+                            m_mxPreswizzledB = false;
+                        m_mxPreswizzleMiK = -1;
+                        invalidateGPUValid(p);
+                        auto shuffled = detail::shuffleScales128x4(desc, p.cpuInput.valid.get(), unrollMajor);
+                        ptr = copyInputBuffers(desc,
+                                               p.gpuInput.valid.get(),
+                                               shuffled.data(),
+                                               shuffled.size(),
+                                               hipMemcpyHostToDevice);
                     }
                     else if(preswizzledAlready)
                     {

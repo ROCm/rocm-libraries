@@ -5,6 +5,7 @@
 // TensorDataManipulation: it does not depend on mxDataGenerator.
 #pragma once
 
+#include "MxTile128x4.hpp"
 #include "TensorDataManipulation.hpp"
 
 #include <Tensile/DataTypes.hpp>
@@ -16,6 +17,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace TensileLite
 {
@@ -129,6 +131,102 @@ namespace TensileLite
                     = b <= 1 ? perBatch
                              : std::max<size_t>(perBatch * b, desc.strides()[2] * (b - 1) + perBatch);
                 return std::max<size_t>(swizzled, desc.totalAllocatedElements());
+            }
+
+            // A swizzled 6-bit operand is HIPBLASLT_ORDER_COL256_R128_EXT (c0c1), not the
+            // generic [nO, kO, kM, nI, kI] permute below.
+            inline bool isTiled128x4Fp6(rocisa::DataType dtype)
+            {
+                return dtype == rocisa::DataType::Float6 || dtype == rocisa::DataType::BFloat6;
+            }
+
+            // Elements to allocate for a swizzled operand.  c0c1 is a byte permutation of
+            // each batch, so it needs no more than the descriptor itself.
+            inline size_t swizzledTensorNumAllocatedElements(const TensorDescriptor& desc,
+                                                             bool padTo64Bytes)
+            {
+                if(isTiled128x4Fp6(desc.dataType()))
+                    return desc.totalAllocatedElements();
+                // TODO: currently, if A then it means MiM = 16, if B then it means MiN = 16
+                size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
+                calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
+                return getSwizzledTensorNumAllocatedElements(desc, MiM_N, MiK, PackK, padTo64Bytes);
+            }
+
+            // Whether the operand's shape has a COL256_R128 image at all.  Kernels that read
+            // the layout assert these multiples, so for any other shape no such kernel runs.
+            inline bool canTile128x4Fp6(const TensorDescriptor& desc)
+            {
+                return desc.sizes()[1] % mx_tile128x4::kTileRows == 0
+                       && desc.sizes()[0] % mx_tile128x4::kTileK == 0;
+            }
+
+            // Whether a one-byte scale tensor has a 128x4 shuffled image (see canTile128x4Fp6).
+            inline bool canShuffleScales128x4(const TensorDescriptor& desc, bool kFast)
+            {
+                return desc.sizes()[kFast ? 1 : 0] % mx_tile128x4::kScaleRows == 0
+                       && desc.sizes()[kFast ? 0 : 1] % mx_tile128x4::kScaleBlocks == 0;
+            }
+
+            // Stages a K-contiguous fp6 operand (sizes [K, rows, batch]) into the c0c1 image,
+            // each batch at its own batch stride.  Returns the staged bytes as a 1-byte tensor
+            // spanning desc.totalAllocatedElements().
+            inline ::Tensor::Manipulation::Tensor stageTiled128x4Fp6(const TensorDescriptor& desc,
+                                                                     const void*             src)
+            {
+                using Tensor        = ::Tensor::Manipulation::Tensor;
+                const size_t k      = desc.sizes()[0];
+                const size_t rows   = desc.sizes()[1];
+                const size_t batch  = desc.dimensions() > 2 ? desc.sizes()[2] : size_t(1);
+                const size_t ld     = desc.strides()[1];
+                const size_t bs     = desc.dimensions() > 2 ? desc.strides()[2] : size_t(0);
+                if(desc.strides()[0] != 1 || ld % 4 != 0 || bs % 4 != 0)
+                    throw std::runtime_error(
+                        "HIPBLASLT_ORDER_COL256_R128_EXT staging needs a K-contiguous fp6 "
+                        "operand with byte-aligned leading dimension and batch stride");
+                mx_tile128x4::checkDataShape(rows, k);
+                Tensor staged({multiplyElementSize(desc.totalAllocatedElements(), desc.elementBytes())},
+                              1.0f);
+                memset(staged.as<void>(), 0, staged.getNumBytes());
+                const size_t ldBytes = multiplyElementSize(ld, desc.elementBytes());
+                for(size_t b = 0; b < batch; ++b)
+                {
+                    const size_t off = multiplyElementSize(b * bs, desc.elementBytes());
+                    mx_tile128x4::tileFp6Data(staged.as<uint8_t>() + off,
+                                              static_cast<const uint8_t*>(src) + off,
+                                              rows,
+                                              k,
+                                              ldBytes);
+                }
+                return staged;
+            }
+
+            // Shuffles a canonical one-byte MX scale tensor into the
+            // HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT layout, each batch at its own
+            // batch stride.  kFast: sizes are [kBlocks, rows, batch] (K blocks contiguous),
+            // otherwise [rows, kBlocks, batch].
+            inline std::vector<uint8_t>
+                shuffleScales128x4(const TensorDescriptor& desc, const void* src, bool kFast)
+            {
+                if(desc.elementBytes() != 1.0f)
+                    throw std::runtime_error("128x4 scale shuffle needs one-byte scales");
+                const size_t kDim    = kFast ? 0 : 1;
+                const size_t rowDim  = kFast ? 1 : 0;
+                const size_t kBlocks = desc.sizes()[kDim];
+                const size_t rows    = desc.sizes()[rowDim];
+                const size_t batch   = desc.dimensions() > 2 ? desc.sizes()[2] : size_t(1);
+                const size_t bs      = desc.dimensions() > 2 ? desc.strides()[2] : size_t(0);
+                if(batch > 1 && bs < rows * kBlocks)
+                    throw std::runtime_error("128x4 scale shuffle: batch stride smaller than a batch");
+                mx_tile128x4::checkScaleShape(rows, kBlocks);
+                std::vector<uint8_t> dst(desc.totalAllocatedElements(), 0);
+                const uint8_t*       s = static_cast<const uint8_t*>(src);
+                for(size_t b = 0; b < batch; ++b)
+                    for(size_t r = 0; r < rows; ++r)
+                        for(size_t kb = 0; kb < kBlocks; ++kb)
+                            dst[b * bs + mx_tile128x4::shuffledScaleOffset(r, kb, rows)]
+                                = s[b * bs + kb * desc.strides()[kDim] + r * desc.strides()[rowDim]];
+                return dst;
             }
 
             // ----------------------------------------------------------------

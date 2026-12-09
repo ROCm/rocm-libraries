@@ -22,10 +22,141 @@ from rocisa.container import DSModifiers, MUBUFModifiers, vgpr, sgpr, mgpr
 from rocisa.instruction import (
     BufferLoadB128,
     DSLoadB32,
-    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SNop, SXorB32,
-    VAddU32, VAndB32, VMulLOU32, VReadfirstlaneB32, VXorB32,
+    SAddCU32, SAddU32, SAndB32, SSubU32, SLShiftLeftB32, SLShiftRightB32, SMovB32, SMulI32,
+    SNop, SXorB32,
+    VAddU32, VAndB32, VBfeU32, VMulLOU32, VReadfirstlaneB32, VXorB32,
     VLShiftLeftB32, VLShiftRightB32,
 )
+
+from ...Common.Utilities import SCALE_128X4_BLOCK_BYTES, SCALE_128X4_LANE_BYTES, SCALE_128X4_ROWS
+
+
+# ---------------------------------------------------------------------------
+# 128x4 scales (HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT)
+#
+# Global: per 128-K step, every 128-row group is a 512 B block of 64 lanes x 8 B,
+# lane l's bytes being its row and K block's scales for the group's 8 MFMA tiles.
+# One K step of all rows is rows * 4 bytes (Strides<tc> holds one DepthU of them).
+#
+# LDS: the tile's blocks copied verbatim, [k step][group][512 B], so a lane reads
+# the dword at 8*lane + 4*(tile/4 % 2) for 4 tiles of one K step.
+# ---------------------------------------------------------------------------
+
+def _scale128x4Groups(ti):
+  """128-row groups of the macro tile held in LDS per K step (1 for MT < 128)."""
+  return max(1, ti.macroTile // SCALE_128X4_ROWS)
+
+
+def scale128x4ImageChunks(ti, kernel):
+  """GR chunks in one buffer's LDS image of 128x4 scales: [k step][group][512 B]."""
+  kSteps = int(kernel["DepthU"]) // 128
+  return kSteps * _scale128x4Groups(ti) * SCALE_128X4_BLOCK_BYTES // ti.loadWidthGR
+
+
+def scale128x4RegionBytes(ti, kernel):
+  """LDS a 128x4 scale image takes: a whole wave's load even when smaller."""
+  return max(scale128x4ImageChunks(ti, kernel), kernel["WavefrontSize"]) * ti.loadWidthGR
+
+
+def scaleLdsGroupOffset(ti, groupM, groupK):
+  """LDS byte offset of LR scale group (groupM, groupK) from a lane's base."""
+  if ti.isScale128x4:
+    tilesPerGroup = int(ti.lrSubtileShape[0])
+    firstTile = groupM * tilesPerGroup
+    return (groupK * _scale128x4Groups(ti) * SCALE_128X4_BLOCK_BYTES
+            + (firstTile // SCALE_128X4_LANE_BYTES) * SCALE_128X4_BLOCK_BYTES
+            + (firstTile % SCALE_128X4_LANE_BYTES))
+  return int(ti.lrSubtileSize) * (groupM * int(ti.lrLocalSubtileGrid[1]) + groupK)
+
+
+def _graTileAssignmentScale128x4(tc, writer, kernel):
+  """Per-thread DTL offset for 128x4 scales: thread c copies 16 B chunk c of the
+  tile's [k step][group][512 B] image, so its LDS slot (16*c) is that position.
+  Threads past the image re-read it, and their wave's write base
+  (globalReadScaleSwizzledDTLInitCommonSgpr) puts them over the same bytes."""
+  module = Module()
+  ti = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
+  isA = tc == 'MXSA'
+  mt = ti.macroTile
+  nG = _scale128x4Groups(ti)
+  kSteps = int(kernel["DepthU"]) // 128
+  chunkBytes = ti.loadWidthGR
+  chunksPerBlock = SCALE_128X4_BLOCK_BYTES // chunkBytes
+  numChunks = scale128x4ImageChunks(ti, kernel)
+  assert numChunks & (numChunks - 1) == 0 and nG & (nG - 1) == 0
+
+  out = ti.sharedVgprGROffset[0]
+  v = writer.vgprPool.checkOut(2, tag="_graTileAssignmentScale128x4_v")
+  unit, tmp = v, v + 1
+  s = writer.sgprPool.checkOut(2, tag="_graTileAssignmentScale128x4_s", preventOverflow=False)
+  sGroup0, sKStep = s, s + 1
+
+  module.addComment0("%s: 128x4 scale GR offsets" % tc)
+  module.add(VAndB32(dst=vgpr(unit), src0=hex(numChunks - 1), src1=vgpr("Serial"),
+                     comment="%s: chunk (threads past %u re-read)" % (tc, numChunks)))
+  module.add(VAndB32(dst=vgpr(out), src0=hex(chunksPerBlock - 1), src1=vgpr(unit), comment="%s: chunk in block" % tc))
+  module.add(VLShiftLeftB32(dst=vgpr(out), shiftHex=hex(chunkBytes.bit_length() - 1), src=vgpr(out),
+                            comment="%s: byte in block" % tc))
+  module.add(VLShiftRightB32(dst=vgpr(unit), shiftHex=hex(chunksPerBlock.bit_length() - 1), src=vgpr(unit),
+                             comment="%s: block = kStep * %u + group" % (tc, nG)))
+  # + group * 512 (group of the tile plus the tile's first group)
+  module.add(SMulI32(dst=sgpr(sGroup0), src0=sgpr("WorkGroup%u" % (0 if isA else 1)), src1=mt,
+                     comment="%s: WG * MT" % tc))
+  module.add(SLShiftRightB32(dst=sgpr(sGroup0), src=sgpr(sGroup0), shiftHex=hex(SCALE_128X4_ROWS.bit_length() - 1),
+                             comment="%s: first 128-row group" % tc))
+  module.add(VAndB32(dst=vgpr(tmp), src0=hex(nG - 1), src1=vgpr(unit), comment="%s: group in tile" % tc))
+  module.add(VAddU32(dst=vgpr(tmp), src0=sgpr(sGroup0), src1=vgpr(tmp), comment="%s: group" % tc))
+  module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(SCALE_128X4_BLOCK_BYTES.bit_length() - 1), src=vgpr(tmp),
+                            comment="%s: group * %u" % (tc, SCALE_128X4_BLOCK_BYTES)))
+  module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: + group" % tc))
+  # + kStep * (rows * 4)
+  module.add(SLShiftRightB32(dst=sgpr(sKStep), src=sgpr("Strides%s" % tc), shiftHex=hex(kSteps.bit_length() - 1),
+                             comment="%s: bytes per 128-K step" % tc))
+  module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(nG.bit_length() - 1), src=vgpr(unit), comment="%s: k step" % tc))
+  module.add(VMulLOU32(dst=vgpr(tmp), src0=sgpr(sKStep), src1=vgpr(tmp), comment="%s: k step bytes" % tc))
+  module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: 128x4 GR offset" % tc))
+
+  writer.sgprPool.checkIn(s)
+  writer.vgprPool.checkIn(v)
+  return module
+
+
+def _lraScale128x4Base(module, writer, kernel, ti, waveId):
+  """sharedVgprLROffset[0] = byte of this wave's first M tile in the LDS image.
+
+  The wave's first row in the image is its M offset plus, when the tile is
+  smaller than a 128-row group, the tile's row within its group."""
+  tc = ti.tc
+  isA = tc == 'MXSA'
+  waveTiles = ti.localMMATileGrid[0]
+  rowsPerTile = ti.mmaTileShape[0]
+  mWaves = kernel["MIWaveGroup"][0]
+  out = ti.sharedVgprLROffset[0]
+  tmp = writer.vgprPool.checkOut(1, tag="_lraScale128x4Base_tmp")
+  if isA:
+    module.add(VAndB32(dst=vgpr(out), src0=mWaves - 1, src1=vgpr(waveId), comment="%s: wave index in M" % tc))
+  else:
+    module.add(VLShiftRightB32(dst=vgpr(out), shiftHex=hex(mWaves.bit_length() - 1), src=vgpr(waveId),
+                               comment="%s: wave index in N" % tc))
+  s = writer.sgprPool.checkOut(1, tag="_lraScale128x4Base_s", preventOverflow=False)
+  module.add(SMovB32(dst=sgpr(s), src=waveTiles * rowsPerTile, comment="%s: rows per wave" % tc))
+  module.add(VMulLOU32(dst=vgpr(out), src0=sgpr(s), src1=vgpr(out), comment="%s: wave's first row" % tc))
+  if ti.macroTile < SCALE_128X4_ROWS:
+    module.add(SMulI32(dst=sgpr(s), src0=sgpr("WorkGroup%u" % (0 if isA else 1)), src1=ti.macroTile,
+                       comment="%s: WG * MT" % tc))
+    module.add(SAndB32(dst=sgpr(s), src0=sgpr(s), src1=SCALE_128X4_ROWS - 1, comment="%s: tile row in its group" % tc))
+    module.add(VAddU32(dst=vgpr(out), src0=sgpr(s), src1=vgpr(out), comment="%s: + tile row" % tc))
+  writer.sgprPool.checkIn(s)
+  # group * 512 + (tile in group / 4) * 4
+  module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(SCALE_128X4_ROWS.bit_length() - 1), src=vgpr(out),
+                             comment="%s: group" % tc))
+  module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(SCALE_128X4_BLOCK_BYTES.bit_length() - 1), src=vgpr(tmp),
+                            comment="%s: group * %u" % (tc, SCALE_128X4_BLOCK_BYTES)))
+  module.add(VBfeU32(dst=vgpr(out), src0=vgpr(out), src1=(4 * rowsPerTile).bit_length() - 1, src2=1,
+                     comment="%s: which dword of the lane's 8 bytes" % tc))
+  module.add(VLShiftLeftB32(dst=vgpr(out), shiftHex=hex(2), src=vgpr(out), comment="%s: * 4" % tc))
+  module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: wave base" % tc))
+  writer.vgprPool.checkIn(tmp)
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +222,11 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   module = Module()
   tc = ti.tc
 
+  if ti.isScale128x4:
+    # One DepthU of every row; rows is a runtime size, so it lives in Strides.
+    module.addComment0("Scale SRD update: %s += Strides%s" % (tc, tc))
+    emitSrdAdvance(module, tc, sgpr("Strides%s" % tc), writer, kernel, holdOnLastIter)
+    return module
   inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
   module.addComment0("Scale SRD update: %s += %u" % (tc, inc))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter)
@@ -211,8 +347,12 @@ def graTileAssignmentScaleSwizzled(writer, kernel):
   module = Module()
   if not kernel["ProblemType"].get("MXBlockA", 0) and not kernel["ProblemType"].get("MXBlockB", 0):
     return module
-  module.add(_graTileAssignmentScaleSwizzledCommon('MXSA', writer, kernel))
-  module.add(_graTileAssignmentScaleSwizzledCommon('MXSB', writer, kernel))
+  for tc in ('MXSA', 'MXSB'):
+    ti_ = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
+    if ti_.isScale128x4:
+      module.add(_graTileAssignmentScale128x4(tc, writer, kernel))
+    else:
+      module.add(_graTileAssignmentScaleSwizzledCommon(tc, writer, kernel))
   return module
 
 
@@ -292,14 +432,23 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
   wavesize = kernel["WavefrontSize"]
   waveIdVgpr = writer.vgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_waveIdVgpr")
   module.add(VLShiftRightB32(dst=vgpr(waveIdVgpr), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="scale: waveId"))
-  _applyScaleWavePartitionLROffset(module, writer, kernel, tiA_, waveIdVgpr)
-  _applyScaleWavePartitionLROffset(module, writer, kernel, tiB_, waveIdVgpr)
+  for ti_ in (tiA_, tiB_):
+    if ti_.isScale128x4:
+      _lraScale128x4Base(module, writer, kernel, ti_, waveIdVgpr)
+    else:
+      _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveIdVgpr)
   writer.vgprPool.checkIn(waveIdVgpr)
   laneOffset = writer.vgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_laneOffset")
   module.add(VAndB32(dst=vgpr(laneOffset), src0=vgpr("Serial"), src1=wavesize-1, comment="scale: laneId"))
-  module.add(VLShiftLeftB32(dst=vgpr(laneOffset), shiftHex=hex(2), src=vgpr(laneOffset), comment="scale: laneId * 4"))
-  module.add(VAddU32(dst=vgpr(tiA_.sharedVgprLROffset[0]), src0=vgpr(laneOffset), src1=vgpr(tiA_.sharedVgprLROffset[0]), comment="scaleA: lrOffset = laneId * 4"))
-  module.add(VAddU32(dst=vgpr(tiB_.sharedVgprLROffset[0]), src0=vgpr(laneOffset), src1=vgpr(tiB_.sharedVgprLROffset[0]), comment="scaleB: lrOffset = laneId * 4"))
+  laneBytesTmp = writer.vgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_laneBytes")
+  for ti_ in (tiA_, tiB_):
+    # A lane's scales are 4 bytes apart, or 8 in the 128x4 layout.
+    laneBytes = SCALE_128X4_LANE_BYTES if ti_.isScale128x4 else 4
+    module.add(VLShiftLeftB32(dst=vgpr(laneBytesTmp), shiftHex=hex(laneBytes.bit_length() - 1), src=vgpr(laneOffset),
+                              comment="scale%s: laneId * %u" % (ti_.tc, laneBytes)))
+    module.add(VAddU32(dst=vgpr(ti_.sharedVgprLROffset[0]), src0=vgpr(laneBytesTmp), src1=vgpr(ti_.sharedVgprLROffset[0]),
+                       comment="scale%s: lrOffset += laneId * %u" % (ti_.tc, laneBytes)))
+  writer.vgprPool.checkIn(laneBytesTmp)
   writer.vgprPool.checkIn(laneOffset)
   tmpSgpr = writer.sgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_tmpSgpr")
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(writer.ldsStartOffsetMXSA), comment="scale: LDS offset for A scale"))
@@ -434,8 +583,13 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module.add(VLShiftLeftB32(dst=vgpr(vgprWaveId), shiftHex=hex((bytesPerLoad).bit_length()-1), src=vgpr(vgprWaveId), comment="Apply wave-specific common offset (%u) for A/B"%bytesPerLoad))
 
   module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
-  module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrMXSA"), src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
-  module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrMXSB"), src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
+  for ti_ in (tiMXSA_, tiMXSB_):
+    base = sgpr("LocalWriteBaseAddr%s" % ti_.tc)
+    module.add(VReadfirstlaneB32(dst=base, src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
+    if ti_.isScale128x4:
+      # The wave's first chunk of the image, wrapping past its end.
+      module.add(SAndB32(dst=base, src0=base, src1=hex(scale128x4ImageChunks(ti_, kernel) * loadWidth - 1),
+                         comment="%s: wave's first chunk of the image" % ti_.tc))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
 

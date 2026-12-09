@@ -22,6 +22,7 @@ from typing import Dict, Tuple
 from ...Common import roundUpToNearestMultiple
 from .Kernel import TileInfo, selectABGeometry, selectDGeometry, selectMXScaleGeometry
 from .SubtileTLUSwizzle import swizzlePadPerStrip
+from .SubtileScaleEmit import scale128x4RegionBytes
 
 # A GR load round covers one MMA tile in M and two in K; when four or more waves
 # cooperate on that round it widens to two tiles in M.  LR is always the base
@@ -122,8 +123,10 @@ def _mxScaleRegionSize(tileInfo, kernel: dict) -> int:
   """Bytes reserved for one MX scale operand.
 
   Swizzled scale takes more LDS than the scales strictly need, so that the DTL
-  loads feeding it can stay wide.
+  loads feeding it can stay wide.  The 128x4 layout's waves all write one image.
   """
+  if tileInfo.isScale128x4:
+    return scale128x4RegionBytes(tileInfo, kernel)
   numWaves = kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1]
   return tileInfo.loadWidthGR * kernel["WavefrontSize"] * numWaves
 

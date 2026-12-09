@@ -15,6 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
+from ...Common.Utilities import C0C1_BLOCK_ROWS, SWIZZLE_BLOCK_ROWS, isSubtileC0C1Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -371,8 +372,20 @@ CD_F32 = CDTile_1x1(mmaLayout=MFMA_16x16_1B_4N_4V, bpe=4, supportedTypes=('f32',
 # Wave32 f32 output: 8 VGPRs per lane (WMMA V3 gfx1250)
 CD_F32_W32 = CDTile_1x1(mmaLayout=MMALayout(instM=16, blocks=1, vgprs=8, waveSize=32), bpe=4, supportedTypes=('f32',), storeShape=LoadShape(m=1, k=8))
 
+# 128x4 scales (BLK32_UE8M0_128_4): a lane's 8 bytes hold the 8 MMA tiles of a
+# 128-row group at one 128-K step.  A wave owning whole groups reads them as one
+# conflict-free b64 (8 tiles); otherwise a dword (4 tiles) at a time.
+_MXS_B6 = dict(scaleLayout=MFMA_SCALE_16x16_1B_MX32_8V, instK=128, bpe=1, supportedTypes=('fp6', 'bf6'))
+MXS_128X4 = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B6, loadWidth=16),
+                            lr=MXScaleLRGeometry(**_MXS_B6, loadWidth=4, subtileShape=(4, 1)))
+MXS_128X4_GROUP = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B6, loadWidth=16),
+                                  lr=MXScaleLRGeometry(**_MXS_B6, loadWidth=8, subtileShape=(8, 1)))
+
 def selectMXScaleGeometry(kernel: dict, tc: str) -> MXScaleTilePair:
   """Return the MXScaleTilePair for scale tensor tc ('MXSA' or 'MXSB')."""
+  if kernel.get("MXScaleFormat") == "HostPreSwizzle128x4":
+    waveTiles = kernel.get("MIWaveTile", [0, 0])[0 if tc == 'MXSA' else 1]
+    return MXS_128X4_GROUP if waveTiles % 8 == 0 else MXS_128X4
   data_tc = 'A' if tc == 'MXSA' else 'B'
   dtype = kernel["ProblemType"][f"DataType{data_tc}"]
   if dtype.is6bitFloat() or dtype.isFloat4():
@@ -474,6 +487,11 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
+    # fp6 pre-shuffling is the COL256_R128 (c0c1) layout rather than the 16-row
+    # interleave, so one K step of a pre-shuffled block spans 256 rows.
+    self.isC0C1 = isAB and isSubtileC0C1Tensor(kernel, _tc)
+    self.isScale128x4 = isMXSAB and kernel.get("MXScaleFormat") == "HostPreSwizzle128x4"
+    self.preShuffledRows = C0C1_BLOCK_ROWS if self.isC0C1 else SWIZZLE_BLOCK_ROWS
 
     # --- Extract kernel config ---
     if isinstance(geometry, (ABTilePair, MXScaleTilePair)):
@@ -1380,8 +1398,8 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
   scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
-  dataInc = lambda ti: int(ti.depthUBytes) * (
-      int(ti.mmaTileShape[0]) if ti.isPreShuffled else 1)
+  dataInc = lambda ti: int(ti.depthUGlobalBytes) * (
+      int(ti.preShuffledRows) if ti.isPreShuffled else 1)
   incs = [("A", int(numUnroll.get('A', 1)) * dataInc(tiA)),
           ("B", int(numUnroll.get('B', 1)) * dataInc(tiB))]
   if scaleTiA is not None:
