@@ -748,9 +748,10 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  * to an optional buffer the handle frees during its own setup, when setting
  * that feature up fails and HIP refuses the free: the check-numerics flag, its
  * pinned host mirror, or the probe buffer that \p HIPBLASLT_ADAPTIVE_SM_COUNT
- * adds. The library keeps up to 32 such buffers at a time. If it finds no free slot when it looks (slots
- * occupied, or claimed by a concurrent retry), it can't record the buffer; it
- * attempts to log the failure, and the buffer leaks.
+ * adds. The library keeps up to 32 such buffers at a time. If it finds no
+ * free slot when it looks (slots occupied, or claimed by a concurrent retry),
+ * it can't record the buffer; it attempts to log the failure, and the buffer
+ * leaks.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
