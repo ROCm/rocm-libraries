@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include <gtest/gtest.h>
+#include <limits>
 
 #include "core/Utils.hpp"
 
@@ -306,16 +307,36 @@ TEST(TestParseActivation, ReluLeaky)
     EXPECT_NEAR(params.alpha, 0.01f, 1e-10);
 }
 
-TEST(TestParseActivation, ThrowsOnReluUnsupportedLowerClipOnly)
+TEST(TestParseActivation, ReluLowerClipOnly)
 {
-    // lower clip without upper clip is not supported
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+    for(const auto mode : {PointwiseMode::RELU_FWD, PointwiseMode::RELU_BWD})
+    {
+        for(const float lowerClip : {-0.5f, 0.5f})
+        {
+            SCOPED_TRACE(static_cast<int>(mode));
+            SCOPED_TRACE(lowerClip);
+            const auto builder = createPointwiseAttributes(mode, lowerClip);
+            const auto* attrs
+                = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>(
+                    builder.GetBufferPointer());
+
+            const auto params = parseActivation(*attrs);
+            EXPECT_EQ(params.mode, ActivationMode::CLAMP);
+            EXPECT_DOUBLE_EQ(params.alpha, static_cast<double>(lowerClip));
+            EXPECT_DOUBLE_EQ(params.beta, static_cast<double>(std::numeric_limits<float>::max()));
+        }
+    }
+}
+
+TEST(TestParseActivation, ReluExplicitZeroLowerClip)
+{
     const auto builder = createPointwiseAttributes(
-        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD, 0.5f, flatbuffers::nullopt);
+        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD, 0.0f);
     const auto* attrs
         = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes>(
             builder.GetBufferPointer());
-
-    EXPECT_THROW(parseActivation(*attrs), hipdnn_plugin_sdk::HipdnnPluginException);
+    EXPECT_EQ(parseActivation(*attrs).mode, ActivationMode::RELU);
 }
 
 TEST(TestParseActivation, EluCustomAlpha)

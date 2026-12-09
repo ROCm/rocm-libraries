@@ -73,6 +73,7 @@ struct ActivationCase
     PointwiseMode mode;
     flatbuffers::Optional<float> slope;
     bool supported;
+    flatbuffers::Optional<float> lowerClip = flatbuffers::nullopt;
 };
 
 class TestRMSnormActivationValidator : public ::testing::TestWithParam<ActivationCase>
@@ -80,7 +81,7 @@ class TestRMSnormActivationValidator : public ::testing::TestWithParam<Activatio
 };
 } // namespace
 
-TEST_P(TestRMSnormActivationValidator, DirectionIdentityAndLeakyRelu)
+TEST_P(TestRMSnormActivationValidator, SupportedReluParametersAndDirection)
 {
     const auto& testCase = GetParam();
     const auto original = testCase.isBwd
@@ -92,6 +93,7 @@ TEST_P(TestRMSnormActivationValidator, DirectionIdentityAndLeakyRelu)
         = nativeGraph->nodes[testCase.isBwd ? 0 : 1]->attributes.AsPointwiseAttributes();
     activation->operation = testCase.mode;
     activation->relu_lower_clip_slope = testCase.slope;
+    activation->relu_lower_clip = testCase.lowerClip;
     if(testCase.mode == PointwiseMode::IDENTITY)
     {
         activation->in_1_tensor_uid = flatbuffers::nullopt;
@@ -128,16 +130,21 @@ TEST_P(TestRMSnormActivationValidator, DirectionIdentityAndLeakyRelu)
 INSTANTIATE_TEST_SUITE_P(
     ActivationContracts,
     TestRMSnormActivationValidator,
-    ::testing::Values(ActivationCase{false, PointwiseMode::IDENTITY, flatbuffers::nullopt, true},
-                      ActivationCase{true, PointwiseMode::IDENTITY, flatbuffers::nullopt, true},
-                      ActivationCase{false, PointwiseMode::RELU_FWD, flatbuffers::nullopt, true},
-                      ActivationCase{true, PointwiseMode::RELU_BWD, flatbuffers::nullopt, true},
-                      ActivationCase{false, PointwiseMode::RELU_BWD, flatbuffers::nullopt, false},
-                      ActivationCase{true, PointwiseMode::RELU_FWD, flatbuffers::nullopt, false},
-                      ActivationCase{false, PointwiseMode::RELU_FWD, 0.1f, false},
-                      ActivationCase{true, PointwiseMode::RELU_BWD, 0.1f, false},
-                      ActivationCase{false, PointwiseMode::RELU_FWD, 0.0f, false},
-                      ActivationCase{true, PointwiseMode::RELU_BWD, 0.0f, false}));
+    ::testing::Values(
+        ActivationCase{false, PointwiseMode::IDENTITY, flatbuffers::nullopt, true},
+        ActivationCase{true, PointwiseMode::IDENTITY, flatbuffers::nullopt, true},
+        ActivationCase{false, PointwiseMode::RELU_FWD, flatbuffers::nullopt, true},
+        ActivationCase{true, PointwiseMode::RELU_BWD, flatbuffers::nullopt, true},
+        ActivationCase{false, PointwiseMode::RELU_BWD, flatbuffers::nullopt, false},
+        ActivationCase{true, PointwiseMode::RELU_FWD, flatbuffers::nullopt, false},
+        ActivationCase{false, PointwiseMode::RELU_FWD, 0.1f, false},
+        ActivationCase{true, PointwiseMode::RELU_BWD, 0.1f, false},
+        ActivationCase{false, PointwiseMode::RELU_FWD, 0.0f, false},
+        ActivationCase{true, PointwiseMode::RELU_BWD, 0.0f, false},
+        ActivationCase{false, PointwiseMode::RELU_FWD, flatbuffers::nullopt, true, 0.5f},
+        ActivationCase{true, PointwiseMode::RELU_BWD, flatbuffers::nullopt, true, -0.5f},
+        ActivationCase{false, PointwiseMode::RELU_FWD, 0.0f, false, 0.5f},
+        ActivationCase{true, PointwiseMode::RELU_BWD, 0.1f, false, -0.5f}));
 
 TEST(TestRMSnormValidator, UnsupportedDim)
 {
