@@ -5176,9 +5176,12 @@ class Solution(collections.abc.Mapping):
         SCALE_LR_TILES = 2
         numPartitions = 1
         for axis, tiles in zip("MN", state["MIWaveTile"]):
+          # An odd dimension reads its scales by group dwords ("perm" / "modtile"), one tile per
+          # local read, and Kernel.mainLoop splits it at that granularity (9 -> [5, 4]).
+          gran = 1 if tiles % 2 else SCALE_LR_TILES
           numPartitions *= len(SchedulerConfig._normalize_partition_sizes(
-              SchedulerConfig._even_split_size(tiles, SCALE_LR_TILES),
-              tiles, axis, SCALE_LR_TILES))
+              SchedulerConfig._even_split_size(tiles, gran),
+              tiles, axis, gran))
         if numPartitions < 2:
           reject(state, printRejectionReason,
                  "dual-period MXFP8 requires at least two normalized partitions")

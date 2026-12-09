@@ -1881,10 +1881,14 @@ def test_a_schedule_that_cannot_serve_the_scheme_is_not_a_register_limit():
 def _order_items():
     """Instruction builders for a section with two scale registers (v3, v5), selector v9."""
     from rocisa.code import Label
-    from rocisa.container import DSModifiers, VOP3PModifiers, vgpr
+    from rocisa.container import DSModifiers, SMEMModifiers, VOP3PModifiers, sgpr, vgpr
     from rocisa.enum import InstType
-    from rocisa.instruction import DSLoadB32, MXMFMAInstruction, SWaitCnt, VPermB32
+    from rocisa.instruction import DSLoadB32, MXMFMAInstruction, SLoadB32, SWaitCnt, VPermB32
     return {
+        "wait1": lambda: SWaitCnt(dscnt=1, vlcnt=-1, vscnt=-1, comment=""),
+        "wait2": lambda: SWaitCnt(dscnt=2, vlcnt=-1, vscnt=-1, comment=""),
+        "wait15": lambda: SWaitCnt(dscnt=15, vlcnt=-1, vscnt=-1, comment=""),
+        "scalar": lambda: SLoadB32(dst=sgpr(40), base=sgpr(42, 2), soffset=0, smem=SMEMModifiers(glc=True), comment=""),
         "read3": lambda: DSLoadB32(dst=vgpr(3), src=vgpr(20), ds=DSModifiers(offset=0), comment=""),
         "read5": lambda: DSLoadB32(dst=vgpr(5), src=vgpr(20), ds=DSModifiers(offset=4), comment=""),
         "data": lambda: DSLoadB32(dst=vgpr(30), src=vgpr(21), ds=DSModifiers(offset=0), comment=""),
@@ -1940,6 +1944,36 @@ def test_scale_fix_order_check_accepts(order):
     ("read3 read5 wait bad_fix mfma3", "a scale fix-up does not keep its own register's lower bytes"),
 ])
 def test_scale_fix_order_check_refuses_a_broken_order(order, message):
+    with pytest.raises(SSE.OddScaleSchemeError, match="^some_kernel: MAINLOOP_C0: " + message + ": v_"):
+        _order_check(order)
+
+
+# A wait for N covers a read once more than N lgkm ops followed it: LDS ops
+# return in order (the half-disjoint schedule relaxes a cell's leading drain
+# to such a count, InstructionScheduler._relaxCrossedFences).
+@pytest.mark.parametrize("order", [
+    "read3 read5 data wait1 fix3 fix5 mfma3 mfma5",        # only the data read can still be in flight
+    "read3 read5 data data wait2 fix3 fix5 mfma3 mfma5",
+    "read3 read5 data wait2 data wait1 fix3 fix5 mfma3 mfma5",   # two relaxed waits in a row
+    "label read3 read5 data wait1 fix3 fix5 mfma3 mfma5",  # nothing known ahead of the label
+    "read3 read5 scalar wait fix3 fix5 mfma3 mfma5",       # a full drain covers reads whatever else is in flight
+])
+def test_scale_fix_order_check_accepts_a_relaxed_wait(order):
+    _order_check(order)
+
+
+@pytest.mark.parametrize("order,message", [
+    # the wait leaves the last read in flight
+    ("read3 read5 wait1 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v5 has been waited for"),
+    ("read3 read5 data wait2 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v5 has been waited for"),
+    ("read3 read5 wait1 fix3 mfma3 wait fix5 mfma5", "a scale fix-up comes before the read of v5 has been waited for"),
+    # a scalar load may return out of order: a relaxed wait behind one covers nothing
+    ("read3 read5 scalar data data data wait1 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v3 has been waited for"),
+    ("scalar read3 read5 data wait1 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v3 has been waited for"),
+    # lgkmcnt(15) is the saturated counter: not a wait
+    ("read3 read5 data wait15 fix3 fix5 mfma3 mfma5", "a scale fix-up comes before the read of v3 has been waited for"),
+])
+def test_scale_fix_order_check_refuses_what_a_relaxed_wait_leaves_in_flight(order, message):
     with pytest.raises(SSE.OddScaleSchemeError, match="^some_kernel: MAINLOOP_C0: " + message + ": v_"):
         _order_check(order)
 

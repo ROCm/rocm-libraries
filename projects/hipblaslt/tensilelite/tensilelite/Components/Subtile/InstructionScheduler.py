@@ -11,7 +11,7 @@ import math
 from typing import List, Tuple, Optional
 from rocisa.code import Module, TextBlock
 from rocisa.instruction import (
-    MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction,
+    MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction, VPermB32,
 )
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _dsReadDstAddr, _incrementsLgkm, _isBarrier, _isBufferLoad, _isDsRead,
@@ -754,6 +754,22 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     for mfma in mfmas:
         for name in ("a", "b", "mxsa", "mxsb"):
             cellSources.update(_vgprIndices(getattr(mfma, name, None)))
+    # An odd-MIWaveTile scale fix-up (ScaleFixOp) rewrites a scale register in
+    # front of its first consumer, which is an MFMA of this cell: it stays
+    # ahead of MFMA 0 behind the cell's local-read wait, and so do the reads
+    # of the registers it takes its bytes from ("perm" reads the next
+    # register as read), whether or not an MFMA of this cell names them.
+    # A fix-up is an op of its consumer MFMA (LogicalScheduler._attach_scale_fix_ops),
+    # so it is only ever part of the chain ahead of the MFMAs.
+    if any(emittedModules[mid].opType == "scale_fix" for order in pathOrders for mid in order):
+        raise RuntimeError("a scale fix-up outside the pre-MFMA chain of its cell")
+    for order in preMfmaOrders:
+        for mid in order:
+            if emittedModules[mid].opType == "scale_fix":
+                for inst in emittedModules[mid].instructions:
+                    if isinstance(inst, VPermB32):
+                        dst, src0 = inst.getParams()[:2]
+                        cellSources.update((dst.regIdx, src0.regIdx))
     syncItems, prefix, reads, requests, others = [], [], [], [], []
     for order, preMfma in ([(o, True) for o in preMfmaOrders]
                            + [(o, False) for o in pathOrders]):
@@ -775,7 +791,7 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
             if em.opType == "wait_gr" or inSync:
                 inSync = em.opType != "sync"
                 (prefix if i <= keepUntil else syncItems).extend(items)
-            elif i <= keepUntil or (preMfma and em.opType == "wait_lr"):
+            elif i <= keepUntil or (preMfma and em.opType in ("wait_lr", "scale_fix")):
                 prefix.extend(items)
             else:
                 dest.extend(items)
