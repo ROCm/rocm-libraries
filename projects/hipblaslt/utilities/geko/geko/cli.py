@@ -25,7 +25,11 @@ import yaml
 
 from geko import logger, _set_log_level
 import geko.device as device
-from geko.config_generator.load_input_config import load_prepared_config_from_yaml, validate_mx_arch_support
+from geko.config_generator.load_input_config import (
+    load_prepared_config_from_yaml,
+    validate_mx_arch_support,
+    validate_swizzle_arch_support,
+)
 from geko.config_generator.constants import LIST_FORWARDED_KEYS, mx_format, mx_scale_code
 from geko.constants import SUPPORTED_ARCH, canonical_arch
 from geko.paths import resolve_hipblaslt_path
@@ -33,6 +37,9 @@ from geko.pipeline import run_bench, run_configure, run_optimize, run_search
 from geko.schemas import GemmConfig, GemmType
 from geko.search import SEARCH_PROFILES
 from geko.utils import parse_devices
+
+# Optional trailing --inline arguments, after the nine required ones.
+_INLINE_FLAGS = ("MX", "SWIZZLE_A", "SWIZZLE_B")
 
 # Sample tuning YAML path shown when --list input is missing or invalid.
 _SAMPLE_GEMM_LIST_YAML = Path(__file__).resolve().parent / "config_generator" / "config.yaml"
@@ -98,11 +105,15 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         metavar="ARG",
         help=(
-            "Single GEMM: M N batch_count K DataType DestDataType ComputeDataType transA transB [MX]. "
+            "Single GEMM: M N batch_count K DataType DestDataType ComputeDataType transA transB [MX] "
+            "[SWIZZLE_A] [SWIZZLE_B]. "
             "DataType/DestDataType/ComputeDataType are Tensile letters (e.g. B B S). "
             "transA/transB: N, T, or C (conjugate-transpose, complex only). "
-            "Optional 10th arg 'MX' enables Microscaling mode (only for F8/F4); requires --arch. "
-            "Example: --inline 1024 1024 1 1024 F8 S S N T MX --arch gfx950"
+            "The optional trailing args, each at most once and in any order, are: 'MX' enables "
+            "Microscaling mode (only for F8/F4; requires --arch); 'SWIZZLE_A' / 'SWIZZLE_B' tune a "
+            "pre-shuffled A (transA T) / B (transB N) operand (MXFP8 on gfx950, K %% 128 == 0 and "
+            "M %% 16 == 0 / N %% 16 == 0 respectively). "
+            "Example: --inline 8192 128 1 8192 F8 B S T N MX SWIZZLE_A --arch gfx950"
         ),
     )
     parser.add_argument(
@@ -280,7 +291,7 @@ class CliArgs:
     search: bool
     workload: str | None
     gemm_config: str | None
-    inline: tuple[int, int, int, int, str, str, str, str, str, bool] | None
+    inline: tuple[int, int, int, int, str, str, str, str, str, bool, bool, bool] | None
     arch: str | None
     hipblaslt: str | None
     verbose: int
@@ -320,20 +331,22 @@ def parse_cli_args(argv: Sequence[str] | None) -> CliArgs:
         if not p.is_file():
             parser.error(f"--list file not found: {p} (example: {_SAMPLE_GEMM_LIST_YAML})")
 
-    inline: tuple[int, int, int, int, str, str, str, str, str, bool] | None = None
+    inline: tuple[int, int, int, int, str, str, str, str, str, bool, bool, bool] | None = None
     if inline_raw is not None:
-        if len(inline_raw) not in (9, 10):
+        if not 9 <= len(inline_raw) <= 9 + len(_INLINE_FLAGS):
             parser.error("--inline requires 9 args (M N batch K DataType DestDataType ComputeDataType transA transB) "
-                         "plus an optional 10th arg 'MX'")
+                         f"plus the optional args {', '.join(_INLINE_FLAGS)}, each at most once")
         m_s, n_s, b_s, k_s, data_t, dest_t, comp_t, ta, tb = inline_raw[:9]
-        inline_mx = False
-        if len(inline_raw) == 10:
-            mx_arg = str(inline_raw[9]).strip().upper()
-            if mx_arg != "MX":
-                parser.error(f"--inline: optional 10th argument must be 'MX', got '{inline_raw[9]}'")
-            inline_mx = True
-            if ns.arch is None:
-                parser.error("--arch is required when using --inline ... MX")
+        flags = set()
+        for token in inline_raw[9:]:
+            flag = str(token).strip().upper()
+            if flag not in _INLINE_FLAGS:
+                parser.error(f"--inline: unknown optional argument '{token}', expected one of {', '.join(_INLINE_FLAGS)}")
+            if flag in flags:
+                parser.error(f"--inline: optional argument '{token}' given more than once")
+            flags.add(flag)
+        if "MX" in flags and ns.arch is None:
+            parser.error("--arch is required when using --inline ... MX")
         try:
             m_i, n_i, b_i, k_i = int(m_s), int(n_s), int(b_s), int(k_s)
         except ValueError:
@@ -343,7 +356,7 @@ def parse_cli_args(argv: Sequence[str] | None) -> CliArgs:
         if trans_a not in ("N", "T", "C") or trans_b not in ("N", "T", "C"):
             parser.error("--inline: transA and transB must each be N, T, or C")
         dt, dd, cd = str(data_t).strip(), str(dest_t).strip(), str(comp_t).strip()
-        inline = (m_i, n_i, b_i, k_i, dt, dd, cd, trans_a, trans_b, inline_mx)
+        inline = (m_i, n_i, b_i, k_i, dt, dd, cd, trans_a, trans_b, "MX" in flags, "SWIZZLE_A" in flags, "SWIZZLE_B" in flags)
 
     if ns.tune and ns.arch is None:
         parser.error("--arch is required with --tune")
@@ -427,12 +440,13 @@ def dispatch(args: CliArgs, anchor: str | None = None) -> int:
         with log_path.open("w") as f:
             yaml.safe_dump(rows, f, default_flow_style=None, sort_keys=False, width=5000)
     elif args.inline is not None:
-        m, n, batch_count, k, data_t, dest_t, comp_t, trans_a, trans_b, inline_mx = args.inline
+        m, n, batch_count, k, data_t, dest_t, comp_t, trans_a, trans_b, inline_mx, swizzle_a, swizzle_b = args.inline
         try:
-            gtype = GemmType.from_tensile(trans_a, trans_b, data_t, dest_t, comp_t)
+            gtype = GemmType.from_tensile(trans_a, trans_b, data_t, dest_t, comp_t, swizzle_a=swizzle_a, swizzle_b=swizzle_b)
             gconfig = GemmConfig(gtype, [[m, n, batch_count, k]], mx=inline_mx)
             if args.arch is not None:
                 validate_mx_arch_support([gconfig], args.arch)
+                validate_swizzle_arch_support([gconfig], args.arch)
             rows = gconfig.workload_log_rows(mx_scale=mx_scale_code(args.arch, mx_format(gconfig, args.arch)))
         except ValueError as e:
             logger.error(str(e))

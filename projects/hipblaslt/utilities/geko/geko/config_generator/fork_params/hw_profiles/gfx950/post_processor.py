@@ -299,6 +299,10 @@ SUBTILE_ACTIVE_PARAMS = frozenset({
     "NonTemporalC",
     "NonTemporalD",
     "PrefetchGlobalRead",
+    # Only created for swizzled operands.
+    "AssertSummationElementMultiple",
+    "AssertFree0ElementMultiple",
+    "AssertFree1ElementMultiple",
 })
 
 

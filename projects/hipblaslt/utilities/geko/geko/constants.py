@@ -55,6 +55,8 @@ GEMM_FIELDS = (
     "compute_type",
     "scaleA",
     "scaleB",
+    "swizzle_a",
+    "swizzle_b",
 )
 
 GEMM_LOG_FIELDS = (
@@ -71,7 +73,19 @@ GEMM_LOG_FIELDS = (
     "compute_type",
     "scaleA",
     "scaleB",
+    "swizzle_a",
+    "swizzle_b",
 )
+
+# Pre-shuffled (TensileLite SwizzleTensorA / SwizzleTensorB) operand flags, as 0 / 1
+# columns of the GEMM identity fields. A hipBLASLt log spells them swizzleA / swizzleB.
+SWIZZLE_FIELDS = ("swizzle_a", "swizzle_b")
+
+# K and the swizzled free dimension (M for A, N for B) are padded to these on the host;
+# TensileLite does not derive the matching asserts, and kernels read past the padding
+# without them.
+SWIZZLE_K_MULTIPLE = 128
+SWIZZLE_FREE_MULTIPLE = 16
 
 # GEMM_FIELDS and GEMM_LOG_FIELDS are the same GEMM identity fields in two
 # namings (lowercase m/n/k for parsed bench-output rows vs uppercase M/N/K
@@ -120,6 +134,8 @@ LOG_FIELDS = (
     "scaleD",
     "swizzleA",
     "swizzleB",
+    "swizzle_a",
+    "swizzle_b",
     "scaleAlpha_vector",
     "gradient",
     "use_e",

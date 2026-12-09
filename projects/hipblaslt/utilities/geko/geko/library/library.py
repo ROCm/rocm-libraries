@@ -541,6 +541,11 @@ class Library:
                 raise ValueError(f"Unsupported MX scale DataType {scale_enum} for operand {operand}")
             common[f"scale{operand}"] = mx_scale_code(self.arch, (block, MX_SCALE_DATATYPE_ENUM[scale_enum]))
 
+        # The bench has to pre-shuffle the operand the library's kernels expect pre-shuffled.
+        for operand in ("A", "B"):
+            if self.problem.get(f"SwizzleTensor{operand}"):
+                common[f"swizzle_{operand.lower()}"] = 1
+
         gemms = []
         latency = []
         for size in self.sizes:

@@ -55,6 +55,8 @@ def test_configure_sets_skip_ratio_from_latency() -> None:
                 "compute_type": "f32_r",
                 "scaleA": 1,
                 "scaleB": 1,
+                "swizzle_a": 0,
+                "swizzle_b": 0,
                 "us": 10.0,
             },
             {
@@ -71,6 +73,8 @@ def test_configure_sets_skip_ratio_from_latency() -> None:
                 "compute_type": "f32_r",
                 "scaleA": 1,
                 "scaleB": 1,
+                "swizzle_a": 0,
+                "swizzle_b": 0,
                 "us": 30.0,
             },
         ]
@@ -97,6 +101,8 @@ def _adaptive_like_row() -> dict:
         "compute_type": "f32_r",
         "scaleA": 0,
         "scaleB": 0,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
 
 
@@ -328,6 +334,8 @@ def test_run_uses_existing_data_when_all_configs_processed(
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
 
     processed = pd.DataFrame(
@@ -346,6 +354,8 @@ def test_run_uses_existing_data_when_all_configs_processed(
                 "compute_type": "c_f32_r",
                 "scaleA": 1,
                 "scaleB": 1,
+                "swizzle_a": 0,
+                "swizzle_b": 0,
             }
         ]
     )
@@ -367,6 +377,8 @@ def test_run_uses_existing_data_when_all_configs_processed(
                 "compute_type": "c_f32_r",
                 "scaleA": 1,
                 "scaleB": 1,
+                "swizzle_a": 0,
+                "swizzle_b": 0,
                 "us": 1.0,
             }
         ]
@@ -396,6 +408,8 @@ def test_run_persists_winners_with_stubbed_runner(monkeypatch: pytest.MonkeyPatc
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
 
     monkeypatch.setattr(search.bench.log, "dump", lambda data, p: yaml.safe_dump(data, Path(p).open("w"), sort_keys=False))
@@ -422,6 +436,8 @@ def test_run_persists_winners_with_stubbed_runner(monkeypatch: pytest.MonkeyPatc
                 "compute_type": "c_f32_r",
                 "scaleA": 1,
                 "scaleB": 1,
+                "swizzle_a": 0,
+                "swizzle_b": 0,
                 "us": 2.0,
             }
         ]
@@ -496,6 +512,8 @@ def test_run_two_stage_profile_reverifies_with_stage_b(
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
 
     gemm_row = {
@@ -512,6 +530,8 @@ def test_run_two_stage_profile_reverifies_with_stage_b(
         "compute_type": "c_f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
 
     # stage_a (screen) sees 3 candidates; only the best 2 (by "us") are
@@ -628,6 +648,8 @@ def test_run_two_stage_shortlist_sorts_dedupes_and_ranks_per_gemm(
             "compute_type": "f32_r",
             "scaleA": 1,
             "scaleB": 1,
+            "swizzle_a": 0,
+            "swizzle_b": 0,
         }
 
     def _gemm_row(k: int, us: float, sol: str) -> dict:
@@ -645,6 +667,8 @@ def test_run_two_stage_shortlist_sorts_dedupes_and_ranks_per_gemm(
             "compute_type": "c_f32_r",
             "scaleA": 1,
             "scaleB": 1,
+            "swizzle_a": 0,
+            "swizzle_b": 0,
             "us": us,
             "solutionIdx": sol,
         }
@@ -769,6 +793,8 @@ def test_run_two_stage_retries_single_config_after_stage_a_failure(
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
     gemm_row = {
         "transA": "N",
@@ -784,6 +810,8 @@ def test_run_two_stage_retries_single_config_after_stage_a_failure(
         "compute_type": "c_f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
 
     # The retry's own stage_a screens 2 candidates; stage_b re-verifies both
@@ -888,6 +916,8 @@ def test_run_two_stage_retries_single_config_after_stage_b_failure(
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
     filler_cfg = {**cfg, "K": 32}
 
@@ -906,6 +936,8 @@ def test_run_two_stage_retries_single_config_after_stage_b_failure(
             "compute_type": "c_f32_r",
             "scaleA": 1,
             "scaleB": 1,
+            "swizzle_a": 0,
+            "swizzle_b": 0,
         }
 
     # Per-retry-id dataframes keep each retried GEMM's shortlist independent
@@ -1159,6 +1191,8 @@ def _gemm_config(**overrides: object) -> dict:
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
     config.update(overrides)
     return config
@@ -1279,6 +1313,8 @@ def test_configure_sets_skip_ratio_from_problem_size() -> None:
                 "compute_type": "f32_r",
                 "scaleA": 1,
                 "scaleB": 1,
+                "swizzle_a": 0,
+                "swizzle_b": 0,
             },
             {
                 "transA": "N",
@@ -1294,6 +1330,8 @@ def test_configure_sets_skip_ratio_from_problem_size() -> None:
                 "compute_type": "f32_r",
                 "scaleA": 1,
                 "scaleB": 1,
+                "swizzle_a": 0,
+                "swizzle_b": 0,
             },
         ]
     )

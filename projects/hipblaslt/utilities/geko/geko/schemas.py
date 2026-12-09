@@ -26,7 +26,7 @@ from dataclasses import dataclass, asdict, fields
 from pathlib import Path
 from typing import ClassVar, List, Tuple
 
-from .constants import DTYPE, GEMM_LOG_FIELDS
+from .constants import DTYPE, GEMM_LOG_FIELDS, SWIZZLE_FIELDS, SWIZZLE_FREE_MULTIPLE, SWIZZLE_K_MULTIPLE
 from .utils import get_utc_timestamp, compute_file_sha256
 
 TRANSPOSE_TYPES = ("N", "T", "C")
@@ -66,6 +66,10 @@ class GemmType:
             or "H8"); the canonical name fragment used in YAML.
         dest_data_type (str): Tensile DestDataType letter.
         compute_data_type (str): Tensile ComputeDataType letter.
+        swizzle_a (bool): A is pre-shuffled (TensileLite SwizzleTensorA);
+            requires transA "T".
+        swizzle_b (bool): B is pre-shuffled (TensileLite SwizzleTensorB);
+            requires transB "N".
 
     Note:
         a_type/b_type/c_type/compute_type must be all provided together or
@@ -85,6 +89,8 @@ class GemmType:
     data_type: str = ""
     dest_data_type: str = ""
     compute_data_type: str = ""
+    swizzle_a: bool = False
+    swizzle_b: bool = False
 
     @staticmethod
     def format_gemm_name(
@@ -98,14 +104,22 @@ class GemmType:
         return f"{data_type}{dest_data_type}{compute_data_type}_{transA}{transB}"
 
     @property
+    def swizzle_tag(self) -> str:
+        """Name suffix of the pre-shuffled operands, matching TensileLite's ``_STA`` / ``_STB``."""
+        return ("_STA" if self.swizzle_a else "") + ("_STB" if self.swizzle_b else "")
+
+    @property
     def gemm_name(self) -> str:
-        """Same as format_gemm_name for this instance's dtype and transpose fields."""
-        return self.format_gemm_name(
-            self.data_type,
-            self.dest_data_type,
-            self.compute_data_type,
-            str(self.transA),
-            str(self.transB),
+        """Same as format_gemm_name for this instance's fields, plus the swizzle tag."""
+        return (
+            self.format_gemm_name(
+                self.data_type,
+                self.dest_data_type,
+                self.compute_data_type,
+                str(self.transA),
+                str(self.transB),
+            )
+            + self.swizzle_tag
         )
 
     @staticmethod
@@ -153,6 +167,8 @@ class GemmType:
         b_type: str,
         c_type: str,
         compute_type: str,
+        swizzle_a: bool = False,
+        swizzle_b: bool = False,
     ) -> "GemmType":
         """Construct from hipBLASLt dtype keys (also fills the Tensile triple)."""
         ct = compute_type.lstrip("c_")
@@ -167,6 +183,8 @@ class GemmType:
             data_type=dt,
             dest_data_type=dd,
             compute_data_type=cd,
+            swizzle_a=swizzle_a,
+            swizzle_b=swizzle_b,
         )
 
     @classmethod
@@ -177,6 +195,8 @@ class GemmType:
         data_type: str,
         dest_data_type: str,
         compute_data_type: str,
+        swizzle_a: bool = False,
+        swizzle_b: bool = False,
     ) -> "GemmType":
         """Construct from Tensile triple strings (also derives hipBLASLt logical keys)."""
         dt = str(data_type).strip()
@@ -193,6 +213,8 @@ class GemmType:
             data_type=dt,
             dest_data_type=dd,
             compute_data_type=cd,
+            swizzle_a=swizzle_a,
+            swizzle_b=swizzle_b,
         )
 
     @staticmethod
@@ -311,12 +333,22 @@ class GemmType:
                 f"({_COMPLEX_DTYPES}), got data_type='{self.data_type}'"
             )
 
+        object.__setattr__(self, "swizzle_a", bool(self.swizzle_a))
+        object.__setattr__(self, "swizzle_b", bool(self.swizzle_b))
+        # TensileLite pre-shuffles A along K only for TN and B only for its N layout.
+        if self.swizzle_a and self.transA != "T":
+            raise ValueError(f"swizzle_a requires transA 'T', got '{self.transA}'")
+        if self.swizzle_b and self.transB != "N":
+            raise ValueError(f"swizzle_b requires transB 'N', got '{self.transB}'")
+
     def workload_log_type_fields(self) -> dict:
         """Workload-log transpose and dtype fields only (no M, N, K, batch_count).
 
         Requires hipBLASLt logical types set on this instance. d_type mirrors c_type.
+        The swizzle keys are present only for a swizzled operand, so rows of
+        unswizzled GEMMs are unchanged.
         """
-        return {
+        fields = {
             "transA": str(self.transA).upper(),
             "transB": str(self.transB).upper(),
             "a_type": self.a_type,
@@ -325,6 +357,11 @@ class GemmType:
             "d_type": self.c_type,
             "compute_type": _compute_type_for_workload_log(self.compute_type),
         }
+        if self.swizzle_a:
+            fields["swizzle_a"] = 1
+        if self.swizzle_b:
+            fields["swizzle_b"] = 1
+        return fields
 
 
 _MX_ONLY_DATA_TYPES = frozenset({"F4"})
@@ -344,7 +381,8 @@ class GemmConfig:
         gemm_type (GemmType): Logical GEMM description
             (transpose flags, data types).
         sizes (List[List[int]]): List of GEMM sizes, each formatted as
-            [M, N, batch_count, K].
+            [M, N, batch_count, K]. With a swizzled operand, K must be a
+            multiple of 128 and M (swizzle_a) / N (swizzle_b) of 16.
         mx (bool): Whether Microscaling mode is enabled. Auto-set to True
             for MX-only data types (F4) and by a non-zero mx_block. Only
             compatible with FP4 and FP8 data types (F4, F8).
@@ -397,6 +435,26 @@ class GemmConfig:
             if not self.mx:
                 raise ValueError(f"MX_SCALE_TYPE {self.mx_scale_type!r} needs MX: set MX_BLOCK or MX: True")
             object.__setattr__(self, "mx_scale_type", None if scale_type == "E8" else scale_type)
+        self._validate_swizzle()
+
+    def _validate_swizzle(self) -> None:
+        """Pre-shuffled operands are MXFP8 only and need K and the swizzled free size padded."""
+        gt = self.gemm_type
+        if not (gt.swizzle_a or gt.swizzle_b):
+            return
+        if not self.mx or gt.data_type != "F8":
+            raise ValueError("swizzled operands are only supported for MXFP8 (F8 with MX)")
+        free_dims = [(0, "M")] * gt.swizzle_a + [(1, "N")] * gt.swizzle_b
+        for size in self.sizes:
+            bad = [name for idx, name in free_dims if size[idx] % SWIZZLE_FREE_MULTIPLE]
+            if size[3] % SWIZZLE_K_MULTIPLE:
+                bad.append("K")
+            if bad:
+                raise ValueError(
+                    f"size {size} [M, N, batch, K] violates the swizzled-operand rule on {bad}: "
+                    f"K % {SWIZZLE_K_MULTIPLE} == 0, and M % {SWIZZLE_FREE_MULTIPLE} == 0 "
+                    f"(swizzle_a) / N % {SWIZZLE_FREE_MULTIPLE} == 0 (swizzle_b)"
+                )
 
     @property
     def name(self) -> str:
@@ -414,7 +472,7 @@ class GemmConfig:
             return gt.gemm_name
         tag = f"MX{self.mx_scale_type or 'E8'}" + (f"B{self.mx_block}" if self.mx_block else "")
         types = f"{gt.data_type}{gt.dest_data_type}{gt.compute_data_type}"
-        return f"{types}_{tag}_{gt.transA}{gt.transB}"
+        return f"{types}_{tag}_{gt.transA}{gt.transB}{gt.swizzle_tag}"
 
     def workload_log_rows(self, mx_scale: int = 3) -> List[dict]:
         """One hipBLASLt-shaped row per size (keys match constants.GEMM_LOG_FIELDS).
@@ -425,6 +483,7 @@ class GemmConfig:
                 Only used when self.mx is True; non-MX always uses 0 (no scaling).
         """
         base = self.gemm_type.workload_log_type_fields()
+        expected = (set(GEMM_LOG_FIELDS) - set(SWIZZLE_FIELDS)) | (set(SWIZZLE_FIELDS) & set(base))
         scale_val = mx_scale if self.mx else 0
         rows: List[dict] = []
         for m, n, b, kk in self.sizes:
@@ -437,7 +496,7 @@ class GemmConfig:
                 "scaleA": scale_val,
                 "scaleB": scale_val,
             }
-            if set(row) != set(GEMM_LOG_FIELDS) or len(row) != len(GEMM_LOG_FIELDS):
+            if set(row) != expected or len(row) != len(expected):
                 raise ValueError("row keys must match GEMM_LOG_FIELDS exactly")
             rows.append(row)
         return rows

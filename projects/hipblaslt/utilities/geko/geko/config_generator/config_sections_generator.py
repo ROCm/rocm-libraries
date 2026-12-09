@@ -154,6 +154,10 @@ class ConfigSectionGenerator:
             if scale_type != "E8":
                 pt['DataTypeMXSA'] = scale_type
                 pt['DataTypeMXSB'] = scale_type
+        if self._gt.swizzle_a:
+            pt['SwizzleTensorA'] = "True"
+        if self._gt.swizzle_b:
+            pt['SwizzleTensorB'] = "True"
         # These follow the ProblemTypes of the hipBLASLt MX libraries the tuned
         # logic merges into; Tensile names the solution after them, so a mismatch
         # changes the call signature the library serves. gfx950 MX libraries set

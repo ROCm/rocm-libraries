@@ -25,8 +25,8 @@ from threading import Lock
 from pathlib import Path
 from typing import Sequence, List, Dict
 from geko import bench
-from geko.bench.utils import is_built_custom_library
-from geko.constants import GEMM_LOG_FIELDS, GEMM_FIELDS
+from geko.bench.utils import drop_unset_swizzle_columns, ensure_scale_columns, is_built_custom_library
+from geko.constants import GEMM_LOG_FIELDS, GEMM_FIELDS, SWIZZLE_FIELDS
 from geko.utils import parse_devices
 from geko.concurrency.runner import Runner, Worker
 
@@ -93,6 +93,9 @@ def _load_processed_df(processed_file: Path) -> pd.DataFrame:
         return pd.DataFrame(columns=list(GEMM_FIELDS))
 
     df = pd.read_csv(processed_file)
+    for col in SWIZZLE_FIELDS:  # written before swizzle support
+        if col not in df.columns:
+            df[col] = 0
     if set(df.columns) != set(GEMM_FIELDS):
         logger.warning(
             f"Invalid processed.csv schema in '{processed_file}'. "
@@ -165,8 +168,9 @@ def configure(
         adaptive_cfg = adaptive_cfg["stage_a"]
     measure_time = float(adaptive_cfg["measure_time"])
 
-    df = df.rename({"m": "M", "n": "N", "k": "K"}, axis=1)
-    uniq_df = df[list(GEMM_LOG_FIELDS)].drop_duplicates()
+    df = ensure_scale_columns(df.rename({"m": "M", "n": "N", "k": "K"}, axis=1))
+    # Rows of unswizzled GEMMs keep their pre-swizzle form.
+    uniq_df = drop_unset_swizzle_columns(df[list(GEMM_LOG_FIELDS)].drop_duplicates())
 
     latency = None
     if "us" in df.columns:
@@ -306,7 +310,7 @@ def run(
         return pd.DataFrame()
 
     def _config_to_gemm_key(cfg: dict) -> tuple:
-        key = [cfg[k] for k in GEMM_LOG_FIELDS]
+        key = [cfg.get(k, 0) if k in SWIZZLE_FIELDS else cfg[k] for k in GEMM_LOG_FIELDS]
         index = GEMM_LOG_FIELDS.index("compute_type")
         key[index] = _normalize_compute_type(key[index])
         return tuple(key)
@@ -339,7 +343,7 @@ def run(
         if len(existing) == 0:
             logger.warning(f"No succesful configs found; returning empty DataFrame")
             return pd.DataFrame()
-        df = pd.concat([pd.read_csv(p) for p in existing], ignore_index=True).reset_index(drop=True)
+        df = ensure_scale_columns(pd.concat([pd.read_csv(p) for p in existing], ignore_index=True).reset_index(drop=True))
         idx = df.groupby(list(GEMM_FIELDS))["us"].idxmin()
         return df.loc[idx].reset_index(drop=True)
 
@@ -572,6 +576,6 @@ def run(
         logger.warning(f"No succesful configs found; returning empty DataFrame")
         return pd.DataFrame()
 
-    df = pd.concat([pd.read_csv(p) for p in data_files], ignore_index=True).reset_index(drop=True)
+    df = ensure_scale_columns(pd.concat([pd.read_csv(p) for p in data_files], ignore_index=True).reset_index(drop=True))
     idx = df.groupby(list(GEMM_FIELDS))["us"].idxmin()
     return df.loc[idx].reset_index(drop=True)

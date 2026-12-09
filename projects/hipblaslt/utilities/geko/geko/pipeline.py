@@ -26,7 +26,11 @@ from typing import Any, List, Mapping, Sequence
 import pandas as pd
 
 from geko import bench, library, logger, optim, search, _set_log_level
-from geko.config_generator.load_input_config import gemm_configs_from_gemm_dataframe, validate_mx_arch_support
+from geko.config_generator.load_input_config import (
+    gemm_configs_from_gemm_dataframe,
+    validate_mx_arch_support,
+    validate_swizzle_arch_support,
+)
 from geko.bench.utils import update_lib_source
 from geko.config_generator.constants import VALID_BACKENDS
 from geko.constants import SUPPORTED_ARCH, canonical_arch
@@ -464,6 +468,7 @@ def run_configure(
     gemm_configs: List[GemmConfig] = gemm_configs_from_gemm_dataframe(uniq_df)
 
     validate_mx_arch_support(gemm_configs, arch)
+    validate_swizzle_arch_support(gemm_configs, arch)
 
     optim.configure(
         hipblaslt_path,

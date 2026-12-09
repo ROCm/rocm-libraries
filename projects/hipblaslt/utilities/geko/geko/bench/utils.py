@@ -19,20 +19,33 @@ import io
 import re
 
 from pathlib import Path
-from geko.constants import GEMM_FIELDS, PERF_FIELDS
+from geko.constants import GEMM_FIELDS, PERF_FIELDS, SWIZZLE_FIELDS
 import logging
 
 logger = logging.getLogger("GEKO")
 
-_SCALE_DEFAULTS = {"scaleA": 0, "scaleB": 0}
+_IDENTITY_COLUMN_DEFAULTS = {"scaleA": 0, "scaleB": 0, "swizzle_a": 0, "swizzle_b": 0}
 
 
 def ensure_scale_columns(df):
-    """Add scaleA/scaleB columns defaulting to 0 (no scaling) if missing. Mutates df in place."""
-    for col, default in _SCALE_DEFAULTS.items():
+    """Add the scaleA/scaleB (no scaling) and swizzle_a/swizzle_b (not swizzled) columns, defaulting to 0.
+
+    The swizzle columns are also normalized to int 0/1, so that bench yaml rows
+    (True / 1) and bench output (0 / 1) agree when merged or grouped.
+    Mutates df in place.
+    """
+    for col, default in _IDENTITY_COLUMN_DEFAULTS.items():
         if col not in df.columns:
             df[col] = default
+    for col in SWIZZLE_FIELDS:
+        df[col] = df[col].fillna(0).astype(bool).astype(int)
     return df
+
+
+def drop_unset_swizzle_columns(df):
+    """Drop the swizzle columns that are all 0, so unswizzled data keeps its pre-swizzle layout."""
+    unset = [c for c in SWIZZLE_FIELDS if c in df.columns and not df[c].any()]
+    return df.drop(columns=unset)
 
 # Quote parenthesized complex values like (1,0) so embedded commas do not
 # split CSV fields.

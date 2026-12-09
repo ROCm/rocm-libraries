@@ -97,12 +97,13 @@ If the YAML omits them, these are filled from `HARDWARE_MAP[ARCH]` in [`load_inp
 | `MX` | `True` = MX block scaling on the arch's default block (32) with E8 scales. `F4` is always MX; only `F4` and `F8` take MX |
 | `MX_BLOCK` | MX block size, 16 or 32; setting it turns MX on. `0` forces plain non-MX, which `F4` and `MX: True` reject. MXFP8 is `F8` with 32, NVFP4 is `F4` with 16 |
 | `MX_SCALE_TYPE` | MX scale dtype: `E8` (E8M0, default), `F8` (E4M3, for NVFP4) or `E5M3` |
+| `SWIZZLE_A` / `SWIZZLE_B` | `True` tunes a pre-shuffled (swizzled) A / B operand (`SwizzleTensorA` / `SwizzleTensorB`). MXFP8 on gfx950 only; `SWIZZLE_A` needs `TRANSA: T`, `SWIZZLE_B` needs `TRANSB: N`, and every size needs `K % 128 == 0` and `M % 16 == 0` (A) / `N % 16 == 0` (B). Swizzled GEMMs use `search_space: subtile`, the default for them (default: `False`) |
 | `LIBRARY_TYPE` | gfx1250 only. `"OOB"` (default), with StreamK, hands WGM / StaggerU to origami; `"Equality"` searches them. For MX, OOB keeps `UseScaleAlphaVec` and Equality drops it, as the hipBLASLt MX libraries of each kind do |
 | `CLUSTER` | `0` = all-in-one, `1` = cluster by top MI |
 
-With `SIZE_OPTION: 2`, each log row's `scaleA` / `scaleB` gives its MX format. The MX keys apply to the log's `F4` / `F8` rows that carry none, and must agree with the rows that do. Output files of an MX format the data type does not imply are tagged with it, e.g. `F8BS_MXE8B32_TN_0.yaml` (MXFP8) or `F4BS_MXF8B16_TN_0.yaml` (NVFP4).
+With `SIZE_OPTION: 2`, each log row's `scaleA` / `scaleB` gives its MX format. The MX keys apply to the log's `F4` / `F8` rows that carry none, and must agree with the rows that do. `SWIZZLE_A` / `SWIZZLE_B` do not apply there; a log row's `swizzleA` / `swizzleB` gives its swizzled operands. Output files of an MX format the data type does not imply are tagged with it, e.g. `F8BS_MXE8B32_TN_0.yaml` (MXFP8) or `F4BS_MXF8B16_TN_0.yaml` (NVFP4), and swizzled operands add `_STA` / `_STB`, e.g. `F8BS_MXE8B32_TN_STA_0.yaml`.
 
-With `--tune` (the `geko` CLI), this file supplies the GEMM problems, each with its MX format (`MX`, `MX_BLOCK`, `MX_SCALE_TYPE`), and the keys in `LIST_FORWARDED_KEYS` in [`constants.py`](constants.py) (`StreamK`, `LIBRARY_TYPE`, `MACROTILE_OPT`, `MT_DU`, `ONE_SIZE_PER_CONFIG`, `MI_FILTER`, `EPILOGUES`, `GSU_PER_MI`, `DATA_INIT`, `CLUSTER`, `DUCTILE_VALIDATION_PROFILE`); architecture, backend and search space come from the command line, and other keys are ignored. `scripts/config_generator.py --config` applies every key.
+With `--tune` (the `geko` CLI), this file supplies the GEMM problems, each with its MX format (`MX`, `MX_BLOCK`, `MX_SCALE_TYPE`) and swizzled operands (`SWIZZLE_A`, `SWIZZLE_B`), and the keys in `LIST_FORWARDED_KEYS` in [`constants.py`](constants.py) (`StreamK`, `LIBRARY_TYPE`, `MACROTILE_OPT`, `MT_DU`, `ONE_SIZE_PER_CONFIG`, `MI_FILTER`, `EPILOGUES`, `GSU_PER_MI`, `DATA_INIT`, `CLUSTER`, `DUCTILE_VALIDATION_PROFILE`); architecture, backend and search space come from the command line, and other keys are ignored. `scripts/config_generator.py --config` applies every key.
 
 ### Environment variable override
 
