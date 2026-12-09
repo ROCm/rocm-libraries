@@ -52,7 +52,7 @@ def test_handle_without_a_device_raises():
     raises=AssertionError,
     reason="ROCM-32008: hipblasLtCreate exits the process instead of returning an error",
 )
-def test_rocm_33629_create_without_a_device_returns_an_error():
+def test_rocm_32008_create_without_a_device_returns_an_error():
     r = _child(
         """
         import warnings; warnings.simplefilter("ignore")
