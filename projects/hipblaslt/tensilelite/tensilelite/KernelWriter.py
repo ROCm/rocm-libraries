@@ -2465,7 +2465,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # scheduled wait localReads
         ####
         subIterMxNeedsDependentLrWait = (
-          kernel["ForceUnrollSubIter"] and (self.states.version == (12,5,0) or self.states.version == (12,5,1))
+          kernel["ForceUnrollSubIter"] and self.states.archCaps["HasMxDependentLrWait"]
           and (kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"])
         )
         if ((self.states.numItersPLR == 0 and self.do["OptimizeNumItersPLR0"]) or subIterMxNeedsDependentLrWait) \
@@ -12593,7 +12593,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # For gfx950, we can't issue any VALU or DS instruction in next 4 cycles.
       # Changed the value based on this and also to mitigate some instruction scheduling issues.
       # Invalidate this adjustment if ExtraMiLatencyLeft is >= 0
-      if not kernel["ProblemType"]["Sparse"] and kernel['ISA'] == IsaVersion(9,5,0) and miInputType.numBytes() == 2 and kernel["ExtraMiLatencyLeft"]== -1:
+      if not kernel["ProblemType"]["Sparse"] and self.states.archCaps["MFMAF16LatencyHalfM"] and miInputType.numBytes() == 2 and kernel["ExtraMiLatencyLeft"]== -1:
         self.states.miLatency = kernel["MatrixInstM"] // 2
         miIssueLatency = 2
       # gfx1251 WMMA instructions take 2x more cycles than gfx1250
@@ -12611,14 +12611,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Special dependency cases
       if kernel["ProblemType"]["ComputeDataType"].isDouble():
         if kernel["MatrixInstruction"] == [4, 4, 4, 4]:
-          if kernel['ISA'] == IsaVersion(9,0,10):
-            self.states.miDependency = 4
+          if self.states.archCaps["MFMAF64x4MiDependency"]:
+            self.states.miDependency = self.states.archCaps["MFMAF64x4MiDependency"]
 
       # Next VALU instruction with source same as the previous XDL S/WMMA instruction's Matrix D (RAW)
       # Next VALU instruction with same vdst as the previous XDL S/WMMA instruction's Matrix D (WAW)
       # Next VALU instruction with same vdst as the previous XDL S/WMMA instruction's Matrix A/B/Index (WAR)
       self.states.miVALUInstrDataHazard = 0
-      if self.states.version == (12,5,0):
+      if self.states.archCaps["HasMiVALUInstrDataHazard"]:
         if kernel["ProblemType"]["Sparse"]:
           if (kernel["ProblemType"]["DataType"].isHalf() or \
             kernel["ProblemType"]["DataType"].isBFloat16() or \
