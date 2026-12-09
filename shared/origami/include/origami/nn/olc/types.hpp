@@ -122,6 +122,14 @@ class rerank_source_t {
   /// kernel fields config_t does not carry in @p fields.
   virtual bool candidate(const config_t& config, kernel_fields_t& fields) = 0;
 
+  /// What the caller calls an accepted candidate (e.g. its kernel's library index and name), for
+  /// the training-data capture (README, ORIGAMI_OLC_DUMP_FEATURES). Read only while that capture
+  /// is on. Default: none.
+  virtual std::string label(const config_t& config) const {
+    (void)config;
+    return {};
+  }
+
   /// The call's outcome. With ok, @p order lists the accepted candidates best first (indices in
   /// acceptance order); otherwise it is empty and @p detail says why.
   virtual void outcome(status_t                   status,
@@ -132,12 +140,5 @@ class rerank_source_t {
     (void)order;
   }
 };
-
-/// Training-data capture (developer tooling; README, "Origami Learned Correction"): with
-/// ORIGAMI_OLC_DUMP_FEATURES=<file>, every re-rank whose features were all computed appends one "F"
-/// row per candidate (problem, Origami latency, all extractor columns), and the caller appends the
-/// candidates' kernel names through feature_dump_write. Off when the variable is unset.
-ORIGAMI_EXPORT bool feature_dump_enabled();
-ORIGAMI_EXPORT void feature_dump_write(const std::string& text);
 
 }  // namespace origami::nn::olc

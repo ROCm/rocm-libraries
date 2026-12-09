@@ -15,7 +15,8 @@
 set(_ORIGAMI_NN_COLOCATE_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/OrigamiNNColocate.cmake")
 
 function(origami_nn_colocate_weights ARCH SRC OUTPUT_ROOT DEPENDENT)
-    set(_target "origami-nn-colocate-${ARCH}")
+    # A target name cannot hold the ':' of an xnack arch (gfx90a:xnack-, gfx90a:xnack+).
+    string(REPLACE ":" "_" _target "origami-nn-colocate-${ARCH}")
     set(_dst "${OUTPUT_ROOT}/library/${ARCH}")
     # One argument through the command line: the script splits it at '|'.
     string(REPLACE ";" "|" _srcs "${SRC}")

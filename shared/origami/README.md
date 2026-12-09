@@ -293,7 +293,7 @@ Developer tooling, off unless the variable names a file (read once, at the first
 
 | Variable | Description |
 |----------|-------------|
-| `ORIGAMI_OLC_DUMP_FEATURES=<file>` | Training-data capture: every re-rank appends one `F` row per candidate (problem, Origami latency, all feature columns) after a single `H` header row, and hipBLASLt appends the candidates' kernel names as `C` rows |
+| `ORIGAMI_OLC_DUMP_FEATURES=<file>` | Training-data capture: every re-rank appends one `F` row per candidate (problem, Origami latency, all feature columns) after a single `H` header row, followed by one `C` row per candidate with what the caller calls it (hipBLASLt: the kernel's library index and name) |
 
 The NN path is reached through the `PredictionMatching` rows, so a shape that matches an Equality or Range row is not ranked by NN unless this variable is set. Shapes that match no such row reach NN without it. `TENSILE_PREDICTION_LIB=1` makes hipBLASLt skip every `EqualityMatching` and `RangeMatching` logic row. Hand-written kernels that only appear in those rows, such as the gfx950 skinny `n == 1` TN kernel, are then never candidates. Set it only for the process under test. Exporting it globally makes tests that expect those kernels, such as `HandwrittenAlgoReuse_smoke`, fail.
 

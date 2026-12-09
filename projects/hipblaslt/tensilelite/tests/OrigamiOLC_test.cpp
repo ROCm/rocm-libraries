@@ -19,6 +19,8 @@
 
 #include <gtest/gtest.h>
 
+#include "TestData.hpp"
+
 #if defined(TENSILE_MSGPACK)
 #include <Tensile/msgpack/MessagePack.hpp>
 #include <msgpack.hpp>
@@ -395,14 +397,14 @@ namespace
 // findTopSolutions with a model on the row (what deserialization sets with
 // HIPBLASLT_ORIGAMI_OLC=1): the model re-orders Origami's top candidates and the row returns
 // the same solutions as without it, those that pass the predicates, each once. The model is
-// Origami's small bf16 test model (shared/origami/tests/data/olc), loaded with the stamps
-// and library it was exported with; no device and no built kernel library are needed.
+// Origami's small bf16 test model (shared/origami/tests/data/olc, copied into the test data
+// directory), loaded with the stamps and library it was exported with; no device and no built
+// kernel library are needed.
 TEST(OrigamiOLCRow, FindTopSolutionsReRanksWithTheModel)
 {
     namespace olc        = origami::nn::olc;
-    const fs::path model = fs::path(ORIGAMI_OLC_TEST_FIXTURES) / "olc_model_bf16.orr";
-    if(!fs::is_regular_file(model))
-        GTEST_SKIP() << "no Origami OLC test model at " << model;
+    const fs::path model = TestData::Instance().file("origami-olc/olc_model_bf16.orr");
+    ASSERT_TRUE(fs::is_regular_file(model)) << "no Origami OLC test model at " << model;
 
     olc::status_t status;
     std::string   detail;

@@ -37,6 +37,17 @@ std::mutex& dump_mutex() {
   return m;
 }
 
+bool feature_dump_enabled() { return dump_file() != nullptr; }
+
+// Appends rows the caller has finished ("C" rows).
+void feature_dump_write(const std::string& text) {
+  std::FILE* f = dump_file();
+  if (!f) return;
+  std::lock_guard<std::mutex> lock(dump_mutex());
+  std::fputs(text.c_str(), f);
+  std::fflush(f);
+}
+
 // Appends one re-rank's "F" rows; the process's first call writes the "H" header before them.
 // The header decision is made under the dump mutex.
 void dump_feature_rows(const std::string& rows) {
@@ -56,16 +67,6 @@ void dump_feature_rows(const std::string& rows) {
   std::fflush(f);
 }
 }  // namespace
-
-bool feature_dump_enabled() { return dump_file() != nullptr; }
-
-void feature_dump_write(const std::string& text) {
-  std::FILE* f = dump_file();
-  if (!f) return;
-  std::lock_guard<std::mutex> lock(dump_mutex());
-  std::fputs(text.c_str(), f);
-  std::fflush(f);
-}
 
 status_t corrector_t::check_problem(const problem_t&  problem,
                                   const hardware_t& hardware,
@@ -293,6 +294,20 @@ bool rerank_configs(const corrector_t&                  corrector,
   if (res.status != status_t::ok) {
     if (source) source->outcome(res.status, res.detail, kNoOrder);
     return false;
+  }
+
+  // The capture's "C" rows: what the caller calls each candidate of the "F" rows above. Before
+  // the results move: a candidate points at its result.
+  if (source && feature_dump_enabled()) {
+    std::string text;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      const std::string label = source->label(*candidates[i].config);
+      if (label.empty()) continue;
+      text += "C\t" + std::to_string(problem.size.m) + "\t" + std::to_string(problem.size.n) +
+              "\t" + std::to_string(problem.size.k) + "\t" + std::to_string(problem.batch) + "\t" +
+              std::to_string(i) + "\t" + label + "\n";
+    }
+    feature_dump_write(text);
   }
 
   // Candidates to the front in the model's order; the results between them shift back.
