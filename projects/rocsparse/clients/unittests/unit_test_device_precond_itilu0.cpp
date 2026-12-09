@@ -1631,3 +1631,26 @@ TEST_F(PrecondItilu0, sync_split_overflowing_residual_does_not_converge)
     EXPECT_GT(out.nmaxiter, 1);
     EXPECT_NEAR(to_host(r.dilu)[2], -0.5f, 1.0e-6f);
 }
+
+// With the correction norm alone, sync_split stops on the correction, not the residual:
+// from A = [[8, 1], [1, 8]] at tol = 1/4, the first correction is 1/8 (one sweep), while
+// stopping alone sees residuals of 7/8 then 7/64 (two sweeps).
+TEST_F(PrecondItilu0, sync_split_stopping_norm_with_the_correction_alone)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {8.0, 1.0, 1.0, 8.0};
+    for(const auto& [options, want] :
+        {std::pair<rocsparse_int, rocsparse_int>{stopping | nrm_correction, 1},
+         std::pair<rocsparse_int, rocsparse_int>{stopping, 2}})
+    {
+        SCOPED_TRACE("options " + std::to_string(options));
+        itilu0_run<double> r;
+        ASSERT_NO_FATAL_FAILURE(r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, options, 10));
+        const auto out = r.compute(handle, 0.25);
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+        EXPECT_EQ(out.nmaxiter, want);
+    }
+}
