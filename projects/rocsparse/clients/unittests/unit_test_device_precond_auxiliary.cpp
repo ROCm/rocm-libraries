@@ -348,7 +348,7 @@ namespace
                 (void)rocsparse_destroy_hyb_mat(hyb);
         }
 
-        hyb_guard(const hyb_guard&)            = delete;
+        hyb_guard(const hyb_guard&) = delete;
         hyb_guard& operator=(const hyb_guard&) = delete;
     };
 
@@ -592,7 +592,7 @@ namespace
                 (void)rocsparse_destroy_dnmat_descr(descr);
         }
 
-        dn_matrix(const dn_matrix&)            = delete;
+        dn_matrix(const dn_matrix&) = delete;
         dn_matrix& operator=(const dn_matrix&) = delete;
 
         size_t position(int64_t b, int64_t i, int64_t j) const
@@ -630,7 +630,7 @@ namespace
                 (void)rocsparse_destroy_dnvec_descr(descr);
         }
 
-        dn_scalars(const dn_scalars&)            = delete;
+        dn_scalars(const dn_scalars&) = delete;
         dn_scalars& operator=(const dn_scalars&) = delete;
     };
 
