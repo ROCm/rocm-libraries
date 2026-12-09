@@ -1266,18 +1266,7 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
 
             const bool compute_nrm_residual
                 = (options & rocsparse_itilu0_option_compute_nrm_residual) > 0;
-            const bool compute_nrm_corr
-                = (options & rocsparse_itilu0_option_compute_nrm_correction) > 0;
-
-            if(compute_nrm_corr)
-            {
-                RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(data_,
-                                                             convergence_info.log_mxcorr,
-                                                             sizeof(floating_data_t<T>) * niter,
-                                                             hipMemcpyDeviceToHost,
-                                                             handle_->stream));
-            }
-
+            // This driver never computes the correction norm: its entries are left untouched.
             if(compute_nrm_residual)
             {
                 RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(data_ + niter,
@@ -1286,9 +1275,8 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
                                                              hipMemcpyDeviceToHost,
                                                              handle_->stream));
             }
-            //
-            // No synchronization needed here.
-            //
+            // The query is blocking, also for pinned host output.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle_->stream));
             return rocsparse_status_success;
         }
 
