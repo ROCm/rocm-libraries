@@ -107,8 +107,8 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                 "cu_seqlens must be contiguous");
 
     // (the offsets: batch + 1 starts, or with use_start_end_offsets a (start, end) pair a batch;
-    // with broadcast_q the queries are one batch, taken by every key batch; with
-    // ad_to_request_offset the keys are batches of their own)
+    // with broadcast_q the queries are one batch, taken by a batch a batch of keys; with
+    // ad_to_request_offset a batch's keys are the key batch it names)
     const auto batches_of = [&](const at::Tensor& offsets) {
         const int n = static_cast<int>(offsets.numel());
         return use_start_end_offsets ? n / 2 : n - 1;
@@ -116,9 +116,8 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     TORCH_CHECK(!use_start_end_offsets ||
                     (cu_seqlens_q.numel() % 2 == 0 && cu_seqlens_k.numel() % 2 == 0),
                 "use_start_end_offsets: a (start, end) pair a batch");
-    const int batch_size =
-        batches_of(broadcast_q && !ad_to_request_offset.has_value() ? cu_seqlens_k : cu_seqlens_q);
-    const bool mapped = ad_to_request_offset.has_value() || output_offset.has_value() ||
+    const int batch_size = batches_of(broadcast_q ? cu_seqlens_k : cu_seqlens_q);
+    const bool mapped    = ad_to_request_offset.has_value() || output_offset.has_value() ||
                         broadcast_q || use_start_end_offsets;
     const int total_q     = static_cast<int>(q.size(0));
     const int total_k     = static_cast<int>(k.size(0));
@@ -135,22 +134,24 @@ at::Tensor varlen_fwd(const at::Tensor& q,
         CK_TILE_GDPA_CHECK_SHAPE(cu_seqlens_q, batch_size + 1);
         CK_TILE_GDPA_CHECK_SHAPE(cu_seqlens_k, batch_size + 1);
     }
-    const auto check_batch_ints = [&](const std::optional<at::Tensor>& t, const char* name) {
-        if(!t.has_value())
-            return;
-        TORCH_CHECK(t->is_cuda() && t->device() == q.device() &&
-                        t->scalar_type() == at::ScalarType::Int && t->is_contiguous() &&
-                        t->numel() >= batch_size,
-                    name,
-                    " must be a contiguous int32 tensor of a value a batch on query's device");
-    };
-    check_batch_ints(ad_to_request_offset, "ad_to_request_offset");
-    check_batch_ints(output_offset, "output_offset");
+    const auto check_batch_ints =
+        [&](const std::optional<at::Tensor>& t, const char* name, int values) {
+            if(!t.has_value())
+                return;
+            TORCH_CHECK(t->is_cuda() && t->device() == q.device() &&
+                            t->scalar_type() == at::ScalarType::Int && t->is_contiguous() &&
+                            t->numel() >= values,
+                        name,
+                        " must be a contiguous int32 tensor of a value a batch on query's device "
+                        "(output_offset with use_start_end_offsets: a pair a batch)");
+        };
+    check_batch_ints(ad_to_request_offset, "ad_to_request_offset", batch_size);
+    // (with use_start_end_offsets output_offset is laid out as the offsets are, a pair a
+    // batch, of which the kernel reads the start: batch b's at 2 b)
+    check_batch_ints(
+        output_offset, "output_offset", use_start_end_offsets ? 2 * batch_size - 1 : batch_size);
     TORCH_CHECK(ad_to_request_offset.has_value() || batches_of(cu_seqlens_k) == batch_size,
                 "key_offset must have the batches' keys");
-    TORCH_CHECK(!broadcast_q || batch_size <= 1 || output_offset.has_value() ||
-                    !ad_to_request_offset.has_value(),
-                "broadcast_q with ad_to_request_offset takes output_offset");
     // the output's rows: the queries', or with broadcast_q the one batch's for every batch, or
     // with use_start_end_offsets total_num_objects
     int64_t out_rows = total_q;
@@ -161,9 +162,13 @@ at::Tensor varlen_fwd(const at::Tensor& q,
         out_rows        = int64_t{batch_size} * len_q;
         if(!output_offset.has_value())
         {
-            broadcast_offsets = at::arange(0, batch_size, at::TensorOptions().dtype(at::kInt))
-                                    .mul_(len_q)
-                                    .to(q.device());
+            // batch b's rows from b * len_q (with use_start_end_offsets at 2 b, as the pairs)
+            const int step = use_start_end_offsets ? 2 : 1;
+            broadcast_offsets =
+                at::arange(0, batch_size * step, at::TensorOptions().dtype(at::kInt))
+                    .floor_divide_(step)
+                    .mul_(len_q)
+                    .to(q.device());
             output_offset = broadcast_offsets;
         }
     }
@@ -184,7 +189,13 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     }
     else
     {
-        out = torch::empty({out_rows, num_heads, head_size}, q.options());
+        // The kernel writes the rows of the batches' queries up to max_seqlen_q a batch. Rows it
+        // may leave out are 0: those no batch takes when the batches' rows are mapped, and the
+        // queries past max_seqlen_q where the bound is known to cut some (more queries than
+        // batches of max_seqlen_q; the batches' own lengths are on the device and not read here).
+        const bool rows_left_out = mapped || int64_t{batch_size} * max_seqlen_q < total_q;
+        out = rows_left_out ? torch::zeros({out_rows, num_heads, head_size}, q.options())
+                            : torch::empty({out_rows, num_heads, head_size}, q.options());
     }
 
     // the fused norms' arguments: a value a column of a row (num_heads * head_size), the
@@ -220,6 +231,7 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     at::cuda::CUDAGuard device_guard{q.device()};
     if(total_q == 0)
         return out;
+    TORCH_CHECK(max_seqlen_q > 0, "max_seqlen_q must be positive where there are queries");
     if(max_seqlen_k == 0 && !fused_rms_norm)
     {
         out.zero_(); // no keys: act(.) of nothing

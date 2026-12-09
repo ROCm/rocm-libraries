@@ -4,6 +4,7 @@
 """Generalized dot-product attention (GDPA): out = act(scale * q k^T) v, forward only."""
 
 import functools
+import inspect
 from typing import Optional
 
 import torch
@@ -264,9 +265,18 @@ def _gdpa_activation(activation, ensemble_activation_list, nheads):
     return ",".join(names + [activation] * (nheads - len(names)))
 
 
+# a window size from which a bound is none (a batch has fewer rows; the kernels' own)
+_GDPA_WINDOW_NONE = 1 << 30
+
+
 def _gdpa_window(window_size, causal):
     """(window_size_left, window_size_right, mask_type) of the binding, as FMHA's: bounds below
-    0 are none; mask_type 0 none, 1 from the top-left, 2 from the bottom-right."""
+    0 are none, as those past any batch are; mask_type 0 none, 1 from the top-left, 2 from the
+    bottom-right."""
+
+    def bound(size):
+        return -1 if size is None or int(size) >= _GDPA_WINDOW_NONE else int(size)
+
     if causal:
         if window_size is None:
             window_size = (None, 0)
@@ -277,9 +287,9 @@ def _gdpa_window(window_size, causal):
     if window_size is None:
         return (-1, -1, 0)
     if isinstance(window_size, int):
-        return (window_size, window_size, 1)
+        return (bound(window_size), bound(window_size), 1)
     left, right = window_size
-    return (-1 if left is None else int(left), -1 if right is None else int(right), 2)
+    return (bound(left), bound(right), 2)
 
 
 def _gdpa_check(name, q, k, v, activation, norm_tensors=()):
@@ -289,6 +299,22 @@ def _gdpa_check(name, q, k, v, activation, norm_tensors=()):
         )
     if _needs_grad((q, k, v, *norm_tensors)):
         raise NotImplementedError(f"{name} is forward only")
+
+
+def _gdpa_same_tensor(a, b):
+    """Whether a is b, or a view of b's very elements (eager tensors: a traced one has no
+    address): the binding's test of a residual that is q (the block's residual, which takes the
+    encoded q)."""
+    return a is b or (
+        isinstance(a, torch.Tensor)
+        and isinstance(b, torch.Tensor)
+        and _plain_eager((a, b))
+        and a.shape == b.shape
+        and a.dtype == b.dtype
+        and a.device == b.device
+        and a.stride() == b.stride()
+        and a.data_ptr() == b.data_ptr()
+    )
 
 
 # The query heads the fused norms' kernel takes (a cluster of 16 workgroups of three)
@@ -314,11 +340,21 @@ def _gdpa_norms_around(fn):
     runs the attention's kernel with the norms as PyTorch operators around it. The values are
     the fused kernel's to rounding."""
 
+    signature = inspect.signature(fn)
+    var_keyword = next(
+        (p.name for p in signature.parameters.values() if p.kind is p.VAR_KEYWORD), None
+    )
+
     @functools.wraps(fn)
     def call(q, k, v, *args, **kwargs):
         try:
             return fn(q, k, v, *args, **kwargs)
         except NotImplementedError:
+            # (the arguments by name, however they were passed: this path alone pays for it)
+            kwargs = dict(signature.bind(q, k, v, *args, **kwargs).arguments)
+            kwargs.update(kwargs.pop(var_keyword, {}) if var_keyword else {})
+            q, k, v = kwargs.pop("q"), kwargs.pop("k"), kwargs.pop("v")
+            args = ()
             # (forward only: no gradient through the operators around a kernel that has none)
             tensors = (q, k, v) + tuple(
                 kwargs.get(name)
@@ -345,7 +381,7 @@ def _gdpa_norms_around(fn):
         }
         encoded = _gdpa_add_encodings(q, _gdpa_q_encodings(fn.__name__, q, encodings))
         # (a residual that is q: the block's x, the encoded q)
-        if norms.get("residual") is q:
+        if _gdpa_same_tensor(norms.get("residual"), q):
             norms["residual"] = encoded
         q = encoded
         c = q.shape[-2] * q.shape[-1]
@@ -519,22 +555,28 @@ def gdpa_varlen_func(
 
     max_seqlen_k bounds the batches' keys. The fused norms on up to 128 keys keep to it: of a
     batch with more keys than it says, the keys past them are left out. A batch's queries past
-    max_seqlen_q are left out.
+    max_seqlen_q are left out: their rows of the output are not computed (they are 0 where
+    max_seqlen_q is short of the queries a batch on average, and when the batches' rows are
+    mapped; otherwise not written).
 
     out_scale: a scale past the activation, P = act(scale * q k^T) * out_scale (eager only).
     window_size, causal: a mask (eager only). An int w: query i of a batch takes its keys j
     with |i - j| <= w. A pair (left, right), None being no bound: the keys
     i + s - left <= j <= i + s + right, s = len_k - len_q (the windows aligned at the batch's
-    last query and key). causal: (None, 0).
+    last query and key, the queries max_seqlen_q leaves out counted). causal: (None, 0). A
+    bound of 2**30 or more is none.
 
     Which rows a batch takes (int32 tensors on the device; eager only):
     ad_to_request_offset [batch]: batch b's keys are key batch ad_to_request_offset[b]'s
     (cu_seqlens_k then has the key batches), so several batches share one set of keys.
-    broadcast_q: the queries are one batch, taken by every batch of keys; the output is
-    [batch * len_q, nheads, d], batch b's rows from output_offset[b] (default b * len_q).
+    broadcast_q: the queries are one batch, taken by a batch a batch of keys (cu_seqlens_k's
+    count, with ad_to_request_offset too: batch b then takes the key batch it names); the
+    output is [batch * len_q, nheads, d], batch b's rows from output_offset[b] (default
+    b * len_q).
     output_offset [batch]: batch b's first row of the output.
     use_start_end_offsets: cu_seqlens_q/k hold a (start, end) pair a batch, so the batches'
-    rows may overlap; the output then has total_num_objects rows.
+    rows may overlap; the output then has total_num_objects rows, and output_offset is laid
+    out as the pairs are (batch b's first row is output_offset[2 b]).
 
     Q encodings (GDPA_Q_ENCODINGS: ts_encoding, ts_event_request_even, ts_event_request_log,
     ts_adjacent_event_log, pos_emb), each a pair <name>_params, <name>_bucket_values: query row
@@ -566,7 +608,7 @@ def gdpa_varlen_func(
             encodings = _gdpa_kernel_encodings(q, tables)
     if encodings is None and tables:
         encoded = _gdpa_add_encodings(q, tables)
-        if residual is q:
+        if _gdpa_same_tensor(residual, q):
             residual = encoded
         q = encoded
     activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[1])

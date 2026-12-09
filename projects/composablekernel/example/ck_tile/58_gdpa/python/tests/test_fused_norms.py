@@ -317,3 +317,27 @@ def test_gdpa_fused_q_residual_scale_0():
         assert torch.isfinite(out.float()).all()
         if q_residual:
             assert rel_l2(out, ref) < tolerance(torch.bfloat16)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("out_scale", [0.0, 1e-20])
+@pytest.mark.parametrize("keys, residual", [(100, False), (100, True), (300, False)])
+def test_gdpa_fused_norms_out_scale_next_to_0(keys, residual, out_scale, dtype):
+    # P next to 0: the block is the RMS norm of the layer norm (a kernel that starts O at
+    # Q' over the scales would overflow: the norms run around the attention's kernel)
+    torch.manual_seed(0)
+    q_lens, k_lens = [300, 130], [keys, keys - 30]
+    q, k, v = jagged(q_lens, k_lens, 3, 3, dtype)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    out = gdpa_varlen_func(
+        q, k, v, qo, ko, 300, keys, scale=1 / 16, out_scale=out_scale,
+        fused_rms_norm=True, fused_q_residual_add=True, fused_layernorm=True,
+        residual=q if residual else None,
+    )
+    n, c = q.shape[0], 3 * 128
+    x = F.layer_norm(q.view(n, c).float(), [c]).to(dtype).float()
+    ref = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-5)
+    if residual:
+        ref = ref + q.view(n, c).float()
+    assert torch.isfinite(out.float()).all()
+    assert rel_l2(out, ref.view(q.shape)) < tolerance(dtype)

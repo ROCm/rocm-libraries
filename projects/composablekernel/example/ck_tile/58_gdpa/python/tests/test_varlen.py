@@ -445,3 +445,102 @@ def test_gdpa_queries_past_max_seqlen_q_are_left_out():
     assert rel_l2(out[:200], ref[:200]) < tolerance(torch.bfloat16)
     assert rel_l2(out[300:], ref[300:]) < tolerance(torch.bfloat16)
     assert (out[200:300] == 7).all()
+
+
+def test_gdpa_bottom_right_window_under_max_seqlen_q():
+    # the windows are aligned at a batch's last query and key, whichever of its queries
+    # max_seqlen_q leaves out: the queries kept take the keys they take in the whole batch
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 100], [300, 300]
+    q, k, v = jagged(q_lens, k_lens, 2, 2, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    ref = masked_ref(
+        q, k, v, q_lens, k_lens, 1 / 16, lambda i, j, lq, lk: j - (i + lk - lq) <= 0
+    )
+    whole = gdpa_varlen_func(q, k, v, qo, ko, 300, 300, scale=1 / 16, causal=True)
+    assert rel_l2(whole, ref) < tolerance(torch.bfloat16)
+    cut = gdpa_varlen_func(q, k, v, qo, ko, 200, 300, scale=1 / 16, causal=True)
+    assert rel_l2(cut[:200], ref[:200]) < tolerance(torch.bfloat16)
+    assert rel_l2(cut[300:], ref[300:]) < tolerance(torch.bfloat16)
+
+
+def test_gdpa_broadcast_q_with_shared_keys():
+    # broadcast_q: a batch a batch of keys (cu_seqlens_k's), each on the key batch
+    # ad_to_request_offset gives it
+    torch.random.manual_seed(0)
+    lq, kb_lens, to_kb = 150, [100, 257], [1, 0]
+    q, k, v = jagged([lq], kb_lens, 2, 2, torch.bfloat16)
+    qo, ko = offsets([lq], "cuda"), offsets(kb_lens, "cuda")
+    out = gdpa_varlen_func(
+        q, k, v, qo, ko, lq, 257, scale=1 / 16, broadcast_q=True,
+        ad_to_request_offset=torch.tensor(to_kb, dtype=torch.int32, device="cuda"),
+    )
+    kos = [0] + torch.tensor(kb_lens).cumsum(0).tolist()
+    k2 = torch.cat([k[kos[b] : kos[b + 1]] for b in to_kb])
+    v2 = torch.cat([v[kos[b] : kos[b + 1]] for b in to_kb])
+    ref = gdpa_ref(q.repeat(2, 1, 1), k2, v2, [lq] * 2, [kb_lens[b] for b in to_kb], 1 / 16)
+    assert out.shape == (2 * lq, 2, 128)
+    assert rel_l2(out, ref) < tolerance(torch.bfloat16)
+
+
+def test_gdpa_start_end_offsets_with_output_offset():
+    # (start, end) pairs: output_offset is laid out as the offsets are, a pair a batch, of
+    # which a batch's first row of the output is read
+    torch.random.manual_seed(0)
+    q_lens = [200, 130]
+    q, k, v = jagged(q_lens, [300], 2, 2, torch.bfloat16)
+
+    def ints(values):
+        return torch.tensor(values, dtype=torch.int32, device="cuda")
+
+    out = gdpa_varlen_func(
+        q, k, v, ints([0, 200, 200, 330]), ints([0, 200, 100, 300]), 200, 200, scale=1 / 16,
+        use_start_end_offsets=True, total_num_objects=500,
+        output_offset=ints([130, 330, 0, 130]),
+    )
+    k2, v2 = torch.cat([k[0:200], k[100:300]]), torch.cat([v[0:200], v[100:300]])
+    ref = gdpa_ref(q, k2, v2, q_lens, [200, 200], 1 / 16)
+    assert out.shape == (500, 2, 128)
+    assert rel_l2(out[130:330], ref[:200]) < tolerance(torch.bfloat16)
+    assert rel_l2(out[:130], ref[200:]) < tolerance(torch.bfloat16)
+    # (the rows no batch writes)
+    assert (out[330:] == 0).all()
+
+
+@pytest.mark.parametrize("huge", [2**30, 2**31 - 1, 2**40])
+@pytest.mark.parametrize("k_len", [300, 900])
+def test_gdpa_huge_window_is_no_bound(k_len, huge):
+    # a bound past any batch is none
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 129], [k_len, k_len - 100]
+    q, k, v = jagged(q_lens, k_lens, 2, 2, torch.bfloat16)
+    args = (q, k, v, offsets(q_lens, "cuda"), offsets(k_lens, "cuda"), 300, k_len)
+    for window, same in (((64, huge), (64, None)), ((huge, 5), (None, 5)), (huge, None)):
+        out = gdpa_varlen_func(*args, scale=1 / 16, window_size=window)
+        assert torch.equal(out, gdpa_varlen_func(*args, scale=1 / 16, window_size=same))
+
+
+def test_gdpa_rows_left_out_are_zero():
+    # a batch's queries past max_seqlen_q: their rows of a new output are 0
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 100], [64, 64]
+    q, k, v = jagged(q_lens, k_lens, 2, 2, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    ref = gdpa_ref(q, k, v, q_lens, k_lens, 1 / 16)
+    for _ in range(3):
+        # (the allocator hands the next output this block)
+        used = torch.full_like(q, 7)
+        del used
+        out = gdpa_varlen_func(q, k, v, qo, ko, 100, 64, scale=1 / 16)
+        assert rel_l2(out[:100], ref[:100]) < tolerance(torch.bfloat16)
+        assert rel_l2(out[300:], ref[300:]) < tolerance(torch.bfloat16)
+        assert (out[100:300] == 0).all()
+
+
+def test_gdpa_max_seqlen_q_of_0_with_queries_raises():
+    q, k, v = jagged([64], [64], 2, 2, torch.bfloat16)
+    lens = offsets([64], "cuda")
+    with pytest.raises(RuntimeError):
+        gdpa_varlen_func(q, k, v, lens, lens, 0, 64)
+    with pytest.raises(RuntimeError):
+        gdpa_infer(q, k, v, lens, lens, 0, 64)

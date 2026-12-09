@@ -149,3 +149,40 @@ def test_gdpa_fused_norms_arguments():
     ):
         with pytest.raises(RuntimeError):
             gdpa_varlen_func(*args, **kwargs)
+
+
+def test_gdpa_norms_around_take_positional_arguments():
+    # a combination of the norms no kernel fuses, its arguments by position
+    torch.manual_seed(0)
+    q, k, v = jagged([300, 130], [100, 64], 3, 3, torch.bfloat16)
+    qo, ko = offsets([300, 130], "cuda"), offsets([100, 64], "cuda")
+    ref = gdpa_varlen_func(q, k, v, qo, ko, 300, 100, scale=1 / 16, fused_rms_norm=True)
+    out = gdpa_varlen_func(q, k, v, qo, ko, 300, 100, 1 / 16, "fast_gelu", True)
+    assert torch.equal(out, ref)
+    # gdpa_infer's out by position is the tensor written and returned
+    buf = torch.full_like(q, 7)
+    res = gdpa_infer(q, k, v, qo, ko, 300, 100, 1 / 16, "fast_gelu", buf, fused_rms_norm=True)
+    assert res is buf
+    assert torch.equal(buf, ref)
+    buf = torch.full_like(q, 7)
+    assert gdpa_infer(q, k, v, qo, ko, 300, 100, 1 / 16, "fast_gelu", buf, True) is buf
+    assert torch.equal(buf, ref)
+
+
+@pytest.mark.parametrize("table_dtype", [torch.bfloat16, torch.float32])
+def test_gdpa_residual_that_is_a_view_of_q_is_the_encoded_q(table_dtype):
+    # the block's residual is q, the encoded one, however q is passed for it and whichever
+    # way the tables are added (the kernel takes tables of q's dtype)
+    torch.manual_seed(0)
+    q, k, v = jagged([300, 130], [100, 64], 3, 3, torch.bfloat16)
+    qo, ko = offsets([300, 130], "cuda"), offsets([100, 64], "cuda")
+    n = q.shape[0]
+    pos = torch.randn((5, 128), device="cuda", dtype=torch.bfloat16).to(table_dtype)
+    pos_b = torch.randint(0, 5, (n,), device="cuda", dtype=torch.int32)
+    kwargs = dict(
+        scale=1 / 16, fused_rms_norm=True, fused_q_residual_add=True, fused_layernorm=True,
+        pos_emb_params=pos, pos_emb_bucket_values=pos_b,
+    )
+    ref = gdpa_varlen_func(q, k, v, qo, ko, 300, 100, residual=q, **kwargs)
+    out = gdpa_varlen_func(q, k, v, qo, ko, 300, 100, residual=q.view(q.shape), **kwargs)
+    assert torch.equal(out, ref)
