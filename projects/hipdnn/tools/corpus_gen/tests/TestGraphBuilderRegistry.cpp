@@ -383,28 +383,18 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionMetadataBuildsRealGraphs)
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
     // ResNet50 conv1: 224x224x3 -> 112x112x64, 7x7 filter, stride 2, pad 3.
-    const ProblemPoint conv1{{"N", int64_t{64}},
-                             {"C", int64_t{3}},
-                             {"K", int64_t{64}},
-                             {"groups", int64_t{1}},
-                             {"H", int64_t{224}},
-                             {"W", int64_t{224}},
-                             {"R", int64_t{7}},
-                             {"S", int64_t{7}},
-                             {"pad_h", int64_t{3}},
-                             {"pad_w", int64_t{3}},
-                             {"stride_h", int64_t{2}},
-                             {"stride_w", int64_t{2}},
-                             {"dilation_h", int64_t{1}},
-                             {"dilation_w", int64_t{1}},
-                             {"spatial", std::string("2d")},
-                             {"layout", std::string("channels_first")},
-                             {"D", int64_t{1}},
-                             {"T", int64_t{1}},
-                             {"pad_d", int64_t{0}},
-                             {"stride_d", int64_t{1}},
-                             {"dilation_d", int64_t{1}},
-                             {"dtype", std::string("fp16")}};
+    const auto conv1 = test::convolutionPoint(*parsed.metadata,
+                                              {{"N", int64_t{64}},
+                                               {"C", int64_t{3}},
+                                               {"K", int64_t{64}},
+                                               {"H", int64_t{224}},
+                                               {"W", int64_t{224}},
+                                               {"R", int64_t{7}},
+                                               {"S", int64_t{7}},
+                                               {"pad_h", int64_t{3}},
+                                               {"pad_w", int64_t{3}},
+                                               {"stride_h", int64_t{2}},
+                                               {"stride_w", int64_t{2}}});
 
     const auto built = buildGraphFor(*parsed.metadata, conv1);
     ASSERT_TRUE(built.ok()) << built.error;
@@ -435,28 +425,11 @@ TEST(TestGraphBuilderRegistry, AConvolutionNodeCarriesItsOwnStrideDilationAndPad
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
     // Every per-axis value differs from its neighbours, so a swapped field or axis shows.
-    const ProblemPoint layer{{"N", int64_t{2}},
-                             {"C", int64_t{8}},
-                             {"K", int64_t{16}},
-                             {"groups", int64_t{1}},
-                             {"H", int64_t{56}},
-                             {"W", int64_t{56}},
-                             {"R", int64_t{3}},
-                             {"S", int64_t{3}},
-                             {"pad_h", int64_t{3}},
-                             {"pad_w", int64_t{1}},
-                             {"stride_h", int64_t{2}},
-                             {"stride_w", int64_t{1}},
-                             {"dilation_h", int64_t{1}},
-                             {"dilation_w", int64_t{2}},
-                             {"spatial", std::string("2d")},
-                             {"layout", std::string("channels_first")},
-                             {"D", int64_t{1}},
-                             {"T", int64_t{1}},
-                             {"pad_d", int64_t{0}},
-                             {"stride_d", int64_t{1}},
-                             {"dilation_d", int64_t{1}},
-                             {"dtype", std::string("fp32")}};
+    const auto layer = test::convolutionPoint(*parsed.metadata,
+                                              {{"pad_h", int64_t{3}},
+                                               {"stride_h", int64_t{2}},
+                                               {"dilation_w", int64_t{2}},
+                                               {"dtype", std::string("fp32")}});
 
     const auto built = buildGraphFor(*parsed.metadata, layer);
     ASSERT_TRUE(built.ok()) << built.error;
@@ -518,12 +491,16 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
                                  << (parsed.errors.empty() ? "" : parsed.errors.front());
         auto metadata = *parsed.metadata;
 
-        // Element type and activation never reach a stride; one value of each keeps the sweep
-        // to the combinations that change a shape (layout, rank, fusion, spatial dims).
+        // Element type, activation and storage never reach a packed stride (storage is the one
+        // that departs from it, checked in StorageSlicesTheActivationsOrReordersTheFilter); one
+        // value of each keeps the sweep to the combinations that change a shape (layout, rank,
+        // fusion, padding, spatial dims).
         bool declaresStride = false;
         for(auto& parameter : metadata.parameters)
         {
-            if((parameter.name == "dtype" || parameter.name == "mode") && !parameter.values.empty())
+            if((parameter.name == "dtype" || parameter.name == "mode"
+                || parameter.name == "storage")
+               && !parameter.values.empty())
             {
                 parameter.values.resize(1);
             }
@@ -531,15 +508,8 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
         }
 
         // A few points per combination; the walk's extents and strides are rarely divisible.
-        ExplorationRequest request;
-        request.pointsPerCombination = 4;
-        request.budgetPerCombination = 400;
-        request.probeBudget = 400;
-        request.restarts = 2;
-        request.stepsPerStart = 40;
-        request.maxSkeleton = 32;
+        auto request = test::shortWalk(4, 41);
         request.numericCeiling = 256;
-        request.seed = 41;
         const auto problems = exploreProblemSpace(metadata, request, [](const ProblemPoint&) {
                                   return true;
                               }).problems();
@@ -637,28 +607,15 @@ TEST(TestGraphBuilderRegistry, TheShippedMetadataCoversEveryDeclaredDtype)
     ASSERT_NE(dtype, nullptr);
     for(const auto& value : dtype->enumerable())
     {
-        ProblemPoint point{{"N", int64_t{1}},
-                           {"C", int64_t{2}},
-                           {"K", int64_t{2}},
-                           {"groups", int64_t{1}},
-                           {"H", int64_t{8}},
-                           {"W", int64_t{8}},
-                           {"R", int64_t{3}},
-                           {"S", int64_t{3}},
-                           {"pad_h", int64_t{0}},
-                           {"pad_w", int64_t{0}},
-                           {"stride_h", int64_t{1}},
-                           {"stride_w", int64_t{1}},
-                           {"dilation_h", int64_t{1}},
-                           {"dilation_w", int64_t{1}},
-                           {"spatial", std::string("2d")},
-                           {"layout", std::string("channels_first")},
-                           {"D", int64_t{1}},
-                           {"T", int64_t{1}},
-                           {"pad_d", int64_t{0}},
-                           {"stride_d", int64_t{1}},
-                           {"dilation_d", int64_t{1}}};
-        point["dtype"] = value;
+        const auto point = test::convolutionPoint(*parsed.metadata,
+                                                  {{"N", int64_t{1}},
+                                                   {"C", int64_t{2}},
+                                                   {"K", int64_t{2}},
+                                                   {"H", int64_t{8}},
+                                                   {"W", int64_t{8}},
+                                                   {"pad_h", int64_t{0}},
+                                                   {"pad_w", int64_t{0}},
+                                                   {"dtype", value}});
 
         const auto built = buildGraphFor(*parsed.metadata, point);
         EXPECT_TRUE(built.ok()) << std::get<std::string>(value) << ": " << built.error;
@@ -673,28 +630,14 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionAdmitsARealLayer)
     const auto parsed = parseOperationMetadata(nlohmann::json::parse(file));
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
-    const ProblemPoint resnetLayer3{{"N", int64_t{64}},
-                                    {"C", int64_t{512}},
-                                    {"K", int64_t{512}},
-                                    {"groups", int64_t{1}},
-                                    {"H", int64_t{28}},
-                                    {"W", int64_t{28}},
-                                    {"R", int64_t{3}},
-                                    {"S", int64_t{3}},
-                                    {"pad_h", int64_t{0}},
-                                    {"pad_w", int64_t{0}},
-                                    {"stride_h", int64_t{1}},
-                                    {"stride_w", int64_t{1}},
-                                    {"dilation_h", int64_t{1}},
-                                    {"dilation_w", int64_t{1}},
-                                    {"spatial", std::string("2d")},
-                                    {"layout", std::string("channels_first")},
-                                    {"D", int64_t{1}},
-                                    {"T", int64_t{1}},
-                                    {"pad_d", int64_t{0}},
-                                    {"stride_d", int64_t{1}},
-                                    {"dilation_d", int64_t{1}},
-                                    {"dtype", std::string("fp16")}};
+    const auto resnetLayer3 = test::convolutionPoint(*parsed.metadata,
+                                                     {{"N", int64_t{64}},
+                                                      {"C", int64_t{512}},
+                                                      {"K", int64_t{512}},
+                                                      {"H", int64_t{28}},
+                                                      {"W", int64_t{28}},
+                                                      {"pad_h", int64_t{0}},
+                                                      {"pad_w", int64_t{0}}});
 
     EXPECT_TRUE(detail::satisfiesConstraints(*parsed.metadata, resnetLayer3))
         << "the shipped declaration rejects a 3x3 filter on a 28x28 input";
@@ -858,14 +801,25 @@ TEST(TestGraphBuilderRegistry, ADeclaredDtypeReachesTheGraphHeaderAndEveryTensor
             EXPECT_EQ(graph->io_data_type(), *expected)
                 << metadata.operation << " with dtype=" << declared
                 << ": graph io_data_type does not follow the declaration";
-            // Compute type is `computeDataType` when declared (e.g. fp16 storage with fp32
-            // accumulate, which MIOpen convolution requires), else the operand type.
+            // Compute type is `computeDataType` when declared -- a constant (fp16 storage with
+            // fp32 accumulate, which MIOpen convolution requires) or the dtype a parameter
+            // names -- else the operand type.
             auto expectedCompute = expected;
             for(const auto& argument : metadata.graphBuilder.arguments)
             {
-                if(argument.name == "computeDataType" && argument.constant.is_string())
+                if(argument.name != "computeDataType")
+                {
+                    continue;
+                }
+                if(argument.constant.is_string())
                 {
                     expectedCompute = detail::dataTypeFor(argument.constant.get<std::string>());
+                }
+                else if(argument.kind == BuilderArgument::Kind::DTYPE_OF
+                        && argument.source.rfind("$q.", 0) == 0)
+                {
+                    expectedCompute = detail::dataTypeFor(
+                        std::get<std::string>(point.at(argument.source.substr(3))));
                 }
             }
             ASSERT_TRUE(expectedCompute.has_value());
