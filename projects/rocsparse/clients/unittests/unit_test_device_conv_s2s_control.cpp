@@ -1022,6 +1022,37 @@ namespace
         {rocsparse_format_bsr, rocsparse_format_bsr},
     };
 
+    void create_coo_csr_descr(rocsparse_format format,
+                              int64_t          m,
+                              int64_t          n,
+                              int64_t          nnz,
+                              void*            primary,
+                              void*            secondary,
+                              void*            values,
+                              Spmat&           descr)
+    {
+        switch(format)
+        {
+        case rocsparse_format_coo:
+            ASSERT_EQ(rocsparse_create_coo_descr(
+                          &descr, m, n, nnz, primary, secondary, values, i32, base0, f32),
+                      st_ok);
+            break;
+        case rocsparse_format_coo_aos:
+            ASSERT_EQ(
+                rocsparse_create_coo_aos_descr(&descr, m, n, nnz, primary, values, i32, base0, f32),
+                st_ok);
+            break;
+        case rocsparse_format_csr:
+            ASSERT_EQ(rocsparse_create_csr_descr(
+                          &descr, m, n, nnz, primary, secondary, values, i32, i32, base0, f32),
+                      st_ok);
+            break;
+        default:
+            FAIL() << "no COO, COO AoS or CSR descriptor for " << format_name(format);
+        }
+    }
+
     // nnz 0 accepts a null value pointer. set_pointers does not, so the value pointer
     // is installed only by the constructor and is not replaced after analysis.
     void create_shell(rocsparse_format format,
@@ -1034,19 +1065,9 @@ namespace
         switch(format)
         {
         case rocsparse_format_coo:
-            ASSERT_EQ(rocsparse_create_coo_descr(
-                          &descr, 1, 1, nnz, primary, secondary, values, i32, base0, f32),
-                      st_ok);
-            break;
         case rocsparse_format_coo_aos:
-            ASSERT_EQ(
-                rocsparse_create_coo_aos_descr(&descr, 1, 1, nnz, primary, values, i32, base0, f32),
-                st_ok);
-            break;
         case rocsparse_format_csr:
-            ASSERT_EQ(rocsparse_create_csr_descr(
-                          &descr, 1, 1, nnz, primary, secondary, values, i32, i32, base0, f32),
-                      st_ok);
+            create_coo_csr_descr(format, 1, 1, nnz, primary, secondary, values, descr);
             break;
         case rocsparse_format_csc:
             ASSERT_EQ(rocsparse_create_csc_descr(
@@ -1221,34 +1242,6 @@ namespace
 
     constexpr size_t k_capture_bytes = 64;
 
-    void create_capture_descr(rocsparse_format format,
-                              int64_t          m,
-                              int64_t          n,
-                              int64_t          nnz,
-                              void*            a,
-                              void*            b,
-                              void*            c,
-                              Spmat&           descr)
-    {
-        switch(format)
-        {
-        case rocsparse_format_coo:
-            ASSERT_EQ(rocsparse_create_coo_descr(&descr, m, n, nnz, a, b, c, i32, base0, f32),
-                      st_ok);
-            break;
-        case rocsparse_format_coo_aos:
-            ASSERT_EQ(rocsparse_create_coo_aos_descr(&descr, m, n, nnz, a, c, i32, base0, f32),
-                      st_ok);
-            break;
-        case rocsparse_format_csr:
-            ASSERT_EQ(rocsparse_create_csr_descr(&descr, m, n, nnz, a, b, c, i32, i32, base0, f32),
-                      st_ok);
-            break;
-        default:
-            FAIL() << "no capture descriptor for " << format_name(format);
-        }
-    }
-
     void run_capture(rocsparse_handle handle, const CaptureCase& cc)
     {
         const std::string label = std::string(format_name(cc.source)) + " -> "
@@ -1296,9 +1289,9 @@ namespace
         reset_target();
 
         Spmat source, target;
-        create_capture_descr(
+        create_coo_csr_descr(
             cc.source, cc.m, cc.n, cc.nnz, src_a.get(), src_b.get(), src_c.get(), source);
-        create_capture_descr(cc.target,
+        create_coo_csr_descr(cc.target,
                              cc.m,
                              cc.n,
                              0,
