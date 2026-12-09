@@ -511,7 +511,6 @@ class BiasActivation:
         self, b: Any, res: List[Any], bias_ptr: Any, m0: Any, lane: Any
     ) -> List[Any]:
         """New accumulators. `m0`: the first kernel-M row of the wave's tile (IR value)."""
-        from ..core.ir import F32, VectorType
         from .copy import G2R, GlobalMatrix
 
         if self.act == "none" and not self.bias:
@@ -533,16 +532,37 @@ class BiasActivation:
             ]
         out = list(res)
         for mi in range(a.m_sub):
+            row = rows[mi] if rows is not None else None
+
+            def fn(b: Any, x: Any, v: int, row: Any = row) -> Any:
+                if row is not None:
+                    x = b.fadd(x, b.cast_to_f32(b.vec_extract(row, v)))
+                return self._activate(b, x)
+
             for nj in range(a.n_sub):
                 i = a.index(mi, nj)
-                vals = []
-                for v in range(a.per_lane):
-                    x = b.vec_extract(res[i], v)
-                    if rows is not None:
-                        x = b.fadd(x, b.cast_to_f32(b.vec_extract(rows[mi], v)))
-                    vals.append(self._activate(b, x))
-                out[i] = b.vec_pack(vals, F32)
+                out[i] = Elementwise(fn).apply(b, res[i], a.per_lane)
         return out
 
 
-__all__ += ["BiasActivation"]
+@dataclass(frozen=True)
+class Elementwise:
+    """`fn(b, x, reg)` on each register of an f32 accumulator vector (A4 `Elementwise`).
+
+    **fn** is a build-time callable. It gets the builder, the f32 value of register `reg`, and `reg`.
+    `values` returns the new scalars; `apply` packs them back into an f32 vector. The emitted form is
+    `vec_extract`, `fn`, then one `vec_pack`: the form of the hand-written kernels.
+    """
+
+    fn: Callable[[Any, Any, int], Any]
+
+    def values(self, b: Any, vec: Any, n: int) -> List[Any]:
+        return [self.fn(b, b.vec_extract(vec, r), r) for r in range(n)]
+
+    def apply(self, b: Any, vec: Any, n: int) -> Any:
+        from ..core.ir import F32
+
+        return b.vec_pack(self.values(b, vec, n), F32)
+
+
+__all__ += ["BiasActivation", "Elementwise"]

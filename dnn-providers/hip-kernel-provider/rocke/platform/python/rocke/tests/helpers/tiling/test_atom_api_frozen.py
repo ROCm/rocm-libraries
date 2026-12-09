@@ -37,6 +37,9 @@ MODULES = [
     "lds_tile",
     "mma_atom",
     "pipeline",
+    "predicate",
+    "reduce",
+    "softmax",
     "swizzle",
     "sync",
 ]

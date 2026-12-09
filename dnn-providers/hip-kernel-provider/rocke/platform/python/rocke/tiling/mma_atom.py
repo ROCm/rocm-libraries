@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Compute atoms (A4): `MmaAtom` and `KPack` (AICK-3607, WP3).
+"""Compute atoms (A4): `MmaAtom`, `KPack` (AICK-3607, WP3) and `AccToOperand` (F8).
 
 `MmaAtom` is one matrix instruction, resolved once through `TileMma`. A call emits one `mma` on raw
 operand pieces. It does no layout work, so a hot loop pays nothing for it.
@@ -10,14 +10,19 @@ operand pieces. It does no layout work, so a hot loop pays nothing for it.
 On gfx942 one 16-byte read feeds two 8-byte operands (f16 `16x16x16` and f8 `16x16x32`): the ratio is 2.
 The K order that this split gives is `KPermutation.split_read`; `check_k_pack` (WP2) proves that A and B
 use the same order.
+
+`AccToOperand` feeds the f32 accumulators of one MMA as the B operand of the next MMA (attention: the
+scores P of `S^T = K Q^T` become the B operand of `O^T = V^T P`). It finds, at build time, the register
+of the same lane that holds each operand element, and refuses a plan that moves data across lanes.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, List, Tuple
+from functools import cached_property
+from typing import Any, Callable, List, Optional, Tuple
 
-__all__ = ["MmaAtom", "KPack"]
+__all__ = ["MmaAtom", "KPack", "AccToOperand"]
 
 
 @dataclass
@@ -129,3 +134,94 @@ class KPack:
         from .kpack import KPermutation
 
         return KPermutation.split_read(groups, atom_k_per_lane, self.ratio)
+
+
+@dataclass(frozen=True)
+class AccToOperand:
+    """The accumulators of `src` (an `AccLayout`, f32) as the B operand of `dst`, with no lane move.
+
+    The accumulator row is the K axis of `dst` and the accumulator column is its N axis. `tiles` is the
+    number of `src` atoms along the rows (the attention key tiles of 32).
+
+    **k_perm** maps the K index of an operand element inside one step to the accumulator row
+    (host-side). `None` is the identity. The gfx950 attention kernel uses `_k_swap23_int`: its V reader
+    reads the keys in the same permuted order, so the PV product does not change.
+    """
+
+    src: Any  # AccLayout with an encoding
+    dst: MmaAtom
+    tiles: int
+    k_perm: Optional[Callable[[int], int]] = None
+
+    def __post_init__(self) -> None:
+        self.plan  # noqa: B018 -- derive once to refuse a cross-lane plan at build time
+
+    @property
+    def k(self) -> int:
+        return self.dst.shape[2]
+
+    @property
+    def steps(self) -> int:
+        """B operands (K steps of `dst`) that the accumulators fill."""
+        rows = self.tiles * self.src.atom
+        if rows % self.k:
+            raise ValueError(
+                f"{rows} accumulator rows are not whole K steps of {self.k}"
+            )
+        return rows // self.k
+
+    @cached_property
+    def plan(self) -> Tuple[Tuple[Tuple[int, int], ...], ...]:
+        """Per step, per operand element: `(tile, register)` of the accumulator that holds it."""
+        from .register_mapper import RegisterMapper
+
+        bmap = RegisterMapper(self.dst.tile_mma.b_layout)
+        elems = bmap.num_vector_items
+        if self.dst.shape[1] != self.src.atom:
+            raise ValueError(
+                f"the operand N ({self.dst.shape[1]}) must equal the accumulator atom ({self.src.atom})"
+            )
+        where = {}  # (lane, row, col) -> register
+        for lane in range(64):
+            for r in range(self.src.regs):
+                row, col = self.src.coords_int(lane, r)
+                where[(lane, row, col)] = r
+        perm = self.k_perm or (lambda k: k)
+        out = []
+        for step in range(self.steps):
+            regs = []
+            for e in range(elems):
+                found = set()
+                for lane in range(64):
+                    n, kk = (int(v) for v in bmap.matrix_coordinates(lane, e)[:2])
+                    key = step * self.k + perm(kk)
+                    tile, row = divmod(key, self.src.atom)
+                    r = where.get((lane, row, n))
+                    if r is None:
+                        raise ValueError(
+                            f"AccToOperand: lane {lane} needs row {key} col {n} for step {step} "
+                            f"element {e}, but another lane holds it (a cross-lane move)"
+                        )
+                    found.add((tile, r))
+                if len(found) != 1:
+                    raise ValueError(
+                        f"AccToOperand: step {step} element {e} reads registers {sorted(found)} "
+                        f"in different lanes; the operand needs one register per element"
+                    )
+                regs.append(found.pop())
+            out.append(tuple(regs))
+        return tuple(out)
+
+    def pack(self, b: Any, elems: List[Any], dtype: Any) -> Any:
+        """One operand from the cast elements of one step (`vec_pack`)."""
+        return b.vec_pack(elems, dtype)
+
+    def __call__(self, b: Any, tiles: List[List[Any]], dtype: Any) -> List[Any]:
+        """All operands: per step, `cast_f32_to` of each element in `plan` order, then `vec_pack`.
+        `tiles[t][r]` is the f32 value of register `r` of tile `t`. A kernel that makes each value just
+        before its cast (exp, row-sum add, cast) walks `plan` itself and calls `pack` per step.
+        """
+        return [
+            self.pack(b, [b.cast_f32_to(tiles[t][r], dtype) for t, r in regs], dtype)
+            for regs in self.plan
+        ]
