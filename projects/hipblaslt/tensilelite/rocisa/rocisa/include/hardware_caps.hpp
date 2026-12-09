@@ -535,6 +535,18 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
         rv["MaxWavesPerSimd"] = 16;
     else
         rv["MaxWavesPerSimd"] = 10;
+    // Occupancy model selection, mirrored from the ISA version so KernelWriterAssembly's
+    // getVgprOccupancy/getOccupancy no longer test ISA versions directly (cat4/M2).
+    // (a) Legacy occupancy model: gfx10 / gfx117x / gfx1250 keep the pre-validation model
+    //     (MaxVgpr + 4/8-byte VGPR align path). Mirrors version[0]==10 or version[:2] in
+    //     {(11,7),(12,5)}.
+    rv["UsesLegacyOccupancyModel"] = isaVersion[0] == 10
+                                     || (isaVersion[0] == 11 && isaVersion[1] == 7)
+                                     || (isaVersion[0] == 12 && isaVersion[1] == 5);
+    // (b) Fixed wave64-based (256) waves-per-SIMD divisor: the legacy model plus all gfx12.
+    rv["UsesWave64OccupancyDivisor"] = rv["UsesLegacyOccupancyModel"] || isaVersion[0] == 12;
+    // (c) gfx11 (RDNA) shares a 128 KB LDS pool across the WGP (2x the per-workgroup cap).
+    rv["SharesLdsPoolAcrossWGP"]     = isaVersion[0] == 11;
     rv["CrosslaneWait"]      = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}});
     rv["TransOpWait"]        = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
     rv["SDWAWait"]           = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});

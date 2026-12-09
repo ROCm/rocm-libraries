@@ -110,7 +110,11 @@ def _writer(vgprs=256, agprs=0, sgprs=64, standing=0):
         postLoopStoreInNll=False,
         regCaps={"MaxVgpr": _MAX_VGPR, "MaxSgpr": _MAX_SGPR,
                  "PhysicalMaxSgpr": 800, "PhysicalMaxVgprCU": 4096 * 32},
-        archCaps={"MaxWavesPerSimd": 10, "DeviceLDS": 327680, "LdsGranularity": 1024},
+        # gfx1250 occupancy caps (judgeRegisterBudget -> getOccupancy -> getVgprOccupancy):
+        # gfx1250 is not RDNA-WGP (no 2x LDS pool) and keeps the legacy wave64-divisor model.
+        archCaps={"MaxWavesPerSimd": 10, "DeviceLDS": 327680, "LdsGranularity": 1024,
+                  "SharesLdsPoolAcrossWGP": 0, "UsesLegacyOccupancyModel": 1,
+                  "UsesWave64OccupancyDivisor": 1},
         asmCaps={"HasWMMA": True},
     )
     kw.vgprPool = _Pool(vgprs)

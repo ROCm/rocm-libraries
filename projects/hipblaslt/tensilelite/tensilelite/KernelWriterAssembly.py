@@ -381,10 +381,12 @@ class KernelWriterAssembly(KernelWriter):
     return self.states.regCaps["PhysicalMaxSgpr"]//sgprs
 
   def getVgprOccupancy(self, numThreads, vgprs, doubleVgpr=False):
-    version = tuple(self.states.version[:2])
+    # Occupancy model facts are mirrored into archCaps (cat4/M2), so this no longer tests
+    # ISA versions directly; see UsesLegacyOccupancyModel / UsesWave64OccupancyDivisor in
+    # initArchCaps (hardware_caps.hpp).
     # TODO: gfx10, gfx117x and gfx1250 keep the legacy model until their occupancy is validated.
-    legacyModel = version[0] == 10 or version in ((11, 7), (12, 5))
-    if legacyModel or version[0] == 12:
+    legacyModel = self.states.archCaps["UsesLegacyOccupancyModel"]
+    if self.states.archCaps["UsesWave64OccupancyDivisor"]:
       # TODO: gfx12 keeps the legacy wave64-based (256) divisor for historic reasons; it should
       # use the wave-size-aware divisor below (wavefront * 4 SIMDs = 128 for wave32) once gfx12
       # occupancy has been benchmarked.
@@ -419,7 +421,7 @@ class KernelWriterAssembly(KernelWriter):
 
     deviceLdsSize = self.states.archCaps["DeviceLDS"]
     # gfx11 (RDNA) shares a 128 KB LDS pool across the WGP (2x the 64 KB per-workgroup cap).
-    ldsPool = 2 * deviceLdsSize if self.states.version[0] == 11 else deviceLdsSize
+    ldsPool = 2 * deviceLdsSize if self.states.archCaps["SharesLdsPoolAcrossWGP"] else deviceLdsSize
     ldsLimitedOccupancy = self.getLdsLimitedOccupancy(
         ldsPool, ldsSize, self.states.archCaps["LdsGranularity"])
 
