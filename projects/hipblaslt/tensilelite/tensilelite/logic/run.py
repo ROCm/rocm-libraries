@@ -40,7 +40,7 @@ from ..Common import CPUThreadCount, IsaInfo, IsaVersion, ParallelMap2, print1, 
 from ..Common.Architectures import SUPPORTED_ISA
 from ..Common.Capabilities import makeIsaInfoMap
 from ..Common.GlobalParameters import assignGlobalParameters, defaultSolution
-from ..CustomYamlLoader import archMatch, load_logic_gfx_arch, load_yaml_stream
+from ..CustomYamlLoader import archMatch, load_logic_gfx_arch, load_logic_solutions_section
 from ..LibraryIO import StrictTypeLoader
 from ..Toolchain.Validators import validateToolchain
 
@@ -126,23 +126,18 @@ def _runChecks(
 
         # --- Solution level validation ---
         solutions = []
-        data = load_yaml_stream(file, StrictTypeLoader)
-        if isinstance(data, dict):
-            problemType = data.get("ProblemType")
-            all_solutions = data.get("Solutions") or []
-
-            # Per-file defaults: fill missing solution keys from this first, then defaultSolution.            
+        problemType, fileDefaults, all_solutions = load_logic_solutions_section(
+            file, StrictTypeLoader
+        )
+        if fileDefaults is not None:
+            # Per-file defaults: fill missing solution keys from this first, then defaultSolution.
             for solution in all_solutions:
-                for key, val in data.get("DefaultSolution", {}).items():
+                for key, val in fileDefaults.items():
                     if key not in solution:
                         solution[key] = val
                 for key, val in defaultSolution.items():
                     if key not in solution:
                         solution[key] = val
-            
-        else:
-            problemType = data[4]
-            all_solutions = data[5]
         if check.OnlyCustomKernels and hasCustomKernel(file):
             print2(f">> {rel}")
             solutions = all_solutions

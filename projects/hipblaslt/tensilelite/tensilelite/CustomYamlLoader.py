@@ -46,6 +46,20 @@ def parse_mapping(loader: yaml.Loader):
     loader.get_event()
     return ret
 
+
+def _skip_general(loader: yaml.Loader) -> None:
+    """Discard one complete YAML value (scalar, sequence, or mapping) without building objects."""
+    evt = loader.get_event()
+    if isinstance(evt, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+        depth = 1
+        while depth:
+            evt = loader.get_event()
+            if isinstance(evt, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                depth += 1
+            elif isinstance(evt, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                depth -= 1
+
+
 def is_float(value):
     try:
         float(value)
@@ -142,6 +156,62 @@ def load_yaml_dict_item(yaml_path: Path, loader_type: yaml.Loader, key: str):
                 k = None
 
         return v
+
+
+_LOGIC_SOLUTION_KEYS = frozenset(("ProblemType", "DefaultSolution", "Solutions"))
+
+
+def load_logic_solutions_section(yaml_path: Path, loader_type: yaml.Loader = DEFAULT_YAML_LOADER):
+    """Stream only ``ProblemType``, optional ``DefaultSolution``, and ``Solutions`` from a logic YAML.
+
+    Stops reading as soon as those fields are parsed so trailing ``ExactLogic`` /
+    ``RangeLogic`` tables are never tokenized or materialized. Returns
+    ``(problemType, fileDefaults, solutions)`` where ``fileDefaults`` is a dict for
+    mapping-format files (empty dict when ``DefaultSolution`` is absent/null) and
+    ``None`` for positional sequence-format files.
+    """
+    with open(yaml_path, "r") as f:
+        loader = loader_type(f)
+        assert loader.check_event(yaml.StreamStartEvent)
+        loader.get_event()
+        assert loader.check_event(yaml.DocumentStartEvent)
+        loader.get_event()
+
+        if loader.check_event(yaml.SequenceStartEvent):
+            loader.get_event()
+            problem_type = None
+            solutions = None
+            cur_idx = 0
+            while not loader.check_event(yaml.SequenceEndEvent):
+                if cur_idx == 4:
+                    problem_type = parse_general(loader)
+                elif cur_idx == 5:
+                    solutions = parse_general(loader)
+                    break
+                else:
+                    _skip_general(loader)
+                cur_idx += 1
+            return problem_type, None, solutions or []
+
+        if loader.check_event(yaml.MappingStartEvent):
+            loader.get_event()
+            found = {}
+            while not loader.check_event(yaml.MappingEndEvent):
+                key = parse_scalar(loader)
+                if key in _LOGIC_SOLUTION_KEYS:
+                    found[key] = parse_general(loader)
+                    if len(found) == len(_LOGIC_SOLUTION_KEYS):
+                        break
+                else:
+                    _skip_general(loader)
+            return (
+                found.get("ProblemType"),
+                found.get("DefaultSolution") or {},
+                found.get("Solutions") or [],
+            )
+
+        raise RuntimeError(f"Root of logic YAML {yaml_path} is neither a mapping nor a sequence")
+
 
 def load_logic_gfx_arch(yaml_path: Path, loader_type: yaml.Loader = DEFAULT_YAML_LOADER):
     try:

@@ -40,6 +40,7 @@ from tensilelite.CustomYamlLoader import (
     load_yaml_sequence_item,
     load_yaml_dict_item,
     load_logic_gfx_arch,
+    load_logic_solutions_section,
 )
 
 pytestmark = pytest.mark.unit
@@ -256,3 +257,55 @@ class TestLoadLogicGfxArch:
     def test_map_root_falls_back_to_architecture_name(self, tmp_path):
         text = "ArchitectureName: gfx1100\nOther: 1\n"
         assert load_logic_gfx_arch(_write_yaml(tmp_path, text)) == "gfx1100"
+
+
+class TestLoadLogicSolutionsSection:
+    def test_mapping_root_stops_before_trailing_exact_logic(self, tmp_path):
+        # Deliberately malformed YAML after Solutions proves the loader stops
+        # once ProblemType, DefaultSolution, and Solutions are all parsed.
+        text = (
+            "ScheduleName: aquavanjaram\n"
+            "ProblemType:\n"
+            "  OperationType: GEMM\n"
+            "DefaultSolution:\n"
+            "  Valid: true\n"
+            "Solutions:\n"
+            "- {SolutionIndex: 0, Flag: 1}\n"
+            "ExactLogic:\n"
+            "  - [unclosed\n"
+        )
+        pt, defaults, sols = load_logic_solutions_section(_write_yaml(tmp_path, text))
+        assert pt == {"OperationType": "GEMM"}
+        assert defaults == {"Valid": True}
+        assert sols == [{"SolutionIndex": 0, "Flag": 1}]
+        assert type(sols[0]["Flag"]) is int
+
+    def test_mapping_root_without_default_solution_returns_empty_dict(self, tmp_path):
+        text = (
+            "ProblemType:\n"
+            "  OperationType: GEMM\n"
+            "Solutions:\n"
+            "- {SolutionIndex: 3}\n"
+            "ExactLogic:\n"
+            "- [[16, 16, 1, 16], [3, 100.0]]\n"
+        )
+        pt, defaults, sols = load_logic_solutions_section(_write_yaml(tmp_path, text))
+        assert pt == {"OperationType": "GEMM"}
+        assert defaults == {}
+        assert sols == [{"SolutionIndex": 3}]
+
+    def test_sequence_root_stops_after_solutions(self, tmp_path):
+        # Deliberately malformed YAML at index 6 proves index 6+ is never parsed.
+        text = (
+            "- {MinimumRequiredVersion: 4.33.0}\n"
+            "- aquavanjaram\n"
+            "- gfx942\n"
+            "- [Device 0049]\n"
+            "- {OperationType: GEMM}\n"
+            "- [{SolutionIndex: 0}]\n"
+            "- [unclosed\n"
+        )
+        pt, defaults, sols = load_logic_solutions_section(_write_yaml(tmp_path, text))
+        assert pt == {"OperationType": "GEMM"}
+        assert defaults is None
+        assert sols == [{"SolutionIndex": 0}]
