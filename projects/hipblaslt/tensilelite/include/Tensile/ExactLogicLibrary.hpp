@@ -294,6 +294,10 @@ namespace TensileLite
                 (forceDynamic != 0 && problem.getParams().streamKTileSchedulingMode() != 0);
             const bool                 predictionLib = Debug::Instance().usePredictionLibrary() || effectiveDynamic;
 
+            // The mesh supplies at most one kernel per request, even when several mesh rows
+            // match; the libraries after it fill the rest of the list.
+            bool meshSupplied = false;
+
             for(auto const& row : rows)
             {
                 if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
@@ -304,17 +308,20 @@ namespace TensileLite
                        || (row.first.value->type() == "RangeMatching")))
                     continue;
 
+                const bool mesh = row.first.value->type() == "MeshBasedMatching";
+                if(mesh && meshSupplied)
+                    continue;
+
                 if(row.first(problem, hardware))
                 {
-                    // The mesh supplies only its best kernel; the libraries after it fill the
-                    // rest of the list.
-                    const bool mesh   = row.first.value->type() == "MeshBasedMatching";
-                    const int  wanted = mesh ? std::min<int>(numSolutions - rv.size(), 1)
-                                             : numSolutions - rv.size();
+                    const int wanted = mesh ? std::min<int>(numSolutions - rv.size(), 1)
+                                            : numSolutions - rv.size();
 
                     solutions = row.second->findTopSolutions(problem, hardware, wanted);
                     if(mesh && solutions.size() > static_cast<size_t>(wanted))
                         solutions.resize(wanted);
+                    if(mesh && !solutions.empty())
+                        meshSupplied = true;
 
                     // hipblaslt_ext::matmulIsTuned() -> rocblaslt_matmul_is_tuned() needs this Equal test
                     if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(

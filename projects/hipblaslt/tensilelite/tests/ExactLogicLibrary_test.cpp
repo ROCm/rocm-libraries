@@ -821,3 +821,39 @@ TEST(ExactLogicLibraryTest, FindTopSolutionsTakesOneKernelFromMesh)
     EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 1)),
               (std::vector<std::string>{"mesh0"}));
 }
+
+// Overlapping mesh rows (two mesh files for one GEMM type) still yield one mesh kernel per list.
+TEST(ExactLogicLibraryTest, FindTopSolutionsTakesOneKernelAcrossMeshRows)
+{
+    ScopedMeshBasedLib meshOn("1");
+
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem = meshProblem(1024, 1024, 1024);
+
+    auto buildLibrary = [](std::shared_ptr<ContractionLibrary> firstMesh,
+                           std::shared_ptr<ContractionLibrary> secondMesh) {
+        auto lib = std::make_shared<ContractionProblemSelectionLibrary>();
+        lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+            makeRowPredicate(std::make_shared<MeshBasedMatching>()), firstMesh));
+        lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+            makeRowPredicate(std::make_shared<MeshBasedMatching>(
+                std::vector<MeshRegion>{smallRegion})),
+            secondMesh));
+        lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+            makeRowPredicate(std::make_shared<Predicates::Contraction::PredictionMatching>()),
+            std::make_shared<ListTopLibrary>("prediction", 8)));
+        return lib;
+    };
+
+    auto secondMesh = std::make_shared<ListTopLibrary>("meshB", 8);
+    auto lib = buildLibrary(std::make_shared<ListTopLibrary>("meshA", 8), secondMesh);
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 2)),
+              (std::vector<std::string>{"meshA0", "prediction0"}));
+    EXPECT_EQ(secondMesh->lastRequested(), -1);
+
+    // A mesh row with no valid kernel does not use up the request's mesh slot.
+    lib = buildLibrary(std::make_shared<ListTopLibrary>("meshA", 0),
+                       std::make_shared<ListTopLibrary>("meshB", 8));
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 2)),
+              (std::vector<std::string>{"meshB0", "prediction0"}));
+}
