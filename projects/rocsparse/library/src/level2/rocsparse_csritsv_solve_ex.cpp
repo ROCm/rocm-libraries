@@ -223,12 +223,6 @@ rocsparse_status rocsparse::csritsv_solve_ex_template(rocsparse_handle handle,
     dim3                      blocks(rocsparse::csritsv_grid_stride_blocks<BLOCKSIZE>(handle, m));
     dim3                      threads(BLOCKSIZE);
 
-    //
-    // reinitialize zero pivot; the non-unit solve detects structural and numerical pivots again.
-    //
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::assign_max_async(
-        1, info->csritsv_info->get_indextype(), info->csritsv_info->get_position(), stream));
-
     const rocsparse_fill_mode fill_mode = descr->fill_mode;
     const rocsparse_diag_type diag_type = descr->diag_type;
     if(nnz == 0)
@@ -293,14 +287,16 @@ rocsparse_status rocsparse::csritsv_solve_ex_template(rocsparse_handle handle,
         }
         else
         {
-            RETURN_IF_ROCSPARSE_ERROR(
-                rocsparse::assign_async(1,
-                                        reinterpret_cast<J*>(info->csritsv_info->get_position()),
-                                        static_cast<J>(descr->base),
-                                        stream));
+            // The analysis recorded the first row as a structural pivot.
             return rocsparse_status_success;
         }
     }
+
+    //
+    // reinitialize zero pivot; the non-unit solve detects structural and numerical pivots again.
+    //
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::assign_max_async(
+        1, info->csritsv_info->get_indextype(), info->csritsv_info->get_position(), stream));
 
     //
     // Use buffer as a vector of size 2xm.
