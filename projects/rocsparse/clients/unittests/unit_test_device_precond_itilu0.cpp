@@ -1688,3 +1688,69 @@ TEST_F(PrecondItilu0, result_does_not_depend_on_the_buffer_content)
         check(float{}, alg);
     }
 }
+
+// A sweep that rejects an update can't stop the iteration on the correction: with
+// A = [[1e-8, 1], [1, 2]] from [[0, 1], [1, 1]], the first sweep rejects L(1,0) = 1 / 0
+// and only moves D(0), by 5e-9 of max|A|. The next sweeps repair L(1,0) = 1e8.
+TEST_F(PrecondItilu0, sync_split_rejected_update_does_not_stop_on_the_correction)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {1.0e-8, 1.0, 1.0, 2.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(
+        r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction, 20));
+    upload(r.dilu, std::vector<double>{0.0, 1.0, 1.0, 1.0});
+    ASSERT_TRUE(r.dilu.ptr);
+    const auto out = r.compute(handle, 1.0e-6);
+    ASSERT_EQ(out.compute_status, rocsparse_status_success);
+    EXPECT_GT(out.nmaxiter, 1);
+    EXPECT_NEAR(to_host(r.dilu)[2], 1.0e8, 1.0);
+}
+
+// A non-finite residual entry can't be skipped into a successful stop: in float, with
+// M = FLT_MAX and A = ilu0 = [[1, 2], [M, M]], L(1,0) U(0,1) = 2 M overflows, the pivot
+// D(1) is carried forward and the correction is zero.
+TEST_F(PrecondItilu0, sync_split_non_finite_residual_does_not_converge)
+{
+    const float       big = std::numeric_limits<float>::max();
+    csr_matrix<float> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {1.0f, 2.0f, big, big};
+    itilu0_run<float> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(
+        handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction | nrm_residual, 20));
+    const auto out = r.compute(handle, 1.0e-6f);
+    EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
+}
+
+// A rejected update keeps a nonzero L entry: with A = [[1, 1], [1, 2]] from
+// [[0, 1], [4, -2]], L(1,0) = 1 / 0 is rejected and stays 4, D(0) moves by 1, so the first
+// correction is 1 / max|A| = 0.5 (it would be 2 if L(1,0) were cleared).
+TEST_F(PrecondItilu0, sync_split_rejected_update_keeps_a_nonzero_value)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {1.0, 1.0, 1.0, 2.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(
+        r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, nrm_correction | history_opt, 1));
+    upload(r.dilu, std::vector<double>{0.0, 1.0, 4.0, -2.0});
+    ASSERT_TRUE(r.dilu.ptr);
+    ASSERT_EQ(r.compute(handle, default_tol<double>()).compute_status, rocsparse_status_success);
+    EXPECT_EQ(to_host(r.dilu)[2], 4.0);
+
+    rocsparse_int       niter = -1;
+    std::vector<double> log(2, -1.0);
+    ASSERT_EQ(history<double>(handle, r.alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+              rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    ASSERT_EQ(niter, 1);
+    EXPECT_EQ(log[0], 0.5);
+}
