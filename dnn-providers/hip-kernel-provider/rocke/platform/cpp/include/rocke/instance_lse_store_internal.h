@@ -17,6 +17,7 @@
 #include <math.h>
 #include <stdbool.h>
 
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
@@ -88,9 +89,8 @@ static inline rocke_value_t* rocke_unified_lse_offset(rocke_ir_builder_t* b,
 }
 
 /* dense_row_has_key(b, query_row, kv_length, *, causal, diagonal, window,
- * right_bound=0): i1, true iff the row's visible key range [lower, upper] is
- * non-empty. diagonal / window / right_bound are compile-time ints; 0 skips
- * the corresponding op exactly as the Python truthiness tests do. */
+ * right_bound=0): DenseBand(b, causal, right_bound, window).row_has_key(
+ * query_row, kv_length, diagonal=diagonal). NULL if the band is rejected. */
 static inline rocke_value_t* rocke_dense_row_has_key(rocke_ir_builder_t* b,
                                                      rocke_value_t* query_row,
                                                      rocke_value_t* kv_length,
@@ -99,34 +99,12 @@ static inline rocke_value_t* rocke_dense_row_has_key(rocke_ir_builder_t* b,
                                                      int window,
                                                      int right_bound)
 {
-    rocke_value_t* one = rocke_b_const_i32(b, 1);
-    rocke_value_t* last_key = rocke_b_sub(b, kv_length, one);
-    rocke_value_t* shifted_q = query_row;
-    if(diagonal)
+    rocke_dense_band_t band;
+    if(rocke_dense_band_init(&band, b, causal, right_bound, window) != ROCKE_OK)
     {
-        rocke_value_t* diag = rocke_b_const_i32(b, diagonal);
-        shifted_q = rocke_b_add(b, query_row, diag);
+        return NULL;
     }
-    rocke_value_t* upper_q = shifted_q;
-    if(right_bound)
-    {
-        rocke_value_t* rb = rocke_b_const_i32(b, right_bound);
-        upper_q = rocke_b_add(b, shifted_q, rb);
-    }
-    rocke_value_t* upper = causal ? rocke_b_smin(b, last_key, upper_q) : last_key;
-    rocke_value_t* lower;
-    if(window)
-    {
-        rocke_value_t* zero = rocke_b_const_i32(b, 0);
-        rocke_value_t* span = rocke_b_const_i32(b, window - 1);
-        rocke_value_t* start = rocke_b_sub(b, shifted_q, span);
-        lower = rocke_b_smax(b, zero, start);
-    }
-    else
-    {
-        lower = rocke_b_const_i32(b, 0);
-    }
-    return rocke_b_cmp_le(b, lower, upper);
+    return rocke_dense_band_row_has_key(&band, query_row, kv_length, diagonal);
 }
 
 /* zero_keyless_row(b, packed, row_has_key, dtype, width=4): zero the packed

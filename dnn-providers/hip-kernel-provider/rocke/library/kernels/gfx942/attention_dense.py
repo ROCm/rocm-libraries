@@ -215,6 +215,7 @@ from rocke.core.ir import (
 )
 from rocke.helpers.attention import mfma_32x32x8_for_dtype
 from rocke.helpers.attention_arch_caps import attn_arch_caps
+from rocke.helpers.attention_band import DenseBand
 
 # Shared problem/geometry fields live in an architecture-neutral module.
 from kernels.common.attention_dense_decode import (
@@ -261,7 +262,6 @@ from kernels.common.attention_dense_kv_split import (
 from kernels.common.attention_mask_type import (
     check_dense_right_bound,
     dense_band_name_parts,
-    upper_lim,
 )
 from kernels.common._attention_additive_bias import (
     BIAS_FLOOR,
@@ -278,7 +278,6 @@ from kernels.common._attention_additive_bias import (
     validate_dense_additive_bias,
 )
 from kernels.common._lse_store import (
-    dense_row_has_key,
     lse_store,
     validate_dense_lse,
     zero_keyless_row,
@@ -1961,12 +1960,15 @@ def _build_attention_dense_single_buffer(
     # query q iff q - k < SW (when SW > 0) and k <= q + RIGHT (causal only; causal=False
     # is the unbounded right side). Anchored on the top-left diagonal.
     RIGHT = spec.right_bound  # keys visible ahead of the diagonal (causal only)
-    # A row whose band holds no key (Sq > Skv + SW - 1, with a window) outputs
-    # zeros through the epilogue's row_has_key, which reads RIGHT too.
+    # The keep rule, loop limits, tile classes and keyless rows of
+    # rocke.helpers.attention_band. A row whose band holds no key (Sq > Skv + SW - 1,
+    # with a window) outputs zeros through the epilogue's row_has_key.
+    dense_band = DenseBand(b, causal, RIGHT, SW)
     # ragged: padded keys of the partial last KV tile need an explicit key-pad mask
-    # unless causal already drops them (every real query q < Sq, and q + RIGHT <
-    # Skv <= every padded key).
-    RAG_KBOUND = RAGGED and (Skv % BN != 0) and ((not causal) or Sq + RIGHT > Skv)
+    # unless the band already drops them.
+    RAG_KBOUND = (
+        RAGGED and (Skv % BN != 0) and not dense_band.drops_padded_keys(Sq, Skv)
+    )
 
     # ---- async DMA loaders (arch-neutral; width=1 = CDNA3 legal) ----
     K_LDROW_BYTES = LDROW * 2
@@ -2630,24 +2632,17 @@ def _build_attention_dense_single_buffer(
             if not causal and not lower:
                 return
             tile_key0 = b.mul(tile_idx, b.const_i32(BN))
-            query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
-            if BR:
-                query_tok = b.add(query_tok, diag_off)
-            win_lo = b.sub(query_tok, b.const_i32(SW)) if lower else None
-            # upper bound key: q + RIGHT (the window anchor above stays unshifted)
-            up_tok = upper_lim(b, query_tok, RIGHT)
+            query_tok = dense_band.query_pos(
+                b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)), diag_off
+            )
+            win_lo, up_tok = dense_band.score_limits(query_tok, lower=lower)
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):
                     ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
-                    if upper and causal:
-                        s_reg[nsub][i] = b.select(
-                            b.cmp_le(ktok, up_tok), s_reg[nsub][i], neg_inf
-                        )
-                    if lower:
-                        s_reg[nsub][i] = b.select(
-                            b.cmp_gt(ktok, win_lo), s_reg[nsub][i], neg_inf
-                        )
+                    s_reg[nsub][i] = dense_band.mask_score(
+                        s_reg[nsub][i], ktok, up_tok, win_lo, neg_inf, apply_upper=upper
+                    )
 
         def do_kbound_mask(s_reg, tile_idx):
             """ragged: force scores of padded keys (ktok >= seqlen_kv, the OOB rows of
@@ -2675,30 +2670,11 @@ def _build_attention_dense_single_buffer(
             if spec.runtime_shape
             else b.const_i32(n_ktiles)
         )
-        if BR:
-            # Last visible key of the block is qb*BLOCK_M + BLOCK_M - 1 + diag_off;
-            # ceil it to a KV-tile count (all terms are non-negative).
-            n_up = b.add(
-                b.div(
-                    b.add(
-                        b.mul(qb, b.const_i32(BLOCK_M)),
-                        b.add(diag_off, b.const_i32(BLOCK_M - 1)),
-                    ),
-                    b.const_i32(BN),
-                ),
-                b.const_i32(1),
-            )
-            n_up = b.select(b.cmp_lt(n_up, n_ktiles_c), n_up, n_ktiles_c)
-        elif causal:
-            # (BLOCK_M - 1 + RIGHT) // BN + 1 == n_per at RIGHT == 0 (block_n divides
-            # block_m), so the plain causal constant -- and its IR -- is unchanged.
-            n_up = b.add(
-                b.mul(qb, b.const_i32(n_per)),
-                b.const_i32((BLOCK_M - 1 + RIGHT) // BN + 1),
-            )
-            n_up = b.select(b.cmp_lt(n_up, n_ktiles_c), n_up, n_ktiles_c)
-        else:
-            n_up = n_ktiles_c
+        # Ceil of the block's last visible key (its diagonal, shifted bottom-right,
+        # plus RIGHT keys of lookahead) to a KV-tile count.
+        n_up = dense_band.tile_end(
+            qb, BLOCK_M, BN, n_ktiles_c, diagonal=diag_off if BR else 0
+        )
 
         # start_tile: sliding-window lower bound on the KV loop. Tiles fully below
         # the window (< diag_start - Wt) are all -inf, so the loop skips them. Uses
@@ -2707,11 +2683,7 @@ def _build_attention_dense_single_buffer(
         # below at its original position so the W == 0 IR stays byte-identical (an
         # earlier const_i32 would shift the shared SSA counter and rename o0..o3).
         if SW:
-            _diag_start = b.mul(qb, b.const_i32(n_per))
-            _lo_raw = b.sub(_diag_start, b.const_i32(SWt))
-            start_tile = b.select(
-                b.cmp_gt(_lo_raw, b.const_i32(0)), _lo_raw, b.const_i32(0)
-            )
+            start_tile = dense_band.window_start_tile(qb, BLOCK_M, BN)
             # Persistent grid: bound start_tile by n_up - 1 so LLVM can prove the
             # KV loop runs at least once. With the runtime trip count it cannot see
             # that on its own, and it then clones the epilogue and the grid-stride
@@ -3020,13 +2992,11 @@ def _build_attention_dense_single_buffer(
                 # staging above and the trailing barrier stay in every wave.
                 # The last row's upper bound is q + RIGHT (RIGHT = 0: the diagonal).
                 key0 = b.mul(j, b.const_i32(BN))
-                past_diag = b.cmp_gt(key0, b.add(q_tok0, b.const_i32(31 + RIGHT)))
-                behind_window = b.cmp_le(
-                    b.add(key0, b.const_i32(BN - 1)), b.sub(q_tok0, b.const_i32(SW))
-                )
                 trips = b.readfirstlane(
                     b.select(
-                        b.lor(past_diag, behind_window), b.const_i32(0), b.const_i32(1)
+                        dense_band.tile_keyless(key0, q_tok0, 32, BN),
+                        b.const_i32(0),
+                        b.const_i32(1),
                     )
                 )
                 _skip_ctr[0] += 1
@@ -3161,7 +3131,7 @@ def _build_attention_dense_single_buffer(
                 # publishes K/V tile j+1 across the loop transition, and the
                 # final tile remains safely masked even when it is below the
                 # diagonal (e.g. seqlen_kv < seqlen_q).
-                diag_start = b.mul(qb, b.const_i32(n_per))
+                diag_start = dense_band.diagonal_split_tile(qb, BLOCK_M, BN)
                 body_upper = b.select(b.cmp_lt(diag_start, last_j), diag_start, last_j)
                 body = b.scf_for_iter(
                     zero,
@@ -3216,14 +3186,11 @@ def _build_attention_dense_single_buffer(
             # <= every query row of the block, so the causal mask is a no-op there;
             # only [qb*n_per, n_up) is masked. The single K/V buffer spans both
             # loops, so both keep the trailing WAR barrier.
-            if BR:
-                # Tiles wholly at or below the block's first (shifted) query row.
-                diag_start = b.div(
-                    b.add(b.mul(qb, b.const_i32(BLOCK_M)), diag_off),
-                    b.const_i32(BN),
-                )
-            else:
-                diag_start = b.mul(qb, b.const_i32(n_per))
+            # Tiles wholly at or below the block's first (shifted) query row. The
+            # lookahead tiles stay in the masked loop (a no-op mask there).
+            diag_start = dense_band.diagonal_split_tile(
+                qb, BLOCK_M, BN, diagonal=diag_off if BR else 0, lookahead=False
+            )
             if KVS > 1:
                 body_lower = loop_lo
                 body_upper = b.select(
@@ -3271,15 +3238,10 @@ def _build_attention_dense_single_buffer(
             #                            inside every row's window)
             # A narrower window keeps the single loop with both bounds: its M phase
             # is empty and both edges need both bounds, so a split only adds code.
-            diag_start = b.mul(qb, b.const_i32(n_per))
-            left_end = b.add(diag_start, b.const_i32(n_per - SWt))
-
-            def _clamp(x, lo, hi):
-                x = b.select(b.cmp_lt(x, lo), lo, x)  # max(x, lo)
-                return b.select(b.cmp_lt(x, hi), x, hi)  # min(x, hi)
-
-            mid_lo = _clamp(left_end, start_tile, n_up)
-            mid_hi = _clamp(diag_start, mid_lo, n_up)
+            # The R phase starts at the diagonal tile: lookahead tiles stay masked.
+            _, mid_lo, mid_hi = dense_band.window_phase_split(
+                qb, BLOCK_M, BN, start_tile, n_up, peel_first=False, lookahead=False
+            )
             phases = (
                 ("kl", start_tile, mid_lo, True, False),
                 ("km", mid_lo, mid_hi, False, False),
@@ -3392,14 +3354,8 @@ def _build_attention_dense_single_buffer(
         # so their keyless rows are already 0. Specs without a window emit no new IR.
         row_has_key = None
         if spec.emit_lse or (SW and not spec.use_sinks):
-            row_has_key = dense_row_has_key(
-                b,
-                qtok,
-                seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv),
-                causal=causal,
-                diagonal=0,
-                window=SW,
-                right_bound=RIGHT,
+            row_has_key = dense_band.row_has_key(
+                qtok, seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv)
             )
             if USE_BIAS:
                 row_has_key = b.land(row_has_key, bias_row_live)

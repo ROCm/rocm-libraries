@@ -58,6 +58,7 @@ from dataclasses import field
 from typing import Any, Callable, Optional, Union
 
 from rocke.core.ir import I16, I32, I64, IRBuilder, Value, VectorType
+from rocke.helpers.attention_band import DenseBand
 from rocke.helpers.attention_fwd_ext import RowEpilogue, natural_lse_from_log2_stats
 
 from ._attention_bwd_addr import as_i32
@@ -203,18 +204,12 @@ def dense_row_has_key(
     """Key existence is independent of the finite score-mask sentinel.
 
     ``right_bound`` is the causal lookahead: the last visible key is
-    ``diagonal + query_row + right_bound`` (ignored when not ``causal``).
+    ``diagonal + query_row + right_bound``.  The band rule is
+    :meth:`rocke.helpers.attention_band.DenseBand.row_has_key`.
     """
-    last_key = b.sub(kv_length, b.const_i32(1))
-    shifted_q = b.add(query_row, b.const_i32(diagonal)) if diagonal else query_row
-    upper_q = b.add(shifted_q, b.const_i32(right_bound)) if right_bound else shifted_q
-    upper = b.smin(last_key, upper_q) if causal else last_key
-    lower = (
-        b.smax(b.const_i32(0), b.sub(shifted_q, b.const_i32(window - 1)))
-        if window
-        else b.const_i32(0)
+    return DenseBand(b, causal, right_bound, window).row_has_key(
+        query_row, kv_length, diagonal=diagonal
     )
-    return b.cmp_le(lower, upper)
 
 
 def zero_keyless_row(b, packed, row_has_key, dtype, width=4):
