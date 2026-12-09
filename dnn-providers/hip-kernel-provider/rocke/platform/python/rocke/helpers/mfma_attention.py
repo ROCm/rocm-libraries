@@ -53,7 +53,7 @@ head sizes (64, 128, 256) qualify.
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from ..core.ir import F16, BF16, IRBuilder, Value
 from .atoms import MfmaAtom
@@ -74,6 +74,9 @@ from .wmma_attention import (  # noqa: F401 - re-exported from the WMMA module
     _wmma_attention_fwd_inner_body,
     _wmma_attn_op_id,
 )
+
+if TYPE_CHECKING:
+    from .attention_band import DenseBand
 
 
 __all__ = [
@@ -260,6 +263,7 @@ def mfma_attention_fwd_inner_body(
     stride_lse_token: Optional[Value] = None,
     stride_lse_head: Optional[Value] = None,
     ext: Optional[AttnFwdExt] = None,
+    band: Optional["DenseBand"] = None,
 ) -> None:
     """One MFMA-tiled QK→softmax→PV pass for a ``BLOCK_M``-row Q tile.
 
@@ -273,6 +277,10 @@ def mfma_attention_fwd_inner_body(
     causal-mask threshold (``k_idx <= q_pos + offset``). For
     self-attention pass ``b.const_i32(0)``; for cross-attention pass
     the cache length.
+
+    ``band`` (wave64 only) masks each score through the shared forward band
+    in place of ``mask_mode``; it reads the row position directly, so it
+    takes no ``causal_ctx_offset``.
 
     ``mask_neg_inf`` supplies true negative infinity for masked scores and the
     initial row maximum. Empty rows use a zero exponential shift, avoiding
@@ -453,6 +461,12 @@ def mfma_attention_fwd_inner_body(
 
     target = ArchTarget.from_gfx(arch)
     wave_size = target.wave_size
+
+    if band is not None:
+        if wave_size == 32:
+            raise ValueError("band masking is wave64-only")
+        if causal_ctx_offset is not None:
+            raise ValueError("band masking takes no causal_ctx_offset")
 
     if wave_size == 32:
         if use_wider_atom or native_fp8_path:
@@ -788,16 +802,21 @@ def mfma_attention_fwd_inner_body(
                     slot=r,
                     seqlen_k=seqlen_k,
                 )
-            s_r_scaled = apply_attention_mask(
-                b,
-                s_r_scaled,
-                mask_mode=mask_mode,
-                k_idx=k_col_pos,
-                query_pos=row_q_pos,
-                sliding_window=sliding_window,
-                context_len=causal_ctx_offset,
-                neg_inf=mask_neg_inf,
-            )
+            if band is not None:
+                fill = mask_neg_inf if mask_neg_inf is not None else b.const_f32(-1e30)
+                floor, upper = band.score_limits(row_q_pos, lower=band.window > 0)
+                s_r_scaled = band.mask_score(s_r_scaled, k_col_pos, upper, floor, fill)
+            else:
+                s_r_scaled = apply_attention_mask(
+                    b,
+                    s_r_scaled,
+                    mask_mode=mask_mode,
+                    k_idx=k_col_pos,
+                    query_pos=row_q_pos,
+                    sliding_window=sliding_window,
+                    context_len=causal_ctx_offset,
+                    neg_inf=mask_neg_inf,
+                )
             # If the whole K-tile is masked off (sparse-skip), force the
             # score to -inf so the softmax exponential collapses to 0.
             if keep_tile is not None:

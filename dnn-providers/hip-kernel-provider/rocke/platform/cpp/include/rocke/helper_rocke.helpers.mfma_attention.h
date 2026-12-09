@@ -61,6 +61,7 @@
 #include "rocke/arch_target.h" /* rocke_arch_target_t */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom_t */
 #include "rocke/helper_rocke.helpers.attention.h" /* rocke_attn_mask_mode_t */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_dense_band_t */
 #include "rocke/helper_rocke.helpers.distribution.h" /* rocke_reduce_combine_t */
 #include "rocke/ir.h" /* rocke_ir_builder_t, rocke_value_t, rocke_type_t */
 
@@ -278,6 +279,9 @@ typedef struct rocke_mfma_attn_params
     rocke_value_t* write_lse; /* runtime i32 output gate */
     rocke_value_t* stride_lse_token;
     rocke_value_t* stride_lse_head;
+    /* NULL => mask_mode. Otherwise (wave64 only, no causal_ctx_offset) the
+     * score mask goes through the band at the row position. */
+    const rocke_dense_band_t* band;
 } rocke_mfma_attn_params_t;
 
 /* ---------------------------------------------- mfma_attention_fwd_inner_body *

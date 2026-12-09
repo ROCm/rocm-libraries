@@ -843,3 +843,38 @@ rocke_value_t* rocke_dense_band_row_has_key(const rocke_dense_band_t* self,
     }
     return rocke_b_cmp_le(b, lower, upper);
 }
+
+void rocke_dense_band_score_limits(const rocke_dense_band_t* self,
+                                   rocke_value_t* qpos,
+                                   bool lower,
+                                   rocke_value_t** floor,
+                                   rocke_value_t** upper)
+{
+    rocke_ir_builder_t* b = self->b;
+    *floor = lower ? rocke_b_sub(b, qpos, rocke_b_const_i32(b, self->window)) : NULL;
+    *upper = qpos;
+    if(self->right_bound > 0)
+    {
+        *upper = rocke_b_add(b, qpos, rocke_b_const_i32(b, self->right_bound));
+    }
+}
+
+rocke_value_t* rocke_dense_band_mask_score(const rocke_dense_band_t* self,
+                                           rocke_value_t* score,
+                                           rocke_value_t* key,
+                                           rocke_value_t* upper,
+                                           rocke_value_t* floor,
+                                           rocke_value_t* fill,
+                                           bool apply_upper)
+{
+    rocke_ir_builder_t* b = self->b;
+    if(apply_upper && self->causal)
+    {
+        score = rocke_b_select(b, rocke_b_cmp_le(b, key, upper), score, fill);
+    }
+    if(floor != NULL)
+    {
+        score = rocke_b_select(b, rocke_b_cmp_gt(b, key, floor), score, fill);
+    }
+    return score;
+}

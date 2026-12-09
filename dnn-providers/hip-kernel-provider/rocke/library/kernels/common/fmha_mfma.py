@@ -36,7 +36,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Tuple
 
-from rocke.core.ir import I64, KernelDef
+from rocke.core.ir import I64, IRBuilder, KernelDef
+from rocke.helpers.attention_band import DenseBand
 from rocke.helpers.mfma_attention import (
     MFMA_ATTN_BLOCK_K,
     MFMA_ATTN_BLOCK_M,
@@ -205,6 +206,19 @@ def _declare_params(kb: FmhaKernelBuilder, *, free_stride: bool = False) -> None
             kb.add_scalar(f"stride_{t}_batch", "i32")
 
 
+def _mask_band(b: IRBuilder, s: FmhaCommonSpec, wave_size: int):
+    """The causal or left-only sliding-window band of a masked spec on wave64.
+
+    ``sliding_window`` keeps ``k > q - W`` with no upper bound. Returns None for
+    unmasked specs and on wave32, which keeps the legacy ``mask_mode`` path.
+    """
+    if wave_size == 32 or s.mask_mode not in ("causal", "sliding_window"):
+        return None
+    if s.mask_mode == "causal":
+        return DenseBand(b, causal=True)
+    return DenseBand(b, causal=False, window=s.sliding_window)
+
+
 def build_fmha_fwd_mfma(spec: FmhaMfmaSpec, arch: str = "gfx950") -> KernelDef:
     """Tiled FMHA forward kernel (one unified body, MFMA on CDNA / WMMA on RDNA).
 
@@ -267,6 +281,7 @@ def build_fmha_fwd_mfma(spec: FmhaMfmaSpec, arch: str = "gfx950") -> KernelDef:
     # within the current batch.
     q_tile_idx = kb.q_token  # reuses block_id_x; semantically a tile, not a token
     q_tile_local = b.mul(q_tile_idx, b.const_i32(MFMA_ATTN_BLOCK_M))
+    band = _mask_band(b, s, wave_size)
 
     if spec.free_stride:
         # Layout-general path (Python-only; outside the byte-identity gate).
@@ -312,8 +327,9 @@ def build_fmha_fwd_mfma(spec: FmhaMfmaSpec, arch: str = "gfx950") -> KernelDef:
             dtype=s.dtype,
             mask_mode=s.mask_mode,
             sliding_window=s.sliding_window,
-            causal_ctx_offset=b.const_i32(0),
+            causal_ctx_offset=None if band is not None else b.const_i32(0),
             arch=arch,
+            band=band,
         )
         b.ret()
         return kb.kernel
@@ -331,7 +347,8 @@ def build_fmha_fwd_mfma(spec: FmhaMfmaSpec, arch: str = "gfx950") -> KernelDef:
     k_batch_offset = b.mul(b.mul(batch_idx, seqlen_k), kb.stride_token("k"))
     v_batch_offset = b.mul(b.mul(batch_idx, seqlen_k), kb.stride_token("v"))
 
-    causal_ctx = b.const_i32(0)  # self-attention: no cache offset
+    # Self-attention: no cache offset. The band reads the row position as is.
+    causal_ctx = None if band is not None else b.const_i32(0)
 
     # G4: the masked query position is the within-batch row so causal /
     # sliding-window masking is correct for ``batch > 1`` -- batch b's row 0
@@ -377,6 +394,7 @@ def build_fmha_fwd_mfma(spec: FmhaMfmaSpec, arch: str = "gfx950") -> KernelDef:
         k_token_offset_elems=k_batch_offset,
         v_token_offset_elems=v_batch_offset,
         arch=arch,
+        band=band,
     )
     b.ret()
     return kb.kernel
