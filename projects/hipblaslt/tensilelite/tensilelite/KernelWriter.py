@@ -3563,6 +3563,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.addComment0("local write addresses: reset inc")
         module.add(self.localWriteResetOffsets(kernel,  False, tensorParametersA))
 
+      module.add(self.papDiscardPrimedZeroIterSlice(kernel))
+
       if ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"])
           and not (tdmA and tdmB)
           and self.isPrefetchAcrossPersistentEnabled(kernel)):
@@ -13428,6 +13430,26 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
   def papTdmRestoreLdsBank(self, kernel, tPA, tPB) -> Module:
     assert False, "Should be overrided"
+
+  def papDiscardPrimedZeroIterSlice(self, kernel) -> Module:
+    """Without a no-load loop, a slice with no full DepthU iteration branches from
+    the loop head straight to the unrolled-loop end, past the first-PGR merge that
+    clears PersistentPrefetchState. A StreamK K range can be such a slice (only the
+    tile's partial last iteration, or with TailFolding an empty work unit), and PAP
+    still primes it, with its loads skipped (papZeroIterGuard).
+    Left set, the state sends the next tile through the primed path: it is decoded
+    from the stale PAP record and skips its own first PGR group. Discard it here,
+    before the bank restore, so the slice runs its tail as a cold one (bank 0). With
+    a no-load loop, openSumAtLeastUnroll discards it on the zero-iteration branch."""
+    mod = Module("PAP discard primed zero-iteration slice")
+    if not (self.isPrefetchAcrossPersistentEnabled(kernel) and kernel["SuppressNoLoadLoop"]
+            and self.papZeroIterGuard(kernel)):
+      return mod
+    mod.add(SCmpEQU32(src0=sgpr(self.loopCounterName(kernel, self.states.unrollIdx)), src1=0,
+                      comment="slice has no full DepthU iteration?"))
+    mod.add(SCMovB32(dst=sgpr("PersistentPrefetchState"), src=0,
+                     comment="discard primed PAP state: the loop head skips its merge"))
+    return mod
 
   def papDtlSaveLdsBank(self, kernel, tPA, tPB) -> Module:
     assert False, "Should be overrided"

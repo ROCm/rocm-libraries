@@ -181,6 +181,36 @@ def _check_pap_next_count(asm):
                    for j in range(sub, i))
 
 
+def test_fold_persistent_halfplr_pap_empty_unit(tmp_path):
+    # HalfPLR + PAP on StreamK (MX F4): the PAP block in the last unrolled trip reads the next unit's count (LoopCounterL
+    # is 1 there), and the head of an empty unit, which branches past the first-PGR merge (HalfPLR has no no-load
+    # loop), discards the primed state
+    config = _mx_config("F4", "AB")
+    fork = config["BenchmarkProblems"][0][1]["ForkParameters"]
+    drop = {"GlobalSplitU", "GlobalSplitUAlgorithm", "ClusterDim", "StaggerU"}
+    fork[:] = [p for p in fork if next(iter(p)) not in drop] + [{k: [v]} for k, v in
+              _POLICIES["sk_static"] + [("GlobalSplitU", 0), ("PrefetchAcrossPersistent", 1), ("ClusterDim", [1, 1]),
+                                        ("HalfPLR", 1), ("StaggerU", 0)]]
+    asm = _emit_one(tmp_path, config, "tfp_hplr_pap.yaml")
+    assert TAIL not in asm
+    _check_pap_next_count(asm)
+    lines = [l.split("//", 1)[0].strip() for l in asm.split("\n")]
+    discard = lines.index("s_cmov_b32 s[sgprPersistentPrefetchState], 0")
+    assert lines[discard - 1] == "s_cmp_eq_u32 s[sgprLoopCounterL], 0"
+    merge = next(i for i, l in enumerate(lines) if re.match(r"label_SK_PrefetchPrimedMerge\w*:$", l))
+    assert any(lines[i].startswith("s_cbranch_scc1 label_LoopEndL") for i in range(discard, merge))
+    # Every tile divide, the PAP block's serial decode of the next unit included, reads the magic number and the
+    # magic shift from different SGPRs
+    raw = asm.split("\n")
+    divs = [i for i, l in enumerate(raw) if l.startswith("s_mul_hi_u32") and "// s_magic mul, div alg 2" in l]
+    assert divs
+    for i in divs:
+        magic = raw[i].split("//")[0].split(",")[2].strip()
+        shift = next(l for l in raw[i + 1:i + 4] if l.startswith("s_lshr_b32") and "extract abit" in l)
+        assert shift.split("//")[0].split(",")[1].strip() != magic, raw[i - 2:i + 2]
+    _assemble(tmp_path, asm)
+
+
 _SGPR_CASES = {
     "dp": lambda: _persistent("dp"),
     "sk_static": lambda: _persistent("sk_static"),

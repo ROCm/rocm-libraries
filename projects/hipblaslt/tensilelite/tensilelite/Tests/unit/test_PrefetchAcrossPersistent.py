@@ -305,6 +305,9 @@ class _SetupNewTilePapTdmWriter:
     def papTdmRestoreLdsBank(self, kernel, tpa, tpb):
         return self._module("papTdmRestoreLdsBank")
 
+    def papDiscardPrimedZeroIterSlice(self, kernel):
+        return self._module("papDiscardPrimedZeroIterSlice")
+
     def isSwapGlobalReadOrderForDtvOrDtl(self, kernel, prefetch1=False):
         return False
 
@@ -1217,6 +1220,31 @@ def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
 
     assert len(tags) == 2 and set(tags) == {1}
     assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(1)
+
+
+def test_halfplr_streamk_zero_iteration_slice_discards_primed_pap_state(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+    """HalfPLR has no no-load loop, so a StreamK slice with no full DepthU iteration
+    branches from the loop head past the first-PGR merge. PAP may have primed it
+    (loads skipped), so the head discards the state on a zero loop count, before
+    the bank restore and the zero-iteration branch.
+
+    This kernel would tail-fold (test_tail_folding_persistent covers that), so
+    folding is turned off to keep its K tail loop."""
+    import importlib
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
+    _, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1,
+                       **dict(_NO_MX_EMIT, PrefetchLocalRead=1, HalfPLR=1, StreamKForceDPOnly=0,
+                              AssertSummationElementMultiple=32))
+    assert asm, capsys.readouterr().out
+    lines = [line.split("//", 1)[0].strip() for line in asm.splitlines()]
+    cmov = lines.index("s_cmov_b32 s[sgprPersistentPrefetchState], 0")
+    assert lines[cmov - 1] == "s_cmp_eq_u32 s[sgprLoopCounterL], 0"
+    restore = next(i for i, line in enumerate(asm.splitlines()) if "not primed, skip bank restore" in line)
+    zero = next(i for i in range(cmov, len(lines)) if lines[i].startswith("s_cbranch_scc1")
+                and "numIter==0" in asm.splitlines()[i])
+    assert cmov < restore < zero
 
 
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):
