@@ -1019,7 +1019,10 @@ public:
 
                 if(stopping_criteria)
                 {
-                    if(std::isinf(nrm_indicator) || std::isnan(nrm_indicator))
+                    // An overflowing residual entry is not a breakdown: keep iterating.
+                    const bool residual_overflow = compute_nrm_residual && std::isinf(nrm_residual);
+                    if(std::isnan(nrm_indicator)
+                       || (std::isinf(nrm_indicator) && !residual_overflow))
                     {
 
                         nmaxiter_[0] = iter + 1;

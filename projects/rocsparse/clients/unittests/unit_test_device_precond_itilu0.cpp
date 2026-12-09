@@ -1686,7 +1686,8 @@ TEST_F(PrecondItilu0, sync_split_rejected_update_does_not_stop_on_the_correction
 
 // A non-finite residual entry can't be skipped into a successful stop: in float, with
 // M = FLT_MAX and A = ilu0 = [[1, 2], [M, M]], L(1,0) U(0,1) = 2 M overflows, the pivot
-// D(1) is carried forward and the correction is zero.
+// D(1) is carried forward and the correction is zero. The infinite residual keeps the
+// iteration going instead of being reported as a zero pivot.
 TEST_F(PrecondItilu0, sync_split_non_finite_residual_does_not_converge)
 {
     const float       big = std::numeric_limits<float>::max();
@@ -1699,7 +1700,8 @@ TEST_F(PrecondItilu0, sync_split_non_finite_residual_does_not_converge)
     ASSERT_NO_FATAL_FAILURE(r.prepare(
         handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction | nrm_residual, 20));
     const auto out = r.compute(handle, 1.0e-6f);
-    EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
+    EXPECT_FALSE(out.compute_status == rocsparse_status_success && out.nmaxiter < 20)
+        << "stopped successfully after " << out.nmaxiter << " iterations";
 }
 
 // A rejected update keeps a nonzero L entry: with A = [[1, 1], [1, 2]] from
