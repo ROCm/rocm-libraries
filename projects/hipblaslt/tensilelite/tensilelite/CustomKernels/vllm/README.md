@@ -476,3 +476,97 @@ python -m tensilelite.AddCustomConfig \
   --repository https://github.com/vllm-project/vllm \
   --version 392ed873c7fed4c41fafaad022f83f7d0fe9f57a
 ```
+
+## gfx1200
+
+The kernels named `*_gfx1200` are the gfx1201 kernels above, built for gfx1200
+(Navi 44: Radeon RX 9060 XT and RX 9060). The compiler defines the same
+features for the two targets, so each `*_gfx1200.s` is its gfx1201 twin with
+the target and the kernel name changed, and assembles to the same machine
+code. The runtime loads only code objects built for the device's own target,
+so gfx1200 needs its own. Their arguments, predicates, summation order and
+tiles are the gfx1201 kernels', and all 35 ship: the gfx1200 rows use every
+one.
+
+### Library logic
+
+hipBLASLt picks these kernels through eight `Range` logic files in
+`gfx1200/Range/`, named and typed as gfx1201's:
+`gfx1200_Cijk_Alik_Bljk_{BBS,HHS}_BH_UserArgs.yaml` and their
+`_Bias_{B,H}` siblings (wvSplitK), and
+`gfx1200_Cijk_Alik_Bljk_F8{B,H}S_BH[_Bias_{B,H}]_SAB_UserArgs.yaml`
+(wvSplitKQ). gfx1200 ships no plain-GEMM TN logic either, so each file forms a
+placeholder of its own; every bias row lies inside the plain rows, and the
+solutions refuse a user split-K or WGM override.
+
+The files carry gfx1200's header (`[Device 7580]`) with `CUCount: 16`.
+hipBLASLt matches gfx1200 logic on the architecture and the CU count, not the
+device name, so the rows apply to any gfx1200 that reports 16 CUs: the 32-CU
+RX 9060 XT does and takes them, and the 28-CU RX 9060 (14) keeps its current
+kernels. As on gfx1201, the CU-specific logic is searched before the rest of
+gfx1200's, and a matched range whose kernel fails its own predicates returns
+nothing.
+
+The rows were measured on an RX 9060 XT (half the RX 9070 XT's CUs, a 128-bit
+memory bus and 32 MB of Infinity Cache) over 288 shapes of m and K: the
+decode GEMMs of the gfx1201 models (35 shapes, with the language-model heads),
+the gfx1201 sweep (103 more) and 150 random shapes, each with `n = 1` to `5`
+(BF16, FP16) or `1` to `4` (FP8), with the weights in the Infinity Cache and
+read from memory, without and with a bias. Every tile ran through hipBLASLt by
+solution index and hipBLASLt's previous pick by its heuristic, twice each, in
+processes alternating the two libraries; a call's time is the sum of the
+median durations of the kernels it launches, from a rocprofv3 kernel trace.
+The card lowers its memory and fabric clocks while a kernel reads mostly from
+the Infinity Cache and raises them only after some milliseconds of traffic, so
+a time taken right after other work reflected that work's clocks: each GEMM
+ran back to back in a HIP graph for 100 ms before its timed launch. With the
+weights read from memory, the calls walk buffers spanning 128 MiB of 512 MiB.
+Groups whose two times differed by more than 4% were timed twice more and take
+the median.
+
+The cells and rules are gfx1201's: a cell keeps hipBLASLt's previous pick
+unless one of the `n`'s tiles is at least 3% faster over the cell's shapes,
+hot and cold together, the `n`'s best tile overall unless another is 3% faster
+there; bias rows use the plain rows' tiles, and K below 512 gets no rows. With
+the rows built, every shape went through both libraries again, and a cell
+keeps its row only if hipBLASLt is at least 3% faster there and none of its
+shapes is more than 5% slower, after re-timing such shapes on both libraries.
+That drops 97 of the 1,442 cells: 4 that gain less than 3% through the
+library, and 93 with a shape more than 5% slower. Among them are the eight FP8
+cells at `n = 3` and `4` with m up to 128 and K above 20480: there `n * K`
+passes the 64 KB LDS stage, and at m = 64, K = 32768 hipBLASLt's split-K
+kernels are 2.0 to 2.4 times faster. Bias rows outside the remaining plain
+rows go too, which leaves 351 rows.
+
+Through hipBLASLt on the measured shapes, without a bias, develop's time over
+the new one (geometric mean over the shapes, with the weights in the Infinity
+Cache / read from memory; a bias changes these by at most 0.02):
+
+| Type | n = 1 | n = 2 | n = 3 | n = 4 | n = 5 |
+| ---- | ----- | ----- | ----- | ----- | ----- |
+| BF16 | 2.31 / 2.08 | 2.14 / 1.95 | 1.96 / 1.81 | 1.78 / 1.68 | 1.53 / 1.47 |
+| FP16 | 2.30 / 2.08 | 2.14 / 1.94 | 1.95 / 1.80 | 1.79 / 1.68 | 1.52 / 1.46 |
+| FP8, BF16 D | 2.43 / 2.13 | 2.25 / 1.98 | 1.93 / 1.74 | 1.77 / 1.63 | |
+| FP8, FP16 D | 2.40 / 2.12 | 2.25 / 1.98 | 1.89 / 1.73 | 1.75 / 1.61 | |
+
+These gains are larger than gfx1201's because hipBLASLt's previous gfx1200
+picks are slower on skinny shapes: at m up to 512 the new kernels are 3.8
+times faster in the median, and 1.5 to 13 times for nine GEMMs in ten. Over
+the model decode shapes alone, which are large
+and read the weights at close to the memory's bandwidth either way, BF16 and
+FP16 gain 1.15 / 1.07 (`n = 1`) to 1.07 / 1.03 (`n = 5`), and FP8 1.13 to
+1.15 / 1.05 (`n = 1`) to 1.09 to 1.10 / 1.03 (`n = 4`). On 360 further random
+shapes, not used to choose the rows (1,440 GEMMs over the types, `n`, bias and
+cache states), 83% of the GEMMs take the rows; of those, 1.7% are more than 5%
+slower than before and 0.7% (8) more than 10%, all with weights of 24 to 54 MB,
+around the Infinity Cache's 32 MB, and all but one with the weights in it. The
+worst, FP8 with FP16 D at 8745 x 1 x 4224, is 1.87 times slower there and 4%
+faster with the weights read from memory.
+
+### Tensile metadata
+
+The Tensile YAMLs are the gfx1201 ones with the kernels renamed and run on
+gfx1200 only: `custom_vllm_wvsplitk_{bf16,f16}_tn[_bias]_n<N>_gfx1200.yaml`
+and `custom_vllm_wvsplitkq_f8_{bf16,f16}_tn[_bias]_n<N>_gfx1200.yaml`. Each
+`.s` embeds the `custom.config` that `AddCustomConfig` generates from its
+`_bias` YAML, with `SupportsBias: true`, as for gfx1201.

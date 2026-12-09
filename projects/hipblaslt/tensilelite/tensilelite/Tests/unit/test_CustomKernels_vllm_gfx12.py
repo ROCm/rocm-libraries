@@ -1,7 +1,8 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The vLLM skinny TN custom kernels for gfx1201 (CustomKernels/vllm/*_gfx1201.s)
-and the Range logic that routes to them (asm_full/gfx1201/Range/)."""
+"""The vLLM skinny TN custom kernels for gfx1200 and gfx1201
+(CustomKernels/vllm/*_gfx1200.s, *_gfx1201.s) and the Range logic that routes to
+them (asm_full/gfx1200/Range/, asm_full/gfx1201/Range/)."""
 
 import itertools
 import math
@@ -26,13 +27,22 @@ pytestmark = pytest.mark.unit
 
 _CK_ROOT = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
 
-# The shipped kernels, each name read as (family, type of C and D, n, tile);
-# wvSplitK takes A and B of that type, wvSplitKQ FP8 A and B. Which ones ship
-# follows the measured Range rows, so the set is read from the tree, and
-# test_gfx1201_range_logic_uses_every_kernel ties it to the rows.
+# Per architecture: its ISA, and the header its Range files carry. The rows were
+# measured on one device of each, and hipBLASLt applies them on any device of
+# that architecture that reports the same CU count (HIP counts workgroup
+# processors): 16 on the RX 9060 XT, 32 on the RX 9070 XT.
+_ARCHS = {
+    "gfx1200": {"ISA": [12, 0, 0], "CUCount": 16, "DeviceNames": ["Device 7580"]},
+    "gfx1201": {"ISA": [12, 0, 1], "CUCount": 32, "DeviceNames": ["Device 73f0"]},
+}
+
+# The shipped kernels, each name read as (architecture, family, type of C and D,
+# n, tile); wvSplitK takes A and B of that type, wvSplitKQ FP8 A and B. Which
+# ones ship follows each architecture's measured Range rows, so the set is read
+# from the tree, and test_range_logic_uses_every_kernel ties it to the rows.
 _NAME = re.compile(
     r"^(?:(wvSplitK)_vllm_(bf16|f16)_tn_n([1-5])_(y\du\d)"
-    r"|(wvSplitKQ)_vllm_f8_(bf16|f16)_tn_n([1-4])_(y\du\d))_gfx1201$"
+    r"|(wvSplitKQ)_vllm_f8_(bf16|f16)_tn_n([1-4])_(y\du\d))_(gfx120[01])$"
 )
 
 
@@ -41,7 +51,7 @@ def _parse(name):
     if not m:
         return None
     family, dt, n, tile = next(m.groups()[i : i + 4] for i in (0, 4) if m.group(i + 1))
-    return family, dt, int(n), tile
+    return m.group(9), family, dt, int(n), tile
 
 
 _KERNELS = {name: _parse(name) for name in custom_kernel_names() if _parse(name)}
@@ -71,29 +81,35 @@ _UNIT_STRIDE_KEYS = (
 )
 
 
-def test_gfx1201_kernel_names():
-    """Every gfx1201 vLLM kernel's name gives its family, types, n and tile."""
-    gfx1201 = {
-        name for name in custom_kernel_names() if name.endswith("_gfx1201") and "_vllm_" in name
+@pytest.mark.parametrize("arch", sorted(_ARCHS))
+def test_kernel_names(arch):
+    """Every vLLM kernel of the architecture has a name that gives its family,
+    types, n and tile."""
+    shipped = {
+        name for name in custom_kernel_names() if name.endswith(f"_{arch}") and "_vllm_" in name
     }
-    assert gfx1201 and gfx1201 == set(_KERNELS)
+    assert shipped and shipped == {name for name, k in _KERNELS.items() if k[0] == arch}
 
 
 @pytest.mark.parametrize("name", sorted(_KERNELS))
-def test_gfx1201_kernel_target_and_code_object(name):
-    """Built for gfx1201 with 32-lane waves. Library logic references these
-    kernels, so TensileCreateLibrary links each into one code object with
-    Tensile's kernels, at hipBLASLt's default code object v4; ld.lld rejects
-    mixed ABI versions, and the directive in the .s overrides the assembler's
+def test_kernel_target_and_code_object(name):
+    """Built for its architecture with 32-lane waves. The runtime loads only code
+    objects built for the device's own architecture, so gfx1200 and gfx1201 each
+    have their own kernels. Library logic references these kernels, so
+    TensileCreateLibrary links each into one code object with Tensile's kernels,
+    at hipBLASLt's default code object v4; ld.lld rejects mixed ABI versions,
+    and the directive in the .s overrides the assembler's
     -mcode-object-version."""
+    arch = _KERNELS[name][0]
     text = custom_kernel_text(name)
-    assert re.search(r'^\s*\.amdgcn_target\s+"amdgcn-amd-amdhsa--gfx1201"\s*$', text, re.M)
+    assert re.search(rf'^\s*\.amdgcn_target\s+"amdgcn-amd-amdhsa--{arch}"\s*$', text, re.M)
+    assert re.search(rf"^amdhsa\.target:\s+amdgcn-amd-amdhsa--{arch}\s*$", text, re.M)
     assert re.search(r"^\s*\.amdhsa_code_object_version\s+4\s*$", text, re.M)
     assert re.search(r"^\s*\.amdhsa_wavefront_size32\s+1\s*$", text, re.M)
 
 
 @pytest.mark.parametrize("name", sorted(_KERNELS))
-def test_gfx1201_kernel_config(name):
+def test_kernel_config(name):
     """TN with a skinny n, the layout torch.mm(x, w.t()) and F.linear reach
     hipBLASLt with, and a bias of D's type on each row of D: a null bias
     address adds nothing, so the kernels also serve GEMMs without a bias. Rows
@@ -102,7 +118,7 @@ def test_gfx1201_kernel_config(name):
     global memory (wvSplitKQ), so K has none either. Each row of D is reduced
     by one wave in the same order wherever it falls, so the kernels declare
     uniformSummationOrder."""
-    family, dt, n, _ = _KERNELS[name]
+    _, family, dt, n, _ = _KERNELS[name]
     valid, msg = validateCustomKernelMetadata(name, _CK_ROOT)
     assert valid, msg
 
@@ -135,7 +151,7 @@ def test_gfx1201_kernel_config(name):
 
 
 @pytest.mark.parametrize("name", sorted(_KERNELS))
-def test_gfx1201_args_match_kernarg_layout(name):
+def test_args_match_kernarg_layout(name):
     """hipBLASLt packs these kernels' arguments from custom.config alone, back to
     back, so the list must match the kernel's own argument metadata: an argument
     missing from custom.config would leave the kernel reading past the buffer."""
@@ -159,15 +175,20 @@ def test_gfx1201_args_match_kernarg_layout(name):
 
 
 _HALF, _BFLOAT16, _FLOAT8 = 4, 7, 15
-_HEADER = {
-    "ScheduleName": "gfx1201",
-    "ArchitectureName": "gfx1201",
-    # What hipBLASLt reads on the RX 9070 XT (HIP counts workgroup processors).
-    "CUCount": 32,
-    "DeviceNames": ["Device 73f0"],
-    "LibraryType": "Range",
-}
-_RANGE = "gfx1201/Range/gfx1201_Cijk_Alik_Bljk_{}_UserArgs.yaml"
+
+
+def _header(arch):
+    return {
+        "ScheduleName": arch,
+        "ArchitectureName": arch,
+        "CUCount": _ARCHS[arch]["CUCount"],
+        "DeviceNames": _ARCHS[arch]["DeviceNames"],
+        "LibraryType": "Range",
+    }
+
+
+def _range(arch, stem):
+    return f"{arch}/Range/{arch}_Cijk_Alik_Bljk_{stem}_UserArgs.yaml"
 
 
 def _tn_problem_type(dataType, destDataType, useScaleAB=None, bias=False):
@@ -213,76 +234,64 @@ def _box_covered(box, boxes):
     return all(any(inside(p, b) for b in boxes) for p in itertools.product(*corners))
 
 
-def _kernels(family, dt):
-    return {name for name, (f, d, _, _) in _KERNELS.items() if (f, d) == (family, dt)}
+def _kernels(arch, family, dt):
+    return {name for name, (a, f, d, _, _) in _KERNELS.items() if (a, f, d) == (arch, family, dt)}
 
 
+# (stem, problem type, kernel family, type of C and D, stem of the plain file)
 _RANGE_FILES = [
-    (
-        "BBS_BH",
-        _tn_problem_type(_BFLOAT16, _BFLOAT16),
-        _kernels("wvSplitK", "bf16"),
-        None,
-    ),
-    (
-        "HHS_BH",
-        _tn_problem_type(_HALF, _HALF),
-        _kernels("wvSplitK", "f16"),
-        None,
-    ),
+    ("BBS_BH", _tn_problem_type(_BFLOAT16, _BFLOAT16), "wvSplitK", "bf16", None),
+    ("HHS_BH", _tn_problem_type(_HALF, _HALF), "wvSplitK", "f16", None),
     (
         "BBS_BH_Bias_B",
         _tn_problem_type(_BFLOAT16, _BFLOAT16, bias=True),
-        _kernels("wvSplitK", "bf16"),
+        "wvSplitK",
+        "bf16",
         "BBS_BH",
     ),
-    (
-        "HHS_BH_Bias_H",
-        _tn_problem_type(_HALF, _HALF, bias=True),
-        _kernels("wvSplitK", "f16"),
-        "HHS_BH",
-    ),
-    (
-        "F8BS_BH_SAB",
-        _tn_problem_type(_FLOAT8, _BFLOAT16, "Scalar"),
-        _kernels("wvSplitKQ", "bf16"),
-        None,
-    ),
-    ("F8HS_BH_SAB", _tn_problem_type(_FLOAT8, _HALF, "Scalar"), _kernels("wvSplitKQ", "f16"), None),
+    ("HHS_BH_Bias_H", _tn_problem_type(_HALF, _HALF, bias=True), "wvSplitK", "f16", "HHS_BH"),
+    ("F8BS_BH_SAB", _tn_problem_type(_FLOAT8, _BFLOAT16, "Scalar"), "wvSplitKQ", "bf16", None),
+    ("F8HS_BH_SAB", _tn_problem_type(_FLOAT8, _HALF, "Scalar"), "wvSplitKQ", "f16", None),
     (
         "F8BS_BH_Bias_B_SAB",
         _tn_problem_type(_FLOAT8, _BFLOAT16, "Scalar", bias=True),
-        _kernels("wvSplitKQ", "bf16"),
+        "wvSplitKQ",
+        "bf16",
         "F8BS_BH_SAB",
     ),
     (
         "F8HS_BH_Bias_H_SAB",
         _tn_problem_type(_FLOAT8, _HALF, "Scalar", bias=True),
-        _kernels("wvSplitKQ", "f16"),
+        "wvSplitKQ",
+        "f16",
         "F8HS_BH_SAB",
     ),
 ]
 
 
 @needs_logic_corpus
-@pytest.mark.parametrize("stem,problemType,kernels,plainStem", _RANGE_FILES)
-def test_gfx1201_range_logic(stem, problemType, kernels, plainStem):
-    """hipBLASLt reaches the gfx1201 skinny TN kernels through these Range files,
-    on devices that report 32 CUs. A custom kernel takes the logic file's
-    problem type, and these kernels support no activation or scale vector, so
-    the type must be plain TN GEMM in the kernels' data types, with scalar A
-    and B scales for FP8; the bias files add a bias of D's type, and the same
-    kernels serve both, since a null bias address adds nothing. Types are
-    compared after TensileLite fills in defaults. Keys are [m_min, m_max, n_min,
-    n_max, batch_min, batch_max, K_min, K_max], -1 unbounded. hipBLASLt takes
-    the first row containing the problem, so the rows must not overlap, and
-    each must sit inside its kernel's predicates. Each solution lists its
-    kernel's arguments, and refuses a user split-K or WGM override: the kernels
-    take neither, and hipBLASLt would run a split-K by passing the workspace as
-    C and D."""
-    with open(require_logic_file(_RANGE.format(stem))) as f:
+@pytest.mark.parametrize("arch", sorted(_ARCHS))
+@pytest.mark.parametrize(
+    "stem,problemType,family,dt,plainStem", _RANGE_FILES, ids=[f[0] for f in _RANGE_FILES]
+)
+def test_range_logic(arch, stem, problemType, family, dt, plainStem):
+    """hipBLASLt reaches the gfx12 skinny TN kernels through these Range files,
+    on devices of the architecture that report the header's CU count. A custom
+    kernel takes the logic file's problem type, and these kernels support no
+    activation or scale vector, so the type must be plain TN GEMM in the
+    kernels' data types, with scalar A and B scales for FP8; the bias files add
+    a bias of D's type, and the same kernels serve both, since a null bias
+    address adds nothing. Types are compared after TensileLite fills in
+    defaults. Keys are [m_min, m_max, n_min, n_max, batch_min, batch_max, K_min,
+    K_max], -1 unbounded. hipBLASLt takes the first row containing the problem,
+    so the rows must not overlap, and each must sit inside its kernel's
+    predicates. Each solution lists its kernel's arguments, and refuses a user
+    split-K or WGM override: the kernels take neither, and hipBLASLt would run a
+    split-K by passing the workspace as C and D."""
+    with open(require_logic_file(_range(arch, stem))) as f:
         doc = yaml.safe_load(f)
-    assert {k: doc[k] for k in _HEADER} == _HEADER
+    header = _header(arch)
+    assert {k: doc[k] for k in header} == header
     actualType = ProblemType(deepcopy(doc["ProblemType"]), False).state
     expectedType = ProblemType(deepcopy(problemType), False).state
     assert actualType == expectedType
@@ -290,7 +299,7 @@ def test_gfx1201_range_logic(stem, problemType, kernels, plainStem):
     names = {s["SolutionIndex"]: s["CustomKernel"]["name"] for s in doc["Solutions"]}
     rows = [(key, names[index]) for key, (index, _) in doc["ExactLogic"]]
     assert {name for _, name in rows} == set(names.values())
-    assert set(names.values()) <= kernels
+    assert set(names.values()) <= _kernels(arch, family, dt)
     for i, (a, nameA) in enumerate(rows):
         for b, nameB in rows[i + 1 :]:
             assert not _boxes_overlap(a, b), (a, nameA, b, nameB)
@@ -299,7 +308,7 @@ def test_gfx1201_range_logic(stem, problemType, kernels, plainStem):
         # A problem without a bias also matches the bias type. hipBLASLt searches
         # the plain-GEMM file first, so rows inside its rows keep those problems
         # on the plain-GEMM rows.
-        with open(require_logic_file(_RANGE.format(plainStem))) as f:
+        with open(require_logic_file(_range(arch, plainStem))) as f:
             plainRows = [key for key, _ in yaml.safe_load(f)["ExactLogic"]]
         for key, name in rows:
             assert _box_covered(key, plainRows), (key, name)
@@ -311,7 +320,7 @@ def test_gfx1201_range_logic(stem, problemType, kernels, plainStem):
         assert semantics(s["CustomKernel"]) == semantics(config["CustomKernel"]), name
         for key in ("grid", "threads", "macrotile"):
             assert s["CustomKernel"][key] == config["CustomKernel"][key], (name, key)
-        assert (s["ISA"], s["WavefrontSize"]) == ([12, 0, 1], 32), name
+        assert (s["ISA"], s["WavefrontSize"]) == (_ARCHS[arch]["ISA"], 32), name
         params = s["InternalSupportParams"]
         assert (params["SupportUserGSU"], params["SupportCustomWGM"]) == (False, False), name
     for key, name in rows:
@@ -324,10 +333,11 @@ def test_gfx1201_range_logic(stem, problemType, kernels, plainStem):
 
 
 @needs_logic_corpus
-def test_gfx1201_range_logic_uses_every_kernel():
-    """Every gfx1201 kernel that ships is in a Range row."""
+@pytest.mark.parametrize("arch", sorted(_ARCHS))
+def test_range_logic_uses_every_kernel(arch):
+    """Every kernel of the architecture that ships is in a Range row."""
     used = set()
-    for stem, _, _, _ in _RANGE_FILES:
-        with open(require_logic_file(_RANGE.format(stem))) as f:
+    for stem, *_ in _RANGE_FILES:
+        with open(require_logic_file(_range(arch, stem))) as f:
             used |= {s["CustomKernel"]["name"] for s in yaml.safe_load(f)["Solutions"]}
-    assert used == set(_KERNELS)
+    assert used == {name for name, k in _KERNELS.items() if k[0] == arch}

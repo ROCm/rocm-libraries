@@ -66,6 +66,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * Improved gfx950 performance of skinny BF16 and FP16 TN GEMMs with one to five tokens and a bias vector of D's type (`F.linear` with a bias) by adding a bias epilogue to the vLLM wave-split-K custom kernels and routing them there.
 * Improved gfx950 performance of skinny FP8 TN GEMMs with one to four tokens, scalar or no A and B scales, BF16 or FP16 output and no bias or a bias of the output type (`torch._scaled_mm` with per-tensor scales) by routing them to vLLM's wave-split-K FP8 custom kernels.
 * Improved gfx1201 performance of skinny TN GEMMs on devices that report 32 CUs (Radeon RX 9070 XT, Radeon AI PRO R9700): BF16 and FP16 with one to five tokens, and FP8 with scalar or no A and B scales, BF16 or FP16 output and one to four tokens, each with no bias or a bias of the output type, by routing them to vLLM's wave-split-K custom kernels.
+* Improved gfx1200 performance of skinny TN GEMMs on devices that report 16 CUs (Radeon RX 9060 XT): BF16 and FP16 with one to five tokens, and FP8 with scalar or no A and B scales, BF16 or FP16 output and one to four tokens, each with no bias or a bias of the output type, by routing them to vLLM's wave-split-K custom kernels.
 
 ### Changed
 
