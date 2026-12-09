@@ -83,7 +83,7 @@ from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
     emitFusedA2ADirectPrologue
 from .Components.Subtile import SubtileModTileStore
-from .Components.Subtile.SubtileScaleEmit import modTileDim, OddScaleSchemeError
+from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
 from .Components.Signature import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
     PEER_GROUP_BYTES, fusedA2AKernArgLayout
@@ -21067,24 +21067,36 @@ class KernelWriterAssembly(KernelWriter):
 
     # --- N guard ---
     edgeModule.addComment0("N-guard: numValid16NBlocks = min(max(validN-waveBaseN,0), waveSpanN=%d) >> 4" % waveSpanN)
-    edgeModule.add(SMulI32(dst=sgpr("SubtileNGuard"), src0=sgpr("WorkGroup1"), src1=mt1,
-                           comment="WG1 * MT1"))
-    edgeModule.add(SSubU32(dst=sgpr("SubtileNGuard"),
-                           src0=self.sizeRef(kernel["ProblemType"]["Index1"]),
-                           src1=sgpr("SubtileNGuard"),
-                           comment="validN = SizeJ - WG1*MT1"))
-    if lsuGroups > 1 and needWaveIdN:
+    def splitLsuGroup():
       # waveIdN's high bits are the LSU group index.  Both guard paths below
       # want this wave's index within its own group, so split them apart before
       # either of them reads it.
-      tmpG = self.sgprPool.checkOut(1, "subtileLsuGroupId", preventOverflow=False)
       edgeModule.add(SLShiftRightB32(dst=sgpr(tmpG), src=sgpr(tmpN),
                                      shiftHex=int(log(numWavesN, 2)),
                                      comment="LSU group id = the bits above waveIdN"))
       edgeModule.add(SAndB32(dst=sgpr(tmpN), src0=sgpr(tmpN), src1=numWavesN - 1,
                              comment="waveIdN = waveIdN & (numWavesN-1=%d), dropping the group bits"
                                      % (numWavesN - 1)))
-    if modTileDim(self, 1) is not None:
+    lsuSplitN = lsuGroups > 1 and needWaveIdN
+    modTileN  = modTileDim(self, 1) is not None
+    if lsuSplitN:
+      tmpG = self.sgprPool.checkOut(1, "subtileLsuGroupId", preventOverflow=False)
+      if modTileN:
+        # "modtile": emitModTileGuard opens with a select on the borrow of the
+        # subtraction below, and the split writes SCC, so it goes ahead of it.
+        # The ownership has no per-group slice of a wave's columns to offset
+        # by; _modTileRefusal refuses a kernel whose groups store such slices.
+        modTileRequire(self, not sliceCols, "the N guard has no offset for a LocalSplitU group's slice of %d columns" % sliceCols)
+        splitLsuGroup()
+    edgeModule.add(SMulI32(dst=sgpr("SubtileNGuard"), src0=sgpr("WorkGroup1"), src1=mt1,
+                           comment="WG1 * MT1"))
+    edgeModule.add(SSubU32(dst=sgpr("SubtileNGuard"),
+                           src0=self.sizeRef(kernel["ProblemType"]["Index1"]),
+                           src1=sgpr("SubtileNGuard"),
+                           comment="validN = SizeJ - WG1*MT1"))
+    if lsuSplitN and not modTileN:
+      splitLsuGroup()
+    if modTileN:
       # "modtile": a wave's columns are not one contiguous block (the subtraction above has left SCC)
       SubtileModTileStore.emitModTileGuard(self, kernel, edgeModule, 1, "SubtileNGuard", tmpN)
     elif needWaveBaseN:

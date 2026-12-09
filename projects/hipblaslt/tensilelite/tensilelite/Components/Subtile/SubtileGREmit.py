@@ -43,7 +43,7 @@ from .SubtileGeometry import (
     sharedSwizzleBpe,
 )
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
-                         lsuEnabled, waveIdInLsuGroup)
+                         lsuEnabled, waveIdInLsuGroup, wavesPerLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
 from .SubtileTLUSwizzle import (selectTLUSwizzle, selectTLUColScatter, stripStrideBytes,
                                 tluPadBytes, grLoadBlockBytes)
@@ -756,8 +756,13 @@ def _grComputeSubtileOffsets_legacy(writer, module, tileInfo):
                      % (tc, regId, waveTiles, rowOffset, tileInfo.loadRatioGR))
       wavesPerPartition = int(2 * tileInfo.loadRatioGR)
       stmp = writer.sgprPool.checkOut(1, tag="_grComputeSubtileOffsets_legacy_modTile")
-      writer.emitWaveIndex(writer.states.kernel, module, stmp, divide=wavesPerPartition,
-                           divComment="%s: LDS partition p of this wave"%tc)
+      # p counts within one LocalSplitU group, as the per-lane base does
+      # (_grComputeRowPartition_legacy, waveIdInLsuGroup): the groups repeat
+      # the split over their own K slices.
+      lsuModulo = wavesPerLsuGroup(writer.states.kernel) // wavesPerPartition if lsuEnabled(writer.states.kernel) else None
+      writer.emitWaveIndex(writer.states.kernel, module, stmp, divide=wavesPerPartition, modulo=lsuModulo,
+                           divComment="%s: LDS partition p of this wave"%tc,
+                           modComment="%s: ... within its LocalSplitU group"%tc)
       module.add(SMulI32(dst=sgpr(stmp), src0=sgpr(stmp), src1=hex(int(distPerWave * mmaRows * tileInfo.bpe)),
                          comment="%s: p * (n-2) tiles"%tc))
       module.add(SSubU32(dst=sgpr(stmp), src0=hex(int((distBase + waveTiles - 1) * mmaRows * tileInfo.bpe)), src1=sgpr(stmp),

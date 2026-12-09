@@ -12,6 +12,7 @@ from rocisa.code import Module
 from rocisa.container import sgpr, vgpr
 from rocisa.instruction import SAddU32, SCSelectB32, SMinU32, SMulI32, SSubU32, VAddU32, VSubU32
 
+from .SubtileLsu import lsuEnabled
 from .SubtileScaleEmit import isModSlot, modTileDim, modTileDistance, OddScaleResourceError, OddScaleSchemeError
 
 
@@ -27,7 +28,13 @@ def emitModTileGuard(writer, kernel, edgeModule, dim, guard, tmpS):
 
   On entry `guard` holds valid as the subtraction "size - workgroup * macrotile"
   just left it (SCC set when it is out of range) and tmpS the wave's index
-  w along dim; tmpS is consumed.
+  w along dim, within its LocalSplitU group; tmpS is consumed.
+
+  The SCC contract: the first instruction emitted here selects on the borrow
+  of that subtraction, so the subtraction has to be the last instruction the
+  caller added to edgeModule that writes SCC.  Scalar shifts, ands and
+  compares all write it; whatever the caller still has to compute for tmpS
+  (the LocalSplitU group split of the N index) goes ahead of the subtraction.
   """
   numWaves, waveTiles = modTileDim(writer, dim)
   tile = kernel["MatrixInstM"] if dim == 0 else kernel["MatrixInstN"]
@@ -126,7 +133,10 @@ def modTileDistSgpr(writer, kernel, dim):
     if dim == 0:
       writer.emitWaveIndex(kernel, entry, sDist, modulo=numWaves)
     else:
-      writer.emitWaveIndex(kernel, entry, sDist, divide=kernel["MIWaveGroup"][0])
+      # the LocalSplitU group index sits above the wave's N index: drop it
+      writer.emitWaveIndex(kernel, entry, sDist, divide=kernel["MIWaveGroup"][0],
+                           modulo=numWaves if lsuEnabled(kernel) else None,
+                           modComment="waveIdN within its LocalSplitU group")
     distBase, distPerWave = modTileDistance(numWaves, waveTiles)
     entry.add(SMulI32(dst=sgpr(sDist), src0=sgpr(sDist), src1=distPerWave * tile, comment="w * (n-2) tiles"))
     entry.add(SSubU32(dst=sgpr(sDist), src0=distBase * tile, src1=sgpr(sDist),

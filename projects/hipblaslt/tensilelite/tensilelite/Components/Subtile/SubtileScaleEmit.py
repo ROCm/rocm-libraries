@@ -167,6 +167,15 @@ def _modTileRefusal(kernel, dim: int):
   if isinstance(selectABGeometry(kernel, tc).gr.tag, GRTag_TLU1):
     return "its global read does not follow the ownership (%s is read along the free dimension, %s)" % (tc, kernel["_ABTilePair%s" % tc])
   if dim == 1:
+    # LocalSplitU groups that store disjoint slices of a wave's columns
+    # (lsuStoreSliceCols: the group count divides MIWaveTile[1], so an odd
+    # count of groups) start part way into a contiguous block of columns; a
+    # wave's "modtile" columns are not one, and neither the N edge guard nor
+    # the store adds a slice offset to them.  Groups that all store the whole
+    # tile (LocalSplitU 2 or 4 on an odd tile count) need none.
+    if lsuStoreSliceCols(kernel):
+      return ("LocalSplitU=%d splits the store into slices of %d columns per group, which the ownership's "
+              "column guard and store do not offset by" % (int(kernel["LocalSplitU"]), lsuStoreSliceCols(kernel)))
     # the store's column cursor (row pointers, SrdC / SrdD) steps onto the mod tile and back
     if len(kernel["PackedC1IndicesX"]) != 1:
       return "its store walks %d packed column indices, not one" % len(kernel["PackedC1IndicesX"])
@@ -275,7 +284,7 @@ def isModSlot(writer, dim: int, coordOffset: int) -> bool:
   return coordOffset // kernel["MatrixInstM" if dim == 0 else "MatrixInstN"] == mod[1] - 1
 
 from .SubtileLsu import (
-    emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled, wavesPerLsuGroup,
+    emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled, lsuStoreSliceCols, wavesPerLsuGroup,
 )
 
 
