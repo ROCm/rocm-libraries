@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -356,7 +357,8 @@ hipblasLtMatmulHeuristicResult_t findMxAlgorithm(const HipdnnEnginePluginHandle&
 // hipblasLtMatmulAlgoGetHeuristic finds an algorithm for `params`, the #14286 guard
 // accepts its kernel, and both scales can be prepared in the format that kernel
 // reads. Throws HipdnnPluginException when one fails.
-void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams& params)
+MxResolvedPlanConfig checkMxKernel(const HipdnnEnginePluginHandle& handle,
+                                   const MxMatmulParams& params)
 {
     const auto algorithm = findMxAlgorithm(handle, params);
     const auto scaleFormat = scaleFormatForKernel(handle, algorithm.algo, params.scaleFormat());
@@ -369,6 +371,30 @@ void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams&
                           params.aScale().kBlocks,
                           params.bScale().mn,
                           params.bScale().kBlocks);
+    return {scaleFormat, algorithm.workspaceSize, params.aScale(), params.bScale()};
+}
+
+struct MxWorkspaceLayout
+{
+    size_t bScalePrepOffset = 0;
+    size_t matmulWorkspaceOffset = 0;
+    size_t totalBytes = 0;
+};
+
+size_t checkedAdd(size_t a, size_t b)
+{
+    PLUGIN_THROW_IF_TRUE(a > std::numeric_limits<size_t>::max() - b,
+                         HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                         "MX matmul workspace size overflow");
+    return a + b;
+}
+
+MxWorkspaceLayout
+    computeMxWorkspaceLayout(size_t aPrepBytes, size_t bPrepBytes, size_t matmulWorkspaceBytes)
+{
+    const size_t matmulOffset = checkedAdd(aPrepBytes, bPrepBytes);
+    const size_t totalBytes = checkedAdd(matmulOffset, matmulWorkspaceBytes);
+    return {aPrepBytes, matmulOffset, totalBytes};
 }
 
 } // namespace
@@ -397,8 +423,11 @@ MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParam
                               _params.bScale().kBlocks);
     // Each prep's size is a multiple of WORKSPACE_ALIGNMENT, so both regions after the
     // first stay aligned.
-    _bScalePrepOffset = _aScalePrep.workspaceSize();
-    _matmulWorkspaceOffset = _bScalePrepOffset + _bScalePrep.workspaceSize();
+    const auto layout = computeMxWorkspaceLayout(
+        _aScalePrep.workspaceSize(), _bScalePrep.workspaceSize(), _workspaceSize);
+    _bScalePrepOffset = layout.bScalePrepOffset;
+    _matmulWorkspaceOffset = layout.matmulWorkspaceOffset;
+    _totalWorkspaceSize = layout.totalBytes;
 
     HIPDNN_PLUGIN_LOG_INFO("MX matmul plan: scale format "
                            << toString(scaleFormat) << ", A_SCALE prep [" << _aScalePrep.describe()
@@ -407,7 +436,7 @@ MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParam
 
 size_t MxMatmulPlan::getWorkspaceSize([[maybe_unused]] const HipdnnEnginePluginHandle& handle) const
 {
-    return _matmulWorkspaceOffset + _workspaceSize;
+    return _totalWorkspaceSize;
 }
 
 MxScaleFormat MxMatmulPlan::scaleFormat() const
@@ -505,7 +534,22 @@ void MxMatmulPlan::execute(const HipdnnEnginePluginHandle& handle,
                                                handle.getStream()));
 }
 
-MxScaleFormat resolveMxPlanScaleFormat(
+size_t mxMatmulWorkspaceSize(const MxResolvedPlanConfig& config)
+{
+    const size_t aPrepBytes = mxScalePrepWorkspaceBytes(config.aScale.scaleOrder,
+                                                        config.aScale.operandOrder,
+                                                        config.scaleFormat,
+                                                        config.aScale.mn,
+                                                        config.aScale.kBlocks);
+    const size_t bPrepBytes = mxScalePrepWorkspaceBytes(config.bScale.scaleOrder,
+                                                        config.bScale.operandOrder,
+                                                        config.scaleFormat,
+                                                        config.bScale.mn,
+                                                        config.bScale.kBlocks);
+    return computeMxWorkspaceLayout(aPrepBytes, bPrepBytes, config.matmulWorkspaceBytes).totalBytes;
+}
+
+MxResolvedPlanConfig resolveMxPlanScaleFormat(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrB,
@@ -517,9 +561,8 @@ MxScaleFormat resolveMxPlanScaleFormat(
 {
     try
     {
-        checkMxKernel(handle,
-                      MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat));
-        return scaleFormat;
+        return checkMxKernel(
+            handle, MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat));
     }
     catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
     {
@@ -529,10 +572,9 @@ MxScaleFormat resolveMxPlanScaleFormat(
         }
         HIPDNN_PLUGIN_LOG_INFO("MX matmul: no usable Tensile kernel (" << e.what()
                                                                        << "); using rocRoller");
-        checkMxKernel(
+        return checkMxKernel(
             handle,
             MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, MxScaleFormat::NATURAL));
-        return MxScaleFormat::NATURAL;
     }
 }
 
@@ -548,10 +590,10 @@ std::unique_ptr<MxMatmulPlan> createMxMatmulPlan(
 {
     // The plan is built outside resolveMxPlanScaleFormat()'s fallback, so a relayout
     // compile failure propagates.
-    const auto planScaleFormat
+    const auto resolved
         = resolveMxPlanScaleFormat(handle, deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat);
     return std::make_unique<MxMatmulPlan>(
-        handle, MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, planScaleFormat));
+        handle, MxMatmulParams(deqAttrA, deqAttrB, matmulAttr, tensorMap, resolved.scaleFormat));
 }
 
 } // namespace hipblaslt_plugin

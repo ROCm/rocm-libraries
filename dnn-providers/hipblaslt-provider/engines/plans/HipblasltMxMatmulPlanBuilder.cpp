@@ -516,6 +516,19 @@ void checkConstraints(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph
     checkHipblasltConstraints(deqAttrA, deqAttrB, tXA, tXB, tC, tensorMap);
 }
 
+MxResolvedPlanConfig
+    resolveMxPlanForAttrs(const HipdnnEnginePluginHandle& handle,
+                          const BlockScaleDequantizeAttributes& deqAttrA,
+                          const BlockScaleDequantizeAttributes& deqAttrB,
+                          const MatmulAttributes& matmulAttr,
+                          const std::unordered_map<int64_t, const TensorAttributes*>& tensorMap)
+{
+    const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
+    const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
+    return resolveMxPlanScaleFormat(
+        handle, deqAttrA, deqAttrB, matmulAttr, tensorMap, resolveScaleFormat(handle, tXA, tXB));
+}
+
 /// Builds the plan for the resolved scale format. Constructing it runs
 /// hipblasLtMatmulAlgoGetHeuristic, the authoritative check that this GPU and
 /// hipBLASLt build have an MX GEMM kernel for the problem.
@@ -572,16 +585,9 @@ bool HipblasltMxMatmulPlanBuilder::isApplicable(
         // No usable kernel -> resolveMxPlanScaleFormat throws -> the graph is reported
         // unsupported here rather than failing later in buildPlan()/execute(). No plan
         // is built here, so nothing is compiled: a relayout compile failure must reach
-        // getWorkspaceSize() and buildPlan() as an error, not "not applicable".
-        const auto& tensorMap = opGraph.getTensorMap();
-        const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
-        const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
-        static_cast<void>(resolveMxPlanScaleFormat(handle,
-                                                   deqAttrA,
-                                                   deqAttrB,
-                                                   matmulAttr,
-                                                   tensorMap,
-                                                   resolveScaleFormat(handle, tXA, tXB)));
+        // buildPlan() as an error, not "not applicable".
+        static_cast<void>(
+            resolveMxPlanForAttrs(handle, deqAttrA, deqAttrB, matmulAttr, opGraph.getTensorMap()));
         return true;
     }
     catch(const std::exception& e)
@@ -595,7 +601,9 @@ size_t HipblasltMxMatmulPlanBuilder::getWorkspaceSize(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph) const
 {
-    return makeMxPlan(handle, opGraph)->getWorkspaceSize(handle);
+    auto [deqAttrA, deqAttrB, matmulAttr] = getNodeAttrs(opGraph);
+    return mxMatmulWorkspaceSize(
+        resolveMxPlanForAttrs(handle, deqAttrA, deqAttrB, matmulAttr, opGraph.getTensorMap()));
 }
 
 void HipblasltMxMatmulPlanBuilder::buildPlan(
