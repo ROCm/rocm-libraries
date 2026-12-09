@@ -149,7 +149,8 @@ bool field(Spec& s, const Field& f, const jd_val_t* v, bool write)
         return false;
     switch(f.kind)
     {
-    case Integer: {
+    case Integer:
+    {
         int n = 0;
         if(!to_i32(v, &n))
             return false;

@@ -2080,8 +2080,8 @@ def cases():
             build_attention_dense("gfx950", **_over),
         )
 
-    # Dense flash-attn prefill on gfx942: the block orders of both grids (the
-    # library's gfx942 dense golden pins more variants, but outside this gate).
+    # Dense flash-attn prefill on gfx942: representative block orders and bias/paged
+    # shapes for rocke_golden_static (full builder parity lives in attention_dense_gfx942_emit.{py,c}).
     _persist942 = {"persistent": True, "num_persistent": 304}
     for _variant, _over in (
         ("causal_sq512", {}),

@@ -117,55 +117,55 @@ struct Body
     V k_rsrc = nullptr, v_rsrc = nullptr;
 
     Body(Builder* builder, const Spec& s)
-        : b(builder),
-          spec(checked_native_tile(builder, s)),
-          p(spec.base),
-          B(p.batch),
-          Sq(p.seqlen_q),
-          Skv(p.seqlen_kv),
-          Hq(p.num_query_heads),
-          Hkv(p.num_kv_heads),
-          D(p.head_size),
-          causal(p.causal),
-          dtype(std::strcmp(p.dtype, "bf16") == 0 ? rocke_bf16() : rocke_f16()),
-          BLOCK_M(p.block_m),
-          WAVES(BLOCK_M / 32),
-          BN(p.block_n),
-          N_SUB(BN / 32),
-          D_TILES(D / 32),
-          K_STEPS(D / 8),
-          KK_STEPS(BN / 8),
-          gqa(Hq / Hkv),
-          stride_q_tok(Hq * D),
-          stride_k_tok(Hkv * D),
-          ROWS_PER_INSTR(rocke_gfx942_dense_rows_per_instr(D)),
-          DMA_DWORDS(lds_dma_dwords(builder)),
-          PV_PRIORITY(spec.pv_priority),
-          has_pv_fence_mask(spec.has_pv_sched_fence_mask),
-          PV_FENCE_MASK(spec.pv_sched_fence_mask),
-          DIAG_SPLIT(spec.causal_diag_split),
-          runtime_shape(rocke_gfx942_attention_dense_runtime_shape(&spec)),
-          KVS(spec.kv_segments),
-          USE_BIAS(spec.use_additive_bias),
-          STRIDED(rocke_gfx942_dense_reads_strides(&spec)),
-          USE_CFVST(rocke_gfx942_attention_dense_resolved_use_cfvst(&spec)),
-          PACK_P_BF16(USE_CFVST && std::strcmp(p.dtype, "bf16") == 0),
-          USE_KDB(spec.lds_num_buffers == 2),
-          USE_VPF(spec.v_reg_prefetch),
-          USE_PIPELINE(USE_KDB || USE_VPF),
-          K_BUFS(spec.lds_num_buffers),
-          LDROW(rocke_gfx942_dense_lds_row_stride(&spec)),
-          KPAD_D64(rocke_gfx942_dense_k_group_pad_active(&p)),
-          n_ktiles(Skv / BN),
-          n_per(BLOCK_M / BN),
-          SW(p.sliding_window),
-          SWt(SW / BN),
-          BR(causal && p.causal_bottom_right),
-          K_LDROW_BYTES(LDROW * 2),
-          ROWS_PER_WAVE(BN / WAVES),
-          THREADS(WAVES * 64),
-          BIAS_X4(rocke_gfx942_attention_dense_resolved_use_bias_x4(&spec)),
-          USE_EXP2_FAST(rocke_gfx942_attention_dense_resolved_use_exp2_fast(&spec))
+        : b(builder)
+        , spec(checked_native_tile(builder, s))
+        , p(spec.base)
+        , B(p.batch)
+        , Sq(p.seqlen_q)
+        , Skv(p.seqlen_kv)
+        , Hq(p.num_query_heads)
+        , Hkv(p.num_kv_heads)
+        , D(p.head_size)
+        , causal(p.causal)
+        , dtype(std::strcmp(p.dtype, "bf16") == 0 ? rocke_bf16() : rocke_f16())
+        , BLOCK_M(p.block_m)
+        , WAVES(BLOCK_M / 32)
+        , BN(p.block_n)
+        , N_SUB(BN / 32)
+        , D_TILES(D / 32)
+        , K_STEPS(D / 8)
+        , KK_STEPS(BN / 8)
+        , gqa(Hq / Hkv)
+        , stride_q_tok(Hq * D)
+        , stride_k_tok(Hkv * D)
+        , ROWS_PER_INSTR(rocke_gfx942_dense_rows_per_instr(D))
+        , DMA_DWORDS(lds_dma_dwords(builder))
+        , PV_PRIORITY(spec.pv_priority)
+        , has_pv_fence_mask(spec.has_pv_sched_fence_mask)
+        , PV_FENCE_MASK(spec.pv_sched_fence_mask)
+        , DIAG_SPLIT(spec.causal_diag_split)
+        , runtime_shape(rocke_gfx942_attention_dense_runtime_shape(&spec))
+        , KVS(spec.kv_segments)
+        , USE_BIAS(spec.use_additive_bias)
+        , STRIDED(rocke_gfx942_dense_reads_strides(&spec))
+        , USE_CFVST(rocke_gfx942_attention_dense_resolved_use_cfvst(&spec))
+        , PACK_P_BF16(USE_CFVST && std::strcmp(p.dtype, "bf16") == 0)
+        , USE_KDB(spec.lds_num_buffers == 2)
+        , USE_VPF(spec.v_reg_prefetch)
+        , USE_PIPELINE(USE_KDB || USE_VPF)
+        , K_BUFS(spec.lds_num_buffers)
+        , LDROW(rocke_gfx942_dense_lds_row_stride(&spec))
+        , KPAD_D64(rocke_gfx942_dense_k_group_pad_active(&p))
+        , n_ktiles(Skv / BN)
+        , n_per(BLOCK_M / BN)
+        , SW(p.sliding_window)
+        , SWt(SW / BN)
+        , BR(causal && p.causal_bottom_right)
+        , K_LDROW_BYTES(LDROW * 2)
+        , ROWS_PER_WAVE(BN / WAVES)
+        , THREADS(WAVES * 64)
+        , BIAS_X4(rocke_gfx942_attention_dense_resolved_use_bias_x4(&spec))
+        , USE_EXP2_FAST(rocke_gfx942_attention_dense_resolved_use_exp2_fast(&spec))
     {
         if(std::strcmp(spec.pv_loop_order, "k_major") == 0)
         {
@@ -194,8 +194,8 @@ struct Body
             V_BLOCKS = V_TOK_PAIRS * V_DIM_PAIRS;
             V_ITEMS = V_BLOCKS / THREADS;
         }
-        LDS_ROW_VGPR = STRIDED && D == 128 && !p.persistent && std::strcmp(p.dtype, "bf16") == 0
-                       && !causal;
+        LDS_ROW_VGPR
+            = STRIDED && D == 128 && !p.persistent && std::strcmp(p.dtype, "bf16") == 0 && !causal;
         LDS_BASE_PER_KERNEL = STRIDED && !LDS_ROW_VGPR && SW == 0;
     }
 
@@ -246,10 +246,10 @@ struct Body
     {
         V wave_s = DENSE_OP(div, DENSE_OP(to_sgpr_u32, tid), c(64));
         V row = DENSE_OP(mul, wave_s, c(ROWS_PER_WAVE * K_LDROW_BYTES));
-        V grp = KPAD_D64
-                    ? DENSE_OP(
-                          mul, wave_s, c((ROWS_PER_WAVE / ROWS_PER_INSTR) * K_GROUP_STRIDE * 2))
-                    : nullptr;
+        V grp
+            = KPAD_D64
+                  ? DENSE_OP(mul, wave_s, c((ROWS_PER_WAVE / ROWS_PER_INSTR) * K_GROUP_STRIDE * 2))
+                  : nullptr;
         return {row, grp};
     }
 
@@ -314,12 +314,13 @@ struct Body
         V row_u = DENSE_OP(to_sgpr_u32, DENSE_OP(mul, tile_key0, s_tok));
         for(int it = 0; it < ROWS_PER_WAVE / ROWS_PER_INSTR; ++it)
         {
-            V row_lds_off = group_pad
-                                ? scalar_lds_off(wave_lds->grp, it * K_GROUP_STRIDE * 2)
-                                : scalar_lds_off(wave_lds->row, it * ROWS_PER_INSTR * K_LDROW_BYTES);
+            V row_lds_off
+                = group_pad ? scalar_lds_off(wave_lds->grp, it * K_GROUP_STRIDE * 2)
+                            : scalar_lds_off(wave_lds->row, it * ROWS_PER_INSTR * K_LDROW_BYTES);
             V row_base = rocke_b_smem_ptr_add(b, lds_base, row_lds_off);
             if(it)
-                row_u = DENSE_OP(to_sgpr_u32, DENSE_OP(add, row_u, DENSE_OP(mul, s_tok, c(ROWS_PER_INSTR))));
+                row_u = DENSE_OP(to_sgpr_u32,
+                                 DENSE_OP(add, row_u, DENSE_OP(mul, s_tok, c(ROWS_PER_INSTR))));
             V voff = rocke_b_add(b, lane_off, row_u);
             DENSE_OP(async_buffer_load_lds_addr,
                      rsrc,
@@ -352,10 +353,18 @@ struct Body
             if(it)
                 row_u = DENSE_OP(to_sgpr_u32, DENSE_OP(add, row_u, item_rows));
             V row_u1 = DENSE_OP(to_sgpr_u32, DENSE_OP(add, row_u, s_v));
-            V x0 = DENSE_OP(
-                buffer_load_vN, rsrc, DENSE_OP(mul, DENSE_OP(add, lane_off, row_u), c(2)), zero_soff, dtype, 2);
-            V x1 = DENSE_OP(
-                buffer_load_vN, rsrc, DENSE_OP(mul, DENSE_OP(add, lane_off, row_u1), c(2)), zero_soff, dtype, 2);
+            V x0 = DENSE_OP(buffer_load_vN,
+                            rsrc,
+                            DENSE_OP(mul, DENSE_OP(add, lane_off, row_u), c(2)),
+                            zero_soff,
+                            dtype,
+                            2);
+            V x1 = DENSE_OP(buffer_load_vN,
+                            rsrc,
+                            DENSE_OP(mul, DENSE_OP(add, lane_off, row_u1), c(2)),
+                            zero_soff,
+                            dtype,
+                            2);
             V bx0 = rocke_b_bitcast(b, x0, rocke_i32());
             V bx1 = rocke_b_bitcast(b, x1, rocke_i32());
             payload.push_back({d0, t0, bx0, bx1});
@@ -434,8 +443,10 @@ struct Body
     void setup_cta()
     {
         rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", WAVES * 64);
-        rocke_attr_set_int(
-            b, &b->kernel->attrs, "waves_per_eu", rocke_gfx942_attention_dense_resolved_waves_per_eu(&spec));
+        rocke_attr_set_int(b,
+                           &b->kernel->attrs,
+                           "waves_per_eu",
+                           rocke_gfx942_attention_dense_resolved_waves_per_eu(&spec));
 
         q = pointer_param(b, "q_ptr", dtype, false, 16);
         k = pointer_param(b, "k_ptr", dtype, false, 16);
@@ -536,8 +547,10 @@ struct Body
         }
         else if(runtime_shape)
         {
-            V kv_bytes = DENSE_OP(
-                mul, DENSE_OP(mul, DENSE_OP(mul, rt.batch, rt.seqlen_kv), rt.num_kv_heads), c(D * 2));
+            V kv_bytes
+                = DENSE_OP(mul,
+                           DENSE_OP(mul, DENSE_OP(mul, rt.batch, rt.seqlen_kv), rt.num_kv_heads),
+                           c(D * 2));
             k_rsrc = rocke_b_buffer_rsrc(b, k, kv_bytes);
             v_rsrc = rocke_b_buffer_rsrc(b, v, kv_bytes);
         }
@@ -579,11 +592,10 @@ struct Body
         {
             kr = k_rsrc;
             vr = v_rsrc;
-            q_base = DENSE_OP(add,
-                              DENSE_OP(mul,
-                                       DENSE_OP(mul, bt, runtime_shape ? rt.seqlen_q : c(Sq)),
-                                       stride_q()),
-                              DENSE_OP(mul, hq, c(D)));
+            q_base = DENSE_OP(
+                add,
+                DENSE_OP(mul, DENSE_OP(mul, bt, runtime_shape ? rt.seqlen_q : c(Sq)), stride_q()),
+                DENSE_OP(mul, hq, c(D)));
             if(p.paged)
             {
                 k_base = DENSE_OP(mul, hkv, c(D));
@@ -613,7 +625,8 @@ struct Body
             }
             else
             {
-                V addr = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_tok, stride_q())), col);
+                V addr
+                    = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_tok, stride_q())), col);
                 q_packs.push_back(rocke_b_global_load_vN(b, q, addr, dtype, 4, 8));
             }
         }
@@ -637,8 +650,8 @@ struct Body
             if(p.paged)
             {
                 V wkey0 = DENSE_OP(add, tile_key0, DENSE_OP(mul, wave, c(ROWS_PER_WAVE)));
-                wphys_base
-                    = paged_wave_row_base(b, block_tables, pg_seq_base, pg_n_pages, wkey0, p.block_size);
+                wphys_base = paged_wave_row_base(
+                    b, block_tables, pg_seq_base, pg_n_pages, wkey0, p.block_size);
             }
             if(ROWS_PER_INSTR == 1)
             {
@@ -653,7 +666,8 @@ struct Body
                     V gkey = rocke_b_add(b, tile_key0, row);
                     V gcol = DENSE_OP(mul, lane, c(2));
                     V kv_row = p.paged ? paged_kv_row(b, wphys_base, gkey, p.block_size) : gkey;
-                    V voff = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, kv_row, stride_k())), gcol);
+                    V voff = DENSE_OP(
+                        add, DENSE_OP(add, k_base, DENSE_OP(mul, kv_row, stride_k())), gcol);
                     DENSE_OP(async_buffer_load_lds_addr,
                              rsrc,
                              row_base,
@@ -689,7 +703,8 @@ struct Body
                     V gkey = DENSE_OP(add, DENSE_OP(add, tile_key0, row0), sub_row);
                     if(p.paged)
                         gkey = paged_kv_row(b, wphys_base, gkey, p.block_size);
-                    V voff = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, gkey, stride_k())), col);
+                    V voff = DENSE_OP(
+                        add, DENSE_OP(add, k_base, DENSE_OP(mul, gkey, stride_k())), col);
                     DENSE_OP(async_buffer_load_lds_addr,
                              rsrc,
                              row_base,
@@ -764,12 +779,17 @@ struct Body
             values.reserve(V_ITEMS);
             for(int it = 0; it < V_ITEMS; ++it)
             {
-                V soff_it = it == 0
-                                ? soff0
-                                : DENSE_OP(add, soff0, DENSE_OP(mul, stride_bytes, c(it * 2 * WAVES)));
+                V soff_it
+                    = it == 0
+                          ? soff0
+                          : DENSE_OP(add, soff0, DENSE_OP(mul, stride_bytes, c(it * 2 * WAVES)));
                 V x0 = rocke_b_buffer_load_vN(b, v_rsrc, lane_byte, soff_it, dtype, 2);
-                V x1 = DENSE_OP(
-                    buffer_load_vN, v_rsrc, lane_byte, DENSE_OP(add, soff_it, stride_bytes), dtype, 2);
+                V x1 = DENSE_OP(buffer_load_vN,
+                                v_rsrc,
+                                lane_byte,
+                                DENSE_OP(add, soff_it, stride_bytes),
+                                dtype,
+                                2);
                 V bx0 = rocke_b_bitcast(b, x0, rocke_i32());
                 V bx1 = rocke_b_bitcast(b, x1, rocke_i32());
                 values.emplace_back(bx0, bx1);
@@ -830,11 +850,11 @@ struct Body
                 {
                     V ktok = DENSE_OP(add, sub_base, rocke_mfma_32x32_c_row(b, lane, i));
                     if(upper)
-                        s_reg[nsub][i]
-                            = DENSE_OP(select, DENSE_OP(cmp_le, ktok, query_tok), s_reg[nsub][i], neg_inf);
+                        s_reg[nsub][i] = DENSE_OP(
+                            select, DENSE_OP(cmp_le, ktok, query_tok), s_reg[nsub][i], neg_inf);
                     if(lower)
-                        s_reg[nsub][i]
-                            = DENSE_OP(select, DENSE_OP(cmp_gt, ktok, win_lo), s_reg[nsub][i], neg_inf);
+                        s_reg[nsub][i] = DENSE_OP(
+                            select, DENSE_OP(cmp_gt, ktok, win_lo), s_reg[nsub][i], neg_inf);
                 }
             }
         };
@@ -940,12 +960,8 @@ struct Body
                     {
                         V group[4];
                         std::copy_n(s_reg[nsub].begin() + i0, 4, group);
-                        rocke_add_additive_bias_x4_at(b,
-                                                      group,
-                                                      tile_ptr,
-                                                      nsub * 32 + (i0 / 4) * 8,
-                                                      bias_log2e,
-                                                      &bias_floor);
+                        rocke_add_additive_bias_x4_at(
+                            b, group, tile_ptr, nsub * 32 + (i0 / 4) * 8, bias_log2e, &bias_floor);
                         std::copy_n(group, 4, s_reg[nsub].begin() + i0);
                     }
                 }
@@ -970,12 +986,9 @@ struct Body
             }
         };
 
-        auto softmax_pv = [&](Scores& s,
-                              V j,
-                              V m_i,
-                              V l_i,
-                              std::vector<V>& o_acc,
-                              const MaskSpec& masked) -> std::pair<V, V> {
+        auto softmax_pv
+            = [&](Scores& s, V j, V m_i, V l_i, std::vector<V>& o_acc, const MaskSpec& masked)
+            -> std::pair<V, V> {
             if(USE_BIAS)
                 add_bias(s, j);
             if(masked.mode == MaskSpec::All)
@@ -1028,7 +1041,8 @@ struct Body
                 {
                     const auto [dt, k2] = PV_STEPS[n_pv];
                     V v_op = read_v(dt, k2);
-                    o_acc[dt] = rocke_mfma_32x32x8_for_dtype(b, dtype, v_op, p_packs[k2], o_acc[dt]);
+                    o_acc[dt]
+                        = rocke_mfma_32x32x8_for_dtype(b, dtype, v_op, p_packs[k2], o_acc[dt]);
                     ++n_pv;
                 }
             }
@@ -1118,8 +1132,15 @@ struct Body
                 const std::string iv_name = "ws" + std::to_string(skip_ctr);
                 V z0 = c(0);
                 V one = c(1);
-                rocke_for_t sk = rocke_b_scf_for_iter(
-                    b, z0, trips, one, sk_args.data(), static_cast<int>(sk_args.size()), iv_name.c_str(), false, true);
+                rocke_for_t sk = rocke_b_scf_for_iter(b,
+                                                      z0,
+                                                      trips,
+                                                      one,
+                                                      sk_args.data(),
+                                                      static_cast<int>(sk_args.size()),
+                                                      iv_name.c_str(),
+                                                      false,
+                                                      true);
                 rocke_b_region_enter(b, sk.body);
                 auto res = tile_compute(j, sk.iter_vars, masked);
                 rocke_b_scf_yield(b, res.data(), static_cast<int>(res.size()));
@@ -1149,7 +1170,8 @@ struct Body
                 payload.reserve(values.size());
                 for(size_t it = 0; it < values.size(); ++it)
                 {
-                    V t0 = DENSE_OP(add, DENSE_OP(mul, wave, c(2)), c(static_cast<int64_t>(it) * 2 * WAVES));
+                    V t0 = DENSE_OP(
+                        add, DENSE_OP(mul, wave, c(2)), c(static_cast<int64_t>(it) * 2 * WAVES));
                     V d0 = DENSE_OP(mul, lane, c(2));
                     payload.push_back({d0, t0, values[it].first, values[it].second});
                 }
@@ -1203,10 +1225,18 @@ struct Body
             if(causal && DIAG_SPLIT)
             {
                 V diag_start = DENSE_OP(mul, qb, c(n_per));
-                V body_upper = DENSE_OP(select, DENSE_OP(cmp_lt, diag_start, last_j), diag_start, last_j);
+                V body_upper
+                    = DENSE_OP(select, DENSE_OP(cmp_lt, diag_start, last_j), diag_start, last_j);
                 auto ia = make_iter_args(base_arg_names, init_vals);
-                rocke_for_t body = rocke_b_scf_for_iter(
-                    b, zero, body_upper, c(1), ia.data(), static_cast<int>(ia.size()), "kbp", false, false);
+                rocke_for_t body = rocke_b_scf_for_iter(b,
+                                                        zero,
+                                                        body_upper,
+                                                        c(1),
+                                                        ia.data(),
+                                                        static_cast<int>(ia.size()),
+                                                        "kbp",
+                                                        false,
+                                                        false);
                 rocke_b_region_enter(b, body.body);
                 pipeline_step(body.iv, body.iter_vars, false);
                 rocke_b_region_leave(b);
@@ -1216,8 +1246,15 @@ struct Body
                 for(const auto& nm : base_arg_names)
                     tail_names.push_back(nm + "_t");
                 auto ta = make_iter_args(tail_names, tail_vals);
-                final_loop = rocke_b_scf_for_iter(
-                    b, body_upper, last_j, c(1), ta.data(), static_cast<int>(ta.size()), "ktp", false, false);
+                final_loop = rocke_b_scf_for_iter(b,
+                                                  body_upper,
+                                                  last_j,
+                                                  c(1),
+                                                  ta.data(),
+                                                  static_cast<int>(ta.size()),
+                                                  "ktp",
+                                                  false,
+                                                  false);
                 rocke_b_region_enter(b, final_loop.body);
                 pipeline_step(final_loop.iv, final_loop.iter_vars, true);
                 rocke_b_region_leave(b);
@@ -1225,8 +1262,15 @@ struct Body
             else
             {
                 auto ia = make_iter_args(base_arg_names, init_vals);
-                final_loop = rocke_b_scf_for_iter(
-                    b, zero, last_j, c(1), ia.data(), static_cast<int>(ia.size()), "ktp", false, false);
+                final_loop = rocke_b_scf_for_iter(b,
+                                                  zero,
+                                                  last_j,
+                                                  c(1),
+                                                  ia.data(),
+                                                  static_cast<int>(ia.size()),
+                                                  "ktp",
+                                                  false,
+                                                  false);
                 rocke_b_region_enter(b, final_loop.body);
                 pipeline_step(final_loop.iv, final_loop.iter_vars, true);
                 rocke_b_region_leave(b);
@@ -1238,19 +1282,23 @@ struct Body
                 o_acc[dt] = final_loop.op->results[2 + dt];
             V last_kbuf = DENSE_OP(mod, last_j, c(K_BUFS));
             Scores s = do_qk(last_kbuf);
-            std::tie(m_i, l_i) = softmax_pv(s, last_j, m_i, l_i, o_acc, MaskSpec{MaskSpec::All, false, true});
+            std::tie(m_i, l_i)
+                = softmax_pv(s, last_j, m_i, l_i, o_acc, MaskSpec{MaskSpec::All, false, true});
             rocke_b_sync_lds_only(b);
         }
         else if(causal && !SW && DIAG_SPLIT)
         {
-            V diag_start = BR ? DENSE_OP(div, DENSE_OP(add, DENSE_OP(mul, qb, c(BLOCK_M)), diag_off), c(BN))
-                              : DENSE_OP(mul, qb, c(n_per));
+            V diag_start
+                = BR ? DENSE_OP(div, DENSE_OP(add, DENSE_OP(mul, qb, c(BLOCK_M)), diag_off), c(BN))
+                     : DENSE_OP(mul, qb, c(n_per));
             V body_lower = nullptr, body_upper = nullptr, tail_upper = nullptr;
             if(KVS > 1)
             {
                 body_lower = loop_lo;
-                body_upper = DENSE_OP(select, DENSE_OP(cmp_gt, diag_start, loop_lo), diag_start, loop_lo);
-                body_upper = DENSE_OP(select, DENSE_OP(cmp_lt, body_upper, loop_hi), body_upper, loop_hi);
+                body_upper
+                    = DENSE_OP(select, DENSE_OP(cmp_gt, diag_start, loop_lo), diag_start, loop_lo);
+                body_upper
+                    = DENSE_OP(select, DENSE_OP(cmp_lt, body_upper, loop_hi), body_upper, loop_hi);
                 tail_upper = loop_hi;
             }
             else
@@ -1261,8 +1309,15 @@ struct Body
             auto ia = make_iter_args(base_arg_names, init_vals);
             V lo_v = KVS > 1 ? body_lower : c(0);
             V step_v = c(1);
-            rocke_for_t body = rocke_b_scf_for_iter(
-                b, lo_v, body_upper, step_v, ia.data(), static_cast<int>(ia.size()), "kb", false, false);
+            rocke_for_t body = rocke_b_scf_for_iter(b,
+                                                    lo_v,
+                                                    body_upper,
+                                                    step_v,
+                                                    ia.data(),
+                                                    static_cast<int>(ia.size()),
+                                                    "kb",
+                                                    false,
+                                                    false);
             rocke_b_region_enter(b, body.body);
             tile_body(body.iv, body.iter_vars, MaskSpec{MaskSpec::None, false, false});
             rocke_b_region_leave(b);
@@ -1272,8 +1327,15 @@ struct Body
             for(const auto& nm : base_arg_names)
                 tail_names.push_back(nm + "_t");
             auto ta = make_iter_args(tail_names, tail_vals);
-            final_loop = rocke_b_scf_for_iter(
-                b, body_upper, tail_upper, c(1), ta.data(), static_cast<int>(ta.size()), "kt", false, false);
+            final_loop = rocke_b_scf_for_iter(b,
+                                              body_upper,
+                                              tail_upper,
+                                              c(1),
+                                              ta.data(),
+                                              static_cast<int>(ta.size()),
+                                              "kt",
+                                              false,
+                                              false);
             rocke_b_region_enter(b, final_loop.body);
             tile_body(final_loop.iv, final_loop.iter_vars, MaskSpec{MaskSpec::All, false, true});
             rocke_b_region_leave(b);
@@ -1304,10 +1366,19 @@ struct Body
             for(const auto& ph : phases)
             {
                 auto ia = make_iter_args(cur_names, cur_vals);
-                final_loop = rocke_b_scf_for_iter(
-                    b, ph.lo, ph.hi, c(1), ia.data(), static_cast<int>(ia.size()), ph.iv, false, false);
+                final_loop = rocke_b_scf_for_iter(b,
+                                                  ph.lo,
+                                                  ph.hi,
+                                                  c(1),
+                                                  ia.data(),
+                                                  static_cast<int>(ia.size()),
+                                                  ph.iv,
+                                                  false,
+                                                  false);
                 rocke_b_region_enter(b, final_loop.body);
-                tile_body(final_loop.iv, final_loop.iter_vars, MaskSpec{MaskSpec::Pair, ph.lower, ph.upper});
+                tile_body(final_loop.iv,
+                          final_loop.iter_vars,
+                          MaskSpec{MaskSpec::Pair, ph.lower, ph.upper});
                 rocke_b_region_leave(b);
                 cur_names.clear();
                 for(const auto& nm : base_arg_names)
@@ -1376,16 +1447,17 @@ struct Body
             o_dst = rocke_emit_dense_slab_ptr(b, &stride_args, o, bt, hq, ROCKE_DENSE_STRIDE_O);
             qtok = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
             q_row_byte = rocke_b_mul(
-                b, qtok, rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_O, ROCKE_DENSE_STRIDE_TOKEN));
+                b,
+                qtok,
+                rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_O, ROCKE_DENSE_STRIDE_TOKEN));
         }
         else
         {
             o_dst = o;
-            V o_base = DENSE_OP(add,
-                                DENSE_OP(mul,
-                                         DENSE_OP(mul, bt, runtime_shape ? rt.seqlen_q : c(Sq)),
-                                         stride_q()),
-                                DENSE_OP(mul, hq, c(D)));
+            V o_base = DENSE_OP(
+                add,
+                DENSE_OP(mul, DENSE_OP(mul, bt, runtime_shape ? rt.seqlen_q : c(Sq)), stride_q()),
+                DENSE_OP(mul, hq, c(D)));
             qtok = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
             q_row_byte = DENSE_OP(add, o_base, DENSE_OP(mul, qtok, stride_q()));
         }
@@ -1417,7 +1489,8 @@ struct Body
             rocke_b_region_leave(b);
         }
 
-        emit_o_store(b, o_dst, q_row_byte, d_half, o_acc, rcp_l, dtype, spec.o_store_width, row_has_key);
+        emit_o_store(
+            b, o_dst, q_row_byte, d_half, o_acc, rcp_l, dtype, spec.o_store_width, row_has_key);
     }
 
     void emit()

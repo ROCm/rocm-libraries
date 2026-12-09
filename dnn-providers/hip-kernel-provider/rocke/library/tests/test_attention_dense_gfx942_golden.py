@@ -33,14 +33,15 @@ Both D64 K-LDS layouts are pinned so drift on either is caught:
     hard-coding the pad) means these cases auto-track any future D64 tuning change, so
     re-blessing stays a one-command operation across the kernel's evolution.
 
-The dual-engine gate covers only this file's KDB/VPF and bias cases:
-``test_attention_ir_cpp_parity.py`` lowers them, with the platform harness's gfx942
-dense rows (bias rows included), through both engines and requires byte-identical IR.
-The rest are pinned against the Python lowering alone, which is the ground truth for
-them.
+The C++ mirror (``platform/cpp/instances/gfx942/attention_dense_spec.cpp`` and
+``library/cpp/instances/gfx942/attention_dense*.cpp``) is held byte-identical to this
+Python builder across every flavor in ``LLVM_FLAVORS`` by the paired emitters
+``library/tests/parity/attention_dense_gfx942_emit.{py,c}`` and
+``test_attention_dense_gfx942_builder.py`` (plus ``test_attention_dense_gfx942_binding.py``).
+This golden remains the Python dispatch-tracking regression pin.
 
 COLLECTION: this is a CPU lane (pure text lowering). CI runs it in the installed attention
-CPU lane (``rocke_library_attention_cpu_pytest``, listed in ``platform/CMakeLists.txt``).
+CPU lane (``rocke_library_attention_cpu_pytest``, listed in ``library/tests/ctest_lists.cmake``).
 By hand it is collected by the library runner ``library/tests/run_all.py`` (default,
 non-``gpu`` lane) -- NOT by ``platform/tests/run_all.py``, which cannot reach the library
 tree (the one-way library -> platform dependency rule). Run it and re-bless manually:

@@ -108,11 +108,12 @@ int main()
                 "gfx950",
                 ROCKE_ERR_NOTIMPL,
                 "kernels.gfx942.attention_dense is gfx942-only (got gfx950)")
-       || !refused(b,
-                   &invalid,
-                   "gfx942",
-                   ROCKE_ERR_VALUE,
-                   "unsupported gfx942 attention_dense spec: gfx942 attention_dense scope is D[64, 128]")
+       || !refused(
+           b,
+           &invalid,
+           "gfx942",
+           ROCKE_ERR_VALUE,
+           "unsupported gfx942 attention_dense spec: gfx942 attention_dense scope is D[64, 128]")
        || !refused(b,
                    nullptr,
                    nullptr,

@@ -53,8 +53,10 @@ rocke_kernel_def_t* rocke_gfx942_build_attention_dense_new(
     b->kernel = nullptr;
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
         if(arch != nullptr && std::strcmp(arch, "gfx942") != 0)
-            rocke_i_set_err(
-                b, ROCKE_ERR_NOTIMPL, "kernels.gfx942.attention_dense is gfx942-only (got %s)", arch);
+            rocke_i_set_err(b,
+                            ROCKE_ERR_NOTIMPL,
+                            "kernels.gfx942.attention_dense is gfx942-only (got %s)",
+                            arch);
         char reason[ROCKE_ATTENTION_DENSE_REASON_CAP];
         if(!rocke_gfx942_supports_attention_dense(spec, arch, reason, sizeof(reason)))
             rocke_i_set_err(

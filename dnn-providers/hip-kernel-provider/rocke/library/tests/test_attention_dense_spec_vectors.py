@@ -1787,7 +1787,8 @@ def _gfx942_build():
             for dt in ("bf16", "fp16")
         },
         "v_swizzle_width": {
-            str(bn): gfx._v_swizzle_width(bn) for bn in (1, 16, 32, 48, 64, 96, 128, 256)
+            str(bn): gfx._v_swizzle_width(bn)
+            for bn in (1, 16, 32, 48, 64, 96, 128, 256)
         },
         "generated": {"seed": _GFX942_SEED, "count": _GFX942_COUNT},
         "base": _BASE,
@@ -1820,9 +1821,18 @@ def test_gfx942_vectors_cover_host_boundaries():
     assert {c["spec"]["block_m"] for c in supported} >= {64, 128, 256}
     assert any(c["spec"]["paged"] and c["spec"]["sliding_window"] for c in supported)
     assert any(c["spec"]["use_sinks"] and c["spec"]["emit_lse"] for c in supported)
-    assert any(c["spec"]["lds_num_buffers"] == 2 and c["spec"]["v_reg_prefetch"] for c in supported)
-    assert any(c["spec"]["use_additive_bias"] and c["expect"]["resolved_use_bias_x4"] for c in supported)
-    assert any(c["spec"]["use_additive_bias"] and not c["expect"]["resolved_use_bias_x4"] for c in supported)
+    assert any(
+        c["spec"]["lds_num_buffers"] == 2 and c["spec"]["v_reg_prefetch"]
+        for c in supported
+    )
+    assert any(
+        c["spec"]["use_additive_bias"] and c["expect"]["resolved_use_bias_x4"]
+        for c in supported
+    )
+    assert any(
+        c["spec"]["use_additive_bias"] and not c["expect"]["resolved_use_bias_x4"]
+        for c in supported
+    )
     assert any(c["expect"]["runtime_args"] is None for c in supported)
 
 

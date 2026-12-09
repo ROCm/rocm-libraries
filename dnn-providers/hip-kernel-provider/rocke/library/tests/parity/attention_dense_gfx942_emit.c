@@ -46,14 +46,14 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
     b->persistent = true; \
     b->num_persistent = 304
 #define BIAS s->use_additive_bias = true
-#define KDB \
+#define KDB  \
     PERSIST; \
     s->lds_num_buffers = 2
-#define VPF \
+#define VPF  \
     PERSIST; \
     s->v_reg_prefetch = true
 #define KDBVPF \
-    KDB; \
+    KDB;       \
     s->v_reg_prefetch = true
 
     switch(idx)
@@ -159,7 +159,8 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
         ROW(96, OPT(use_exp2_fast, true));
         ROW(97, OPT(use_exp2_fast, false); PERSIST);
         ROW(98, s->lds_row_pad = 0; PERSIST);
-    default: return -1;
+    default:
+        return -1;
     }
 #undef KDBVPF
 #undef VPF

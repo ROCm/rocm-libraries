@@ -20,9 +20,7 @@ versus the Python engine across every kernel family (see
   0 mismatch**.
 
 None of the gaps below are on the *valid-config emission path*, which is why the
-gate is fully green, with one exception: the gfx942 dense prefill kernel (§7, its
-additive bias included, §5) has a Python-only builder that *is* reachable from a
-valid config — see §7 for why the gate stays green anyway. They
+gate is fully green. They
 fall into three kinds:
 
 1. **Faithful rejection mirrors** — a `ROCKE_ERR_NOTIMPL` (or a reject-message)
@@ -208,7 +206,7 @@ or are link-resolved-but-forward-declared; the byte-identity path is unaffected.
 
 ---
 
-## 5. Library attention — additive bias on the dense kernels (gfx942: Python engine only)
+## 5. Library attention — additive bias on the dense kernels (both arches mirrored)
 
 **Subsystem:** `library/kernels/common/_attention_additive_bias.py`, the `attention_dense` family
 
@@ -230,12 +228,12 @@ order the hipDNN catalog ships.
 C++ engine for byte-identity; it needs the `rocke_engine` binding, which the CI
 lanes do not build, so run it locally with `ROCKE_CPP_STRICT=1`.
 
-The gfx942 `attention_dense` kernel (default and persistent grids) takes
-`use_additive_bias` through the same helper, in the Python engine only: the
-gfx942 dense kernel has no C++ builder (§7), so its bias is part of that named
-debt. Its bias-on harness cases are pinned in the same golden
-(`attention_dense/gfx942/bias_*`), and the same parity test lowers their Python IR
-through the C++ lowerer.
+The gfx942 `attention_dense` kernel (default and persistent grids) also takes
+`use_additive_bias` through the same helper, in both engines: its C++ builder
+(`library/cpp/instances/gfx942/attention_dense*.cpp`) is held byte-identical by
+the bias-on configs of `library/tests/parity/attention_dense_gfx942_emit.{py,c}`.
+Its bias-on harness cases remain pinned in the representative-IR golden
+(`attention_dense/gfx942/bias_*`).
 
 Bias validation is not shared everywhere yet. The host checks of a bias launch
 (`check_additive_bias_tensor`, `check_additive_bias_reach`) serve the unified
@@ -270,49 +268,34 @@ mirrors; until then, keep emission changes gated by the two tests above.
 
 ---
 
-## 7. Dense attention prefill on gfx942 (`attention_dense`) — Python-only kernel builder
+## 7. Dense attention prefill on gfx942 (`attention_dense`) — C++ spec + builder mirrored (selector Python-only)
 
 **Subsystem:** `library/kernels/common/attention_dense_spec.py`,
 `library/kernels/common/attention_dense_decode.py`,
 `library/kernels/gfx942/attention_dense.py`,
 `library/dispatch/attention/`
 
-The gfx942 dense prefill kernel has **no C++ twin** of its builder or its arch
-spec; it is built in Python only. The gfx950 one has a C++ builder
-(`library/cpp/instances/gfx950/attention_dense*.cpp`, the twelve stride
-kernargs through `instance_attention_dense_strides.h`), held byte-identical by
+Both gfx942 and gfx950 dense prefill kernels have full C++ twins of their
+architecture specs (`platform/cpp/instances/gfx942/attention_dense_spec.cpp`,
+`platform/cpp/instances/gfx950/attention_dense_spec.cpp`, sharing
+`platform/cpp/instances/common/attention_dense_spec.cpp`) and of their builders
+(`library/cpp/instances/gfx942/attention_dense*.cpp`,
+`library/cpp/instances/gfx950/attention_dense*.cpp`, sharing
+`library/cpp/instances/common/attention_dense_{decode,output,paged,strides}.cpp`),
+held byte-identical across all `LLVM_FLAVORS` by
+`library/tests/parity/attention_dense_gfx942_emit.{py,c}` and
 `library/tests/parity/attention_dense_gfx950_emit.{py,c}`. Neither arch has a
-C++ dense selector. The architecture-neutral base spec has a C twin
-(`rocke_attention_dense_spec_t`,
-`platform/cpp/include/rocke/instance_attention_dense_spec.h`).
+C++ dense selector yet.
 
 | What's missing | Where |
 |---|---|
-| A C builder for the gfx942 `build_attention_dense` | `library/cpp/instances/gfx942/` |
-| A C twin of `Gfx942AttentionDenseSpec`, including the `runtime_shape`, `fastdiv_divisors` and `runtime_kernarg_fields` properties | `rocke_attention_dense_spec_t` mirrors only the shared base `AttentionDenseSpec` (validation, decodes, kernel name, preflight) |
 | A C selector / spec builder | `cpp/instances/common/attention_unified_selectors.cpp` covers the unified tiled path only; dense has no selector to mirror into |
-| The gfx942 kernarg ABI (`attention_dense_signature`, `attention_dense_runtime_args`) | Python only; the hipDNN provider packs these kernargs from its own C++ pack, which restates the stride names and the host stride predicate (`AttentionDenseStrides.hpp`), both pinned to one vectors file (`platform/tests/golden/attention_dense_stride_vectors.json`) |
 
-**What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
-against the Python lowerer is checked on every dense case with
-`ROCKE_CPP_STRICT=1`, at the LLVM flavor the process selects (`ROCKE_LLVM_FLAVOR`;
-run it once per flavor) — `attention_dense` is a member of `_FAMILIES` in
-`library/tests/test_attention_ir_cpp_parity.py::test_attention_ir_cpp_python_byte_identity`,
-which needs a built `rocke_engine` and skips without one.
-The Python IR itself is pinned by
-`platform/tests/golden/rocke_representative_ir_sha256/attention_dense.json`. So a change to the
-dense kernel body cannot silently diverge the two engines even without a builder
-twin.
-
-**Why deferred:** the same owner decision as §6 — per-family C++ builder mirrors
-are not currently maintained for the attention families that post-date the port,
-and the C engine is under an open deprecation proposal.
-
-**What closes it:** a decision to restore per-family C++ builder mirrors, or
-retiring the C engine. Until then, keep dense emission changes gated by the
-cross-engine parity test and the representative golden above.
-
-**Sign-off:** rocKE attention maintainer, 2026-10-30.
+**Closed:** C++ spec (`instance_gfx942_attention_dense.h`, pinned by
+`attention_dense_gfx942_spec_vectors.json` / `rocke_attention_dense_gfx942_spec`)
+and C++ builder (`instance_gfx942_attention_dense_builder.h`, pinned by
+`attention_dense_gfx942_emit.{py,c}` and `test_attention_dense_gfx942_{builder,binding}.py`)
+landed under AICK-2710 / AICK-3699.
 
 ## 8. Tiling primitives — Python-only authoring layer
 
