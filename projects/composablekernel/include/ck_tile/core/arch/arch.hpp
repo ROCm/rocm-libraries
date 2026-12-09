@@ -1277,7 +1277,15 @@ CK_TILE_DEVICE index_t get_lane_id() { return __lane_id(); }
 template <bool ReturnSgpr = true>
 CK_TILE_DEVICE index_t get_warp_id(bool_constant<ReturnSgpr> = {})
 {
+#ifdef CK_TILE_WARP_TEAM_SIZE
+    // A translation unit whose kernel runs workgroups of several teams of CK_TILE_WARP_TEAM_SIZE
+    // waves defines it: the tile distributions then partition a team (the wave's index in its
+    // team), and get_warp_team_id() gives the team. It must hold the only kernel of its
+    // translation unit, whose device code is not linked with others' (no -fgpu-rdc).
+    const index_t warp_id = (threadIdx.x / get_warp_size()) % CK_TILE_WARP_TEAM_SIZE;
+#else
     const index_t warp_id = threadIdx.x / get_warp_size();
+#endif
     if constexpr(ReturnSgpr)
     {
         return amd_wave_read_first_lane(warp_id);
@@ -1286,6 +1294,17 @@ CK_TILE_DEVICE index_t get_warp_id(bool_constant<ReturnSgpr> = {})
     {
         return warp_id;
     }
+}
+
+// the wave's team in its workgroup (see CK_TILE_WARP_TEAM_SIZE; 0 without teams)
+CK_TILE_DEVICE index_t get_warp_team_id()
+{
+#ifdef CK_TILE_WARP_TEAM_SIZE
+    return amd_wave_read_first_lane(
+        static_cast<index_t>(threadIdx.x / get_warp_size() / CK_TILE_WARP_TEAM_SIZE));
+#else
+    return 0;
+#endif
 }
 
 CK_TILE_DEVICE index_t get_thread_id() { return threadIdx.x; }

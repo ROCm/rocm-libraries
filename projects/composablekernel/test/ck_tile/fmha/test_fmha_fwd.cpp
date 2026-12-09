@@ -508,16 +508,15 @@ TEST_P(BatchXCDRemap, DataTypeConfig)
     CHECK_RESULT(result);
 }
 
-// d128 runs qr_tdm_pingpong below 640 rows in batch mode (below 128 rows in group mode,
-// or below 640 when qr_tdm_sched does not apply) with at least 2 (batch, head) pairs
-// per multiprocessor (GFX125_QR_TDM_PINGPONG_RANGE in fmha_fwd.py), so each case sizes
-// its grid to reach it on this device: the batch in batch mode; in group mode, where
-// this runner passes the packed total length as max_seqlen_q, the head count for a
-// given number of sequences (2 by default, keeping 2 x 50 below 128 and 2 x 192 below
-// 640). The unpadded instance serves
-// any seqlen_k except with an elementwise bias; causal masks take its causal kernel
-// ("_mc_", without LSE, bias or sink). ALiBi without a mask makes every K tile raise the
-// row maxima of the steep heads past the rebase threshold, so those cases take the
+// d128 fp16/bf16 runs qr_tdm_pingpong below 128 rows, and from 128 rows on where it is not
+// qr_tdm_sched's (gfx125_qr_tdm_pingpong_prefill_range in fmha_fwd.py): in batch mode below
+// 640 rows with at least 2 (batch, head) pairs per multiprocessor, under a window of 256
+// keys or fewer, and whatever qr_tdm_sched does not take (a bias, a sink). Each case sizes
+// its grid to those 2 pairs on this device: the batch in batch mode; in group mode the head
+// count for a given number of sequences (2 by default). The unpadded instance
+// serves any seqlen_k except with an elementwise bias; causal masks take its causal
+// kernel ("_mc_", without bias or sink; with or without LSE). ALiBi without a mask makes every K
+// tile raise the row maxima of the steep heads past the rebase threshold, so those cases take the
 // finite-to-finite rescale of o_acc and l on every trip, with and without LSE.
 std::pair<int, int> PingPongGrid(mode_enum mode, int nhead, int group_batch = 2)
 {
@@ -599,7 +598,8 @@ TEST_P(QrTdmShortQuery, DataTypeConfig)
                                                    &selected_kernel);
         ASSERT_EQ(result, fwd_result::success);
         EXPECT_NE(selected_kernel.find("_qr_tdm_pingpong_"), std::string::npos) << selected_kernel;
-        EXPECT_NE(selected_kernel.find("_b16x64"), std::string::npos) << selected_kernel;
+        // the 16-row tile (128 or 256 keys a trip)
+        EXPECT_NE(selected_kernel.find("_b16x"), std::string::npos) << selected_kernel;
     }
 }
 
@@ -617,7 +617,8 @@ INSTANTIATE_TEST_SUITE_P(
     Values(std::tuple{mode_enum::batch, 4, 64, 64, "0", "n", true, "_npad_", false},
            std::tuple{mode_enum::batch, 4, 64, 100, "0", "n", true, "_npad_", false},
            std::tuple{mode_enum::batch, 4, 64, 100, "0", "e", true, "_pssk_", false},
-           std::tuple{mode_enum::batch, 4, 64, 128, "0", "e", true, "_npad_", false},
+           // a bias comes with the sequence padding only, aligned lengths too
+           std::tuple{mode_enum::batch, 4, 64, 128, "0", "e", true, "_pssk_", false},
            std::tuple{mode_enum::batch, 8, 64, 192, "0", "a", true, "_alibi_", false},
            std::tuple{mode_enum::batch, 8, 64, 192, "0", "a", false, "_alibi_", false},
            std::tuple{mode_enum::batch, 4, 232, 232, "t:50,64", "n", true, "_mask_", false},
@@ -675,7 +676,11 @@ TEST_P(QrTdmPingPong, DataTypeConfig)
                                                    std::nullopt,
                                                    &selected_kernel);
         ASSERT_EQ(result, fwd_result::success);
-        EXPECT_NE(selected_kernel.find("_b64x"), std::string::npos) << selected_kernel;
+        // the 64-row tile; bias and ALiBi run on the general 128-row tile (codegen's
+        // qr_tdm_pingpong_tile_takes)
+        EXPECT_NE(selected_kernel.find(std::string(bias_str) == "n" ? "_b64x" : "_b128x"),
+                  std::string::npos)
+            << selected_kernel;
         EXPECT_NE(selected_kernel.find("_qr_tdm_pingpong_"), std::string::npos) << selected_kernel;
         EXPECT_NE(selected_kernel.find(tag), std::string::npos) << selected_kernel;
     }
@@ -693,7 +698,9 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
                          // hdim_q, hdim_v, mask, bias, init_sink, name part
                          Values(std::tuple{128, 128, "0", "n", 1, "_sink"},
                                 std::tuple{128, 128, "t:50,64", "n", 1, "_sink"},
-                                std::tuple{120, 120, "2", "n", 0, "_pddv_"},
+                                // a padded head dim: the fully padded instance
+                                // (codegen's qr_tdm_pingpong_tile_takes)
+                                std::tuple{120, 120, "2", "n", 0, "_psskddv_"},
                                 std::tuple{128, 120, "0", "e", 0, "_psskddv_"}));
 
 TEST_P(QrTdmPingPongEdges, DataTypeConfig)
@@ -875,11 +882,9 @@ class QrTdmLargeHeadDim
 // seqlen-padded instances; seqlen_k > seqlen_q and seqlen_q > seqlen_k are both
 // represented, as are top-left, bottom-right and a live sliding window.
 //
-// lse is a parameter rather than def_lse because the simplified-mask causal
-// specialisation (_mc, see get_pipelines in fmha_fwd.py) is only emitted for
-// bias == "no" && lse == "f" && sink == "f". Pinning lse to def_lse (true for
-// fp16/bf16) would route every causal row to the generic _mask instance and
-// leave _mc with no coverage at these head dims at all.
+// lse is a parameter rather than def_lse so that the causal rows run the simplified-
+// mask causal specialisation (_mc, see get_pipelines in fmha_fwd.py) both with and
+// without the LSE.
 INSTANTIATE_TEST_SUITE_P(
     TestCkTileFmhaFwd,
     QrTdmLargeHeadDim,
@@ -888,7 +893,7 @@ INSTANTIATE_TEST_SUITE_P(
                    std::tuple{512, 128, 256, "0", "n", false, true}, // tile-multiple seqlen_q
                    std::tuple{512, 99, 256, "1", "n", false, true},  // causal top-left -> _mc
                    std::tuple{512, 256, 256, "2", "n", false, true}, // causal bottom-r -> _mc
-                   std::tuple{512, 99, 256, "1", "n", true, true},   // lse -> generic _mask
+                   std::tuple{512, 99, 256, "1", "n", true, true},   // causal with lse -> _mc
                    std::tuple{512, 200, 520, "t:128,30", "n", false, true}, // window -> _mask
                    std::tuple{512, 127, 509, "0", "e", true, true},         // elementwise bias
                    std::tuple{512, 99, 256, "1", "a", false, true}, // alibi -> generic _mask
@@ -952,24 +957,23 @@ TEST_P(QrTdmLargeHeadDim, DataTypeConfig)
             << "no instance for d" << adjusted_hdim << "; check that --optdim in "
             << "example/ck_tile/01_fmha/CMakeLists.txt still lists this head dim";
 
-        EXPECT_NE(selected_kernel.find("_qr_tdm_"), std::string::npos) << selected_kernel;
+        // d256/d512 run qr_tdm_pingpong on every call here (no skip, head dims whole
+        // multiples of its 8-element vectors).
+        EXPECT_NE(selected_kernel.find("_qr_tdm_pingpong_"), std::string::npos) << selected_kernel;
         EXPECT_NE(selected_kernel.find("_d" + std::to_string(adjusted_hdim) + "_"),
                   std::string::npos)
             << selected_kernel;
         // Single tile: bm0 is 64 regardless of seqlen_q and of batch vs group,
         // unlike the head dims QrTdmNewHeadDim covers.
         EXPECT_NE(selected_kernel.find("_b64x"), std::string::npos) << selected_kernel;
-        EXPECT_NE(selected_kernel.find("_nkvlp_"), std::string::npos) << selected_kernel;
-        EXPECT_NE(selected_kernel.find("_plk_"), std::string::npos) << selected_kernel;
 
         // Mask variant: no mask stays _nmask_; causal takes the _mc specialisation
-        // only when nothing else forces the generic path (see the INSTANTIATE
-        // comment); windows and causal+bias/+lse fall back to generic _mask.
+        // unless a bias forces the generic path (qr_tdm_pingpong's _mc also stores the
+        // LSE, see get_pipelines in fmha_fwd.py); windows fall back to generic _mask.
         const bool is_causal      = mask_str == std::string("1") || mask_str == std::string("2");
-        const char* expected_mask = mask_str == std::string("0") ? "_nmask_"
-                                    : (is_causal && bias_str == std::string("n") && !lse)
-                                        ? "_mc_"
-                                        : "_mask_";
+        const char* expected_mask = mask_str == std::string("0")                  ? "_nmask_"
+                                    : (is_causal && bias_str == std::string("n")) ? "_mc_"
+                                                                                  : "_mask_";
         EXPECT_NE(selected_kernel.find(expected_mask), std::string::npos)
             << "expected " << expected_mask << " in " << selected_kernel;
         EXPECT_NE(selected_kernel.find(lse ? "_lse_" : "_nlse_"), std::string::npos)
@@ -977,7 +981,7 @@ TEST_P(QrTdmLargeHeadDim, DataTypeConfig)
     }
     else
     {
-        GTEST_SKIP() << "qr_tdm large head dims (256/512) are fp16/bf16 only";
+        GTEST_SKIP() << "qr_tdm_pingpong large head dims (256/512) are fp16/bf16 only";
     }
 }
 
@@ -1150,27 +1154,28 @@ constexpr bool kHasFp8Bias = false;
 constexpr bool kHasFp8Bias = true;
 #endif
 
-// On gfx125x the FP8 suites below must reach qr_tdm_fp8_sched, not fall back to another pipeline.
+// On gfx125x the FP8 suites below must reach a TDM pipeline (qr_tdm_pingpong; qr_tdm_fp8_sched on
+// FP8 d128's small grids and MX prefill), not fall back to the generic one.
 bool ExpectsFp8Sched(bool is_v_rowmajor)
 {
-    // MX has no other gfx125x pipeline; FP8 prefers it at every seqlen_q.
     return ck_tile::is_gfx125_supported() && (kIsFp8Config || (kIsMxFp8Config && is_v_rowmajor));
+}
+
+bool IsFp8TdmKernel(const std::string& kernel_name)
+{
+    return kernel_name.find("_qr_tdm_fp8_sched_") != std::string::npos ||
+           kernel_name.find("_qr_tdm_pingpong_") != std::string::npos;
 }
 
 void ExpectFp8Sched(const std::string& kernel_name, bool is_v_rowmajor)
 {
     if(ExpectsFp8Sched(is_v_rowmajor))
-        EXPECT_NE(kernel_name.find("qr_tdm_fp8_sched"), std::string::npos) << kernel_name;
+        EXPECT_TRUE(IsFp8TdmKernel(kernel_name)) << kernel_name;
 }
 
-// Unlike CHECK_RESULT, a missing instance fails wherever qr_tdm_fp8_sched is expected.
-#define CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor)                           \
-    do                                                                          \
-    {                                                                           \
-        if(result == fwd_result::no_instance && ExpectsFp8Sched(is_v_rowmajor)) \
-            FAIL() << "No qr_tdm_fp8_sched instance for current parameters";    \
-        CHECK_RESULT(result);                                                   \
-    } while(0)
+// A missing instance skips, as CHECK_RESULT: this build has FP8's per-head and block descales
+// at d128 only (FMHA_FWD_DEFAULT_FILTER); the codegen tests check the generated inventory.
+#define CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor) CHECK_RESULT(result)
 
 // Skip unsupported MX features and FP8 bias omitted by this build.
 #define SKIP_IF_FP8_UNSUPPORTED(is_v_rowmajor, bias_str)                         \
@@ -1805,28 +1810,12 @@ class QuantScaleMergedDecode
 {
 };
 
-// Packed GQA on the 32-row tile up to 32 rows, on the 128-row tile up to 128 with GQA, else plain.
-std::string ExpectedDecodeKernel(int nhead, int nhead_k, int seqlen_q, bool perm)
-{
-    const int ratio = nhead_k < 0 ? 1 : nhead / nhead_k;
-    const int rows  = seqlen_q * ratio;
-    // b*s*h*d query heads only fold into rows for a single query.
-    if(seqlen_q > 1 && !perm)
-        return "sched";
-    if(rows <= 32)
-        return "packgqa_32row";
-    if(rows <= 128 && ratio > 1)
-        return "packgqa";
-    return "sched";
-}
-
+// "other": not a TDM pipeline; "sched": a TDM kernel on unmerged heads; "packgqa": merged heads.
 std::string DecodeKernelOf(const std::string& kernel_name)
 {
-    if(kernel_name.find("_qr_tdm_fp8_sched_") == std::string::npos)
+    if(!IsFp8TdmKernel(kernel_name))
         return "other";
-    if(kernel_name.find("_packgqa_") == std::string::npos)
-        return "sched";
-    return kernel_name.find("_b32x") != std::string::npos ? "packgqa_32row" : "packgqa";
+    return kernel_name.find("_packgqa_") == std::string::npos ? "sched" : "packgqa";
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -1904,8 +1893,8 @@ void RunMergedDecode(
         std::nullopt,
         &kernel_name);
     CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor);
-    EXPECT_EQ(DecodeKernelOf(kernel_name), ExpectedDecodeKernel(nhead, nhead_k, seqlen_q, perm))
-        << kernel_name;
+    // (which calls merge their heads is the dispatch's choice: the codegen tests check it)
+    EXPECT_NE(DecodeKernelOf(kernel_name), "other") << kernel_name;
 }
 
 TEST_P(QuantScaleMergedDecode, DataTypeConfig)
@@ -2431,6 +2420,9 @@ TEST_P(QuantScaleBlockScaleKv, DataTypeConfig)
     const auto wide           = RunDirect(c);
     c.bss_kv                  = 32;
     const auto narrow         = RunDirect(c);
+    // (this build has block descales at d128 only)
+    if(wide.rc < 0 && c.hdim_q != 128)
+        GTEST_SKIP() << "no block-scale instance at this head dim in this build";
     ASSERT_GE(wide.rc, 0) << wide.kernel;
     ASSERT_GE(narrow.rc, 0) << narrow.kernel;
     ExpectFp8Sched(wide.kernel, true);
@@ -2461,9 +2453,9 @@ TEST_P(QuantScaleBlockScaleReject, DataTypeConfig)
     DirectCase c;
     std::tie(c.bss_q, c.bss_kv) = std::get<1>(GetParam());
     const auto r                = RunDirect(c);
-    // qr_tdm, when built, takes the M64 Q scale blocks that qr_tdm_fp8_sched leaves.
+    // qr_tdm_pingpong takes any Q scale block (the M64 ones qr_tdm_fp8_sched leaves too).
     if(c.bss_q > 0 && c.bss_kv > 0 && r.rc >= 0)
-        EXPECT_EQ(DecodeKernelOf(r.kernel), "other") << r.kernel;
+        EXPECT_NE(DecodeKernelOf(r.kernel), "other") << r.kernel;
     else
         EXPECT_LT(r.rc, 0) << r.kernel;
 }
@@ -2493,8 +2485,7 @@ TEST_P(QuantScaleMergeStride, DataTypeConfig)
     c.qscale                                          = quant_scale_enum::pertensor;
     const auto merged                                 = RunDirect(c);
     ASSERT_GE(merged.rc, 0) << merged.kernel;
-    EXPECT_EQ(DecodeKernelOf(merged.kernel),
-              ExpectedDecodeKernel(c.nhead, c.nhead_k, c.seqlen_q, true));
+    EXPECT_NE(DecodeKernelOf(merged.kernel), "other") << merged.kernel;
     for(int pad : {0, 1})
     {
         DirectCase u     = c;
@@ -2502,8 +2493,10 @@ TEST_P(QuantScaleMergeStride, DataTypeConfig)
         u.lse_head_pad   = pad;
         const auto plain = RunDirect(u);
         ASSERT_GE(plain.rc, 0) << plain.kernel;
-        EXPECT_EQ(DecodeKernelOf(plain.kernel), pad ? DecodeKernelOf(merged.kernel) : "sched")
-            << plain.kernel;
+        if(pad)
+            EXPECT_EQ(DecodeKernelOf(plain.kernel), DecodeKernelOf(merged.kernel)) << plain.kernel;
+        else
+            EXPECT_EQ(DecodeKernelOf(plain.kernel), "sched") << plain.kernel;
         EXPECT_TRUE(SameBits(plain.o, merged.o)) << plain.kernel;
     }
 }
@@ -2643,7 +2636,7 @@ TEST(TestCkTileFmhaFwd, QuantScaleMxDispatch)
         GTEST_SKIP() << "gfx125x MX only";
     std::string kernel;
     EXPECT_GE(RunMxProbe(false, 0, true, kernel), 0) << kernel;
-    EXPECT_EQ(DecodeKernelOf(kernel), "packgqa_32row") << kernel;
+    EXPECT_EQ(DecodeKernelOf(kernel), "packgqa") << kernel;
     EXPECT_GE(RunMxProbe(false, 4, true, kernel), 0) << kernel;
     EXPECT_EQ(DecodeKernelOf(kernel), "sched") << kernel;
     EXPECT_GE(RunMxProbe(true, 0, true, kernel), 0) << kernel;
