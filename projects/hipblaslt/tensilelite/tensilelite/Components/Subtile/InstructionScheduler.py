@@ -760,9 +760,12 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     # of the registers it takes its bytes from ("perm" reads the next
     # register as read), whether or not an MFMA of this cell names them.
     # A fix-up is an op of its consumer MFMA (LogicalScheduler._attach_scale_fix_ops),
-    # so it is only ever part of the chain ahead of the MFMAs.
+    # so it is only ever part of the chain ahead of the MFMAs.  Anything else
+    # is a defect of the writer, not a kernel to drop: OddScaleSchemeError
+    # stops the build (a RuntimeError would become error code -2).
     if any(emittedModules[mid].opType == "scale_fix" for order in pathOrders for mid in order):
-        raise RuntimeError("a scale fix-up outside the pre-MFMA chain of its cell")
+        from .SubtileScaleEmit import OddScaleSchemeError    # (imported here, as LogicalScheduler.checkScaleFixOrder does)
+        raise OddScaleSchemeError("a scale fix-up outside the pre-MFMA chain of its cell")
     for order in preMfmaOrders:
         for mid in order:
             if emittedModules[mid].opType == "scale_fix":

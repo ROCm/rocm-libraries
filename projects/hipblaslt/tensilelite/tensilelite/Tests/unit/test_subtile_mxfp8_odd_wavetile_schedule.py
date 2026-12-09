@@ -273,10 +273,14 @@ def test_half_disjoint_cell_without_a_fix_keeps_only_what_its_mfmas_read():
 
 def test_half_disjoint_cell_refuses_a_scale_fix_outside_the_pre_mfma_chain():
     """A fix-up is an op of its consumer MFMA; one on another path would be
-    spread into the MFMA gaps."""
+    spread into the MFMA gaps.  A broken invariant of the writer: the error
+    that stops a build, not the RuntimeError the kernel writer turns into an
+    error code."""
     from tensilelite.Components.Subtile.InstructionScheduler import _splitHalfDisjointCell
+    from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
     emitted, _insts, mfma = _cell(withFix=True)
-    with pytest.raises(RuntimeError, match="a scale fix-up outside the pre-MFMA chain"):
+    assert not issubclass(OddScaleSchemeError, RuntimeError)
+    with pytest.raises(OddScaleSchemeError, match="a scale fix-up outside the pre-MFMA chain"):
         _splitHalfDisjointCell(emitted, [list(range(len(emitted)))], [], [mfma])
 
 

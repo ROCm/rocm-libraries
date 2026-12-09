@@ -15,7 +15,6 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Component import Component
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
