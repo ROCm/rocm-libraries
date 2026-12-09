@@ -113,8 +113,8 @@ struct device_segmented_topk_air_impl : BaseType
     static constexpr bool output_value
         = !std::is_same_v<value_in_t, empty_type> || !std::is_same_v<value_out_t, empty_type>;
 
-    static constexpr auto thread_counter_limit         = ThreadCounterLimit;
-    static constexpr auto candidate_buffer_coefficient = CandidateBufferCoefficient;
+    static constexpr decltype(items_per_thread) thread_counter_limit = ThreadCounterLimit;
+    static constexpr SizeIn candidate_buffer_coefficient             = CandidateBufferCoefficient;
 
     using key_codec = decltype(::rocprim::traits::get<key_in_t>().template radix_key_codec<true>());
     using digit_t
@@ -135,8 +135,44 @@ struct device_segmented_topk_air_impl : BaseType
     // Scan over histogram, so use SizeOut
     using block_scan_t = block_scan<SizeOut, block_size>;
 
-    struct storage_type
+    struct global_storage_type
     {};
+
+    struct non_adaptive_storage_type
+    {
+        typename block_scan_t::storage_type scan;
+
+        SizeOut output_pos; // Initialize at Iteration 0 -> init value 0
+        SizeOut last_output_pos; // Initialize at Iteration 0 -> init value 0
+        typename BaseType::digits_array chosen_bins; // Auto initialized
+        unsigned int                    stopped_at; // Initialize at Iteration 0 -> init value 0
+
+        histogram_t<num_buckets>
+                block_local_histogram; // Initialize in each Iteration -> init value 0
+        SizeIn  N;
+        SizeOut K;
+    };
+
+    struct adaptive_storage_type
+    {
+        typename block_scan_t::storage_type scan;
+
+        SizeOut output_pos; // Initialize at Iteration 0 -> init value 0
+        SizeOut last_output_pos; // Initialize at Iteration 0 -> init value 0
+        typename BaseType::digits_array chosen_bins; // Initialize at Iteration 0 -> init value 0
+        unsigned int                    stopped_at; // Initialize at Iteration 0 -> init value 0
+
+        histogram_t<num_buckets>
+                block_local_histogram; // Initialize in each Iteration -> init value 0
+        SizeIn  N; // Does not need initializing
+        SizeOut K; // Does not need initializing
+
+        SizeIn adaptive_buf_outpos; // Initialize in each Iteration -> init value 0
+        SizeIn adaptive_buf_size; // Does not need initializing
+    };
+
+    using storage_type
+        = std::conditional_t<Adaptive, adaptive_storage_type, non_adaptive_storage_type>;
 
     // Initialize histogram bin counts to zeros
     template<unsigned int HistogramSize, unsigned int ActualSize>
@@ -160,10 +196,10 @@ struct device_segmented_topk_air_impl : BaseType
         }
     }
 
-    template<unsigned int Iteration, class SharedStorageType, class F>
+    template<unsigned int Iteration, class F>
     ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void
     thread_histogram_and_filter_prev(
-        SharedStorageType& storage,
+        storage_type& storage,
         KeysInputIterator keys_input,
         KeysOutputIterator keys_output,
         ValuesInputIterator values_input,
@@ -174,7 +210,6 @@ struct device_segmented_topk_air_impl : BaseType
         F record_to_histogram_fn
     )
     {
-        // TODO: the adaptive optimization needs to be added later
         const bool load_adaptive = false;
         [[maybe_unused]]
         const bool store_adaptive
@@ -237,10 +272,10 @@ struct device_segmented_topk_air_impl : BaseType
         }
     }
 
-    template<unsigned int Iteration, class SharedStorageType>
+    template<unsigned int Iteration>
     ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void
     launch_thread_histogram_and_filter_prev(
-        SharedStorageType& storage,
+        storage_type& storage,
         KeysInputIterator keys_input,
         KeysOutputIterator keys_output,
         ValuesInputIterator values_input,
@@ -327,10 +362,10 @@ struct device_segmented_topk_air_impl : BaseType
     }
 
     // HistogramSize is the number of valid bins in this iteration while ActualSize is the allocated size of `block_local_histogram`, deduced from the argument.
-template<unsigned int Iteration, unsigned int HistogramSize, unsigned int ActualSize, class SharedStorageType>
+template<unsigned int Iteration, unsigned int HistogramSize, unsigned int ActualSize>
     ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE static void
 choose_pivot_bin(
-    SharedStorageType& storage,
+    storage_type& storage,
     histogram_t<bins_per_thread> const& thread_bins,
     histogram_t<ActualSize> const& block_local_histogram,
     SizeIn N,
@@ -414,11 +449,10 @@ choose_pivot_bin(
         }
     }
 
-    template<class SharedStorageType>
     ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE
     static void
     last_filter(
-        SharedStorageType&   storage,
+        storage_type&   storage,
         KeysInputIterator    keys_input,
         KeysOutputIterator   keys_output,
         ValuesInputIterator  values_input,
@@ -547,9 +581,7 @@ choose_pivot_bin(
     ROCPRIM_KERNEL ROCPRIM_FORCE_INLINE
     ROCPRIM_LAUNCH_BOUNDS(ROCPRIM_DEFAULT_MAX_BLOCK_SIZE)
     static void
-    large_segments_kernel(
-        [[maybe_unused]] storage_type* p_global_storage,
-        KeysInputIterator    keys_input,
+    large_segments_kernel(KeysInputIterator    keys_input,
         KeysOutputIterator   keys_output,
         ValuesInputIterator  values_input,
         ValuesOutputIterator values_output,
@@ -577,20 +609,8 @@ choose_pivot_bin(
         }
         const auto num_segment_items = end_offset - begin_offset;
 
-        ROCPRIM_SHARED_MEMORY struct
-        {
-            typename block_scan_t::storage_type scan;
-
-            SizeOut output_pos; // Initialize at Iteration 0 -> init value 0
-            SizeOut last_output_pos; // Initialize at Iteration 0 -> init value 0
-            typename BaseType::digits_array chosen_bins; // Auto initialized
-            unsigned int                    stopped_at; // Initialize at Iteration 0 -> init value 0
-
-            histogram_t<num_buckets>
-                    block_local_histogram; // Initialize in each Iteration -> init value 0
-            SizeIn  N;
-            SizeOut K;
-        } storage;
+        ROCPRIM_SHARED_MEMORY
+        storage_type storage;
 
         ::rocprim::detail::constexpr_for_lt<0, num_iterations, 1>(
             [&]([[maybe_unused]]
@@ -709,7 +729,7 @@ choose_pivot_bin(
                                     const hipStream_t    stream,
                                     const bool           debug_synchronous) const
     {
-        storage_type* p_global_storage;
+        global_storage_type* p_global_storage;
         ROCPRIM_RETURN_ON_ERROR(detail::temp_storage::partition(
             temporary_storage,
             storage_size,
@@ -731,8 +751,7 @@ choose_pivot_bin(
         {
             start = std::chrono::steady_clock::now();
         }
-        large_segments_kernel<<<dim3(segments), dim3(block_size), 0, stream>>>(p_global_storage,
-                                                                               keys_input,
+        large_segments_kernel<<<dim3(segments), dim3(block_size), 0, stream>>>(keys_input,
                                                                                keys_output,
                                                                                values_input,
                                                                                values_output,
@@ -916,7 +935,7 @@ public:
 
 template<typename Config = rocprim::default_config,
          bool         SelectMin = true,
-         bool         Adaptive = false,
+         bool         Adaptive = true,
          typename KeysInputIterator,
          typename KeysOutputIterator,
          typename ValuesInputIterator,
