@@ -37,7 +37,7 @@
  *        (descriptors/rocKE/gfx1151_conv_fwd_bias_act_fma_igemm/): matching, scoring,
  *        dispatch, and the function that registers them.
  *
- * The engine serves, on the gfx11 and gfx12 targets, a conv-forward node whose virtual
+ * The engine serves, on gfx1151, a conv-forward node whose virtual
  * output feeds a pointwise ADD with a per-output-channel bias, whose virtual output feeds a
  * forward activation; or, without the bias, a conv-forward node whose virtual output feeds the
  * activation directly. It runs the FMA implicit-GEMM kernel of

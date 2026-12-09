@@ -1,6 +1,6 @@
 # Source of truth for the shipped hipkernel:Gfx1151ConvFwdBiasActFmaIgemm catalog: a
 # forward convolution followed by an optional per-output-channel bias ADD and a forward
-# activation, for the gfx11 and gfx12 targets. It is the rocKE FMA implicit-GEMM kernel
+# activation, for gfx1151. It is the rocKE FMA implicit-GEMM kernel
 # of hipkernel:Gfx1151ConvFwdFmaIgemm (kernels/common/conv_fwd_fma_igemm.py, see
 # configs/gfx1151_conv_fwd_fma_igemm.yaml) built with its bias and activation epilogues
 # (has_bias, has_act). The activation, its parameters and whether the graph has a bias
@@ -52,7 +52,7 @@ workspace_policy: none
 
 packs:
 - name: gfx1151_conv_fwd_bias_act_fma_igemm
-  arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201]
+  arch: [gfx1151]
   kernel_defaults:
     kind: rocke
     source: kernels/common/conv_fwd_fma_igemm.py

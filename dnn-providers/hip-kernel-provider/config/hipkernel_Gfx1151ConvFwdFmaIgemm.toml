@@ -4,15 +4,15 @@
 [meta]
 version = 1
 
-# The engine serves forward cross-correlation on the gfx11 and gfx12 targets: 2D and 3D
+# The engine serves forward cross-correlation on gfx1151: 2D and 3D
 # (1D as NCHW with H = 1), packed NC(D)HW or N(D)HWC, fp32 / fp16 / bf16, any stride,
 # dilation and padding, and groups with at least 16 output channels each, with fp32
 # compute. It declines depthwise and narrower groups and other compute types, and the
 # harness skips a declined case.
 #
-# No [[test_skips]] entry: the engine's pack ships only for the gfx11 and gfx12 targets, so
+# No [[test_skips]] entry: the engine's pack ships only for gfx1151, so
 # another device declines through the ordinary path. An entry cannot express "skip everywhere
-# except these targets" -- the schema has no negation, and an empty `archs` list means EVERY arch
+# except this target" -- the schema has no negation, and an empty `archs` list means EVERY arch
 # (TestSettings.hpp: `entry.archs.empty() || ...`).
 
 # -- Tolerance Overrides --

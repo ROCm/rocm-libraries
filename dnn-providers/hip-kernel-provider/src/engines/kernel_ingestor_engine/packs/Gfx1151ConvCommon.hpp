@@ -17,7 +17,7 @@
 
 /**
  * @file Gfx1151ConvCommon.hpp
- * @brief What the gfx11 and gfx12 forward convolution packs (descriptors/rocKE/gfx1151_conv_*)
+ * @brief What the gfx1151 forward convolution packs (descriptors/rocKE/gfx1151_conv_*)
  *        share: operand validation, layout detection, the convolution geometry, and the
  *        features a ranker reads. Node-type specific matching and the dispatch stay in each
  *        pack.

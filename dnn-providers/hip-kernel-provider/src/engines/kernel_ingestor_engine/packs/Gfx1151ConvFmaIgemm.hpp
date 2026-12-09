@@ -21,7 +21,7 @@
 /**
  * @file Gfx1151ConvFmaIgemm.hpp
  * @brief The FMA implicit-GEMM kernel (rocKE builder `build_conv_fwd_fma_igemm`,
- *        kernels/common/conv_fwd_fma_igemm.py) as the gfx11 and gfx12 forward convolution
+ *        kernels/common/conv_fwd_fma_igemm.py) as the gfx1151 forward convolution
  *        engines use it: which problems it serves, which variant a problem takes, how it is
  *        launched, and the problem half of a saved launch. `gfx1151_conv_fwd_fma_igemm` runs
  *        it as is, `gfx1151_conv_fwd_bias_fma_igemm` with its bias epilogue (`has_bias`),

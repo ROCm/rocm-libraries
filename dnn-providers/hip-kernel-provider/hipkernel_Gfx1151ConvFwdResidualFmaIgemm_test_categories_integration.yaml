@@ -16,7 +16,7 @@ _common_excludes: &common_excludes
 
 test_categories:
   quick:
-    description: "Quick gfx11/gfx12 FMA implicit-GEMM conv + residual coverage"
+    description: "Quick gfx1151 FMA implicit-GEMM conv + residual coverage"
     test_patterns:
       - "quick_ConvolutionFwdPointwise_Variant4*"
       - "quick_ConvolutionFwdPointwise_Variant5*"
@@ -28,7 +28,7 @@ test_categories:
       - "smoke"
 
   standard:
-    description: "Standard gfx11/gfx12 FMA implicit-GEMM conv + residual coverage"
+    description: "Standard gfx1151 FMA implicit-GEMM conv + residual coverage"
     test_patterns:
       - "quick_ConvolutionFwdPointwise_Variant4*"
       - "quick_ConvolutionFwdPointwise_Variant5*"
@@ -43,7 +43,7 @@ test_categories:
       - "precheckin"
 
   comprehensive:
-    description: "Comprehensive gfx11/gfx12 FMA implicit-GEMM conv + residual coverage"
+    description: "Comprehensive gfx1151 FMA implicit-GEMM conv + residual coverage"
     test_patterns:
       - "quick_ConvolutionFwdPointwise_Variant4*"
       - "quick_ConvolutionFwdPointwise_Variant5*"
@@ -58,7 +58,7 @@ test_categories:
       - "extended"
 
   full:
-    description: "Full gfx11/gfx12 FMA implicit-GEMM conv + residual coverage"
+    description: "Full gfx1151 FMA implicit-GEMM conv + residual coverage"
     test_patterns:
       - "*ConvolutionFwdPointwise_Variant4*"
       - "*ConvolutionFwdPointwise_Variant5*"
@@ -69,7 +69,7 @@ test_categories:
       - "all"
 
   ffm-quick:
-    description: "Fast-feedback quick tier: gfx11/gfx12 FMA implicit-GEMM conv + residual quick bundles"
+    description: "Fast-feedback quick tier: gfx1151 FMA implicit-GEMM conv + residual quick bundles"
     test_patterns:
       - "quick_ConvolutionFwdPointwise_Variant4*"
       - "quick_ConvolutionFwdPointwise_Variant5*"

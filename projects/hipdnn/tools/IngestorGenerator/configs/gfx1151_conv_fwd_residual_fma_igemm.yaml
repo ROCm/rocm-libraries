@@ -1,7 +1,7 @@
 # Source of truth for the shipped hipkernel:Gfx1151ConvFwdResidualFmaIgemm catalog: a
 # forward convolution followed by an optional per-output-channel bias ADD, a residual
 # ADD (a tensor of the output's shape) and an optional forward activation before or
-# after it, for the gfx11 and gfx12 targets. It is the rocKE FMA implicit-GEMM kernel
+# after it, for gfx1151. It is the rocKE FMA implicit-GEMM kernel
 # of hipkernel:Gfx1151ConvFwdFmaIgemm (kernels/common/conv_fwd_fma_igemm.py, see
 # configs/gfx1151_conv_fwd_fma_igemm.yaml) built with its bias, activation and residual
 # epilogues (has_bias, has_act, has_residual). The activation and where the residual
@@ -53,7 +53,7 @@ workspace_policy: none
 
 packs:
 - name: gfx1151_conv_fwd_residual_fma_igemm
-  arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201]
+  arch: [gfx1151]
   kernel_defaults:
     kind: rocke
     source: kernels/common/conv_fwd_fma_igemm.py

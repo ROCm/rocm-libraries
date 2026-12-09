@@ -817,42 +817,37 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         message(STATUS "Created the FlyDSL external integration targets (one per engine and architecture)")
     endif()
 
-    # hipkernel:Gfx1151ConvFwdFmaIgemm against the shared ConvolutionFwd sweeps, one entry per
-    # gfx11 or gfx12 arch the product pack ships it for: the shape of the gfx950 attention
-    # entries above -- routed into the arch's shard, GTEST_FILTER and ENVIRONMENT kept out of
-    # the categorization-only argument list.
-    foreach(_arch IN ITEMS gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153
-                           gfx1200 gfx1201)
-        set(_hkp_gfx1151_conv_fwd_fma_igemm FALSE)
-        if(HIPDNN_ENABLE_KERNEL_INGESTOR)
-            hkp_product_ships_engine_for_arch(_hkp_gfx1151_conv_fwd_fma_igemm
-                                              "hipkernel:Gfx1151ConvFwdFmaIgemm" ${_arch})
-        endif()
-        if(NOT _hkp_gfx1151_conv_fwd_fma_igemm OR NOT TARGET hipdnn_integration_tests)
-            continue()
-        endif()
-        set(_target ${PROJECT_NAME}-${_arch}-conv-fwd-fma-igemm-external-integration-check)
-        _hkp_census_external_test_file(_shard_ctest ${_arch})
+    # hipkernel:Gfx1151ConvFwdFmaIgemm against the shared ConvolutionFwd sweeps, on gfx1151: the
+    # shape of the gfx950 attention entries above -- routed into the arch's shard,
+    # GTEST_FILTER and ENVIRONMENT kept out of the categorization-only argument list.
+    set(_hkp_gfx1151_conv_fwd_fma_igemm FALSE)
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+        hkp_product_ships_engine_for_arch(_hkp_gfx1151_conv_fwd_fma_igemm
+                                          "hipkernel:Gfx1151ConvFwdFmaIgemm" gfx1151)
+    endif()
+    if(_hkp_gfx1151_conv_fwd_fma_igemm AND TARGET hipdnn_integration_tests)
+        set(_target ${PROJECT_NAME}-gfx1151-conv-fwd-fma-igemm-external-integration-check)
+        _hkp_census_external_test_file(_shard_ctest gfx1151)
         set(_category_args "")
         if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED
            AND DEFINED HIPKERNELPROVIDER_GFX1151_CONV_FWD_FMA_IGEMM_INTEGRATION_CATEGORIES_YAML)
             list(APPEND _category_args
                 TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_GFX1151_CONV_FWD_FMA_IGEMM_INTEGRATION_CATEGORIES_YAML}"
                 INSTALL_TEST_FILE "${_shard_ctest}"
-                TEST_NAME_PREFIX ${PROJECT_NAME}-${_arch}-conv-fwd-fma-igemm-external-integration
+                TEST_NAME_PREFIX ${PROJECT_NAME}-gfx1151-conv-fwd-fma-igemm-external-integration
             )
         endif()
         # The TOML goes to the reservation as well as TEST_CONFIG; hkp_reserve_census_shard()
         # says why.
         set(_config "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_Gfx1151ConvFwdFmaIgemm.toml")
-        hkp_reserve_census_shard(_shard_dest ${_arch} FILES "${_config}")
+        hkp_reserve_census_shard(_shard_dest gfx1151 FILES "${_config}")
         add_external_integration_test_target(
             TARGET_NAME    ${_target}
             PLUGIN_TARGET  hip_kernel_provider
             ENGINE_NAME    "hipkernel:Gfx1151ConvFwdFmaIgemm"
             INSTALL_SUBDIR hip_kernel_provider
             INSTALL_DESTINATION "${_shard_dest}"
-            INSTALL_STAGING_KEY hkp_census_${_arch}
+            INSTALL_STAGING_KEY hkp_census_gfx1151
             TEST_CONFIG    ${_config}
             GTEST_FILTER   "quick_ConvolutionFwd_Default.*:standard_ConvolutionFwd_Default.*:comprehensive_ConvolutionFwd_Default.*:full_ConvolutionFwd_Default.*"
             ENVIRONMENT    ${TEST_ENVIRONMENT}
@@ -860,44 +855,39 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             ${_category_args}
         )
         message(STATUS "Created ${_target} target")
-    endforeach()
+    endif()
 
     # hipkernel:Gfx1151ConvFwdBiasActFmaIgemm against the shared conv -> (bias ->) activation
-    # sweeps (ConvolutionFwdPointwise/Default and /Variant2), one entry per gfx11 or gfx12 arch
-    # the product pack ships it for, in the shape of the hipkernel:Gfx1151ConvFwdFmaIgemm entry
-    # above.
-    foreach(_arch IN ITEMS gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153
-                           gfx1200 gfx1201)
-        set(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm FALSE)
-        if(HIPDNN_ENABLE_KERNEL_INGESTOR)
-            hkp_product_ships_engine_for_arch(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm
-                                              "hipkernel:Gfx1151ConvFwdBiasActFmaIgemm" ${_arch})
-        endif()
-        if(NOT _hkp_gfx1151_conv_fwd_bias_act_fma_igemm OR NOT TARGET hipdnn_integration_tests)
-            continue()
-        endif()
-        set(_target ${PROJECT_NAME}-${_arch}-conv-fwd-bias-act-fma-igemm-external-integration-check)
-        _hkp_census_external_test_file(_shard_ctest ${_arch})
+    # sweeps (ConvolutionFwdPointwise/Default and /Variant2), on gfx1151, in the shape of the
+    # hipkernel:Gfx1151ConvFwdFmaIgemm entry above.
+    set(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm FALSE)
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+        hkp_product_ships_engine_for_arch(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm
+                                          "hipkernel:Gfx1151ConvFwdBiasActFmaIgemm" gfx1151)
+    endif()
+    if(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm AND TARGET hipdnn_integration_tests)
+        set(_target ${PROJECT_NAME}-gfx1151-conv-fwd-bias-act-fma-igemm-external-integration-check)
+        _hkp_census_external_test_file(_shard_ctest gfx1151)
         set(_category_args "")
         if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED
            AND DEFINED HIPKERNELPROVIDER_GFX1151_CONV_FWD_BIAS_ACT_FMA_IGEMM_INTEGRATION_CATEGORIES_YAML)
             list(APPEND _category_args
                 TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_GFX1151_CONV_FWD_BIAS_ACT_FMA_IGEMM_INTEGRATION_CATEGORIES_YAML}"
                 INSTALL_TEST_FILE "${_shard_ctest}"
-                TEST_NAME_PREFIX ${PROJECT_NAME}-${_arch}-conv-fwd-bias-act-fma-igemm-external-integration
+                TEST_NAME_PREFIX ${PROJECT_NAME}-gfx1151-conv-fwd-bias-act-fma-igemm-external-integration
             )
         endif()
         # The TOML goes to the reservation as well as TEST_CONFIG; hkp_reserve_census_shard()
         # says why.
         set(_config "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_Gfx1151ConvFwdBiasActFmaIgemm.toml")
-        hkp_reserve_census_shard(_shard_dest ${_arch} FILES "${_config}")
+        hkp_reserve_census_shard(_shard_dest gfx1151 FILES "${_config}")
         add_external_integration_test_target(
             TARGET_NAME    ${_target}
             PLUGIN_TARGET  hip_kernel_provider
             ENGINE_NAME    "hipkernel:Gfx1151ConvFwdBiasActFmaIgemm"
             INSTALL_SUBDIR hip_kernel_provider
             INSTALL_DESTINATION "${_shard_dest}"
-            INSTALL_STAGING_KEY hkp_census_${_arch}
+            INSTALL_STAGING_KEY hkp_census_gfx1151
             TEST_CONFIG    ${_config}
             GTEST_FILTER   "quick_ConvolutionFwdPointwise_Default.*:standard_ConvolutionFwdPointwise_Default.*:comprehensive_ConvolutionFwdPointwise_Default.*:full_ConvolutionFwdPointwise_Default.*:quick_ConvolutionFwdPointwise_Variant2.*:standard_ConvolutionFwdPointwise_Variant2.*:comprehensive_ConvolutionFwdPointwise_Variant2.*:full_ConvolutionFwdPointwise_Variant2.*"
             ENVIRONMENT    ${TEST_ENVIRONMENT}
@@ -905,44 +895,39 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             ${_category_args}
         )
         message(STATUS "Created ${_target} target")
-    endforeach()
+    endif()
 
     # hipkernel:Gfx1151ConvFwdResidualFmaIgemm against the shared conv -> residual sweeps
-    # (ConvolutionFwdPointwise/Variant4, /Variant5 and /Variant6, quick and standard tiers), one
-    # entry per gfx11 or gfx12 arch the product pack ships it for, in the shape of the
-    # hipkernel:Gfx1151ConvFwdFmaIgemm entry above.
-    foreach(_arch IN ITEMS gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153
-                           gfx1200 gfx1201)
-        set(_hkp_gfx1151_conv_fwd_residual_fma_igemm FALSE)
-        if(HIPDNN_ENABLE_KERNEL_INGESTOR)
-            hkp_product_ships_engine_for_arch(_hkp_gfx1151_conv_fwd_residual_fma_igemm
-                                              "hipkernel:Gfx1151ConvFwdResidualFmaIgemm" ${_arch})
-        endif()
-        if(NOT _hkp_gfx1151_conv_fwd_residual_fma_igemm OR NOT TARGET hipdnn_integration_tests)
-            continue()
-        endif()
-        set(_target ${PROJECT_NAME}-${_arch}-conv-fwd-residual-fma-igemm-external-integration-check)
-        _hkp_census_external_test_file(_shard_ctest ${_arch})
+    # (ConvolutionFwdPointwise/Variant4, /Variant5 and /Variant6, quick and standard tiers), on
+    # gfx1151, in the shape of the hipkernel:Gfx1151ConvFwdFmaIgemm entry above.
+    set(_hkp_gfx1151_conv_fwd_residual_fma_igemm FALSE)
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+        hkp_product_ships_engine_for_arch(_hkp_gfx1151_conv_fwd_residual_fma_igemm
+                                          "hipkernel:Gfx1151ConvFwdResidualFmaIgemm" gfx1151)
+    endif()
+    if(_hkp_gfx1151_conv_fwd_residual_fma_igemm AND TARGET hipdnn_integration_tests)
+        set(_target ${PROJECT_NAME}-gfx1151-conv-fwd-residual-fma-igemm-external-integration-check)
+        _hkp_census_external_test_file(_shard_ctest gfx1151)
         set(_category_args "")
         if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED
            AND DEFINED HIPKERNELPROVIDER_GFX1151_CONV_FWD_RESIDUAL_FMA_IGEMM_INTEGRATION_CATEGORIES_YAML)
             list(APPEND _category_args
                 TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_GFX1151_CONV_FWD_RESIDUAL_FMA_IGEMM_INTEGRATION_CATEGORIES_YAML}"
                 INSTALL_TEST_FILE "${_shard_ctest}"
-                TEST_NAME_PREFIX ${PROJECT_NAME}-${_arch}-conv-fwd-residual-fma-igemm-external-integration
+                TEST_NAME_PREFIX ${PROJECT_NAME}-gfx1151-conv-fwd-residual-fma-igemm-external-integration
             )
         endif()
         # The TOML goes to the reservation as well as TEST_CONFIG; hkp_reserve_census_shard()
         # says why.
         set(_config "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_Gfx1151ConvFwdResidualFmaIgemm.toml")
-        hkp_reserve_census_shard(_shard_dest ${_arch} FILES "${_config}")
+        hkp_reserve_census_shard(_shard_dest gfx1151 FILES "${_config}")
         add_external_integration_test_target(
             TARGET_NAME    ${_target}
             PLUGIN_TARGET  hip_kernel_provider
             ENGINE_NAME    "hipkernel:Gfx1151ConvFwdResidualFmaIgemm"
             INSTALL_SUBDIR hip_kernel_provider
             INSTALL_DESTINATION "${_shard_dest}"
-            INSTALL_STAGING_KEY hkp_census_${_arch}
+            INSTALL_STAGING_KEY hkp_census_gfx1151
             TEST_CONFIG    ${_config}
             GTEST_FILTER   "quick_ConvolutionFwdPointwise_Variant4.*:quick_ConvolutionFwdPointwise_Variant5.*:quick_ConvolutionFwdPointwise_Variant6.*:standard_ConvolutionFwdPointwise_Variant4.*:standard_ConvolutionFwdPointwise_Variant5.*:standard_ConvolutionFwdPointwise_Variant6.*"
             ENVIRONMENT    ${TEST_ENVIRONMENT}
@@ -950,7 +935,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             ${_category_args}
         )
         message(STATUS "Created ${_target} target")
-    endforeach()
+    endif()
 
     # The FlyDSL SDPA backward engines, hipkernel:flydsl_sdpa_bwd_split and
     # hipkernel:flydsl_sdpa_bwd_merged. Split ships gfx950, gfx942 and gfx90a content plus gfx11-generic

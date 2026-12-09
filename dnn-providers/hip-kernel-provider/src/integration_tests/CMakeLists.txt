@@ -202,7 +202,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_compile_definitions(hip_kernel_provider_integration_tests
         PRIVATE HIPKERNELPROVIDER_FLYDSL_SDPA_ARCHS="${_flydsl_sdpa_archs}"
     )
-    # The gfx11 / gfx12 conv forward engine ships from
+    # The gfx1151 conv forward engine ships from
     # descriptors/rocKE/gfx1151_conv_fwd_fma_igemm/.
     hkp_product_offers_engine(_hkp_gfx1151_conv_fwd_fma_igemm_bundle
                               "hipkernel:Gfx1151ConvFwdFmaIgemm")
@@ -214,7 +214,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX1151_CONV_FWD_FMA_IGEMM=1
         )
     endif()
-    # The gfx11 / gfx12 conv + bias forward engine ships from
+    # The gfx1151 conv + bias forward engine ships from
     # descriptors/rocKE/gfx1151_conv_fwd_bias_fma_igemm/.
     hkp_product_offers_engine(_hkp_gfx1151_conv_fwd_bias_fma_igemm_bundle
                               "hipkernel:Gfx1151ConvFwdBiasFmaIgemm")
@@ -226,7 +226,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX1151_CONV_FWD_BIAS_FMA_IGEMM=1
         )
     endif()
-    # The gfx11 / gfx12 conv + bias + activation forward engine ships from
+    # The gfx1151 conv + bias + activation forward engine ships from
     # descriptors/rocKE/gfx1151_conv_fwd_bias_act_fma_igemm/.
     hkp_product_offers_engine(_hkp_gfx1151_conv_fwd_bias_act_fma_igemm_bundle
                               "hipkernel:Gfx1151ConvFwdBiasActFmaIgemm")
@@ -238,7 +238,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX1151_CONV_FWD_BIAS_ACT_FMA_IGEMM=1
         )
     endif()
-    # The gfx11 / gfx12 conv + residual forward engine ships from
+    # The gfx1151 conv + residual forward engine ships from
     # descriptors/rocKE/gfx1151_conv_fwd_residual_fma_igemm/.
     hkp_product_offers_engine(_hkp_gfx1151_conv_fwd_residual_fma_igemm_bundle
                               "hipkernel:Gfx1151ConvFwdResidualFmaIgemm")

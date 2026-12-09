@@ -37,7 +37,7 @@
  *        (descriptors/rocKE/gfx1151_conv_fwd_residual_fma_igemm/): matching, scoring,
  *        dispatch, and the function that registers them.
  *
- * The engine serves, on the gfx11 and gfx12 targets, the convolution graphs that end in a
+ * The engine serves, on gfx1151, the convolution graphs that end in a
  * residual ADD (a tensor of the output's dims, strides and dtype), the tail of a ResNet block:
  * conv -> [ADD(bias) ->] ADD(residual) [-> activation] and conv -> [ADD(bias) ->] activation ->
  * ADD(residual), every intermediate virtual. It runs the FMA implicit-GEMM kernel of

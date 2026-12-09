@@ -28,9 +28,10 @@ The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_u
 `gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`,
 `gfx950_conv_fwd_aot`, `gfx950_conv_dgrad_aot` and `gfx1250_conv_dgrad_aot` KDPs are stored in
 DVC (see [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare
-gfx950, gfx942 or gfx1250 only; the `gfx1151_wmma_attention`, `gfx1151_wmma_attention_decode`
-and `gfx1151_conv_fwd_*fma_igemm` KDPs are in
-git and declare the gfx11 and gfx12 RDNA targets. The two conv dgrad bundles also carry
+gfx950, gfx942 or gfx1250 only; the `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`
+KDPs are in git and declare the gfx11 and gfx12 RDNA targets, and the
+`gfx1151_conv_fwd_*fma_igemm` KDPs are in git and declare gfx1151 only.
+The two conv dgrad bundles also carry
 a small KDP in git, `<arch>_conv_dgrad_aot_table_upload.kdp.json`. It holds one `hip`
 kernel built from the bundle's own `ConvDgradTableUpload.cpp`, which
 writes an implicit-GEMM plan's record tables into the caller's workspace. The kernel and its

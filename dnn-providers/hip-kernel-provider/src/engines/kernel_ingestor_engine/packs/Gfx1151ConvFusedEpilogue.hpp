@@ -20,7 +20,7 @@
 
 /**
  * @file Gfx1151ConvFusedEpilogue.hpp
- * @brief The epilogue the fused gfx11 and gfx12 forward convolution engines apply to the
+ * @brief The epilogue the fused gfx1151 forward convolution engines apply to the
  *        convolution result before the one store: an optional per-output-channel bias ADD and a
  *        forward activation, the graph `conv_fprop -> [pointwise ADD(bias) ->] pointwise
  *        activation`, and a residual ADD before or after the activation. Matching those graphs,

@@ -16,7 +16,7 @@ _common_excludes: &common_excludes
 
 test_categories:
   quick:
-    description: "Quick gfx11/gfx12 FMA implicit-GEMM forward convolution coverage"
+    description: "Quick gfx1151 FMA implicit-GEMM forward convolution coverage"
     test_patterns:
       - "quick_ConvolutionFwd_Default*"
     exclude: *common_excludes
@@ -26,7 +26,7 @@ test_categories:
       - "smoke"
 
   standard:
-    description: "Standard gfx11/gfx12 FMA implicit-GEMM forward convolution coverage"
+    description: "Standard gfx1151 FMA implicit-GEMM forward convolution coverage"
     test_patterns:
       - "quick_ConvolutionFwd_Default*"
       - "standard_ConvolutionFwd_Default*"
@@ -37,7 +37,7 @@ test_categories:
       - "precheckin"
 
   comprehensive:
-    description: "Comprehensive gfx11/gfx12 FMA implicit-GEMM forward convolution coverage"
+    description: "Comprehensive gfx1151 FMA implicit-GEMM forward convolution coverage"
     test_patterns:
       - "quick_ConvolutionFwd_Default*"
       - "standard_ConvolutionFwd_Default*"
@@ -49,7 +49,7 @@ test_categories:
       - "extended"
 
   full:
-    description: "Full gfx11/gfx12 FMA implicit-GEMM forward convolution coverage"
+    description: "Full gfx1151 FMA implicit-GEMM forward convolution coverage"
     test_patterns:
       - "*ConvolutionFwd_Default*"
     exclude: *common_excludes
@@ -58,7 +58,7 @@ test_categories:
       - "all"
 
   ffm-quick:
-    description: "Fast-feedback quick tier: gfx11/gfx12 FMA implicit-GEMM forward convolution quick bundles"
+    description: "Fast-feedback quick tier: gfx1151 FMA implicit-GEMM forward convolution quick bundles"
     test_patterns:
       - "quick_ConvolutionFwd_Default*"
     exclude: *common_excludes

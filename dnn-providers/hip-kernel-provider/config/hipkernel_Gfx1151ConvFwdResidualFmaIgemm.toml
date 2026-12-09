@@ -5,13 +5,13 @@
 version = 1
 
 # The engine serves conv_fprop -> [ADD(bias) ->] ADD(residual) [-> activation] and
-# conv_fprop -> [ADD(bias) ->] activation -> ADD(residual) on the gfx11 and gfx12 targets:
+# conv_fprop -> [ADD(bias) ->] activation -> ADD(residual) on gfx1151:
 # the convolutions of hipkernel:Gfx1151ConvFwdFmaIgemm, a bias of one value per output
 # channel in the data dtype, a residual of the output's dims, strides and dtype, virtual
 # intermediates, and the activations of hipkernel:Gfx1151ConvFwdBiasActFmaIgemm in fp32
 # compute. It declines anything else, and the harness skips a declined case.
 #
-# No arch [[test_skips]] entry: the engine's pack ships only for the gfx11 and gfx12 targets, so
+# No arch [[test_skips]] entry: the engine's pack ships only for gfx1151, so
 # another device declines through the ordinary path (see hipkernel_Gfx1151ConvFwdFmaIgemm.toml).
 
 # -- Test Skips --
