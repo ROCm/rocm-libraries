@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Callable, List, Optional, Tuple
 
-__all__ = ["MmaAtom", "KPack", "AccToOperand"]
+__all__ = ["MmaAtom", "KPack", "AccToOperand", "QkProduct"]
 
 
 @dataclass
@@ -237,3 +237,51 @@ class AccToOperand:
             self.pack(b, [b.cast_f32_to(tiles[t][r], dtype) for t, r in regs], dtype)
             for regs in self.plan
         ]
+
+
+@dataclass(frozen=True)
+class QkProduct:
+    """`S^T = K Q^T` of one KV tile (F8): the accumulators hold the scores, row = key, column = query.
+
+    For each 32-key block `nsub` of `n_sub`: the K operand of each of `steps` K steps is read from the K
+    tile in LDS (`width` elements per lane; `step_elems` per step) and multiplied with the Q operand of the
+    step. `scale` (optional) multiplies each score as it leaves the accumulator (gfx942 scales here; gfx950
+    folds the scale into the exponential).
+    """
+
+    mma: MmaAtom
+    k_tile: Any  # LdsTile
+    n_sub: int
+    steps: int
+    step_elems: int
+    width: int
+
+    def scores(
+        self,
+        b: Any,
+        k_lds: Any,
+        slot: Any,
+        lane_m: Any,
+        d_base: Any,
+        q_packs: List[Any],
+        scale: Any = None,
+    ) -> List[List[Any]]:
+        c = b.const_i32
+        out = []
+        for nsub in range(self.n_sub):
+            acc = self.mma.zero(b)
+            krow = b.add(c(nsub * 32), lane_m)
+            for s in range(self.steps):
+                col = b.add(c(s * self.step_elems), d_base)
+                k_pack = self.k_tile.load(b, k_lds, slot, krow, col, self.width)
+                acc = self.mma(b, k_pack, q_packs[s], acc)
+            if scale is None:
+                out.append([b.vec_extract(acc, i) for i in range(self.mma.acc_elems())])
+            else:
+                out.append(
+                    [
+                        b.fmul(b.vec_extract(acc, i), scale)
+                        for i in range(self.mma.acc_elems())
+                    ]
+                )
+        return out

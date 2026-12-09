@@ -35,6 +35,7 @@ class InstrClass(IntEnum):
     VMEM_WRITE = 0x040
     DS_READ = 0x100
     DS_WRITE = 0x200
+    TRANS = 0x400  # transcendentals: v_exp_f32, v_rcp_f32, ...
 
 
 def derive_sched_group_counts(plan, *, tile_m: int, tile_n: int, n_waves: int, vw: int):

@@ -37,10 +37,11 @@ itself except fences and barriers, which go through `rocke.tiling.sync`.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .sync import barrier as sync_barrier
 from .sync import fence as sync_fence
+from .sync import priority as sync_priority
 
 __all__ = ["KLoop", "Placement", "SlabPipeline", "spread_slots"]
 
@@ -142,6 +143,21 @@ class KLoop:
     def carry(self, *values: Any) -> None:
         """End the trip: the values the next trip receives (the accumulators first)."""
         self.b.scf_yield(*values)
+
+    @staticmethod
+    def count(b: Any, extent: Any, tile: int) -> Any:
+        """The number of tiles of `tile` elements in `extent` (an IR value): `extent / tile`."""
+        return b.div(extent, b.const_i32(tile))
+
+    @staticmethod
+    def first(b: Any, tile_index: Any, tile: int) -> Any:
+        """The first element of tile `tile_index`: `tile_index * tile`."""
+        return b.mul(tile_index, b.const_i32(tile))
+
+    @staticmethod
+    def next_trip(b: Any, *values: Any) -> None:
+        """End the trip of a loop made by `tiles`: the values the next trip receives."""
+        b.scf_yield(*values)
 
     @staticmethod
     def tiles(
@@ -1060,31 +1076,66 @@ class _Null:
 class MmaStream:
     """MFMA steps with side work between them (F8): the softmax `exp2` runs in the shadow of the PV MFMA.
 
-    `run` emits, for each step in order, the MFMA (`steps[i]()`), then up to `per_step` side thunks. Side
-    thunks that remain after the last step run at the end. `per_step_for(steps, side)` is the count that
-    spreads the side work evenly over the steps (`ceil(side / steps)`).
+    `run` emits, for each step in order, the MFMA (`steps[i]()`), then up to `per_step` side thunks, then the
+    scheduling hints of the step. Side thunks that remain after the last step run at the end.
+    `per_step_for(steps, side)` is the count that spreads the side work evenly over the steps
+    (`ceil(side / steps)`).
+
+    Placement decisions (all default to none):
+
+    **groups** is the `sched_group_barrier` template of one step: `(InstrClass, count)` pairs in order. A
+    count of `None` is the number of side thunks the step emitted (at least 1): the population of the step
+    follows what the step emits.
+    **fence** puts a scheduling fence (`sched_barrier(0)`) before the stream. **priority** raises the wave
+    priority (`s_setprio`) before the stream; `finish` drops it to 0.
     """
 
     per_step: int
+    groups: Optional[Sequence[Tuple[Any, Optional[int]]]] = None
+    fence: bool = False
+    priority: int = 0
 
     @staticmethod
     def per_step_for(n_steps: int, n_side: int) -> int:
         return -(-n_side // n_steps)
 
     def run(
-        self, steps: Sequence[Callable[[], Any]], side: Sequence[Callable[[], Any]]
+        self,
+        b: Any,
+        steps: Sequence[Callable[[], Any]],
+        side: Sequence[Callable[[], Any]],
+        setup: Optional[Callable[[], Any]] = None,
     ) -> list:
+        """Emit the stream. `setup` runs after the fence and the priority, before the first step (values
+        the side work needs, computed inside the scheduling region)."""
+        if self.fence:
+            sync_fence(b)
+        if self.priority:
+            sync_priority(b, self.priority)
+        if setup is not None:
+            setup()
         results, it = [], iter(side)
         for step in steps:
             results.append(step())
+            emitted = 0
             for _ in range(self.per_step):
                 work = next(it, None)
                 if work is None:
                     break
                 work()
+                emitted += 1
+            for cls, count in self.groups or ():
+                b.sched_group_barrier(
+                    int(cls), max(1, emitted) if count is None else count, 0
+                )
         for work in it:
             work()
         return results
+
+    def finish(self, b: Any) -> None:
+        """End of the region: drop the priority."""
+        if self.priority:
+            sync_priority(b, 0)
 
 
 __all__ += ["LagRing", "MmaStream"]

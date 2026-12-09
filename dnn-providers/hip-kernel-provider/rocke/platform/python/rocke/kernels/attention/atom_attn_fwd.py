@@ -21,8 +21,10 @@ made it and is the B operand of `O^T = V^T P`.
 | K tile, V tile in LDS      | `LdsTile` (K: row pad 8; V: `RowXor(15, 2)`), `lds_tile_buffer`   |
 | K global to LDS            | `AsyncLdsRowCopy` (one row per DMA op)                            |
 | V global to LDS            | `RegTransposeTileCopy` (`perm_b32` 2 x 2 transpose)               |
-| Q to registers             | `G2R.emit_global`                                                 |
-| MFMA 32x32x8               | `MmaAtom`                                                         |
+| thread ids, tensor offsets | `WaveLanes`, `HeadMatrix`, `HeadTileMap.query_origin`             |
+| Q to registers             | `MmaOperandLoad` (`G2R.emit_global`)                              |
+| MFMA 32x32x8               | `MmaAtom`; `QkProduct` (the scores of a tile)                     |
+| V as the PV operand        | `MmaOperandVReader`                                               |
 | score layout               | `AccLayout.for_atom`                                              |
 | causal mask, loop end      | `CausalMask.apply`, `CausalMask.last_tile`                        |
 | row max, exp, row sum, rescale | `OnlineSoftmax` (`RowReduce`)                                 |
@@ -39,21 +41,26 @@ is 8 elements, the PV loop runs dim tile first, no scheduling hints, no causal d
 from __future__ import annotations
 
 from rocke.tiling.budget import checked_budget
-from rocke.tiling.copy import G2R, AsyncLdsRowCopy, RegTransposeTileCopy
+from rocke.tiling.copy import (
+    AsyncLdsRowCopy,
+    MmaOperandLoad,
+    MmaOperandVReader,
+    RegTransposeTileCopy,
+)
 from rocke.tiling.epilogue import AccLayout, GroupStore
-from rocke.tiling.grid import HeadTileMap
+from rocke.tiling.grid import HeadTileMap, WaveLanes
 from rocke.tiling.lds_tile import RowXor, lds_addresses, lds_tile_buffer, make_lds_tile
-from rocke.tiling.mma_atom import AccToOperand, MmaAtom
+from rocke.tiling.mma_atom import AccToOperand, MmaAtom, QkProduct
 from rocke.tiling.pipeline import KLoop
 from rocke.tiling.predicate import CausalMask
 from rocke.tiling.softmax import OnlineSoftmax
 from rocke.tiling.sync import Counter, SyncLedger
+from rocke.tiling.tensors import HeadMatrix
 
 D = 128  # head size
 BN = 64  # keys per KV tile
 BLOCK_M = 256  # queries per CTA
 WAVES = BLOCK_M // 32
-LOG2E = 1.4426950408889634
 K_ROW_PAD = 8  # elements; the K tile pitch is 136 (conflict-free ds_read_b64 rows)
 V_SWIZZLE = RowXor(15, 2)  # col ^ ((dim & 15) << 2) on the [dim, token] V tile
 MASK_FILL = -1e30  # gfx942 masks after the scale
@@ -91,21 +98,18 @@ def build_atom_attn_fwd(
 ):
     """Build the kernel. Returns `(kernel, grid)`. Parameters `q_ptr`, `k_ptr`, `v_ptr`, `o_ptr`
     (`[B, S, H, D]` f16), `scale` (f32), then the five shape parameters (i32), in the order of the
-    control. `grid` is the launch grid for `B, Sq, Hq, Hkv`; the block is `(512, 1, 1)`.
-    """
+    control. `grid` is the launch grid for `B, Sq, Hq, Hkv`; the block is `(512, 1, 1)`. The atoms refuse
+    a target that lacks an instruction the kernel needs."""
     from rocke.core.ir import F16, F32, I32, IRBuilder, PtrType
 
-    if arch != "gfx942":
-        raise NotImplementedError("atom_attn_fwd is the gfx942 slice")
     if Sq % BLOCK_M or Skv % BN:
         raise ValueError(f"Sq must be a multiple of {BLOCK_M} and Skv of {BN}")
     if Hkv <= 0 or Hq % Hkv:
         raise ValueError(f"{Hq} query heads are not a multiple of {Hkv}")
     dtype = F16
-    gqa = Hq // Hkv
     n_threads = WAVES * 64
 
-    # Atoms: two MFMA with the same 32 x 32 shape and K = 8.
+    # Atoms: one MFMA shape (32 x 32, K = 8) for both products.
     mma = MmaAtom(arch, F16, F16, F32, (32, 32, 8), (32, 32))
     acc = AccLayout.for_atom(mma)
     d_tiles, n_sub = D // 32, BN // 32
@@ -114,11 +118,16 @@ def build_atom_attn_fwd(
     p_feed = AccToOperand(acc, mma, tiles=n_sub)
     mask = CausalMask(acc, BN)
     head_map = _head_map(B, Sq, Hq, Hkv, causal)
+    lanes_of = WaveLanes(half_cols=4)
+    tensor = HeadMatrix(D, dtype)
 
     k_tile = make_lds_tile(BN, D, dtype, pad=K_ROW_PAD)
     v_tile = make_lds_tile(D, BN, dtype, row_xor=V_SWIZZLE)
     k_copy = AsyncLdsRowCopy(k_tile, WAVES, arch)
     v_copy = RegTransposeTileCopy(v_tile, n_threads, arch)
+    qk = QkProduct(mma, k_tile, n_sub, k_steps, step_elems=8, width=4)
+    q_load = MmaOperandLoad(k_steps, step_elems=8, lane_bytes=8, dtype=dtype)
+    v_reader = MmaOperandVReader(v_tile, step_elems=8, width=4)
     store = GroupStore(acc, dtype)
 
     b = IRBuilder(
@@ -150,74 +159,65 @@ def build_atom_attn_fwd(
         )
     )
     c = b.const_i32
-    gqa_p = b.div(hq_p, hkv_p)
-    stride_q = b.mul(hq_p, c(D))  # elements between two tokens of Q and O
-    stride_k = b.mul(hkv_p, c(D))
-    qk_scale = b.fmul(scale, b.const_f32(LOG2E))
+    gqa_p = head_map.ratio(b, hq_p, hkv_p)
+    stride_q = tensor.token_stride(b, hq_p)  # elements between two tokens of Q and O
+    stride_k = tensor.token_stride(b, hkv_p)
+    qk_scale = softmax.log2_scale(b, scale)
 
-    tid = b.thread_id_x()
-    wave = b.div(tid, c(64))
-    lane = b.mod(tid, c(64))
-    lane_m = b.mod(lane, c(32))
-    lane_h = b.div(lane, c(32))
-    d_base = b.mul(lane_h, c(4))  # K = 8: the lane half picks columns 0 or 4 of a step
+    lanes = lanes_of.emit(b, b.thread_id_x())
     neg_inf = b.const_f32(MASK_FILL)
 
     k_lds = lds_tile_buffer(b, k_tile, name="Klds")
     v_lds = lds_tile_buffer(b, v_tile, name="VldsT")
     zero_soff = c(0)
     (k_lds_addr,) = lds_addresses(b, k_lds)
-    kv_bytes = b.mul(b.mul(b.mul(batch_p, seqlen_kv_p), hkv_p), c(D * 2))
-    k_rsrc = b.buffer_rsrc(k, kv_bytes)
-    v_rsrc = b.buffer_rsrc(v, kv_bytes)
+    kv_bytes = tensor.nbytes(b, batch_p, seqlen_kv_p, heads=hkv_p)
+    k_rsrc = tensor.resource(b, k, kv_bytes)
+    v_rsrc = tensor.resource(b, v, kv_bytes)
 
-    n_blocks = b.div(b.add(seqlen_q_p, c(BLOCK_M - 1)), c(BLOCK_M))
-    qb, hq, bt = head_map.emit(b, dict(heads_kv=hkv_p, gqa=gqa_p, blocks=n_blocks))
+    runtime = dict(
+        heads_kv=hkv_p, gqa=gqa_p, blocks=head_map.block_count(b, seqlen_q_p, BLOCK_M)
+    )
+    qb, hq, bt = head_map.emit(b, runtime)
 
     # ---- one work item: the query block `qb` of head `hq` and batch `bt` ----
     hkv = head_map.kv_head(b, hq, gqa_p)
-    q_tok0 = b.add(b.mul(qb, c(BLOCK_M)), b.mul(wave, c(32)))
-    q_base = b.add(b.mul(b.mul(bt, seqlen_q_p), stride_q), b.mul(hq, c(D)))
-    k_base = b.add(b.mul(b.mul(bt, seqlen_kv_p), stride_k), b.mul(hkv, c(D)))
+    q_tok0 = head_map.query_origin(b, qb, lanes.wave, BLOCK_M, 32)
+    q_base = tensor.head_base(b, bt, seqlen_q_p, hq, stride_q)
+    k_base = tensor.head_base(b, bt, seqlen_kv_p, hkv, stride_k)
 
     # Q: the B operand of every QK step, kept in registers.
-    q_tok = b.add(q_tok0, lane_m)
-    q_packs = []
-    for ks in range(k_steps):
-        col = b.add(c(ks * 8), d_base)
-        addr = b.add(b.add(q_base, b.mul(q_tok, stride_q)), col)
-        q_packs.append(G2R(8).emit_global(b, q, addr, dtype, align=8))
+    q_row = tensor.row(b, q_base, lanes.token(b, q_tok0), stride_q)
+    q_packs = q_load.load(b, q, q_row, lanes.d_base)
 
-    parts = acc.lane_parts(b, lane)
-    n_tiles = b.div(seqlen_kv_p, c(BN))
+    parts = acc.lane_parts(b, lanes.lane)
+    n_tiles = KLoop.count(b, seqlen_kv_p, BN)
     n_up = mask.last_tile(b, qb, BLOCK_M, n_tiles) if causal else n_tiles
 
     ledger = SyncLedger(arch)
 
     def stage_tiles(tile):
         """K by LDS-DMA, V through registers; wait for both; publish the V tile; barrier."""
-        key0 = b.mul(tile, c(BN))
+        key0 = KLoop.first(b, tile, BN)
         ledger.issue(Counter.VM, k_copy.rows_per_wave)
         k_copy.emit(
-            b, k_rsrc, k_lds_addr, wave, lane, key0, k_base, stride_k, zero_soff
+            b,
+            k_rsrc,
+            k_lds_addr,
+            lanes.wave,
+            lanes.lane,
+            key0,
+            k_base,
+            stride_k,
+            zero_soff,
         )
         ledger.issue(Counter.VM, 2 * v_copy.items)
-        payload = v_copy.load(b, v_rsrc, tid, key0, k_base, stride_k, zero_soff)
+        payload = v_copy.load(
+            b, v_rsrc, b.thread_id_x(), key0, k_base, stride_k, zero_soff
+        )
         ledger.drain(b, Counter.VM)
         v_copy.store(b, v_lds, payload)
         ledger.barrier(b, "lds")
-
-    def scores():
-        """`S^T` of one KV tile, scaled into the log2 domain: `[tile][register]`."""
-        out = []
-        for nsub in range(n_sub):
-            a = mma.zero(b)
-            krow = b.add(c(nsub * 32), lane_m)
-            for ks in range(k_steps):
-                col = b.add(c(ks * 8), d_base)
-                a = mma(b, k_tile.load(b, k_lds, 0, krow, col, 4), q_packs[ks], a)
-            out.append([b.fmul(b.vec_extract(a, i), qk_scale) for i in range(acc.regs)])
-        return out
 
     def softmax_pv(s, tile, m_i, l_i, o_acc):
         if causal:
@@ -236,31 +236,28 @@ def build_atom_attn_fwd(
         o_acc = softmax.rescale(b, o_acc, alpha)
         for dt in range(d_tiles):
             for kk in range(kk_steps):
-                dim = b.add(c(dt * 32), lane_m)
-                col = b.add(c(kk * 8), d_base)
-                o_acc[dt] = mma(
-                    b, v_tile.load(b, v_lds, 0, dim, col, 4), p_packs[kk], o_acc[dt]
-                )
+                v_pack = v_reader.read(b, v_lds, 0, lanes.lane_m, lanes.d_base, dt, kk)
+                o_acc[dt] = mma(b, v_pack, p_packs[kk], o_acc[dt])
         return m_new, l_new, o_acc
 
     init = [("m", neg_inf), ("l", b.const_f32(0.0))] + [
-        (f"o{dt}", b.zero_vec_f32(acc.regs)) for dt in range(d_tiles)
+        (f"o{dt}", mma.zero(b)) for dt in range(d_tiles)
     ]
     loop = KLoop.tiles(b, 0, n_up, init, iv_name="kt")
     with loop as (tile, carry):
         with ledger.loop():
             stage_tiles(tile)
+            s = qk.scores(b, k_lds, 0, lanes.lane_m, lanes.d_base, q_packs, qk_scale)
             m_new, l_new, o_acc = softmax_pv(
-                scores(), tile, carry[0], carry[1], list(carry[2:])
+                s, tile, carry[0], carry[1], list(carry[2:])
             )
             ledger.barrier(b, "lds")
-        b.scf_yield(m_new, l_new, *o_acc)
+        KLoop.next_trip(b, m_new, l_new, *o_acc)
 
     l_i, o_acc = loop.results[1], list(loop.results[2:])
     rcp_l = softmax.finish(b, l_i)
-    o_base = b.add(b.mul(b.mul(bt, seqlen_q_p), stride_q), b.mul(hq, c(D)))
-    qtok = b.add(q_tok0, acc.coords(b, parts, 0)[1])
-    row = b.add(o_base, b.mul(qtok, stride_q))
+    o_base = tensor.head_base(b, bt, seqlen_q_p, hq, stride_q)
+    row = tensor.row(b, o_base, acc.col_token(b, parts, q_tok0), stride_q)
     store.emit(b, o, row, parts, o_acc, rcp_l)
     b.ret()
     return b.kernel, head_map.grid()

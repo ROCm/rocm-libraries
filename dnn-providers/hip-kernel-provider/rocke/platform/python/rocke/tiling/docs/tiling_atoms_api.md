@@ -889,14 +889,18 @@ The test fails on each change. To accept a change:
 
 1. Run `ROCKE_UPDATE_ATOM_API=1 pytest tests/helpers/tiling/test_atom_api_frozen.py` to write the
    snapshot.
-2. Run with `ROCKE_UPDATE_ATOM_API_ADDITIONS=1` to write the additions list for a new name.
-3. Add a row to the change list below with the reason.
+2. Run with `ROCKE_UPDATE_ATOM_API_ADDITIONS=<WP>` to add the new names to the additions list of work
+   package `<WP>` (for example `F8`).
+3. For a change to an existing name, add it to `atom_api_v2_changes.json` (name, work package, reason).
+   The test fails on a change that is not listed, and on a listed change that equals the snapshot.
+4. Add a row to the change list below with the reason.
 
 ### 12.1 Version 2 change list
 
 | Date | Name | Change | Reason |
 |---|---|---|---|
-| -- | -- | No change after the snapshot. | -- |
+| 2026-12-09 | `lds_tile.make_lds_tile` | New keywords `pad` and `row_xor`. | attention K tile (row pad), gfx942 V tile (element swizzle) |
+| 2026-12-09 | `sync.SyncLedger.loop` | New keyword `entry`. | a loop that keeps operations in flight between trips (gfx950 attention ring) |
 
 ### 12.2 Additions after the snapshot
 
@@ -907,3 +911,18 @@ The test fails on each change. To accept a change:
 | `MmaOperandTrReader` | `copy` | operand reader for MN-major operands |
 | `k_swap23` | `copy` | K-row order that spreads a transposed read over the banks |
 | `BiasActivation` | `epilogue` | bias and activation on the accumulators |
+| `AccLayout.for_atom`, `coords`, `coords_int`, `lane_parts`, `col_token`, `groups`, `group_stride`, `regs` | `epilogue` | any MMA atom shape (32 x 32 scores) |
+| `Elementwise`, `GroupStore` | `epilogue` | per-register function on accumulators; store of row groups |
+| `RowReduce` | `reduce` | in-lane fold and cross-lane stages derived from the layout |
+| `OnlineSoftmax` | `softmax` | running max, probabilities, sum, rescale (score form and folded-scale form), lazy rescale |
+| `AccToOperand`, `QkProduct` | `mma_atom` | scores as the B operand of the next MMA; the scores product of a KV tile |
+| `CausalMask` | `predicate` | causal mask, loop ends, diagonal split |
+| `LdsTile.pitch`, `row_xor`, `column`, `load`, `store`; `RowXor`; `lds_tile_buffer` | `lds_tile` | padded tiles, element swizzle |
+| `AsyncLdsRowCopy`, `RegTransposeTileCopy`, `MmaOperandTrReader32`, `MmaOperandLoad`, `MmaOperandVReader`, `G2R.emit_global`, `L2RT.emit_nd` | `copy` | attention movers and readers |
+| `HeadTileMap`, `WaveLanes`, `Lanes` | `grid` | attention grid decode; thread ids of a 32 x 32 layout |
+| `KLoop.tiles`, `count`, `first`, `next_trip`; `LagRing`; `MmaStream` | `pipeline` | KV loop with runtime bounds; lag-1 ring frame; MFMA stream with side work |
+| `SyncLedger.wait_keeping`, bare barrier | `sync` | a wait value that the issue order proves safe; barrier without wait |
+| `HeadMatrix` | `tensors` | `[batch, seq, heads, dim]` tensor with runtime extents |
+| `InstrClass.TRANS` | `scheduling` | transcendental class of `sched_group_barrier` |
+
+The complete list of names is in `tests/helpers/tiling/atom_api_additions.json` (key `F8`).

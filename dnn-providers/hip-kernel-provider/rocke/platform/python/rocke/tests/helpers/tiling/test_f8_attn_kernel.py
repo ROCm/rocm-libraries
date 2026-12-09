@@ -18,6 +18,7 @@ from rocke.tiling.copy import G2R
 from rocke.tiling.epilogue import AccLayout, GroupStore
 from rocke.tiling.grid import HeadTileMap
 from rocke.tiling.mma_atom import AccToOperand, MmaAtom
+from rocke.tiling.predicate import CausalMask
 
 from rocke.tests.helpers.tiling.test_f8_movers import Lane
 
@@ -166,21 +167,155 @@ def test_kernel_refuses_a_bad_shape():
         _build(False, Sq=100)
     with pytest.raises(ValueError, match="multiple"):
         _build(False, Hq=6, Hkv=4)
-    with pytest.raises(NotImplementedError):
-        from rocke.kernels.attention.atom_attn_fwd import build_atom_attn_fwd
-
-        build_atom_attn_fwd(1, 256, 64, 1, 1, arch="gfx950")
 
 
-def test_kernel_exposure_is_recorded():
-    """The kernel file still writes index arithmetic with builder ops (step 8 thins it). The test pins the
-    present counts, so a change is a deliberate update."""
+def test_atoms_refuse_a_target_without_the_instruction():
+    """The kernels hold no arch check: the atoms refuse a target that lacks an instruction."""
+    from rocke.kernels.attention.atom_attn_fwd_gfx950 import build_atom_attn_fwd_gfx950
+
+    with pytest.raises(ValueError, match="no MMA instruction found"):
+        build_atom_attn_fwd_gfx950(1, 256, 64, 1, 1, arch="gfx942")
+
+
+@pytest.mark.parametrize("name", ["atom_attn_fwd", "atom_attn_fwd_gfx950"])
+def test_attention_kernels_expose_no_instruction_detail(name):
+    """E1 (raw builder calls), E2 (wait literals), E3 (address literals) and E4 (arch branches) are 0, as for
+    the GEMM atom kernels (`test_wp7_exit_atoms`)."""
     src = (
         pathlib.Path(__file__).resolve().parents[3]
         / "kernels"
         / "attention"
-        / "atom_attn_fwd.py"
+        / f"{name}.py"
     ).read_text()
     m = exposure(src)
-    assert (m.e2, m.e4) == (0, 1)
-    assert m.e1 <= 49 and m.e3 <= 7
+    assert (m.e1, m.e2, m.e3, m.e4) == (0, 0, 0, 0), m.where
+
+
+# -- plumbing atoms of step 8 -------------------------------------------------------------------------
+def test_wave_lanes_and_tokens():
+    from rocke.tiling.grid import WaveLanes
+
+    for tid in (0, 5, 63, 64, 100, 511):
+        lanes = WaveLanes(half_cols=8).emit(Lane(), tid)
+        lane = tid % 64
+        assert (lanes.wave, lanes.lane, lanes.lane_m, lanes.lane_h, lanes.d_base) == (
+            tid // 64,
+            lane,
+            lane % 32,
+            lane // 32,
+            8 * (lane // 32),
+        )
+        assert lanes.token(Lane(), 1000) == 1000 + lane % 32
+
+
+def test_head_matrix_offsets():
+    from rocke.tiling.tensors import HeadMatrix
+
+    t, b = HeadMatrix(128, F16), Lane()
+    stride = t.token_stride(b, 16)
+    assert stride == 2048
+    base = t.head_base(b, 3, 4096, 5, stride)  # batch 3, head 5
+    assert base == 3 * 4096 * 2048 + 5 * 128
+    assert t.row(b, base, 7, stride) == base + 7 * 2048
+    # Two forms of the byte size, one value.
+    assert (
+        t.nbytes(b, 3, 4096, token_stride=stride)
+        == t.nbytes(b, 3, 4096, heads=16)
+        == 3 * 4096 * 2048 * 2
+    )
+
+
+def test_query_origin_block_count_ratio():
+    b = Lane()
+    assert HeadTileMap.query_origin(b, 3, 5, 256, 32) == 3 * 256 + 5 * 32
+    assert [HeadTileMap.block_count(b, n, 256) for n in (256, 257, 1024)] == [1, 2, 4]
+    assert HeadTileMap.ratio(b, 16, 4) == 4
+
+
+def test_kloop_helpers_and_diagonal_split():
+    from rocke.tiling.pipeline import KLoop
+
+    b = Lane()
+    assert KLoop.count(b, 4096, 64) == 64 and KLoop.first(b, 3, 64) == 192
+    acc = _acc32()
+    mask = CausalMask(acc, 64)
+    diag = mask.diag_start(b, 5, 256)  # query block 5: KV tiles from 5 * 4
+    assert diag == 20
+    assert mask.body_end(b, diag, 64) == 20 and mask.body_end(b, diag, 12) == 12
+    assert mask.tail_start(b, 20) == 20 and mask.tail_start(b, 0) == 1
+
+
+def test_operand_loads_and_reads():
+    from rocke.tiling.copy import MmaOperandLoad, MmaOperandVReader
+    from rocke.tiling.lds_tile import RowXor, make_lds_tile
+
+    loads = []
+
+    class B(Lane):
+        def global_load_vN(self, ptr, index, dtype, n, align=None):
+            loads.append((index, n, align))
+            return index
+
+    packs = MmaOperandLoad(4, step_elems=16, lane_bytes=16, dtype=F16).load(
+        B(), "q", 1000, 8
+    )
+    assert packs == [1000 + 16 * s + 8 for s in range(4)]
+    assert [(n, a) for _i, n, a in loads] == [(8, 16)] * 4
+
+    tile = make_lds_tile(128, 64, F16, row_xor=RowXor(15, 2))
+    reads = []
+
+    class R(Lane):
+        def smem_load_vN(self, buf, slot, row, col, dtype=None, n=1):
+            reads.append((slot, row, col, n))
+
+    MmaOperandVReader(tile, step_elems=8, width=4).read(
+        R(), "V", 0, 5, 4, dim_tile=2, k_step=3
+    )
+    row, key0 = 32 * 2 + 5, 8 * 3 + 4
+    assert reads == [(0, row, key0 ^ ((row & 15) << 2), 4)]
+
+
+def test_qk_product_scores():
+    from rocke.tiling.lds_tile import make_lds_tile
+    from rocke.tiling.mma_atom import QkProduct
+
+    mma = MmaAtom("gfx942", F16, F16, F32, (32, 32, 8), (32, 32))
+    qk = QkProduct(
+        mma,
+        make_lds_tile(64, 128, F16, pad=8),
+        n_sub=2,
+        steps=16,
+        step_elems=8,
+        width=4,
+    )
+    log = []
+
+    class B(Lane):
+        def zero_vec(self, t, n):
+            return ("zero", n)
+
+        def smem_load_vN(self, buf, slot, row, col, dtype=None, n=1):
+            log.append(("read", row, col, n))
+            return ("k", row, col)
+
+        def vec_extract(self, v, i):
+            return (v, i)
+
+        def fmul(self, a, b):
+            return ("mul", a, b)
+
+        def mma(self, op, a, b, acc):
+            log.append(("mma", a, b))
+            return ("acc", len(log))
+
+    out = qk.scores(B(), "K", 0, 3, 4, [f"q{s}" for s in range(16)], scale="sc")
+    assert len(out) == 2 and all(len(x) == 16 for x in out)
+    assert out[0][0][0] == "mul" and out[0][0][2] == "sc"
+    reads = [e for e in log if e[0] == "read"]
+    assert (
+        reads[0] == ("read", 3, 4, 4)
+        and reads[1] == ("read", 3, 8 + 4, 4)
+        and reads[16][1] == 32 + 3
+    )
+    assert sum(1 for e in log if e[0] == "mma") == 32

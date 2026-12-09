@@ -27,7 +27,7 @@ from typing import Any, Callable, Optional, Tuple
 
 from .device import DeviceProfile
 
-__all__ = ["BlockMap", "WaveGrid", "HeadTileMap"]
+__all__ = ["BlockMap", "WaveGrid", "HeadTileMap", "WaveLanes", "Lanes"]
 
 
 @dataclass(frozen=True)
@@ -231,6 +231,60 @@ class HeadTileMap:
         block = b.sub(b.sub(blocks, c(1)), z) if self.reverse else z
         return block, head, x
 
+    @staticmethod
+    def ratio(b: Any, heads_q: Any, heads_kv: Any) -> Any:
+        """Query heads per kv head (IR value): `heads_q / heads_kv`."""
+        return b.div(heads_q, heads_kv)
+
+    @staticmethod
+    def block_count(b: Any, seq: Any, block_queries: int) -> Any:
+        """The number of query blocks of a sequence of `seq` tokens (IR value): `ceil(seq / block)`."""
+        c = b.const_i32
+        return b.div(b.add(seq, c(block_queries - 1)), c(block_queries))
+
+    @staticmethod
+    def query_origin(
+        b: Any, block: Any, wave: Any, block_queries: int, wave_rows: int
+    ) -> Any:
+        """The first query token of wave `wave` of query block `block`."""
+        c = b.const_i32
+        return b.add(b.mul(block, c(block_queries)), b.mul(wave, c(wave_rows)))
+
     def kv_head(self, b: Any, head: Any, gqa: Any = None) -> Any:
         """The kv head of query head `head`: `head / gqa` (`gqa`: an IR value, default the constant)."""
         return b.div(head, b.const_i32(self.gqa) if gqa is None else gqa)
+
+
+@dataclass(frozen=True)
+class Lanes:
+    """The ids of one thread (IR values): `wave`, `lane` in the wave, `lane_m` (`lane % half`),
+    `lane_h` (`lane // half`) and `d_base` (`lane_h * half_cols`)."""
+
+    wave: Any
+    lane: Any
+    lane_m: Any
+    lane_h: Any
+    d_base: Any
+
+    def token(self, b: Any, origin: Any) -> Any:
+        """The token of this lane: `origin + lane_m` (one query per lane in the transposed layout)."""
+        return b.add(origin, self.lane_m)
+
+
+@dataclass(frozen=True)
+class WaveLanes:
+    """Thread id to `Lanes` for a 32 x 32 MMA layout (F8). A wave holds two halves of 32 lanes; the
+    lane half picks `half_cols` of the K elements of an MMA step (4 for K = 8, 8 for K = 16).
+    """
+
+    half_cols: int
+    half: int = 32
+    wave_size: int = 64
+
+    def emit(self, b: Any, tid: Any) -> Lanes:
+        c = b.const_i32
+        wave = b.div(tid, c(self.wave_size))
+        lane = b.mod(tid, c(self.wave_size))
+        lane_m = b.mod(lane, c(self.half))
+        lane_h = b.div(lane, c(self.half))
+        return Lanes(wave, lane, lane_m, lane_h, b.mul(lane_h, c(self.half_cols)))

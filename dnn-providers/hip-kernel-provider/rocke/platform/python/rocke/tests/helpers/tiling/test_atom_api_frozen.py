@@ -42,6 +42,7 @@ MODULES = [
     "softmax",
     "swizzle",
     "sync",
+    "tensors",
 ]
 SNAPSHOT = pathlib.Path(__file__).with_name("atom_api_wp7.json")
 # Additions after the freeze, by work package (the plan records each one as a finding).

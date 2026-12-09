@@ -44,6 +44,8 @@ from .reduce import RowReduce
 
 __all__ = ["OnlineSoftmax"]
 
+LOG2E = 1.4426950408889634
+
 
 @dataclass(frozen=True)
 class OnlineSoftmax:
@@ -71,6 +73,11 @@ class OnlineSoftmax:
             raise ValueError(
                 f"lazy must be in [0, 16): p reaches 2^lazy and must fit f16, got {self.lazy}"
             )
+
+    @staticmethod
+    def log2_scale(b: Any, scale: Any) -> Any:
+        """`scale * log2(e)`: the scale of the scores in the base-2 exponential."""
+        return b.fmul(scale, b.const_f32(LOG2E))
 
     @property
     def max_reduce(self) -> RowReduce:
@@ -128,6 +135,10 @@ class OnlineSoftmax:
         if neg_m is None:
             raise ValueError("scale_at='max' needs neg_m (neg_max(m_new))")
         return self.exp2(b, b.fma(s, self._scale(scale), neg_m))
+
+    def add_sum(self, b: Any, l_i: Any, l_tile: Any) -> Any:
+        """`l_i + l_tile`: the running sum after a lazy rescale (the rescale already did `l * alpha`)."""
+        return b.fadd(l_i, l_tile)
 
     def update_l(self, b: Any, l_i: Any, alpha: Any, l_tile: Any) -> Any:
         """`l_i * alpha + l_tile` (in this operand order)."""

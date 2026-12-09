@@ -1277,3 +1277,62 @@ class MmaOperandTrReader32:
 
 
 __all__ += ["MmaOperandTrReader32"]
+
+
+@dataclass(frozen=True)
+class MmaOperandLoad:
+    """The B operand of every K step of a product, loaded once from global memory into registers (F8).
+
+    Step `s` of `steps` covers `step_elems` elements of the row; the lane reads `lane_bytes` bytes at
+    `row + s * step_elems + d_base` (`global_load`). The attention kernels load Q this way.
+    """
+
+    steps: int
+    step_elems: int
+    lane_bytes: int
+    dtype: Any
+
+    def load(self, b: Any, ptr: Any, row: Any, d_base: Any) -> List[Any]:
+        c = b.const_i32
+        load = G2R(self.lane_bytes)
+        return [
+            load.emit_global(
+                b,
+                ptr,
+                b.add(row, b.add(c(s * self.step_elems), d_base)),
+                self.dtype,
+                align=self.lane_bytes,
+            )
+            for s in range(self.steps)
+        ]
+
+
+@dataclass(frozen=True)
+class MmaOperandVReader:
+    """The A operand of the transposed PV (K = 8, gfx942) from a `[dim, token]` V tile (F8).
+
+    Lane `l` (`lane_m`, `d_base`) reads `width` consecutive tokens at dim `32 n + lane_m`, from token
+    `step_elems * k + d_base`. The tile carries its own swizzle (`LdsTile.row_xor`).
+    """
+
+    tile: LdsTile
+    step_elems: int
+    width: int
+
+    def read(
+        self,
+        b: Any,
+        buf: Any,
+        slot: Any,
+        lane_m: Any,
+        d_base: Any,
+        dim_tile: int,
+        k_step: int,
+    ) -> Any:
+        c = b.const_i32
+        dim = b.add(c(dim_tile * 32), lane_m)
+        key0 = b.add(c(k_step * self.step_elems), d_base)
+        return self.tile.load(b, buf, slot, dim, key0, self.width)
+
+
+__all__ += ["MmaOperandLoad", "MmaOperandVReader"]

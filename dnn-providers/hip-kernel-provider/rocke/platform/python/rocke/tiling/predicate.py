@@ -57,6 +57,21 @@ class CausalMask:
                 key = b.add(base, self.acc.coords(b, parts, r)[0])
                 regs[r] = b.select(b.cmp_le(key, query), regs[r], fill)
 
+    def diag_start(self, b: Any, block: Any, block_queries: int) -> Any:
+        """The first KV tile that the mask touches in query block `block`: `block * block_queries / keys`."""
+        return b.mul(block, b.const_i32(block_queries // self.block_keys))
+
+    @staticmethod
+    def body_end(b: Any, diag_start: Any, end: Any) -> Any:
+        """The end of the loop without the mask: `min(diag_start, end)`."""
+        return b.select(b.cmp_lt(diag_start, end), diag_start, end)
+
+    @staticmethod
+    def tail_start(b: Any, diag_start: Any) -> Any:
+        """The start of the loop with the mask: `max(diag_start, 1)` (tile 0 ran in the prologue)."""
+        c = b.const_i32
+        return b.select(b.cmp_lt(diag_start, c(1)), c(1), diag_start)
+
     def last_tile(self, b: Any, block: Any, block_queries: int, tiles: Any) -> Any:
         """The end of the causal KV loop of query block `block`: `min((block + 1) * block_queries /
         block_keys, tiles)`. `tiles` is an int or an IR value (the KV tiles of the sequence).

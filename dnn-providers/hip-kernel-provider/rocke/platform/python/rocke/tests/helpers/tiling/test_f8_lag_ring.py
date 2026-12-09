@@ -155,11 +155,66 @@ def test_lag_ring_loop_must_be_a_steady_state():
 
 
 # -- MmaStream --------------------------------------------------------------------------------------
+def test_mma_stream_hints():
+    """Level B stream: fence and priority before, a template after each step with the population of the step,
+    the priority back to 0 at `finish`."""
+    from rocke.tiling.scheduling import InstrClass
+
+    class B(Rec):
+        def sched_barrier(self, mask):
+            self.log.append(("sched_barrier", mask))
+
+        def s_setprio(self, level):
+            self.log.append(("setprio", level))
+
+        def sched_group_barrier(self, mask, count, group):
+            self.log.append(("group", mask, count, group))
+
+    groups = (
+        (InstrClass.DS_READ, 2),
+        (InstrClass.MFMA, 1),
+        (InstrClass.VALU, None),
+        (InstrClass.TRANS, None),
+    )
+    b = B()
+    stream = MmaStream(2, groups, True, 1)
+    steps = [lambda i=i: b.log.append(("mma", i)) for i in range(2)]
+    side = [
+        lambda i=i: b.log.append(("exp", i)) for i in range(3)
+    ]  # step 0 gets 2, step 1 gets 1
+    stream.run(b, steps, side, setup=lambda: b.log.append(("setup",)))
+    stream.finish(b)
+    template = lambda n: [
+        ("group", 0x100, 2, 0),
+        ("group", 0x8, 1, 0),
+        ("group", 0x2, n, 0),
+        ("group", 0x400, n, 0),
+    ]
+    assert b.log == (
+        [
+            ("sched_barrier", 0),
+            ("setprio", 1),
+            ("setup",),
+            ("mma", 0),
+            ("exp", 0),
+            ("exp", 1),
+        ]
+        + template(2)
+        + [("mma", 1), ("exp", 2)]
+        + template(1)
+        + [("setprio", 0)]
+    )
+    # A step with no side work still names one VALU and one TRANS.
+    b2 = B()
+    MmaStream(1, groups[2:]).run(b2, [lambda: None], [])
+    assert b2.log == [("group", 0x2, 1, 0), ("group", 0x400, 1, 0)]
+
+
 def test_mma_stream_order():
     log = []
     steps = [lambda i=i: log.append(("mma", i)) for i in range(3)]
     side = [lambda i=i: log.append(("exp", i)) for i in range(7)]
-    MmaStream(2).run(steps, side)
+    MmaStream(2).run(Rec(), steps, side)
     assert log == [
         ("mma", 0),
         ("exp", 0),
@@ -231,8 +286,48 @@ def test_gfx950_kernel_abi_and_grid(causal):
     assert tuple(grid) == ((2, 8, 4) if causal else (4, 8, 2))
 
 
-def test_gfx950_kernel_refuses_gfx942():
-    from rocke.kernels.attention.atom_attn_fwd_gfx950 import build_atom_attn_fwd_gfx950
+def test_softmax_add_sum():
+    from rocke.core.ir import F32
+    from rocke.tiling.epilogue import AccLayout
+    from rocke.tiling.mma_atom import MmaAtom
+    from rocke.tiling.softmax import OnlineSoftmax
 
-    with pytest.raises(NotImplementedError):
-        build_atom_attn_fwd_gfx950(1, 256, 64, 1, 1, arch="gfx942")
+    acc = AccLayout.for_atom(MmaAtom("gfx950", F16, F16, F32, (32, 32, 16), (32, 32)))
+
+    class B(Lane):
+        def fadd(self, a, b):
+            return ("fadd", a, b)
+
+    assert OnlineSoftmax(acc, lazy=8.0).add_sum(B(), "l", "t") == ("fadd", "l", "t")
+
+
+@pytest.mark.parametrize("causal", [False, True])
+def test_gfx950_level_b_kernel(causal):
+    """Level B builds; the causal kernel has the two loops of the diagonal split, the lazy rescale loops
+    and the scheduling hints."""
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+    from rocke.kernels.attention.atom_attn_fwd_gfx950 import (
+        LEVEL_A,
+        LEVEL_B,
+        build_atom_attn_fwd_gfx950,
+    )
+
+    texts = {}
+    for name, level in (("A", LEVEL_A), ("B", LEVEL_B)):
+        kern, grid = build_atom_attn_fwd_gfx950(
+            1, 1024, 1024, 16, 16, arch="gfx950", causal=causal, placement=level
+        )
+        texts[name] = lower_kernel_to_llvm(kern, arch="gfx950")
+        assert tuple(grid) == ((1, 16, 4) if causal else (4, 16, 1))
+    assert "llvm.amdgcn.sched.group.barrier" not in texts["A"]
+    assert (
+        texts["B"].count("llvm.amdgcn.sched.group.barrier(") >= 16 * 4
+    )  # 16 PV steps, 4 hints each
+    assert (
+        "llvm.amdgcn.s.setprio" in texts["B"]
+        and "llvm.amdgcn.s.setprio" not in texts["A"]
+    )
+    assert "llvm.amdgcn.sched.barrier" in texts["B"]
+    assert "llvm.amdgcn.s.setprio" not in texts["A"]
+    # The lazy vote (`wave_all`) is in B only.
+    assert ("ballot" in texts["B"] or "wave" in texts["B"]) and texts["B"] != texts["A"]

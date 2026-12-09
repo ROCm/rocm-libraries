@@ -125,6 +125,11 @@ class AccLayout:
 
         return emit_coordinates_for_register(b, self._enc(), parts, reg)
 
+    def col_token(self, b: Any, parts: dict, origin: Any) -> Any:
+        """`origin + column` of the lane in the atom (the query token of the lane for the transposed
+        scores). `parts` comes from `lane_parts`."""
+        return b.add(origin, self.coords(b, parts, 0)[1])
+
     def lane_coords(self, b: Any, lane: Any):
         """`(n in atom, M group)` of lane `lane`: `lane % atom` and `lane // atom`. The first M of the
         lane is `per_lane` times the M group; the movers do that multiplication."""
