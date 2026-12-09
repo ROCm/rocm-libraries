@@ -398,6 +398,7 @@ struct data_set_t
      * @return A permutation of the length axis indices sorted by increasing
      * in-buffer stride. For real and Hermitian data, axis 0 stays first regardless
      * of its stride, and the remaining axes are sorted by stride.
+     * @throw std::logic_error if the array type is unset.
      */
     std::vector<size_t> length_axes_by_increasing_strides() const;
 
@@ -409,9 +410,10 @@ struct data_set_t
      * @param[in] other_innermost_length_is_odd Whether the returned layout's
      * innermost length is odd. Only used when converting Hermitian interleaved
      * to real.
-     * @return The counterpart layout, or `std::nullopt` if the strides prevent
-     * an in-place transform. Complex layouts are copied unchanged. Real and
-     * Hermitian interleaved layouts convert to each other and retain precision.
+     * @return The counterpart layout, or `std::nullopt` if the array type
+     * (Hermitian planar) or strides prevent an in-place transform. Complex layouts
+     * are copied unchanged. Real and Hermitian interleaved layouts convert to each
+     * other and retain precision.
      * 
      * @note This function does not verify if either data set is self-aliasing and
      * ignores offsets as `data_set_t` objects do not capture them.
@@ -420,12 +422,12 @@ struct data_set_t
      * all undistributed.
      * 
      * @throw std::logic_error if the data set is empty, has a nonzero length-axis
-     * lower bound, or has an unset or Hermitian planar array type.
+     * lower bound, or has an unset array type.
      * @throw std::invalid_argument if an even real innermost length is requested
      * for a Hermitian innermost length of 1 (which would give a real length of 0).
      */
-    std::optional<data_set_t> get_other_inplace_data_set_for(bool other_innermost_length_is_odd
-                                                             = false) const;
+    std::optional<data_set_t> get_other_inplace_data_set(bool other_innermost_length_is_odd
+                                                         = false) const;
 
     /**
      * @return The data set corresponding to a (possibly) sub-dimensional data set
@@ -603,8 +605,9 @@ private:
      * embedding data set is maintained under this re-ordering operation.
      * 
      * @throw An `std::invalid_argument` is thrown if `len_axis_order`
-     * is not a permutation of `{0, 1, ..., get_len_rank() - 1}`.
-     * An `std::logic_error` is thrown if it moves axis 0 of real or Hermitian data.
+     * is not a permutation of `{0, 1, ..., get_len_rank() - 1}` or if it moves
+     * axis 0 of real or Hermitian data.
+     * An `std::logic_error` is thrown if the array type is unset.
      */
     void reorder_length_axes(const std::vector<size_t>& len_axis_order);
 
@@ -639,6 +642,12 @@ private:
                           const std::vector<size_t>& batches,
                           const std::vector<size_t>& distances,
                           bool                       real_case_with_padding);
+
+    /**
+     * @return `true` iff length axis 0 must stay in place (real and Hermitian data).
+     * @throw std::logic_error if the array type is unset.
+     */
+    bool must_pin_innermost_length_axis() const;
 
     // Friends that need access to private members and/or default constructor below.
     // -----------------------------------------------------------------------------

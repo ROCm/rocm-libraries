@@ -437,7 +437,7 @@ struct NodeMetaData
     // TODO: `batch`, `dimension`, `length`, `outputLength` `inStride`,
     // `outStride`, `iDist`, and `oDist` could (and should) be replaced
     // by two data_set_t member objects instead.
-    inline data_set_t layout_for(io_data_label io) const
+    inline data_set_t data_set_on(io_data_label io) const
     {
         if(io != io_data_label::INPUT && io != io_data_label::OUTPUT)
             throw std::invalid_argument("Unknown io data label given to "
@@ -453,8 +453,8 @@ struct NodeMetaData
 
     inline bool is_using_default_contiguous_layout_for(io_data_label io) const
     {
-        const auto layout = layout_for(io);
-        return layout == layout.get_packed_data_set();
+        const auto io_data_set = data_set_on(io);
+        return io_data_set == io_data_set.get_packed_data_set();
     };
 
     explicit NodeMetaData(TreeNode* refNode);

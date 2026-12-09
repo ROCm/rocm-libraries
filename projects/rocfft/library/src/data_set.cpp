@@ -474,14 +474,22 @@ data_set_t data_set_t::make_contiguous_intersection_of(const data_set_t& first,
     return ret;
 }
 
+bool data_set_t::must_pin_innermost_length_axis() const
+{
+    if(!has_array_type())
+    {
+        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    }
+    return array_type == rocfft_array_type_real || array_type_is_hermitian(array_type);
+}
+
 std::vector<size_t> data_set_t::length_axes_by_increasing_strides() const
 {
+    const bool          pin_innermost_axis = must_pin_innermost_length_axis();
     std::vector<size_t> ret(get_len_rank(), 0);
     if(ret.size() <= 1)
         return ret;
     std::iota(ret.begin(), ret.end(), 0);
-    const bool pin_innermost_axis
-        = array_type == rocfft_array_type_real || array_type_is_hermitian(array_type);
     if(ret.size() == 2 && pin_innermost_axis)
         return ret;
     std::sort(ret.begin() + (pin_innermost_axis ? 1 : 0),
@@ -504,11 +512,11 @@ void data_set_t::reorder_length_axes(const std::vector<size_t>& len_axis_order)
         throw std::invalid_argument("Invalid re-ordering of length axes requested to "
                                     + ROCFFT_CURRENT_FUNCTION);
     }
-    if((array_type == rocfft_array_type_real || array_type_is_hermitian(array_type))
-       && !len_axis_order.empty() && len_axis_order[0] != 0)
+    if(must_pin_innermost_length_axis() && !len_axis_order.empty() && len_axis_order[0] != 0)
     {
-        throw std::logic_error("Cannot move the innermost length axis of real or Hermitian data in "
-                               + ROCFFT_CURRENT_FUNCTION);
+        throw std::invalid_argument(
+            "Cannot move the innermost length axis of real or Hermitian data in "
+            + ROCFFT_CURRENT_FUNCTION);
     }
     if(current_order != len_axis_order) // nothing to do otherwise
     {
@@ -697,7 +705,7 @@ bool data_set_t::is_dimensionally_consistent_with(const data_set_t& other) const
 }
 
 std::optional<data_set_t>
-    data_set_t::get_other_inplace_data_set_for(bool other_innermost_length_is_odd) const
+    data_set_t::get_other_inplace_data_set(bool other_innermost_length_is_odd) const
 {
     if(is_empty())
         throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " queried on an empty data set");
@@ -710,10 +718,13 @@ std::optional<data_set_t>
             + " is assuming full length axes, non-zero lower bounds are rejected for length axes.");
     }
 
-    if(!has_array_type() || array_type == rocfft_array_type_hermitian_planar)
+    if(!has_array_type())
     {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION
-                               + " requires a set, non-Hermitian-planar array type.");
+        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    }
+    if(array_type == rocfft_array_type_hermitian_planar)
+    {
+        return std::nullopt;
     }
 
     if(array_type_is_complex_but_not_hermitian(array_type))

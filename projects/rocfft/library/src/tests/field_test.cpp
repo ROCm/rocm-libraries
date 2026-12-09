@@ -66,11 +66,11 @@ namespace
 {
     // All tables use this order, including the unset row and/or column.
     constexpr rocfft_array_type               all_array_types[] = {rocfft_array_type_unset,
-                                                                   rocfft_array_type_complex_interleaved,
-                                                                   rocfft_array_type_complex_planar,
-                                                                   rocfft_array_type_real,
-                                                                   rocfft_array_type_hermitian_interleaved,
-                                                                   rocfft_array_type_hermitian_planar};
+                                                     rocfft_array_type_complex_interleaved,
+                                                     rocfft_array_type_complex_planar,
+                                                     rocfft_array_type_real,
+                                                     rocfft_array_type_hermitian_interleaved,
+                                                     rocfft_array_type_hermitian_planar};
     constexpr std::optional<rocfft_precision> all_precisions[]
         = {std::nullopt, rocfft_precision_half, rocfft_precision_single, rocfft_precision_double};
 
@@ -295,6 +295,42 @@ protected:
     }
 };
 
+TEST_F(field_test, unfinalized_field_rejects_operations)
+{
+    const auto           lengths   = random_lengths(2);
+    const auto           bricks    = random_bricks(lengths, 1);
+    const auto           precision = random_precision();
+    const rocfft_field_t finalized(bricks, rocfft_array_type_complex_interleaved, precision);
+    std::vector<size_t>  order(lengths.size());
+    std::iota(order.begin(), order.end(), 0);
+
+    for(bool empty : {true, false})
+    {
+        SCOPED_TRACE(testing::Message() << "empty=" << empty);
+        auto field = field_test_access::unfinalized(empty ? std::vector<rocfft_brick_t>{} : bricks);
+        EXPECT_THROW(field.get_global_data_range(), std::logic_error);
+        EXPECT_THROW(field.get_undistributed_length_dimensions(), std::logic_error);
+        EXPECT_THROW(field.has_undistributed_length_axes(), std::logic_error);
+        EXPECT_THROW(field.get_array_type(), std::logic_error);
+        EXPECT_THROW(field.get_precision(), std::logic_error);
+        EXPECT_THROW(field.reinterpret_as(rocfft_array_type_complex_interleaved), std::logic_error);
+        EXPECT_THROW(field.get_other_embarrassingly_parallel_io_field(rocfft_placement_inplace),
+                     std::logic_error);
+        EXPECT_THROW(field.get_other_embarrassingly_parallel_io_field(rocfft_placement_notinplace),
+                     std::logic_error);
+        EXPECT_THROW(static_cast<void>(field == finalized), std::logic_error);
+        EXPECT_THROW(static_cast<void>(finalized == field), std::logic_error);
+        EXPECT_THROW(static_cast<void>(field == field), std::logic_error);
+        EXPECT_THROW(field.get_bricks(), std::logic_error);
+        EXPECT_THROW(field.get_brick(0), std::logic_error);
+        EXPECT_THROW(field.num_bricks(), std::logic_error);
+        EXPECT_THROW(field.empty(), std::logic_error);
+        EXPECT_THROW(field.ranks(), std::logic_error);
+        EXPECT_THROW(field_test_access::erase_unit_length_axis(field, 0), std::logic_error);
+        EXPECT_THROW(field_test_access::reorder_length_axes(field, order), std::logic_error);
+    }
+}
+
 TEST_F(field_test, constructor_infers_consistent_brick_types)
 {
     for(size_t i = 0; i < num_random_cases; i++)
@@ -382,15 +418,13 @@ TEST_F(field_test, reinterpret_as_returns_relabeled_copy)
         auto       bricks    = random_bricks(random_lengths(embed ? 2 : 1), 1, embed);
         const auto precision = random_precision();
         SCOPED_TRACE(testing::Message() << "case " << i << ", embedded: " << embed);
-        for(size_t a = 0; a < std::size(all_array_types); a++)
+        for(size_t a = 1; a < std::size(all_array_types); a++)
         {
             const auto from = all_array_types[a];
-            // Unset is only possible before finalizing a field built through the C API.
-            set_brick_types(bricks, from, a == 0 ? std::nullopt : std::make_optional(precision));
-            const auto field
-                = a == 0 ? field_test_access::unfinalized(bricks) : rocfft_field_t(bricks);
-            const auto original_range         = field.get_global_data_range();
-            const auto original_undistributed = field.get_undistributed_length_dimensions();
+            set_brick_types(bricks, from, precision);
+            const rocfft_field_t field(bricks);
+            const auto           original_range = field.get_global_data_range();
+            const auto original_undistributed   = field.get_undistributed_length_dimensions();
             for(size_t b = 0; b < std::size(all_array_types); b++)
             {
                 const auto to = all_array_types[b];
@@ -414,8 +448,7 @@ TEST_F(field_test, reinterpret_as_returns_relabeled_copy)
                     }
                 });
                 EXPECT_EQ(result, expected);
-                if(a != 0)
-                    expect_types(field, from, precision);
+                expect_types(field, from, precision);
                 expect_layout(field.get_global_data_range(), original_range);
                 EXPECT_EQ(field.get_undistributed_length_dimensions(), original_undistributed);
                 ASSERT_EQ(field.num_bricks(), bricks.size());
@@ -462,7 +495,7 @@ TEST_F(field_test, axis_changes_preserve_types)
             {
                 EXPECT_EQ(
                     outcome_of([&] { field_test_access::reorder_length_axes(reordered, order); }),
-                    N);
+                    I);
                 EXPECT_EQ(reordered, field);
                 expect_layout(reordered.get_global_data_range(), field.get_global_data_range());
             }
@@ -484,19 +517,47 @@ TEST_F(field_test, axis_changes_preserve_types)
             EXPECT_EQ(field.get_global_data_range().lengths(), expected);
             expect_types(field, type, precision);
         }
+
+        // Erasing a unit innermost length axis is allowed for complex fields, rejected for real/Hermitian.
+        auto unit0_lengths      = lengths;
+        unit0_lengths.front()   = 1;
+        const auto unit0_bricks = random_bricks(unit0_lengths, 1, false, brick_layout::packed);
+        for(size_t a = 1; a < std::size(all_array_types); a++)
+        {
+            const auto     type = all_array_types[a];
+            rocfft_field_t unit0_field(unit0_bricks, type, precision);
+            const auto     original = unit0_field;
+            if(type == rocfft_array_type_complex_interleaved
+               || type == rocfft_array_type_complex_planar)
+            {
+                ASSERT_NO_THROW(field_test_access::erase_unit_length_axis(unit0_field, 0));
+                auto expected = unit0_lengths;
+                expected.erase(expected.begin());
+                EXPECT_EQ(unit0_field.get_global_data_range().lengths(), expected);
+            }
+            else
+            {
+                EXPECT_EQ(
+                    outcome_of([&] { field_test_access::erase_unit_length_axis(unit0_field, 0); }),
+                    I);
+                EXPECT_EQ(unit0_field, original);
+                expect_layout(unit0_field.get_global_data_range(),
+                              original.get_global_data_range());
+            }
+            expect_types(unit0_field, type, precision);
+        }
     }
 }
 
 TEST_F(field_test, counterpart_field_types)
 {
-    constexpr auto U  = rocfft_array_type_unset;
     constexpr auto CI = rocfft_array_type_complex_interleaved;
     constexpr auto CP = rocfft_array_type_complex_planar;
     constexpr auto R  = rocfft_array_type_real;
     constexpr auto HI = rocfft_array_type_hermitian_interleaved;
     constexpr auto HP = rocfft_array_type_hermitian_planar;
     const std::pair<rocfft_array_type, rocfft_array_type> cases[]
-        = {{U, U}, {CI, CI}, {CP, CP}, {R, HI}, {HI, R}, {HP, HP}};
+        = {{CI, CI}, {CP, CP}, {R, HI}, {HI, R}, {HP, HP}};
 
     for(size_t i = 0; i < num_random_cases; i++)
     {
@@ -514,19 +575,16 @@ TEST_F(field_test, counterpart_field_types)
                                 1,
                                 false,
                                 source == R ? brick_layout::padded_real : brick_layout::packed);
-            const auto field = source == U ? field_test_access::unfinalized(bricks)
-                                           : rocfft_field_t(bricks, source, precision);
+            const rocfft_field_t field(bricks, source, precision);
             ASSERT_TRUE(field.has_undistributed_length_axes());
             for(auto placement : {rocfft_placement_inplace, rocfft_placement_notinplace})
             {
                 SCOPED_TRACE(testing::Message() << "case " << i << ", source " << source
                                                 << ", placement " << placement);
-                if(source == U || source == HP)
+                if(source == HP)
                 {
-                    EXPECT_EQ(outcome_of([&] {
-                                  field.get_other_embarrassingly_parallel_io_field(placement, odd);
-                              }),
-                              N);
+                    EXPECT_FALSE(field.get_other_embarrassingly_parallel_io_field(placement, odd)
+                                     .has_value());
                     continue;
                 }
                 if(source == HI && hermitian.front() == 1)
@@ -540,6 +598,14 @@ TEST_F(field_test, counterpart_field_types)
                 EXPECT_EQ(counterpart->get_global_data_range().lengths(),
                           target == HI ? hermitian : lengths);
                 expect_types(*counterpart, target, precision);
+                if(placement == rocfft_placement_notinplace)
+                {
+                    for(const auto& brick : counterpart->get_bricks())
+                    {
+                        EXPECT_EQ(brick.layout.strides_and_distances(),
+                                  brick.layout.contiguous_strides_and_distances());
+                    }
+                }
             }
         }
     }

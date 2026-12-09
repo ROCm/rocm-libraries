@@ -28,7 +28,8 @@ std::string rocfft_brick_t::str() const
 // internal brick-adding API
 void rocfft_field_t::add_brick_internal(rocfft_field_t& field, const rocfft_brick_t& brick)
 {
-    if(!field.empty() && !brick.layout.is_dimensionally_consistent_with(field.get_brick(0).layout))
+    if(!field.bricks.empty()
+       && !brick.layout.is_dimensionally_consistent_with(field.bricks[0].layout))
     {
         // could motivate a new "rocfft_status_invalid_brick{_dimensions}" error code
         throw std::runtime_error(
@@ -165,16 +166,20 @@ bool rocfft_field_t::has_valid_tessellation() const
 
 void rocfft_field_t::erase_unit_length_axis(size_t len_dim)
 {
+    require_finalized();
     if(len_dim >= global_data_range.get_len_rank())
         throw std::out_of_range(ROCFFT_CURRENT_FUNCTION
                                 + " cannot erase a length dimension that is out of bounds");
+    if(len_dim == 0 && global_data_range.must_pin_innermost_length_axis())
+        throw std::invalid_argument(
+            ROCFFT_CURRENT_FUNCTION
+            + " cannot erase the innermost length dimension of real or Hermitian fields");
     if(global_data_range[len_dim].logical_span() != 1)
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
                                     + " cannot erase a length dimension that is not of length 1");
     if(!undistributed_length_dimensions.contains(len_dim))
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
                                     + " cannot erase a length dimension that is distributed");
-
     for(auto& brick : bricks)
     {
         brick.layout.len_axes.erase(brick.layout.len_axes.begin() + len_dim);
@@ -193,6 +198,7 @@ void rocfft_field_t::erase_unit_length_axis(size_t len_dim)
 
 void rocfft_field_t::reorder_length_axes(const std::vector<size_t>& new_order)
 {
+    require_finalized();
     std::vector<size_t> current_order(global_data_range.get_len_rank());
     std::iota(current_order.begin(), current_order.end(), 0);
     if(!std::is_permutation(
@@ -220,11 +226,7 @@ void rocfft_field_t::reorder_length_axes(const std::vector<size_t>& new_order)
 std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_io_field(
     rocfft_result_placement placement, bool other_innermost_length_is_odd) const
 {
-    if(bricks.empty())
-    {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " cannot operate on empty fields");
-    }
-
+    require_finalized();
     if(!has_undistributed_length_axes())
     {
         throw std::logic_error(ROCFFT_CURRENT_FUNCTION
@@ -232,10 +234,9 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
     }
 
     const auto array_type = get_array_type();
-    if(array_type == rocfft_array_type_unset || array_type == rocfft_array_type_hermitian_planar)
+    if(array_type == rocfft_array_type_hermitian_planar)
     {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION
-                               + " requires a set, non-Hermitian-planar array type");
+        return std::nullopt;
     }
     if(array_type == rocfft_array_type_hermitian_interleaved
        && bricks[0].layout[0].logical_span() == 1 && !other_innermost_length_is_odd)
@@ -253,7 +254,7 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
         const auto& brick = bricks[brick_idx];
         if(placement == rocfft_placement_inplace)
         {
-            auto tmp = brick.layout.get_other_inplace_data_set_for(other_innermost_length_is_odd);
+            auto tmp = brick.layout.get_other_inplace_data_set(other_innermost_length_is_odd);
             if(!tmp)
                 return std::nullopt; // in-place cannot be done on that brick
             ret_bricks[brick_idx].layout = std::move(*tmp);
@@ -288,16 +289,19 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
 
 rocfft_array_type rocfft_field_t::get_array_type() const
 {
+    require_finalized();
     return global_data_range.get_array_type();
 }
 
 rocfft_precision rocfft_field_t::get_precision() const
 {
+    require_finalized();
     return global_data_range.get_precision();
 }
 
 rocfft_field_t rocfft_field_t::reinterpret_as(rocfft_array_type new_array_type) const
 {
+    require_finalized();
     std::vector<rocfft_brick_t> relabeled_bricks;
     relabeled_bricks.reserve(bricks.size());
     for(const auto& brick : bricks)

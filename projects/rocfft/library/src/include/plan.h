@@ -113,6 +113,17 @@ struct rocfft_brick_t
     std::string str() const;
 };
 
+/**
+ * @brief Distributed data field composed of bricks covering a global data range.
+ *
+ * Fields constructed through the public constructors are finalized upon construction
+ * (non-empty, dimensionally consistent, valid tessellation, uniform set array type
+ * and precision). Fields built incrementally through the public C API remain
+ * unfinalized until `finalize()` succeeds.
+ *
+ * @note Apart from brick addition and `finalize()`, all member functions require a
+ * finalized field and throw `std::logic_error` if called on an unfinalized one.
+ */
 struct rocfft_field_t
 {
     /**
@@ -123,6 +134,7 @@ struct rocfft_field_t
      */
     const data_set_t& get_global_data_range() const
     {
+        require_finalized();
         return global_data_range;
     }
 
@@ -132,6 +144,7 @@ struct rocfft_field_t
      */
     const std::set<size_t>& get_undistributed_length_dimensions() const
     {
+        require_finalized();
         return undistributed_length_dimensions;
     }
 
@@ -141,6 +154,7 @@ struct rocfft_field_t
      */
     inline bool has_undistributed_length_axes() const
     {
+        require_finalized();
         return undistributed_length_dimensions.size() == global_data_range.get_len_rank();
     }
 
@@ -174,12 +188,11 @@ struct rocfft_field_t
      * to real.
      * @return An `std::optional<rocfft_field_t>` object which has a value set
      * iff a corresponding field for the desired operation does actually exist.
-     * The returned value may have no value set for in-place operations. When a
-     * value is set, the returned field has as many bricks as the current object
-     * (sharing the same locations, brick-wise).
+     * The returned value may have no value set for in-place operations or for
+     * Hermitian planar fields. When a value is set, the returned field has as many
+     * bricks as the current object (sharing the same locations, brick-wise).
      * 
-     * @throw std::logic_error if the field is empty, has a distributed length
-     * axis, or has an unset or Hermitian planar array type.
+     * @throw std::logic_error if the field has a distributed length axis.
      * @throw std::invalid_argument if an even real innermost length is requested
      * for a Hermitian innermost length of 1 (which would give a real length of 0).
      */
@@ -232,25 +245,30 @@ struct rocfft_field_t
 
     inline const std::vector<rocfft_brick_t>& get_bricks() const
     {
+        require_finalized();
         return bricks;
     }
     inline const rocfft_brick_t& get_brick(size_t brick_idx) const
     {
+        require_finalized();
         if(brick_idx >= bricks.size())
             throw std::out_of_range("Brick index out of range in " + ROCFFT_CURRENT_FUNCTION);
         return bricks[brick_idx];
     }
     inline size_t num_bricks() const
     {
+        require_finalized();
         return bricks.size();
     }
     inline bool empty() const
     {
+        require_finalized();
         return bricks.empty();
     }
 
     inline std::set<size_t> ranks() const
     {
+        require_finalized();
         return std::accumulate(bricks.begin(),
                                bricks.end(),
                                std::set<size_t>{},
@@ -264,6 +282,12 @@ private:
     static std::vector<rocfft_brick_t> type_bricks(std::vector<rocfft_brick_t> field_bricks,
                                                    rocfft_array_type           array_type,
                                                    rocfft_precision            precision);
+
+    inline void require_finalized() const
+    {
+        if(!global_data_range.has_array_type())
+            throw std::logic_error("Operation requires a finalized rocfft_field_t.");
+    }
 
     /**
      * @return true iff all parts of the field's full range of logical indices are covered

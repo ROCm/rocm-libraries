@@ -708,7 +708,7 @@ NodeMetaData
                 auto& root_plan_other_io_buffer = other(io) == io_data_label::INPUT
                                                       ? root_plan.input_buffer
                                                       : root_plan.output_buffer;
-                auto  tmp = root_plan_io_layout->get_other_inplace_data_set_for(
+                auto  tmp                       = root_plan_io_layout->get_other_inplace_data_set(
                     desc.innermost_length_is_odd(other(io)));
                 // If tmp has a value set, in-place operations can be done using that layout
                 // - if the plan was configured in-place by the user
@@ -1305,7 +1305,7 @@ rocfft_status
             // Lone bricks' layouts take precedence, if used
             const auto& in_layout           = undistributed_layout_for(io_data_label::INPUT);
             const auto& out_layout          = undistributed_layout_for(io_data_label::OUTPUT);
-            const auto  expected_out_layout = in_layout.get_other_inplace_data_set_for(
+            const auto  expected_out_layout = in_layout.get_other_inplace_data_set(
                 innermost_length_is_odd(io_data_label::OUTPUT));
             if(!expected_out_layout)
                 throw std::runtime_error(
@@ -1360,7 +1360,7 @@ rocfft_status
         //    // -----------------------------------------------------------------------------------------------
         //    // data_set_t data_set_t::extract_full_length_axes_for(rocfft_transform_type dft_type);
         //    // -----------------------------------------------------------------------------------------------
-        //    // then continue if empty or query the returned object's get_other_inplace_data_set_for and throw if
+        //    // then continue if empty or query the returned object's get_other_inplace_data_set and throw if
         //    // the returned optional has no value...
         //    //
         //}
@@ -1598,7 +1598,7 @@ std::vector<size_t>
     const auto  input_buffers   = GatherUserBuffers(BufferPtr::user_input, input_bricks);
     const auto  input_elem_size = element_size(precision, desc.input_layout.get_array_type());
     // data layout to be observed by the final results of the data-gathering steps
-    const auto single_dev_input_layout = exec_plan_metadata.layout_for(io_data_label::INPUT);
+    const auto single_dev_input_layout = exec_plan_metadata.data_set_on(io_data_label::INPUT);
 
     // Load ops must execute in a kernel, so if they're present that
     // means we can't use a communication op as the first thing that
@@ -1640,9 +1640,9 @@ std::vector<size_t>
         // input buffer, or we have load ops. A temporary buffer is used to pack input buffers
         // locally before transposing it to match the data layout that's expected by the
         // execution plan.
-        const auto packed_layout       = single_dev_input_layout.get_packed_data_set();
-        const auto packing_temp_buffer = tempBuffers.emplace(
-            exec_plan_location, packed_layout.logical_count() * input_elem_size);
+        const auto packed_layout = single_dev_input_layout.get_packed_data_set();
+        const auto packing_temp_buffer
+            = tempBuffers.emplace(exec_plan_location, packed_layout.buffer_size_bytes());
         gather_node = std::make_unique<CommGather>(local_comm_rank,
                                                    precision,
                                                    desc.input_layout.get_array_type(),
@@ -1754,7 +1754,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
         output_bricks);
     const auto output_elem_size = element_size(precision, desc.output_layout.get_array_type());
     // data layout of the results to be scattered
-    const auto single_dev_output_layout = exec_plan_metadata.layout_for(io_data_label::OUTPUT);
+    const auto single_dev_output_layout = exec_plan_metadata.data_set_on(io_data_label::OUTPUT);
 
     // Store ops must execute in a kernel, so if they're present that
     // means we can't use a communication op as the last thing that
@@ -1796,9 +1796,9 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
         // output buffer, or we have store ops. A temporary buffer is used to pack the successive
         // output chunks contiguously. These (contiguous) chunks are then scattered and unpacked
         // into their respective destinations.
-        const auto packed_layout       = single_dev_output_layout.get_packed_data_set();
-        const auto packing_temp_buffer = tempBuffers.emplace(
-            exec_plan_location, packed_layout.logical_count() * output_elem_size);
+        const auto packed_layout = single_dev_output_layout.get_packed_data_set();
+        const auto packing_temp_buffer
+            = tempBuffers.emplace(exec_plan_location, packed_layout.buffer_size_bytes());
         scatter_node              = std::make_unique<CommScatter>(precision,
                                                      desc.output_layout.get_array_type(),
                                                      exec_plan_location,
@@ -2064,7 +2064,7 @@ rocfft_plan_t::embarrassingly_parallel_fft::embarrassingly_parallel_fft(
         {
             const bool innermost_output_length_is_odd = obrick.layout.lengths()[0] % 2 == 1;
             const auto tmp
-                = ibrick.layout.get_other_inplace_data_set_for(innermost_output_length_is_odd);
+                = ibrick.layout.get_other_inplace_data_set(innermost_output_length_is_odd);
             if(!tmp || *tmp != obrick.layout)
             {
                 throw std::invalid_argument("Inconsistent I/O layouts for in-place operation "
@@ -3452,9 +3452,8 @@ rocfft_plan_t::embarrassingly_parallel_fft
         other_buffers.reserve(other_embedded_io_field->num_bricks());
         for(const auto& brick : other_embedded_io_field->get_bricks())
         {
-            other_buffers.emplace_back(tempBuffers.emplace(
-                brick.location,
-                brick.layout.buffer_element_count() * element_size(precision, other_array_type)));
+            other_buffers.emplace_back(
+                tempBuffers.emplace(brick.location, brick.layout.buffer_size_bytes()));
         }
     }
     std::string group_name = to_str(other(user_field_io_label))
