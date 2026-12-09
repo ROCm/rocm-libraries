@@ -58,6 +58,7 @@ from ...helpers.fuse import (
     ir_dtype_global_load,
 )
 from ...helpers.spec import SignatureBuilder, ceil_div_grid, kernel_name_join
+from ...helpers.runtime_params import FLAG_PARAM
 from .gemm_universal import (
     DataSpec,
     TileSpec,
@@ -313,6 +314,10 @@ class GemmMultiDSpec:
     d_dtype: str = "fp16"
     name: str = "rocke_gemm_multi_d"
     d_load_kind: DLoadKind = "vector"
+    # Opt-in: one binary for every subset of the D operands. The launch passes
+    # ``runtime_flags`` (bit per D, see ``FusedEpilogue.flag_names``); off by default.
+    # The gated chain uses the per-element epilogue, not ``d_load_kind``.
+    runtime_gates: bool = False
 
     @property
     def num_d(self) -> int:
@@ -326,6 +331,7 @@ class GemmMultiDSpec:
             f"md{self.num_d}",
             d_suffix,
             self.d_dtype,
+            *(("rtgate",) if self.runtime_gates else ()),
         )
 
 
@@ -388,6 +394,8 @@ def _build_fused_epilogue(spec: GemmMultiDSpec) -> FusedEpilogue:
             ops.append(ResidualMul(param_name=name, dtype=d_ir_dtype))
         else:  # validated above, but defensive
             raise ValueError(f"unsupported D op {op!r}")
+    if spec.runtime_gates:
+        return FusedEpilogue(ops=tuple(ops), dtype=d_ir_dtype, runtime_gates=True)
     if spec.d_load_kind == "stock":
         return FusedEpilogue(ops=tuple(ops), dtype=d_ir_dtype)
     if spec.d_load_kind == "tiled":
@@ -474,6 +482,8 @@ def gemm_multi_d_signature(spec: GemmMultiDSpec):
         sb.scalar("stride_a", "i32").scalar("stride_b", "i32").scalar("stride_c", "i32")
     for name, _op in spec.d_operands:
         sb.ptr(name, spec.d_dtype)
+    if spec.runtime_gates:
+        sb.scalar(FLAG_PARAM, "i32")
     return sb.build()
 
 

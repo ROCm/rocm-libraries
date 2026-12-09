@@ -60,7 +60,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 import operator
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..core.ir import (
     BF16,
@@ -75,10 +75,12 @@ from ..core.ir import (
     IRBuilder,
     PtrType,
     Type,
+    VectorType,
     Value,
 )
 from .activations import _sigmoid_via_exp2, _tanh_via_exp2
 from .autotune import Autotuner, AutotuneConfig
+from .runtime_params import FLAG_PARAM, RuntimeFlags, uniform_if
 
 
 __all__ = [
@@ -91,6 +93,8 @@ __all__ = [
     "ResidualAdd",
     "ResidualMul",
     "Scale",
+    "RuntimeClamp",
+    "RuntimeScale",
     "SiLU",
     "FusedEpilogue",
     "FusionMatchError",
@@ -234,6 +238,10 @@ class EpilogueOp:
     plumbing vector arithmetic into the IR builder.
     """
 
+    def kernargs(self) -> Tuple[Tuple[str, Type], ...]:
+        """``(name, IR type)`` of the kernel arguments :meth:`declare_params` declares."""
+        return ()
+
     def declare_params(self, b: IRBuilder) -> Dict[str, Value]:
         return {}
 
@@ -267,6 +275,9 @@ class BiasAdd(EpilogueOp):
 
     def _ir_dtype(self) -> Type:
         return dtype_to_ir(self.dtype)
+
+    def kernargs(self) -> Tuple[Tuple[str, Type], ...]:
+        return ((self.param_name, PtrType(self._ir_dtype(), "global")),)
 
     def declare_params(self, b: IRBuilder) -> Dict[str, Value]:
         p = b.param(
@@ -429,6 +440,82 @@ class Clamp(EpilogueOp):
         return f"clamp{self.lo:g}_{self.hi:g}_{self._ir_dtype().name}"
 
 
+def _round_f32_to(b: IRBuilder, v: Value, dtype: Type) -> Value:
+    """Round an f32 kernel value to ``dtype`` as :func:`ir_dtype_const` rounds a constant."""
+    if dtype == F16:
+        return b.trunc_f32_to_f16(v)
+    if dtype == BF16:
+        try:
+            return b.trunc_f32_to_bf16(v)
+        except AttributeError:
+            return b.cast_f32_to(v, BF16)
+    if dtype == F32:
+        return v
+    raise NotImplementedError(f"_round_f32_to: unsupported {dtype}")
+
+
+@dataclass(frozen=True)
+class RuntimeScale(EpilogueOp):
+    """Element-wise multiply by a scalar passed as an f32 kernel argument.
+
+    ``Scale`` bakes its constant into the kernel name and code, so each value
+    is a binary. ``RuntimeScale`` reads the value from the launch: one binary
+    serves every scale. The argument is rounded to ``dtype`` in the prologue
+    exactly as ``Scale`` rounds its constant, so a launch with ``c`` computes
+    what ``Scale(c)`` computes.
+    """
+
+    param_name: str = "scale"
+    dtype: Any = F16
+
+    def _ir_dtype(self) -> Type:
+        return dtype_to_ir(self.dtype)
+
+    def kernargs(self) -> Tuple[Tuple[str, Type], ...]:
+        return ((self.param_name, F32),)
+
+    def declare_params(self, b: IRBuilder) -> Dict[str, Value]:
+        arg = b.param(self.param_name, F32)
+        return {self.param_name: _round_f32_to(b, arg, self._ir_dtype())}
+
+    def apply_element(self, b, v, *, m, n, elem_idx, params):
+        return b.fmul(v, params[self.param_name])
+
+    def tag(self) -> str:
+        return f"rscale_{self._ir_dtype().name}"
+
+
+@dataclass(frozen=True)
+class RuntimeClamp(EpilogueOp):
+    """Element-wise ``min(max(v, lo), hi)`` with ``lo`` and ``hi`` as f32 kernel arguments.
+
+    The runtime counterpart of :class:`Clamp`: both bounds are read from the
+    launch and rounded to ``dtype`` in the prologue, one binary for every pair.
+    """
+
+    lo_param: str = "clamp_lo"
+    hi_param: str = "clamp_hi"
+    dtype: Any = F16
+
+    def _ir_dtype(self) -> Type:
+        return dtype_to_ir(self.dtype)
+
+    def kernargs(self) -> Tuple[Tuple[str, Type], ...]:
+        return ((self.lo_param, F32), (self.hi_param, F32))
+
+    def declare_params(self, b: IRBuilder) -> Dict[str, Value]:
+        d = self._ir_dtype()
+        lo = _round_f32_to(b, b.param(self.lo_param, F32), d)
+        hi = _round_f32_to(b, b.param(self.hi_param, F32), d)
+        return {self.lo_param: lo, self.hi_param: hi}
+
+    def apply_element(self, b, v, *, m, n, elem_idx, params):
+        return b.fmin(b.fmax(v, params[self.lo_param]), params[self.hi_param])
+
+    def tag(self) -> str:
+        return f"rclamp_{self._ir_dtype().name}"
+
+
 @dataclass(frozen=True)
 class Cast(EpilogueOp):
     """Cast the streaming value to a new output ``dtype``.
@@ -487,6 +574,9 @@ class ResidualAdd(EpilogueOp):
     def _ir_dtype(self) -> Type:
         return dtype_to_ir(self.dtype)
 
+    def kernargs(self) -> Tuple[Tuple[str, Type], ...]:
+        return ((self.param_name, PtrType(self._ir_dtype(), "global")),)
+
     def declare_params(self, b: IRBuilder) -> Dict[str, Value]:
         p = b.param(
             self.param_name,
@@ -542,6 +632,9 @@ class ResidualMul(EpilogueOp):
     def _ir_dtype(self) -> Type:
         return dtype_to_ir(self.dtype)
 
+    def kernargs(self) -> Tuple[Tuple[str, Type], ...]:
+        return ((self.param_name, PtrType(self._ir_dtype(), "global")),)
+
     def declare_params(self, b: IRBuilder) -> Dict[str, Value]:
         p = b.param(
             self.param_name,
@@ -586,15 +679,63 @@ class FusedEpilogue:
     inherits it via :meth:`with_dtype` when the user calls
     :meth:`compile_fn`; the default is fp16 for ergonomic Triton-style
     use.
+
+    ``runtime_gates=True`` (opt-in, default off) keeps every op in one
+    binary and lets the launch choose which ones run. A trailing i32
+    kernarg (``runtime_flags``) carries one bit per op, named by
+    :meth:`flag_names`; :meth:`pack_flags` builds the word. Each op sits
+    behind one uniform branch in the epilogue. The gates are computed
+    once per tile in the epilogue preamble, never in the K loop. A
+    type-changing :class:`Cast` cannot be gated.
     """
 
     ops: Tuple[EpilogueOp, ...]
     dtype: Any = F16
+    runtime_gates: bool = False
     # Populated lazily during kernel build: maps param_name -> SSA value.
     _live_params: Dict[str, Value] = field(default_factory=dict, repr=False)
+    # Runtime-gate build state (runtime_gates only): op index -> i1 gate.
+    _live_gates: Dict[int, Value] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.runtime_gates:
+            return
+        if not self.ops:
+            raise ValueError("runtime_gates needs at least one epilogue op")
+        if any(isinstance(op, Cast) for op in self.ops):
+            raise ValueError(
+                "runtime_gates cannot gate Cast: a cast changes the element type"
+            )
+        RuntimeFlags(self.flag_names())  # validates the count and the names
 
     def _ir_dtype(self) -> Type:
         return dtype_to_ir(self.dtype)
+
+    def flag_names(self) -> Tuple[str, ...]:
+        """Runtime-flag name of each op, in chain order.
+
+        An op's tag, or ``"<index>_<tag>"`` when the tag repeats in the chain.
+        """
+        tags = [op.tag() for op in self.ops]
+        return tuple(
+            t if tags.count(t) == 1 else f"{i}_{t}" for i, t in enumerate(tags)
+        )
+
+    def pack_flags(self, enabled: Iterable[str]) -> int:
+        """The ``runtime_flags`` kernarg value with the named ops switched on."""
+        if not self.runtime_gates:
+            raise ValueError("pack_flags needs runtime_gates=True")
+        return RuntimeFlags(self.flag_names()).pack(enabled)
+
+    def kernargs(self) -> Tuple[Tuple[str, Type], ...]:
+        """``(name, IR type)`` of the kernel arguments this epilogue declares.
+
+        Op arguments in chain order, then the ``runtime_flags`` word when gated.
+        """
+        args = tuple(a for op in self.ops for a in op.kernargs())
+        if self.runtime_gates:
+            args += ((FLAG_PARAM, I32),)
+        return args
 
     def with_dtype(self, dtype) -> "FusedEpilogue":
         """Return a copy of this epilogue with ``dtype`` propagated to
@@ -610,17 +751,26 @@ class FusedEpilogue:
                 new_ops.append(dataclasses.replace(op, dtype=dtype))
             else:
                 new_ops.append(op)
-        return FusedEpilogue(ops=tuple(new_ops), dtype=dtype)
+        return FusedEpilogue(
+            ops=tuple(new_ops), dtype=dtype, runtime_gates=self.runtime_gates
+        )
 
     def declare_params(self, b: IRBuilder) -> Dict[str, Value]:
         """Walk every op's declare_params, accumulating the new params.
 
         Idempotent: subsequent calls return the same SSA values from
-        the in-builder cache.
+        the in-builder cache. With ``runtime_gates`` the flags word is
+        declared here (last) and every op's gate is computed here.
         """
         for op in self.ops:
             for name, val in op.declare_params(b).items():
                 self._live_params[name] = val
+        if self.runtime_gates:
+            names = self.flag_names()
+            flags = RuntimeFlags(names)
+            flags.declare(b)
+            self._live_gates.clear()
+            self._live_gates.update({i: flags.flag(n) for i, n in enumerate(names)})
         return dict(self._live_params)
 
     def record_runtime(
@@ -654,6 +804,18 @@ class FusedEpilogue:
         Re-packs the result so the GEMM kernel can store it via the
         same ``buffer_store_vN_<dtype>`` it would have used otherwise.
         """
+        if self.runtime_gates:
+            vt = VectorType(self._ir_dtype(), n_elems)
+            cur = v
+            for i, op in enumerate(self.ops):
+                cur = uniform_if(
+                    b,
+                    self._live_gates[i],
+                    lambda cur=cur, op=op: [self._op_vec(b, op, cur, m, n, n_elems)],
+                    lambda cur=cur: [cur],
+                    result_types=[vt],
+                )[0]
+            return cur
         out = []
         for i in range(n_elems):
             scalar = b.vec_extract(v, i)
@@ -669,20 +831,46 @@ class FusedEpilogue:
             out.append(scalar)
         return b.vec_pack(out, self._ir_dtype())
 
-    def apply_scalar(self, b: IRBuilder, v: Value, m: Value, n: Value) -> Value:
-        for op in self.ops:
-            v = op.apply_element(
-                b,
-                v,
-                m=m,
-                n=n,
-                elem_idx=0,
-                params=self._live_params,
+    def _op_vec(
+        self, b: IRBuilder, op: EpilogueOp, v: Value, m: Value, n: Value, n_elems: int
+    ) -> Value:
+        out = []
+        for i in range(n_elems):
+            out.append(
+                op.apply_element(
+                    b,
+                    b.vec_extract(v, i),
+                    m=m,
+                    n=n,
+                    elem_idx=i,
+                    params=self._live_params,
+                )
             )
+        return b.vec_pack(out, self._ir_dtype())
+
+    def apply_scalar(self, b: IRBuilder, v: Value, m: Value, n: Value) -> Value:
+        for i, op in enumerate(self.ops):
+            if not self.runtime_gates:
+                v = op.apply_element(
+                    b, v, m=m, n=n, elem_idx=0, params=self._live_params
+                )
+                continue
+            v = uniform_if(
+                b,
+                self._live_gates[i],
+                lambda cur=v, op=op: [
+                    op.apply_element(
+                        b, cur, m=m, n=n, elem_idx=0, params=self._live_params
+                    )
+                ],
+                lambda cur=v: [cur],
+                result_types=[self._ir_dtype()],
+            )[0]
         return v
 
     def kernel_name_suffix(self) -> str:
-        return "_".join(op.tag() for op in self.ops) or "id"
+        body = "_".join(op.tag() for op in self.ops) or "id"
+        return f"rt_{body}" if self.runtime_gates else body
 
 
 # Convenience names that pattern matchers use.
