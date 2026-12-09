@@ -38,13 +38,6 @@ def ensure_scale_columns(df):
 # split CSV fields.
 _COMPLEX_CSV_RE = re.compile(r'\(([^()]*,[^()]*)\)')
 
-import yaml
-try:
-    SafeLoader = yaml.CSafeLoader
-except (ModuleNotFoundError, AttributeError):
-    SafeLoader = yaml.SafeLoader
-
-
 def is_built_custom_library(custom_lib_dir: str | Path) -> bool:
     """Return True when custom_lib_dir contains compiled TensileLite library artifacts."""
     custom_lib_dir = Path(custom_lib_dir)
@@ -83,20 +76,35 @@ def parse_benchmark_output(file: str | Path) -> pd.DataFrame:
         
         kernel_col = []
         solution_col = []
+        # One entry per block: the bench prints no UID line for UID 0.
         solution_idx_col = []
         for b in blocks:
+            uid = None
             for line in b.split("\n"):
                 if "--kernel name" in line:
                     kernel_col.append(line.split("--kernel name:")[1].strip())
                 if "--Solution name" in line:
                     solution_col.append(line.split("--Solution name:")[1].strip())
-                if "--Solution index" in line:
-                    solution_idx_col.append(line.split("--Solution index:")[1].strip())
+                if "--Solution UID" in line:
+                    uid = line.split("--Solution UID:")[1].strip()
+            solution_idx_col.append(uid)
         if kernel_col:
             df["kernel"] = kernel_col
         if solution_col:
             df["solution"] = solution_col
-        if solution_idx_col:
+        if any(uid is not None for uid in solution_idx_col):
+            missing = [i for i, uid in enumerate(solution_idx_col) if uid is None]
+            if missing:
+                gemms = "; ".join(
+                    ", ".join(f"{c}={df.at[i, c]}" for c in ("m", "n", "k") if c in df.columns)
+                    or f"row {i}"
+                    for i in missing
+                )
+                raise ValueError(
+                    f"{file}: {len(missing)} of {len(solution_idx_col)} GEMMs ran a solution "
+                    f"with no SolutionUID ({gemms}). Solutions without a UID, such as "
+                    "rocRoller and JIT kernels, cannot be tuned by UID."
+                )
             df["solutionIdx"] = solution_idx_col
 
         ensure_scale_columns(df)
@@ -154,28 +162,35 @@ def as_dashboard_format(df: pd.DataFrame) -> pd.DataFrame:
         columns={k: k.removesuffix("_tuned") for k in df.columns if k.endswith("_tuned")},
         inplace=True,
     )
-    df.rename(columns={"kernel": "solution_name", "solutionIdx": "solution_index"}, inplace=True)
+    df.rename(columns={"kernel": "solution_name", "solutionIdx": "solution_uid"}, inplace=True)
     return df
 
 def update_lib_source(df: pd.DataFrame, match_table_path: str | Path) -> pd.DataFrame:
-    """Inserting a lib_source column to DataFrame showing the source of the libraries
+    """Insert the source logic directory for each solution UID.
     
     Args: 
-        df (DataFrame): Input DataFrame to insert new column.
-        match_table_path (str | Path): Path to MatchTable.yaml to extract the solutions.
+        df: Input DataFrame to update.
+        match_table_path: Path to the generated UID-keyed MatchTable.
     
     Returns:
-        pd.DataFrame: Updated DataFrame
+        Updated DataFrame.
 
     Raises:
-        FileNotFoundError: If MatchTable.yaml files not found in the path.
+        FileNotFoundError: If MatchTable does not exist.
+        KeyError: If a solution UID is absent from MatchTable.
+        ValueError: If MatchTable is invalid.
     """
+    # Imported here because geko.library imports geko.bench at package load time.
+    from geko.library.solution_uid import decode_solution_uid, load_solution_uid_index
+
     try:
-        with open(match_table_path) as f:
-            match_table = yaml.load(f, Loader=SafeLoader)
-            df["lib_source"] = [Path(match_table[int(idx)][0]).parts[-2] for idx in df['solutionIdx']]
+        uid_index = load_solution_uid_index(match_table_path)
+        df["lib_source"] = [
+            Path(uid_index[decode_solution_uid(uid)][0]).parts[-2]
+            for uid in df["solutionIdx"]
+        ]
     except FileNotFoundError:
-            logger.warning("MatchTable.yaml file not found.")
-            df["lib_source"] = "NotFound"
+        logger.warning("MatchTable.yaml file not found.")
+        df["lib_source"] = "NotFound"
 
     return df

@@ -305,8 +305,55 @@ class TestGenerateLogicDataAndSolutions:
         _, _, libraryMapping = self._run(assembler, isa_map, lazy=True)
         assert isinstance(libraryMapping, dict)
 
-    def test_gen_sol_table_writes_match_table(self, assembler, isa_map, monkeypatch):
-        """Lines 860-866: GenSolTable=True calls LibraryIO.write with MatchTable."""
+    def test_match_table_is_keyed_by_final_solution_uid(self, assembler, isa_map):
+        """buildMatchTable maps each final SolutionUID to its logic file and local index.
+
+        Args:
+            assembler: Assembler fixture.
+            isa_map: ISA info map fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If a key is not a canonical UID or does not match its solution.
+        """
+        _, masterLibraries, _ = self._run(assembler, isa_map)
+        uidMappings = M.buildSolutionUidMappings(masterLibraries)
+
+        table = M.buildMatchTable(masterLibraries)
+
+        assert table
+        master = masterLibraries["gfx942"]
+        solutions = [
+            s
+            for lib in (master, *master.lazyLibraries.values())
+            for s in lib.solutions.values()
+        ]
+        assert len(table) == len({s.solutionUid for s in solutions})
+        assert set(table) == {M.encode_solution_uid(uid) for uid in uidMappings["gfx942"]}
+        for solution in solutions:
+            assert table[M.encode_solution_uid(solution.solutionUid)] == [
+                solution.srcName,
+                solution.libraryLogicIndex,
+            ]
+
+    def test_gen_sol_table_is_not_written_by_logic_generation(
+        self, assembler, isa_map, monkeypatch
+    ):
+        """The MatchTable is written by main after UIDs are final, not here.
+
+        Args:
+            assembler: Assembler fixture.
+            isa_map: ISA info map fixture.
+            monkeypatch: Pytest monkeypatch fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If generateLogicDataAndSolutions writes a MatchTable.
+        """
         written = {}
 
         def fake_write(name, data, *args, **kwargs):
@@ -314,8 +361,7 @@ class TestGenerateLogicDataAndSolutions:
 
         monkeypatch.setattr(M.LibraryIO, "write", fake_write)
         self._run(assembler, isa_map, gen_sol_table=True)
-        assert "MatchTable" in written
-        assert isinstance(written["MatchTable"], dict)
+        assert "MatchTable" not in written
 
     def test_solutions_dedup_on_repeated_file(self, assembler, isa_map):
         """Lines 904-906: solutions are deduplicated when same YAML given twice."""

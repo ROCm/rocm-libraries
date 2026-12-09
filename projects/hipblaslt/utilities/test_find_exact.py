@@ -90,3 +90,752 @@ def test_fetch_data_from_logic_dict_format(tmp_path: Path) -> None:
     assert len(out["Solutions"]) == 1
     assert out["Solutions"][0]["SolutionIndex"] == 0
     assert out["ExactLogic"][0][0] == [16, 16, 1, 16, 16, 16, 16, 16]
+
+
+import pytest
+
+from find_exact import (
+    decode_solution_uid,
+    encode_solution_uid,
+    extract_solution_uid,
+    load_match_table,
+    read_heuristic_selection,
+    read_winner_block,
+)
+
+_HEADER = "transA,transB,batch_count,m,n,k,hipblaslt-Gflops,us"
+_VALUES = "N,N,1,16,16,16,100.0,2.0"
+
+
+def _winner_lines(uid_line: str = "    --Solution UID:   0u3E\n") -> list:
+    """Make bench output lines with a ``Winner:`` block.
+
+    Args:
+        uid_line: The UID line, or an empty string to omit it.
+
+    Returns:
+        Lines as ``readlines`` returns them.
+
+    Raises:
+        None.
+    """
+    lines = [
+        "hipblaslt-bench -m 16\n",
+        "Winner: \n",
+        _HEADER + "\n",
+        _VALUES + "\n",
+        "    --Solution index: 5\n",
+    ]
+    if uid_line:
+        lines.append(uid_line)
+    lines += ["    --Solution name:  s\n", "    --kernel name:    k\n"]
+    return lines
+
+
+@pytest.mark.parametrize(
+    ("uid", "text"), [(0, "0u0"), (61, "0uz"), (62, "0u10"), ((1 << 64) - 1, "0uLygHa16AHYF")]
+)
+def test_solution_uid_codec_round_trips(uid: int, text: str) -> None:
+    """Encode and decode agree on canonical text.
+
+    Args:
+        uid: Numeric UID.
+        text: Canonical text.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If either direction differs.
+    """
+    assert encode_solution_uid(uid) == text
+    assert decode_solution_uid(text) == uid
+
+
+@pytest.mark.parametrize("text", ["0u00", "0u0ABC", "0u+", "7", "0uLygHa16AHYG", ""])
+def test_decode_solution_uid_rejects_noncanonical_text(text: str) -> None:
+    """Malformed, padded, plain-number and overflowing text is rejected.
+
+    Args:
+        text: Invalid text.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    with pytest.raises(ValueError):
+        decode_solution_uid(text)
+
+
+def test_decode_solution_uid_rejects_bare_zero_and_non_strings() -> None:
+    """Only ``0u`` text decodes, as in TensileLite and Geko.
+
+    Bare ``0`` is the discover-all sentinel of a config, not a UID.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If bare ``0`` or an int is accepted.
+    """
+    with pytest.raises(ValueError, match="start with 0u"):
+        decode_solution_uid("0")
+    with pytest.raises(TypeError):
+        decode_solution_uid(7)
+
+
+def test_encode_solution_uid_rejects_out_of_range_values() -> None:
+    """UIDs outside uint64 cannot be encoded.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    for bad in (-1, 1 << 64):
+        with pytest.raises(ValueError):
+            encode_solution_uid(bad)
+
+
+def test_extract_solution_uid_finds_the_token_in_a_line() -> None:
+    """The UID is read from a bench line and a missing UID is an error.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the token is not decoded or the error is missing.
+    """
+    assert extract_solution_uid("    --Solution UID:   0u3E\n") == 200
+    with pytest.raises(ValueError, match="No SolutionUID"):
+        extract_solution_uid("    --Solution index: 5\n")
+
+
+def test_read_winner_block_returns_header_values_and_uid() -> None:
+    """The winner's CSV rows and decoded UID are returned.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a field differs.
+    """
+    header, values, uid = read_winner_block(_winner_lines())
+
+    assert header.strip() == _HEADER
+    assert values.strip() == _VALUES
+    assert uid == 200
+
+
+def test_read_winner_block_uses_the_last_winner() -> None:
+    """With several ``Winner:`` blocks the last one wins.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the first block is used.
+    """
+    first = _winner_lines("    --Solution UID:   0u1\n")
+    second = _winner_lines("    --Solution UID:   0u2\n")
+
+    assert read_winner_block(first + second)[2] == 2
+
+
+def test_read_winner_block_requires_a_uid_line() -> None:
+    """A winner block without a UID line is an error, not a silent zero.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    with pytest.raises(ValueError, match="no '--Solution UID:' line"):
+        read_winner_block(_winner_lines(uid_line=""))
+
+
+def test_read_winner_block_requires_a_winner() -> None:
+    """Output with no ``Winner:`` line is an error.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    with pytest.raises(ValueError, match="not found"):
+        read_winner_block(["nothing\n"])
+
+
+def test_read_winner_block_rejects_a_truncated_block() -> None:
+    """A winner block cut short is an error.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    with pytest.raises(ValueError, match="no '--Solution UID:' line"):
+        read_winner_block(["Winner: \n", _HEADER + "\n"])
+
+
+def test_read_heuristic_selection_returns_grid_point_and_uid() -> None:
+    """The first grid point and the UID selected for it are returned.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a value differs.
+    """
+    lines = [
+        "Solution UID selected: 99\n",  # before any grid point: ignored
+        "16, 32, 1, 64: Best so far 3.0\n",
+        "Solution index selected: 4\n",
+        "Solution UID selected: 12345\n",
+    ]
+
+    assert read_heuristic_selection(lines) == ([16, 32, 1, 64], 12345)
+
+
+def test_read_heuristic_selection_without_a_uid_line_returns_zero() -> None:
+    """A grid point without a selected UID gives UID zero, and no grid point gives none.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a value differs.
+    """
+    assert read_heuristic_selection(["16, 32, 1, 64: Best so far 3.0\n"]) == ([16, 32, 1, 64], 0)
+    assert read_heuristic_selection(["nothing\n"]) == ([], 0)
+    assert read_heuristic_selection(["1, 2, 3: Best so far\n"]) == ([], 0)
+
+
+def test_read_heuristic_selection_rejects_a_non_decimal_uid() -> None:
+    """The C++ debug line prints a decimal UID, and other text is an error.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    lines = ["16, 32, 1, 64: Best so far 3.0\n", "Solution UID selected: 0u3E\n"]
+    with pytest.raises(ValueError):
+        read_heuristic_selection(lines)
+
+
+def test_load_match_table_decodes_uid_keys(tmp_path: Path) -> None:
+    """MatchTable keys decode to integer UIDs.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If keys or locations differ.
+    """
+    path = tmp_path / "MatchTable.yaml"
+    path.write_text(yaml.safe_dump({"0u3E": ["logic.yaml", 4]}))
+
+    assert load_match_table(str(path)) == {200: ["logic.yaml", 4]}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [{3: ["logic.yaml", 4]}, {"7": ["logic.yaml", 4]}, {"0": ["logic.yaml", 4]}],
+)
+def test_load_match_table_rejects_index_keys(tmp_path: Path, content: dict) -> None:
+    """A MatchTable keyed by solution index is rejected with a rebuild hint.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+        content: MatchTable keyed by an int or a plain numeric string.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the error does not name the key or say to regenerate.
+    """
+    path = tmp_path / "MatchTable.yaml"
+    path.write_text(yaml.safe_dump(content))
+    key = next(iter(content))
+
+    with pytest.raises(ValueError, match=rf"key {key!r} is not a SolutionUID.*regenerate"):
+        load_match_table(str(path))
+
+
+def test_load_match_table_requires_a_mapping(tmp_path: Path) -> None:
+    """A MatchTable that is not a mapping is rejected.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    path = tmp_path / "MatchTable.yaml"
+    path.write_text("- 1\n")
+
+    with pytest.raises(ValueError, match="must contain a mapping"):
+        load_match_table(str(path))
+
+
+# ---------------------------------------------------------------------------
+# findExact, CreateExact, UpdateGrid: SolutionUID flow with a fake bench
+# ---------------------------------------------------------------------------
+
+import find_exact
+
+_FULL_HEADER = "transA,transB,batch_count,m,n,k,lda,ldb,ldc,ldd,hipblaslt-Gflops,us"
+_FULL_VALUES = "N,N,1,16,16,16,16,16,16,16,100.0,2.0"
+_BENCH_RESULT = "result_NN_SSS_16x16x1x16.txt"
+
+
+@pytest.fixture
+def work_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Point ``find_exact.globalParameters`` at a temporary build and working tree.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        Mapping with the ``build``, ``bench``, ``logic`` and ``grid`` directories.
+
+    Raises:
+        None.
+    """
+    dirs = {name: tmp_path / name for name in ("build", "bench", "logic", "grid")}
+    for path in dirs.values():
+        path.mkdir()
+    (dirs["build"] / "device-library").mkdir()
+    monkeypatch.setitem(find_exact.globalParameters, "BuildDir", str(dirs["build"]))
+    monkeypatch.setitem(find_exact.globalParameters["WorkingDir"], "Bench", str(dirs["bench"]))
+    monkeypatch.setitem(find_exact.globalParameters["WorkingDir"], "LogicYaml", str(dirs["logic"]))
+    monkeypatch.setitem(find_exact.globalParameters["WorkingDir"], "GridYaml", str(dirs["grid"]))
+    return dirs
+
+
+def _bench_config(**test_config) -> dict:
+    """Make a minimal findExact config.
+
+    Args:
+        **test_config: ``TestConfig`` entries.
+
+    Returns:
+        Config with one problem size.
+
+    Raises:
+        None.
+    """
+    return {
+        "ProblemType": {
+            "ComputeInputDataType": "s",
+            "ComputeDataType": "s",
+            "DataTypeC": "s",
+            "DataTypeD": "s",
+            "TransposeA": False,
+            "TransposeB": False,
+            "UseBias": 0,
+        },
+        "TestConfig": test_config,
+        "ProblemSizes": [[16, 16, 1, 16]],
+    }
+
+
+def _run_find_exact(monkeypatch: pytest.MonkeyPatch, config: dict) -> list:
+    """Run ``findExact`` with a fake ``subprocess.run`` and return the commands.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        config: findExact config.
+
+    Returns:
+        The bench commands that would have run.
+
+    Raises:
+        Exception: Whatever ``findExact`` raises.
+    """
+    commands = []
+    monkeypatch.setattr(
+        find_exact.subprocess, "run", lambda command, **kwargs: commands.append(command)
+    )
+    find_exact.findExact(config)
+    return commands
+
+
+@pytest.mark.parametrize(
+    "uid, expected",
+    [("0U3E", "0u3E"), ("0u3E", "0u3E"), (0, "0"), ("0", "0")],
+)
+def test_find_exact_uid_method_passes_a_canonical_uid(
+    work_dirs: dict, monkeypatch: pytest.MonkeyPatch, uid: object, expected: str
+) -> None:
+    """``AlgoMethod: uid`` runs the bench with the canonical ``--solution_uid``.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+        monkeypatch: Pytest monkeypatch fixture.
+        uid: ``SolutionUid`` from the config.
+        expected: Text expected after ``--solution_uid``.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the command differs.
+    """
+    commands = _run_find_exact(monkeypatch, _bench_config(AlgoMethod="uid", SolutionUid=uid))
+
+    command = commands[0]
+    assert command[command.index("--algo_method") + 1] == "uid"
+    assert command[command.index("--solution_uid") + 1] == expected
+
+
+def test_find_exact_other_methods_discover_all_solutions(
+    work_dirs: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A method other than ``uid`` runs the bench with ``--solution_uid 0``.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the command differs.
+    """
+    commands = _run_find_exact(monkeypatch, _bench_config(AlgoMethod="all", SolutionUid="0u3E"))
+
+    command = commands[0]
+    assert command[command.index("--solution_uid") + 1] == "0"
+
+
+def test_find_exact_rejects_algo_method_index(
+    work_dirs: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``AlgoMethod: index`` is no longer supported.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    with pytest.raises(ValueError, match="use AlgoMethod uid"):
+        _run_find_exact(monkeypatch, _bench_config(AlgoMethod="index"))
+
+
+def test_find_exact_uid_method_requires_a_uid(
+    work_dirs: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``AlgoMethod: uid`` with a null ``SolutionUid`` fails.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``AssertionError`` is raised.
+    """
+    with pytest.raises(AssertionError):
+        _run_find_exact(monkeypatch, _bench_config(AlgoMethod="uid", SolutionUid=None))
+
+
+def _write_logic(path: Path) -> None:
+    """Write a one-solution dict-form logic YAML.
+
+    Args:
+        path: Destination file.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "LibraryType": "Equality",
+                "Solutions": [_mk_solution(0, 0)],
+                "ExactLogic": [],
+                "RangeLogic": None,
+            },
+            sort_keys=False,
+        )
+    )
+
+
+def _write_bench_result(bench_dir: Path, uid_line: str = "    --Solution UID:   0u3E\n") -> Path:
+    """Write a bench result file that has a command line and a winner block.
+
+    Args:
+        bench_dir: Directory of bench results.
+        uid_line: The UID line, or an empty string to omit it.
+
+    Returns:
+        Path of the file.
+
+    Raises:
+        None.
+    """
+    lines = [
+        "hipblaslt-bench --print_kernel_info --algo_method uid --solution_uid 0u3E"
+        " -m 16 -n 16 -k 16 --batch_count 1 --lda 16 --ldb 16 --ldc 16 --ldd 16\n",
+        "Winner: \n",
+        _FULL_HEADER + "\n",
+        _FULL_VALUES + "\n",
+        "    --Solution index: 5\n",
+    ]
+    if uid_line:
+        lines.append(uid_line)
+    lines += ["    --Solution name:  s\n", "    --kernel name:    k\n"]
+    path = bench_dir / _BENCH_RESULT
+    path.write_text("".join(lines))
+    return path
+
+
+def test_create_exact_writes_the_winner_from_the_uid_match_table(work_dirs: dict) -> None:
+    """``CreateExact`` finds the winner's logic file by SolutionUID.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the exact logic differs.
+    """
+    logic = work_dirs["build"] / "src_logic.yaml"
+    _write_logic(logic)
+    (work_dirs["build"] / "device-library" / "MatchTable.yaml").write_text(
+        yaml.safe_dump({"0u3E": [str(logic), 0]})
+    )
+    _write_bench_result(work_dirs["bench"])
+
+    find_exact.CreateExact({})
+
+    out = yaml.safe_load((work_dirs["logic"] / logic.name).read_text())
+    assert out["ExactLogic"] == [[[16, 16, 1, 16, 16, 16, 16, 16], [0, 100.0]]]
+
+
+def test_create_exact_reports_a_bench_file_without_a_uid(work_dirs: dict) -> None:
+    """A winner block without a UID line names the offending file.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``RuntimeError`` naming the file is raised.
+    """
+    (work_dirs["build"] / "device-library" / "MatchTable.yaml").write_text("{}\n")
+    _write_bench_result(work_dirs["bench"], uid_line="")
+
+    with pytest.raises(RuntimeError, match=_BENCH_RESULT):
+        find_exact.CreateExact({})
+
+
+def _install_fake_bench(
+    monkeypatch: pytest.MonkeyPatch,
+    heuristic_output: str,
+    gflops: dict,
+) -> list:
+    """Replace ``subprocess.run`` with a fake bench for ``UpdateGrid``.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        heuristic_output: Text a ``--requested_solution`` run prints.
+        gflops: Gflops a grid run prints, keyed by its ``--solution_uid`` value.
+
+    Returns:
+        List the fake appends each command to.
+
+    Raises:
+        None.
+    """
+    commands = []
+
+    def fake_run(command: list, stdout=None, env=None) -> None:
+        commands.append(list(command))
+        if "--requested_solution" in command:
+            stdout.write(heuristic_output)
+            return
+        uid = command[command.index("--solution_uid") + 1]
+        stdout.write(
+            _FULL_HEADER + "\n"
+            + "N,N,1,32,32,64,32,32,32,32,%s,2.0\n" % gflops[uid]
+            + "done\n"
+        )
+
+    monkeypatch.setattr(find_exact.subprocess, "run", fake_run)
+    return commands
+
+
+_HEURISTIC_OTHER_UID = "32, 32, 1, 64: Best so far 3.0\nSolution UID selected: 62\n"
+
+
+def _prepare_update_grid(work_dirs: dict) -> Path:
+    """Write the logic file, MatchTable and bench result ``UpdateGrid`` reads.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+
+    Returns:
+        Path of the source logic file.
+
+    Raises:
+        None.
+    """
+    logic = work_dirs["build"] / "src_logic.yaml"
+    _write_logic(logic)
+    (work_dirs["build"] / "device-library" / "MatchTable.yaml").write_text(
+        yaml.safe_dump({"0u3E": [str(logic), 0]})
+    )
+    _write_bench_result(work_dirs["bench"])
+    return logic
+
+
+def test_update_grid_replaces_a_grid_point_when_the_exact_uid_is_faster(
+    work_dirs: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``UpdateGrid`` runs both UIDs on the grid point and keeps the faster exact solution.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the commands or the grid logic differ.
+    """
+    logic = _prepare_update_grid(work_dirs)
+    commands = _install_fake_bench(
+        monkeypatch, _HEURISTIC_OTHER_UID, {"0u3E": 150.0, "0u10": 100.0}
+    )
+
+    find_exact.UpdateGrid({})
+
+    heuristic, exact, selected = commands
+    assert "--requested_solution" in heuristic and "--solution_uid" not in heuristic
+    assert exact[exact.index("--solution_uid") + 1] == "0u3E"
+    assert selected[selected.index("--solution_uid") + 1] == "0u10"
+    assert exact[exact.index("-m") + 1] == "32"
+    out = yaml.safe_load((work_dirs["grid"] / logic.name).read_text())
+    assert out["LibraryType"] == "GridBased"
+    assert out["ExactLogic"] == [[[32, 32, 1, 64, 32, 32, 32, 32], [0, 150.0]]]
+
+
+@pytest.mark.parametrize(
+    "heuristic_output, gflops",
+    [
+        ("", {}),  # no grid point
+        ("32, 32, 1, 64: Best so far 3.0\n", {}),  # no UID line
+        ("32, 32, 1, 64: Best so far 3.0\nSolution UID selected: 200\n", {}),  # same UID
+        (_HEURISTIC_OTHER_UID, {"0u3E": 101.0, "0u10": 100.0}),  # under 5% faster
+    ],
+    ids=["no-grid-point", "no-uid", "same-uid", "not-faster"],
+)
+def test_update_grid_skips_a_point_that_cannot_improve(
+    work_dirs: dict, monkeypatch: pytest.MonkeyPatch, heuristic_output: str, gflops: dict
+) -> None:
+    """``UpdateGrid`` writes no grid logic when the point is skipped.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+        monkeypatch: Pytest monkeypatch fixture.
+        heuristic_output: Text the heuristic run prints.
+        gflops: Gflops of the grid runs, keyed by UID text.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a grid logic file is written.
+    """
+    _prepare_update_grid(work_dirs)
+    _install_fake_bench(monkeypatch, heuristic_output, gflops)
+
+    find_exact.UpdateGrid({})
+
+    assert list(work_dirs["grid"].glob("*.yaml")) == []
+
+
+def test_update_grid_reports_a_bench_file_without_a_uid(work_dirs: dict) -> None:
+    """A winner block without a UID line names the offending file.
+
+    Args:
+        work_dirs: Temporary build and working directories.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``RuntimeError`` naming the file is raised.
+    """
+    (work_dirs["build"] / "device-library" / "MatchTable.yaml").write_text("{}\n")
+    _write_bench_result(work_dirs["bench"], uid_line="")
+
+    with pytest.raises(RuntimeError, match=_BENCH_RESULT):
+        find_exact.UpdateGrid({})

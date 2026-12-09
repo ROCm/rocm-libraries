@@ -518,17 +518,17 @@ def test_run_two_stage_profile_reverifies_with_stage_b(
     # shortlisted for stage_b's re-verify pass.
     stage_a_df = pd.DataFrame(
         [
-            {**gemm_row, "us": 5.0, "solutionIdx": "30"},
-            {**gemm_row, "us": 1.0, "solutionIdx": "10"},
-            {**gemm_row, "us": 3.0, "solutionIdx": "20"},
+            {**gemm_row, "us": 5.0, "solutionIdx": "0u30"},
+            {**gemm_row, "us": 1.0, "solutionIdx": "0u10"},
+            {**gemm_row, "us": 3.0, "solutionIdx": "0u20"},
         ]
     )
     # stage_b (re-verify) measures only the shortlisted candidates; its own
     # result (not stage_a's) must become the final persisted winner.
     stage_b_df = pd.DataFrame(
         [
-            {**gemm_row, "us": 0.9, "solutionIdx": "10"},
-            {**gemm_row, "us": 1.2, "solutionIdx": "20"},
+            {**gemm_row, "us": 0.9, "solutionIdx": "0u10"},
+            {**gemm_row, "us": 1.2, "solutionIdx": "0u20"},
         ]
     )
 
@@ -582,12 +582,12 @@ def test_run_two_stage_profile_reverifies_with_stage_b(
     # ...and the chunk's original log filename ends up holding stage_b's output.
     assert bench_run_calls[0] == bench_run_calls[1] == outdir / "gemms_0.out"
 
-    # The second bench.log.dump() call built one algo_method=2 row per
-    # shortlisted candidate (k=2), referencing the screened solution indices.
+    # The second bench.log.dump() call built one algo_method=3 row per
+    # shortlisted candidate (k=2), referencing the screened SolutionUIDs.
     stage_b_rows = dumped[1]
     assert len(stage_b_rows) == 2
-    assert {r["solution_index"] for r in stage_b_rows} == {10, 20}
-    assert all(r["algo_method"] == 2 for r in stage_b_rows)
+    assert {r["solution_uid"] for r in stage_b_rows} == {"0u10", "0u20"}
+    assert all(r["algo_method"] == 3 for r in stage_b_rows)
     assert all("requested_solution_num" not in r for r in stage_b_rows)
     # stage_b rows carry stage_b's own (not stage_a's) adaptive timing.
     assert all(r["measure_time"] == search.SEARCH_PROFILES["thorough"]["measure_time"] for r in stage_b_rows)
@@ -596,7 +596,7 @@ def test_run_two_stage_profile_reverifies_with_stage_b(
     # solutionIdx=10), never compared against stage_a's.
     assert len(out) == 1
     assert out.iloc[0]["us"] == 0.9
-    assert int(out.iloc[0]["solutionIdx"]) == 10
+    assert out.iloc[0]["solutionIdx"] == "0u10"
 
 
 def test_run_two_stage_shortlist_sorts_dedupes_and_ranks_per_gemm(
@@ -657,21 +657,21 @@ def test_run_two_stage_shortlist_sorts_dedupes_and_ranks_per_gemm(
     # GEMM2 (K=128): independent ranking, lowest two are 40 and 50 -> [40, 50].
     stage_a_df = pd.DataFrame(
         [
-            _gemm_row(64, 5.0, "30"),
-            _gemm_row(64, 1.0, "10"),
-            _gemm_row(64, 1.0, "10"),  # duplicate candidate, must be deduped
-            _gemm_row(64, 3.0, "20"),
-            _gemm_row(128, 2.0, "50"),
-            _gemm_row(128, 0.5, "40"),
-            _gemm_row(128, 4.0, "60"),
+            _gemm_row(64, 5.0, "0u30"),
+            _gemm_row(64, 1.0, "0u10"),
+            _gemm_row(64, 1.0, "0u10"),  # duplicate candidate, must be deduped
+            _gemm_row(64, 3.0, "0u20"),
+            _gemm_row(128, 2.0, "0u50"),
+            _gemm_row(128, 0.5, "0u40"),
+            _gemm_row(128, 4.0, "0u60"),
         ]
     )
     stage_b_df = pd.DataFrame(
         [
-            _gemm_row(64, 0.9, "10"),
-            _gemm_row(64, 1.1, "20"),
-            _gemm_row(128, 0.4, "40"),
-            _gemm_row(128, 0.6, "50"),
+            _gemm_row(64, 0.9, "0u10"),
+            _gemm_row(64, 1.1, "0u20"),
+            _gemm_row(128, 0.4, "0u40"),
+            _gemm_row(128, 0.6, "0u50"),
         ]
     )
 
@@ -728,16 +728,16 @@ def test_run_two_stage_shortlist_sorts_dedupes_and_ranks_per_gemm(
 
     by_k = defaultdict(set)
     for row in stage_b_rows:
-        by_k[row["K"]].add(row["solution_index"])
+        by_k[row["K"]].add(row["solution_uid"])
 
-    assert by_k[64] == {10, 20}
-    assert by_k[128] == {40, 50}
+    assert by_k[64] == {"0u10", "0u20"}
+    assert by_k[128] == {"0u40", "0u50"}
 
     # Final per-GEMM winners come from stage_b's own best candidate.
     assert len(out) == 2
-    winners = {int(row["k"]): (row["us"], int(row["solutionIdx"])) for _, row in out.iterrows()}
-    assert winners[64] == (0.9, 10)
-    assert winners[128] == (0.4, 40)
+    winners = {int(row["k"]): (row["us"], row["solutionIdx"]) for _, row in out.iterrows()}
+    assert winners[64] == (0.9, "0u10")
+    assert winners[128] == (0.4, "0u40")
 
 
 def test_run_two_stage_retries_single_config_after_stage_a_failure(
@@ -790,14 +790,14 @@ def test_run_two_stage_retries_single_config_after_stage_a_failure(
     # (k=2) and its own best candidate (solutionIdx 10) is the final winner.
     stage_a_df = pd.DataFrame(
         [
-            {**gemm_row, "us": 1.0, "solutionIdx": "10"},
-            {**gemm_row, "us": 3.0, "solutionIdx": "20"},
+            {**gemm_row, "us": 1.0, "solutionIdx": "0u10"},
+            {**gemm_row, "us": 3.0, "solutionIdx": "0u20"},
         ]
     )
     stage_b_df = pd.DataFrame(
         [
-            {**gemm_row, "us": 0.9, "solutionIdx": "10"},
-            {**gemm_row, "us": 1.2, "solutionIdx": "20"},
+            {**gemm_row, "us": 0.9, "solutionIdx": "0u10"},
+            {**gemm_row, "us": 1.2, "solutionIdx": "0u20"},
         ]
     )
 
@@ -855,7 +855,7 @@ def test_run_two_stage_retries_single_config_after_stage_a_failure(
     # Final result is stage_b's own best candidate, re-verified by the retry.
     assert len(out) == 1
     assert out.iloc[0]["us"] == 0.9
-    assert int(out.iloc[0]["solutionIdx"]) == 10
+    assert out.iloc[0]["solutionIdx"] == "0u10"
     assert not (outdir / "failed_gemms.yaml").is_file()
 
 
@@ -912,14 +912,14 @@ def test_run_two_stage_retries_single_config_after_stage_b_failure(
     # (mirroring what the real parsed stage_a/stage_b logs would contain).
     chunk_stage_a_df = pd.DataFrame(
         [
-            {**_row(64), "us": 1.0, "solutionIdx": "10"},
-            {**_row(32), "us": 1.0, "solutionIdx": "10"},
+            {**_row(64), "us": 1.0, "solutionIdx": "0u10"},
+            {**_row(32), "us": 1.0, "solutionIdx": "0u10"},
         ]
     )
-    gemms0_stage_a_df = pd.DataFrame([{**_row(64), "us": 1.0, "solutionIdx": "10"}])
-    gemms0_stage_b_df = pd.DataFrame([{**_row(64), "us": 0.9, "solutionIdx": "10"}])
-    gemms1_stage_a_df = pd.DataFrame([{**_row(32), "us": 1.0, "solutionIdx": "10"}])
-    gemms1_stage_b_df = pd.DataFrame([{**_row(32), "us": 0.9, "solutionIdx": "10"}])
+    gemms0_stage_a_df = pd.DataFrame([{**_row(64), "us": 1.0, "solutionIdx": "0u10"}])
+    gemms0_stage_b_df = pd.DataFrame([{**_row(64), "us": 0.9, "solutionIdx": "0u10"}])
+    gemms1_stage_a_df = pd.DataFrame([{**_row(32), "us": 1.0, "solutionIdx": "0u10"}])
+    gemms1_stage_b_df = pd.DataFrame([{**_row(32), "us": 0.9, "solutionIdx": "0u10"}])
 
     monkeypatch.setattr(
         search.bench.log, "dump", lambda data, p: yaml.safe_dump(data, Path(p).open("w"), sort_keys=False)
@@ -983,9 +983,9 @@ def test_run_two_stage_retries_single_config_after_stage_b_failure(
     # The retry's own fresh stage_a output uses a DIFFERENT name -- no collision.
     assert (outdir / "gemms_0_stage_a.out").is_file()
 
-    winners = {int(row["k"]): (row["us"], int(row["solutionIdx"])) for _, row in out.iterrows()}
-    assert winners[64] == (0.9, 10)
-    assert winners[32] == (0.9, 10)
+    winners = {int(row["k"]): (row["us"], row["solutionIdx"]) for _, row in out.iterrows()}
+    assert winners[64] == (0.9, "0u10")
+    assert winners[32] == (0.9, "0u10")
     assert not (outdir / "failed_gemms.yaml").is_file()
 
 

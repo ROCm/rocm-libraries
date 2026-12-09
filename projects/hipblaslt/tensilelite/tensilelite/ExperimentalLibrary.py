@@ -47,8 +47,8 @@ silently half-built):
              re-benchmark (works for Origami/learned-rule logic that
              ``gen-logic`` cannot reproduce).
   find-index Run ``hipblaslt-bench --algo_method all`` to discover the solution
-             indices reachable in the experimental library.
-  bench      Run ``hipblaslt-bench --algo_method index --solution_index N``.
+             UIDs reachable in the experimental library.
+  bench      Run ``hipblaslt-bench --algo_method uid --solution_uid N``.
   pipeline   Chain augment -> gen-logic -> build-lib, short-circuiting on the
              first failing stage.
 
@@ -121,6 +121,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .SolutionIdGen import decode_solution_uid, encode_solution_uid
+
 # The TensileLite package directory that contains this module. Source-only
 # workflows use it to locate the surrounding hipBLASLt checkout.
 _TENSILE_PKG_DIR = Path(__file__).resolve().parent
@@ -133,6 +135,24 @@ _SPDX_HEADER = (
 
 class ExperimentalLibraryError(RuntimeError):
     """Actionable, user-facing error raised by any stage of this tool."""
+
+
+def parse_solution_uid_argument(encoded_uid: str) -> int:
+    """Parse a canonical SolutionUID command-line argument.
+
+    Args:
+        encoded_uid: Canonical base62 text or the bare zero sentinel.
+
+    Returns:
+        Unsigned 64-bit SolutionUID.
+
+    Raises:
+        ValueError: If the representation is malformed, non-canonical, or
+            outside the unsigned 64-bit range.
+    """
+    if encoded_uid == "0":
+        return 0
+    return decode_solution_uid(encoded_uid)
 
 
 # ---------------------------------------------------------------------------
@@ -1282,14 +1302,14 @@ def cmd_find_index(args: argparse.Namespace) -> int:
     candidates = []
     for line in output.splitlines():
         low = line.lower()
-        if "solution" in low and "index" in low:
+        if "solution" in low and "uid" in low:
             candidates.append(line.strip())
     print("\nCandidate solution lines:")
     if candidates:
         for c in candidates:
             print(f"  {c}")
     else:
-        print("  (could not parse solution indices; inspect the full output above)")
+        print("  (could not parse solution UIDs; inspect the full output above)")
     return 0
 
 
@@ -1300,9 +1320,9 @@ def cmd_bench(args: argparse.Namespace) -> int:
     cmd = [
         args.bench,
         "--algo_method",
-        "index",
-        "--solution_index",
-        str(args.solution_index),
+        "uid",
+        "--solution_uid",
+        encode_solution_uid(args.solution_uid),
         *problem_args,
     ]
     env_overrides = {"HIPBLASLT_TENSILE_LIBPATH": lib_subdir}
@@ -1670,9 +1690,10 @@ def cmd_patch_logic(args: argparse.Namespace) -> int:
             else:
                 skipped_total += 1
                 status, row_reason = "skipped", reason
-            sol_index = base_state.get("SolutionIndex", pos)
+            # Empty for a logic file that stores no SolutionUID.
+            sol_uid = base_state.get("SolutionUID", "")
             manifest_rows.append(
-                [fi["path"], sol_index, status, row_reason]
+                [fi["path"], sol_uid, status, row_reason]
                 + [base_state.get(k, "") for k in manifest_params]
             )
 
@@ -1699,7 +1720,7 @@ def cmd_patch_logic(args: argparse.Namespace) -> int:
         with open(manifest_path, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(
-                ["logic_file", "solution_index", "status", "reason"] + manifest_params
+                ["logic_file", "solution_uid", "status", "reason"] + manifest_params
             )
             writer.writerows(manifest_rows)
         print(f"patch-logic: manifest written to {manifest_path}")
@@ -1926,7 +1947,7 @@ def build_parser() -> argparse.ArgumentParser:
     # find-index
     pf = sub.add_parser(
         "find-index",
-        help="Discover solution indices via hipblaslt-bench --algo_method all.",
+        help="Discover solution UIDs via hipblaslt-bench --algo_method all.",
     )
     pf.add_argument(
         "--lib", required=True,
@@ -1948,7 +1969,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pbn.add_argument("--arch", default="gfx950", help="GPU target (default gfx950).")
     pbn.add_argument("--bench", required=True, help="Path to hipblaslt-bench.")
-    pbn.add_argument("--solution-index", required=True, type=int, help="Solution index to run.")
+    pbn.add_argument(
+        "--solution-uid",
+        required=True,
+        type=parse_solution_uid_argument,
+        help="Canonical 0u base62 SolutionUID to run.",
+    )
     pbn.add_argument("extra", nargs=argparse.REMAINDER, help="Problem args after --.")
     _add_global_flags(pbn, include_python=False)
     pbn.set_defaults(func=cmd_bench)

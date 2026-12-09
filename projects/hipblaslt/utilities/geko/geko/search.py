@@ -400,13 +400,13 @@ def run(
 
         def _stage_b_configs(self, stage_a_log: Path) -> List[dict]:
             # Rank each GEMM's own stage_a candidates by measured latency (ascending) 
-            # and shortlist the first top_k distinct solution indices per GEMM.
+            # and shortlist the first top_k distinct SolutionUIDs per GEMM.
             res = bench.utils.parse_benchmark_output(stage_a_log).sort_values("us")
-            shortlist: Dict[tuple, List[int]] = defaultdict(list)
+            shortlist: Dict[tuple, List[str]] = defaultdict(list)
             for _, row in res.iterrows():
                 key = _res_row_to_gemm_key(row)
                 sols = shortlist[key]
-                sol = int(row["solutionIdx"])
+                sol = str(row["solutionIdx"])
                 if sol in sols:
                     continue
                 if len(sols) < top_k:
@@ -417,8 +417,8 @@ def run(
                 key = _config_to_gemm_key(cfg)
                 for sol in shortlist.get(key, []):
                     row = dict(cfg)
-                    row["algo_method"] = 2
-                    row["solution_index"] = sol
+                    row["algo_method"] = 3
+                    row["solution_uid"] = sol
                     row.pop("requested_solution_num", None)
                     row.update(stage_b_adaptive)
                     rows.append(row)

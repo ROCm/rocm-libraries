@@ -21,7 +21,7 @@ Functions:
     merge_solutions(input_dir) -> LibraryCollection
         Merge optimized solutions from multiple build directories into single libraries.
     extract_solutions(df, match_table_path, hipblaslt_path=None) -> LibraryCollection
-        Build library from DataFrame with GEMMs and solution indices.
+        Build library from DataFrame with GEMMs and solution UIDs.
         Same-name libraries with different default solutions are merged with
         TensileMergeLibrary when hipblaslt_path is given.
     merge(hipblaslt_path, orig_dir, inc_dir, output_dir) -> None
@@ -56,6 +56,11 @@ from geko.bench.utils import ensure_scale_columns
 from geko.concurrency import parallel_for
 from geko.concurrency.runner import Runner, Worker
 from geko.library import Library, LibraryCollection
+from geko.library.solution_uid import (
+    decode_solution_uid,
+    decode_solution_uid_column,
+    load_solution_uid_index,
+)
 from geko.constants import GEMM_LOG_FIELDS, INDEX_TYPE_MAP
 from geko.library import _bank
 from geko.library.uid_uniqueness import (
@@ -313,14 +318,14 @@ def extract_solutions(
     match_table_path: str | Path,
     hipblaslt_path: str | Path | None = None,
 ) -> LibraryCollection:
-    """Extract solutions by solution index from a DataFrame.
+    """Extract solutions by stable solution UID from a DataFrame.
 
-    Processes all GEMMs and their corresponding 'winning' solutions,
+    Processes all GEMMs and their corresponding winning solutions,
     merging solutions by library type.
 
     Args:
-        df (DataFrame): DataFrame containing GEMM and winning solution index pairs.
-        match_table_path (str | Path): Path to MatchTable.yaml to extract the solutions.
+        df (DataFrame): DataFrame containing GEMM and winning solution UID pairs.
+        match_table_path (str | Path): Path to the generated UID-keyed MatchTable.
         hipblaslt_path (str | Path | None, optional): Path to the hipBLASLt
             checkout. When provided, libraries with the same filename but
             different default solutions are merged with TensileMergeLibrary.
@@ -330,7 +335,10 @@ def extract_solutions(
         LibraryCollection: LibraryCollection with all extracted solutions.
 
     Raises:
-        ValueError: If no valid YAML library logic files found.
+        FileNotFoundError: If MatchTable does not exist.
+        KeyError: If a solution UID is absent from MatchTable.
+        ValueError: If no valid YAML library logic files found, or the input
+            data or MatchTable is invalid.
         NotImplementedError: If default solutions differ and hipblaslt_path
             was not provided.
 
@@ -341,15 +349,14 @@ def extract_solutions(
     if "solutionIdx" not in df.columns:
         raise ValueError(f"Missing 'solutionIdx' field in input DataFrame")
 
-    df["solutionIdx"] = df["solutionIdx"].astype(int)
+    df["solutionIdx"] = decode_solution_uid_column(df["solutionIdx"], "tuning results")
     df = df.sort_values(["m", "n", "batch_count", "k"])
 
-    with open(match_table_path) as f:
-        match_table = yaml.load(f, Loader=SafeLoader)
+    uid_index = load_solution_uid_index(match_table_path)
 
     lib_paths = set()
     for idx in df["solutionIdx"]:
-        lib_paths.add(match_table[idx][0])
+        lib_paths.add(uid_index[idx][0])
     logger.debug(f"Extracting from {len(lib_paths)} source libraries")
 
     lib_paths = sorted(lib_paths)
@@ -357,10 +364,10 @@ def extract_solutions(
     for lib, lib_path in zip(parallel_for(load_library, lib_paths), lib_paths):
         mapping = {}
         for _, row in df.iterrows():
-            solution_idx = int(row["solutionIdx"])
-            if match_table[solution_idx][0] != lib_path:
+            solution_uid = row["solutionIdx"]
+            if uid_index[solution_uid][0] != lib_path:
                 continue
-            kidx = match_table[solution_idx][1]
+            kidx = uid_index[solution_uid][1]
             if kidx not in mapping:
                 mapping[kidx] = []
             mapping[kidx].append(
@@ -630,16 +637,19 @@ def from_full_dataframe(
     Args:
         df (pd.DataFrame): DataFrame with solution selection results, must include 'lib' column.
         lib_dir (str | Path): Directory containing source library files.
-        match_table_path (str | Path): Path to the MatchTable.yaml file.
+        match_table_path (str | Path): Path to the generated UID-keyed MatchTable.
         type_override (str, optional): Library type to override (e.g., "Equality").
             Defaults to None.
 
     Raises:
-        ValueError: If DataFrame missing necessary columns or solution count mismatch.
+        FileNotFoundError: If MatchTable does not exist.
+        ValueError: If DataFrame missing necessary columns, solution count
+            mismatch, or MatchTable is invalid.
         ImportError: If ``tensilelite`` is not installed.
 
     Returns:
-        LibraryCollection: LibraryCollection with all solutions / sizes in the DataFrame.
+        LibraryCollection with all solutions and sizes in the DataFrame.
+
     Note:
         Groups solutions by GEMM type and creates separate library files
         with the best of tuned, reference solutions and their corresponding sizes.
@@ -656,8 +666,7 @@ def from_full_dataframe(
     if not all(c in df.columns for c in GEMM_LOG_FIELDS):
         raise ValueError(f"Input DataFrame has missing fields")
 
-    with open(match_table_path) as f:
-        match_table = yaml.load(f, Loader=SafeLoader)
+    uid_index = load_solution_uid_index(match_table_path)
 
     lib_dir = Path(lib_dir)
     n_sols = len(df)
@@ -694,16 +703,16 @@ def from_full_dataframe(
                     sol["SolutionIndex"] = kidx
                     sols.append(sol)
             elif row["winner"] == "reference":
-                ref_gsi = int(row["solutionIdx_reference"])
-                if ref_gsi not in match_table:
-                    raise ValueError(f"Reference solution index {ref_gsi} not found in MatchTable")
+                ref_uid = decode_solution_uid(row["solutionIdx_reference"])
+                if ref_uid not in uid_index:
+                    raise ValueError(f"Reference solution UID {ref_uid} not found in MatchTable")
 
                 size = [copy.copy(size_), [0, 0.0]]
-                if ref_gsi not in ref_sols:  # New solution, add to the list
+                if ref_uid not in ref_sols:  # New solution, add to the list
                     kidx = len(sols)
-                    ref_sols[ref_gsi] = kidx
+                    ref_sols[ref_uid] = kidx
 
-                    ref_lib_path, ref_sol_idx = match_table[ref_gsi]
+                    ref_lib_path, ref_sol_idx = uid_index[ref_uid]
                     if ref_lib_path not in ref_libs:
                         ref_libs[ref_lib_path] = load_library(ref_lib_path)
                     ref_lib = ref_libs[ref_lib_path]
@@ -713,7 +722,7 @@ def from_full_dataframe(
 
                     sols.append(sol)
                 else:  # Existing solution, retrieve its index
-                    kidx = ref_sols[ref_gsi]
+                    kidx = ref_sols[ref_uid]
             else:
                 raise ValueError(f"Unknown winner type '{row['winner']}' for size {size_}")
 

@@ -475,8 +475,8 @@ def update(
 
         if "aux_type" in row and not aux:
             del row["aux_type"]
-        if "solution_index" in row:
-            del row["solution_index"]
+        row.pop("solution_index", None)
+        row.pop("solution_uid", None)
         if "algo_method" in row:
             del row["algo_method"]
 

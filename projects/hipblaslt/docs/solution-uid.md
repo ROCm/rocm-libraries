@@ -24,15 +24,41 @@ A solution has three numbers:
 - The solution index used by `hipblaslt-bench --solution_index` and
   `getIndexFromAlgo` is not stored in logic YAML. Each `TensileCreateLibrary`
   run assigns it by numbering the solutions of every architecture and logic
-  file in the build, and writes it only to that build's outputs, such as
-  `MatchTable.yaml`. Adding, removing, or filtering logic files, or building a
-  different set of architectures, can change it.
+  file in the build, and writes it only to that build's outputs. Adding,
+  removing, or filtering logic files, or building a different set of
+  architectures, can change it.
 - `SolutionUID` is stored with the solution record and is not derived from
   either position, so renumbering leaves it unchanged. Generation needs no
   shared counter: the timestamp separates UIDs drawn in different
   milliseconds, and the 24 random bits make a collision within one millisecond
   unlikely. `test_solution_uid_uniqueness.py` (`tox -e logic-corpus`) fails on
   a duplicate UID in the shipped logic files, which catches the rare collision.
+
+`TensileCreateLibrary` writes `MatchTable.yaml` unless it runs with
+`--no-generate-solution-table`. It maps each
+UID, as `0u` base62 text, to `[logic YAML path, SolutionIndex in that file]`.
+It is written after the build has settled the UIDs, so a UID drawn for a
+solution that stores none is the one in the table, and it lists the same
+solutions as the per-architecture UID maps. If one UID names different logic
+locations in different architectures, the table keeps the first and prints a
+warning. Geko and `find_exact.py` read the UID that
+`hipblaslt-bench --print_kernel_info` prints, then look it up in this table. A
+`MatchTable.yaml` keyed by solution index, from an older build, is rejected;
+build it again. QuickTune does not read the table: it records the printed UID,
+or the solution index when the bench prints no UID. Geko fails on bench output
+in which some GEMMs ran a solution with no UID, such as a rocRoller or JIT
+kernel, because those cannot be tuned by UID.
+
+Some names still say index but hold UIDs: Geko's `solutionIdx` columns,
+QuickTune's `*_solution_idx` columns, and the `ExperimentalLibrary find-index`
+subcommand. They keep their names so scripts that read them keep working.
+Saved Geko results whose `solutionIdx` holds a solution index are rejected
+with a message to benchmark them again.
+
+The table is keyed by UID for every project that builds with TensileLite. Its
+keys are stable across builds only where the logic YAML stores UIDs, as
+hipBLASLt's does. For logic without them, such as hipSPARSELt's, the UIDs are
+drawn for each build and name solutions only in the library built with them.
 
 A UID is stable only while the YAML keeps it. Regenerating it with
 `TensileGenerateUID`, or a tool that writes a new solution record instead of

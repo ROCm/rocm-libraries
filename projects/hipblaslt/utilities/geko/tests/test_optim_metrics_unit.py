@@ -80,8 +80,8 @@ def test_enrich_adds_shapes_and_weighted_columns(tmp_path: Path) -> None:
                 us_tuned=16.0,
                 kernel_reference="A_MT16x16x4_MI16x16x1",
                 kernel_tuned="B_MT32x32x4_MI16x16x1",
-                solutionIdx_reference=1,
-                solutionIdx_tuned=2,
+                solutionIdx_reference="0u1",
+                solutionIdx_tuned="0u2",
             )
         ]
     )

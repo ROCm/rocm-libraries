@@ -184,7 +184,7 @@ TYPE_PATTERN = (
     r"--bias_type (?P<BIAS_TYPE>[\w ]+)"
     r"--compute_type (?P<COMPUTE_TYPE>[\w ]+)"
     r"--algo_method (?P<ALGO_METHOD>[\w ]+)"
-    r"--solution_index (?P<SOLUTION_INDEX>[\d ]+)"
+    r"--solution_(?:index|uid) (?P<SOLUTION_ID>[\w ]+)"
     r"--activation_type (?P<ACTIVATION_TYPE>[\w ]+)"
 )
 

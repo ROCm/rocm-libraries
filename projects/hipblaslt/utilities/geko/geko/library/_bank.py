@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Set, List, Tuple, Sequence
 
 from geko.library import Library
+from geko.library.solution_uid import decode_solution_uid, decode_solution_uid_column
 from geko.constants import GEMM_FIELDS
 from geko import bench
 from geko.search import SEARCH_PROFILES
@@ -203,6 +204,8 @@ def min_assigment(
         df = bench.utils.parse_benchmark_output(log_file)
         if len(df.groupby(list(GEMM_FIELDS))) != len(bench_data):
             raise ValueError()
+        if "solutionIdx" not in df.columns:  # Output from before SolutionUIDs were logged.
+            raise ValueError()
     except (FileNotFoundError, ValueError):
         df = bench.run(
             hipblaslt_path,
@@ -215,7 +218,7 @@ def min_assigment(
         )
 
     df = df.drop_duplicates().reset_index(drop=True)
-    df["solutionIdx"] = df["solutionIdx"].astype(int)
+    df["solutionIdx"] = decode_solution_uid_column(df["solutionIdx"], str(log_file))
 
     df["GEMMID"] = df.groupby(list(GEMM_FIELDS)).ngroup()
     df["EFF"] = df.groupby(list(GEMM_FIELDS))["hipblaslt-Gflops"].transform(lambda x: x / x.max())
@@ -234,8 +237,17 @@ def min_assigment(
         )
         return copy.deepcopy(lib.solutions), copy.deepcopy(lib.sizes)
 
+    missing = [i for i, solution in enumerate(lib.solutions) if "SolutionUID" not in solution]
+    if missing:
+        raise ValueError(
+            f"Cluster '{cluster_dir}' has solutions without a SolutionUID "
+            f"(positions {missing}); the benchmark reports solutions by UID"
+        )
+    solutions_by_uid = {
+        decode_solution_uid(solution["SolutionUID"]): solution for solution in lib.solutions
+    }
     new_sizes = []
-    new_sols = copy.deepcopy([lib.solutions[i] for i in keep_indices])
+    new_sols = copy.deepcopy([solutions_by_uid[uid] for uid in keep_indices])
     for i, (_, gemm) in enumerate(df.groupby("GEMMID")):
         gemm = gemm[gemm["solutionIdx"].isin(keep_indices)]  # Filter non-picked solutions
         best_sol_idx = gemm.iloc[gemm["EFF"].argmax()]["solutionIdx"]  # Max perf from picked solutions

@@ -18,7 +18,7 @@ N,N,1,16,16,16,f16_r,f16_r,f16_r,f16_r,c_f32_r,1.0,1.0,1.0
 --kernel name: k0
 --Solution name: s0
 --Solution index: 7
---Solution UID:   0uR2wCMAxx2r
+--Solution UID:   0u7
 """
 
 
@@ -29,7 +29,72 @@ def test_parse_benchmark_output_happy_path(tmp_path: Path) -> None:
     assert len(df) == 1
     assert df.iloc[0]["kernel"] == "k0"
     assert df.iloc[0]["solution"] == "s0"
-    assert str(df.iloc[0]["solutionIdx"]) == "7"
+    assert str(df.iloc[0]["solutionIdx"]) == "0u7"
+
+
+def _two_gemm_bench_out(second_uid_line: str) -> str:
+    """Build bench output for two GEMMs, the second with the given UID line.
+
+    Args:
+        second_uid_line: The ``--Solution UID:`` line of the second GEMM, or an
+            empty string for a solution the bench prints no UID for.
+
+    Returns:
+        The bench output text.
+
+    Raises:
+        None.
+    """
+    header = (
+        "transA,transB,batch_count,m,n,k,a_type,b_type,c_type,d_type,compute_type,"
+        "hipblaslt-Gflops,hipblaslt-GB/s,us"
+    )
+    return (
+        f"[0]:{header}\n"
+        "N,N,1,16,16,16,f16_r,f16_r,f16_r,f16_r,c_f32_r,1.0,1.0,1.0\n"
+        "--kernel name: k0\n--Solution name: s0\n--Solution UID:   0u7\n"
+        f"[1]:{header}\n"
+        "N,N,1,32,64,128,f16_r,f16_r,f16_r,f16_r,c_f32_r,1.0,1.0,1.0\n"
+        f"--kernel name: k1\n--Solution name: s1\n{second_uid_line}"
+    )
+
+
+def test_parse_benchmark_output_keeps_each_uid_on_its_own_gemm(tmp_path: Path) -> None:
+    """Each row gets the UID printed in its own block.
+
+    Args:
+        tmp_path: Per-test temporary directory.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a UID lands on the wrong row.
+    """
+    f = tmp_path / "a.out"
+    f.write_text(_two_gemm_bench_out("--Solution UID:   0u9\n"))
+    df = butils.parse_benchmark_output(f)
+    assert list(df["solutionIdx"]) == ["0u7", "0u9"]
+
+
+def test_parse_benchmark_output_names_the_gemm_whose_solution_has_no_uid(
+    tmp_path: Path,
+) -> None:
+    """Output that mixes UID and no-UID solutions fails with a message naming the GEMM.
+
+    Args:
+        tmp_path: Per-test temporary directory.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the error does not name the GEMM or the reason.
+    """
+    f = tmp_path / "a.out"
+    f.write_text(_two_gemm_bench_out(""))
+    with pytest.raises(ValueError, match=r"1 of 2 GEMMs .*m=32, n=64, k=128.*rocRoller"):
+        butils.parse_benchmark_output(f)
 
 
 def test_ensure_scale_columns_defaults_to_zero() -> None:
@@ -72,7 +137,7 @@ def test_as_dashboard_format_drops_and_renames_columns() -> None:
         [
             {
                 "kernel": "k",
-                "solutionIdx": 1,
+                "solutionIdx": "0u1",
                 "lib": "x",
                 "ratio": 1.1,
                 "error_tuned": 0.0,
@@ -83,13 +148,36 @@ def test_as_dashboard_format_drops_and_renames_columns() -> None:
     )
     out = butils.as_dashboard_format(df)
     assert "solution_name" in out.columns
-    assert "solution_index" in out.columns
+    assert "solution_uid" in out.columns
     assert "us" in out.columns
     assert "us_reference" not in out.columns
     assert "lib" not in out.columns
 
 
 def test_update_lib_source_handles_missing_match_table(tmp_path: Path) -> None:
-    df = pd.DataFrame([{"solutionIdx": 0}])
+    df = pd.DataFrame([{"solutionIdx": "0u0"}])
     out = butils.update_lib_source(df, tmp_path / "missing.yaml")
     assert out.iloc[0]["lib_source"] == "NotFound"
+
+
+def test_update_lib_source_names_the_library_directory_of_each_uid(tmp_path: Path) -> None:
+    """``lib_source`` is the directory of the logic file that holds the solution UID.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a library source differs.
+    """
+    table = tmp_path / "MatchTable.yaml"
+    table.write_text(
+        yaml.safe_dump({"0u1": ["/libs/origami/a.yaml", 0], "0u2": ["/libs/tuned/b.yaml", 3]})
+    )
+    df = pd.DataFrame([{"solutionIdx": "0u1"}, {"solutionIdx": "0u2"}])
+
+    out = butils.update_lib_source(df, table)
+
+    assert list(out["lib_source"]) == ["origami", "tuned"]

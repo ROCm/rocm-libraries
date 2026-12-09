@@ -40,7 +40,7 @@ def _bench_rows() -> list[dict]:
     }
     rows = []
     for m in (16, 32):
-        for sol, gflops in ((0, 100.0), (1, 81.0)):
+        for sol, gflops in (("0u1", 100.0), ("0u2", 81.0)):
             rows.append(
                 {
                     **base,
@@ -95,8 +95,20 @@ def test_min_assignment_uses_cached_output(monkeypatch: pytest.MonkeyPatch, tmp_
     bench_file.write_text("[]\n", encoding="utf-8")
     lib = _FakeLib(
         solutions=[
-            {"SolutionIndex": 0, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16},
-            {"SolutionIndex": 1, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16},
+            {
+                "SolutionIndex": 0,
+                "SolutionUID": "0u1",
+                "MacroTile0": 64,
+                "MacroTile1": 64,
+                "DepthU": 16,
+            },
+            {
+                "SolutionIndex": 1,
+                "SolutionUID": "0u2",
+                "MacroTile0": 64,
+                "MacroTile1": 64,
+                "DepthU": 16,
+            },
         ],
         sizes=[
             [[16, 16, 1, 16], [0, 0.0]],
@@ -158,8 +170,20 @@ def test_min_assignment_benchmarks_with_fast_adaptive_profile_and_flush(
     bench_file.write_text("[]\n", encoding="utf-8")
     lib = _FakeLib(
         solutions=[
-            {"SolutionIndex": 0, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16},
-            {"SolutionIndex": 1, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16},
+            {
+                "SolutionIndex": 0,
+                "SolutionUID": "0u1",
+                "MacroTile0": 64,
+                "MacroTile1": 64,
+                "DepthU": 16,
+            },
+            {
+                "SolutionIndex": 1,
+                "SolutionUID": "0u2",
+                "MacroTile0": 64,
+                "MacroTile1": 64,
+                "DepthU": 16,
+            },
         ],
         sizes=[[[16, 16, 1, 16], [0, 0.0]], [[32, 32, 1, 32], [1, 0.0]]],
         bench_file=bench_file,
@@ -211,8 +235,20 @@ def test_min_assignment_falls_back_to_bench_run(monkeypatch: pytest.MonkeyPatch,
     bench_file.write_text("[]\n", encoding="utf-8")
     lib = _FakeLib(
         solutions=[
-            {"SolutionIndex": 0, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16},
-            {"SolutionIndex": 1, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16},
+            {
+                "SolutionIndex": 0,
+                "SolutionUID": "0u1",
+                "MacroTile0": 64,
+                "MacroTile1": 64,
+                "DepthU": 16,
+            },
+            {
+                "SolutionIndex": 1,
+                "SolutionUID": "0u2",
+                "MacroTile0": 64,
+                "MacroTile1": 64,
+                "DepthU": 16,
+            },
         ],
         sizes=[[[16, 16, 1, 16], [0, 0.0]]],
         bench_file=bench_file,
@@ -238,7 +274,7 @@ def test_min_assignment_falls_back_to_bench_run(monkeypatch: pytest.MonkeyPatch,
                     "n": 16,
                     "k": 16,
                     "batch_count": 1,
-                    "solutionIdx": 0,
+                    "solutionIdx": "0u1",
                     "hipblaslt-Gflops": 100.0,
                 }
             ]
@@ -260,7 +296,15 @@ def test_min_assignment_falls_back_to_bench_run(monkeypatch: pytest.MonkeyPatch,
 def test_min_assignment_infeasible_returns_original(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     bench_file = tmp_path / "bench.yaml"
     bench_file.write_text("[]\n", encoding="utf-8")
-    sols = [{"SolutionIndex": 0, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16}]
+    sols = [
+        {
+            "SolutionIndex": 0,
+            "SolutionUID": "0u1",
+            "MacroTile0": 64,
+            "MacroTile1": 64,
+            "DepthU": 16,
+        }
+    ]
     sizes = [[[16, 16, 1, 16], [0, 0.0]]]
     lib = _FakeLib(solutions=sols, sizes=sizes, bench_file=bench_file)
 
@@ -281,3 +325,123 @@ def test_min_assignment_infeasible_returns_original(monkeypatch: pytest.MonkeyPa
     assert out_sizes == sizes
     assert out_sols is not sols
     assert out_sizes is not sizes
+
+
+def _patch_bench_for_min_assignment(
+    monkeypatch: pytest.MonkeyPatch, cached: pd.DataFrame | None
+) -> dict:
+    """Stub the bench calls ``min_assigment`` makes.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        cached: DataFrame returned for the cached ``latency.out``, or None for a miss.
+
+    Returns:
+        Counter dict whose ``run`` entry counts ``bench.run`` calls.
+
+    Raises:
+        None.
+    """
+    calls = {"run": 0}
+
+    def _cached(_path: Path) -> pd.DataFrame:
+        if cached is None:
+            raise FileNotFoundError()
+        return cached
+
+    def _run(*_a, **_k) -> pd.DataFrame:
+        calls["run"] += 1
+        return pd.DataFrame(_bench_rows())
+
+    monkeypatch.setattr(_bank.bench.log, "parse", lambda _p: [{"M": 16, "N": 16, "K": 16, "batch_count": 1}])
+    monkeypatch.setattr(_bank.bench.log, "update", lambda data, **_k: (data,))
+    monkeypatch.setattr(_bank.bench.log, "dump", lambda *_a, **_k: None)
+    monkeypatch.setattr(_bank.bench.utils, "parse_benchmark_output", _cached)
+    monkeypatch.setattr(_bank.bench, "run", _run)
+    return calls
+
+
+def test_min_assignment_rejects_solutions_without_uid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A solution without ``SolutionUID`` cannot be matched to the reported UID.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` names the missing UID.
+    """
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n", encoding="utf-8")
+    lib = _FakeLib(
+        solutions=[{"SolutionIndex": 0, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16}],
+        sizes=[[[16, 16, 1, 16], [0, 0.0]]],
+        bench_file=bench_file,
+    )
+    _patch_bench_for_min_assignment(monkeypatch, cached=None)
+
+    with pytest.raises(ValueError, match="without a SolutionUID"):
+        _bank.min_assigment(
+            hipblaslt_path=tmp_path,
+            lib=lib,
+            cluster_dir=tmp_path,
+            custom_lib_dir=tmp_path,
+            devices=[0],
+        )
+
+
+def test_min_assignment_reruns_when_cached_output_has_no_uid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Cached bench output without a ``solutionIdx`` column is regenerated.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If bench is not rerun.
+    """
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n", encoding="utf-8")
+    lib = _FakeLib(
+        solutions=[
+            {
+                "SolutionIndex": 0,
+                "SolutionUID": "0u1",
+                "MacroTile0": 64,
+                "MacroTile1": 64,
+                "DepthU": 16,
+            },
+            {
+                "SolutionIndex": 1,
+                "SolutionUID": "0u2",
+                "MacroTile0": 64,
+                "MacroTile1": 64,
+                "DepthU": 16,
+            },
+        ],
+        sizes=[[[16, 16, 1, 16], [0, 0.0]]],
+        bench_file=bench_file,
+    )
+    one_size = [row for row in _bench_rows() if row["m"] == 16]  # matches the single bench size
+    stale = pd.DataFrame(one_size).drop(columns=["solutionIdx"])
+    calls = _patch_bench_for_min_assignment(monkeypatch, cached=stale)
+
+    _bank.min_assigment(
+        hipblaslt_path=tmp_path,
+        lib=lib,
+        cluster_dir=tmp_path,
+        custom_lib_dir=tmp_path,
+        devices=[0],
+    )
+
+    assert calls["run"] == 1

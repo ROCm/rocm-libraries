@@ -676,7 +676,10 @@ namespace TensileLite
                 }
 
                 if(T_Debug && bestMatch)
+                {
                     std::cout << "Solution index selected: " << bestMatch->index << std::endl;
+                    std::cout << "Solution UID selected: " << bestMatch->solutionUid << std::endl;
+                }
 
                 return std::make_tuple(bestMatch, bestDistance);
             }
@@ -747,7 +750,10 @@ namespace TensileLite
                 }
 
                 if(T_Debug && bestMatch)
+                {
                     std::cout << "Solution index selected: " << bestMatch->index << std::endl;
+                    std::cout << "Solution UID selected: " << bestMatch->solutionUid << std::endl;
+                }
 
                 return std::make_tuple(bestMatch, bestDistance);
             }
@@ -1484,7 +1490,11 @@ kd_tree_batch_1_again:
                 }
 
                 if(T_Debug && bestmatches.size())
+                {
                     std::cout << "Solution index selected: " << bestmatches[0]->index << std::endl;
+                    std::cout << "Solution UID selected: " << bestmatches[0]->solutionUid
+                              << std::endl;
+                }
 
                 // roctxRangePop();
                 return bestmatches;

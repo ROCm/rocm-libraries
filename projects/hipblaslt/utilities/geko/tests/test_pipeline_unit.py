@@ -342,7 +342,7 @@ def test_run_search_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch, t
     )
 
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionIdx"] = "0u1"
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
@@ -500,7 +500,7 @@ def test_run_search_success_without_analysis_result(monkeypatch: pytest.MonkeyPa
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionIdx"] = "0u1"
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
@@ -549,7 +549,7 @@ def test_run_search_keeps_existing_artifacts_when_winners_unchanged(monkeypatch:
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionIdx"] = "0u1"
     winners.to_csv(workdir / "winners.csv", index=False)
 
     lib_dir = workdir / "libs"
