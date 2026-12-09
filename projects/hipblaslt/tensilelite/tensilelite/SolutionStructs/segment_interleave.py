@@ -128,13 +128,26 @@ With [1,1] every wave reads all of A and B, so neither operand has a per-wave
 component; vIdx group v reads component v * nV // 2 through the read immediate
 (MIWaveTile/VectorWidth must be even). MX scales stay whole after the A/B
 components, as for LocalSplitU=1 [4,1]/[1,4]; each LSU group reads its K slice
-from the relocated scale base. TDMSplit, swizzled TDM and persistent kernels
-are not supported with LocalSplitU>1.
+from the relocated scale base. TDMSplit and swizzled TDM are not supported with
+LocalSplitU>1.
+
+Persistent DataParallel and StreamK kernels with StaticGrid work assignment take
+the same layouts. Every tile rebuilds the TDM component bases, the paired swap
+masks and each LSU group's read addresses from the tile-start values, so nothing
+carries over from the previous tile's buffer swaps. The LocalSplitU reduction
+scratch and the epilogue vectors start at LDS offset 0, over the components, as
+in the non-persistent kernel: the reduction starts after the tile's last local
+read, the vectors are stored after the reduction's last read, and the tile-end
+barrier precedes the next tile's first TDM load. StreamK reduces before it
+branches to the partial-tile store or the fixup. PrefetchAcrossPersistent keeps
+the next tile's components live through the epilogue, so the scratch has to sit
+clear of the interleaved components; that placement is not validated, so the
+combination is rejected. DynamicWorkQueue and Hybrid assignment are not supported.
 """
 
 from ..Components.TDMFuse import tdmWaveComponents
 from ..Components import TDMSplit
-from ..ExecutionPolicy import isPersistent
+from ..ExecutionPolicy import hasStaticAssignment, isPersistent
 
 # gfx1250 LDS segment size (5 x 64 KiB segments).
 SEG = 65536
@@ -540,7 +553,14 @@ def evaluate(state):
         if state.get("TDMSplit"):                              return _no("LocalSplitU>1 with TDMSplit")
         if pt.get("SwizzleTensorA") or pt.get("SwizzleTensorB"):
             return _no("LocalSplitU>1 with swizzled TDM")
-        if isPersistent(state):                                return _no("LocalSplitU>1 with a persistent kernel")
+        if isPersistent(state):
+            # See "LocalSplitU" in the module docstring for what a persistent tile rebuilds.
+            if not hasStaticAssignment(state):
+                return _no("LocalSplitU>1 with a persistent kernel needs WorkAssignment=StaticGrid")
+            if state.get("PrefetchAcrossPersistent"):
+                return _no("LocalSplitU>1 with PrefetchAcrossPersistent: the next tile's interleaved "
+                           "components are live during the LocalSplitU reduction, and the reduction "
+                           "scratch placement clear of them is not validated")
     if state.get("NumWaveSplitK", 1) > 1:
         return _no("NumWaveSplitK>1")
     if not state.get("UnrollMajorLDSA") or not state.get("UnrollMajorLDSB"):
