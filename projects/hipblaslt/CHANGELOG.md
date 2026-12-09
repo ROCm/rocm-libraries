@@ -6,6 +6,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 
 ### Added
 
+* Grouped GEMM library logic for BF16 (BBS), BF16-to-FP32 (BSS), and FP8 (F8F8S) on gfx950 (MI350X), all four transpose orientations. These are untuned single-kernel solutions that provide initial coverage where none existed.
 * `hipblaslt-bench --partitions N --split_dim M|N|B`, which runs `testing_matmul` through the
   experimental `PartitionedGemm` (see Experimental) with the same data, reference and verification,
   and `samples/31_hipblaslt_gemm_partitioned_ext`.
