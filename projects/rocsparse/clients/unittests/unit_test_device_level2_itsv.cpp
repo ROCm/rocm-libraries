@@ -1047,7 +1047,9 @@ namespace
         size_t bytes = 0;
         ASSERT_EQ(call(rocsparse_spitsv_stage_buffer_size, &bytes, nullptr),
                   rocsparse_status_success);
-        device_vector<char> dbuf(std::vector<char>(bytes ? bytes : 1));
+        ASSERT_GT(bytes, size_t{0});
+        device_vector<char> dbuf(bytes);
+        ASSERT_TRUE(dbuf.ptr);
         ASSERT_EQ(call(rocsparse_spitsv_stage_preprocess, nullptr, dbuf), rocsparse_status_success);
         ASSERT_EQ(call(rocsparse_spitsv_stage_compute, nullptr, dbuf), rocsparse_status_success);
         EXPECT_EQ(to_host(dy), y0);
