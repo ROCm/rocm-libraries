@@ -1828,7 +1828,7 @@ DotScale statisticsOf(const DotProblem& p)
         ww += static_cast<double>(p.w[i]) * static_cast<double>(p.w[i]);
     }
     const auto n = static_cast<double>(p.x.size());
-    return {p.x.size(), xx / n, ww / n};
+    return {p.x.size(), xx / n, ww / n, 1.0, {}};
 }
 
 // K = 144 and mean squares 1/3, so sigma = 4.
@@ -1967,7 +1967,7 @@ TYPED_TEST(ConvBackwardOutputToleranceFixture, NearZeroOutputsNeedTheSummationOr
 TYPED_TEST(ConvBackwardOutputToleranceFixture, ZeroInputsGradeOnlyDenormals)
 {
     using T = typename TypeParam::OutputType;
-    const auto tol = TypeParam::tolerance(DotScale{144, 0.0, 0.0});
+    const auto tol = TypeParam::tolerance(DotScale{144, 0.0, 0.0, 1.0, {}});
     const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
     EXPECT_TRUE(withinTolerance<T>(0.5 * minNormal, 0.0, tol));
     EXPECT_FALSE(withinTolerance<T>(2.0 * minNormal, 0.0, tol));
@@ -2021,7 +2021,7 @@ TYPED_TEST(ConvBackwardOutputToleranceFixture, InvalidScaleIsRejected)
 
     // Finite statistics whose product overflows, against a zero output scale: infinity times
     // zero is NaN, which no range check rejects.
-    const DotScale overflowing{144, 1e300, 1e300, 0.0};
+    const DotScale overflowing{144, 1e300, 1e300, 0.0, {}};
     EXPECT_THROW(TypeParam::tolerance(overflowing), std::overflow_error);
 }
 
@@ -2117,7 +2117,7 @@ TYPED_TEST(ConvBackwardLowPrecisionToleranceFixture, AllowanceIsZeroAtEveryReduc
     ASSERT_EQ(calibratedAllowances<TypeParam>().lambda, 0.0);
     for(const uint64_t k : {uint64_t{2}, uint64_t{1568}, uint64_t{65536}, uint64_t{2765952}})
     {
-        const auto tol = TypeParam::tolerance(DotScale{k, 1.0 / 3.0, 1.0 / 3.0});
+        const auto tol = TypeParam::tolerance(DotScale{k, 1.0 / 3.0, 1.0 / 3.0, 1.0, {}});
         const double sigma = std::sqrt(static_cast<double>(k)) / 3.0;
         const double expectedAtol = std::sqrt(static_cast<double>(k)) * std::ldexp(1.0, -24) * sigma
                                     + static_cast<double>(std::numeric_limits<T>::min());
@@ -2169,7 +2169,7 @@ TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaReplacesTheSdkLambdaAndIsPric
     engine.lambda = 7.0;
     const double summationAndMinimum = atolWithoutLambda<TypeParam>(allowances.c, 144, 18.0);
 
-    const DotScale scale{144, 9.0, 0.25};
+    const DotScale scale{144, 9.0, 0.25, 1.0, {}};
     const auto tolerance = TypeParam::tolerance(scale, engine);
     EXPECT_NEAR(tolerance.atol, summationAndMinimum + 7.0 * eps * 18.0, 1e-9 * tolerance.atol);
     EXPECT_DOUBLE_EQ(tolerance.rtol, TypeParam::tolerance(scale).rtol);
@@ -2190,7 +2190,7 @@ TYPED_TEST(ConvEngineToleranceFixture, EnginePerQuarticRootKTermGrowsAsTheFourth
                                  std::pair{uint64_t{256}, 4.0},
                                  std::pair{uint64_t{65536}, 16.0}})
     {
-        const DotScale scale{k, 1.0, 1.0};
+        const DotScale scale{k, 1.0, 1.0, 1.0, {}};
         const double sigma0 = std::sqrt(static_cast<double>(k));
         const auto tol = TypeParam::tolerance(scale, engine);
         EXPECT_NEAR(tol.atol,
@@ -2202,7 +2202,7 @@ TYPED_TEST(ConvEngineToleranceFixture, EnginePerQuarticRootKTermGrowsAsTheFourth
     // Unset, the per-K coefficient counts as 0.
     ConvToleranceCoefficients flat;
     flat.lambda = 2.0;
-    const DotScale scale{65536, 1.0, 1.0};
+    const DotScale scale{65536, 1.0, 1.0, 1.0, {}};
     EXPECT_NEAR(TypeParam::tolerance(scale, flat).atol,
                 atolWithoutLambda<TypeParam>(c, 65536, 256.0) + 2.0 * eps * 256.0,
                 1e-9 * TypeParam::tolerance(scale, flat).atol);
@@ -2213,7 +2213,7 @@ TYPED_TEST(ConvEngineToleranceFixture, EnginePerQuarticRootKTermGrowsAsTheFourth
 TYPED_TEST(ConvEngineToleranceFixture, EngineSummationOrderReplacesTheSdkOne)
 {
     using T = typename TypeParam::OutputType;
-    const DotScale scale{144, 1.0, 1.0};
+    const DotScale scale{144, 1.0, 1.0, 1.0, {}};
     ConvToleranceCoefficients engine;
     engine.summationOrder = 9.0;
     const auto sdk = TypeParam::tolerance(scale);
@@ -2230,7 +2230,7 @@ TYPED_TEST(ConvEngineToleranceFixture, EngineSummationOrderReplacesTheSdkOne)
 // nothing.
 TYPED_TEST(ConvEngineToleranceFixture, InvalidEngineLambdaCoefficientsAreRejected)
 {
-    const DotScale scale{144, 1.0, 1.0};
+    const DotScale scale{144, 1.0, 1.0, 1.0, {}};
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
 
@@ -2290,7 +2290,7 @@ TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaMaxCapsTheAllowance)
                                            std::pair{uint64_t{4096}, 14.0},
                                            std::pair{uint64_t{65536}, 14.0}})
     {
-        const DotScale scale{k, 1.0, 1.0};
+        const DotScale scale{k, 1.0, 1.0, 1.0, {}};
         const double sigma0 = std::sqrt(static_cast<double>(k));
         const auto tol = TypeParam::tolerance(scale, engine);
         EXPECT_NEAR(tol.atol,
@@ -2308,7 +2308,7 @@ TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaMaxCapsTheAllowance)
     ConvToleranceCoefficients flat;
     flat.lambda = 2.0;
     flat.lambdaMax = 100.0;
-    const DotScale scale{65536, 1.0, 1.0};
+    const DotScale scale{65536, 1.0, 1.0, 1.0, {}};
     const double expected = atolWithoutLambda<TypeParam>(c, 65536, 256.0) + 2.0 * eps * 256.0;
     EXPECT_NEAR(TypeParam::tolerance(scale, pinned).atol, expected, 1e-9 * expected);
     EXPECT_NEAR(TypeParam::tolerance(scale, flat).atol, expected, 1e-9 * expected);
@@ -2317,7 +2317,7 @@ TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaMaxCapsTheAllowance)
 // A ceiling below lambda is rejected; one equal to lambda is the smallest allowed.
 TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaMaxBelowLambdaIsRejected)
 {
-    const DotScale scale{144, 1.0, 1.0};
+    const DotScale scale{144, 1.0, 1.0, 1.0, {}};
     ConvToleranceCoefficients below;
     below.lambda = 5.0;
     below.lambdaMax = 4.9;
@@ -2336,7 +2336,7 @@ TYPED_TEST(ConvEngineToleranceFixture, OverflowingOrNotANumberToleranceThrows)
 {
     // Overflowing lambda against sigma0 = 0 produces inf * 0 = NaN atol.
     {
-        const DotScale zeroSigma{144, 0.0, 1.0};
+        const DotScale zeroSigma{144, 0.0, 1.0, 1.0, {}};
         ConvToleranceCoefficients overflowingLambda;
         overflowingLambda.lambda = 1e308;
         overflowingLambda.lambdaPerQuarticRootK = 1e308;
@@ -2346,7 +2346,7 @@ TYPED_TEST(ConvEngineToleranceFixture, OverflowingOrNotANumberToleranceThrows)
     // Subnormal lambda with overflowing sigma0 = +inf: lambda * eps underflows to 0 and
     // 0 * inf produces NaN atol.
     {
-        const DotScale infiniteSigma{144, 1e300, 1e300};
+        const DotScale infiniteSigma{144, 1e300, 1e300, 1.0, {}};
         ConvToleranceCoefficients subnormalLambda;
         subnormalLambda.lambda = std::numeric_limits<double>::denorm_min();
         EXPECT_THROW(TypeParam::tolerance(infiniteSigma, subnormalLambda), std::overflow_error);
@@ -2359,11 +2359,12 @@ TYPED_TEST(ConvEngineToleranceFixture, OverflowingOrNotANumberToleranceThrows)
         constexpr uint64_t LARGE_K = uint64_t{1} << 50;
         ConvToleranceCoefficients hugeSummation;
         hugeSummation.summationOrder = 1e308;
-        EXPECT_THROW(TypeParam::tolerance(DotScale{LARGE_K, 0.0, 1.0}, hugeSummation),
+        EXPECT_THROW(TypeParam::tolerance(DotScale{LARGE_K, 0.0, 1.0, 1.0, {}}, hugeSummation),
                      std::overflow_error);
-        EXPECT_THROW(TypeParam::tolerance(DotScale{LARGE_K, 1e-200, 1e-200}, hugeSummation),
-                     std::overflow_error);
-        EXPECT_THROW(TypeParam::tolerance(DotScale{LARGE_K, 1.0, 1.0}, hugeSummation),
+        EXPECT_THROW(
+            TypeParam::tolerance(DotScale{LARGE_K, 1e-200, 1e-200, 1.0, {}}, hugeSummation),
+            std::overflow_error);
+        EXPECT_THROW(TypeParam::tolerance(DotScale{LARGE_K, 1.0, 1.0, 1.0, {}}, hugeSummation),
                      std::overflow_error);
     }
 
