@@ -142,6 +142,16 @@ namespace
                     ASSERT_NE(colors[i], colors[j]) << "nodes " << i << " and " << j;
             }
 
+        if(fraction == 0.0)
+        {
+            // Every node gets its own color: the colors are a permutation of [0, m).
+            ASSERT_EQ(ncolors, m);
+            std::vector<rocsparse_int> sorted(colors);
+            std::sort(sorted.begin(), sorted.end());
+            for(int32_t i = 0; i < m; ++i)
+                ASSERT_EQ(sorted[i], i) << "colors are not distinct";
+        }
+
         if(with_reordering)
         {
             std::vector<rocsparse_int> perm = to_host(dreordering);
