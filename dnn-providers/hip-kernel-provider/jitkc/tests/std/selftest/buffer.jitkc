@@ -11,6 +11,8 @@
 #   slot 9  (gfx1250 only) the plain vec<i32,4> load at the same place, component 0: the whole-vector range check
 #           (std.target buffer_whole_vector_range, SOURCED) reads 0 in lane 24; elsewhere the dword loads. A probe of
 #           the hardware (or emulator) semantics: a mismatch in lane 24 says the target checks per dword.
+#   slots 10-13  store_partial vec<i32,4> at lane x 16 bytes into a 98-dword resource (scratch dword 1024 on): lane
+#           24's vector straddles; its in-range dwords land, the dwords past the end stay 0
 kernel: std_test_buffer
 language: jkl
 code:
@@ -42,6 +44,15 @@ code:
     local inr = dw:lt(98)
     local ref = jitkc.select(inr, x[jitkc.select(inr, dw, 0)], 0)
     U:put(7 + e, r4:load_partial(tid * 16, "vec<i32,4>"):extract(e), ref)
+  end
+  -- store_partial: a vec<i32,4> per lane into a 98-dword resource at scratch dword 1024; lane 24's vector
+  -- straddles the end: its in-range dwords land, the rest stay zero (scratch starts zeroed).
+  local r5 = buffer.resource(scratch:at(1024), 392)
+  r5:store_partial(tid * 16, jitkc.vec(tid * 4 + 1, tid * 4 + 2, tid * 4 + 3, tid * 4 + 4))
+  jitkc.barrier()
+  for e = 0, 3 do
+    local dw = tid * 4 + e
+    U:put(10 + e, scratch[1024 + dw], jitkc.select(dw:lt(98), dw + 1, 0))
   end
   if F.buffer_whole_vector_range then
     local dw = tid * 4

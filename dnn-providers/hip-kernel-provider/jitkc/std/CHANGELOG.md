@@ -5,6 +5,10 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource
+  with its in-range dwords needed: dword by dword on targets whose range check covers the whole vector (gfx1250,
+  `buffer_whole_vector_range`; for stores UNVERIFIED, the sources state it for loads), one store elsewhere. Code objects that do
+  not call it are unchanged.
 - [minor] buffer (4), target (3): `Resource:load_partial(off, t)` for a vector load that may straddle the end of the
   resource with its in-range dwords needed: dword by dword on targets whose range check covers the whole vector
   (new std.target fact `buffer_whole_vector_range`: gfx1250, SOURCED from the hip kernel provider's gfx1250 code),
@@ -23,11 +27,6 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
   false) instead of its own place past the tile, which could lie past the end of the matrix (a 64 x 16 16-bit
   tile on 256 threads read 64 rows past it). The values were never stored; the reads could fault. Code objects of
   plans whose chunks fill every round are unchanged.
-- [patch] rng, index, convert, mfma: the compiler makes i32 / i64 add, sub and mul `nsw` by default; the code that
-  relies on wraparound is built in `jitkc.ir_flags("wrap")`: Philox rounds (rng), `mulhi64` and the `divisor64`
-  setup and the magic bias of `divisor_from` / `divisor64_from` (index), the bf16 rounding adds (convert) and the
-  TF32 rounding add (mfma). The magic-division sums `mulhi(m, x) + x` are `nuw` (unsigned, below 2^32 / 2^64).
-  No API change; the code objects that use them keep the wrapping form.
 - [patch] rng, index, convert, mfma: the compiler makes i32 / i64 add, sub and mul `nsw` by default; the code that
   relies on wraparound is built in `jitkc.ir_flags("wrap")`: Philox rounds (rng), `mulhi64` and the `divisor64`
   setup and the magic bias of `divisor_from` / `divisor64_from` (index), the bf16 rounding adds (convert) and the

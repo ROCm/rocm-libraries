@@ -17,8 +17,10 @@
 -- Offsets are bytes, i32. Values are loaded/stored as any 1..16-byte scalar or vector type.
 -- Partly out of range: gfx9-gfx12 range-check each dword of a vector load (the in-range dwords load); gfx1250 checks
 -- the whole vector, so a load straddling the end of the resource reads all zeros there (kb/gpu/gfx1250.md, SOURCED;
--- std.target fact buffer_whole_vector_range). A load that may straddle the end and whose in-range part matters uses
--- r:load_partial (dword by dword where the check is whole-vector, one load elsewhere).
+-- std.target fact buffer_whole_vector_range); a straddling store is taken to be dropped whole (UNVERIFIED: the
+-- sources state it for loads). A load or store that may
+-- straddle the end and whose in-range part matters uses r:load_partial / r:store_partial (dword by dword where the
+-- check is whole-vector, one access elsewhere).
 --
 -- Options of buffer.resource(base, nbytes, opts) (each a choice a shipped kernel made; the bytes of
 -- the code object depend on them):
@@ -34,7 +36,7 @@
 -- makes LLVM emit a waterfall loop).
 
 local M = {}
-M.VERSION = 4
+M.VERSION = 5
 
 -- A byte offset >= 2^31: outside every resource (reads 0, writes dropped).
 M.OOB = -0x80000000
@@ -145,6 +147,25 @@ end
 -- Stores v at byte offset `off` (+ `soff`, as in :load).
 function Resource:store(off, v, soff)
   jitkc.intrinsic("llvm.amdgcn.raw.ptr.buffer.store." .. mangle(v:type()), "void", v, self.rsrc, off, soff or 0, 0)
+end
+
+-- As :store, for a vector of whole dwords that may straddle the end of the resource with its in-range dwords
+-- needed: on targets whose range check covers the whole vector (gfx1250) it stores dword by dword, each checked
+-- alone, so the in-range dwords land as on gfx9-gfx12; elsewhere it is one :store (the same code as :store).
+-- Costs n dword stores there: use it only where a straddle is possible (or branch to it for the straddling case).
+function Resource:store_partial(off, v, soff)
+  local t = v:type()
+  local e, n = vec_parts(t)
+  if not jitkc.import("std.target").facts().buffer_whole_vector_range or not n then return self:store(off, v, soff) end
+  local eb = ({i8 = 1, i16 = 2, f16 = 2, bf16 = 2, i32 = 4, f32 = 4, i64 = 8, f64 = 8})[e]
+  jitkc.require(eb ~= nil and (eb * n) % 4 == 0, "std.buffer: store_partial takes whole dwords, not " .. t)
+  local nd = eb * n // 4
+  if nd == 1 then return self:store(off, v, soff) end
+  local d = v:bitcast("vec<i32," .. nd .. ">")
+  if type(off) == "number" then off = jitkc.const("i32", off) end
+  -- Each dword's offset goes through jitkc.opaque: LLVM's load/store optimizer otherwise merges the adjacent dword
+  -- stores back into one buffer_store_b64..b128, which straddles again (seen on gfx1250).
+  for i = 0, nd - 1 do self:store(jitkc.opaque(off + 4 * i), d:extract(i), soff) end
 end
 
 return M
