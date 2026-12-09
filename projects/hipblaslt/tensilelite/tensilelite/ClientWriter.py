@@ -22,32 +22,31 @@
 #
 ################################################################################
 
-import inspect
 import os
+import signal
 import subprocess
-import shlex
 import shutil
+import sys
+import time
 
 from pathlib import Path
 from enum import Enum
 from glob import glob
 
-from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy, isFusedA2A
+from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy
 from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
+from .Common.PureGemmCall import PureGemmCallModes
 from .Toolchain.Component import Assembler
 
-import rocisa
-
-from . import ROOT_PATH
 from . import LibraryIO
 from .Common import ensurePath, print1, printExit, printWarning, ClientExecutionLock,\
                            LIBRARY_LOGIC_DIR, LIBRARY_CLIENT_DIR
 from .Common.Architectures import (ARCH_CAP_OVERRIDES, archNamesByIsa, baseArchName,
                                    capOverrideKeyOf, isaToGfx)
-from .Common.GlobalParameters import globalParameters
-from .Common.TimingInstrumentation import timing_context
-from .create_library import copyStaticFiles, libraryDir
+from .Common.GlobalParameters import globalParameters, preserveGlobalParameters
+from .Common.TimingInstrumentation import record_timing, timing_context
+from .create_library import copyStaticFiles, libraryDir, main as createLibrary
 from .ParallelExecution import detectAvailableGpus, runClientParallel
 from .Contractions import FreeIndex, BatchIndex
 from .Contractions import ProblemType as ContractionsProblemType
@@ -80,6 +79,9 @@ class DataInitName(Enum):
   TrigIndAbsSin = 25
   TrigIndAbsCos = 26
   UniformLowPrecision = 27
+  Maf1_0 = 28
+  Maf2_0 = 29
+  Maf2_0UnitScale = 30
 
 class ClientLogLevel(Enum):
   Error = 0
@@ -117,6 +119,7 @@ def clientLibraryFiles(clientLibraryPath, archs):
 
 def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: Path, deviceId: int, gfxName: str, archNames=None):
 
+  libraryClientStartNs = time.perf_counter_ns()
   libraryLogicPath = ensurePath(outputPath / LIBRARY_LOGIC_DIR)
   clientLibraryPath = ensurePath(outputPath / LIBRARY_CLIENT_DIR)
   sourcePath = ensurePath(clientLibraryPath / "source")
@@ -133,28 +136,23 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
   functions = []
   functionNames = []
 
-  # Get rocIsa path, remove this when subprocess is removed
-  module_path = os.path.dirname(inspect.getfile(rocisa))
-  env = os.environ.copy()
-  if 'PYTHONPATH' in env:
-    if not module_path in env['PYTHONPATH']:
-        env["PYTHONPATH"] = module_path + ":" + env["PYTHONPATH"]
-  else:
-    env["PYTHONPATH"] = module_path
-
-  createLibraryScript = getBuildClientLibraryScript(
+  record_timing("python_library_client_setup", (time.perf_counter_ns() - libraryClientStartNs) / 1e6)
+  createLibraryArgs = getBuildClientLibraryArguments(
       clientLibraryPath, libraryLogicPath, str(assembler.path),
       rebuildTargetGfx(gfxName, archNames))
-  subprocess.run(shlex.split(createLibraryScript), env=env, cwd=clientLibraryPath)
-  # The re-spawned build wrote its code objects into the subtree named for the
+  with preserveGlobalParameters():
+    with timing_context("python_library_client_create_library"):
+      createLibrary(createLibraryArgs)
+  # The rebuild wrote its code objects into the subtree named for the
   # architecture it was asked for -- the same name just passed to it -- so they
-  # have to be read back under that name. An ISA-derived name would
-  # look in library/gfx1250/ for a build that filled library/gfx1250-strict/ and
-  # come back with nothing, leaving the client with no code objects at all.
+  # have to be read back under that name. An ISA-derived name would look in
+  # library/gfx1250/ for a build that filled library/gfx1250-strict/ and come
+  # back with nothing, leaving the client with no code objects at all.
   buildArchNames = archNamesByIsa(archNames or [])
   archs = [buildArchNames.get(isa) or isaToGfx(isa) for isa in isaInfoMap.keys()]
   coList, libraryList = clientLibraryFiles(clientLibraryPath, archs)
 
+  writeConfigsStartNs = time.perf_counter_ns()
   clientParametersPaths = []
   splitGSU = False
   printSolutionRejectionReason = True
@@ -225,6 +223,7 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
                                   libraryFile=libraryList[0],
                                   gateTypeArgs=gateTypeArgs))
 
+  record_timing("python_library_client_write_configs", (time.perf_counter_ns() - writeConfigsStartNs) / 1e6)
   forBenchmark = False
   problemSizes = None
 
@@ -280,7 +279,43 @@ def _deviceScalarAlphaConfig(configPath, scalar, primary):
   return str(modePath)
 
 
-def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, outputPath, configPaths=None, deviceScalarAlphaModes=None):
+def _killClientProcessGroup(process):
+  """Kill ``process`` (run.sh or run.bat) and everything it started.
+
+  On POSIX, ``process`` must have been started as a session leader.
+  """
+  if os.name == "nt":
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+  else:
+    try:
+      os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+      pass
+  process.wait()
+
+
+def _pureGemmCallConfig(configPath, mode, primary):
+  """Same kernels and problems, called as PureGemmCallModes[mode]; alternate-mode results kept separate."""
+  path = Path(configPath)
+  suffix = "_PureGemmCall" + mode
+  modePath = path.with_name(path.stem + suffix + path.suffix)
+  overrides = PureGemmCallModes[mode]
+  lines = []
+  for line in path.read_text().splitlines(keepends=True):
+    key = line.split("=", 1)[0]
+    if key in overrides:
+      line = f"{key}={overrides[key]}\n"
+    elif not primary and key == "results-file":
+      results = Path(line.split("=", 1)[1].strip())
+      results = results.with_name(results.stem + suffix + results.suffix)
+      line = f"results-file={results}\n"
+    lines.append(line)
+  modePath.write_text("".join(lines))
+  return str(modePath)
+
+
+def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, outputPath, configPaths=None, deviceScalarAlphaModes=None, pureGemmCallModes=None):
   buildPath = ensurePath(outputPath / "build")
   timingEnabled = globalParameters.get("TimingInstrumentation", False)
   parallelGpus = globalParameters.get("ParallelGpuExecution", 1)
@@ -291,6 +326,17 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
     configPaths.append(os.path.join(buildPath, "../source/ClientParameters.ini"))
     if enableTileSelection:
       configPaths.append(os.path.join(buildPath, "../source/ClientParameters_Granularity.ini"))
+
+  if pureGemmCallModes is not None:
+    # Same kernels per mode; only the first mode feeds LibraryLogic (as DeviceScalarAlpha below).
+    returncode = 0
+    for index, mode in enumerate(pureGemmCallModes):
+      print1(f"# Running client with PureGemmCall={mode}")
+      for modePath in [_pureGemmCallConfig(path, mode, index == 0) for path in configPaths]:
+        modeExit = runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler, cCompiler,
+                             outputPath, configPaths=[modePath], deviceScalarAlphaModes=deviceScalarAlphaModes)
+        returncode = returncode or modeExit
+    return returncode
 
   if deviceScalarAlphaModes is not None:
     # Each mode launches the same kernels. Only the first mode feeds LibraryLogic;
@@ -313,7 +359,11 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
   else:
     numGpus = parallelGpus
 
-  with timing_context("python_client_execution"):
+  # The library-client launch (forBenchmark=False) is a different phase from the benchmark
+  # launches and runs without --timing-instrumentation, so it gets its own timer names instead of
+  # being counted as benchmark client execution with no C++ timers.
+  timerPrefix = "python_client" if forBenchmark else "python_library_client"
+  with timing_context(f"{timerPrefix}_execution"):
     # Use parallel execution only for benchmarking with multiple GPUs
     if numGpus > 1 and forBenchmark:
       return runClientParallel(buildPath, configPaths, numGpus, timingEnabled, getClientExecutablePath)
@@ -330,26 +380,54 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
       return 0
 
     # Original single-GPU path
-    runScriptName = writeRunScript(buildPath, forBenchmark, enableTileSelection, cxxCompiler, cCompiler, buildPath, configPaths)
+    with timing_context(f"{timerPrefix}_write_run_script"):
+      runScriptName = writeRunScript(buildPath, forBenchmark, enableTileSelection, cxxCompiler, cCompiler, buildPath, configPaths)
 
+    clientTimeout = globalParameters["ClientTimeout"]
+    clientTimeout = clientTimeout if clientTimeout > 0 else None
     with ClientExecutionLock(globalParameters["ClientExecutionLockPath"]):
-      process = subprocess.Popen(runScriptName, cwd=buildPath)
-      process.communicate()
+      with timing_context(f"{timerPrefix}_subprocess"):
+        if timingEnabled and forBenchmark:
+          # Wall-clock stamps (ns since epoch) so analyze_timing.py can split the
+          # subprocess time into process startup / client main() / teardown.
+          print(f"TIMING_TS:py_popen_start:{time.time_ns()}", file=sys.stderr, flush=True)
+        # The client runs under run.sh. Under a timeout, run.sh leads its own process group
+        # so that killing the group also kills the client, which would otherwise keep the GPU.
+        process = subprocess.Popen(runScriptName, cwd=buildPath,
+                                   start_new_session=clientTimeout is not None)
+        timedOut = False
+        try:
+          process.communicate(timeout=clientTimeout)
+        except subprocess.TimeoutExpired:
+          timedOut = True
+          printWarning(f"Client did not finish within ClientTimeout={clientTimeout} s; killing it")
+          _killClientProcessGroup(process)
+        except BaseException:
+          # In its own session the client no longer sees a terminal Ctrl-C.
+          if clientTimeout is not None:
+            _killClientProcessGroup(process)
+          raise
+        if timingEnabled and forBenchmark:
+          print(f"TIMING_TS:py_communicate_end:{time.time_ns()}", file=sys.stderr, flush=True)
 
-  if process.returncode:
-    printWarning("ClientWriter Benchmark Process exited with code %u" % process.returncode)
+  returncode = process.returncode
+  if timedOut and not returncode:
+    # run.sh can exit 0 after the timeout fires but before the kill reaches it.
+    returncode = 1
+  if returncode:
+    printWarning("ClientWriter Benchmark Process exited with code %u" % returncode)
 
-  return process.returncode
+  return returncode
 
 
 def rebuildTargetGfx(gfxName, archNames):
-  """What to put after ``--architecture=`` when re-spawning TensileCreateLibrary.
+  """What to put after ``--architecture=`` when rebuilding the client library.
 
-  That rebuild is a fresh process whose only statement of what to build is this
-  string, so it must carry every distinction the ISA cannot express. ``gfxName``
-  carries one of them, the stepping, but it is a bare name and the xnack mode is
+  That rebuild's only statement of what to build is this string, so it must
+  carry every distinction the ISA cannot express. ``gfxName`` carries one of
+  them, the stepping, but it is a bare name and the xnack mode is
   the other: a qualifier reaches a build only by selecting ARCH_CAP_OVERRIDES,
-  which the subprocess does from this string alone. Handed the bare name, it
+  which the rebuild does from this string alone. Handed the bare name, it
   benchmarks xnack--tuned kernels and then rebuilds the shipped library with
   replay on -- with the drains the benchmarked kernels did not have.
 
@@ -376,40 +454,31 @@ def rebuildTargetGfx(gfxName, archNames):
   )
 
 
-def getBuildClientLibraryScript(buildPath, libraryLogicPath, cxxCompiler, targetGfx):
-  import io
-  runScriptFile = io.StringIO()
-
-  callCreateLibraryCmd = ROOT_PATH + "/bin/TensileCreateLibrary"
+def getBuildClientLibraryArguments(buildPath, libraryLogicPath, cxxCompiler, targetGfx):
+  args = []
 
   if not globalParameters["LazyLibraryLoading"]:
-    callCreateLibraryCmd += " --no-lazy-library-loading"
+    args.append("--no-lazy-library-loading")
 
   if globalParameters.get("AsmDebug", False):
-    callCreateLibraryCmd += " --asm-debug"
+    args.append("--asm-debug")
 
   if globalParameters["KeepBuildTmp"]:
-    callCreateLibraryCmd += " --keep-build-tmp"
+    args.append("--keep-build-tmp")
 
   if globalParameters["DisableAsmComments"]:
-    callCreateLibraryCmd += " --disable-asm-comments"
+    args.append("--disable-asm-comments")
 
-  if any(isFusedA2A(LibraryIO.rawLibraryLogic(LibraryIO.readYAML(f))[4])
-         for f in glob(os.path.join(libraryLogicPath, "*.yaml"))):
-    callCreateLibraryCmd += " --enable-gemm-a2a-fusion"
-
-  callCreateLibraryCmd += " --architecture=" + targetGfx
-  callCreateLibraryCmd += " --code-object-version=" + globalParameters["CodeObjectVersion"]
-  callCreateLibraryCmd += " --cxx-compiler=" + cxxCompiler
-  callCreateLibraryCmd += " --library-format=" + globalParameters["LibraryFormat"]
-
-  callCreateLibraryCmd += " %s" % libraryLogicPath
-  callCreateLibraryCmd += " %s" % buildPath #" ../source"
-  callCreateLibraryCmd += " %s\n" % globalParameters["RuntimeLanguage"]
-
-  runScriptFile.write(callCreateLibraryCmd)
-
-  return runScriptFile.getvalue()
+  args.extend([
+      "--architecture=" + targetGfx,
+      "--code-object-version=" + globalParameters["CodeObjectVersion"],
+      "--cxx-compiler=" + cxxCompiler,
+      "--library-format=" + globalParameters["LibraryFormat"],
+      os.path.abspath(os.fspath(libraryLogicPath)),
+      os.path.abspath(os.fspath(buildPath)),
+      globalParameters["RuntimeLanguage"],
+  ])
+  return args
 
 
 def writeRunScript(path, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, buildDir, configPaths=None):
@@ -637,7 +706,7 @@ def problemSizeParams(problemType, problem, factorDim):
         gatestrides[index.d] = sc[1]
       rv.append(('gate-strides', ",".join(map(str, gatestrides))))
 
-    if problemType.fusedGemmA2A:
+    if problemType.fusedA2A != 'Disabled':
       rv.append(('world', problem.world))
       rv.append(('fused-a2a-extent', problem.a2aExtent))
 
@@ -666,6 +735,14 @@ def dataInitParams(problemType):
 
     if initA == -1: initA = globalParameters['DataInitTypeAB']
     if initB == -1: initB = globalParameters['DataInitTypeAB']
+    # MAF1.0 scales A and B by 0.5 each; an unset scale follows its operand, otherwise Two.
+    maf1_0 = DataInitName.Maf1_0.value
+    if initScaleA == -1: initScaleA = maf1_0 if initA == maf1_0 else DataInitName.Two.value
+    if initScaleB == -1: initScaleB = maf1_0 if initB == maf1_0 else DataInitName.Two.value
+    # MAF data prescribes its own block scales: an unset MX scale follows a MAF operand, else One.
+    mafModes = (maf1_0, DataInitName.Maf2_0.value, DataInitName.Maf2_0UnitScale.value)
+    if initMXScaleA == -1: initMXScaleA = initA if initA in mafModes else DataInitName.One.value
+    if initMXScaleB == -1: initMXScaleB = initB if initB in mafModes else DataInitName.One.value
 
     return [('init-a',             DataInitName(initA).name),
             ('init-b',             DataInitName(initB).name),
@@ -718,7 +795,11 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
             if 'gfx' not in coFile or gfxName in coFile:
                 param("code-object", os.path.join(sourceDir,coFile))
 
-        param('results-file', resultsFileName)
+        # resultsFileName None: the client writes no results CSV (nothing reads it).
+        if resultsFileName is None:
+            param('no-results-file', True)
+        else:
+            param('results-file', resultsFileName)
         param('performance-metric', globalParameters["PerformanceMetric"])
         param('problem-identifier', problemType.operationIdentifier)
         param('compute-input-type-A', problemType.computeInputTypeA.toName())
@@ -741,6 +822,8 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         param('use-e', problemType.useE)
         param('use-gate-residual', problemType.useGateResidual)
         param('output-amaxD', problemType.outputAmaxD)
+        if problemType.outputPeerD: # only when on, so the config text of other problems is unchanged
+            param('output-peerD', problemType.outputPeerD)
         param('use-scaleAB',   problemType.useScaleAB)
         param('use-scaleCD',   problemType.useScaleCD)
         param('use-scaleAlphaVec',   problemType.useScaleAlphaVec)
@@ -749,7 +832,7 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         param('device-scalar-alpha', scaleAlphaSupportsDeviceScalar(problemType.useScaleAlphaVec))
         param('swizzle-tensor-a', problemType.swizzleTensorA)
         param('swizzle-tensor-b', problemType.swizzleTensorB)
-        param('fused-gemm-a2a', problemType.fusedGemmA2A)
+        param('fused-a2a', problemType.fusedA2A)
         if problemType.mxBlockA:
             param('mx-a-block', problemType.mxBlockA)
             param('mx-a-free-block', problemType.mxBlockFreeA)
@@ -873,6 +956,8 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         param("log-level",                ClientLogLevel(globalParameters["ClientLogLevel"]).name)
         param("max-workspace-size",       globalParameters["MaxWorkspaceSize"])
         param("PrintWinnersOnly",         globalParameters["PrintWinnersOnly"])
+        if globalParameters["PrintRejectedPredicates"]:
+          param("print-rejected-predicates", True)
         param("granularity-threshold",    globalParameters["GranularityThreshold"])
         param("prediction-threshold",     globalParameters["PredictionThreshold"])
         param("pristine-on-gpu",          globalParameters["PristineOnGPU"])
@@ -881,11 +966,32 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         param("library-update-comment",   globalParameters["LibraryUpdateComment"])
 
         param("use-user-args",            globalParameters["UseUserArgs"])
+        if globalParameters["SplitDevices"] > 1:
+            param("split-devices",        globalParameters["SplitDevices"])
+            splitDim = globalParameters["SplitDim"]
+            if splitDim not in ("M", "N"):
+                printExit("SplitDim must be M or N, got %r" % (splitDim,))
+            param("split-dim",            splitDim)
+            if globalParameters["SplitFreeRun"]:
+                param("split-free-run",   True)
+            # Only the operand the split does not cut (B for M, A for N) and D can be shared; the
+            # client applies the same rule (client/include/SplitPlacement.hpp).
+            uncut = "B" if splitDim == "M" else "A"
+            placement = ""
+            for tensor in "ABCD":
+                value = globalParameters["SplitPlacement" + tensor]
+                if value not in ("Replicated", "Shared"):
+                    printExit("SplitPlacement%s must be Replicated or Shared, got %r" % (tensor, value))
+                if value == "Shared" and tensor not in (uncut, "D"):
+                    printExit("SplitPlacement%s cannot be Shared with SplitDim %s: only %s and D can be"
+                              " shared" % (tensor, splitDim, uncut))
+                placement += value[0]
+            param("split-placement",      placement)
         param("rotating-buffer-size",     globalParameters["RotatingBufferSize"])
         param("rotating-buffer-mode",     globalParameters["RotatingMode"])
         param("icache-rotate-copies",     globalParameters["IcacheRotateCopies"])
         param("icache-rotate-size",       globalParameters["IcacheRotateSize"])
-        if problemType.fusedGemmA2A:
+        if problemType.fusedA2A != 'Disabled':
             for world in globalParameters["WorldFilter"]:
                 param("world-filter", world)
         if globalParameters["RocProfCounter"]:
@@ -912,7 +1018,8 @@ def writeClientConfig(
       libraryFile,
       gateTypeArgs = "",
       probSolMap = {},
-      sourceDir = None
+      sourceDir = None,
+      writeResultsFile = True
     ):
 
     if sourceDir is None:
@@ -927,10 +1034,11 @@ def writeClientConfig(
       raise RuntimeError ("No valid solutions found")
 
     resultsFileName = None
-    if tileAwareSelection:
-      resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+"_Granularity.csv")
-    else:
-      resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+".csv")
+    if writeResultsFile:
+      if tileAwareSelection:
+        resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+"_Granularity.csv")
+      else:
+        resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+".csv")
 
     newSolution = next(iter(newLibrary.solutions.values()))
     writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)

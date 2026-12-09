@@ -26,6 +26,7 @@
 #define TESTING_SPGEMM_CSR_HPP
 
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_descr.hpp"
 #include "hipsparse_local_handle.hpp"
 #include "hipsparse_local_spmat.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
@@ -62,8 +63,7 @@ void testing_spgemm_csr_bad_arg(const Arguments& argus)
 
     hipsparseLocalHandle_t handle;
 
-    std::unique_ptr<spgemm_struct> unique_ptr_descr(new spgemm_struct);
-    hipsparseSpGEMMDescr_t         descr = unique_ptr_descr->descr;
+    hipsparseLocalSpGEMMDescr descr;
 
     auto dcsr_row_ptr_A_managed
         = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
@@ -220,6 +220,20 @@ void testing_spgemm_csr_bad_arg(const Arguments& argus)
         hipsparseSpGEMM_workEstimation(
             handle, transA, transB, &alpha, A, B, &beta, C, dataType, alg, descr, nullptr, nullptr),
         "Error: bufferSize is nullptr");
+    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_workEstimation(handle,
+                                                                           transA,
+                                                                           transB,
+                                                                           &alpha,
+                                                                           A,
+                                                                           B,
+                                                                           &beta,
+                                                                           C,
+                                                                           dataType,
+                                                                           alg,
+                                                                           nullptr,
+                                                                           &bufferSize,
+                                                                           nullptr),
+                                            "Error: descr is nullptr");
 
     // SpGEMM compute
     verify_hipsparse_status_invalid_handle(hipsparseSpGEMM_compute(
@@ -294,6 +308,35 @@ void testing_spgemm_csr_bad_arg(const Arguments& argus)
                                                                     &bufferSize,
                                                                     dbuf),
                                             "Error: C is nullptr");
+    // Both the size query (no buffer) and the call with a buffer use the descriptor.
+    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_compute(handle,
+                                                                    transA,
+                                                                    transB,
+                                                                    &alpha,
+                                                                    A,
+                                                                    B,
+                                                                    &beta,
+                                                                    C,
+                                                                    dataType,
+                                                                    alg,
+                                                                    nullptr,
+                                                                    &bufferSize,
+                                                                    nullptr),
+                                            "Error: descr is nullptr (size query)");
+    verify_hipsparse_status_invalid_pointer(hipsparseSpGEMM_compute(handle,
+                                                                    transA,
+                                                                    transB,
+                                                                    &alpha,
+                                                                    A,
+                                                                    B,
+                                                                    &beta,
+                                                                    C,
+                                                                    dataType,
+                                                                    alg,
+                                                                    nullptr,
+                                                                    &bufferSize,
+                                                                    dbuf),
+                                            "Error: descr is nullptr");
 
     // SpGEMM copy
     verify_hipsparse_status_invalid_handle(hipsparseSpGEMM_copy(
@@ -317,6 +360,10 @@ void testing_spgemm_csr_bad_arg(const Arguments& argus)
         hipsparseSpGEMM_copy(
             handle, transA, transB, &alpha, A, B, &beta, nullptr, dataType, alg, descr),
         "Error: C is nullptr");
+    verify_hipsparse_status_invalid_pointer(
+        hipsparseSpGEMM_copy(
+            handle, transA, transB, &alpha, A, B, &beta, C, dataType, alg, nullptr),
+        "Error: descr is nullptr");
 
     // Destruct
 #endif
@@ -347,8 +394,7 @@ void testing_spgemm_csr(Arguments argus)
     // hipSPARSE handles
     hipsparseLocalHandle_t handle(argus);
 
-    std::unique_ptr<spgemm_struct> unique_ptr_descr(new spgemm_struct);
-    hipsparseSpGEMMDescr_t         descr = unique_ptr_descr->descr;
+    hipsparseLocalSpGEMMDescr descr;
 
     // Host structures
     std::vector<I> hcsr_row_ptr_A;

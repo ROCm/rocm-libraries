@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include <gtest/gtest.h>
+#include <hipdnn_data_sdk/logging/LogLevel.hpp>
 #include <hipdnn_data_sdk/utilities/PolicyNames.hpp>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_frontend/attributes/BatchnormInferenceAttributes.hpp>
@@ -32,6 +33,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -52,9 +54,9 @@ namespace hipdnn_frontend
 static_assert(!std::is_copy_constructible_v<INode>, "INode must not be copy constructible");
 static_assert(!std::is_copy_assignable_v<INode>, "INode must not be copy assignable");
 
-// Ensure Graph cannot be copied, only moved (inherits deleted copy from INode or explicitly deleted)
-static_assert(!std::is_copy_constructible_v<Graph>, "Graph must not be copy constructible");
-static_assert(!std::is_copy_assignable_v<Graph>, "Graph must not be copy assignable");
+// Graph is copyable, as a cuDNN frontend graph is
+static_assert(std::is_copy_constructible_v<Graph>, "Graph must be copy constructible");
+static_assert(std::is_copy_assignable_v<Graph>, "Graph must be copy assignable");
 
 // Optional: Explicitly verify that move semantics ARE available
 static_assert(std::is_move_constructible_v<Graph>, "Graph must be move constructible");
@@ -69,6 +71,7 @@ public:
     using Graph::build_operation_graph_via_descriptors;
     using Graph::CompiledPlan;
     using Graph::compilePlanFromSpec;
+    using Graph::get_raw_graph_descriptor;
 
     std::vector<std::shared_ptr<INode>>& getPrivateGraphSubnodes()
     {
@@ -106,8 +109,7 @@ public:
     /// Inject a dummy entry into _planSpecs (simulates add_engine_*() having run).
     void injectDummyPlanSpec()
     {
-        // Fully-qualified to work around clang-tidy-20 name resolution difference
-        ::hipdnn_frontend::autotune::detail::PlanSpec spec;
+        autotune::detail::PlanSpec spec;
         spec.engineId = 0;
         _planSpecs.push_back(std::move(spec));
     }
@@ -120,8 +122,7 @@ public:
     /// Inject a plan spec with specific engine ID and workspace size.
     void injectPlanSpec(int64_t engineId, int64_t workspaceSize)
     {
-        // Fully-qualified to work around clang-tidy-20 name resolution difference
-        ::hipdnn_frontend::autotune::detail::PlanSpec spec;
+        autotune::detail::PlanSpec spec;
         spec.engineId = engineId;
         spec.workspaceSize = workspaceSize;
         _planSpecs.push_back(std::move(spec));
@@ -131,7 +132,7 @@ public:
     /// EXHAUSTIVE priming loop runs (and can fail) for this engine.
     void injectPlanSpec(int64_t engineId, int64_t workspaceSize, bool supportsExhaustive)
     {
-        ::hipdnn_frontend::autotune::detail::PlanSpec spec;
+        autotune::detail::PlanSpec spec;
         spec.engineId = engineId;
         spec.workspaceSize = workspaceSize;
         spec.supportsExhaustive = supportsExhaustive;
@@ -159,8 +160,7 @@ public:
         plan.barred = barred;
         // Distinct non-null sentinel handles per engine; never dereferenced, only
         // used to make the descriptors test as "valid" past the validity check.
-        // NOLINTNEXTLINE(performance-no-int-to-ptr)
-        auto engineConfigHandle = reinterpret_cast<hipdnnBackendDescriptor_t>(0xE0 + engineId);
+        auto engineConfigHandle = engineConfigHandleFor(engineId);
         auto executionPlanHandle = executionPlanHandleFor(engineId);
         plan.engineConfigDesc
             = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(engineConfigHandle);
@@ -174,6 +174,26 @@ public:
     {
         // NOLINTNEXTLINE(performance-no-int-to-ptr)
         return reinterpret_cast<hipdnnBackendDescriptor_t>(0xF0 + engineId);
+    }
+
+    /// Engine config descriptor handle injectValidCompiledPlan() assigns to `engineId`.
+    static hipdnnBackendDescriptor_t engineConfigHandleFor(int64_t engineId)
+    {
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
+        return reinterpret_cast<hipdnnBackendDescriptor_t>(0xE0 + engineId);
+    }
+
+    /// Mark the plan at `index` barred, as an earlier evaluation leaves it.
+    void setPlanBarredForTest(size_t index)
+    {
+        _compiledPlans[index].barred = true;
+    }
+
+    /// Install a deserialized plan as the single active plan, as deserialize() does.
+    void installDeserializedPlanForTest()
+    {
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
+        installDeserializedExecutionPlan(reinterpret_cast<hipdnnBackendDescriptor_t>(0xD0));
     }
 
     /// Make the plan at `index` the active, not yet finalized plan, as
@@ -341,6 +361,24 @@ public:
     {
         return _selectedEngineId;
     }
+
+    /// The execution plan descriptor's backend handle of the plan at `index`.
+    hipdnnBackendDescriptor_t executionPlanHandleAt(size_t index) const
+    {
+        const auto& desc = _compiledPlans.at(index).executionPlanDesc;
+        return desc ? desc->get() : nullptr;
+    }
+
+    hipdnnBackendDescriptor_t engineConfigHandleAt(size_t index) const
+    {
+        const auto& desc = _compiledPlans.at(index).engineConfigDesc;
+        return desc ? desc->get() : nullptr;
+    }
+
+    std::vector<NumericalNote> getDeselectedNumericalNotes() const
+    {
+        return _deselectedNumericalNotes;
+    }
 };
 }
 
@@ -356,14 +394,14 @@ static std::shared_ptr<TensorAttributes> createBasicBatchnormGraph(Graph& graph,
         .set_intermediate_data_type(DataType::HALF)
         .set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1).set_name("X").set_dim({1, 2, 3, 4});
     x->set_stride({5, 6, 7, 8});
     x->set_data_type(DataType::FLOAT);
 
     if(withRaggedOffset)
     {
-        auto raggedOffset = std::make_shared<TensorAttributes>();
+        const auto raggedOffset = std::make_shared<TensorAttributes>();
         raggedOffset->set_uid(10)
             .set_name("RaggedOffset")
             .set_dim({2, 1, 1, 1})
@@ -372,28 +410,28 @@ static std::shared_ptr<TensorAttributes> createBasicBatchnormGraph(Graph& graph,
         x->set_ragged_offset(raggedOffset);
     }
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_uid(2)
         .set_name("Mean")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_uid(3)
         .set_name("InvVariance")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(4)
         .set_name("Scale")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(5)
         .set_name("Bias")
         .set_data_type(DataType::FLOAT)
@@ -415,9 +453,14 @@ protected:
     hipdnnHandle_t _handle;
     std::array<char, 256> _fakeDescs{};
     size_t _nextFakeDescIdx = 0;
+    hipdnnSeverity_t _savedLogLevel = HIPDNN_SEV_OFF;
 
     void SetUp() override
     {
+        // Pin logging off so HIPDNN_LOG_LEVEL does not enable the WARN-gated engine-config
+        // workspace reads; a test that needs WARN opts in with a SharedLogRecorder override.
+        _savedLogLevel = hipdnn_data_sdk::logging::getLogLevel();
+        hipdnn_data_sdk::logging::setLogLevel(HIPDNN_SEV_OFF);
         _mockBackend = std::make_shared<::testing::NiceMock<Mock_hipdnn_backend>>();
         detail::IHipdnnBackend::setInstance(_mockBackend);
         _handle = reinterpret_cast<hipdnnHandle_t>(0x12345678);
@@ -449,6 +492,7 @@ protected:
 
     void TearDown() override
     {
+        hipdnn_data_sdk::logging::setLogLevel(_savedLogLevel);
         detail::IHipdnnBackend::resetInstance();
         _mockBackend.reset();
     }
@@ -497,6 +541,318 @@ protected:
                 return HIPDNN_STATUS_SUCCESS;
             });
     }
+
+    // ---- Engine filter mocks ----
+    // The mocked backend answers about engines from these tables, keyed by engine ID. A test
+    // names the engines it cares about. An engine without notes reports none, and an
+    // engine-config workspace read for an engine without an entry fails the test, so a filter
+    // that reads more than it must is caught.
+    std::vector<int64_t> _rankedEngineIds;
+    // A heuristic query in a mode listed here answers that mode's ranking instead of
+    // _rankedEngineIds. Every mode the frontend sets is recorded, in order.
+    std::map<hipdnnBackendHeurMode_t, std::vector<int64_t>> _rankedEngineIdsByMode;
+    std::unordered_map<hipdnnBackendDescriptor_t, hipdnnBackendHeurMode_t> _heuristicModes;
+    std::vector<hipdnnBackendHeurMode_t> _queriedModes;
+    std::unordered_map<hipdnnBackendDescriptor_t, int64_t> _engineIdByDesc;
+    std::unordered_map<int64_t, std::vector<hipdnnBackendNumericalNote_t>> _numericalNotes;
+    std::unordered_map<int64_t, std::vector<hipdnnBackendBehaviorNote_t>> _behaviorNotes;
+    std::unordered_set<int64_t> _failingNoteEngines;
+    std::unordered_map<int64_t, int64_t> _engineConfigWorkspace;
+    std::unordered_set<int64_t> _unreadableWorkspaceEngines;
+    // One entry per read, in order.
+    std::vector<int64_t> _numericalNoteReads;
+    std::vector<int64_t> _behaviorNoteReads;
+    std::vector<int64_t> _engineConfigWorkspaceReads;
+    std::array<char, 64> _engineDescs{};
+    size_t _nextEngineDesc = 0;
+
+    int64_t engineIdOf(hipdnnBackendDescriptor_t descriptor) const
+    {
+        const auto entry = _engineIdByDesc.find(descriptor);
+        return entry == _engineIdByDesc.end() ? -1 : entry->second;
+    }
+
+    template <typename BackendNote>
+    hipdnnStatus_t
+        answerNoteQuery(const std::unordered_map<int64_t, std::vector<BackendNote>>& notesByEngine,
+                        std::vector<int64_t>& reads,
+                        hipdnnBackendDescriptor_t descriptor,
+                        int64_t requestedCount,
+                        int64_t* elementCount,
+                        void* elements)
+    {
+        const int64_t engineId = engineIdOf(descriptor);
+        if(requestedCount == 0)
+        {
+            reads.push_back(engineId);
+        }
+        if(_failingNoteEngines.count(engineId) > 0)
+        {
+            return HIPDNN_STATUS_INTERNAL_ERROR;
+        }
+
+        const auto entry = notesByEngine.find(engineId);
+        const int64_t noteCount
+            = entry == notesByEngine.end() ? 0 : static_cast<int64_t>(entry->second.size());
+        if(elements != nullptr && entry != notesByEngine.end())
+        {
+            std::copy_n(entry->second.begin(),
+                        std::min(requestedCount, noteCount),
+                        static_cast<BackendNote*>(elements));
+        }
+        *elementCount = noteCount;
+        return HIPDNN_STATUS_SUCCESS;
+    }
+
+    hipdnnStatus_t answerEngineQuery(hipdnnBackendDescriptor_t descriptor,
+                                     hipdnnBackendAttributeName_t attribute,
+                                     int64_t requestedCount,
+                                     int64_t* elementCount,
+                                     void* elements)
+    {
+        if(attribute == HIPDNN_ATTR_ENGINEHEUR_RESULTS)
+        {
+            const auto mode = _heuristicModes.find(descriptor);
+            const auto byMode = mode == _heuristicModes.end()
+                                    ? _rankedEngineIdsByMode.end()
+                                    : _rankedEngineIdsByMode.find(mode->second);
+            const auto& ranked
+                = byMode == _rankedEngineIdsByMode.end() ? _rankedEngineIds : byMode->second;
+            const auto available = static_cast<int64_t>(ranked.size());
+            const auto count
+                = requestedCount == 0 ? available : std::min(requestedCount, available);
+            auto* configs = static_cast<hipdnnBackendDescriptor_t*>(elements);
+            for(int64_t i = 0; requestedCount > 0 && i < count; ++i)
+            {
+                _engineIdByDesc[configs[i]] = ranked[static_cast<size_t>(i)];
+            }
+            *elementCount = count;
+            return HIPDNN_STATUS_SUCCESS;
+        }
+        if(attribute == HIPDNN_ATTR_ENGINECFG_ENGINE)
+        {
+            auto engineDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(
+                &_engineDescs[_nextEngineDesc++ % _engineDescs.size()]);
+            _engineIdByDesc[engineDesc] = engineIdOf(descriptor);
+            *static_cast<hipdnnBackendDescriptor_t*>(elements) = engineDesc;
+            return HIPDNN_STATUS_SUCCESS;
+        }
+        if(attribute == HIPDNN_ATTR_ENGINE_GLOBAL_INDEX)
+        {
+            *static_cast<int64_t*>(elements) = engineIdOf(descriptor);
+            return HIPDNN_STATUS_SUCCESS;
+        }
+        if(attribute == HIPDNN_ATTR_ENGINE_KNOB_INFO)
+        {
+            *elementCount = 0;
+            return HIPDNN_STATUS_SUCCESS;
+        }
+        if(attribute == HIPDNN_ATTR_ENGINE_NUMERICAL_NOTE)
+        {
+            return answerNoteQuery(_numericalNotes,
+                                   _numericalNoteReads,
+                                   descriptor,
+                                   requestedCount,
+                                   elementCount,
+                                   elements);
+        }
+        if(attribute == HIPDNN_ATTR_ENGINE_BEHAVIOR_NOTE)
+        {
+            return answerNoteQuery(_behaviorNotes,
+                                   _behaviorNoteReads,
+                                   descriptor,
+                                   requestedCount,
+                                   elementCount,
+                                   elements);
+        }
+        if(attribute == HIPDNN_ATTR_ENGINECFG_WORKSPACE_SIZE)
+        {
+            const int64_t engineId = engineIdOf(descriptor);
+            _engineConfigWorkspaceReads.push_back(engineId);
+            if(_unreadableWorkspaceEngines.count(engineId) > 0)
+            {
+                return HIPDNN_STATUS_INTERNAL_ERROR;
+            }
+            const auto entry = _engineConfigWorkspace.find(engineId);
+            if(entry == _engineConfigWorkspace.end())
+            {
+                ADD_FAILURE() << "Unexpected engine config workspace read for engine " << engineId;
+                return HIPDNN_STATUS_INTERNAL_ERROR;
+            }
+            *static_cast<int64_t*>(elements) = entry->second;
+            return HIPDNN_STATUS_SUCCESS;
+        }
+        return HIPDNN_STATUS_SUCCESS;
+    }
+
+    void installEngineFilterMocks()
+    {
+        // The catch-all expectations come first: an expectation added later takes precedence,
+        // so a test states only the plans and queries it cares about.
+        EXPECT_CALL(*_mockBackend, backendFinalize(_))
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
+        EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, _, _, _, _))
+            .Times(AnyNumber())
+            .WillRepeatedly([this](hipdnnBackendDescriptor_t descriptor,
+                                   hipdnnBackendAttributeName_t attribute,
+                                   hipdnnBackendAttributeType_t,
+                                   int64_t requestedCount,
+                                   int64_t* elementCount,
+                                   void* elements) {
+                return answerEngineQuery(
+                    descriptor, attribute, requestedCount, elementCount, elements);
+            });
+        ON_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
+            .WillByDefault([this](hipdnnBackendDescriptor_t descriptor,
+                                  hipdnnBackendAttributeName_t attribute,
+                                  hipdnnBackendAttributeType_t,
+                                  int64_t,
+                                  const void* elements) {
+                if(attribute == HIPDNN_ATTR_ENGINE_GLOBAL_INDEX)
+                {
+                    _engineIdByDesc[descriptor] = *static_cast<const int64_t*>(elements);
+                }
+                else if(attribute == HIPDNN_ATTR_ENGINECFG_ENGINE)
+                {
+                    _engineIdByDesc[descriptor]
+                        = engineIdOf(*static_cast<const hipdnnBackendDescriptor_t*>(elements));
+                }
+                else if(attribute == HIPDNN_ATTR_ENGINEHEUR_MODE)
+                {
+                    const auto mode = *static_cast<const hipdnnBackendHeurMode_t*>(elements);
+                    _heuristicModes[descriptor] = mode;
+                    _queriedModes.push_back(mode);
+                }
+                return HIPDNN_STATUS_SUCCESS;
+            });
+    }
+
+    // A built operation graph, so engine notes can be read, with one unfinalized plan per
+    // engine ID in order and the first plan active.
+    void prepareFilterGraph(hipdnn_frontend::GraphTestUtils& graph,
+                            const std::vector<int64_t>& engineIds,
+                            int64_t workspaceSize = -1)
+    {
+        installEngineFilterMocks();
+        createBasicBatchnormGraph(graph);
+        const auto built = graph.build_operation_graph(_handle);
+        EXPECT_TRUE(built.is_good()) << built.get_message();
+        for(const int64_t engineId : engineIds)
+        {
+            graph.injectValidCompiledPlan(engineId, workspaceSize, /*barred=*/false);
+            _engineIdByDesc[GraphTestUtils::engineConfigHandleFor(engineId)] = engineId;
+        }
+        graph.setActivePlanForTest(0);
+    }
+
+    // A built operation graph whose heuristic ranks `rankedEngineIds`; the test creates the
+    // plans.
+    void prepareRankedGraph(hipdnn_frontend::GraphTestUtils& graph,
+                            const std::vector<int64_t>& rankedEngineIds)
+    {
+        installEngineFilterMocks();
+        _rankedEngineIds = rankedEngineIds;
+        createBasicBatchnormGraph(graph);
+        const auto built = graph.build_operation_graph(_handle);
+        EXPECT_TRUE(built.is_good()) << built.get_message();
+    }
+
+    // Plan 0 (engine 10) is built and active, as a successful build_plans() leaves it; plan 1
+    // (engine 20) is not built.
+    void prepareBuiltGraph(hipdnn_frontend::GraphTestUtils& graph)
+    {
+        prepareFilterGraph(graph, {10, 20});
+        graph.setActivePlanFinalizedForTest(0);
+    }
+
+    // Four plans, each removed by a different filter: engine 10 by deselect_engines(), 20 by
+    // the numerical note filter, 30 by the behavior note filter, 40 by the engine-config
+    // workspace limit. No plan may be finalized.
+    void prepareNoSurvivorGraph(hipdnn_frontend::GraphTestUtils& graph)
+    {
+        prepareFilterGraph(graph, {10, 20, 30, 40});
+        _numericalNotes[30] = {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE};
+        _numericalNotes[40] = {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE};
+        _behaviorNotes[40] = {HIPDNN_BEHAVIOR_NOTE_RUNTIME_COMPILATION};
+        _engineConfigWorkspace[40] = 500;
+        graph.deselect_engines(std::vector<int64_t>{10});
+        graph.select_numeric_notes({NumericalNote::TENSOR_CORE});
+        graph.select_behavior_notes({BehaviorNote::RUNTIME_COMPILATION});
+        graph.deselect_workspace_greater_than(100);
+        for(const int64_t engineId : {10, 20, 30, 40})
+        {
+            mockPlanFinalize(engineId, HIPDNN_STATUS_SUCCESS, Exactly(0));
+        }
+    }
+
+    static void expectNoSurvivorMessage(const std::string& message)
+    {
+        EXPECT_NE(message.find("engine 10: deselect_engines"), std::string::npos) << message;
+        EXPECT_NE(message.find("engine 20: numerical note filter"), std::string::npos) << message;
+        EXPECT_NE(message.find("engine 30: behavior note filter"), std::string::npos) << message;
+        EXPECT_NE(message.find("engine 40: workspace 500 exceeds limit 100"), std::string::npos)
+            << message;
+    }
+
+    // Number of WARN logs naming a plan workspace over its engine config workspace; other WARNs
+    // (benchmark timing, knob handling) are not the subject.
+    static size_t countWorkspaceBreachWarns(const hipdnn_test_sdk::utilities::SharedLogRecorder& r)
+    {
+        const auto logs = r.getRecordedLogs();
+        return static_cast<size_t>(std::count_if(logs.begin(), logs.end(), [](const auto& log) {
+            return log.severity == HIPDNN_SEV_WARN
+                   && log.message.find("larger than its engine config workspace")
+                          != std::string::npos;
+        }));
+    }
+
+    // Every execute succeeds and every profiling query reports 1 ms, so benchmarking yields
+    // a valid measurement.
+    void mockSuccessfulBenchmarkExecution()
+    {
+        EXPECT_CALL(*_mockBackend, backendExecute(_, _, _))
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
+        EXPECT_CALL(*_mockBackend,
+                    backendGetAttribute(
+                        _, HIPDNN_ATTR_PROFILING_ELAPSED_MS_EXT, HIPDNN_TYPE_FLOAT, 1, nullptr, _))
+            .Times(AnyNumber())
+            .WillRepeatedly([](hipdnnBackendDescriptor_t,
+                               hipdnnBackendAttributeName_t,
+                               hipdnnBackendAttributeType_t,
+                               int64_t,
+                               int64_t*,
+                               void* out) {
+                *static_cast<float*>(out) = 1.0f;
+                return HIPDNN_STATUS_SUCCESS;
+            });
+    }
+
+    static std::unordered_map<int64_t, void*> testVariantPack()
+    {
+        return {{1, reinterpret_cast<void*>(0x1)},
+                {2, reinterpret_cast<void*>(0x2)},
+                {3, reinterpret_cast<void*>(0x3)},
+                {4, reinterpret_cast<void*>(0x4)},
+                {5, reinterpret_cast<void*>(0x5)}};
+    }
+
+    // The active plan still runs: it is not barred and its workspace and execution work.
+    void expectActivePlanExecutable(hipdnn_frontend::GraphTestUtils& graph,
+                                    int64_t expectedWorkspace)
+    {
+        EXPECT_NE(graph.getActiveExecutionPlanPtr(), nullptr);
+
+        int64_t workspaceSize = -1;
+        const auto workspaceResult = graph.get_workspace_size(workspaceSize);
+        EXPECT_TRUE(workspaceResult.is_good()) << workspaceResult.get_message();
+        EXPECT_EQ(workspaceSize, expectedWorkspace);
+
+        auto variantPack = testVariantPack();
+        const auto executeResult = graph.execute(_handle, variantPack, nullptr);
+        EXPECT_TRUE(executeResult.is_good()) << executeResult.get_message();
+    }
 };
 
 TEST_F(TestGraph, ValidateUnsetNodeComputeTypeUnsetGraphComputeType)
@@ -508,16 +864,16 @@ TEST_F(TestGraph, ValidateUnsetNodeComputeTypeUnsetGraphComputeType)
         .set_intermediate_data_type(DataType::HALF)
         .set_io_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
 
     PointwiseAttributes attributes;
     attributes.set_name("PointwiseNode");
     attributes.set_mode(PointwiseMode::RELU_FWD);
 
-    auto out0 = graph.pointwise(in0, attributes);
+    const auto out0 = graph.pointwise(in0, attributes);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
 
     EXPECT_FALSE(validationResult.is_good()) << validationResult.get_message();
 }
@@ -527,7 +883,7 @@ TEST_F(TestGraph, GetBehaviorNotesForEngineFailsBeforeGraphFinalized)
     const Graph graph;
     std::vector<BehaviorNote> notes = {BehaviorNote::RUNTIME_COMPILATION};
 
-    auto result = graph.get_behavior_notes_for_engine(0, notes);
+    const auto result = graph.get_behavior_notes_for_engine(0, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
@@ -572,7 +928,7 @@ TEST_F(TestGraph, GetBehaviorNotesForEngineReturnsNotes)
         });
 
     std::vector<BehaviorNote> notes = {BehaviorNote::SUPPORTS_GRAPH_CAPTURE};
-    auto result = graph.get_behavior_notes_for_engine(7, notes);
+    const auto result = graph.get_behavior_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(notes.size(), 3u);
@@ -594,7 +950,7 @@ TEST_F(TestGraph, GetBehaviorNotesForEnginePropagatesCountQueryFailure)
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     std::vector<BehaviorNote> notes = {BehaviorNote::SUPPORTS_GRAPH_CAPTURE};
-    auto result = graph.get_behavior_notes_for_engine(7, notes);
+    const auto result = graph.get_behavior_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_TRUE(notes.empty());
@@ -626,7 +982,7 @@ TEST_F(TestGraph, GetBehaviorNotesForEnginePropagatesNoteQueryFailure)
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     std::vector<BehaviorNote> notes = {BehaviorNote::SUPPORTS_GRAPH_CAPTURE};
-    auto result = graph.get_behavior_notes_for_engine(7, notes);
+    const auto result = graph.get_behavior_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_TRUE(notes.empty());
@@ -671,7 +1027,7 @@ TEST_F(TestGraph, GetBehaviorNotesForEngineDropsUnknownNotes)
         });
 
     std::vector<BehaviorNote> notes;
-    auto result = graph.get_behavior_notes_for_engine(7, notes);
+    const auto result = graph.get_behavior_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     // The note this frontend does not recognize is dropped rather than
@@ -718,7 +1074,7 @@ TEST_F(TestGraph, GetBehaviorNotesForEngineRejectsMismatchedReturnedNoteCount)
         });
 
     std::vector<BehaviorNote> notes = {BehaviorNote::SUPPORTS_GRAPH_CAPTURE};
-    auto result = graph.get_behavior_notes_for_engine(7, notes);
+    const auto result = graph.get_behavior_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_TRUE(notes.empty());
@@ -745,7 +1101,7 @@ TEST_F(TestGraph, GetBehaviorNotesForEngineRejectsNegativeNoteCount)
         });
 
     std::vector<BehaviorNote> notes = {BehaviorNote::RUNTIME_COMPILATION};
-    auto result = graph.get_behavior_notes_for_engine(7, notes);
+    const auto result = graph.get_behavior_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_TRUE(notes.empty());
@@ -772,7 +1128,7 @@ TEST_F(TestGraph, GetBehaviorNotesForEngineClearsOutputWhenNoNotes)
         });
 
     std::vector<BehaviorNote> notes = {BehaviorNote::SUPPORTS_GRAPH_CAPTURE};
-    auto result = graph.get_behavior_notes_for_engine(7, notes);
+    const auto result = graph.get_behavior_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_TRUE(notes.empty());
@@ -783,7 +1139,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineFailsBeforeGraphFinalized)
     const Graph graph;
     std::vector<NumericalNote> notes = {NumericalNote::NONDETERMINISTIC};
 
-    auto result = graph.get_numerical_notes_for_engine(0, notes);
+    const auto result = graph.get_numerical_notes_for_engine(0, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
@@ -828,7 +1184,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineReturnsNotes)
         });
 
     std::vector<NumericalNote> notes = {NumericalNote::TENSOR_CORE};
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(notes.size(), 2u);
@@ -876,7 +1232,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineDropsUnknownNotes)
         });
 
     std::vector<NumericalNote> notes;
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     // The note this frontend does not recognize is dropped rather than
@@ -900,7 +1256,7 @@ TEST_F(TestGraph, GetNumericalNotesForEnginePropagatesCountQueryFailure)
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     std::vector<NumericalNote> notes = {NumericalNote::TENSOR_CORE};
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_TRUE(notes.empty());
@@ -933,7 +1289,7 @@ TEST_F(TestGraph, GetNumericalNotesForEnginePropagatesNoteQueryFailure)
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     std::vector<NumericalNote> notes = {NumericalNote::TENSOR_CORE};
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_TRUE(notes.empty());
@@ -977,7 +1333,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineRejectsMismatchedReturnedNoteCount)
         });
 
     std::vector<NumericalNote> notes = {NumericalNote::TENSOR_CORE};
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_TRUE(notes.empty());
@@ -1005,7 +1361,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineClearsOutputWhenNoNotes)
         });
 
     std::vector<NumericalNote> notes = {NumericalNote::TENSOR_CORE};
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_TRUE(notes.empty());
@@ -1028,7 +1384,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineMapsNotSupportedCountQueryToNondeter
         .WillOnce(Return(HIPDNN_STATUS_NOT_SUPPORTED));
 
     std::vector<NumericalNote> notes = {NumericalNote::TENSOR_CORE};
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(notes, std::vector<NumericalNote>{NumericalNote::NONDETERMINISTIC});
@@ -1064,7 +1420,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineMapsNotSupportedNoteQueryToNondeterm
         .WillOnce(Return(HIPDNN_STATUS_NOT_SUPPORTED));
 
     std::vector<NumericalNote> notes;
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(notes, std::vector<NumericalNote>{NumericalNote::NONDETERMINISTIC});
@@ -1084,7 +1440,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineOtherCountQueryStatusIsBackendError)
         .WillOnce(Return(HIPDNN_STATUS_BAD_PARAM));
 
     std::vector<NumericalNote> notes;
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
     EXPECT_TRUE(notes.empty());
@@ -1117,7 +1473,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineOtherNoteQueryStatusIsBackendError)
         .WillOnce(Return(HIPDNN_STATUS_BAD_PARAM));
 
     std::vector<NumericalNote> notes;
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
     EXPECT_TRUE(notes.empty());
@@ -1145,7 +1501,7 @@ TEST_F(TestGraph, GetNumericalNotesForEngineRejectsNegativeNoteCount)
         });
 
     std::vector<NumericalNote> notes = {NumericalNote::TENSOR_CORE};
-    auto result = graph.get_numerical_notes_for_engine(7, notes);
+    const auto result = graph.get_numerical_notes_for_engine(7, notes);
 
     EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
     EXPECT_TRUE(notes.empty());
@@ -1156,7 +1512,7 @@ TEST_F(TestGraph, SerializeCompiledPlanRejectsMissingExecutionPlan)
     const Graph graph;
     std::vector<uint8_t> data{1, 2, 3};
 
-    auto result = graph.serialize_compiled_plan(data);
+    const auto result = graph.serialize_compiled_plan(data);
 
     EXPECT_FALSE(result.is_good());
 }
@@ -1182,7 +1538,7 @@ TEST_F(TestGraph, SerializeCompiledPlanPropagatesSizeQueryFailure)
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     std::vector<uint8_t> data;
-    auto result = graph.serialize_compiled_plan(data);
+    const auto result = graph.serialize_compiled_plan(data);
 
     EXPECT_FALSE(result.is_good());
 }
@@ -1211,7 +1567,7 @@ TEST_F(TestGraph, SerializeCompiledPlanRejectsZeroLengthPlan)
         });
 
     std::vector<uint8_t> data;
-    auto result = graph.serialize_compiled_plan(data);
+    const auto result = graph.serialize_compiled_plan(data);
 
     EXPECT_FALSE(result.is_good());
 }
@@ -1242,7 +1598,7 @@ TEST_F(TestGraph, SerializeCompiledPlanPropagatesSerializationFailure)
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     std::vector<uint8_t> data;
-    auto result = graph.serialize_compiled_plan(data);
+    const auto result = graph.serialize_compiled_plan(data);
 
     EXPECT_FALSE(result.is_good());
 }
@@ -1297,7 +1653,7 @@ TEST_F(TestGraph, DeserializeCompiledPlanPropagatesBackendFailure)
                     _handle, _, serializedPlan.data(), serializedPlan.size()))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
-    auto result = graph.deserialize_compiled_plan(_handle, serializedPlan);
+    const auto result = graph.deserialize_compiled_plan(_handle, serializedPlan);
 
     EXPECT_FALSE(result.is_good());
 }
@@ -1321,7 +1677,7 @@ TEST_F(TestGraph, DeserializeCompiledPlanClearsFrontendGraphState)
                 return HIPDNN_STATUS_SUCCESS;
             });
 
-    auto result = graph.from_compiled_plan_binary(_handle, serializedPlan);
+    const auto result = graph.from_compiled_plan_binary(_handle, serializedPlan);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_TRUE(graph.getPrivateGraphSubnodes().empty());
@@ -1475,7 +1831,7 @@ TEST_F(TestGraph, PlanOnlyOverrideExecuteWritesOverrideVariantPackAttributes)
     EXPECT_CALL(*_mockBackend, backendExecute(_handle, executionPlan, variantPackDesc))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    auto result = graph.execute(
+    const auto result = graph.execute(
         _handle, variantPack, workspace, overrideUids, overrideShapes, overrideStrides);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
@@ -1537,7 +1893,7 @@ TEST_F(TestGraph, PlanOnlyOverrideExecuteEmptyOverridesUsesLegacyVariantPackAttr
     EXPECT_CALL(*_mockBackend, backendExecute(_handle, executionPlan, variantPackDesc))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    auto result
+    const auto result
         = graph.execute(_handle, variantPack, workspace, emptyUids, emptyShapes, emptyStrides);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
@@ -1570,7 +1926,7 @@ TEST_F(TestGraph, PlanOnlyOverrideExecuteRejectsStructuralValidationBeforeBacken
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_VARIANT_PACK_DESCRIPTOR, _))
         .Times(0);
 
-    auto result = graph.execute(
+    const auto result = graph.execute(
         _handle, variantPack, nullptr, overrideUids, overrideShapes, overrideStrides);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
@@ -1618,7 +1974,7 @@ TEST_F(TestGraph, PlanOnlyOverrideExecutePropagatesOverrideAttributeFailure)
     EXPECT_CALL(*_mockBackend, backendFinalize(variantPackDesc)).Times(0);
     EXPECT_CALL(*_mockBackend, backendExecute(_, _, _)).Times(0);
 
-    auto result = graph.execute(
+    const auto result = graph.execute(
         _handle, variantPack, nullptr, overrideUids, overrideShapes, overrideStrides);
 
     EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
@@ -1686,7 +2042,7 @@ TEST_F(TestGraph, PlanOnlyOverrideExecuteRejectedWhenOverrideShapeDisabled)
         .Times(0);
     EXPECT_CALL(*_mockBackend, backendExecute(_, _, _)).Times(0);
 
-    auto result = graph.execute(
+    const auto result = graph.execute(
         _handle, variantPack, nullptr, overrideUids, overrideShapes, overrideStrides);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE) << result.get_message();
@@ -1702,16 +2058,16 @@ TEST_F(TestGraph, ValidateUnsetNodeComputeTypeSetGraphComputeType)
         .set_intermediate_data_type(DataType::HALF)
         .set_io_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
 
     PointwiseAttributes attributes;
     attributes.set_name("PointwiseNode");
     attributes.set_mode(PointwiseMode::RELU_FWD);
 
-    auto out0 = graph.pointwise(in0, attributes);
+    const auto out0 = graph.pointwise(in0, attributes);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
 
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
@@ -1725,16 +2081,16 @@ TEST_F(TestGraph, ValidateUnsetTensorDataTypeUnsetGraphIoType)
         .set_intermediate_data_type(DataType::HALF)
         .set_io_data_type(DataType::NOT_SET);
 
-    auto in0 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::NOT_SET);
 
     PointwiseAttributes attributes;
     attributes.set_name("PointwiseNode");
     attributes.set_mode(PointwiseMode::RELU_FWD);
 
-    auto out0 = graph.pointwise(in0, attributes);
+    const auto out0 = graph.pointwise(in0, attributes);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
 
     EXPECT_FALSE(validationResult.is_good()) << validationResult.get_message();
 }
@@ -1748,7 +2104,7 @@ TEST_F(TestGraph, ValidateUnsetTensorDataTypeUnsetGraphIntermediateType)
         .set_intermediate_data_type(DataType::NOT_SET)
         .set_io_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::NOT_SET);
     in0->set_is_virtual(true);
 
@@ -1756,9 +2112,9 @@ TEST_F(TestGraph, ValidateUnsetTensorDataTypeUnsetGraphIntermediateType)
     attributes.set_name("PointwiseNode");
     attributes.set_mode(PointwiseMode::RELU_FWD);
 
-    auto out0 = graph.pointwise(in0, attributes);
+    const auto out0 = graph.pointwise(in0, attributes);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
 
     EXPECT_FALSE(validationResult.is_good()) << validationResult.get_message();
 }
@@ -1772,9 +2128,9 @@ TEST_F(TestGraph, ValidateUnsetTensorDataTypeSetGraphDataTypes)
         .set_intermediate_data_type(DataType::HALF)
         .set_io_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::NOT_SET);
-    auto in1 = std::make_shared<TensorAttributes>();
+    const auto in1 = std::make_shared<TensorAttributes>();
     in1->set_dim({1, 2, 3, 4})
         .set_stride({5, 6, 7, 8})
         .set_data_type(DataType::NOT_SET)
@@ -1784,11 +2140,188 @@ TEST_F(TestGraph, ValidateUnsetTensorDataTypeSetGraphDataTypes)
     attributes.set_name("PointwiseNode");
     attributes.set_mode(PointwiseMode::ADD);
 
-    auto out0 = graph.pointwise(in0, in1, attributes);
+    const auto out0 = graph.pointwise(in0, in1, attributes);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
 
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
+}
+
+// Builds y = x + b, where x carries @p raggedOffset as its ragged-offset tensor.
+// x and b leave their data types unset so they take the graph's I/O type.
+// Returns b.
+static std::shared_ptr<TensorAttributes>
+    createRaggedPointwiseGraph(Graph& graph, const std::shared_ptr<TensorAttributes>& raggedOffset)
+{
+    graph.set_name("RaggedGraph")
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_io_data_type(DataType::FLOAT);
+
+    const auto x = std::make_shared<TensorAttributes>();
+    x->set_uid(1).set_name("X").set_dim({4, 4}).set_stride({4, 1});
+    x->set_ragged_offset(raggedOffset);
+
+    auto b = std::make_shared<TensorAttributes>();
+    b->set_uid(2).set_name("B").set_dim({4, 4}).set_stride({4, 1});
+
+    PointwiseAttributes attributes;
+    attributes.set_name("Add");
+    attributes.set_mode(PointwiseMode::ADD);
+
+    const auto y = graph.pointwise(x, b, attributes);
+    y->set_uid(3).set_name("Y").set_output(true);
+    return b;
+}
+
+TEST_F(TestGraph, ValidateRejectsRaggedAuxWithDuplicateUid)
+{
+    const auto raggedOffset = std::make_shared<TensorAttributes>();
+    raggedOffset->set_uid(7)
+        .set_name("RaggedOffset")
+        .set_data_type(DataType::INT32)
+        .set_dim({5})
+        .set_stride({1});
+
+    Graph graph;
+    const auto b = createRaggedPointwiseGraph(graph, raggedOffset);
+    b->set_uid(7);
+
+    const auto result = graph.validate();
+    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE) << result.get_message();
+    EXPECT_NE(result.get_message().find("Duplicate tensor UIDs"), std::string::npos)
+        << result.get_message();
+
+    b->set_uid(8);
+    const auto distinct = graph.validate();
+    EXPECT_TRUE(distinct.is_good()) << distinct.get_message();
+}
+
+// The ragged-offset tensor is an offset table: it does not take the graph's
+// (floating-point) I/O type, so an unset data type is an error.
+TEST_F(TestGraph, ValidateRejectsRaggedAuxWithoutDataType)
+{
+    const auto raggedOffset = std::make_shared<TensorAttributes>();
+    raggedOffset->set_uid(7).set_name("RaggedOffset").set_dim({5}).set_stride({1});
+
+    Graph graph;
+    createRaggedPointwiseGraph(graph, raggedOffset);
+
+    const auto result = graph.validate();
+    EXPECT_EQ(result.code, ErrorCode::ATTRIBUTE_NOT_SET) << result.get_message();
+    EXPECT_NE(result.get_message().find("RaggedOffset"), std::string::npos) << result.get_message();
+    EXPECT_EQ(raggedOffset->get_data_type(), DataType::NOT_SET);
+
+    raggedOffset->set_data_type(DataType::INT32);
+    const auto withDataType = graph.validate();
+    EXPECT_TRUE(withDataType.is_good()) << withDataType.get_message();
+}
+
+TEST_F(TestGraph, ValidateRejectsInvalidRaggedAuxDims)
+{
+    const auto raggedOffset = std::make_shared<TensorAttributes>();
+    raggedOffset->set_uid(7).set_name("RaggedOffset").set_data_type(DataType::INT32);
+
+    Graph graph;
+    createRaggedPointwiseGraph(graph, raggedOffset);
+
+    const auto result = graph.validate();
+    EXPECT_EQ(result.code, ErrorCode::ATTRIBUTE_NOT_SET) << result.get_message();
+    EXPECT_NE(result.get_message().find("RaggedOffset"), std::string::npos) << result.get_message();
+}
+
+TEST_F(TestGraph, ValidateAcceptsInt64RaggedAux)
+{
+    const auto raggedOffset = std::make_shared<TensorAttributes>();
+    raggedOffset->set_uid(7)
+        .set_name("RaggedOffset")
+        .set_data_type(DataType::INT64)
+        .set_dim({5})
+        .set_stride({1});
+
+    Graph graph;
+    createRaggedPointwiseGraph(graph, raggedOffset);
+
+    const auto result = graph.validate();
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+}
+
+// Every gathered tensor's ragged-offset tensor is validated, not only those of graph inputs.
+TEST_F(TestGraph, ValidateRejectsInvalidRaggedAuxOnNodeOutput)
+{
+    const auto raggedOffset = std::make_shared<TensorAttributes>();
+    raggedOffset->set_uid(7).set_name("RaggedOffset").set_dim({5}).set_stride({1});
+
+    Graph graph;
+    createRaggedPointwiseGraph(graph, nullptr);
+    const auto tensorsByName = graph.getTensorsByName();
+    ASSERT_EQ(tensorsByName.count("Y"), 1u);
+    tensorsByName.at("Y")->set_ragged_offset(raggedOffset);
+
+    const auto result = graph.validate();
+    EXPECT_EQ(result.code, ErrorCode::ATTRIBUTE_NOT_SET) << result.get_message();
+    EXPECT_NE(result.get_message().find("RaggedOffset"), std::string::npos) << result.get_message();
+
+    raggedOffset->set_data_type(DataType::INT32);
+    const auto withDataType = graph.validate();
+    EXPECT_TRUE(withDataType.is_good()) << withDataType.get_message();
+}
+
+// A batchnorm peer statistic's ragged-offset tensor is gathered like any other node
+// tensor's, so it takes part in the duplicate-UID check. A peer statistic is not a graph
+// input, and its ragged-offset tensor is validated all the same.
+TEST_F(TestGraph, ValidateCoversPeerStatRaggedAux)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto x = std::make_shared<TensorAttributes>();
+    x->set_uid(1)
+        .set_name("InputX")
+        .set_dim({1, 64, 32, 32})
+        .set_stride({65536, 1024, 32, 1})
+        .set_data_type(DataType::FLOAT);
+
+    const auto scale = std::make_shared<TensorAttributes>();
+    scale->set_uid(2).set_name("ScaleTensor").set_dim({64}).set_stride({1});
+
+    const auto bias = std::make_shared<TensorAttributes>();
+    bias->set_uid(3).set_name("BiasTensor").set_dim({64}).set_stride({1});
+
+    const auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
+    epsilon->set_uid(4).set_name("Epsilon");
+
+    const auto peerStatOffset = std::make_shared<TensorAttributes>();
+    peerStatOffset->set_name("PeerStatOffset").set_dim({5}).set_stride({1});
+
+    const auto peerStat = std::make_shared<TensorAttributes>();
+    peerStat->set_uid(20)
+        .set_name("PeerStat")
+        .set_dim({1, 64, 1, 1})
+        .set_stride({64, 1, 1, 1})
+        .set_data_type(DataType::FLOAT);
+    peerStat->set_ragged_offset(peerStatOffset);
+
+    BatchnormAttributes bnAttrs;
+    bnAttrs.set_name("BN");
+    bnAttrs.set_epsilon(epsilon);
+    bnAttrs.set_peer_stats({peerStat});
+    graph.batchnorm(x, scale, bias, bnAttrs);
+
+    peerStatOffset->set_uid(3);
+    const auto duplicate = graph.validate();
+    EXPECT_EQ(duplicate.code, ErrorCode::INVALID_VALUE) << duplicate.get_message();
+    EXPECT_NE(duplicate.get_message().find("Duplicate tensor UIDs found in the graph: 3"),
+              std::string::npos)
+        << duplicate.get_message();
+
+    peerStatOffset->set_uid(22);
+    const auto withoutDataType = graph.validate();
+    EXPECT_EQ(withoutDataType.code, ErrorCode::ATTRIBUTE_NOT_SET) << withoutDataType.get_message();
+    EXPECT_NE(withoutDataType.get_message().find("PeerStatOffset"), std::string::npos)
+        << withoutDataType.get_message();
 }
 
 TEST_F(TestGraph, SetAndGetAttributes)
@@ -1805,7 +2338,7 @@ TEST_F(TestGraph, SetAndGetAttributes)
     EXPECT_EQ(graph.get_intermediate_data_type(), DataType::HALF);
     EXPECT_EQ(graph.get_io_data_type(), DataType::FLOAT);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -1817,19 +2350,19 @@ TEST_F(TestGraph, BatchnormNodeCreation)
         .set_intermediate_data_type(DataType::FLOAT);
 
     const std::vector<int64_t> dims = {1, 2, 3, 4};
-    auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
     const std::vector<int64_t> derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(dims);
-    auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
     x->set_name("BatchnormNode::X");
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_name("BatchnormNode::SCALE").set_dim(derivedDims).set_stride(derivedStrides);
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_name("BatchnormNode::BIAS").set_dim(derivedDims).set_stride(derivedStrides);
-    auto epsilon = std::make_shared<TensorAttributes>();
+    const auto epsilon = std::make_shared<TensorAttributes>();
     epsilon->set_name("BatchnormNode::EPSILON").set_value(0.001f);
 
     BatchnormAttributes attributes;
@@ -1851,7 +2384,7 @@ TEST_F(TestGraph, BatchnormNodeCreation)
     EXPECT_FALSE(nextRunningMean);
     EXPECT_FALSE(nextRunningVariance);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -1863,13 +2396,13 @@ TEST_F(TestGraph, BatchnormBackwardNodeCreation)
         .set_intermediate_data_type(DataType::FLOAT);
 
     const std::vector<int64_t> dims = {1, 2, 3, 4};
-    auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
     const std::vector<int64_t> derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(dims);
-    auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
 
-    auto dy = std::make_shared<TensorAttributes>();
-    auto x = std::make_shared<TensorAttributes>();
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto dy = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
 
     dy->set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
     x->set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
@@ -1889,7 +2422,7 @@ TEST_F(TestGraph, BatchnormBackwardNodeCreation)
     EXPECT_EQ(dbias->get_name(), "BatchnormBackwardNode::DBIAS");
     EXPECT_TRUE(dbias->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -1901,23 +2434,23 @@ TEST_F(TestGraph, BatchnormInferenceNodeCreation)
         .set_intermediate_data_type(DataType::FLOAT);
 
     const std::vector<int64_t> dims = {1, 2, 3, 4};
-    auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
     const std::vector<int64_t> derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(dims);
-    auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_dim({1, 2, 1, 1});
 
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_dim({1, 2, 1, 1});
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 2, 1, 1});
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_dim({1, 2, 1, 1});
 
     mean->set_dim(derivedDims).set_stride(derivedStrides);
@@ -1928,12 +2461,12 @@ TEST_F(TestGraph, BatchnormInferenceNodeCreation)
     BatchnormInferenceAttributes attributes;
     attributes.set_name("BatchnormNode");
 
-    auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
+    const auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
 
     EXPECT_EQ(y->get_name(), "BatchnormNode::Y");
     EXPECT_TRUE(y->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -1945,23 +2478,23 @@ TEST_F(TestGraph, BatchnormInferenceNodeVarianceExtCreation)
         .set_intermediate_data_type(DataType::FLOAT);
 
     const std::vector<int64_t> dims = {1, 2, 3, 4};
-    auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
     const std::vector<int64_t> derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(dims);
-    auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_dim({1, 2, 1, 1});
 
-    auto variance = std::make_shared<TensorAttributes>();
+    const auto variance = std::make_shared<TensorAttributes>();
     variance->set_dim({1, 2, 1, 1});
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 2, 1, 1});
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_dim({1, 2, 1, 1});
 
     mean->set_dim(derivedDims).set_stride(derivedStrides);
@@ -1969,19 +2502,19 @@ TEST_F(TestGraph, BatchnormInferenceNodeVarianceExtCreation)
     scale->set_dim(derivedDims).set_stride(derivedStrides);
     bias->set_dim(derivedDims).set_stride(derivedStrides);
 
-    auto epsilon = std::make_shared<TensorAttributes>();
+    const auto epsilon = std::make_shared<TensorAttributes>();
     epsilon->set_name("Epsilon").set_value(1e-5);
 
     BatchnormInferenceAttributesVarianceExt attributes;
     attributes.set_name("BatchnormNodeVariance");
 
-    auto y = graph.batchnorm_inference_variance_ext(
+    const auto y = graph.batchnorm_inference_variance_ext(
         x, mean, variance, scale, bias, epsilon, attributes);
 
     EXPECT_EQ(y->get_name(), "BatchnormNodeVariance::Y");
     EXPECT_TRUE(y->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -1992,19 +2525,19 @@ TEST_F(TestGraph, PointwiseNodeCreationSingleInput)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
 
     PointwiseAttributes attributes;
     attributes.set_name("PointwiseNode");
     attributes.set_mode(PointwiseMode::RELU_FWD);
 
-    auto out0 = graph.pointwise(in0, attributes);
+    const auto out0 = graph.pointwise(in0, attributes);
 
     EXPECT_EQ(out0->get_name(), "PointwiseNode::OUT_0");
     EXPECT_TRUE(out0->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2015,8 +2548,8 @@ TEST_F(TestGraph, PointwiseNodeCreationTwoInputs)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
-    auto in1 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
+    const auto in1 = std::make_shared<TensorAttributes>();
 
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     in1->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
@@ -2025,12 +2558,12 @@ TEST_F(TestGraph, PointwiseNodeCreationTwoInputs)
     attributes.set_name("PointwiseNode");
     attributes.set_mode(PointwiseMode::ADD);
 
-    auto out0 = graph.pointwise(in0, in1, attributes);
+    const auto out0 = graph.pointwise(in0, in1, attributes);
 
     EXPECT_EQ(out0->get_name(), "PointwiseNode::OUT_0");
     EXPECT_TRUE(out0->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2041,9 +2574,9 @@ TEST_F(TestGraph, PointwiseNodeCreationThreeInputs)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
-    auto in1 = std::make_shared<TensorAttributes>();
-    auto in2 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
+    const auto in1 = std::make_shared<TensorAttributes>();
+    const auto in2 = std::make_shared<TensorAttributes>();
 
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     in1->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
@@ -2053,12 +2586,12 @@ TEST_F(TestGraph, PointwiseNodeCreationThreeInputs)
     attributes.set_name("PointwiseNode");
     attributes.set_mode(PointwiseMode::BINARY_SELECT);
 
-    auto out0 = graph.pointwise(in0, in1, in2, attributes);
+    const auto out0 = graph.pointwise(in0, in1, in2, attributes);
 
     EXPECT_EQ(out0->get_name(), "PointwiseNode::OUT_0");
     EXPECT_TRUE(out0->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2069,10 +2602,10 @@ TEST_F(TestGraph, ConvolutionFwdNodeCreation)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 3, 32, 32}).set_stride({3072, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_dim({64, 3, 3, 3}).set_stride({27, 9, 3, 1}).set_data_type(DataType::FLOAT);
 
     ConvFpropAttributes attributes;
@@ -2082,12 +2615,12 @@ TEST_F(TestGraph, ConvolutionFwdNodeCreation)
     attributes.set_stride({1, 1});
     attributes.set_dilation({1, 1});
 
-    auto y = graph.conv_fprop(x, w, attributes);
+    const auto y = graph.conv_fprop(x, w, attributes);
 
     EXPECT_EQ(y->get_name(), "ConvolutionFpropNode::Y");
     EXPECT_TRUE(y->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2098,10 +2631,10 @@ TEST_F(TestGraph, ConvolutionDgradNodeCreation)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto dy = std::make_shared<TensorAttributes>();
+    const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_dim({64, 3, 3, 3}).set_stride({27, 9, 3, 1}).set_data_type(DataType::FLOAT);
 
     ConvDgradAttributes attributes;
@@ -2111,13 +2644,13 @@ TEST_F(TestGraph, ConvolutionDgradNodeCreation)
     attributes.set_stride({1, 1});
     attributes.set_dilation({1, 1});
 
-    auto dx = graph.conv_dgrad(dy, w, attributes);
+    const auto dx = graph.conv_dgrad(dy, w, attributes);
     dx->set_dim({1, 3, 32, 32});
 
     EXPECT_EQ(dx->get_name(), "ConvolutionDgradNode::DX");
     EXPECT_TRUE(dx->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2128,10 +2661,10 @@ TEST_F(TestGraph, ConvolutionDgradValidationFailsWithMissingDxDim)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto dy = std::make_shared<TensorAttributes>();
+    const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_dim({64, 3, 3, 3}).set_stride({27, 9, 3, 1}).set_data_type(DataType::FLOAT);
 
     ConvDgradAttributes attributes;
@@ -2143,7 +2676,7 @@ TEST_F(TestGraph, ConvolutionDgradValidationFailsWithMissingDxDim)
 
     graph.conv_dgrad(dy, w, attributes);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_FALSE(validationResult.is_good());
     EXPECT_EQ(validationResult.code, ErrorCode::ATTRIBUTE_NOT_SET);
 }
@@ -2155,10 +2688,10 @@ TEST_F(TestGraph, ConvolutionWgradNodeCreation)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 3, 32, 32}).set_stride({3072, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto dy = std::make_shared<TensorAttributes>();
+    const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
     ConvWgradAttributes attributes;
@@ -2168,13 +2701,13 @@ TEST_F(TestGraph, ConvolutionWgradNodeCreation)
     attributes.set_stride({1, 1});
     attributes.set_dilation({1, 1});
 
-    auto dw = graph.conv_wgrad(dy, x, attributes);
+    const auto dw = graph.conv_wgrad(dy, x, attributes);
     dw->set_dim({64, 3, 3, 3});
 
     EXPECT_EQ(dw->get_name(), "ConvolutionWgradNode::DW");
     EXPECT_TRUE(dw->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2185,10 +2718,10 @@ TEST_F(TestGraph, ConvolutionWgradValidationFailsWithMissingDwDim)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 3, 32, 32}).set_stride({3072, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto dy = std::make_shared<TensorAttributes>();
+    const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
     ConvWgradAttributes attributes;
@@ -2200,7 +2733,7 @@ TEST_F(TestGraph, ConvolutionWgradValidationFailsWithMissingDwDim)
 
     graph.conv_wgrad(dy, x, attributes);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_FALSE(validationResult.is_good());
     EXPECT_EQ(validationResult.code, ErrorCode::ATTRIBUTE_NOT_SET);
 }
@@ -2212,21 +2745,21 @@ TEST_F(TestGraph, MatmulNodeCreation)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto a = std::make_shared<TensorAttributes>();
+    const auto a = std::make_shared<TensorAttributes>();
     a->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
 
-    auto b = std::make_shared<TensorAttributes>();
+    const auto b = std::make_shared<TensorAttributes>();
     b->set_dim({8, 5}).set_stride({5, 1}).set_data_type(DataType::FLOAT);
 
     MatmulAttributes attributes;
     attributes.set_name("MatmulNode");
 
-    auto c = graph.matmul(a, b, attributes);
+    const auto c = graph.matmul(a, b, attributes);
 
     EXPECT_EQ(c->get_name(), "MatmulNode::C");
     EXPECT_TRUE(c->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2237,16 +2770,16 @@ TEST_F(TestGraph, LayernormNodeCreation)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({2, 6, 4}).set_stride({24, 4, 1}).set_data_type(DataType::FLOAT);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({6, 4}).set_stride({4, 1}).set_data_type(DataType::FLOAT);
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_dim({6, 4}).set_stride({4, 1}).set_data_type(DataType::FLOAT);
 
-    auto epsilon = std::make_shared<TensorAttributes>();
+    const auto epsilon = std::make_shared<TensorAttributes>();
     epsilon->set_name("Epsilon").set_value(1e-5f);
 
     LayernormAttributes attributes;
@@ -2262,7 +2795,7 @@ TEST_F(TestGraph, LayernormNodeCreation)
     EXPECT_EQ(mean, nullptr);
     EXPECT_EQ(invVariance, nullptr);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2273,13 +2806,13 @@ TEST_F(TestGraph, RMSNormNodeCreation)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({2, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
+    const auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
 
     RMSNormAttributes rmsnormAttrs;
     rmsnormAttrs.set_name("RMSNormNode");
@@ -2293,7 +2826,7 @@ TEST_F(TestGraph, RMSNormNodeCreation)
     EXPECT_EQ(invRms->get_name(), "RMSNormNode::INV_RMS");
     EXPECT_TRUE(invRms->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2304,16 +2837,16 @@ TEST_F(TestGraph, RMSNormNodeCreationWithBias)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({2, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
+    const auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
 
     RMSNormAttributes rmsnormAttrs;
     rmsnormAttrs.set_name("RMSNormWithBias");
@@ -2326,7 +2859,7 @@ TEST_F(TestGraph, RMSNormNodeCreationWithBias)
     EXPECT_EQ(y->get_name(), "RMSNormWithBias::Y");
     EXPECT_TRUE(y->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2338,16 +2871,16 @@ TEST_F(TestGraph, RMSNormBackwardNodeCreation)
         .set_intermediate_data_type(DataType::FLOAT);
 
     // Create input tensors
-    auto dy = std::make_shared<TensorAttributes>();
+    const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto invRms = std::make_shared<TensorAttributes>();
+    const auto invRms = std::make_shared<TensorAttributes>();
     invRms->set_dim({1, 1, 1, 1}).set_stride({1, 1, 1, 1}).set_data_type(DataType::FLOAT);
 
     // Create attributes (default: no dbias)
@@ -2367,7 +2900,7 @@ TEST_F(TestGraph, RMSNormBackwardNodeCreation)
     EXPECT_EQ(dbias, nullptr);
 
     // Verify graph validates successfully
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2378,7 +2911,7 @@ TEST_F(TestGraph, ResampleReturnsNullIndexWhenNotRequested)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 3, 4, 4}).set_stride({48, 16, 4, 1}).set_data_type(DataType::FLOAT);
 
     ResampleFwdAttributes attributes;
@@ -2396,7 +2929,7 @@ TEST_F(TestGraph, ResampleReturnsNullIndexWhenNotRequested)
     EXPECT_TRUE(y->get_is_virtual());
     EXPECT_EQ(index, nullptr);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2407,7 +2940,7 @@ TEST_F(TestGraph, ResampleReturnsIndexWhenRequested)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 3, 4, 4}).set_stride({48, 16, 4, 1}).set_data_type(DataType::FLOAT);
 
     ResampleFwdAttributes attributes;
@@ -2428,7 +2961,7 @@ TEST_F(TestGraph, ResampleReturnsIndexWhenRequested)
     EXPECT_EQ(index->get_name(), "ResampleNodeWithIndex::Index");
     EXPECT_TRUE(index->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
     EXPECT_EQ(index->get_dim(), y->get_dim());
     EXPECT_EQ(index->get_stride(), y->get_stride());
@@ -2441,7 +2974,7 @@ TEST_F(TestGraph, ResampleFwdPreservesLegacyNoIndexApi)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 3, 4, 4}).set_stride({48, 16, 4, 1}).set_data_type(DataType::FLOAT);
 
     ResampleFwdAttributes attributes;
@@ -2454,12 +2987,12 @@ TEST_F(TestGraph, ResampleFwdPreservesLegacyNoIndexApi)
         .set_window({2, 2})
         .set_generate_index(true);
 
-    auto y = graph.resample_fwd(x, attributes);
+    const auto y = graph.resample_fwd(x, attributes);
 
     EXPECT_EQ(y->get_name(), "LegacyResampleNode::Y");
     EXPECT_TRUE(y->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
     ASSERT_EQ(graph.getPrivateGraphSubnodes().size(), 1);
     EXPECT_EQ(graph.getPrivateGraphSubnodes().front()->getNodeOutputTensorAttributes().size(), 1);
@@ -2472,16 +3005,16 @@ TEST_F(TestGraph, RMSNormBackwardNodeCreationWithDbias)
         .set_io_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto dy = std::make_shared<TensorAttributes>();
+    const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
-    auto invRms = std::make_shared<TensorAttributes>();
+    const auto invRms = std::make_shared<TensorAttributes>();
     invRms->set_dim({1, 1, 1, 1}).set_stride({1, 1, 1, 1}).set_data_type(DataType::FLOAT);
 
     RMSNormBackwardAttributes attributes;
@@ -2493,7 +3026,7 @@ TEST_F(TestGraph, RMSNormBackwardNodeCreationWithDbias)
     EXPECT_EQ(dbias->get_name(), "RMSNormBackwardNode::DBIAS");
     EXPECT_TRUE(dbias->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2504,16 +3037,16 @@ TEST_F(TestGraph, LayernormNodeCreationTrainingPhase)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({2, 6, 4}).set_stride({24, 4, 1}).set_data_type(DataType::FLOAT);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({6, 4}).set_stride({4, 1}).set_data_type(DataType::FLOAT);
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_dim({6, 4}).set_stride({4, 1}).set_data_type(DataType::FLOAT);
 
-    auto epsilon = std::make_shared<TensorAttributes>();
+    const auto epsilon = std::make_shared<TensorAttributes>();
     epsilon->set_name("Epsilon").set_value(1e-5f);
 
     LayernormAttributes attributes;
@@ -2531,7 +3064,7 @@ TEST_F(TestGraph, LayernormNodeCreationTrainingPhase)
     ASSERT_NE(invVariance, nullptr);
     EXPECT_EQ(invVariance->get_name(), "LayernormNodeTraining::INV_VARIANCE");
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -2546,7 +3079,7 @@ TEST_F(TestGraph, TensorGraphAttributes)
         .set_is_virtual(false)
         .set_dim({1, 2, 3, 4});
 
-    auto tensor = Graph::tensor(attributes);
+    const auto tensor = Graph::tensor(attributes);
 
     EXPECT_EQ(tensor->get_data_type(), DataType::FLOAT);
     EXPECT_FALSE(tensor->get_is_virtual());
@@ -2559,15 +3092,15 @@ TEST_F(TestGraph, TensorGraphAttributes)
 // Test graph.tensorLike()
 TEST_F(TestGraph, TensorLikeGraphAttributes)
 {
-    auto tensor = Graph::tensor(TensorAttributes()
-                                    .set_name("TestTensor")
-                                    .set_uid(100)
-                                    .set_dim({1, 2, 3, 4})
-                                    .set_stride({5, 6, 7, 8})
-                                    .set_is_virtual(false)
-                                    .set_data_type(DataType::FLOAT));
+    const auto tensor = Graph::tensor(TensorAttributes()
+                                          .set_name("TestTensor")
+                                          .set_uid(100)
+                                          .set_dim({1, 2, 3, 4})
+                                          .set_stride({5, 6, 7, 8})
+                                          .set_is_virtual(false)
+                                          .set_data_type(DataType::FLOAT));
 
-    auto tensorLike = Graph::tensor_like(tensor, "TensorLike");
+    const auto tensorLike = Graph::tensor_like(tensor, "TensorLike");
 
     EXPECT_EQ(tensorLike->get_data_type(), DataType::FLOAT);
     EXPECT_FALSE(tensorLike->get_is_virtual());
@@ -2578,7 +3111,7 @@ TEST_F(TestGraph, TensorLikeGraphAttributes)
 
     EXPECT_NE(tensorLike, tensor);
 
-    auto tensorLikeNoName = Graph::tensor_like(tensorLike);
+    const auto tensorLikeNoName = Graph::tensor_like(tensorLike);
     EXPECT_EQ(tensorLikeNoName->get_name(), "");
 
     EXPECT_EQ(tensor->get_name(), "TestTensor");
@@ -2590,7 +3123,7 @@ TEST_F(TestGraph, WillCorrectlyBuildOperationGraphDescriptor)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     Graph graph;
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
 
     // Allow descriptor-path setAttribute calls (ops, data types, name, etc.)
@@ -2609,7 +3142,7 @@ TEST_F(TestGraph, WillCorrectlyBuildOperationGraphDescriptor)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto result = graph.build_operation_graph(_handle);
+    const auto result = graph.build_operation_graph(_handle);
     EXPECT_TRUE(result.is_good());
 }
 
@@ -2619,13 +3152,13 @@ TEST_F(TestGraph, BuildOperationGraphViaDescriptorsFailsWhenNodeFails)
     GraphTestUtils graph;
     graph.set_name("FailTest").set_compute_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(K_FPROP_TENSOR_X_UID)
         .set_name("X")
         .set_data_type(DataType::FLOAT)
         .set_dim(toVec(K_FPROP_TENSOR_X_DIMS))
         .set_stride(toVec(K_FPROP_TENSOR_X_STRIDES));
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(K_FPROP_TENSOR_W_UID)
         .set_name("W")
         .set_data_type(DataType::FLOAT)
@@ -2647,7 +3180,7 @@ TEST_F(TestGraph, BuildOperationGraphViaDescriptorsFailsWhenNodeFails)
         .WillRepeatedly(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
 
-    auto result = graph.build_operation_graph_via_descriptors(_handle);
+    const auto result = graph.build_operation_graph_via_descriptors(_handle);
     EXPECT_TRUE(result.is_bad());
     // validate() now runs inside build_operation_graph_via_descriptors(), catching
     // the missing output tensor before descriptor creation is attempted
@@ -2663,13 +3196,13 @@ TEST_F(TestGraph, BuildOperationGraphViaDescriptorsFailsWhenGraphCreateFails)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(K_FPROP_TENSOR_X_UID)
         .set_name("X")
         .set_data_type(DataType::FLOAT)
         .set_dim(toVec(K_FPROP_TENSOR_X_DIMS))
         .set_stride(toVec(K_FPROP_TENSOR_X_STRIDES));
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(K_FPROP_TENSOR_W_UID)
         .set_name("W")
         .set_data_type(DataType::FLOAT)
@@ -2704,7 +3237,7 @@ TEST_F(TestGraph, BuildOperationGraphViaDescriptorsFailsWhenGraphCreateFails)
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
 
-    auto result = graph.build_operation_graph_via_descriptors(_handle);
+    const auto result = graph.build_operation_graph_via_descriptors(_handle);
     EXPECT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
@@ -2714,7 +3247,7 @@ TEST_F(TestGraph, BuildOperationGraphViaDescriptorsFailsOnEmptyGraph)
     GraphTestUtils graph;
     graph.set_name("EmptyGraph").set_compute_data_type(DataType::FLOAT);
 
-    auto result = graph.build_operation_graph_via_descriptors(_handle);
+    const auto result = graph.build_operation_graph_via_descriptors(_handle);
     EXPECT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
@@ -2723,7 +3256,7 @@ TEST_F(TestGraph, CreatingExecutionPlansFailsWithNoGraph)
 {
     Graph graph;
 
-    auto result = graph.create_execution_plans({HeuristicMode::FALLBACK});
+    const auto result = graph.create_execution_plans({HeuristicMode::FALLBACK});
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.get_message(),
               "Graph has not been built, build the operation graph first. Cannot create "
@@ -2741,7 +3274,7 @@ TEST_F(TestGraph, CanSuccessfullyCreateExecutionPlans)
     {
         backendModes.push_back(toBackendType(mode));
     }
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
 
     graph.build_operation_graph(_handle);
@@ -2866,7 +3399,7 @@ TEST_F(TestGraph, CanSuccessfullyCreateExecutionPlans)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto execPlanResult = graph.create_execution_plans(heurModes);
+    const auto execPlanResult = graph.create_execution_plans(heurModes);
     EXPECT_TRUE(execPlanResult.is_good());
 }
 
@@ -2881,7 +3414,7 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
     {
         backendModes.push_back(toBackendType(mode));
     }
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
 
     // Set preferred engine ID
@@ -3058,7 +3591,7 @@ TEST_F(TestGraph, PreferredEngineIdSelectsSpecificConfig)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto execPlanResult = graph.create_execution_plans(heurModes);
+    const auto execPlanResult = graph.create_execution_plans(heurModes);
     EXPECT_TRUE(execPlanResult.is_good());
 }
 
@@ -3073,7 +3606,7 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
     {
         backendModes.push_back(toBackendType(mode));
     }
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
 
     // Set preferred engine ID that doesn't exist
@@ -3250,7 +3783,7 @@ TEST_F(TestGraph, PreferredEngineIdFallsBackToTopConfig)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto execPlanResult = graph.create_execution_plans(heurModes);
+    const auto execPlanResult = graph.create_execution_plans(heurModes);
     EXPECT_TRUE(execPlanResult.is_good());
 }
 
@@ -3258,12 +3791,12 @@ TEST_F(TestGraph, CheckSupportFailsIfNoExecutionPlanCreated)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     Graph graph;
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
 
     graph.build_operation_graph(_handle);
 
-    auto result = graph.check_support();
+    const auto result = graph.check_support();
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.get_message(), "Execution plan descriptor is not created or invalid.");
 }
@@ -3272,7 +3805,7 @@ TEST_F(TestGraph, CheckSupportSucceedsWhenExecutionPlanCreated)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     Graph graph;
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
     graph.build_operation_graph(_handle);
 
@@ -3373,7 +3906,7 @@ TEST_F(TestGraph, CheckSupportSucceedsWhenExecutionPlanCreated)
     const std::vector<HeuristicMode> heurModes = {HeuristicMode::FALLBACK};
     graph.create_execution_plans(heurModes);
 
-    auto result = graph.check_support();
+    const auto result = graph.check_support();
     EXPECT_TRUE(result.is_good());
     EXPECT_EQ(result.get_message(), "");
 }
@@ -3382,7 +3915,7 @@ TEST_F(TestGraph, ExecutionPlanisFinalizedAfterBuildPlans)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     Graph graph;
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
     graph.build_operation_graph(_handle);
 
@@ -3499,7 +4032,7 @@ TEST_F(TestGraph, GetExecutionPlanEngineIdFailsWithNoPlan)
 {
     const Graph graph;
     int64_t engineId = -1;
-    auto result = graph.get_execution_plan_engine_id(engineId);
+    const auto result = graph.get_execution_plan_engine_id(engineId);
     EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
     EXPECT_EQ(engineId, -1);
 }
@@ -3512,7 +4045,7 @@ TEST_F(TestGraph, GetExecutionPlanEngineIdReturnsSelectedEngine)
     graph.setSelectedEngineId(4242);
 
     int64_t engineId = -1;
-    auto result = graph.get_execution_plan_engine_id(engineId);
+    const auto result = graph.get_execution_plan_engine_id(engineId);
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(engineId, 4242);
 }
@@ -3521,7 +4054,7 @@ TEST_F(TestGraph, WorkspaceSizeIsRetrievedFromExecutionPlan)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     Graph graph;
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
     graph.build_operation_graph(_handle);
 
@@ -3641,7 +4174,7 @@ TEST_F(TestGraph, WorkspaceSizeIsRetrievedFromExecutionPlan)
         });
 
     int64_t workspaceSizeResult = 0;
-    auto result = graph.get_workspace_size(workspaceSizeResult);
+    const auto result = graph.get_workspace_size(workspaceSizeResult);
 
     EXPECT_TRUE(result.is_good());
     EXPECT_EQ(workspaceSizeResult, workspaceSize);
@@ -3658,7 +4191,7 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
     Graph graph;
     graph.set_compute_data_type(DataType::FLOAT).set_io_data_type(DataType::FLOAT);
 
-    auto tensor = std::make_shared<TensorAttributes>();
+    const auto tensor = std::make_shared<TensorAttributes>();
     tensor->set_uid(42)
         .set_name("InputTensor")
         .set_dim({1, 2, 3, 4})
@@ -3668,9 +4201,9 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
     PointwiseAttributes pointwiseAttributes;
     pointwiseAttributes.set_name("PointwiseNode");
     pointwiseAttributes.set_mode(PointwiseMode::RELU_FWD);
-    auto outTensor = graph.pointwise(tensor, pointwiseAttributes);
+    const auto outTensor = graph.pointwise(tensor, pointwiseAttributes);
     outTensor->set_data_type(DataType::FLOAT).set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8});
-    auto valResult = graph.validate();
+    const auto valResult = graph.validate();
     ASSERT_TRUE(valResult.is_good()) << valResult.get_message();
 
     // Allow descriptor-path calls (tensor/op/graph descriptors, setAttribute, finalize)
@@ -3808,16 +4341,16 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
         });
 
     // Prepare variant pack and workspace for execute
-    auto tensor1 = std::make_shared<TensorAttributes>();
+    const auto tensor1 = std::make_shared<TensorAttributes>();
     tensor1->set_uid(42);
 
-    auto tensor2 = std::make_shared<TensorAttributes>();
+    const auto tensor2 = std::make_shared<TensorAttributes>();
     tensor2->set_uid(22);
 
-    auto tensor3 = std::make_shared<TensorAttributes>();
+    const auto tensor3 = std::make_shared<TensorAttributes>();
     tensor3->set_uid(33);
 
-    auto tensor4 = std::make_shared<TensorAttributes>();
+    const auto tensor4 = std::make_shared<TensorAttributes>();
     tensor4->set_uid(1);
 
     std::unordered_map<int64_t, void*> variantPack;
@@ -3858,7 +4391,7 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
             for(int i = 0; i < 4; i++)
             {
                 auto targetValue = dataPtrs[i];
-                auto it = std::find_if(
+                const auto it = std::find_if(
                     variantPack.begin(), variantPack.end(), [&targetValue](const auto& pair) {
                         return pair.second == targetValue;
                     });
@@ -3908,25 +4441,25 @@ TEST_F(TestGraph, ExecutePacksVariantPackAndPassesTheCorrectArguments)
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
     // Run the full sequence
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good());
 
     const std::vector<HeuristicMode> heurModes = {HeuristicMode::FALLBACK};
-    auto planResult = graph.create_execution_plans(heurModes);
+    const auto planResult = graph.create_execution_plans(heurModes);
     EXPECT_TRUE(planResult.is_good());
 
-    auto supportResult = graph.check_support();
+    const auto supportResult = graph.check_support();
     EXPECT_TRUE(supportResult.is_good());
 
-    auto buildPlansResult = graph.build_plans();
+    const auto buildPlansResult = graph.build_plans();
     EXPECT_TRUE(buildPlansResult.is_good());
 
     int64_t workspaceSize = 0;
-    auto wsResult = graph.get_workspace_size(workspaceSize);
+    const auto wsResult = graph.get_workspace_size(workspaceSize);
     EXPECT_TRUE(wsResult.is_good());
     EXPECT_EQ(workspaceSize, expectedWorkspaceSize);
 
-    auto execResult = graph.execute(_handle, variantPackForExec, workspace);
+    const auto execResult = graph.execute(_handle, variantPackForExec, workspace);
     EXPECT_TRUE(execResult.is_good());
 }
 
@@ -3934,22 +4467,22 @@ TEST_F(TestGraph, TopologicalSortSucceedsOnNormalGraph)
 {
     GraphTestUtils graph;
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
-    auto invVariance = std::make_shared<TensorAttributes>();
-    auto scale = std::make_shared<TensorAttributes>();
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
 
     BatchnormInferenceAttributes attributes1;
     attributes1.set_name("BatchnormNode1");
-    auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
+    const auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
 
     BatchnormInferenceAttributes attributes2;
     attributes2.set_name("BatchnormNode2");
-    auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
+    const auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
 
     EXPECT_TRUE(graph.topologicallySortGraph().is_good());
 }
@@ -3958,31 +4491,31 @@ TEST_F(TestGraph, TopologicalSortFailsWithOrphanedNode)
 {
     GraphTestUtils graph;
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
-    auto invVariance = std::make_shared<TensorAttributes>();
-    auto scale = std::make_shared<TensorAttributes>();
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
 
     // Connected nodes
     BatchnormInferenceAttributes attributes1;
     attributes1.set_name("BatchnormNode1");
-    auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
+    const auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
 
     BatchnormInferenceAttributes attributes2;
     attributes2.set_name("BatchnormNode2");
-    auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
+    const auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
 
     // Orphaned node (not connected to the main graph)
-    auto x2 = std::make_shared<TensorAttributes>();
+    const auto x2 = std::make_shared<TensorAttributes>();
     x2->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x2->set_uid(2);
     BatchnormInferenceAttributes attributes3;
     attributes3.set_name("BatchnormNode3");
-    auto y3 = graph.batchnorm_inference(x2, mean, invVariance, scale, bias, attributes3);
+    const auto y3 = graph.batchnorm_inference(x2, mean, invVariance, scale, bias, attributes3);
 
     EXPECT_FALSE(graph.topologicallySortGraph().is_good());
 }
@@ -3991,22 +4524,22 @@ TEST_F(TestGraph, TopologicalSortFailsOnCircularDependency)
 {
     GraphTestUtils graph;
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
-    auto invVariance = std::make_shared<TensorAttributes>();
-    auto scale = std::make_shared<TensorAttributes>();
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
 
     BatchnormInferenceAttributes attributes1;
     attributes1.set_name("BatchnormNode1");
-    auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
+    const auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
 
     BatchnormInferenceAttributes attributes2;
     attributes2.set_name("BatchnormNode2");
-    auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
+    const auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
 
     // Introduce a cycle: set x of the first node to y2
     auto& subNodes = graph.getPrivateGraphSubnodes();
@@ -4024,61 +4557,61 @@ TEST_F(TestGraph, ValidateSortsNodesTopologically)
     graph.set_intermediate_data_type(DataType::HALF);
     graph.set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4});
     x->set_stride({5, 6, 7, 8});
     x->set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_dim({1, 2, 1, 1});
     mean->set_stride({2, 1, 1, 1});
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_dim({1, 2, 1, 1});
     invVariance->set_stride({2, 1, 1, 1});
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 2, 1, 1});
     scale->set_stride({2, 1, 1, 1});
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_dim({1, 2, 1, 1});
     bias->set_stride({2, 1, 1, 1});
 
     // Node 0: batchnorm1
     BatchnormInferenceAttributes bnAttrs1;
     bnAttrs1.set_name("batchnorm1");
-    auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, bnAttrs1);
+    const auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, bnAttrs1);
 
-    auto derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(x->get_dim());
-    auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+    const auto derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(x->get_dim());
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
 
     // Node 1: pointwise1 (depends on batchnorm1)
     PointwiseAttributes pwAttrs1;
     pwAttrs1.set_name("pointwise1");
     pwAttrs1.set_mode(PointwiseMode::RELU_FWD);
-    auto out1 = graph.pointwise(y1, pwAttrs1);
+    const auto out1 = graph.pointwise(y1, pwAttrs1);
 
     // Node 2: pointwise2 (depends on batchnorm1)
     PointwiseAttributes pwAttrs2;
     pwAttrs2.set_name("pointwise2");
     pwAttrs2.set_mode(PointwiseMode::RELU_FWD);
-    auto out2 = graph.pointwise(y1, pwAttrs2);
+    const auto out2 = graph.pointwise(y1, pwAttrs2);
 
     //Node 3 Create a combined input by using ADD pointwise
     PointwiseAttributes pwAdd;
     pwAdd.set_name("add");
     pwAdd.set_mode(PointwiseMode::ADD);
-    auto combined = graph.pointwise(out1, out2, pwAdd);
+    const auto combined = graph.pointwise(out1, out2, pwAdd);
 
     // Node 4: batchnorm2 (depends on both pointwise1 and pointwise2)
     BatchnormInferenceAttributes bnAttrs2;
     bnAttrs2.set_name("batchnorm2");
-    auto y2 = graph.batchnorm_inference(combined, mean, invVariance, scale, bias, bnAttrs2);
+    const auto y2 = graph.batchnorm_inference(combined, mean, invVariance, scale, bias, bnAttrs2);
 
     // Node 5: pointwise3 (final node)
     PointwiseAttributes pwAttrs3;
     pwAttrs3.set_name("pointwise3");
     pwAttrs3.set_mode(PointwiseMode::RELU_FWD);
-    auto out3 = graph.pointwise(y2, pwAttrs3);
+    const auto out3 = graph.pointwise(y2, pwAttrs3);
 
     auto sortedSubnodesDueToGraphConstructionOrderCopy = graph.getPrivateGraphSubnodes();
 
@@ -4100,7 +4633,7 @@ TEST_F(TestGraph, ValidateSortsNodesTopologically)
     }
     EXPECT_TRUE(notSortedAnymore);
 
-    auto result = graph.validate();
+    const auto result = graph.validate();
     EXPECT_TRUE(result.is_good()) << result.get_message();
 
     ASSERT_EQ(subNodes.size(), sortedSubnodesDueToGraphConstructionOrderCopy.size());
@@ -4131,31 +4664,31 @@ TEST_F(TestGraph, ValidateFailsWithDuplicateTensorUids)
     graph.set_intermediate_data_type(DataType::HALF);
     graph.set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4});
     x->set_stride({5, 6, 7, 8});
     x->set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
 
     BatchnormInferenceAttributes attributes1;
     attributes1.set_name("BatchnormNode1");
-    auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
+    const auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
 
     BatchnormInferenceAttributes attributes2;
     attributes2.set_name("BatchnormNode2");
-    auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
+    const auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
 
-    auto derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(x->get_dim());
-    auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+    const auto derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(x->get_dim());
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
 
     //validate graph is good.
     auto result = graph.validate();
@@ -4176,48 +4709,48 @@ TEST_F(TestGraph, ValidateFailsWithDuplicateTensorUids)
 TEST_F(TestGraph, CheckNoDuplicateTensorIdsPassesWithNoDuplicates)
 {
     GraphTestUtils graph;
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_uid(2);
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_uid(3);
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(4);
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(5);
 
     BatchnormInferenceAttributes attributes;
     attributes.set_name("BatchnormNode");
-    auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
+    const auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
 
-    auto result = graph.checkNoDuplicateTensorIds();
+    const auto result = graph.checkNoDuplicateTensorIds();
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
 TEST_F(TestGraph, CheckNoDuplicateTensorIdsFailsWithDuplicates)
 {
     GraphTestUtils graph;
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_uid(2);
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_uid(2); // Duplicate UID
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(3);
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(3); // Duplicate UID
 
     BatchnormInferenceAttributes attributes;
     attributes.set_name("BatchnormNode");
-    auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
+    const auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
 
-    auto result = graph.checkNoDuplicateTensorIds();
+    const auto result = graph.checkNoDuplicateTensorIds();
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(result.get_message().find("Duplicate tensor UIDs") != std::string::npos);
@@ -4229,32 +4762,32 @@ TEST_F(TestGraph, CheckNoDuplicateTensorIdsPassesWithReusedTensors)
 {
     GraphTestUtils graph;
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
     // These tensors will be reused across multiple batchnorm nodes
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_uid(2);
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_uid(3);
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(4);
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(5);
 
     // Node 1: Uses mean, invVariance, scale, bias
     BatchnormInferenceAttributes attributes1;
     attributes1.set_name("BatchnormNode1");
-    auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
+    const auto y1 = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes1);
 
     // Node 2: REUSES the same mean, invVariance, scale, bias tensors
     BatchnormInferenceAttributes attributes2;
     attributes2.set_name("BatchnormNode2");
-    auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
+    const auto y2 = graph.batchnorm_inference(y1, mean, invVariance, scale, bias, attributes2);
 
     // Should pass - same tensor objects being reused is fine
-    auto result = graph.checkNoDuplicateTensorIds();
+    const auto result = graph.checkNoDuplicateTensorIds();
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -4262,40 +4795,40 @@ TEST_F(TestGraph, CheckNoDuplicateTensorIdsFailsWithReusedUidsOnDifferentTensors
 {
     GraphTestUtils graph;
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
     // Node 1 tensors
-    auto mean1 = std::make_shared<TensorAttributes>();
+    const auto mean1 = std::make_shared<TensorAttributes>();
     mean1->set_uid(2);
-    auto invVariance1 = std::make_shared<TensorAttributes>();
+    const auto invVariance1 = std::make_shared<TensorAttributes>();
     invVariance1->set_uid(3);
-    auto scale1 = std::make_shared<TensorAttributes>();
+    const auto scale1 = std::make_shared<TensorAttributes>();
     scale1->set_uid(4);
-    auto bias1 = std::make_shared<TensorAttributes>();
+    const auto bias1 = std::make_shared<TensorAttributes>();
     bias1->set_uid(5);
 
     BatchnormInferenceAttributes attributes1;
     attributes1.set_name("BatchnormNode1");
-    auto y1 = graph.batchnorm_inference(x, mean1, invVariance1, scale1, bias1, attributes1);
+    const auto y1 = graph.batchnorm_inference(x, mean1, invVariance1, scale1, bias1, attributes1);
 
     // Node 2 tensors - DIFFERENT objects but SAME UIDs
-    auto mean2 = std::make_shared<TensorAttributes>();
+    const auto mean2 = std::make_shared<TensorAttributes>();
     mean2->set_uid(2); // Same UID as mean1 but different object
-    auto invVariance2 = std::make_shared<TensorAttributes>();
+    const auto invVariance2 = std::make_shared<TensorAttributes>();
     invVariance2->set_uid(3); // Same UID as invVariance1 but different object
-    auto scale2 = std::make_shared<TensorAttributes>();
+    const auto scale2 = std::make_shared<TensorAttributes>();
     scale2->set_uid(4); // Same UID as scale1 but different object
-    auto bias2 = std::make_shared<TensorAttributes>();
+    const auto bias2 = std::make_shared<TensorAttributes>();
     bias2->set_uid(5); // Same UID as bias1 but different object
 
     BatchnormInferenceAttributes attributes2;
     attributes2.set_name("BatchnormNode2");
-    auto y2 = graph.batchnorm_inference(y1, mean2, invVariance2, scale2, bias2, attributes2);
+    const auto y2 = graph.batchnorm_inference(y1, mean2, invVariance2, scale2, bias2, attributes2);
 
     // Should fail - different tensor objects with same UIDs
-    auto result = graph.checkNoDuplicateTensorIds();
+    const auto result = graph.checkNoDuplicateTensorIds();
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(result.get_message().find("Duplicate tensor UIDs") != std::string::npos);
@@ -4304,25 +4837,25 @@ TEST_F(TestGraph, CheckNoDuplicateTensorIdsFailsWithReusedUidsOnDifferentTensors
 TEST_F(TestGraph, CheckTensorUidsSetPassesWhenAllUidsSet)
 {
     GraphTestUtils graph;
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_uid(2);
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_uid(3);
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(4);
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(5);
 
     BatchnormInferenceAttributes attributes;
     attributes.set_name("BatchnormNode");
-    auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
+    const auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
     y->set_uid(6);
 
-    auto result = graph.checkTensorUidsSet();
+    const auto result = graph.checkTensorUidsSet();
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(result.code, ErrorCode::OK);
 }
@@ -4330,23 +4863,23 @@ TEST_F(TestGraph, CheckTensorUidsSetPassesWhenAllUidsSet)
 TEST_F(TestGraph, CheckTensorUidsSetFailsWhenUidMissing)
 {
     GraphTestUtils graph;
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_name("X").set_uid(1);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_name("Mean");
-    auto invVariance = std::make_shared<TensorAttributes>();
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(4);
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(5);
 
     BatchnormInferenceAttributes attributes;
     attributes.set_name("BatchnormNode");
-    auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
+    const auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
 
-    auto result = graph.checkTensorUidsSet();
+    const auto result = graph.checkTensorUidsSet();
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::ATTRIBUTE_NOT_SET);
     EXPECT_NE(result.get_message().find("Tensors without UIDs"), std::string::npos)
@@ -4362,21 +4895,21 @@ TEST_F(TestGraph, BuildOperationGraphAllMissingTensorUids)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_data_type(DataType::FLOAT).set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_data_type(DataType::FLOAT).set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_data_type(DataType::FLOAT).set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_data_type(DataType::FLOAT).set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
 
     BatchnormInferenceAttributes attributes;
     attributes.set_name("BatchnormNode");
-    auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
+    const auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
 
     // Before build_operation_graph, UIDs should not be set
     EXPECT_FALSE(x->has_uid());
@@ -4386,9 +4919,9 @@ TEST_F(TestGraph, BuildOperationGraphAllMissingTensorUids)
     EXPECT_FALSE(bias->has_uid());
     EXPECT_FALSE(y->has_uid());
 
-    auto validateResult = graph.validate();
+    const auto validateResult = graph.validate();
     ASSERT_TRUE(validateResult.is_good()) << validateResult.get_message();
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good()) << buildResult.get_message();
 
     // After build_operation_graph, all UIDs should be populated
@@ -4418,29 +4951,29 @@ TEST_F(TestGraph, BuildOperationGraphPopulatesOnlyMissingUids)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
     x->set_uid(100); // Pre-set UID
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_data_type(DataType::FLOAT).set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
     mean->set_uid(200); // Pre-set UID
 
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_data_type(DataType::FLOAT).set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
     invVariance->set_uid(300); // Pre-set UID
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_data_type(DataType::FLOAT).set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
     scale->set_uid(400); // Pre-set UID
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_data_type(DataType::FLOAT).set_dim({1, 2, 1, 1}).set_stride({2, 1, 1, 1});
     // bias does not have a UID set
 
     BatchnormInferenceAttributes attributes;
     attributes.set_name("BatchnormNode");
-    auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
+    const auto y = graph.batchnorm_inference(x, mean, invVariance, scale, bias, attributes);
     y->set_uid(500); // Pre-set UID
 
     EXPECT_TRUE(x->has_uid());
@@ -4456,7 +4989,7 @@ TEST_F(TestGraph, BuildOperationGraphPopulatesOnlyMissingUids)
     EXPECT_EQ(y->get_uid(), 500);
 
     ASSERT_TRUE(graph.validate().is_good());
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good()) << buildResult.get_message();
 
     // After build_operation_graph, bias should have a UID
@@ -4478,6 +5011,185 @@ TEST_F(TestGraph, BuildOperationGraphPopulatesOnlyMissingUids)
     EXPECT_NE(biasUid, 500);
 }
 
+// Builds a chain of RELU pointwise nodes X -> T1 -> ... -> T<nodeCount>. Every tensor is
+// named and none has a UID; only the last output is a real graph output.
+static void createUnsetUidPointwiseChain(Graph& graph, int nodeCount)
+{
+    graph.set_name("PointwiseChain")
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_io_data_type(DataType::FLOAT);
+
+    auto tensor = std::make_shared<TensorAttributes>();
+    tensor->set_name("X")
+        .set_dim({1, 2, 3, 4})
+        .set_stride({24, 12, 4, 1})
+        .set_data_type(DataType::FLOAT);
+
+    for(int node = 1; node <= nodeCount; ++node)
+    {
+        PointwiseAttributes attributes;
+        attributes.set_name("Relu" + std::to_string(node));
+        attributes.set_mode(PointwiseMode::RELU_FWD);
+        tensor = graph.pointwise(tensor, attributes);
+        tensor->set_name("T" + std::to_string(node));
+    }
+    tensor->set_output(true);
+}
+
+static std::map<std::string, int64_t> tensorUidsByName(const Graph& graph)
+{
+    std::map<std::string, int64_t> uids;
+    for(const auto& [name, tensor] : graph.getTensorsByName())
+    {
+        uids.emplace(name, tensor->get_uid());
+    }
+    return uids;
+}
+
+TEST_F(TestGraph, AssignedTensorUidsFollowNodeOrder)
+{
+    Graph graph;
+    createUnsetUidPointwiseChain(graph, 8);
+
+    const auto buildResult = graph.build_operation_graph(_handle);
+    ASSERT_TRUE(buildResult.is_good()) << buildResult.get_message();
+
+    // Nodes in the order they were added; per node its inputs, then its outputs.
+    const std::map<std::string, int64_t> expected = {{"X", 0},
+                                                     {"T1", 1},
+                                                     {"T2", 2},
+                                                     {"T3", 3},
+                                                     {"T4", 4},
+                                                     {"T5", 5},
+                                                     {"T6", 6},
+                                                     {"T7", 7},
+                                                     {"T8", 8}};
+    EXPECT_EQ(tensorUidsByName(graph), expected);
+}
+
+// Builds BUILD_COUNT graphs with @p createGraph, moving each one's tensors to other heap
+// addresses, and returns the name -> UID map of each build.
+static std::vector<std::map<std::string, int64_t>>
+    buildUidsAcrossHeapLayouts(hipdnnHandle_t handle,
+                               const std::function<void(Graph&)>& createGraph)
+{
+    constexpr int BUILD_COUNT = 20;
+
+    std::vector<std::unique_ptr<Graph>> graphs;
+    std::vector<std::vector<char>> heapNoise;
+    std::vector<std::map<std::string, int64_t>> uidsPerBuild;
+
+    for(int build = 0; build < BUILD_COUNT; ++build)
+    {
+        // Move the next graph's tensors to other heap addresses: a different number of
+        // live blocks of varying size before each build, every other new one freed again
+        // to leave holes. Earlier graphs stay alive, so their memory is not reused either.
+        const size_t firstNewBlock = heapNoise.size();
+        for(int block = 0; block <= build; ++block)
+        {
+            heapNoise.emplace_back(static_cast<size_t>(64 * (block % 8 + 1)));
+        }
+        for(size_t block = firstNewBlock + 1; block < heapNoise.size(); block += 2)
+        {
+            heapNoise[block] = std::vector<char>();
+        }
+
+        graphs.push_back(std::make_unique<Graph>());
+        createGraph(*graphs.back());
+
+        const auto buildResult = graphs.back()->build_operation_graph(handle);
+        EXPECT_TRUE(buildResult.is_good()) << buildResult.get_message();
+        uidsPerBuild.push_back(tensorUidsByName(*graphs.back()));
+    }
+
+    return uidsPerBuild;
+}
+
+TEST_F(TestGraph, IdenticalGraphsGetIdenticalUids)
+{
+    const auto uidsPerBuild = buildUidsAcrossHeapLayouts(
+        _handle, [](Graph& graph) { createUnsetUidPointwiseChain(graph, 8); });
+
+    for(size_t build = 1; build < uidsPerBuild.size(); ++build)
+    {
+        EXPECT_EQ(uidsPerBuild[build], uidsPerBuild[0]) << "build " << build;
+    }
+}
+
+// Builds T = X + B followed by a batchnorm of T with outputs Y, Mean and InvVariance.
+// Every tensor is named and none has a UID.
+static void createUnsetUidMultiOperandGraph(Graph& graph)
+{
+    graph.set_name("MultiOperandGraph")
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_io_data_type(DataType::FLOAT);
+
+    const std::vector<int64_t> dims = {1, 2, 3, 4};
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const std::vector<int64_t> derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(dims);
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+
+    const auto x = std::make_shared<TensorAttributes>();
+    x->set_name("X").set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
+
+    const auto b = std::make_shared<TensorAttributes>();
+    b->set_name("B").set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
+
+    PointwiseAttributes addAttributes;
+    addAttributes.set_name("Add");
+    addAttributes.set_mode(PointwiseMode::ADD);
+    const auto t = graph.pointwise(x, b, addAttributes);
+    t->set_name("T");
+
+    const auto scale = std::make_shared<TensorAttributes>();
+    scale->set_name("Scale").set_dim(derivedDims).set_stride(derivedStrides);
+
+    const auto bias = std::make_shared<TensorAttributes>();
+    bias->set_name("Bias").set_dim(derivedDims).set_stride(derivedStrides);
+
+    const auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
+    epsilon->set_name("Epsilon");
+
+    BatchnormAttributes bnAttributes;
+    bnAttributes.set_name("BN");
+    bnAttributes.set_epsilon(epsilon);
+    auto [y, mean, invVariance, nextRunningMean, nextRunningVariance]
+        = graph.batchnorm(t, scale, bias, bnAttributes);
+    y->set_name("Y").set_output(true);
+    mean->set_name("Mean");
+    invVariance->set_name("InvVariance");
+}
+
+// Nodes with several inputs and outputs insert them in the iteration order of their
+// attributes' maps, which must not depend on where the tensors live.
+TEST_F(TestGraph, IdenticalMultiOperandGraphsGetIdenticalUids)
+{
+    const auto uidsPerBuild = buildUidsAcrossHeapLayouts(_handle, createUnsetUidMultiOperandGraph);
+    ASSERT_FALSE(uidsPerBuild.empty());
+
+    // Per node, its inputs get UIDs before its outputs.
+    const auto& uids = uidsPerBuild[0];
+    ASSERT_EQ(uids.size(), 9u);
+    for(const char* input : {"X", "B"})
+    {
+        EXPECT_LT(uids.at(input), uids.at("T")) << input;
+    }
+    for(const char* input : {"T", "Scale", "Bias", "Epsilon"})
+    {
+        for(const char* output : {"Y", "Mean", "InvVariance"})
+        {
+            EXPECT_LT(uids.at(input), uids.at(output)) << input << " < " << output;
+        }
+    }
+
+    for(size_t build = 1; build < uidsPerBuild.size(); ++build)
+    {
+        EXPECT_EQ(uidsPerBuild[build], uidsPerBuild[0]) << "build " << build;
+    }
+}
+
 TEST_F(TestGraph, GetTensorsByUidReturnsMap)
 {
     Graph graph;
@@ -4485,7 +5197,7 @@ TEST_F(TestGraph, GetTensorsByUidReturnsMap)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(42)
         .set_name("X")
         .set_dim({1, 2, 3, 4})
@@ -4495,7 +5207,7 @@ TEST_F(TestGraph, GetTensorsByUidReturnsMap)
     PointwiseAttributes pwAttrs;
     pwAttrs.set_name("PointwiseNode");
     pwAttrs.set_mode(PointwiseMode::RELU_FWD);
-    auto y = graph.pointwise(x, pwAttrs);
+    const auto y = graph.pointwise(x, pwAttrs);
     y->set_uid(99);
 
     // Get tensor map by UID
@@ -4504,19 +5216,19 @@ TEST_F(TestGraph, GetTensorsByUidReturnsMap)
     // Map contains expected tensors
     EXPECT_EQ(tensorsByUid.size(), 2);
 
-    auto itX = tensorsByUid.find(42);
+    const auto itX = tensorsByUid.find(42);
     ASSERT_NE(itX, tensorsByUid.end());
     EXPECT_EQ(itX->second->get_uid(), 42);
     EXPECT_EQ(itX->second->get_name(), "X");
     EXPECT_EQ(itX->second, x);
 
-    auto itY = tensorsByUid.find(99);
+    const auto itY = tensorsByUid.find(99);
     ASSERT_NE(itY, tensorsByUid.end());
     EXPECT_EQ(itY->second->get_uid(), 99);
     EXPECT_EQ(itY->second, y);
 
     // Non-existent UID not found in map
-    auto notFound = tensorsByUid.find(999);
+    const auto notFound = tensorsByUid.find(999);
     EXPECT_EQ(notFound, tensorsByUid.end());
 }
 
@@ -4527,7 +5239,7 @@ TEST_F(TestGraph, GetTensorsByNameReturnsMap)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("InputTensor")
         .set_dim({1, 2, 3, 4})
@@ -4537,7 +5249,7 @@ TEST_F(TestGraph, GetTensorsByNameReturnsMap)
     PointwiseAttributes pwAttrs;
     pwAttrs.set_name("PointwiseNode");
     pwAttrs.set_mode(PointwiseMode::RELU_FWD);
-    auto y = graph.pointwise(x, pwAttrs);
+    const auto y = graph.pointwise(x, pwAttrs);
 
     // Get tensor map by name
     auto tensorsByName = graph.getTensorsByName();
@@ -4545,18 +5257,18 @@ TEST_F(TestGraph, GetTensorsByNameReturnsMap)
     // Map contains expected tensors
     EXPECT_EQ(tensorsByName.size(), 2);
 
-    auto itX = tensorsByName.find("InputTensor");
+    const auto itX = tensorsByName.find("InputTensor");
     ASSERT_NE(itX, tensorsByName.end());
     EXPECT_EQ(itX->second->get_name(), "InputTensor");
     EXPECT_EQ(itX->second, x);
 
     // Output tensor has auto-generated name
-    auto itY = tensorsByName.find("PointwiseNode::OUT_0");
+    const auto itY = tensorsByName.find("PointwiseNode::OUT_0");
     ASSERT_NE(itY, tensorsByName.end());
     EXPECT_EQ(itY->second, y);
 
     // Non-existent name not found in map
-    auto notFound = tensorsByName.find("NonExistentTensor");
+    const auto notFound = tensorsByName.find("NonExistentTensor");
     EXPECT_EQ(notFound, tensorsByName.end());
 }
 
@@ -4567,35 +5279,35 @@ TEST_F(TestGraph, GetTensorsByUidAndNameIncludePeerStatTensors)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("InputX")
         .set_dim({1, 64, 32, 32})
         .set_stride({65536, 1024, 32, 1})
         .set_data_type(DataType::FLOAT);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(2)
         .set_name("ScaleTensor")
         .set_dim({64})
         .set_stride({1})
         .set_data_type(DataType::FLOAT);
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(3)
         .set_name("BiasTensor")
         .set_dim({64})
         .set_stride({1})
         .set_data_type(DataType::FLOAT);
 
-    auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
+    const auto epsilon = std::make_shared<TensorAttributes>(1e-5f);
     epsilon->set_uid(4);
 
     // Create peer stat tensors (these go in the separate peer_stats vector, not outputs)
-    auto peerStat1 = std::make_shared<TensorAttributes>();
+    const auto peerStat1 = std::make_shared<TensorAttributes>();
     peerStat1->set_uid(20).set_name("PeerStat1");
 
-    auto peerStat2 = std::make_shared<TensorAttributes>();
+    const auto peerStat2 = std::make_shared<TensorAttributes>();
     peerStat2->set_uid(21).set_name("PeerStat2");
 
     BatchnormAttributes bnAttrs;
@@ -4683,35 +5395,35 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsRankedList)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("X")
         .set_dim({1, 2, 3, 4})
         .set_stride({24, 12, 4, 1})
         .set_data_type(DataType::FLOAT);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_uid(2)
         .set_name("Mean")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_uid(3)
         .set_name("InvVariance")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(4)
         .set_name("Scale")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(5)
         .set_name("Bias")
         .set_data_type(DataType::FLOAT)
@@ -4909,7 +5621,7 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsRankedList)
         });
 
     std::vector<int64_t> rankedEngineIds;
-    auto result = graph.get_ranked_engine_ids(rankedEngineIds);
+    const auto result = graph.get_ranked_engine_ids(rankedEngineIds);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(rankedEngineIds.size(), 3);
@@ -4929,35 +5641,35 @@ TEST_F(TestGraph, BuildMethodSucceedsWithValidGraph)
         .set_io_data_type(DataType::FLOAT);
 
     const std::vector<int64_t> dims = {1, 2, 3, 4};
-    auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
     const std::vector<int64_t> derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(dims);
-    auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1).set_name("X").set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_uid(2)
         .set_name("Mean")
         .set_data_type(DataType::FLOAT)
         .set_dim(derivedDims)
         .set_stride(derivedStrides);
 
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_uid(3)
         .set_name("InvVariance")
         .set_data_type(DataType::FLOAT)
         .set_dim(derivedDims)
         .set_stride(derivedStrides);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(4)
         .set_name("Scale")
         .set_data_type(DataType::FLOAT)
         .set_dim(derivedDims)
         .set_stride(derivedStrides);
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(5)
         .set_name("Bias")
         .set_data_type(DataType::FLOAT)
@@ -5106,7 +5818,7 @@ TEST_F(TestGraph, BuildMethodSucceedsWithValidGraph)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto result = graph.build(_handle);
+    const auto result = graph.build(_handle);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -5119,7 +5831,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtFailsWithoutGraphBuilt)
     std::vector<KnobSetting> settings;
     settings.emplace_back("global.deterministic", static_cast<int64_t>(1));
 
-    auto result = graph.create_execution_plan_ext(engineId, settings);
+    const auto result = graph.create_execution_plan_ext(engineId, settings);
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.get_message(),
               "Graph has not been built, build the operation graph first. Cannot create "
@@ -5138,7 +5850,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithEmptySettings)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good());
 
     // Mock engine descriptor creation
@@ -5211,7 +5923,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithEmptySettings)
 
     // Empty settings - should not call backendSetAttribute for knobs
     const std::vector<KnobSetting> settings;
-    auto result = graph.create_execution_plan_ext(engineId, settings);
+    const auto result = graph.create_execution_plan_ext(engineId, settings);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -5225,7 +5937,7 @@ TEST_F(TestGraph, BuildMethodFailsWhenValidationFails)
         .set_intermediate_data_type(DataType::HALF)
         .set_io_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
 
     PointwiseAttributes attributes;
@@ -5233,7 +5945,7 @@ TEST_F(TestGraph, BuildMethodFailsWhenValidationFails)
     attributes.set_mode(PointwiseMode::RELU_FWD);
     graph.pointwise(in0, attributes);
 
-    auto result = graph.build(_handle);
+    const auto result = graph.build(_handle);
     EXPECT_FALSE(result.is_good());
 }
 
@@ -5258,7 +5970,7 @@ static void
     // Helper lambdas for mock attribute patterns
 
     // Mock string attribute: size-query + data-read
-    auto mockString = [&](hipdnnBackendAttributeName_t attrName, const std::string& value) {
+    const auto mockString = [&](hipdnnBackendAttributeName_t attrName, const std::string& value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_CHAR, 0, _, nullptr))
             .WillOnce(DoAll(SetArgPointee<4>(static_cast<int64_t>(value.size() + 1)),
@@ -5283,7 +5995,7 @@ static void
     };
 
     // Mock scalar attribute: single get call with typed value
-    auto mockScalarInt64 = [&](hipdnnBackendAttributeName_t attrName, int64_t value) {
+    const auto mockScalarInt64 = [&](hipdnnBackendAttributeName_t attrName, int64_t value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_INT64, 1, _, NotNull()))
             .WillOnce(DoAll(Invoke([value](hipdnnBackendDescriptor_t,
@@ -5295,7 +6007,7 @@ static void
                             Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    auto mockScalarDouble = [&](hipdnnBackendAttributeName_t attrName, double value) {
+    const auto mockScalarDouble = [&](hipdnnBackendAttributeName_t attrName, double value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_DOUBLE, 1, _, NotNull()))
             .WillOnce(DoAll(Invoke([value](hipdnnBackendDescriptor_t,
@@ -5307,7 +6019,7 @@ static void
                             Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    auto mockScalarBool = [&](hipdnnBackendAttributeName_t attrName, bool value) {
+    const auto mockScalarBool = [&](hipdnnBackendAttributeName_t attrName, bool value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_BOOLEAN, 1, _, NotNull()))
             .WillOnce(DoAll(Invoke([value](hipdnnBackendDescriptor_t,
@@ -5320,14 +6032,14 @@ static void
     };
 
     // Mock optional scalar absent (count query returns 0)
-    auto mockOptAbsent = [&](hipdnnBackendAttributeName_t attrName,
-                             hipdnnBackendAttributeType_t attrType) {
+    const auto mockOptAbsent = [&](hipdnnBackendAttributeName_t attrName,
+                                   hipdnnBackendAttributeType_t attrType) {
         EXPECT_CALL(*mockBackend, backendGetAttribute(knobDesc, attrName, attrType, 0, _, nullptr))
             .WillOnce(DoAll(SetArgPointee<4>(0), Return(HIPDNN_STATUS_SUCCESS)));
     };
 
     // Mock empty vector attribute (count query returns 0)
-    auto mockEmptyVec = [&](hipdnnBackendAttributeName_t attrName) {
+    const auto mockEmptyVec = [&](hipdnnBackendAttributeName_t attrName) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_INT64, 0, _, nullptr))
             .WillOnce(DoAll(SetArgPointee<4>(0), Return(HIPDNN_STATUS_SUCCESS)));
@@ -5348,7 +6060,7 @@ static void
     // 5. Default value and constraint fields, dispatched on type
     if(valueType == HIPDNN_TYPE_INT64)
     {
-        auto intVal = std::get<int64_t>(defaultValue);
+        const auto intVal = std::get<int64_t>(defaultValue);
         mockScalarInt64(HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, intVal);
 
         // No constraints (all absent)
@@ -5359,7 +6071,7 @@ static void
     }
     else if(valueType == HIPDNN_TYPE_DOUBLE)
     {
-        auto doubleVal = std::get<double>(defaultValue);
+        const auto doubleVal = std::get<double>(defaultValue);
         mockScalarDouble(HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, doubleVal);
 
         // No constraints (all absent)
@@ -5368,7 +6080,7 @@ static void
     }
     else if(valueType == HIPDNN_TYPE_CHAR)
     {
-        auto strVal = std::get<std::string>(defaultValue);
+        const auto strVal = std::get<std::string>(defaultValue);
         mockString(HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, strVal);
 
         // No string max length
@@ -5402,7 +6114,7 @@ static hipdnnBackendDescriptor_t
     EXPECT_CALL(*mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    auto buildResult = graph.build_operation_graph(handle);
+    const auto buildResult = graph.build_operation_graph(handle);
     EXPECT_TRUE(buildResult.is_good());
 
     auto engineDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xE001);
@@ -5436,7 +6148,7 @@ static void
                       hipdnnBackendDescriptor_t engineDesc,
                       const std::vector<hipdnnBackendDescriptor_t>& fakeKnobDescs)
 {
-    auto count = static_cast<int64_t>(fakeKnobDescs.size());
+    const auto count = static_cast<int64_t>(fakeKnobDescs.size());
 
     EXPECT_CALL(*mockBackend,
                 backendGetAttribute(engineDesc,
@@ -5488,7 +6200,7 @@ TEST_F(TestGraph, GetKnobsForEngineFailsWhenGraphNotBuilt)
 
     const int64_t engineId = 42;
     std::vector<Knob> knobs;
-    auto result = graph.get_knobs_for_engine(engineId, knobs);
+    const auto result = graph.get_knobs_for_engine(engineId, knobs);
     EXPECT_FALSE(result.is_good());
     EXPECT_NE(result.get_message().find("Graph has not been built"), std::string::npos);
 }
@@ -5504,7 +6216,7 @@ TEST_F(TestGraph, GetKnobsForEngineReturnsEmptyVectorWhenNoKnobs)
 
     const int64_t engineId = 42;
     std::vector<Knob> knobs;
-    auto result = graph.get_knobs_for_engine(engineId, knobs);
+    const auto result = graph.get_knobs_for_engine(engineId, knobs);
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_TRUE(knobs.empty());
 }
@@ -5538,7 +6250,7 @@ TEST_F(TestGraph, GetKnobsForEngineReturnsKnobsWhenAvailable)
 
     const int64_t engineId = 42;
     std::vector<Knob> knobs;
-    auto result = graph.get_knobs_for_engine(engineId, knobs);
+    const auto result = graph.get_knobs_for_engine(engineId, knobs);
     EXPECT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(knobs.size(), 2u);
     EXPECT_EQ(knobs[0].knobId(), "tile_size");
@@ -5566,7 +6278,7 @@ TEST_F(TestGraph, GetKnobsForEngineHandlesDeprecatedKnobs)
 
     const int64_t engineId = 42;
     std::vector<Knob> knobs;
-    auto result = graph.get_knobs_for_engine(engineId, knobs);
+    const auto result = graph.get_knobs_for_engine(engineId, knobs);
     EXPECT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(knobs.size(), 1u);
     EXPECT_EQ(knobs[0].knobId(), "old_tile_size");
@@ -5732,7 +6444,7 @@ TEST_F(TestGraph, GetKnobsForEngineHandlesStringKnobs)
 
     const int64_t engineId = 42;
     std::vector<Knob> knobs;
-    auto result = graph.get_knobs_for_engine(engineId, knobs);
+    const auto result = graph.get_knobs_for_engine(engineId, knobs);
     EXPECT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(knobs.size(), 1u);
     EXPECT_EQ(knobs[0].knobId(), "algorithm");
@@ -5784,7 +6496,7 @@ TEST_F(TestGraph, GetKnobLookupForEngineReturnsMapByKnobId)
 
     const int64_t engineId = 42;
     std::unordered_map<KnobType_t, Knob> knobMap;
-    auto result = graph.get_knob_lookup_for_engine(engineId, knobMap);
+    const auto result = graph.get_knob_lookup_for_engine(engineId, knobMap);
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(knobMap.size(), 2u);
     EXPECT_NE(knobMap.find("split_k"), knobMap.end());
@@ -5803,7 +6515,7 @@ TEST_F(TestGraph, GetKnobLookupForEngineReturnsEmptyMapWhenNoKnobs)
 
     const int64_t engineId = 42;
     std::unordered_map<KnobType_t, Knob> knobMap;
-    auto result = graph.get_knob_lookup_for_engine(engineId, knobMap);
+    const auto result = graph.get_knob_lookup_for_engine(engineId, knobMap);
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_TRUE(knobMap.empty());
 }
@@ -5837,7 +6549,7 @@ TEST_F(TestGraph, GetKnobLookupForEngineClearsPreExistingEntries)
     ASSERT_NE(knobMap.find("stale_knob"), knobMap.end());
 
     const int64_t engineId = 42;
-    auto result = graph.get_knob_lookup_for_engine(engineId, knobMap);
+    const auto result = graph.get_knob_lookup_for_engine(engineId, knobMap);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 
     // Old entry should be gone, only new knob present
@@ -5934,7 +6646,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithKnobSettings)
     std::vector<KnobSetting> settings;
     settings.emplace_back("tile_size", int64_t{512});
 
-    auto result = graph.create_execution_plan_ext(engineId, settings);
+    const auto result = graph.create_execution_plan_ext(engineId, settings);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -6018,7 +6730,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtIgnoresUnsupportedKnobs)
     settings.emplace_back("supported_knob", int64_t{200});
     settings.emplace_back("unsupported_knob", int64_t{999});
 
-    auto result = graph.create_execution_plan_ext(engineId, settings);
+    const auto result = graph.create_execution_plan_ext(engineId, settings);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -6101,7 +6813,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithDeprecatedKnob)
     std::vector<KnobSetting> settings;
     settings.emplace_back("legacy_tile_size", int64_t{128});
 
-    auto result = graph.create_execution_plan_ext(engineId, settings);
+    const auto result = graph.create_execution_plan_ext(engineId, settings);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -6189,7 +6901,7 @@ TEST_F(TestGraph, CreateExecutionPlanWithInt64Knobs)
     std::vector<KnobSetting> settings;
     settings.emplace_back("global.deterministic", static_cast<int64_t>(1));
 
-    auto result = graph.create_execution_plan_ext(engineId, settings);
+    const auto result = graph.create_execution_plan_ext(engineId, settings);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -6295,7 +7007,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtWithMultipleKnobs)
     settings.emplace_back("global.deterministic", static_cast<int64_t>(1));
     settings.emplace_back("performance.threads", static_cast<int64_t>(8));
 
-    auto result = graph.create_execution_plan_ext(engineId, settings);
+    const auto result = graph.create_execution_plan_ext(engineId, settings);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -6343,7 +7055,7 @@ TEST_F(TestGraph, GetKnobsForEngineHandlesCountMismatch)
         });
 
     std::vector<Knob> knobs;
-    auto result = graph.get_knobs_for_engine(42, knobs);
+    const auto result = graph.get_knobs_for_engine(42, knobs);
 
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
@@ -6357,13 +7069,13 @@ TEST_F(TestGraph, EngineOverrideDoesNotReplaceExplicitlySetEngineId)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_dim({1, 3, 32, 32})
         .set_stride({3072, 1024, 32, 1})
         .set_data_type(DataType::FLOAT);
 
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(2).set_dim({64, 3, 3, 3}).set_stride({27, 9, 3, 1}).set_data_type(DataType::FLOAT);
 
     ConvFpropAttributes convAttr;
@@ -6400,7 +7112,7 @@ TEST_F(TestGraph, SetPreferredEngineIdByName)
     graph.set_preferred_engine_id_ext(testEngineName);
 
     // Verify it was converted to the correct ID
-    auto expectedId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
+    const auto expectedId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
     EXPECT_TRUE(graph.get_preferred_engine_id_ext().has_value());
     EXPECT_EQ(graph.get_preferred_engine_id_ext().value(), expectedId);
 }
@@ -6446,7 +7158,7 @@ TEST_F(TestGraph, SetPreferredEngineIdByIdThenByName)
     Graph graph;
 
     const char* testEngineName = "TEST_ENGINE_FOR_STRING_OVERLOAD";
-    auto expectedId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
+    const auto expectedId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
 
     // Set by ID first
     graph.set_preferred_engine_id_ext(std::optional<int64_t>(999));
@@ -6482,14 +7194,14 @@ TEST_F(TestGraph, MethodChaining)
     Graph graph;
 
     const char* testEngineName = "TEST_ENGINE_FOR_CHAINING";
-    auto expectedEngineId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
+    const auto expectedEngineId = hipdnn_data_sdk::utilities::engineNameToId(testEngineName);
 
     // Test that all setters return reference to self for chaining
     auto& ref1 = graph.set_name("ChainedGraph");
     auto& ref2 = ref1.set_compute_data_type(DataType::FLOAT);
     auto& ref3 = ref2.set_intermediate_data_type(DataType::HALF);
     auto& ref4 = ref3.set_io_data_type(DataType::BFLOAT16);
-    auto& ref5 = ref4.set_preferred_engine_id_ext(12345);
+    const auto& ref5 = ref4.set_preferred_engine_id_ext(12345);
 
     // All references should point to the same object
     EXPECT_EQ(&graph, &ref1);
@@ -6507,7 +7219,7 @@ TEST_F(TestGraph, MethodChaining)
     EXPECT_EQ(graph.get_preferred_engine_id_ext().value(), 12345);
 
     // Test chaining with string overload
-    auto& ref6 = graph.set_preferred_engine_id_ext(testEngineName);
+    const auto& ref6 = graph.set_preferred_engine_id_ext(testEngineName);
     EXPECT_EQ(&graph, &ref6);
     EXPECT_TRUE(graph.get_preferred_engine_id_ext().has_value());
     EXPECT_EQ(graph.get_preferred_engine_id_ext().value(), expectedEngineId);
@@ -6528,7 +7240,7 @@ TEST_F(TestGraph, GetRankedEngineIdsFailsWhenHeuristicCreationFails)
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good());
 
     // Mock heuristic descriptor creation
@@ -6556,7 +7268,7 @@ TEST_F(TestGraph, GetRankedEngineIdsFailsWhenHeuristicCreationFails)
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     std::vector<int64_t> rankedEngineIds;
-    auto result = graph.get_ranked_engine_ids(rankedEngineIds);
+    const auto result = graph.get_ranked_engine_ids(rankedEngineIds);
 
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
@@ -6617,11 +7329,11 @@ TEST_F(TestGraph, MoveConstructionWithNodes)
         .set_io_data_type(DataType::FLOAT);
 
     // Add a batchnorm node to the graph
-    auto y = createBasicBatchnormGraph(originalGraph);
+    const auto y = createBasicBatchnormGraph(originalGraph);
     EXPECT_NE(y, nullptr);
 
     // Get tensor count before move
-    auto tensorsBeforeMove = originalGraph.getTensorsByName();
+    const auto tensorsBeforeMove = originalGraph.getTensorsByName();
     const size_t tensorCountBeforeMove = tensorsBeforeMove.size();
     EXPECT_GT(tensorCountBeforeMove, 0);
 
@@ -6629,7 +7341,7 @@ TEST_F(TestGraph, MoveConstructionWithNodes)
     const Graph movedGraph(std::move(originalGraph));
 
     // Verify moved graph has the nodes
-    auto tensorsAfterMove = movedGraph.getTensorsByName();
+    const auto tensorsAfterMove = movedGraph.getTensorsByName();
     EXPECT_EQ(tensorsAfterMove.size(), tensorCountBeforeMove);
 
     // Verify graph name was moved
@@ -6645,11 +7357,11 @@ TEST_F(TestGraph, MoveAssignmentWithNodes)
         .set_io_data_type(DataType::FLOAT);
 
     // Add a batchnorm node to the graph
-    auto y = createBasicBatchnormGraph(originalGraph);
+    const auto y = createBasicBatchnormGraph(originalGraph);
     EXPECT_NE(y, nullptr);
 
     // Get tensor count before move
-    auto tensorsBeforeMove = originalGraph.getTensorsByName();
+    const auto tensorsBeforeMove = originalGraph.getTensorsByName();
     const size_t tensorCountBeforeMove = tensorsBeforeMove.size();
     EXPECT_GT(tensorCountBeforeMove, 0);
 
@@ -6660,7 +7372,7 @@ TEST_F(TestGraph, MoveAssignmentWithNodes)
     movedGraph = std::move(originalGraph);
 
     // Verify moved graph has the nodes
-    auto tensorsAfterMove = movedGraph.getTensorsByName();
+    const auto tensorsAfterMove = movedGraph.getTensorsByName();
     EXPECT_EQ(tensorsAfterMove.size(), tensorCountBeforeMove);
 
     // Verify graph name was moved
@@ -6711,13 +7423,13 @@ TEST_F(TestGraph, SdpaFwdNodeCreation)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto q = std::make_shared<TensorAttributes>();
+    const auto q = std::make_shared<TensorAttributes>();
     q->set_dim({2, 8, 16, 64}).set_stride({8192, 1024, 64, 1}).set_data_type(DataType::FLOAT);
 
-    auto k = std::make_shared<TensorAttributes>();
+    const auto k = std::make_shared<TensorAttributes>();
     k->set_dim({2, 8, 32, 64}).set_stride({16384, 2048, 64, 1}).set_data_type(DataType::FLOAT);
 
-    auto v = std::make_shared<TensorAttributes>();
+    const auto v = std::make_shared<TensorAttributes>();
     v->set_dim({2, 8, 32, 64}).set_stride({16384, 2048, 64, 1}).set_data_type(DataType::FLOAT);
 
     SdpaAttributes attributes;
@@ -6729,7 +7441,7 @@ TEST_F(TestGraph, SdpaFwdNodeCreation)
     EXPECT_TRUE(o->get_is_virtual());
     EXPECT_EQ(stats, nullptr);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -6740,13 +7452,13 @@ TEST_F(TestGraph, SdpaFwdNodeCreationWithStats)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto q = std::make_shared<TensorAttributes>();
+    const auto q = std::make_shared<TensorAttributes>();
     q->set_dim({2, 8, 16, 64}).set_stride({8192, 1024, 64, 1}).set_data_type(DataType::FLOAT);
 
-    auto k = std::make_shared<TensorAttributes>();
+    const auto k = std::make_shared<TensorAttributes>();
     k->set_dim({2, 8, 32, 64}).set_stride({16384, 2048, 64, 1}).set_data_type(DataType::FLOAT);
 
-    auto v = std::make_shared<TensorAttributes>();
+    const auto v = std::make_shared<TensorAttributes>();
     v->set_dim({2, 8, 32, 64}).set_stride({16384, 2048, 64, 1}).set_data_type(DataType::FLOAT);
 
     SdpaAttributes attributes;
@@ -6761,7 +7473,66 @@ TEST_F(TestGraph, SdpaFwdNodeCreationWithStats)
     EXPECT_EQ(stats->get_name(), "SdpaNodeStats::STATS");
     EXPECT_TRUE(stats->get_is_virtual());
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
+    EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
+}
+
+TEST_F(TestGraph, SdpaFwdValidateFailsNegativeStrideOnK)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto q = std::make_shared<TensorAttributes>();
+    q->set_dim({2, 8, 16, 64}).set_stride({8192, 1024, 64, 1}).set_data_type(DataType::FLOAT);
+
+    const auto k = std::make_shared<TensorAttributes>();
+    k->set_dim({2, 8, 32, 64}).set_stride({16384, 2048, -64, 1}).set_data_type(DataType::FLOAT);
+
+    const auto v = std::make_shared<TensorAttributes>();
+    v->set_dim({2, 8, 32, 64}).set_stride({16384, 2048, 64, 1}).set_data_type(DataType::FLOAT);
+
+    SdpaAttributes attributes;
+    attributes.set_name("SdpaNode");
+
+    graph.sdpa(q, k, v, attributes);
+
+    const auto err = graph.validate();
+    EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE) << err.get_message();
+    EXPECT_THAT(err.get_message(), HasSubstr("SdpaNode::K"));
+    EXPECT_THAT(err.get_message(), HasSubstr("got -64 on axis 2"));
+}
+
+TEST_F(TestGraph, SdpaFwdValidateSucceedsWithZeroStrideBias)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto q = std::make_shared<TensorAttributes>();
+    q->set_dim({2, 8, 16, 64}).set_stride({8192, 1024, 64, 1}).set_data_type(DataType::FLOAT);
+
+    const auto k = std::make_shared<TensorAttributes>();
+    k->set_dim({2, 8, 32, 64}).set_stride({16384, 2048, 64, 1}).set_data_type(DataType::FLOAT);
+
+    const auto v = std::make_shared<TensorAttributes>();
+    v->set_dim({2, 8, 32, 64}).set_stride({16384, 2048, 64, 1}).set_data_type(DataType::FLOAT);
+
+    const auto bias = std::make_shared<TensorAttributes>();
+    bias->set_name("Bias")
+        .set_dim({2, 8, 16, 32})
+        .set_stride({0, 0, 32, 1})
+        .set_data_type(DataType::FLOAT);
+
+    SdpaAttributes attributes;
+    attributes.set_name("SdpaNode");
+    attributes.set_bias(bias);
+
+    graph.sdpa(q, k, v, attributes);
+
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 #endif // HIPDNN_ENABLE_SDPA
@@ -6773,10 +7544,10 @@ TEST_F(TestGraph, CustomOpNodeCreation)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto inputA = std::make_shared<TensorAttributes>();
+    const auto inputA = std::make_shared<TensorAttributes>();
     inputA->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
 
-    auto inputB = std::make_shared<TensorAttributes>();
+    const auto inputB = std::make_shared<TensorAttributes>();
     inputB->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
 
     CustomOpAttributes attributes;
@@ -6794,7 +7565,7 @@ TEST_F(TestGraph, CustomOpNodeCreation)
     outputs[0]->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
     outputs[1]->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
 
-    auto validationResult = graph.validate();
+    const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
@@ -6805,7 +7576,7 @@ TEST_F(TestGraph, CustomOpValidateFailsWithNullInput)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto validInput = std::make_shared<TensorAttributes>();
+    const auto validInput = std::make_shared<TensorAttributes>();
     validInput->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
 
     CustomOpAttributes attributes;
@@ -6816,9 +7587,471 @@ TEST_F(TestGraph, CustomOpValidateFailsWithNullInput)
     outputs[0]->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
 
     // This must return an error, not crash
-    auto err = graph.validate();
+    const auto err = graph.validate();
     EXPECT_FALSE(err.is_good());
 }
+
+TEST_F(TestGraph, ValidateFailsNegativeStrideOnGraphInput)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto in0 = std::make_shared<TensorAttributes>();
+    const auto in1 = std::make_shared<TensorAttributes>();
+
+    in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
+    in1->set_name("in1")
+        .set_dim({1, 2, 3, 4})
+        .set_stride({24, 12, -4, 1})
+        .set_data_type(DataType::FLOAT);
+
+    PointwiseAttributes attributes;
+    attributes.set_name("PointwiseNode");
+    attributes.set_mode(PointwiseMode::ADD);
+
+    graph.pointwise(in0, in1, attributes);
+
+    const auto err = graph.validate();
+    EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE) << err.get_message();
+    EXPECT_THAT(err.get_message(),
+                HasSubstr("Tensor in1 strides must be non-negative, got -4 on axis 2"));
+}
+
+TEST_F(TestGraph, ValidateFailsNegativeStrideOnIntermediateTensor)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto a = std::make_shared<TensorAttributes>();
+    a->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
+
+    const auto b = std::make_shared<TensorAttributes>();
+    b->set_dim({8, 5}).set_stride({5, 1}).set_data_type(DataType::FLOAT);
+
+    MatmulAttributes matmulAttributes;
+    matmulAttributes.set_name("MatmulNode");
+    const auto c = graph.matmul(a, b, matmulAttributes);
+
+    PointwiseAttributes reluAttributes;
+    reluAttributes.set_name("ReluNode");
+    reluAttributes.set_mode(PointwiseMode::RELU_FWD);
+    graph.pointwise(c, reluAttributes);
+
+    c->set_stride({-5, 1});
+
+    const auto err = graph.validate();
+    EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE) << err.get_message();
+    EXPECT_THAT(err.get_message(), HasSubstr("MatmulNode::C"));
+    EXPECT_THAT(err.get_message(), HasSubstr("non-negative"));
+}
+
+TEST_F(TestGraph, ValidateFailsNegativeStrideOnGraphOutput)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto in0 = std::make_shared<TensorAttributes>();
+    const auto in1 = std::make_shared<TensorAttributes>();
+
+    in0->set_dim({1, 2, 3, 4}).set_stride({24, 12, 4, 1}).set_data_type(DataType::FLOAT);
+    in1->set_dim({1, 2, 3, 4}).set_stride({24, 12, 4, 1}).set_data_type(DataType::FLOAT);
+
+    PointwiseAttributes attributes;
+    attributes.set_name("PointwiseNode");
+    attributes.set_mode(PointwiseMode::ADD);
+
+    const auto out0 = graph.pointwise(in0, in1, attributes);
+    out0->set_is_virtual(false);
+    out0->set_stride({24, 12, 4, -1});
+
+    const auto err = graph.validate();
+    EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE) << err.get_message();
+    EXPECT_THAT(err.get_message(), HasSubstr("PointwiseNode::OUT_0"));
+    EXPECT_THAT(err.get_message(), HasSubstr("axis 3"));
+}
+
+TEST_F(TestGraph, CustomOpValidateFailsNegativeStrideOnOutput)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto inputA = std::make_shared<TensorAttributes>();
+    inputA->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
+
+    const auto inputB = std::make_shared<TensorAttributes>();
+    inputB->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
+
+    CustomOpAttributes attributes;
+    attributes.set_name("MyCustomOp").set_custom_op_id("example.my_add");
+
+    auto outputs = graph.custom_op({inputA, inputB}, 2, attributes);
+    ASSERT_EQ(outputs.size(), 2u);
+
+    outputs[0]->set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT);
+    outputs[1]->set_dim({4, 8}).set_stride({-8, 1}).set_data_type(DataType::FLOAT);
+
+    const auto err = graph.validate();
+    EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE) << err.get_message();
+    EXPECT_THAT(err.get_message(), HasSubstr("MyCustomOp::output_1"));
+}
+
+TEST_F(TestGraph, ValidateSucceedsWithZeroStrideBroadcastInput)
+{
+    {
+        Graph graph;
+        graph.set_io_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT)
+            .set_intermediate_data_type(DataType::FLOAT);
+
+        const auto in0 = std::make_shared<TensorAttributes>();
+        const auto in1 = std::make_shared<TensorAttributes>();
+
+        in0->set_dim({1, 2, 3, 4}).set_stride({24, 12, 4, 1}).set_data_type(DataType::FLOAT);
+        in1->set_dim({1, 2, 3, 4}).set_stride({0, 0, 0, 1}).set_data_type(DataType::FLOAT);
+
+        PointwiseAttributes attributes;
+        attributes.set_name("PointwiseNode");
+        attributes.set_mode(PointwiseMode::ADD);
+
+        graph.pointwise(in0, in1, attributes);
+
+        const auto validationResult = graph.validate();
+        EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
+    }
+
+    {
+        Graph graph;
+        graph.set_io_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT)
+            .set_intermediate_data_type(DataType::FLOAT);
+
+        const auto a = std::make_shared<TensorAttributes>();
+        a->set_dim({2, 4, 8}).set_stride({32, 8, 1}).set_data_type(DataType::FLOAT);
+
+        const auto b = std::make_shared<TensorAttributes>();
+        b->set_dim({2, 8, 5}).set_stride({0, 5, 1}).set_data_type(DataType::FLOAT);
+
+        MatmulAttributes attributes;
+        attributes.set_name("MatmulNode");
+
+        graph.matmul(a, b, attributes);
+
+        const auto validationResult = graph.validate();
+        EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
+    }
+}
+
+TEST_F(TestGraph, ValidateFailsNegativeStrideOnRaggedOffset)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto raggedOffset = std::make_shared<TensorAttributes>();
+    raggedOffset->set_name("RaggedOffset")
+        .set_dim({2, 1, 1, 1})
+        .set_stride({-1, 1, 1, 1})
+        .set_data_type(DataType::INT64);
+
+    const auto x = std::make_shared<TensorAttributes>();
+    x->set_name("X")
+        .set_dim({2, 3, 4, 5})
+        .set_stride({60, 20, 5, 1})
+        .set_data_type(DataType::FLOAT);
+    x->set_ragged_offset(raggedOffset);
+
+    PointwiseAttributes attributes;
+    attributes.set_name("ReluNode");
+    attributes.set_mode(PointwiseMode::RELU_FWD);
+
+    graph.pointwise(x, attributes);
+
+    const auto err = graph.validate();
+    EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE) << err.get_message();
+    EXPECT_THAT(err.get_message(),
+                HasSubstr("Tensor X ragged offset RaggedOffset strides must be non-negative"));
+}
+
+namespace
+{
+
+// Adds one node through a Graph builder, passing nullptr for the tensor argument at position
+// nullArg, or every tensor argument when nullArg is ALL_TENSOR_ARGS.
+using NullTensorArgBuilder = std::function<void(Graph&, int nullArg)>;
+
+constexpr int ALL_TENSOR_ARGS = -1;
+
+struct NullTensorArgParam
+{
+    std::string name;
+    NullTensorArgBuilder build;
+    int nullArg;
+
+    friend std::ostream& operator<<(std::ostream& os, const NullTensorArgParam& p)
+    {
+        return os << p.name;
+    }
+};
+
+std::shared_ptr<TensorAttributes> packedTensor(const std::vector<int64_t>& dims,
+                                               DataType dataType = DataType::FLOAT)
+{
+    auto tensor = std::make_shared<TensorAttributes>();
+    tensor->set_dim(dims)
+        .set_stride(hipdnn_data_sdk::utilities::generateStrides(dims))
+        .set_data_type(dataType);
+    return tensor;
+}
+
+std::shared_ptr<TensorAttributes> tensorOrNull(int position,
+                                               int nullArg,
+                                               const std::vector<int64_t>& dims,
+                                               DataType dataType = DataType::FLOAT)
+{
+    return position == nullArg ? nullptr : packedTensor(dims, dataType);
+}
+
+// One row per tensor argument of the builder; argNames are in argument order.
+void addNullTensorArgRows(std::vector<NullTensorArgParam>& params,
+                          const std::string& builderName,
+                          const std::vector<std::string>& argNames,
+                          const NullTensorArgBuilder& build)
+{
+    for(size_t i = 0; i < argNames.size(); ++i)
+    {
+        params.push_back({builderName + "Null" + argNames[i], build, static_cast<int>(i)});
+    }
+}
+
+ResampleFwdAttributes maxPoolFwdAttributes()
+{
+    ResampleFwdAttributes attributes;
+    attributes.set_resample_mode(ResampleMode::MAXPOOL);
+    attributes.set_padding_mode(PaddingMode::ZERO_PAD);
+    attributes.set_pre_padding({0, 0});
+    attributes.set_post_padding({0, 0});
+    attributes.set_stride({2, 2});
+    attributes.set_window({2, 2});
+    return attributes;
+}
+
+} // namespace
+
+class TestGraphNullTensorArg : public TestGraph,
+                               public ::testing::WithParamInterface<NullTensorArgParam>
+{
+};
+
+TEST_P(TestGraphNullTensorArg, BuilderAcceptsNullAndValidateReportsAttributeNotSet)
+{
+    const auto& param = GetParam();
+
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+    param.build(graph, param.nullArg);
+
+    const auto result = graph.validate();
+    EXPECT_EQ(result.code, ErrorCode::ATTRIBUTE_NOT_SET) << result.get_message();
+
+    // The same node with every tensor argument set validates, so the error above comes from
+    // the null argument.
+    Graph control;
+    control.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+    param.build(control, ALL_TENSOR_ARGS);
+
+    const auto controlResult = control.validate();
+    EXPECT_TRUE(controlResult.is_good()) << controlResult.get_message();
+}
+
+// This needs to be a helper function rather than being defined inline so that we can use
+// preprocessor directives in it.
+static std::vector<NullTensorArgParam> getNullTensorArgParams()
+{
+    std::vector<NullTensorArgParam> params;
+
+    addNullTensorArgRows(params, "Layernorm", {"X", "Scale", "Bias"}, [](Graph& g, int nullArg) {
+        const auto epsilon = std::make_shared<TensorAttributes>();
+        epsilon->set_value(1e-5f);
+        LayernormAttributes attributes;
+        attributes.set_forward_phase(NormFwdPhase::INFERENCE);
+        attributes.set_epsilon(epsilon);
+        g.layernorm(tensorOrNull(0, nullArg, {2, 6, 4}),
+                    tensorOrNull(1, nullArg, {6, 4}),
+                    tensorOrNull(2, nullArg, {6, 4}),
+                    attributes);
+    });
+
+    addNullTensorArgRows(
+        params, "LayernormBackward", {"Dy", "X", "Scale"}, [](Graph& g, int nullArg) {
+            LayernormBackwardAttributes attributes;
+            attributes.set_mean(packedTensor({16, 1, 1, 1}));
+            attributes.set_inv_variance(packedTensor({16, 1, 1, 1}));
+            attributes.set_epsilon(packedTensor({1}));
+            g.layernorm_backward(tensorOrNull(0, nullArg, {16, 64, 32, 32}),
+                                 tensorOrNull(1, nullArg, {16, 64, 32, 32}),
+                                 tensorOrNull(2, nullArg, {1, 64, 32, 32}),
+                                 attributes);
+        });
+
+    addNullTensorArgRows(params, "PointwiseUnary", {"In0"}, [](Graph& g, int nullArg) {
+        PointwiseAttributes attributes;
+        attributes.set_mode(PointwiseMode::RELU_FWD);
+        g.pointwise(tensorOrNull(0, nullArg, {1, 2, 3, 4}), attributes);
+    });
+
+    addNullTensorArgRows(params, "PointwiseBinary", {"In0", "In1"}, [](Graph& g, int nullArg) {
+        PointwiseAttributes attributes;
+        attributes.set_mode(PointwiseMode::ADD);
+        g.pointwise(tensorOrNull(0, nullArg, {1, 2, 3, 4}),
+                    tensorOrNull(1, nullArg, {1, 2, 3, 4}),
+                    attributes);
+    });
+
+    addNullTensorArgRows(
+        params, "PointwiseTernary", {"In0", "In1", "In2"}, [](Graph& g, int nullArg) {
+            PointwiseAttributes attributes;
+            attributes.set_mode(PointwiseMode::BINARY_SELECT);
+            g.pointwise(tensorOrNull(0, nullArg, {1, 2, 3, 4}),
+                        tensorOrNull(1, nullArg, {1, 2, 3, 4}),
+                        tensorOrNull(2, nullArg, {1, 2, 3, 4}),
+                        attributes);
+        });
+
+    addNullTensorArgRows(params, "Reduction", {"X"}, [](Graph& g, int nullArg) {
+        ReductionAttributes attributes;
+        attributes.set_mode(ReductionMode::ADD);
+        const auto y = g.reduction(tensorOrNull(0, nullArg, {2, 8, 16, 64}), attributes);
+        y->set_dim({2, 8, 1, 1}).set_stride({8, 1, 1, 1});
+    });
+
+    addNullTensorArgRows(params, "ReductionWithOutput", {"X", "Y"}, [](Graph& g, int nullArg) {
+        ReductionAttributes attributes;
+        attributes.set_mode(ReductionMode::ADD);
+        g.reduction(tensorOrNull(0, nullArg, {2, 8, 16, 64}),
+                    tensorOrNull(1, nullArg, {2, 8, 1, 1}),
+                    attributes);
+    });
+
+    addNullTensorArgRows(params, "Matmul", {"A", "B"}, [](Graph& g, int nullArg) {
+        g.matmul(
+            tensorOrNull(0, nullArg, {4, 8}), tensorOrNull(1, nullArg, {8, 5}), MatmulAttributes{});
+    });
+
+    addNullTensorArgRows(params,
+                         "MoeGroupedMatmul",
+                         {"Token", "Weight", "FirstTokenOffset", "TokenIndex", "TokenKs"},
+                         [](Graph& g, int nullArg) {
+                             MoeGroupedMatmulAttributes attributes;
+                             attributes.set_mode(MoeGroupedMatmulMode::SCATTER);
+                             attributes.set_top_k(2);
+                             g.moe_grouped_matmul(
+                                 tensorOrNull(0, nullArg, {1, 8, 16}),
+                                 tensorOrNull(1, nullArg, {2, 16, 32}),
+                                 tensorOrNull(2, nullArg, {2, 1, 1}, DataType::INT32),
+                                 tensorOrNull(3, nullArg, {1, 8, 1}, DataType::INT32),
+                                 tensorOrNull(4, nullArg, {1, 8, 1}, DataType::INT32),
+                                 attributes);
+                         });
+
+#ifdef HIPDNN_ENABLE_SDPA
+    addNullTensorArgRows(params, "Sdpa", {"Q", "K", "V"}, [](Graph& g, int nullArg) {
+        g.sdpa(tensorOrNull(0, nullArg, {2, 8, 16, 64}),
+               tensorOrNull(1, nullArg, {2, 8, 32, 64}),
+               tensorOrNull(2, nullArg, {2, 8, 32, 64}),
+               SdpaAttributes{});
+    });
+
+    addNullTensorArgRows(
+        params, "SdpaBackward", {"Q", "K", "V", "O", "DO", "Stats"}, [](Graph& g, int nullArg) {
+            g.sdpa_backward(tensorOrNull(0, nullArg, {2, 8, 16, 64}),
+                            tensorOrNull(1, nullArg, {2, 8, 32, 64}),
+                            tensorOrNull(2, nullArg, {2, 8, 32, 64}),
+                            tensorOrNull(3, nullArg, {2, 8, 16, 64}),
+                            tensorOrNull(4, nullArg, {2, 8, 16, 64}),
+                            tensorOrNull(5, nullArg, {2, 8, 16, 1}),
+                            SdpaBackwardAttributes{});
+        });
+#endif // HIPDNN_ENABLE_SDPA
+
+    addNullTensorArgRows(params, "Resample", {"X"}, [](Graph& g, int nullArg) {
+        g.resample(tensorOrNull(0, nullArg, {1, 3, 4, 4}), maxPoolFwdAttributes());
+    });
+
+    addNullTensorArgRows(params, "ResampleFwd", {"X"}, [](Graph& g, int nullArg) {
+        g.resample_fwd(tensorOrNull(0, nullArg, {1, 3, 4, 4}), maxPoolFwdAttributes());
+    });
+
+    addNullTensorArgRows(params, "ResampleBwd", {"Dy", "Index"}, [](Graph& g, int nullArg) {
+        ResampleBwdAttributes attributes;
+        attributes.set_pre_padding({1, 1});
+        attributes.set_post_padding({1, 1});
+        attributes.set_stride({2, 2});
+        attributes.set_window({3, 3});
+        attributes.set_resample_mode(ResampleMode::MAXPOOL);
+        attributes.set_padding_mode(PaddingMode::ZERO_PAD);
+        g.resample_bwd(tensorOrNull(0, nullArg, {1, 3, 16, 16}),
+                       attributes,
+                       tensorOrNull(1, nullArg, {1, 3, 16, 16}, DataType::INT32));
+    });
+
+    addNullTensorArgRows(params, "ConvFprop", {"X", "W"}, [](Graph& g, int nullArg) {
+        ConvFpropAttributes attributes;
+        attributes.set_pre_padding({1, 1});
+        attributes.set_post_padding({1, 1});
+        attributes.set_stride({1, 1});
+        attributes.set_dilation({1, 1});
+        g.conv_fprop(tensorOrNull(0, nullArg, {1, 3, 32, 32}),
+                     tensorOrNull(1, nullArg, {64, 3, 3, 3}),
+                     attributes);
+    });
+
+    addNullTensorArgRows(params, "ConvDgrad", {"Dy", "W"}, [](Graph& g, int nullArg) {
+        ConvDgradAttributes attributes;
+        attributes.set_pre_padding({1, 1});
+        attributes.set_post_padding({1, 1});
+        attributes.set_stride({1, 1});
+        attributes.set_dilation({1, 1});
+        const auto dx = g.conv_dgrad(tensorOrNull(0, nullArg, {1, 64, 32, 32}),
+                                     tensorOrNull(1, nullArg, {64, 3, 3, 3}),
+                                     attributes);
+        dx->set_dim({1, 3, 32, 32});
+    });
+
+    addNullTensorArgRows(params, "ConvWgrad", {"Dy", "X"}, [](Graph& g, int nullArg) {
+        ConvWgradAttributes attributes;
+        attributes.set_pre_padding({1, 1});
+        attributes.set_post_padding({1, 1});
+        attributes.set_stride({1, 1});
+        attributes.set_dilation({1, 1});
+        const auto dw = g.conv_wgrad(tensorOrNull(0, nullArg, {1, 64, 32, 32}),
+                                     tensorOrNull(1, nullArg, {1, 3, 32, 32}),
+                                     attributes);
+        dw->set_dim({64, 3, 3, 3});
+    });
+
+    return params;
+}
+
+// NOLINTNEXTLINE(cert-err58-cpp)
+INSTANTIATE_TEST_SUITE_P(Builders,
+                         TestGraphNullTensorArg,
+                         ::testing::ValuesIn(getNullTensorArgParams()),
+                         [](const ::testing::TestParamInfo<NullTensorArgParam>& info) {
+                             return info.param.name;
+                         });
 
 // ============================================================================
 // is_supported_ext() Tests
@@ -6877,7 +8110,7 @@ TEST_F(TestGraph, IsSupportedReturnsTrueWhenEnginesAvailable)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto result = graph.is_supported_ext(_handle);
+    const auto result = graph.is_supported_ext(_handle);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -6934,7 +8167,7 @@ TEST_F(TestGraph, IsSupportedReturnsFalseWhenNoEngines)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto result = graph.is_supported_ext(_handle);
+    const auto result = graph.is_supported_ext(_handle);
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::GRAPH_NOT_SUPPORTED);
 }
@@ -6988,7 +8221,7 @@ TEST_F(TestGraph, BuildReturnsGraphNotSupportedWhenNoEngines)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto result = graph.build(_handle);
+    const auto result = graph.build(_handle);
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::GRAPH_NOT_SUPPORTED);
 }
@@ -7002,7 +8235,7 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsGraphNotSupportedWhenNoEngines)
 
     // Pre-build the graph so get_ranked_engine_ids() proceeds past the
     // "graph not built" guard.
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.get_message();
 
     // Allow descriptor-path calls (tensor/op/graph descriptors, setAttribute, finalize)
@@ -7050,7 +8283,7 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsGraphNotSupportedWhenNoEngines)
         });
 
     std::vector<int64_t> rankedEngineIds;
-    auto result = graph.get_ranked_engine_ids(rankedEngineIds);
+    const auto result = graph.get_ranked_engine_ids(rankedEngineIds);
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::GRAPH_NOT_SUPPORTED);
 }
@@ -7064,7 +8297,7 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsGraphNotSupportedWhenRetrievedCountZe
 
     // Pre-build the graph so get_ranked_engine_ids() proceeds past the
     // "graph not built" guard.
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.get_message();
 
     // Allow descriptor-path calls (tensor/op/graph descriptors, setAttribute, finalize)
@@ -7132,9 +8365,134 @@ TEST_F(TestGraph, GetRankedEngineIdsReturnsGraphNotSupportedWhenRetrievedCountZe
         });
 
     std::vector<int64_t> rankedEngineIds;
-    auto result = graph.get_ranked_engine_ids(rankedEngineIds);
+    const auto result = graph.get_ranked_engine_ids(rankedEngineIds);
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(result.code, ErrorCode::GRAPH_NOT_SUPPORTED);
+}
+
+// The backend may fill fewer engine configurations than it counted; the unfilled
+// descriptors are dropped so the configurations and the engine ids stay index-aligned.
+TEST_F(TestGraph, GetEngineConfigsTrimsDescriptorsToRetrievedCount)
+{
+    auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
+    auto engineDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x9abc);
+
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(heurDesc,
+                                    HIPDNN_ATTR_ENGINEHEUR_RESULTS,
+                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                    0,
+                                    _,
+                                    IsNull()))
+        .WillOnce([](hipdnnBackendDescriptor_t,
+                     hipdnnBackendAttributeName_t,
+                     hipdnnBackendAttributeType_t,
+                     int64_t,
+                     int64_t* elementCount,
+                     void*) {
+            *elementCount = 3;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(heurDesc,
+                                    HIPDNN_ATTR_ENGINEHEUR_RESULTS,
+                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                    3,
+                                    _,
+                                    NotNull()))
+        .WillOnce([](hipdnnBackendDescriptor_t,
+                     hipdnnBackendAttributeName_t,
+                     hipdnnBackendAttributeType_t,
+                     int64_t,
+                     int64_t* elementCount,
+                     void*) {
+            *elementCount = 1;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(_,
+                                    HIPDNN_ATTR_ENGINECFG_ENGINE,
+                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                    1,
+                                    IsNull(),
+                                    NotNull()))
+        .WillOnce([engineDesc](hipdnnBackendDescriptor_t,
+                               hipdnnBackendAttributeName_t,
+                               hipdnnBackendAttributeType_t,
+                               int64_t,
+                               int64_t*,
+                               void* arrayOfElements) {
+            *static_cast<hipdnnBackendDescriptor_t*>(arrayOfElements) = engineDesc;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    EXPECT_CALL(
+        *_mockBackend,
+        backendGetAttribute(
+            engineDesc, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, IsNull(), NotNull()))
+        .WillOnce([](hipdnnBackendDescriptor_t,
+                     hipdnnBackendAttributeName_t,
+                     hipdnnBackendAttributeType_t,
+                     int64_t,
+                     int64_t*,
+                     void* arrayOfElements) {
+            *static_cast<int64_t*>(arrayOfElements) = 42;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+
+    std::vector<std::unique_ptr<detail::ScopedHipdnnBackendDescriptor>> engineConfigs;
+    std::vector<int64_t> engineIds;
+    const auto result = detail::getEngineConfigs(engineConfigs, engineIds, heurDesc, true);
+
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(engineIds, std::vector<int64_t>{42});
+    EXPECT_EQ(engineConfigs.size(), engineIds.size());
+}
+
+// A backend that reports more retrieved configurations than were requested breaks the
+// retrieval contract; the ids past the requested count would have no descriptor.
+TEST_F(TestGraph, GetEngineConfigsRejectsMoreConfigsThanRequested)
+{
+    auto heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x5678);
+
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(heurDesc,
+                                    HIPDNN_ATTR_ENGINEHEUR_RESULTS,
+                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                    0,
+                                    _,
+                                    IsNull()))
+        .WillOnce([](hipdnnBackendDescriptor_t,
+                     hipdnnBackendAttributeName_t,
+                     hipdnnBackendAttributeType_t,
+                     int64_t,
+                     int64_t* elementCount,
+                     void*) {
+            *elementCount = 3;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(heurDesc,
+                                    HIPDNN_ATTR_ENGINEHEUR_RESULTS,
+                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                    1,
+                                    _,
+                                    NotNull()))
+        .WillOnce([](hipdnnBackendDescriptor_t,
+                     hipdnnBackendAttributeName_t,
+                     hipdnnBackendAttributeType_t,
+                     int64_t,
+                     int64_t* elementCount,
+                     void*) {
+            *elementCount = 2;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+
+    std::vector<std::unique_ptr<detail::ScopedHipdnnBackendDescriptor>> engineConfigs;
+    std::vector<int64_t> engineIds;
+    const auto result
+        = detail::getEngineConfigs(engineConfigs, engineIds, heurDesc, /*getAll=*/false);
+
+    EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR) << result.get_message();
 }
 
 TEST_F(TestGraph, IsSupportedAutoBuildsGraphIfNotBuilt)
@@ -7191,7 +8549,7 @@ TEST_F(TestGraph, IsSupportedAutoBuildsGraphIfNotBuilt)
         });
 
     // Call is_supported_ext without calling build_operation_graph first
-    auto result = graph.is_supported_ext(_handle);
+    const auto result = graph.is_supported_ext(_handle);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -7203,7 +8561,7 @@ TEST_F(TestGraph, IsSupportedSkipsBuildIfAlreadyBuilt)
 
     // Pre-build the graph
     graph.validate();
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good());
 
     // Now call is_supported_ext — it should skip validate+build_operation_graph
@@ -7247,7 +8605,7 @@ TEST_F(TestGraph, IsSupportedSkipsBuildIfAlreadyBuilt)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto result = graph.is_supported_ext(_handle);
+    const auto result = graph.is_supported_ext(_handle);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -7261,7 +8619,7 @@ TEST_F(TestGraph, IsSupportedPropagatesValidationErrors)
         .set_intermediate_data_type(DataType::HALF)
         .set_io_data_type(DataType::FLOAT);
 
-    auto in0 = std::make_shared<TensorAttributes>();
+    const auto in0 = std::make_shared<TensorAttributes>();
     in0->set_dim({1, 2, 3, 4}).set_stride({5, 6, 7, 8}).set_data_type(DataType::FLOAT);
 
     PointwiseAttributes attributes;
@@ -7271,7 +8629,7 @@ TEST_F(TestGraph, IsSupportedPropagatesValidationErrors)
     graph.pointwise(in0, attributes);
 
     // is_supported_ext should propagate the validation error
-    auto result = graph.is_supported_ext(_handle);
+    const auto result = graph.is_supported_ext(_handle);
     EXPECT_FALSE(result.is_good());
 }
 
@@ -7304,7 +8662,7 @@ TEST_F(TestGraph, AutoLowerCreatesDescriptorForConstSerialize)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto result = graph.serialize(data);
+    const auto result = graph.serialize(data);
     EXPECT_TRUE(result.is_good()) << result.get_message();
 
     // Now const serialize should succeed because descriptor exists from auto-lower
@@ -7320,11 +8678,11 @@ TEST_F(TestGraph, BuildOperationGraphReLowersExistingDescriptor)
     createBasicBatchnormGraph(graph);
 
     // First build
-    auto result1 = graph.build_operation_graph(_handle);
+    const auto result1 = graph.build_operation_graph(_handle);
     EXPECT_TRUE(result1.is_good()) << result1.get_message();
 
     // Second build — should succeed and replace the existing descriptor
-    auto result2 = graph.build_operation_graph(_handle);
+    const auto result2 = graph.build_operation_graph(_handle);
     EXPECT_TRUE(result2.is_good()) << result2.get_message();
 }
 
@@ -7339,7 +8697,7 @@ TEST_F(TestGraph, ConstBinarySerializeFailsWithoutLoweredDescriptor)
 
     std::vector<uint8_t> data;
     const auto& constGraph = graph;
-    auto result = constGraph.serialize(data);
+    const auto result = constGraph.serialize(data);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
@@ -7365,7 +8723,7 @@ TEST_F(TestGraph, NonConstBinarySerializeAutoLowersWhenNeeded)
         });
 
     std::vector<uint8_t> data;
-    auto result = graph.serialize(data);
+    const auto result = graph.serialize(data);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(data.size(), 16u);
@@ -7392,12 +8750,12 @@ TEST_F(TestGraph, BinarySerializePreservesExistingDescriptor)
         });
 
     std::vector<uint8_t> data1;
-    auto result1 = graph.serialize(data1);
+    const auto result1 = graph.serialize(data1);
     EXPECT_TRUE(result1.is_good()) << result1.get_message();
     EXPECT_EQ(data1.size(), 8u);
 
     std::vector<uint8_t> data2;
-    auto result2 = graph.serialize(data2);
+    const auto result2 = graph.serialize(data2);
     EXPECT_TRUE(result2.is_good()) << result2.get_message();
     EXPECT_EQ(data2.size(), 8u);
     EXPECT_EQ(data1, data2);
@@ -7413,7 +8771,7 @@ TEST_F(TestGraph, BinaryDeserializeFailsWhenBackendFails)
         .WillByDefault(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     const std::vector<uint8_t> data = {0x01, 0x02, 0x03, 0x04};
-    auto result = graph.deserialize(_handle, data);
+    const auto result = graph.deserialize(_handle, data);
     EXPECT_TRUE(result.is_bad());
 }
 
@@ -7462,10 +8820,10 @@ TEST_F(TestGraph, BuildClearsExistingDescriptorFromSerialize)
         });
 
     std::vector<uint8_t> data;
-    auto serializeResult = graph.serialize(data);
+    const auto serializeResult = graph.serialize(data);
     EXPECT_TRUE(serializeResult.is_good()) << serializeResult.get_message();
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good()) << buildResult.get_message();
 }
 
@@ -7479,7 +8837,7 @@ TEST_F(TestGraph, BinaryDeserializeEmptyData)
         .WillByDefault(Return(HIPDNN_STATUS_BAD_PARAM));
 
     const std::vector<uint8_t> emptyData;
-    auto result = graph.deserialize(_handle, emptyData);
+    const auto result = graph.deserialize(_handle, emptyData);
     EXPECT_TRUE(result.is_bad());
 }
 
@@ -7494,7 +8852,7 @@ TEST_F(TestGraph, ConstJsonSerializeFailsWithoutLoweredDescriptor)
 
     std::string jsonData;
     const auto& constGraph = graph;
-    auto result = constGraph.serialize(jsonData);
+    const auto result = constGraph.serialize(jsonData);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
@@ -7510,7 +8868,7 @@ TEST_F(TestGraph, NonConstJsonSerializeAutoLowersWhenNeeded)
         .WillByDefault(
             [](hipdnnBackendDescriptor_t, size_t requestedSize, size_t* graphByteSize, char* data) {
                 const char* fakeJson = R"({"test": true})";
-                auto len = std::strlen(fakeJson) + 1; // include null terminator
+                const auto len = std::strlen(fakeJson) + 1; // include null terminator
                 *graphByteSize = len;
                 if(data != nullptr && requestedSize >= len)
                 {
@@ -7520,7 +8878,7 @@ TEST_F(TestGraph, NonConstJsonSerializeAutoLowersWhenNeeded)
             });
 
     std::string jsonData;
-    auto result = graph.serialize(jsonData);
+    const auto result = graph.serialize(jsonData);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(jsonData, R"({"test": true})");
@@ -7539,7 +8897,7 @@ TEST_F(TestGraph, JsonDeserializeFailsWhenBackendFails)
         .WillByDefault(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     const std::string jsonData = R"({"graph": "test"})";
-    auto result = graph.deserialize(_handle, jsonData);
+    const auto result = graph.deserialize(_handle, jsonData);
     EXPECT_TRUE(result.is_bad());
 }
 
@@ -7577,7 +8935,7 @@ TEST_F(TestGraph, JsonDeserializeEmptyString)
         .WillByDefault(Return(HIPDNN_STATUS_BAD_PARAM));
 
     const std::string emptyJson;
-    auto result = graph.deserialize(_handle, emptyJson);
+    const auto result = graph.deserialize(_handle, emptyJson);
     EXPECT_TRUE(result.is_bad());
 }
 
@@ -7591,7 +8949,7 @@ TEST_F(TestGraph, JsonDeserializeInvalidJson)
         .WillByDefault(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     const std::string invalidJson = R"({not valid json})";
-    auto result = graph.deserialize(_handle, invalidJson);
+    const auto result = graph.deserialize(_handle, invalidJson);
     EXPECT_TRUE(result.is_bad());
 }
 
@@ -7660,7 +9018,7 @@ TEST_F(TestGraph, ToJsonReturnsDataAndSuccess)
         .WillByDefault(
             [](hipdnnBackendDescriptor_t, size_t requestedSize, size_t* graphByteSize, char* data) {
                 const char* fakeJson = R"({"test": true})";
-                auto len = std::strlen(fakeJson) + 1;
+                const auto len = std::strlen(fakeJson) + 1;
                 *graphByteSize = len;
                 if(data != nullptr && requestedSize >= len)
                 {
@@ -7684,7 +9042,7 @@ TEST_F(TestGraph, ToJsonConstReturnsDataAndSuccess)
         .WillByDefault(
             [](hipdnnBackendDescriptor_t, size_t requestedSize, size_t* graphByteSize, char* data) {
                 const char* fakeJson = R"({"test": true})";
-                auto len = std::strlen(fakeJson) + 1;
+                const auto len = std::strlen(fakeJson) + 1;
                 *graphByteSize = len;
                 if(data != nullptr && requestedSize >= len)
                 {
@@ -7728,7 +9086,7 @@ TEST_F(TestGraph, DeserializeBinaryHandleLess)
         });
 
     std::vector<uint8_t> data;
-    auto serResult = graph.serialize(data);
+    const auto serResult = graph.serialize(data);
     ASSERT_TRUE(serResult.is_good()) << serResult.get_message();
     ASSERT_EQ(data.size(), 8u);
 
@@ -7744,7 +9102,7 @@ TEST_F(TestGraph, DeserializeBinaryHandleLess)
         });
 
     Graph graph2;
-    auto result = graph2.deserialize(data);
+    const auto result = graph2.deserialize(data);
 
     EXPECT_EQ(capturedData, data);
     EXPECT_TRUE(result.is_bad());
@@ -7761,7 +9119,7 @@ TEST_F(TestGraph, DeserializeStringHandleLess)
         .WillByDefault(
             [](hipdnnBackendDescriptor_t, size_t requestedSize, size_t* graphByteSize, char* data) {
                 const char* fakeJson = R"({"test": true})";
-                auto len = std::strlen(fakeJson) + 1;
+                const auto len = std::strlen(fakeJson) + 1;
                 *graphByteSize = len;
                 if(data != nullptr && requestedSize >= len)
                 {
@@ -7771,7 +9129,7 @@ TEST_F(TestGraph, DeserializeStringHandleLess)
             });
 
     std::string jsonData;
-    auto serResult = graph.serialize(jsonData);
+    const auto serResult = graph.serialize(jsonData);
     ASSERT_TRUE(serResult.is_good()) << serResult.get_message();
     ASSERT_FALSE(jsonData.empty());
 
@@ -7786,7 +9144,7 @@ TEST_F(TestGraph, DeserializeStringHandleLess)
         });
 
     Graph graph2;
-    auto result = graph2.deserialize(jsonData);
+    const auto result = graph2.deserialize(jsonData);
 
     EXPECT_EQ(capturedJson, jsonData);
     EXPECT_TRUE(result.is_bad());
@@ -7803,11 +9161,11 @@ TEST_F(TestGraph, DeserializeHandleLessThenBuild)
         .WillByDefault(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     const std::vector<uint8_t> data = {0x01, 0x02, 0x03, 0x04};
-    auto desResult = graph.deserialize(data);
+    const auto desResult = graph.deserialize(data);
     EXPECT_TRUE(desResult.is_bad());
 
     // The graph should still be buildable via the normal path
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     EXPECT_TRUE(buildResult.is_good()) << buildResult.get_message();
 }
 
@@ -7828,7 +9186,7 @@ TEST_F(TestGraph, DeserializeBinaryHandleLessSuccess)
         });
 
     const std::vector<uint8_t> data = {0x01, 0x02, 0x03};
-    auto result = graph.deserialize(data);
+    const auto result = graph.deserialize(data);
     // Deserialization itself succeeds, but unpacking the graph descriptor fails
     // because backendGetAttribute is not fully mocked for the graph structure.
     EXPECT_TRUE(result.is_bad());
@@ -7848,7 +9206,7 @@ TEST_F(TestGraph, DeserializeStringHandleLessSuccess)
         });
 
     const std::string jsonData = R"({"graph": "test"})";
-    auto result = graph.deserialize(jsonData);
+    const auto result = graph.deserialize(jsonData);
     // Deserialization itself succeeds, but unpacking the graph descriptor fails
     // because backendGetAttribute is not fully mocked for the graph structure.
     EXPECT_TRUE(result.is_bad());
@@ -7874,7 +9232,7 @@ TEST_F(TestGraph, SerializeToJsonObject)
         .WillByDefault(
             [](hipdnnBackendDescriptor_t, size_t requestedSize, size_t* graphByteSize, char* data) {
                 const char* fakeJson = R"({"operations": [{"type": "batchnorm"}]})";
-                auto len = std::strlen(fakeJson) + 1;
+                const auto len = std::strlen(fakeJson) + 1;
                 *graphByteSize = len;
                 if(data != nullptr && requestedSize >= len)
                 {
@@ -7885,7 +9243,7 @@ TEST_F(TestGraph, SerializeToJsonObject)
 
     // Auto-lower (non-const serialize), then serialize to json object
     nlohmann::json j;
-    auto result = graph.serialize(j);
+    const auto result = graph.serialize(j);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     EXPECT_FALSE(j.empty());
@@ -7902,7 +9260,7 @@ TEST_F(TestGraph, SerializeToJsonObjectAutoLower)
         .WillByDefault(
             [](hipdnnBackendDescriptor_t, size_t requestedSize, size_t* graphByteSize, char* data) {
                 const char* fakeJson = R"({"graph": "auto-lowered"})";
-                auto len = std::strlen(fakeJson) + 1;
+                const auto len = std::strlen(fakeJson) + 1;
                 *graphByteSize = len;
                 if(data != nullptr && requestedSize >= len)
                 {
@@ -7913,7 +9271,7 @@ TEST_F(TestGraph, SerializeToJsonObjectAutoLower)
 
     // Graph is not lowered — non-const serialize(nlohmann::json&) should auto-lower
     nlohmann::json j;
-    auto result = graph.serialize(j);
+    const auto result = graph.serialize(j);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     EXPECT_FALSE(j.empty());
@@ -7937,7 +9295,7 @@ TEST_F(TestGraph, DeserializeFromJsonObjectHandleLess)
         });
 
     const nlohmann::json j = {{"operations", nlohmann::json::array()}};
-    auto result = graph.deserialize(j);
+    const auto result = graph.deserialize(j);
 
     // The nlohmann::json is serialized via dump() before forwarding
     EXPECT_EQ(capturedJson, j.dump());
@@ -7960,7 +9318,7 @@ TEST_F(TestGraph, DeserializeFromJsonObjectWithHandle)
         });
 
     const nlohmann::json j = {{"graph", "test"}, {"operations", nlohmann::json::array()}};
-    auto result = graph.deserialize(_handle, j);
+    const auto result = graph.deserialize(_handle, j);
 
     EXPECT_EQ(capturedJson, j.dump());
     EXPECT_TRUE(result.is_bad());
@@ -8056,14 +9414,14 @@ static void createConvReluFusionGraph(Graph& graph)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("X")
         .set_dim({1, 3, 32, 32})
         .set_stride({3072, 1024, 32, 1})
         .set_data_type(DataType::FLOAT);
 
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(2)
         .set_name("W")
         .set_dim({64, 3, 3, 3})
@@ -8077,13 +9435,13 @@ static void createConvReluFusionGraph(Graph& graph)
     convAttrs.set_stride({1, 1});
     convAttrs.set_dilation({1, 1});
 
-    auto convOut = graph.conv_fprop(x, w, convAttrs);
+    const auto convOut = graph.conv_fprop(x, w, convAttrs);
 
     PointwiseAttributes reluAttrs;
     reluAttrs.set_name("Relu");
     reluAttrs.set_mode(PointwiseMode::RELU_FWD);
 
-    auto y = graph.pointwise(convOut, reluAttrs);
+    const auto y = graph.pointwise(convOut, reluAttrs);
     y->set_output(true).set_uid(3);
 }
 
@@ -8095,14 +9453,14 @@ static void createPointwiseChainGraph(Graph& graph)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("X")
         .set_dim({2, 4, 16, 16})
         .set_stride({1024, 256, 16, 1})
         .set_data_type(DataType::FLOAT);
 
-    auto b = std::make_shared<TensorAttributes>();
+    const auto b = std::make_shared<TensorAttributes>();
     b->set_uid(2)
         .set_name("B")
         .set_dim({2, 4, 16, 16})
@@ -8113,13 +9471,13 @@ static void createPointwiseChainGraph(Graph& graph)
     reluAttrs.set_name("Relu");
     reluAttrs.set_mode(PointwiseMode::RELU_FWD);
 
-    auto activated = graph.pointwise(x, reluAttrs);
+    const auto activated = graph.pointwise(x, reluAttrs);
 
     PointwiseAttributes addAttrs;
     addAttrs.set_name("Add");
     addAttrs.set_mode(PointwiseMode::ADD);
 
-    auto y = graph.pointwise(activated, b, addAttrs);
+    const auto y = graph.pointwise(activated, b, addAttrs);
     y->set_output(true).set_uid(3);
 }
 
@@ -8131,35 +9489,35 @@ static void createDiamondGraph(Graph& graph)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("X")
         .set_dim({1, 2, 8, 8})
         .set_stride({128, 64, 8, 1})
         .set_data_type(DataType::FLOAT);
 
-    auto mean = std::make_shared<TensorAttributes>();
+    const auto mean = std::make_shared<TensorAttributes>();
     mean->set_uid(2)
         .set_name("Mean")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto invVariance = std::make_shared<TensorAttributes>();
+    const auto invVariance = std::make_shared<TensorAttributes>();
     invVariance->set_uid(3)
         .set_name("InvVariance")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(4)
         .set_name("Scale")
         .set_data_type(DataType::FLOAT)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 1, 1});
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(5)
         .set_name("Bias")
         .set_data_type(DataType::FLOAT)
@@ -8169,23 +9527,23 @@ static void createDiamondGraph(Graph& graph)
     BatchnormInferenceAttributes bnAttrs;
     bnAttrs.set_name("BN");
 
-    auto bnOut = graph.batchnorm_inference(x, mean, invVariance, scale, bias, bnAttrs);
+    const auto bnOut = graph.batchnorm_inference(x, mean, invVariance, scale, bias, bnAttrs);
 
     PointwiseAttributes relu1Attrs;
     relu1Attrs.set_name("Relu1");
     relu1Attrs.set_mode(PointwiseMode::RELU_FWD);
-    auto branch1 = graph.pointwise(bnOut, relu1Attrs);
+    const auto branch1 = graph.pointwise(bnOut, relu1Attrs);
 
     PointwiseAttributes relu2Attrs;
     relu2Attrs.set_name("Relu2");
     relu2Attrs.set_mode(PointwiseMode::RELU_FWD);
-    auto branch2 = graph.pointwise(bnOut, relu2Attrs);
+    const auto branch2 = graph.pointwise(bnOut, relu2Attrs);
 
     PointwiseAttributes addAttrs;
     addAttrs.set_name("Add");
     addAttrs.set_mode(PointwiseMode::ADD);
 
-    auto y = graph.pointwise(branch1, branch2, addAttrs);
+    const auto y = graph.pointwise(branch1, branch2, addAttrs);
     y->set_output(true).set_uid(6);
 }
 
@@ -8253,7 +9611,7 @@ TEST_P(TestGraphSerializationRoundTrip, BinarySerializeDeserializeForwardsData)
 
     // Deserialize via from_binary
     Graph graph2;
-    auto desErr = graph2.from_binary(_handle, data);
+    const auto desErr = graph2.from_binary(_handle, data);
 
     // The data should be forwarded correctly to the backend even if unpack fails
     EXPECT_EQ(capturedData, fakeSerializedData);
@@ -8276,7 +9634,7 @@ TEST_P(TestGraphSerializationRoundTrip, JsonSerializeDeserializeForwardsData)
                                      size_t requestedSize,
                                      size_t* graphByteSize,
                                      char* data) {
-            auto len = std::strlen(fakeJsonStr) + 1;
+            const auto len = std::strlen(fakeJsonStr) + 1;
             *graphByteSize = len;
             if(data != nullptr && requestedSize >= len)
             {
@@ -8303,7 +9661,7 @@ TEST_P(TestGraphSerializationRoundTrip, JsonSerializeDeserializeForwardsData)
 
     // Deserialize via from_json
     Graph graph2;
-    auto desErr = graph2.from_json(_handle, jsonData);
+    const auto desErr = graph2.from_json(_handle, jsonData);
 
     // The data should be forwarded correctly to the backend even if unpack fails
     EXPECT_EQ(capturedJson, jsonData);
@@ -8373,7 +9731,7 @@ TEST_F(TestGraph, SinglePlanPathProducesVectorOfSizeOne)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
     graph.build_operation_graph(_handle);
 
@@ -8482,7 +9840,7 @@ TEST_F(TestGraph, SinglePlanPathProducesVectorOfSizeOne)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto execPlanResult = graph.create_execution_plans({HeuristicMode::FALLBACK});
+    const auto execPlanResult = graph.create_execution_plans({HeuristicMode::FALLBACK});
     ASSERT_TRUE(execPlanResult.is_good());
 
     // Verify vector model invariants
@@ -8498,7 +9856,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtProducesVectorOfSizeOne)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
     graph.build_operation_graph(_handle);
 
@@ -8549,7 +9907,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtProducesVectorOfSizeOne)
                 return HIPDNN_STATUS_SUCCESS;
             });
 
-    auto result = graph.create_execution_plan_ext(engineId, {});
+    const auto result = graph.create_execution_plan_ext(engineId, {});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     // Verify vector model invariants after create_execution_plan_ext
@@ -8565,7 +9923,7 @@ TEST_F(TestGraph, CompilePlanFromSpecProducesValidPlan)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
-    auto tensorAttributes = createBasicBatchnormGraph(graph);
+    const auto tensorAttributes = createBasicBatchnormGraph(graph);
     ASSERT_TRUE(graph.validate().is_good());
     graph.build_operation_graph(_handle);
 
@@ -8620,7 +9978,7 @@ TEST_F(TestGraph, CompilePlanFromSpecProducesValidPlan)
     EXPECT_EQ(graph.getCompiledPlansCount(), 0u);
 
     hipdnn_frontend::GraphTestUtils::CompiledPlan plan;
-    auto result = graph.compilePlanFromSpec(engineId, {}, plan);
+    const auto result = graph.compilePlanFromSpec(engineId, {}, plan);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     // Verify the compiled plan has valid descriptors and metadata
@@ -8652,7 +10010,7 @@ TEST_F(TestGraph, DeserializeCompiledPlanUsesVectorModel)
             });
 
     const std::vector<uint8_t> fakeData = {0x01, 0x02};
-    auto result = graph.deserialize_compiled_plan(_handle, fakeData);
+    const auto result = graph.deserialize_compiled_plan(_handle, fakeData);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     // Verify vector model
@@ -8671,7 +10029,7 @@ TEST_F(TestGraph, CreateExecutionPlansRejectsAfterAddEngine)
 {
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectDummyPlanSpec();
-    auto result = graph.create_execution_plans({HeuristicMode::FALLBACK});
+    const auto result = graph.create_execution_plans({HeuristicMode::FALLBACK});
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8679,7 +10037,7 @@ TEST_F(TestGraph, BuildRejectsAfterAddEngine)
 {
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectDummyPlanSpec();
-    auto result = graph.build(_handle);
+    const auto result = graph.build(_handle);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8688,7 +10046,7 @@ TEST_F(TestGraph, AddEngineConfigsRejectsAfterCreateExecutionPlans)
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectDummyCompiledPlan();
     const std::vector<EngineConfigInfo> configs = {{42, "", {}, false, 0}};
-    auto result = graph.add_engine_configs(configs);
+    const auto result = graph.add_engine_configs(configs);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8696,7 +10054,7 @@ TEST_F(TestGraph, AddAllEnginesRejectsAfterCreateExecutionPlans)
 {
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectDummyCompiledPlan();
-    auto result = graph.add_all_engines();
+    const auto result = graph.add_all_engines();
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8741,7 +10099,7 @@ TEST_F(TestGraph, GetPlanNameAtIndexValid)
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectDummyCompiledPlan();
     std::string name;
-    auto result = graph.get_plan_name_at_index(_handle, 0, name);
+    const auto result = graph.get_plan_name_at_index(_handle, 0, name);
     EXPECT_TRUE(result.is_good());
     EXPECT_EQ(name, "0x0000000000000000");
 }
@@ -8750,7 +10108,7 @@ TEST_F(TestGraph, GetPlanNameAtIndexOutOfBounds)
 {
     const hipdnn_frontend::GraphTestUtils graph;
     std::string name;
-    auto result = graph.get_plan_name_at_index(_handle, 0, name);
+    const auto result = graph.get_plan_name_at_index(_handle, 0, name);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8758,7 +10116,7 @@ TEST_F(TestGraph, ExecutePlanAtIndexOutOfBounds)
 {
     const hipdnn_frontend::GraphTestUtils graph;
     const std::unordered_map<int64_t, void*> variantPack;
-    auto result = graph.execute_plan_at_index(_handle, variantPack, nullptr, 0);
+    const auto result = graph.execute_plan_at_index(_handle, variantPack, nullptr, 0);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8767,7 +10125,7 @@ TEST_F(TestGraph, ExecutePlanAtIndexNegativeIndex)
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectDummyCompiledPlan();
     const std::unordered_map<int64_t, void*> variantPack;
-    auto result = graph.execute_plan_at_index(_handle, variantPack, nullptr, -1);
+    const auto result = graph.execute_plan_at_index(_handle, variantPack, nullptr, -1);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8776,7 +10134,7 @@ TEST_F(TestGraph, ExecutePlanAtIndexUncompiledPlan)
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectDummyCompiledPlan();
     const std::unordered_map<int64_t, void*> variantPack;
-    auto result = graph.execute_plan_at_index(_handle, variantPack, nullptr, 0);
+    const auto result = graph.execute_plan_at_index(_handle, variantPack, nullptr, 0);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8789,7 +10147,7 @@ TEST_F(TestGraph, GetAutotuneWorkspaceSizeReturnsZeroWhenEmpty)
 TEST_F(TestGraph, BuildPlanAtIndexOutOfBounds)
 {
     hipdnn_frontend::GraphTestUtils graph;
-    auto result = graph.build_plan_at_index(0);
+    const auto result = graph.build_plan_at_index(0);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -8889,7 +10247,7 @@ TEST_F(TestGraph, TimedExecuteReportsDeviceOnlyWhenStallUsed)
 
     const std::unordered_map<int64_t, void*> variantPack;
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(timing.quality, TimingQuality::DEVICE_ONLY);
@@ -8910,7 +10268,7 @@ TEST_F(TestGraph, TimedExecuteReportsUnstalledWhenStallDeclined)
 
     const std::unordered_map<int64_t, void*> variantPack;
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(timing.quality, TimingQuality::UNSTALLED);
@@ -8931,7 +10289,7 @@ TEST_F(TestGraph, TimedExecuteAcceptsZeroElapsed)
 
     const std::unordered_map<int64_t, void*> variantPack;
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(timing.quality, TimingQuality::DEVICE_ONLY);
@@ -8955,7 +10313,7 @@ TEST_F(TestGraph, TimedExecuteReportsInvalidOnNegativeElapsedWithExactlyOneExecu
 
     const std::unordered_map<int64_t, void*> variantPack;
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(timing.quality, TimingQuality::INVALID);
@@ -8979,7 +10337,7 @@ TEST_F(TestGraph, TimedExecuteRejectsNaNElapsed)
 
     const std::unordered_map<int64_t, void*> variantPack;
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(timing.quality, TimingQuality::INVALID);
@@ -9002,7 +10360,7 @@ TEST_F(TestGraph, TimedExecuteReportsInvalidOnWatchdogTimeoutWithExactlyOneExecu
 
     const std::unordered_map<int64_t, void*> variantPack;
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     // Execution completed; only the measurement is invalid.
     EXPECT_TRUE(result.is_good()) << result.get_message();
@@ -9034,7 +10392,7 @@ TEST_F(TestGraph, TimedExecuteLeavesTimingInvalidOnBackendExecuteFailure)
 
     const std::unordered_map<int64_t, void*> variantPack;
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     EXPECT_FALSE(result.is_good());
     EXPECT_EQ(timing.quality, TimingQuality::INVALID);
@@ -9051,7 +10409,7 @@ TEST_F(TestGraph, TimedExecuteRejectsNoActivePlanAndResetsTiming)
     timing.elapsedMs = 99.0f;
     timing.quality = TimingQuality::DEVICE_ONLY;
 
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_EQ(timing.quality, TimingQuality::INVALID);
@@ -9067,7 +10425,7 @@ TEST_F(TestGraph, TimedExecuteRejectsBarredActivePlanWithoutExecuting)
 
     const std::unordered_map<int64_t, void*> variantPack;
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, variantPack, nullptr, timing);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("barred"), std::string::npos) << result.err_msg;
@@ -9085,7 +10443,7 @@ TEST_F(TestGraph, TimedExecuteTensorMapRejectsNullTensor)
     const std::unordered_map<std::shared_ptr<TensorAttributes>, void*> tensorLookup
         = {{nullptr, reinterpret_cast<void*>(0x1)}};
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, tensorLookup, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, tensorLookup, nullptr, timing);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("uid"), std::string::npos) << result.err_msg;
@@ -9109,7 +10467,7 @@ TEST_F(TestGraph, TimedExecuteTensorMapPacksVariantPackAndReportsTiming)
     const std::unordered_map<std::shared_ptr<TensorAttributes>, void*> tensorLookup
         = {{tensor, reinterpret_cast<void*>(0x1234)}};
     ExecutionTiming timing;
-    auto result = graph.execute_timed_ext(_handle, tensorLookup, nullptr, timing);
+    const auto result = graph.execute_timed_ext(_handle, tensorLookup, nullptr, timing);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(timing.quality, TimingQuality::DEVICE_ONLY);
@@ -9128,7 +10486,7 @@ TEST_F(TestGraph, DeselectWorkspacePlanSpecPath)
     graph.injectPlanSpec(2, 1024);
     graph.injectPlanSpec(3, 2048);
 
-    auto& ref = graph.deselect_workspace_greater_than(1024);
+    const auto& ref = graph.deselect_workspace_greater_than(1024);
     EXPECT_EQ(&ref, &graph);
     EXPECT_EQ(graph.getPlanSpecsCount(), 3u);
     EXPECT_EQ(graph.getMaxWorkspaceAllowed(), 1024);
@@ -9141,7 +10499,7 @@ TEST_F(TestGraph, DeselectWorkspaceCompiledPlanPath)
     graph.injectCompiledPlan(2, 1024);
     graph.injectCompiledPlan(3, 2048);
 
-    auto& ref = graph.deselect_workspace_greater_than(1024);
+    const auto& ref = graph.deselect_workspace_greater_than(1024);
     EXPECT_EQ(&ref, &graph);
     EXPECT_EQ(graph.getCompiledPlansCount(), 3u);
     EXPECT_EQ(graph.getMaxWorkspaceAllowed(), 1024);
@@ -9171,7 +10529,7 @@ TEST_F(TestGraph, DeselectWorkspaceRemovesNone)
 TEST_F(TestGraph, DeselectWorkspaceNoOp)
 {
     hipdnn_frontend::GraphTestUtils graph;
-    auto& ref = graph.deselect_workspace_greater_than(100);
+    const auto& ref = graph.deselect_workspace_greater_than(100);
     EXPECT_EQ(&ref, &graph);
 }
 
@@ -9201,10 +10559,10 @@ TEST_F(TestGraph, DeselectEnginesPlanSpecPath)
     graph.injectPlanSpec(HIPBLASLT_ENGINE_ID, 0);
     graph.injectPlanSpec(HIP_MLOPS_ENGINE_ID, 0);
 
-    auto& ref = graph.deselect_engines({"MIOPEN_ENGINE"});
+    const auto& ref = graph.deselect_engines({"MIOPEN_ENGINE"});
     EXPECT_EQ(&ref, &graph);
     EXPECT_EQ(graph.getPlanSpecsCount(), 3u);
-    auto barredIds = graph.getBarredEngineIds();
+    const auto barredIds = graph.getBarredEngineIds();
     EXPECT_EQ(barredIds.count(MIOPEN_ENGINE_ID), 1u);
 }
 
@@ -9221,7 +10579,7 @@ TEST_F(TestGraph, DeselectEnginesCompiledPlanPath)
 
     graph.deselect_engines({"MIOPEN_ENGINE"});
     EXPECT_EQ(graph.getCompiledPlansCount(), 3u);
-    auto barredIds = graph.getBarredEngineIds();
+    const auto barredIds = graph.getBarredEngineIds();
     EXPECT_EQ(barredIds.count(MIOPEN_ENGINE_ID), 1u);
 }
 
@@ -9240,7 +10598,7 @@ TEST_F(TestGraph, DeselectEnginesUnregisteredNameIsHashed)
     graph.deselect_engines({unregisteredName});
     EXPECT_EQ(graph.getPlanSpecsCount(), 2u);
 
-    auto barredIds = graph.getBarredEngineIds();
+    const auto barredIds = graph.getBarredEngineIds();
     EXPECT_EQ(barredIds.count(hipdnn_data_sdk::utilities::engineNameToId(unregisteredName)), 1u);
 }
 
@@ -9256,7 +10614,7 @@ TEST_F(TestGraph, DeselectEnginesHexIdSpellingBarsThatEngine)
 
     graph.deselect_engines({hexSpelling});
 
-    auto barredIds = graph.getBarredEngineIds();
+    const auto barredIds = graph.getBarredEngineIds();
     EXPECT_EQ(barredIds.count(unnamedEngineId), 1u);
     EXPECT_EQ(barredIds.count(hipdnn_data_sdk::utilities::engineNameToId(hexSpelling)), 0u);
 }
@@ -9266,7 +10624,7 @@ TEST_F(TestGraph, DeselectEnginesEmptyList)
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectPlanSpec(1, 0);
 
-    auto& ref = graph.deselect_engines(std::vector<std::string>{});
+    const auto& ref = graph.deselect_engines(std::vector<std::string>{});
     EXPECT_EQ(&ref, &graph);
     EXPECT_EQ(graph.getPlanSpecsCount(), 1u);
 }
@@ -9274,7 +10632,7 @@ TEST_F(TestGraph, DeselectEnginesEmptyList)
 TEST_F(TestGraph, DeselectEnginesNoOp)
 {
     hipdnn_frontend::GraphTestUtils graph;
-    auto& ref = graph.deselect_engines({"MIOPEN_ENGINE"});
+    const auto& ref = graph.deselect_engines({"MIOPEN_ENGINE"});
     EXPECT_EQ(&ref, &graph);
 }
 
@@ -9432,7 +10790,7 @@ static void mockKnobInfoQueryRepeated(
     hipdnnBackendDescriptor_t engineDesc,
     const std::vector<hipdnnBackendDescriptor_t>& fakeKnobDescs)
 {
-    auto count = static_cast<int64_t>(fakeKnobDescs.size());
+    const auto count = static_cast<int64_t>(fakeKnobDescs.size());
 
     EXPECT_CALL(*mockBackend,
                 backendGetAttribute(engineDesc,
@@ -9492,7 +10850,7 @@ static void setupKnobDescriptorMockRepeated(
     std::optional<int64_t> maxValue = std::nullopt)
 {
     // Mock string attribute (size-query + data-read), repeatable
-    auto mockString = [&](hipdnnBackendAttributeName_t attrName, const std::string& value) {
+    const auto mockString = [&](hipdnnBackendAttributeName_t attrName, const std::string& value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_CHAR, 0, _, nullptr))
             .WillRepeatedly(DoAll(SetArgPointee<4>(static_cast<int64_t>(value.size() + 1)),
@@ -9516,7 +10874,7 @@ static void setupKnobDescriptorMockRepeated(
                 Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    auto mockScalarInt64 = [&](hipdnnBackendAttributeName_t attrName, int64_t value) {
+    const auto mockScalarInt64 = [&](hipdnnBackendAttributeName_t attrName, int64_t value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_INT64, 1, _, NotNull()))
             .WillRepeatedly(
@@ -9529,7 +10887,7 @@ static void setupKnobDescriptorMockRepeated(
                       Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    auto mockScalarBool = [&](hipdnnBackendAttributeName_t attrName, bool value) {
+    const auto mockScalarBool = [&](hipdnnBackendAttributeName_t attrName, bool value) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_BOOLEAN, 1, _, NotNull()))
             .WillRepeatedly(DoAll(Invoke([value](hipdnnBackendDescriptor_t,
@@ -9541,15 +10899,15 @@ static void setupKnobDescriptorMockRepeated(
                                   Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    auto mockOptAbsent = [&](hipdnnBackendAttributeName_t attrName,
-                             hipdnnBackendAttributeType_t attrType) {
+    const auto mockOptAbsent = [&](hipdnnBackendAttributeName_t attrName,
+                                   hipdnnBackendAttributeType_t attrType) {
         EXPECT_CALL(*mockBackend, backendGetAttribute(knobDesc, attrName, attrType, 0, _, nullptr))
             .WillRepeatedly(DoAll(SetArgPointee<4>(0), Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    auto mockOptPresent = [&](hipdnnBackendAttributeName_t attrName,
-                              hipdnnBackendAttributeType_t attrType,
-                              int64_t value) {
+    const auto mockOptPresent = [&](hipdnnBackendAttributeName_t attrName,
+                                    hipdnnBackendAttributeType_t attrType,
+                                    int64_t value) {
         // Count query returns 1 (present)
         EXPECT_CALL(*mockBackend, backendGetAttribute(knobDesc, attrName, attrType, 0, _, nullptr))
             .WillRepeatedly(DoAll(SetArgPointee<4>(1), Return(HIPDNN_STATUS_SUCCESS)));
@@ -9566,7 +10924,7 @@ static void setupKnobDescriptorMockRepeated(
                       Return(HIPDNN_STATUS_SUCCESS)));
     };
 
-    auto mockEmptyVec = [&](hipdnnBackendAttributeName_t attrName) {
+    const auto mockEmptyVec = [&](hipdnnBackendAttributeName_t attrName) {
         EXPECT_CALL(*mockBackend,
                     backendGetAttribute(knobDesc, attrName, HIPDNN_TYPE_INT64, 0, _, nullptr))
             .WillRepeatedly(DoAll(SetArgPointee<4>(0), Return(HIPDNN_STATUS_SUCCESS)));
@@ -9587,7 +10945,7 @@ static void setupKnobDescriptorMockRepeated(
     // Default value and constraints (only int64 supported in this helper)
     if(valueType == HIPDNN_TYPE_INT64)
     {
-        auto intVal = std::get<int64_t>(defaultValue);
+        const auto intVal = std::get<int64_t>(defaultValue);
         mockScalarInt64(HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE, intVal);
 
         if(minValue.has_value())
@@ -9630,7 +10988,7 @@ static hipdnnBackendDescriptor_t buildGraphAndMockEngineRepeated(
     EXPECT_CALL(*mockBackend, backendFinalize(_)).Times(AnyNumber());
     EXPECT_CALL(*mockBackend, backendGetAttribute(_, _, _, _, _, _)).Times(AnyNumber());
 
-    auto buildResult = graph.build_operation_graph(handle);
+    const auto buildResult = graph.build_operation_graph(handle);
     EXPECT_TRUE(buildResult.is_good());
 
     auto engineDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0xE001);
@@ -9680,7 +11038,7 @@ TEST_F(TestGraph, AddEngineRejectsInvalidKnobName)
                                     KnobValueVariant{int64_t{256}});
 
     const int64_t engineId = 42;
-    auto result = graph.add_engine(engineId, {KnobSetting("nonexistent_knob", int64_t{1})});
+    const auto result = graph.add_engine(engineId, {KnobSetting("nonexistent_knob", int64_t{1})});
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("nonexistent_knob"), std::string::npos)
         << "Error message should mention the invalid knob name: " << result.err_msg;
@@ -9707,7 +11065,7 @@ TEST_F(TestGraph, AddEngineRejectsOutOfRangeKnobValue)
                                     int64_t{512});
 
     const int64_t engineId = 42;
-    auto result = graph.add_engine(engineId, {KnobSetting("tile_size", int64_t{9999})});
+    const auto result = graph.add_engine(engineId, {KnobSetting("tile_size", int64_t{9999})});
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("tile_size"), std::string::npos)
         << "Error message should mention the knob name: " << result.err_msg;
@@ -9731,7 +11089,7 @@ TEST_F(TestGraph, AddEngineAcceptsValidKnobSettings)
                                     KnobValueVariant{int64_t{256}});
 
     const int64_t engineId = 42;
-    auto result = graph.add_engine(engineId, {KnobSetting("tile_size", int64_t{256})});
+    const auto result = graph.add_engine(engineId, {KnobSetting("tile_size", int64_t{256})});
     EXPECT_TRUE(result.is_good()) << result.get_message();
 }
 
@@ -9932,7 +11290,7 @@ TEST_F(TestGraph, AddEngineEstimateWarnsWhenBenchmarkingQueryFails)
     const auto state
         = mockEngineConfigWorkspace(_mockBackend, 100, 500, /*failFinalizeWithKnobs=*/true);
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const auto result = graph.add_engine(42, {});
 
@@ -9968,7 +11326,7 @@ TEST_F(TestGraph, AddEngineSweepRejectsInvalidAxisKnob)
     sweepSpec.engineId = engineId;
     sweepSpec.axes = {axis};
 
-    auto result = graph.add_engine_sweep({sweepSpec});
+    const auto result = graph.add_engine_sweep({sweepSpec});
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("nonexistent_knob"), std::string::npos)
         << "Error message should mention the invalid knob name: " << result.err_msg;
@@ -10013,7 +11371,7 @@ TEST_F(TestGraph, AddEngineSweepDropsEmptyValuesAxisAndKeepsOthers)
     sweepSpec.engineId = 42;
     sweepSpec.axes = {tileAxis, warpsAxis};
 
-    auto result = graph.add_engine_sweep({sweepSpec});
+    const auto result = graph.add_engine_sweep({sweepSpec});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     // One spec per tile value; the engine's sweep is NOT eliminated.
@@ -10063,7 +11421,7 @@ TEST_F(TestGraph, AddEngineSweepSoleEmptyValuesAxisYieldsFixedSettingsSpec)
     sweepSpec.axes = {warpsAxis};
     sweepSpec.fixedSettings = {{"tile_size", KnobValueVariant{int64_t{32}}}};
 
-    auto result = graph.add_engine_sweep({sweepSpec});
+    const auto result = graph.add_engine_sweep({sweepSpec});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     auto settings = graph.getPlanSpecKnobSettings();
@@ -10101,7 +11459,7 @@ TEST_F(TestGraph, AddEngineSweepEmptyValuesAxisFixedSettingsConflictResolvesToFi
     sweepSpec.axes = {warpsAxis};
     sweepSpec.fixedSettings = {{"warps", KnobValueVariant{int64_t{8}}}};
 
-    auto result = graph.add_engine_sweep({sweepSpec});
+    const auto result = graph.add_engine_sweep({sweepSpec});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     auto settings = graph.getPlanSpecKnobSettings();
@@ -10140,7 +11498,7 @@ TEST_F(TestGraph, AddEngineSweepStripsBenchmarkingKnobFromAxis)
     sweepSpec.engineId = 42;
     sweepSpec.axes = {tileAxis, benchmarkingAxis};
 
-    auto result = graph.add_engine_sweep({sweepSpec});
+    const auto result = graph.add_engine_sweep({sweepSpec});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     auto settings = graph.getPlanSpecKnobSettings();
@@ -10196,7 +11554,7 @@ TEST_F(TestGraph, AddEngineSweepStripsBenchmarkingKnobFromFixedSettings)
         = {{autotune::detail::BENCHMARKING_KNOB_NAME, KnobValueVariant{int64_t{1}}},
            {"tile_size", KnobValueVariant{int64_t{32}}}};
 
-    auto result = graph.add_engine_sweep({sweepSpec});
+    const auto result = graph.add_engine_sweep({sweepSpec});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     auto settings = graph.getPlanSpecKnobSettings();
@@ -10255,7 +11613,7 @@ TEST_F(TestGraph, GetWorkspaceSizePlanAtIndexErrorOverloadZeroWorkspace)
     graph.injectCompiledPlan(1, 0);
 
     int64_t size = -1;
-    auto result = graph.get_workspace_size_plan_at_index(0, size);
+    const auto result = graph.get_workspace_size_plan_at_index(0, size);
     EXPECT_TRUE(result.is_good());
     EXPECT_EQ(size, 0); // Valid: workspace size is 0, distinguishable from error
 }
@@ -10276,7 +11634,7 @@ TEST_F(TestGraph, WindowSizeValidationOnlyForRunUntilStable)
         config.strategy = AutotuneStrategy::FIXED_AVERAGE;
         config.windowSize = 1; // Would fail if validation were unconditional
 
-        auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
+        const auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
         // Should fail at a later check (null handle), not at windowSize
         EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE)
             << "Expected windowSize validation to be skipped for FIXED_AVERAGE, "
@@ -10292,7 +11650,7 @@ TEST_F(TestGraph, WindowSizeValidationOnlyForRunUntilStable)
         config.strategy = AutotuneStrategy::RUN_UNTIL_STABLE;
         config.windowSize = 1;
 
-        auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
+        const auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
         EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
         EXPECT_NE(result.err_msg.find("windowSize"), std::string::npos)
             << "Error message should mention windowSize: " << result.err_msg;
@@ -10436,7 +11794,7 @@ TEST_F(TestGraph, StabilityThresholdValidationOnlyForRunUntilStable)
         config.timedIterations = 1;
         config.stabilityThreshold = 0.0f; // Would fail if validation were unconditional
 
-        auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
+        const auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
         // Should fail at a later check (null handle), not at stabilityThreshold
         EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE)
             << "Expected stabilityThreshold validation to be skipped for FIXED_AVERAGE, "
@@ -10452,7 +11810,7 @@ TEST_F(TestGraph, StabilityThresholdValidationOnlyForRunUntilStable)
         config.strategy = AutotuneStrategy::RUN_UNTIL_STABLE;
         config.stabilityThreshold = 0.0f;
 
-        auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
+        const auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
         EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
         EXPECT_NE(result.err_msg.find("stabilityThreshold"), std::string::npos)
             << "Error message should mention stabilityThreshold: " << result.err_msg;
@@ -10494,7 +11852,7 @@ TEST_F(TestGraph, AutotuneRejectsMissingTensorUids)
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << "build_operation_graph failed: " << buildResult.err_msg;
 
     graph.injectDummyPlanSpec();
@@ -10519,7 +11877,7 @@ TEST_F(TestGraph, AutotuneAcceptsCompleteVariantPack)
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << "build_operation_graph failed: " << buildResult.err_msg;
 
     graph.injectDummyPlanSpec();
@@ -10547,7 +11905,7 @@ TEST_F(TestGraph, AutotuneAcceptsExtraUidsInVariantPack)
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << "build_operation_graph failed: " << buildResult.err_msg;
 
     graph.injectDummyPlanSpec();
@@ -10579,17 +11937,17 @@ static void createBatchnormGraphWithEpsilon(Graph& graph,
         .set_intermediate_data_type(DataType::FLOAT);
 
     const std::vector<int64_t> dims = {1, 2, 3, 4};
-    auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
     const std::vector<int64_t> derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(dims);
-    auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1).set_name("X").set_dim(dims).set_stride(strides).set_data_type(DataType::FLOAT);
 
-    auto scale = std::make_shared<TensorAttributes>();
+    const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(2).set_name("Scale").set_dim(derivedDims).set_stride(derivedStrides);
 
-    auto bias = std::make_shared<TensorAttributes>();
+    const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(3).set_name("Bias").set_dim(derivedDims).set_stride(derivedStrides);
 
     BatchnormAttributes attributes;
@@ -10611,11 +11969,11 @@ TEST_F(TestGraph, AutotuneDoesNotRequireUidsForCompileTimeConstantScalars)
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
 
-    auto epsilon = std::make_shared<TensorAttributes>();
+    const auto epsilon = std::make_shared<TensorAttributes>();
     epsilon->set_uid(4).set_name("Epsilon").set_value(1e-5F);
     createBatchnormGraphWithEpsilon(graph, epsilon);
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << "build_operation_graph failed: " << buildResult.err_msg;
     ASSERT_TRUE(epsilon->get_has_compile_time_constant());
 
@@ -10637,11 +11995,11 @@ TEST_F(TestGraph, AutotuneDoesNotRequireUidsForRuntimeDefaultScalars)
 
     // set_value() clears the runtime flag, so set the flag after it;
     // set_as_runtime_parameter() would clear the value instead.
-    auto epsilon = std::make_shared<TensorAttributes>();
+    const auto epsilon = std::make_shared<TensorAttributes>();
     epsilon->set_uid(4).set_name("Epsilon").set_value(1e-5F).set_is_pass_by_value(true);
     createBatchnormGraphWithEpsilon(graph, epsilon);
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << "build_operation_graph failed: " << buildResult.err_msg;
     ASSERT_TRUE(epsilon->get_pass_by_value().has_value());
     ASSERT_FALSE(epsilon->get_has_compile_time_constant());
@@ -10663,7 +12021,7 @@ TEST_F(TestGraph, AutotuneStillRequiresUidsForRuntimeUserSuppliedScalars)
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
 
-    auto epsilon = std::make_shared<TensorAttributes>();
+    const auto epsilon = std::make_shared<TensorAttributes>();
     epsilon->set_uid(4)
         .set_name("Epsilon")
         .set_dim({1})
@@ -10672,7 +12030,7 @@ TEST_F(TestGraph, AutotuneStillRequiresUidsForRuntimeUserSuppliedScalars)
         .set_is_pass_by_value(true);
     createBatchnormGraphWithEpsilon(graph, epsilon);
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << "build_operation_graph failed: " << buildResult.err_msg;
     ASSERT_TRUE(epsilon->get_is_pass_by_value());
     ASSERT_FALSE(epsilon->get_has_compile_time_constant());
@@ -10698,7 +12056,7 @@ TEST_F(TestGraph, AddEnginesCreatesMultiplePlanSpecs)
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.err_msg;
 
     // Mock engine knob queries so add_engine() validation passes
@@ -10716,7 +12074,7 @@ TEST_F(TestGraph, AddEnginesCreatesMultiplePlanSpecs)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    auto result = graph.add_engines({MIOPEN_ENGINE_ID, HIPBLASLT_ENGINE_ID});
+    const auto result = graph.add_engines({MIOPEN_ENGINE_ID, HIPBLASLT_ENGINE_ID});
     EXPECT_TRUE(result.is_good()) << result.err_msg;
     EXPECT_EQ(graph.getPlanSpecsCount(), 2u);
 }
@@ -10726,14 +12084,14 @@ TEST_F(TestGraph, AddEnginesReturnsErrorOnInvalidId)
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
 
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.err_msg;
 
     // Let the engine knob query fail for all engines to simulate invalid IDs
     ON_CALL(*_mockBackend, backendGetAttribute(_, HIPDNN_ATTR_ENGINE_KNOB_INFO, _, _, _, _))
         .WillByDefault(Return(HIPDNN_STATUS_NOT_SUPPORTED));
 
-    auto result = graph.add_engines({99999});
+    const auto result = graph.add_engines({99999});
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -10741,7 +12099,7 @@ TEST_F(TestGraph, AddEnginesMutualExclusionGuard)
 {
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectDummyCompiledPlan();
-    auto result = graph.add_engines({1, 2});
+    const auto result = graph.add_engines({1, 2});
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("add_engines()"), std::string::npos)
         << "Error message should mention add_engines(): " << result.err_msg;
@@ -10750,7 +12108,7 @@ TEST_F(TestGraph, AddEnginesMutualExclusionGuard)
 TEST_F(TestGraph, AddEnginesEmptyInputReturnsError)
 {
     hipdnn_frontend::GraphTestUtils graph;
-    auto result = graph.add_engines({});
+    const auto result = graph.add_engines({});
     EXPECT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
@@ -10766,10 +12124,10 @@ TEST_F(TestGraph, DeselectEnginesByIdRemovesFromPlanSpecs)
     graph.injectPlanSpec(20, 0);
     graph.injectPlanSpec(30, 0);
 
-    auto& ref = graph.deselect_engines(std::vector<int64_t>{10, 30});
+    const auto& ref = graph.deselect_engines(std::vector<int64_t>{10, 30});
     EXPECT_EQ(&ref, &graph);
     EXPECT_EQ(graph.getPlanSpecsCount(), 3u);
-    auto barredIds = graph.getBarredEngineIds();
+    const auto barredIds = graph.getBarredEngineIds();
     EXPECT_EQ(barredIds, (std::unordered_set<int64_t>{10, 30}));
 }
 
@@ -10782,7 +12140,7 @@ TEST_F(TestGraph, DeselectEnginesByIdRemovesFromCompiledPlans)
 
     graph.deselect_engines(std::vector<int64_t>{20});
     EXPECT_EQ(graph.getCompiledPlansCount(), 3u);
-    auto barredIds = graph.getBarredEngineIds();
+    const auto barredIds = graph.getBarredEngineIds();
     EXPECT_EQ(barredIds, (std::unordered_set<int64_t>{20}));
 }
 
@@ -10791,7 +12149,7 @@ TEST_F(TestGraph, DeselectEnginesByIdEmptyVector)
     hipdnn_frontend::GraphTestUtils graph;
     graph.injectPlanSpec(1, 0);
 
-    auto& ref = graph.deselect_engines(std::vector<int64_t>{});
+    const auto& ref = graph.deselect_engines(std::vector<int64_t>{});
     EXPECT_EQ(&ref, &graph);
     EXPECT_EQ(graph.getPlanSpecsCount(), 1u);
 }
@@ -10805,7 +12163,7 @@ TEST_F(TestGraph, Tier3AutotuneRequiresCompiledPlans)
     hipdnn_frontend::GraphTestUtils graph;
     // No compiled plans injected - should fail with "No autotuning candidates"
     std::unordered_map<int64_t, void*> pack = {{0, reinterpret_cast<void*>(0x1)}};
-    auto result = graph.autotune(_handle, pack, nullptr, nullptr);
+    const auto result = graph.autotune(_handle, pack, nullptr, nullptr);
     EXPECT_TRUE(result.is_bad());
 }
 
@@ -10824,7 +12182,7 @@ TEST_F(TestGraph, AutotuneTier1RejectsPlanSpecs)
     const std::unordered_map<int64_t, void*> emptyPack;
     const AutotuneConfig config;
 
-    auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
+    const auto result = graph.autotune(nullptr, emptyPack, nullptr, config);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("compiled-plan path only"), std::string::npos)
         << "Error should mention compiled-plan path: " << result.err_msg;
@@ -10838,7 +12196,7 @@ TEST_F(TestGraph, AutotuneTier1AcceptsCompiledPlans)
     const std::unordered_map<int64_t, void*> dummyPack = {{1, reinterpret_cast<void*>(0x1)}};
     const AutotuneConfig config;
 
-    auto result = graph.autotune(nullptr, dummyPack, nullptr, config);
+    const auto result = graph.autotune(nullptr, dummyPack, nullptr, config);
     // Should fail at handle validation, NOT at the plan-spec guard
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("handle"), std::string::npos)
@@ -10854,7 +12212,7 @@ TEST_F(TestGraph, AutotuneTier2AcceptsPlanSpecs)
     const AutotuneConfig config;
 
     // The general overload accepts workspaceSize
-    auto result = graph.autotune(nullptr, dummyPack, nullptr, int64_t{1024}, config);
+    const auto result = graph.autotune(nullptr, dummyPack, nullptr, int64_t{1024}, config);
     // Should fail at handle validation, NOT at plan-spec guard
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("handle"), std::string::npos)
@@ -10869,7 +12227,7 @@ TEST_F(TestGraph, AutotuneTier2RejectsNegativeWorkspaceSize)
     const std::unordered_map<int64_t, void*> dummyPack = {{1, reinterpret_cast<void*>(0x1)}};
 
     // Negative workspaceSize must be rejected at the general-overload entry point
-    auto result = graph.autotune(nullptr, dummyPack, nullptr, int64_t{-1});
+    const auto result = graph.autotune(nullptr, dummyPack, nullptr, int64_t{-1});
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("workspaceSize"), std::string::npos)
         << "Error should mention workspaceSize: " << result.err_msg;
@@ -10883,7 +12241,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceRejectsEmptyCompiledPlans)
 {
     hipdnn_frontend::GraphTestUtils graph;
     // No create_execution_plans() - _compiledPlans is empty.
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("create_execution_plans()"), std::string::npos)
         << "Error should mention create_execution_plans(): " << result.err_msg;
@@ -10892,7 +12250,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceRejectsEmptyCompiledPlans)
 TEST_F(TestGraph, BuildPlansAllRejectsEmptyCompiledPlans)
 {
     hipdnn_frontend::GraphTestUtils graph;
-    auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
 }
 
@@ -10919,7 +12277,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceActivePlanFailureFallsBackToNextPlan
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/128);
     mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(0));
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -10941,7 +12299,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceCandidateFailureContinuesToLaterPlan
     mockPlanFinalize(20, HIPDNN_STATUS_ALLOC_FAILED, Exactly(1), "out of device memory");
     mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/64);
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 2u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -10963,7 +12321,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceAllPlansFailReturnsAggregatedError)
     mockPlanFinalize(20, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "execution context lost 20");
     mockPlanFinalize(30, HIPDNN_STATUS_ALLOC_FAILED, Exactly(1), "out of device memory 30");
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
     EXPECT_EQ(result.err_msg.rfind("Failed to finalize any execution plan "
@@ -10996,7 +12354,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceAllPlansFailReturnsAggregatedError)
     EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false, false}));
 }
 
-TEST_F(TestGraph, BuildPlansHeuristicsChoiceRepeatedCallOnFinalizedPlanReturnsItsError)
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceRepeatedCallOnFinalizedPlanReturnsOk)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
@@ -11004,15 +12362,13 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceRepeatedCallOnFinalizedPlanReturnsIt
     graph.injectValidCompiledPlan(/*engineId=*/20, /*workspaceSize=*/-1, /*barred=*/false);
     graph.setActivePlanFinalizedForTest(0);
 
-    // The backend refuses to finalize the already finalized plan again. That is not an engine
-    // failure: the error is returned and no other plan is activated.
-    mockPlanFinalize(10, HIPDNN_STATUS_BAD_PARAM, Exactly(1), "already finalized");
+    // The plan is built: the call succeeds without finalizing it again and no other plan is
+    // activated.
+    mockPlanFinalize(10, HIPDNN_STATUS_BAD_PARAM, Exactly(0), "already finalized");
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
-    ASSERT_TRUE(result.is_bad());
-    EXPECT_NE(result.err_msg.find("already finalized"), std::string::npos) << result.err_msg;
-    EXPECT_NE(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    EXPECT_TRUE(result.is_good()) << result.get_message();
 
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11020,7 +12376,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceRepeatedCallOnFinalizedPlanReturnsIt
     EXPECT_EQ(*graph.selectedEngineIdForTest(), 10);
 }
 
-TEST_F(TestGraph, BuildPlansHeuristicsChoiceAllPlansFailMessageOmitsSkippedCandidates)
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceAllPlansFailMessageListsAlreadyBarredCandidate)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
@@ -11033,14 +12389,17 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceAllPlansFailMessageOmitsSkippedCandi
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
     mockPlanFinalize(30, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "failure of engine 30");
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
     EXPECT_NE(result.err_msg.find("engine 10: "), std::string::npos) << result.err_msg;
     EXPECT_NE(result.err_msg.find("failure of engine 10"), std::string::npos) << result.err_msg;
     EXPECT_NE(result.err_msg.find("engine 30: "), std::string::npos) << result.err_msg;
     EXPECT_NE(result.err_msg.find("failure of engine 30"), std::string::npos) << result.err_msg;
-    EXPECT_EQ(result.err_msg.find("engine 20"), std::string::npos) << result.err_msg;
+    // A plan an earlier evaluation barred is skipped without being finalized, and its skip
+    // reason is listed with the finalize failures.
+    EXPECT_NE(result.err_msg.find("engine 20: barred by an earlier evaluation"), std::string::npos)
+        << result.err_msg;
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
     EXPECT_FALSE(graph.isExecutionPlanFinalized());
     EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true, false}));
@@ -11055,7 +12414,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceSinglePlanFailureReturnsPlanCreation
 
     mockPlanFinalize(10, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "execution context lost");
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
     EXPECT_NE(result.err_msg.find("engine 10: "), std::string::npos) << result.err_msg;
@@ -11084,7 +12443,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceFallbackSkipsDeselectedEngine)
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
     mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/64);
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 2u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11093,21 +12452,22 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceFallbackSkipsDeselectedEngine)
     EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true, false}));
 }
 
-TEST_F(TestGraph, BuildPlansHeuristicsChoiceFallbackSkipsCandidateOverWorkspaceLimit)
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceFallbackSkipsCandidateOverEngineConfigWorkspaceLimit)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
     graph.deselect_workspace_greater_than(100);
-    graph.injectValidCompiledPlan(/*engineId=*/10, /*workspaceSize=*/-1, /*barred=*/false);
-    graph.injectValidCompiledPlan(/*engineId=*/20, /*workspaceSize=*/-1, /*barred=*/false);
-    graph.injectValidCompiledPlan(/*engineId=*/30, /*workspaceSize=*/-1, /*barred=*/false);
-    graph.setActivePlanForTest(0);
+    _engineConfigWorkspace[10] = 50;
+    _engineConfigWorkspace[20] = 500;
+    _engineConfigWorkspace[30] = 50;
 
     mockPlanFinalize(10, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "execution context lost");
-    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+    // The engine config of plan 20 reports more than the limit, so it is never finalized.
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
     mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/50);
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 2u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11120,18 +12480,17 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceFallbackAcceptsCandidateAtWorkspaceL
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
     graph.deselect_workspace_greater_than(100);
-    graph.injectValidCompiledPlan(/*engineId=*/10, /*workspaceSize=*/-1, /*barred=*/false);
-    graph.injectValidCompiledPlan(/*engineId=*/20, /*workspaceSize=*/-1, /*barred=*/false);
-    graph.injectValidCompiledPlan(/*engineId=*/30, /*workspaceSize=*/-1, /*barred=*/false);
-    graph.setActivePlanForTest(0);
+    // The limit bars only workspaces strictly greater than it, so equal is accepted.
+    _engineConfigWorkspace[10] = 50;
+    _engineConfigWorkspace[20] = 100;
 
     mockPlanFinalize(10, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "execution context lost");
-    // The limit bars only workspaces strictly greater than it, so equal is accepted.
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/100);
     mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(0));
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11153,7 +12512,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceFallbackSkipsAlreadyBarredCandidate)
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
     mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/64);
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 2u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11162,26 +12521,26 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceFallbackSkipsAlreadyBarredCandidate)
     EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true, false}));
 }
 
-TEST_F(TestGraph, BuildPlansHeuristicsChoiceActivePlanOverWorkspaceLimitDoesNotFallBack)
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceTopPlanOverEngineConfigWorkspaceBuildsNextSurvivor)
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
     graph.deselect_workspace_greater_than(100);
-    graph.injectValidCompiledPlan(/*engineId=*/10, /*workspaceSize=*/-1, /*barred=*/false);
-    graph.injectValidCompiledPlan(/*engineId=*/20, /*workspaceSize=*/-1, /*barred=*/false);
-    graph.setActivePlanForTest(0);
+    _engineConfigWorkspace[10] = 500;
+    _engineConfigWorkspace[20] = 50;
 
-    // The active plan finalizes, so no fallback applies even though its workspace is over
-    // the limit.
-    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
-    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    // The engine config of the top plan reports more than the limit: the plan is never
+    // finalized and the next plan serves.
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/40);
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
-    ASSERT_TRUE(result.is_bad());
-    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
-    EXPECT_NE(result.err_msg.find("exceeds deselect limit"), std::string::npos) << result.err_msg;
-    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
-    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
     EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
 }
 
@@ -11201,7 +12560,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoicePreferredEngineFailureFallsBackFromT
     mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/32);
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11228,7 +12587,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoicePreferredEngineFallbackWalkSkipsFail
     mockPlanFinalize(10, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "engine 10 failed");
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/32);
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11264,7 +12623,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceSetAttributeFailureFallsBackToNextPl
                                     _))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11287,7 +12646,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceSetAttributeFailureOnEveryPlanNamesT
         .Times(2)
         .WillRepeatedly(Return(HIPDNN_STATUS_BAD_PARAM));
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
     EXPECT_NE(result.err_msg.find("engine 10: Failed to set the engine config on execution plan"),
@@ -11321,7 +12680,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceWorkspaceQueryFailureFallsBackToNext
                                     _))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
-    auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -11340,12 +12699,2029 @@ TEST_F(TestGraph, BuildPlansAllSkipsPlanWithOtherFailure)
     mockPlanFinalize(10, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "execution context lost");
     mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
 
-    auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
     ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
     EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
+}
+
+TEST_F(TestGraph, BuildPlansAllDoesNotFinalizeAgainAPlanWhoseWorkspaceQueryFailed)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.injectValidCompiledPlan(/*engineId=*/10, /*workspaceSize=*/-1, /*barred=*/false);
+    graph.injectValidCompiledPlan(/*engineId=*/20, /*workspaceSize=*/-1, /*barred=*/false);
+    graph.setActivePlanForTest(0);
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(GraphTestUtils::executionPlanHandleFor(10),
+                                    HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
+                                    HIPDNN_TYPE_INT64,
+                                    1,
+                                    _,
+                                    _))
+        .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
+
+    auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+
+    result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+}
+
+TEST_F(TestGraph, BuildPlansAllFinalizesAPlanWithACachedWorkspaceThatWasNeverFinalized)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.injectValidCompiledPlan(/*engineId=*/10, /*workspaceSize=*/0, /*barred=*/false);
+    graph.setActivePlanForTest(0);
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexFinalizesAPlanWithACachedWorkspaceThatWasNeverFinalized)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.injectValidCompiledPlan(/*engineId=*/10, /*workspaceSize=*/0, /*barred=*/false);
+    graph.setActivePlanForTest(0);
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+
+    const auto result = graph.build_plan_at_index(0);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+}
+
+// ============================================================================
+// Engine filters: note filters, evaluation, persistence
+//
+// Every engine filter (deselect_engines, the note filters, deselect_workspace_greater_than)
+// is judged by one evaluation: a plan is filtered when its engine is deselected, it fails
+// the note filters, its engine-config workspace exceeds the limit or cannot be read, or an
+// earlier evaluation barred it. Filters persist; check_support() answers "is this supported
+// with these filters?" and the build paths build the best plan that passes them.
+// ============================================================================
+
+TEST_F(TestGraph, BuildPlansAllDeselectNondeterministicBarsReportingEngine)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    _numericalNotes[10] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+}
+
+TEST_F(TestGraph, BuildPlansAllSelectKeepsOnlyEnginesReportingEverySelectedNote)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
+    _numericalNotes[10] = {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE};
+    _numericalNotes[20]
+        = {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE, HIPDNN_NUMERICAL_NOTE_STRICT_NAN_PROP};
+    _numericalNotes[30] = {HIPDNN_NUMERICAL_NOTE_STRICT_NAN_PROP};
+    graph.select_numeric_notes({NumericalNote::TENSOR_CORE, NumericalNote::STRICT_NAN_PROP});
+
+    // Only engine 20 reports both selected notes.
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+    mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false, true}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+}
+
+TEST_F(TestGraph, BuildPlansAllNoteFiltersOfBothFamiliesBarEngineFailingEither)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
+    _numericalNotes[10] = {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE};
+    _numericalNotes[30] = {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE};
+    _behaviorNotes[10] = {HIPDNN_BEHAVIOR_NOTE_RUNTIME_COMPILATION};
+    _behaviorNotes[20] = {HIPDNN_BEHAVIOR_NOTE_RUNTIME_COMPILATION};
+    graph.select_numeric_notes({NumericalNote::TENSOR_CORE});
+    graph.select_behavior_notes({BehaviorNote::RUNTIME_COMPILATION});
+
+    // Engine 20 fails the numerical filter, engine 30 the behavior filter.
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true, true}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceDeselectedTopPlanBuildsNextSurvivor)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_engines(std::vector<int64_t>{10});
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceNoteFilteredTopPlanBuildsNextSurvivor)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    _numericalNotes[10] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceAlreadyBarredTopPlanBuildsNextSurvivor)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.setPlanBarredForTest(0);
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceWalkSkipsFilteredCandidateAfterFinalizeFailure)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
+    graph.deselect_engines(std::vector<int64_t>{20});
+
+    mockPlanFinalize(10, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "execution context lost");
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 2u);
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 30);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceSafetyNetRejectsPlanFinalizedOverLimitAndBuildsNext)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 50;
+    _engineConfigWorkspace[20] = 50;
+
+    // The engine config of plan 10 reports 50, yet the plan finalizes with 500: the plan is
+    // rejected after it finalized and the next plan serves.
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/40);
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    // The call succeeds, so the WARN is the only sign of the plugin contract breach.
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "engine 10"));
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansWarnsWhenPlanWorkspaceExceedsEngineConfigWithoutLimit)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    _engineConfigWorkspace[10] = 50;
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+
+    // With no limit the plan is never rejected; the WARN is the only sign of the breach.
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false}));
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_WARN), 1u) << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "(id 10)"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "workspace 500"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "engine config workspace 50"));
+}
+
+TEST_F(TestGraph, BuildPlansReadsNoEngineConfigWorkspaceWhenWarnLoggingIsOff)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    _engineConfigWorkspace[10] = 50;
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_OFF);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_TRUE(_engineConfigWorkspaceReads.empty());
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_WARN), 0u);
+}
+
+TEST_F(TestGraph, BuildPlansPlanOverEngineConfigWithinLimitLogsExactlyOneWarn)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 50;
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/80);
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false}));
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_WARN), 1u) << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "engine config workspace 50"));
+}
+
+TEST_F(TestGraph, BuildPlansPlanOverLimitLogsOnlyTheRejectionWarn)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 50;
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_WARN), 1u) << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "rejected: finalized workspace 500"));
+}
+
+TEST_F(TestGraph, BuildPlansCompliantPlanLogsNoWorkspaceWarn)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    _engineConfigWorkspace[10] = 50;
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/50);
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(_engineConfigWorkspaceReads.size(), 1u);
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_WARN), 0u) << recorder.getRecordedLogsAsString();
+}
+
+TEST_F(TestGraph, BuildPlansReadsNoEngineConfigWorkspaceWhenLogLevelIsError)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    _engineConfigWorkspace[10] = 50;
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+
+    // WARN is below the ERROR level, so the comparison neither queries the plugin nor logs.
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_TRUE(_engineConfigWorkspaceReads.empty());
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_WARN), 0u) << recorder.getRecordedLogsAsString();
+}
+
+TEST_F(TestGraph, BuildPlansWithUnreadableEngineConfigWorkspaceAndNoLimitBuildsWithoutWarn)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    _unreadableWorkspaceEngines.insert(10);
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+
+    // The read is attempted, fails, and skips the comparison; the plan still builds.
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(_engineConfigWorkspaceReads, (std::vector<int64_t>{10}));
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_WARN), 0u) << recorder.getRecordedLogsAsString();
+}
+
+TEST_F(TestGraph, AutotunePlanSpecWarnsWhenBenchmarkedPlanWorkspaceExceedsEngineConfig)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    graph.injectPlanSpec(61, /*workspaceSize=*/100);
+    _engineConfigWorkspace[61] = 50;
+
+    // The config reports 50, yet the plan finalizes with 500.
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(
+                    _, HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE, HIPDNN_TYPE_INT64, 1, nullptr, _))
+        .Times(AnyNumber())
+        .WillRepeatedly([](hipdnnBackendDescriptor_t,
+                           hipdnnBackendAttributeName_t,
+                           hipdnnBackendAttributeType_t,
+                           int64_t,
+                           int64_t*,
+                           void* out) {
+            *static_cast<int64_t*>(out) = 500;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    mockSuccessfulBenchmarkExecution();
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{100000}, AutotuneConfig{}, {}, &results);
+
+    ASSERT_TRUE(result.is_good()) << result.err_msg;
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results.front().succeeded);
+    EXPECT_EQ(countWorkspaceBreachWarns(recorder), 1u) << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "(id 61)"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "workspace 500"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "engine config workspace 50"));
+}
+
+TEST_F(TestGraph, AutotunePlanSpecWarnsWhenPrimingPlanWorkspaceExceedsEngineConfig)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    graph.injectPlanSpec(61, /*workspaceSize=*/100, /*supportsExhaustive=*/true);
+    _engineConfigWorkspace[61] = 50;
+
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(
+                    _, HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE, HIPDNN_TYPE_INT64, 1, nullptr, _))
+        .Times(AnyNumber())
+        .WillRepeatedly([](hipdnnBackendDescriptor_t,
+                           hipdnnBackendAttributeName_t,
+                           hipdnnBackendAttributeType_t,
+                           int64_t,
+                           int64_t*,
+                           void* out) {
+            *static_cast<int64_t*>(out) = 500;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    mockSuccessfulBenchmarkExecution();
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    AutotuneConfig config;
+    config.mode = TuneMode::EXHAUSTIVE;
+    const auto result
+        = graph.autotune(_handle, variantPack, workspace, int64_t{100000}, config, {}, &results);
+
+    ASSERT_TRUE(result.is_good()) << result.err_msg;
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_TRUE(results.front().succeeded);
+    EXPECT_TRUE(results.front().ranExhaustive);
+    // One WARN for the priming plan and one for the benchmarked plan, both over the config.
+    EXPECT_EQ(countWorkspaceBreachWarns(recorder), 2u) << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "engine config workspace 50"));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceSafetyNetRejectingEveryPlanReturnsNoSurvivorCode)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 50;
+    _engineConfigWorkspace[20] = 50;
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("engine 10: finalized workspace 500 exceeds limit 100 "
+                                  "(engine config reported 50)"),
+              std::string::npos)
+        << result.err_msg;
+    EXPECT_NE(result.err_msg.find("engine 20: finalized workspace 500 exceeds limit 100 "
+                                  "(engine config reported 50)"),
+              std::string::npos)
+        << result.err_msg;
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, true}));
+}
+
+TEST_F(TestGraph, BuildPlansAllSafetyNetRejectsPlanFinalizedOverLimit)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 50;
+    _engineConfigWorkspace[20] = 50;
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/40);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansAllSafetyNetRejectingEveryPlanReturnsNoSurvivorCode)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 50;
+    _engineConfigWorkspace[20] = 50;
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("finalized workspace 500 exceeds limit 100"), std::string::npos)
+        << result.err_msg;
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, true}));
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexSafetyNetRejectsPlanFinalizedOverLimit)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 50;
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plan_at_index(0);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("finalized workspace 500 exceeds limit 100"), std::string::npos)
+        << result.err_msg;
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceAfterBuildReturnsOkAndIgnoresNewFilterOnActivePlan)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareBuiltGraph(graph);
+    graph.deselect_engines(std::vector<int64_t>{10});
+
+    // A repeated call succeeds without finalizing again, evaluating a filter or trying
+    // another plan.
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    expectActivePlanExecutable(graph, 16);
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceOnDeserializedPlanReturnsOk)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.installDeserializedPlanForTest();
+
+    // The deserialized plan was finalized at load and has no engine config; a build call
+    // succeeds and leaves it active.
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_NE(graph.getActiveExecutionPlanPtr(), nullptr);
+}
+
+TEST_F(TestGraph, CheckSupportAfterBuildMarksNothingAndKeepsActivePlanExecutable)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareBuiltGraph(graph);
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    graph.deselect_engines(std::vector<int64_t>{10});
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    expectActivePlanExecutable(graph, 16);
+
+    // The second call replaces the first, so engine 10 is eligible again.
+    graph.deselect_engines(std::vector<int64_t>{20});
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    expectActivePlanExecutable(graph, 16);
+
+    graph.deselect_engines(std::vector<int64_t>{10, 20});
+    const auto result = graph.check_support();
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    expectActivePlanExecutable(graph, 16);
+}
+
+TEST_F(TestGraph, DeselectEnginesNameThenIdBarsOnlyTheIdEngine)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    graph.deselect_engines({hipdnn_data_sdk::utilities::formatEngineIdHex(10)});
+    graph.deselect_engines(std::vector<int64_t>{20});
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+}
+
+TEST_F(TestGraph, DeselectEnginesIdThenNameBarsOnlyTheNamedEngine)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    graph.deselect_engines(std::vector<int64_t>{10});
+    graph.deselect_engines({hipdnn_data_sdk::utilities::formatEngineIdHex(20)});
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+}
+
+TEST_F(TestGraph, DeselectEnginesEmptyNameListClearsTheFilterBeforeAnyEvaluation)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 8);
+
+    graph.deselect_engines({hipdnn_data_sdk::utilities::formatEngineIdHex(10)});
+    graph.deselect_engines(std::vector<std::string>{});
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+}
+
+TEST_F(TestGraph, DeselectEnginesEmptyListClearsTheFilterBeforeAnyEvaluation)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 8);
+
+    graph.deselect_engines(std::vector<int64_t>{10});
+    graph.deselect_engines(std::vector<int64_t>{});
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+}
+
+TEST_F(TestGraph, DeselectEnginesEmptyListDoesNotReadmitAPlanAnEvaluationBarred)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 8);
+
+    graph.deselect_engines(std::vector<int64_t>{10});
+    ASSERT_TRUE(graph.build_plans(BuildPlanPolicy::ALL).is_good());
+    ASSERT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+
+    // The mark is sticky: clearing the filter does not re-admit the plan.
+    graph.deselect_engines(std::vector<int64_t>{});
+    EXPECT_TRUE(graph.build_plans(BuildPlanPolicy::ALL).is_good());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+}
+
+TEST_F(TestGraph, BuildPlansAllAfterHeuristicsChoiceBuildsOnlyTheOtherPlans)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    ASSERT_TRUE(graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE).is_good());
+    ASSERT_EQ(graph.getActivePlanIndex(), 0u);
+
+    // Plan 0 is not finalized again; plan 1 is, and does not become active.
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 8);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    expectActivePlanExecutable(graph, 16);
+}
+
+TEST_F(TestGraph, BuildPlansAllAfterAllFinalizesNoPlanAgain)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 8);
+
+    ASSERT_TRUE(graph.build_plans(BuildPlanPolicy::ALL).is_good());
+    ASSERT_EQ(graph.getActivePlanIndex(), 0u);
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 8);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    expectActivePlanExecutable(graph, 16);
+}
+
+TEST_F(TestGraph, AutotuneAfterBuildReportsFilteredActivePlanBarredWithoutMarkingIt)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareBuiltGraph(graph);
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 8);
+    graph.deselect_engines(std::vector<int64_t>{10, 20});
+
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    const auto result
+        = graph.autotune(_handle, variantPack, nullptr, AutotuneConfig{}, {}, &results);
+
+    // Nothing is benchmarkable. The finalized active plan is reported barred but not marked;
+    // the other plan is marked.
+    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
+    ASSERT_EQ(results.size(), 2u);
+    for(const auto& r : results)
+    {
+        EXPECT_FALSE(r.succeeded);
+        EXPECT_NE(r.errorMessage.find("Plan barred: deselect_engines"), std::string::npos)
+            << r.errorMessage;
+    }
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    expectActivePlanExecutable(graph, 16);
+}
+
+TEST_F(TestGraph, BuildPlansAllAfterBuildLeavesFilteredActivePlanActiveAndUnbarred)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareBuiltGraph(graph);
+    graph.deselect_engines(std::vector<int64_t>{10});
+
+    // The filtered active plan is skipped, not finalized again and not marked; the other plan
+    // finalizes but does not replace it.
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", 8);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    expectActivePlanExecutable(graph, 16);
+}
+
+TEST_F(TestGraph, BuildPlansAllAfterBuildWithEveryPlanFilteredSucceedsAndKeepsTheActivePlan)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareBuiltGraph(graph);
+    graph.deselect_engines(std::vector<int64_t>{10, 20});
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    // A built plan exists after the call, so it succeeds; the filtered active plan is logged
+    // as skipped, not marked, and stays executable.
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true}));
+    expectActivePlanExecutable(graph, 16);
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexOnFilteredActivePlanReturnsNoSurvivorCodeAndKeepsItActive)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareBuiltGraph(graph);
+    graph.deselect_engines(std::vector<int64_t>{10});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0), "", 16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plan_at_index(0);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+    expectActivePlanExecutable(graph, 16);
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceWithoutFilterTouchesOnlyTopPlanAndReadsNothing)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
+    _numericalNotes[10] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_TRUE(_numericalNoteReads.empty());
+    EXPECT_TRUE(_behaviorNoteReads.empty());
+    EXPECT_TRUE(_engineConfigWorkspaceReads.empty());
+}
+
+TEST_F(TestGraph, CheckSupportNoSurvivorListsEverySkipReason)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareNoSurvivorGraph(graph);
+
+    const auto result = graph.check_support();
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    expectNoSurvivorMessage(result.err_msg);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false, false, false}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceNoSurvivorListsEverySkipReason)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareNoSurvivorGraph(graph);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    expectNoSurvivorMessage(result.err_msg);
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, true, true, true}));
+}
+
+TEST_F(TestGraph, BuildPlansAllNoSurvivorListsEverySkipReason)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareNoSurvivorGraph(graph);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    expectNoSurvivorMessage(result.err_msg);
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, true, true, true}));
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexNoSurvivorNamesTheSkipReasonOfItsIndex)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareNoSurvivorGraph(graph);
+
+    const std::vector<std::string> reasons = {"deselect_engines",
+                                              "numerical note filter",
+                                              "behavior note filter",
+                                              "workspace 500 exceeds limit 100"};
+    for(size_t index = 0; index < reasons.size(); ++index)
+    {
+        const auto result = graph.build_plan_at_index(static_cast<int64_t>(index));
+        ASSERT_TRUE(result.is_bad());
+        EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+        EXPECT_NE(result.err_msg.find(reasons[index]), std::string::npos) << result.err_msg;
+    }
+}
+
+TEST_F(TestGraph, AutotuneNoSurvivorReturnsInvalidValueWithEveryPlanReportedBarred)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareNoSurvivorGraph(graph);
+
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    const auto result
+        = graph.autotune(_handle, variantPack, nullptr, AutotuneConfig{}, {}, &results);
+
+    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
+    ASSERT_EQ(results.size(), 4u);
+    for(const auto& r : results)
+    {
+        EXPECT_FALSE(r.succeeded);
+        EXPECT_NE(r.errorMessage.find("Plan barred: "), std::string::npos) << r.errorMessage;
+    }
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, true, true, true}));
+}
+
+TEST_F(TestGraph, BuildPlansAllWithoutFilterAndEveryFinalizeFailingKeepsBackendError)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+
+    mockPlanFinalize(10, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "execution context lost");
+    mockPlanFinalize(20, HIPDNN_STATUS_PLUGIN_ERROR, Exactly(1), "execution context lost");
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexDeselectedEngineReturnsNoSurvivorCode)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_engines(std::vector<int64_t>{20});
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/8);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto removed = graph.build_plan_at_index(1);
+    ASSERT_TRUE(removed.is_bad());
+    EXPECT_EQ(removed.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true}));
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+
+    const auto kept = graph.build_plan_at_index(0);
+    EXPECT_TRUE(kept.is_good()) << kept.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexNoteFilteredEngineReadsNotesOfTheIndexedEngineOnly)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
+    _numericalNotes[20] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    for(const int64_t engineId : {10, 20, 30})
+    {
+        mockPlanFinalize(engineId, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    }
+
+    const auto result = graph.build_plan_at_index(1);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{20}));
+    EXPECT_TRUE(_behaviorNoteReads.empty());
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexOverEngineConfigWorkspaceLimitReturnsNoSurvivorCode)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[20] = 500;
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plan_at_index(1);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_EQ(_engineConfigWorkspaceReads, (std::vector<int64_t>{20}));
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexAfterBuildPlansAllReturnsNoSurvivorCodeForNewFilter)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/8);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/8);
+    ASSERT_TRUE(graph.build_plans(BuildPlanPolicy::ALL).is_good());
+
+    graph.deselect_engines(std::vector<int64_t>{20});
+    const auto result = graph.build_plan_at_index(1);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+}
+
+TEST_F(TestGraph, CheckSupportWithLowerSurvivingPlanReturnsOk)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_engines(std::vector<int64_t>{10});
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.check_support();
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+}
+
+TEST_F(TestGraph, CheckSupportFailsWhenDeselectEnginesBarsEveryPlan)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_engines(std::vector<int64_t>{10, 20});
+
+    const auto result = graph.check_support();
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+}
+
+TEST_F(TestGraph, CheckSupportFailsWhenEveryEngineConfigWorkspaceExceedsLimit)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 500;
+    _engineConfigWorkspace[20] = 600;
+
+    const auto result = graph.check_support();
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("engine 10: workspace 500 exceeds limit 100"), std::string::npos)
+        << result.err_msg;
+    EXPECT_NE(result.err_msg.find("engine 20: workspace 600 exceeds limit 100"), std::string::npos)
+        << result.err_msg;
+}
+
+TEST_F(TestGraph, CheckSupportFailsWhenDeselectEnginesBarsTheOnlyNoteSurvivor)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    _numericalNotes[20] = {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE};
+    graph.select_numeric_notes({NumericalNote::TENSOR_CORE});
+    graph.deselect_engines(std::vector<int64_t>{20});
+
+    const auto result = graph.check_support();
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("engine 10: numerical note filter"), std::string::npos)
+        << result.err_msg;
+    EXPECT_NE(result.err_msg.find("engine 20: deselect_engines"), std::string::npos)
+        << result.err_msg;
+}
+
+TEST_F(TestGraph, CheckSupportSkipsPlanWithUnreadableWorkspaceAndPassesOnNextPlan)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _unreadableWorkspaceEngines.insert(10);
+    _engineConfigWorkspace[20] = 50;
+
+    const auto result = graph.check_support();
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+}
+
+TEST_F(TestGraph, CheckSupportWithOnlyCandidateUnreadableWorkspaceReturnsNoSurvivorWithReason)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    graph.deselect_workspace_greater_than(100);
+    _unreadableWorkspaceEngines.insert(10);
+
+    const auto result = graph.check_support();
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("workspace unknown"), std::string::npos) << result.err_msg;
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceWalksPastPlanWithUnreadableWorkspace)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _unreadableWorkspaceEngines.insert(10);
+    _engineConfigWorkspace[20] = 50;
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/40);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexOnPlanWithUnreadableWorkspaceReturnsNoSurvivorCode)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    graph.deselect_workspace_greater_than(100);
+    _unreadableWorkspaceEngines.insert(10);
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plan_at_index(0);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("workspace unknown"), std::string::npos) << result.err_msg;
+}
+
+TEST_F(TestGraph, CheckSupportWithOnlyStickyBarredPlanSetEvaluatesInsteadOfReturningBackendError)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.setPlanBarredForTest(0);
+
+    // The active plan is barred, yet plan 20 passes, so the graph is supported.
+    const auto result = graph.check_support();
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+}
+
+TEST_F(TestGraph, CheckSupportWithNoFilterIsUnchangedAndReadsNothing)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    _numericalNotes[10] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+
+    const auto result = graph.check_support();
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_TRUE(_numericalNoteReads.empty());
+    EXPECT_TRUE(_behaviorNoteReads.empty());
+    EXPECT_TRUE(_engineConfigWorkspaceReads.empty());
+
+    hipdnn_frontend::GraphTestUtils emptyGraph;
+    EXPECT_EQ(emptyGraph.check_support().code, ErrorCode::HIPDNN_BACKEND_ERROR);
+}
+
+TEST_F(TestGraph, CheckSupportPassImpliesBuildPlansHeuristicsChoiceSucceeds)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_engines(std::vector<int64_t>{10});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[20] = 50;
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/40);
+
+    ASSERT_TRUE(graph.check_support().is_good());
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+}
+
+TEST_F(TestGraph, FiltersSetBeforeCreateExecutionPlansApplyToTheCreatedPlans)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareRankedGraph(graph, {10, 20, 30, 40});
+    // Engine 10 is deselected, 20 fails the note filter, 30's engine config is over the limit.
+    _numericalNotes[20] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    _engineConfigWorkspace[30] = 500;
+    _engineConfigWorkspace[40] = 50;
+    graph.deselect_engines(std::vector<int64_t>{10});
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+    graph.deselect_workspace_greater_than(100);
+
+    ASSERT_TRUE(graph.create_execution_plans().is_good());
+    EXPECT_TRUE(graph.check_support().is_good());
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 40);
+    EXPECT_EQ(graph.getActivePlanIndex(), 3u);
+}
+
+TEST_F(TestGraph, FiltersSetBeforeBuildApplyToThePlansItCreates)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    installEngineFilterMocks();
+    _rankedEngineIds = {10, 20, 30, 40};
+    createBasicBatchnormGraph(graph);
+    _numericalNotes[20] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    _engineConfigWorkspace[30] = 500;
+    _engineConfigWorkspace[40] = 50;
+    graph.deselect_engines(std::vector<int64_t>{10});
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+    graph.deselect_workspace_greater_than(100);
+
+    const auto result = graph.build(_handle);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 40);
+}
+
+TEST_F(TestGraph, FiltersSurviveASecondCreateExecutionPlans)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareRankedGraph(graph, {10, 20});
+    graph.deselect_engines(std::vector<int64_t>{10});
+
+    ASSERT_TRUE(graph.create_execution_plans().is_good());
+    ASSERT_TRUE(graph.create_execution_plans().is_good());
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
+}
+
+// --------------------------------------------------------------------------
+// Graph copies
+// --------------------------------------------------------------------------
+
+TEST_F(TestGraph, CopySharesTheOperationGraphAndFinalizedPlans)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareRankedGraph(graph, {10, 20});
+    ASSERT_TRUE(graph.create_execution_plans().is_good());
+    ASSERT_TRUE(graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE).is_good());
+
+    const hipdnn_frontend::GraphTestUtils copy = graph;
+
+    EXPECT_EQ(copy.get_raw_graph_descriptor(), graph.get_raw_graph_descriptor());
+    ASSERT_EQ(copy.getCompiledPlansCount(), 2u);
+    EXPECT_EQ(copy.engineConfigHandleAt(0), graph.engineConfigHandleAt(0));
+    EXPECT_EQ(copy.engineConfigHandleAt(1), graph.engineConfigHandleAt(1));
+    EXPECT_EQ(copy.executionPlanHandleAt(0), graph.executionPlanHandleAt(0));
+    EXPECT_EQ(copy.getActivePlanIndex(), 0u);
+    EXPECT_TRUE(copy.isExecutionPlanFinalized());
+    ASSERT_TRUE(copy.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*copy.selectedEngineIdForTest(), 10);
+
+    // Plan 1 was not built, so its descriptor would be finalized in place: the copy owns a
+    // new one.
+    EXPECT_NE(copy.executionPlanHandleAt(1), nullptr);
+    EXPECT_NE(copy.executionPlanHandleAt(1), graph.executionPlanHandleAt(1));
+}
+
+TEST_F(TestGraph, CopySharesADeserializedPlan)
+{
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.installDeserializedPlanForTest();
+
+    const hipdnn_frontend::GraphTestUtils copy = graph;
+
+    EXPECT_EQ(copy.executionPlanHandleAt(0), graph.executionPlanHandleAt(0));
+    EXPECT_TRUE(copy.isExecutionPlanFinalized());
+}
+
+TEST_F(TestGraph, BuildingACopyLeavesTheOriginalsPlansUnbuilt)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareRankedGraph(graph, {10, 20});
+    ASSERT_TRUE(graph.create_execution_plans().is_good());
+
+    hipdnn_frontend::GraphTestUtils copy = graph;
+    EXPECT_CALL(*_mockBackend, backendFinalize(graph.executionPlanHandleAt(0))).Times(0);
+    EXPECT_CALL(*_mockBackend, backendFinalize(graph.executionPlanHandleAt(1))).Times(0);
+
+    const auto built = copy.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(built.is_good()) << built.get_message();
+
+    EXPECT_TRUE(copy.isExecutionPlanFinalized());
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+}
+
+TEST_F(TestGraph, RecreatingPlansOnACopyLeavesTheOriginalsBuiltPlan)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareRankedGraph(graph, {10, 20});
+    ASSERT_TRUE(graph.create_execution_plans().is_good());
+    ASSERT_TRUE(graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE).is_good());
+    const auto builtPlan = graph.executionPlanHandleAt(0);
+
+    hipdnn_frontend::GraphTestUtils copy = graph;
+    copy.deselect_engines(std::vector<int64_t>{10});
+    ASSERT_TRUE(copy.create_execution_plans().is_good());
+    ASSERT_TRUE(copy.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE).is_good());
+    ASSERT_TRUE(copy.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*copy.selectedEngineIdForTest(), 20);
+
+    EXPECT_TRUE(graph.getBarredEngineIds().empty());
+    EXPECT_EQ(graph.executionPlanHandleAt(0), builtPlan);
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 10);
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    auto variantPack = testVariantPack();
+    const auto executed = graph.execute(_handle, variantPack, nullptr);
+    EXPECT_TRUE(executed.is_good()) << executed.get_message();
+}
+
+TEST_F(TestGraph, CopiesOwnTheirEngineFilters)
+{
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.deselect_engines(std::vector<int64_t>{10});
+    graph.deselect_workspace_greater_than(100);
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    hipdnn_frontend::GraphTestUtils copy = graph;
+    EXPECT_EQ(copy.getBarredEngineIds(), (std::unordered_set<int64_t>{10}));
+    EXPECT_EQ(copy.getMaxWorkspaceAllowed(), 100);
+    EXPECT_EQ(copy.getDeselectedNumericalNotes(),
+              (std::vector<NumericalNote>{NumericalNote::NONDETERMINISTIC}));
+
+    copy.deselect_engines(std::vector<int64_t>{20});
+    copy.deselect_workspace_greater_than(50);
+    copy.deselect_numeric_notes({NumericalNote::TENSOR_CORE});
+    graph.deselect_engines(std::vector<int64_t>{});
+
+    EXPECT_TRUE(graph.getBarredEngineIds().empty());
+    EXPECT_EQ(graph.getMaxWorkspaceAllowed(), 100);
+    EXPECT_EQ(graph.getDeselectedNumericalNotes(),
+              (std::vector<NumericalNote>{NumericalNote::NONDETERMINISTIC}));
+    EXPECT_EQ(copy.getBarredEngineIds(), (std::unordered_set<int64_t>{20}));
+    EXPECT_EQ(copy.getMaxWorkspaceAllowed(), 50);
+    EXPECT_EQ(
+        copy.getDeselectedNumericalNotes(),
+        (std::vector<NumericalNote>{NumericalNote::NONDETERMINISTIC, NumericalNote::TENSOR_CORE}));
+}
+
+TEST_F(TestGraph, CopyLowersItsOwnOperationGraphWhenTheOriginalsIsNotFinalized)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    ON_CALL(*_mockBackend, backendGetSerializedBinaryGraphExt(_, _, _, _))
+        .WillByDefault([](hipdnnBackendDescriptor_t,
+                          size_t requestedSize,
+                          size_t* graphByteSize,
+                          uint8_t* buf) {
+            *graphByteSize = 4;
+            if(buf != nullptr && requestedSize >= 4)
+            {
+                std::memset(buf, 0xAA, 4);
+            }
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    hipdnn_frontend::GraphTestUtils graph;
+    createBasicBatchnormGraph(graph);
+    // serialize() lowers the graph without a handle, so the descriptor is not finalized.
+    std::vector<uint8_t> data;
+    ASSERT_TRUE(graph.serialize(data).is_good());
+    const auto originalDesc = graph.get_raw_graph_descriptor();
+    ASSERT_NE(originalDesc, nullptr);
+
+    hipdnn_frontend::GraphTestUtils copy = graph;
+    EXPECT_EQ(copy.get_raw_graph_descriptor(), nullptr);
+
+    EXPECT_CALL(*_mockBackend, backendFinalize(_)).Times(AnyNumber());
+    EXPECT_CALL(*_mockBackend, backendFinalize(originalDesc)).Times(0);
+    const auto built = copy.build_operation_graph(_handle);
+    ASSERT_TRUE(built.is_good()) << built.get_message();
+    EXPECT_NE(copy.get_raw_graph_descriptor(), nullptr);
+    EXPECT_NE(copy.get_raw_graph_descriptor(), originalDesc);
+    EXPECT_EQ(graph.get_raw_graph_descriptor(), originalDesc);
+}
+
+TEST_F(TestGraph, NodesAddedToACopyAreNotInTheOriginal)
+{
+    hipdnn_frontend::GraphTestUtils graph;
+    createBasicBatchnormGraph(graph);
+
+    hipdnn_frontend::GraphTestUtils copy = graph;
+    EXPECT_EQ(copy.getPrivateGraphSubnodes(), graph.getPrivateGraphSubnodes());
+
+    createBasicBatchnormGraph(copy);
+    EXPECT_EQ(graph.getPrivateGraphSubnodes().size(), 1u);
+    EXPECT_EQ(copy.getPrivateGraphSubnodes().size(), 2u);
+}
+
+TEST_F(TestGraph, SharedDescriptorsAreDestroyedOnceByTheLastCopy)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    std::unordered_map<hipdnnBackendDescriptor_t, int> destroyed;
+    ON_CALL(*_mockBackend, backendDestroyDescriptor(_))
+        .WillByDefault([&destroyed](hipdnnBackendDescriptor_t desc) {
+            ++destroyed[desc];
+            return HIPDNN_STATUS_SUCCESS;
+        });
+
+    auto graph = std::make_unique<hipdnn_frontend::GraphTestUtils>();
+    prepareRankedGraph(*graph, {10, 20});
+    ASSERT_TRUE(graph->create_execution_plans().is_good());
+    ASSERT_TRUE(graph->build_plans(BuildPlanPolicy::HEURISTICS_CHOICE).is_good());
+    const auto graphDesc = graph->get_raw_graph_descriptor();
+    const auto builtPlan = graph->executionPlanHandleAt(0);
+
+    hipdnnBackendDescriptor_t copysOwnPlan = nullptr;
+    {
+        // The copy and its destruction are what this test checks.
+        // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
+        const hipdnn_frontend::GraphTestUtils copy = *graph;
+        copysOwnPlan = copy.executionPlanHandleAt(1);
+    }
+    EXPECT_EQ(destroyed[graphDesc], 0);
+    EXPECT_EQ(destroyed[builtPlan], 0);
+    EXPECT_EQ(destroyed[copysOwnPlan], 1);
+
+    graph.reset();
+    EXPECT_EQ(destroyed[graphDesc], 1);
+    EXPECT_EQ(destroyed[builtPlan], 1);
+}
+
+TEST_F(TestGraph, CopyAssignmentReplacesTheTargetsState)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils source;
+    prepareRankedGraph(source, {10, 20});
+    ASSERT_TRUE(source.create_execution_plans().is_good());
+    ASSERT_TRUE(source.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE).is_good());
+
+    hipdnn_frontend::GraphTestUtils target;
+    target.deselect_engines(std::vector<int64_t>{30});
+    target = source;
+
+    EXPECT_EQ(target.get_raw_graph_descriptor(), source.get_raw_graph_descriptor());
+    EXPECT_EQ(target.executionPlanHandleAt(0), source.executionPlanHandleAt(0));
+    EXPECT_TRUE(target.isExecutionPlanFinalized());
+    EXPECT_TRUE(target.getBarredEngineIds().empty());
+
+    const auto& alias = target;
+    target = alias;
+    EXPECT_EQ(target.executionPlanHandleAt(0), source.executionPlanHandleAt(0));
+    EXPECT_TRUE(target.isExecutionPlanFinalized());
+}
+
+TEST_F(TestGraph, CreateExecutionPlanExtOnEngineRemovedByFilterFailsCheckSupportAndBuildPlans)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareRankedGraph(graph, {10, 20});
+    graph.deselect_engines(std::vector<int64_t>{10});
+
+    ASSERT_TRUE(graph.create_execution_plan_ext(10, {}).is_good());
+
+    const auto supported = graph.check_support();
+    ASSERT_TRUE(supported.is_bad());
+    EXPECT_EQ(supported.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+
+    const auto built = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(built.is_bad());
+    EXPECT_EQ(built.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+}
+
+TEST_F(TestGraph, AutotuneWithNoteFilterSetAfterPlansCreatedReportsNoteFilteredPlanBarred)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20}, /*workspaceSize=*/512);
+    _numericalNotes[20] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    void* workspace = reinterpret_cast<void*>(0x1000);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{1024}, AutotuneConfig{}, {}, &results);
+    ASSERT_TRUE(result.is_good()) << result.err_msg;
+
+    const auto barred = std::find_if(
+        results.begin(), results.end(), [](const AutotuneResult& r) { return r.engineId == 20; });
+    ASSERT_NE(barred, results.end());
+    EXPECT_FALSE(barred->succeeded);
+    EXPECT_NE(barred->errorMessage.find("Plan barred: numerical note filter"), std::string::npos)
+        << barred->errorMessage;
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true}));
+}
+
+TEST_F(TestGraph, AutotuneWithDeselectedEngineSetAfterPlansCreatedReportsPlanBarred)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20}, /*workspaceSize=*/512);
+    graph.deselect_engines(std::vector<int64_t>{20});
+
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    void* workspace = reinterpret_cast<void*>(0x1000);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{1024}, AutotuneConfig{}, {}, &results);
+    ASSERT_TRUE(result.is_good()) << result.err_msg;
+
+    const auto barred = std::find_if(
+        results.begin(), results.end(), [](const AutotuneResult& r) { return r.engineId == 20; });
+    ASSERT_NE(barred, results.end());
+    EXPECT_FALSE(barred->succeeded);
+    EXPECT_NE(barred->errorMessage.find("Plan barred: deselect_engines"), std::string::npos)
+        << barred->errorMessage;
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, true}));
+}
+
+// Plan-spec path: the note filters and the engine-config workspace are judged on the compiled
+// engine config before any priming or finalizing. The limit applies to that value, not to the
+// spec's pre-compile estimate (which includes the priming configuration).
+TEST_F(TestGraph, AutotunePlanSpecNoteFilteredSpecIsReportedBarredBeforeFinalize)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    graph.injectPlanSpec(61, /*workspaceSize=*/512);
+    graph.injectPlanSpec(62, /*workspaceSize=*/512, /*supportsExhaustive=*/true);
+    _numericalNotes[62] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    mockSuccessfulBenchmarkExecution();
+
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    AutotuneConfig config;
+    config.mode = TuneMode::EXHAUSTIVE;
+    const auto result
+        = graph.autotune(_handle, variantPack, workspace, int64_t{100000}, config, {}, &results);
+    ASSERT_TRUE(result.is_good()) << result.err_msg;
+
+    const auto barred = std::find_if(
+        results.begin(), results.end(), [](const AutotuneResult& r) { return r.engineId == 62; });
+    ASSERT_NE(barred, results.end());
+    EXPECT_FALSE(barred->succeeded);
+    EXPECT_NE(barred->errorMessage.find("Plan barred: numerical note filter"), std::string::npos)
+        << barred->errorMessage;
+    // Never finalized, so no compiled workspace; the estimate is kept.
+    EXPECT_EQ(barred->workspaceSize, -1);
+    EXPECT_EQ(barred->estimatedWorkspaceSize, 512);
+    EXPECT_TRUE(barred->supportsExhaustive);
+    EXPECT_FALSE(barred->ranExhaustive);
+    EXPECT_TRUE(barred->exhaustiveNotRunReason.empty());
+}
+
+TEST_F(TestGraph, AutotunePlanSpecJudgesTheLimitByTheCompiledEngineConfigNotTheEstimate)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    // Spec 61: the estimate is over the limit but the compiled config fits.
+    // Spec 62: the estimate fits but the compiled config is over the limit.
+    graph.injectPlanSpec(61, /*workspaceSize=*/5000);
+    graph.injectPlanSpec(62, /*workspaceSize=*/100);
+    _engineConfigWorkspace[61] = 800;
+    _engineConfigWorkspace[62] = 2000;
+    graph.deselect_workspace_greater_than(1000);
+
+    mockSuccessfulBenchmarkExecution();
+
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{100000}, AutotuneConfig{}, {}, &results);
+    ASSERT_TRUE(result.is_good()) << result.err_msg;
+
+    const auto find = [&results](int64_t engineId) {
+        return std::find_if(results.begin(), results.end(), [engineId](const AutotuneResult& r) {
+            return r.engineId == engineId;
+        });
+    };
+    const auto fitting = find(61);
+    const auto overLimit = find(62);
+    ASSERT_NE(fitting, results.end());
+    ASSERT_NE(overLimit, results.end());
+    EXPECT_TRUE(fitting->succeeded);
+    EXPECT_FALSE(overLimit->succeeded);
+    EXPECT_NE(overLimit->errorMessage.find("Plan barred: workspace 2000 exceeds limit 1000"),
+              std::string::npos)
+        << overLimit->errorMessage;
+    EXPECT_EQ(overLimit->workspaceSize, -1);
+}
+
+TEST_F(TestGraph, AutotunePlanSpecSafetyNetBarsPlanFinalizedOverLimitDespiteItsConfig)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    graph.injectPlanSpec(61, /*workspaceSize=*/100);
+    _engineConfigWorkspace[61] = 50;
+    graph.deselect_workspace_greater_than(100);
+
+    // The config reports 50, yet the plan finalizes with 500.
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(
+                    _, HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE, HIPDNN_TYPE_INT64, 1, nullptr, _))
+        .Times(AnyNumber())
+        .WillRepeatedly([](hipdnnBackendDescriptor_t,
+                           hipdnnBackendAttributeName_t,
+                           hipdnnBackendAttributeType_t,
+                           int64_t,
+                           int64_t*,
+                           void* out) {
+            *static_cast<int64_t*>(out) = 500;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{100000}, AutotuneConfig{}, {}, &results);
+
+    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results.front().succeeded);
+    EXPECT_NE(results.front().errorMessage.find("Plan barred: finalized workspace 500 exceeds "
+                                                "limit 100 (engine config reported 50)"),
+              std::string::npos)
+        << results.front().errorMessage;
+    EXPECT_EQ(results.front().workspaceSize, 500);
+}
+
+TEST_F(TestGraph, AutotunePlanSpecAtZeroLimitBarsSpecWithConfigWorkspaceAndBenchmarksTheRest)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    graph.injectPlanSpec(61, /*workspaceSize=*/100);
+    graph.injectPlanSpec(62, /*workspaceSize=*/0);
+    _engineConfigWorkspace[61] = 1;
+    _engineConfigWorkspace[62] = 0;
+    graph.deselect_workspace_greater_than(0);
+
+    mockSuccessfulBenchmarkExecution();
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{100000}, AutotuneConfig{}, {}, &results);
+    ASSERT_TRUE(result.is_good()) << result.err_msg;
+
+    ASSERT_EQ(results.size(), 2u);
+    const auto find = [&](int64_t engineId) {
+        return std::find_if(results.begin(), results.end(), [engineId](const AutotuneResult& r) {
+            return r.engineId == engineId;
+        });
+    };
+    ASSERT_NE(find(61), results.end());
+    EXPECT_FALSE(find(61)->succeeded);
+    EXPECT_NE(find(61)->errorMessage.find("Plan barred"), std::string::npos)
+        << find(61)->errorMessage;
+    EXPECT_EQ(find(61)->workspaceSize, -1);
+    ASSERT_NE(find(62), results.end());
+    EXPECT_TRUE(find(62)->succeeded) << find(62)->errorMessage;
+}
+
+TEST_F(TestGraph, AutotunePlanSpecSafetyNetBarsPlanFinalizedOverAZeroLimitDespiteItsConfig)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    graph.injectPlanSpec(61, /*workspaceSize=*/0);
+    _engineConfigWorkspace[61] = 0;
+    graph.deselect_workspace_greater_than(0);
+
+    // The config reports 0, yet the plan finalizes with 500.
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(
+                    _, HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE, HIPDNN_TYPE_INT64, 1, nullptr, _))
+        .Times(AnyNumber())
+        .WillRepeatedly([](hipdnnBackendDescriptor_t,
+                           hipdnnBackendAttributeName_t,
+                           hipdnnBackendAttributeType_t,
+                           int64_t,
+                           int64_t*,
+                           void* out) {
+            *static_cast<int64_t*>(out) = 500;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{100000}, AutotuneConfig{}, {}, &results);
+
+    EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results.front().succeeded);
+    EXPECT_NE(results.front().errorMessage.find("finalized workspace 500 exceeds limit 0"),
+              std::string::npos)
+        << results.front().errorMessage;
+    EXPECT_EQ(results.front().workspaceSize, 500);
+}
+
+TEST_F(TestGraph, AutotunePlanSpecWithFailedNoteReadReturnsTheErrorAndBenchmarksNothing)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    graph.injectPlanSpec(61, /*workspaceSize=*/100);
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+    _failingNoteEngines.insert(61);
+
+    EXPECT_CALL(*_mockBackend, backendExecute(_, _, _)).Times(0);
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{100000}, AutotuneConfig{}, {}, &results);
+
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_NE(result.err_msg.find("numerical note"), std::string::npos) << result.err_msg;
+}
+
+TEST_F(TestGraph, BuildPlanAtIndexSafetyNetRejectsPlanFinalizedOverAZeroLimit)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(0);
+    _engineConfigWorkspace[10] = 0;
+
+    // The config reports 0, yet the plan finalizes with 500.
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/500);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plan_at_index(0);
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.err_msg.find("finalized workspace 500 exceeds limit 0"), std::string::npos)
+        << result.err_msg;
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, AutotunePlanSpecWithUnreadableEngineConfigWorkspaceReportsSpecBarred)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {});
+    graph.injectPlanSpec(61, /*workspaceSize=*/100);
+    _unreadableWorkspaceEngines.insert(61);
+    graph.deselect_workspace_greater_than(1000);
+
+    mockSuccessfulBenchmarkExecution();
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
+    graph.autotune(
+        _handle, variantPack, workspace, int64_t{100000}, AutotuneConfig{}, {}, &results);
+
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results.front().succeeded);
+    EXPECT_NE(results.front().errorMessage.find("workspace unknown"), std::string::npos)
+        << results.front().errorMessage;
+}
+
+TEST_F(TestGraph, AutotuneWithFailedNoteReadReturnsTheErrorAndBenchmarksNothing)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20}, /*workspaceSize=*/512);
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+    _failingNoteEngines.insert(10);
+
+    EXPECT_CALL(*_mockBackend, backendExecute(_, _, _)).Times(0);
+    const auto variantPack = testVariantPack();
+    std::vector<AutotuneResult> results;
+    void* workspace = reinterpret_cast<void*>(0x1000);
+    const auto result = graph.autotune(
+        _handle, variantPack, workspace, int64_t{1024}, AutotuneConfig{}, {}, &results);
+
+    ASSERT_TRUE(result.is_bad());
+    EXPECT_EQ(result.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_NE(result.err_msg.find("numerical note"), std::string::npos) << result.err_msg;
+}
+
+TEST_F(TestGraph, BuildOperationGraphDropsTheVerdictsReadSoFar)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10});
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{10}));
+
+    // Rebuilding the operation graph discards the plans; the engine's notes may differ now.
+    ASSERT_TRUE(graph.build_operation_graph(_handle).is_good());
+    graph.injectValidCompiledPlan(10, /*workspaceSize=*/-1, /*barred=*/false);
+    graph.setActivePlanForTest(0);
+    _numericalNotes[10] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+
+    EXPECT_TRUE(graph.check_support().is_bad());
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{10, 10}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceFailedNoteReadReturnsErrorAndReadsAgainOnRetry)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+    _failingNoteEngines.insert(10);
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto failed = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(failed.is_bad());
+    EXPECT_EQ(failed.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_NE(failed.err_msg.find("numerical note"), std::string::npos) << failed.err_msg;
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{10}));
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+
+    // The failed read was not cached: a retry reads again, and now succeeds.
+    _failingNoteEngines.clear();
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+    const auto retried = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(retried.is_good()) << retried.get_message();
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{10, 10}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+}
+
+TEST_F(TestGraph, BuildPlansAllFailedNoteReadOnSecondEngineFinalizesNoPlanAndRetrySucceeds)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+    _failingNoteEngines.insert(20);
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    // Every note is read before any plan is finalized, so the failing read leaves nothing
+    // half-built.
+    const auto failed = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(failed.is_bad());
+    EXPECT_EQ(failed.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false}));
+
+    _failingNoteEngines.clear();
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+    const auto retried = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(retried.is_good()) << retried.get_message();
+    EXPECT_TRUE(graph.isExecutionPlanFinalized());
+}
+
+TEST_F(TestGraph, NoteFilterCallDropsTheVerdictsReadSoFar)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    _numericalNotes[20] = {HIPDNN_NUMERICAL_NOTE_TENSOR_CORE};
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    // Engine 10 passes; check_support() stops there. A repeat reads nothing new.
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{10}));
+
+    // A new note filter drops the verdicts: engine 10 is read again, now fails, and engine 20
+    // is read and passes.
+    graph.select_numeric_notes({NumericalNote::TENSOR_CORE});
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{10, 10, 20}));
+}
+
+TEST_F(TestGraph, CreateExecutionPlansDropsTheVerdictsReadSoFar)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareRankedGraph(graph, {10, 20});
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    ASSERT_TRUE(graph.create_execution_plans().is_good());
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{10}));
+
+    ASSERT_TRUE(graph.create_execution_plans().is_good());
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_EQ(_numericalNoteReads, (std::vector<int64_t>{10, 10}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoicePreferredEngineFailingNoteFilterIsReplaced)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
+    // The preferred engine's plan is the active plan, as create_execution_plans() arranges it.
+    graph.set_preferred_engine_id_ext(int64_t{30});
+    graph.setActivePlanForTest(2);
+    _numericalNotes[30] = {HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC};
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+
+    mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
+    EXPECT_EQ(*graph.selectedEngineIdForTest(), 10);
+    ASSERT_TRUE(graph.get_preferred_engine_id_ext().has_value());
+    EXPECT_EQ(*graph.get_preferred_engine_id_ext(), 30);
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{false, false, true}));
+}
+
+TEST_F(TestGraph, DeserializedPlanIsNeverFilteredByCheckSupportOrExecute)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.installDeserializedPlanForTest();
+    graph.deselect_engines(std::vector<int64_t>{-1, 0, 10});
+    graph.deselect_numeric_notes({NumericalNote::NONDETERMINISTIC});
+    graph.select_behavior_notes({BehaviorNote::RUNTIME_COMPILATION});
+    graph.deselect_workspace_greater_than(0);
+
+    // The plan has no engine config to judge, so no filter applies and nothing is read.
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_NE(graph.getActiveExecutionPlanPtr(), nullptr);
+    auto variantPack = testVariantPack();
+    const auto result = graph.execute(_handle, variantPack, nullptr);
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+}
+
+TEST_F(TestGraph, BuildPlansAllOnDeserializedPlanSucceedsWithoutFinalizingIt)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    graph.installDeserializedPlanForTest();
+
+    // A deserialized plan is finalized at load and has no engine config: build_plans(ALL)
+    // neither rebuilds it nor touches its engine config, and succeeds with it active.
+    EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
+    EXPECT_CALL(*_mockBackend,
+                backendSetAttribute(_, HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG, _, _, _))
+        .Times(0);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    EXPECT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_NE(graph.getActiveExecutionPlanPtr(), nullptr);
+}
+
+TEST_F(TestGraph, DeselectBehaviorNotesAppendsEveryCallAndEmptyCallIsNoOp)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20, 30});
+    _behaviorNotes[10] = {HIPDNN_BEHAVIOR_NOTE_RUNTIME_COMPILATION};
+    _behaviorNotes[20] = {HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE};
+    graph.deselect_behavior_notes({BehaviorNote::RUNTIME_COMPILATION});
+    graph.deselect_behavior_notes({BehaviorNote::SUPPORTS_GRAPH_CAPTURE});
+    graph.deselect_behavior_notes({});
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(30, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/16);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, true, false}));
+    EXPECT_EQ(graph.getActivePlanIndex(), 2u);
+}
+
+TEST_F(TestGraph, WorkspaceLimitZeroKeepsOnlyEnginesWithNoWorkspace)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(0);
+    _engineConfigWorkspace[10] = 1;
+    _engineConfigWorkspace[20] = 0;
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/0);
+
+    const auto removed = graph.build_plan_at_index(0);
+    ASSERT_TRUE(removed.is_bad());
+    EXPECT_EQ(removed.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(removed.err_msg.find("workspace 1 exceeds limit 0"), std::string::npos)
+        << removed.err_msg;
+
+    const auto kept = graph.build_plan_at_index(1);
+    EXPECT_TRUE(kept.is_good()) << kept.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 1u);
+}
+
+TEST_F(TestGraph, CheckSupportWithWorkspaceLimitZeroFiltersOnlyPlansWithWorkspace)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    _engineConfigWorkspace[10] = 1;
+    _engineConfigWorkspace[20] = 0;
+
+    hipdnn_frontend::GraphTestUtils withWorkspace;
+    prepareFilterGraph(withWorkspace, {10});
+    withWorkspace.deselect_workspace_greater_than(0);
+    const auto filtered = withWorkspace.check_support();
+    ASSERT_TRUE(filtered.is_bad());
+    EXPECT_EQ(filtered.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(filtered.err_msg.find("workspace 1 exceeds limit 0"), std::string::npos)
+        << filtered.err_msg;
+
+    hipdnn_frontend::GraphTestUtils withoutWorkspace;
+    prepareFilterGraph(withoutWorkspace, {20});
+    withoutWorkspace.deselect_workspace_greater_than(0);
+    const auto kept = withoutWorkspace.check_support();
+    EXPECT_TRUE(kept.is_good()) << kept.get_message();
 }
 
 // ============================================================================
@@ -11360,7 +14736,7 @@ TEST_F(TestGraph, AutotuneAllPlansExceedWorkspace)
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.err_msg;
 
     // Compiled-plan path: two plans whose cached workspace exceeds the
@@ -11376,7 +14752,7 @@ TEST_F(TestGraph, AutotuneAllPlansExceedWorkspace)
                                                      {5, reinterpret_cast<void*>(0x5)}};
 
     std::vector<AutotuneResult> results;
-    auto result
+    const auto result
         = graph.autotune(_handle, pack, nullptr, int64_t{1024}, AutotuneConfig{}, {}, &results);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
@@ -11396,7 +14772,7 @@ TEST_F(TestGraph, AutotuneAllPlansBarredReturnsInvalidValueAndKeepsIndices)
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.err_msg;
 
     // Compiled-plan path: all candidates are barred (e.g. by deselect_engines()).
@@ -11413,7 +14789,7 @@ TEST_F(TestGraph, AutotuneAllPlansBarredReturnsInvalidValueAndKeepsIndices)
                                                      {5, reinterpret_cast<void*>(0x5)}};
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, pack, nullptr, AutotuneConfig{}, {}, &results);
+    const auto result = graph.autotune(_handle, pack, nullptr, AutotuneConfig{}, {}, &results);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("deselected"), std::string::npos) << result.err_msg;
@@ -11430,7 +14806,7 @@ TEST_F(TestGraph, AutotuneAllPlansBarredReturnsInvalidValueAndKeepsIndices)
     // Index-stability: plans remain, and a barred index returns "is barred"
     // (NOT out-of-bounds).
     EXPECT_EQ(graph.get_execution_plan_count(), candidateCount);
-    auto execResult = graph.execute_plan_at_index(_handle, pack, nullptr, 0);
+    const auto execResult = graph.execute_plan_at_index(_handle, pack, nullptr, 0);
     EXPECT_EQ(execResult.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(execResult.err_msg.find("is barred"), std::string::npos) << execResult.err_msg;
 }
@@ -11445,7 +14821,7 @@ TEST_F(TestGraph, AutotuneBarredAndOversizedPlanAddedOnce)
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.err_msg;
 
     // One benchmarkable plan (non-barred, within the limit) keeps the plan map
@@ -11467,7 +14843,8 @@ TEST_F(TestGraph, AutotuneBarredAndOversizedPlanAddedOnce)
     void* workspace = reinterpret_cast<void*>(0x1000);
     const int64_t workspaceLimit = 1024;
     const AutotuneConfig config;
-    auto result = graph.autotune(_handle, pack, workspace, workspaceLimit, config, {}, &results);
+    const auto result
+        = graph.autotune(_handle, pack, workspace, workspaceLimit, config, {}, &results);
 
     ASSERT_TRUE(result.is_good()) << result.err_msg;
 
@@ -11494,7 +14871,7 @@ TEST_F(TestGraph, AutotuneMixedBarredAndWorkspaceCeilingReportsCompositionAndSur
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
     createBasicBatchnormGraph(graph);
-    auto buildResult = graph.build_operation_graph(_handle);
+    const auto buildResult = graph.build_operation_graph(_handle);
     ASSERT_TRUE(buildResult.is_good()) << buildResult.err_msg;
 
     // This single test exercises all four compiled-plan non-benchmarked
@@ -11545,7 +14922,7 @@ TEST_F(TestGraph, AutotuneMixedBarredAndWorkspaceCeilingReportsCompositionAndSur
     config.engineIdFilter = {10, 11, 12, 20, 21};
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, pack, nullptr, int64_t{1024}, config, {}, &results);
+    const auto result = graph.autotune(_handle, pack, nullptr, int64_t{1024}, config, {}, &results);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("3 deselected"), std::string::npos) << result.err_msg;
@@ -11629,9 +15006,9 @@ TEST_F(TestGraph, AutotunePlanSpecFinalizeFailuresReportedInCompositionSummary)
     auto execPlanDescA = reinterpret_cast<hipdnnBackendDescriptor_t>(0xEF01);
     auto execPlanDescB = reinterpret_cast<hipdnnBackendDescriptor_t>(0xEF02);
     auto execPlanDescC = reinterpret_cast<hipdnnBackendDescriptor_t>(0xEF03);
-    auto execPlanHandles = std::make_shared<std::vector<hipdnnBackendDescriptor_t>>(
+    const auto execPlanHandles = std::make_shared<std::vector<hipdnnBackendDescriptor_t>>(
         std::vector<hipdnnBackendDescriptor_t>{execPlanDescA, execPlanDescB, execPlanDescC});
-    auto execPlanCreateIdx = std::make_shared<size_t>(0);
+    const auto execPlanCreateIdx = std::make_shared<size_t>(0);
     EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR, _))
         .Times(AnyNumber())
         .WillRepeatedly([execPlanHandles, execPlanCreateIdx](
@@ -11683,7 +15060,8 @@ TEST_F(TestGraph, AutotunePlanSpecFinalizeFailuresReportedInCompositionSummary)
     auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, pack, workspace, maxWorkspaceSize, config, {}, &results);
+    const auto result
+        = graph.autotune(_handle, pack, workspace, maxWorkspaceSize, config, {}, &results);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("0 deselected"), std::string::npos) << result.err_msg;
@@ -11766,7 +15144,8 @@ TEST_F(TestGraph, AutotunePlanSpecExhaustiveFinalizeFailureRetainsPrimingReason)
     auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, pack, workspace, int64_t{1024}, config, {}, &results);
+    const auto result
+        = graph.autotune(_handle, pack, workspace, int64_t{1024}, config, {}, &results);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE) << result.err_msg;
     EXPECT_NE(result.err_msg.find("1 failed to finalize"), std::string::npos) << result.err_msg;
@@ -11786,14 +15165,14 @@ TEST_F(TestGraph, AutotunePlanSpecExhaustiveFinalizeFailureRetainsPrimingReason)
         << r.exhaustiveNotRunReason;
 }
 
-// Plan-spec path: a spec barred by deselect_engines() (engine-ID) and specs
-// barred by deselect_workspace_greater_than() (compiled workspace over the
-// deselect threshold) both surface as barredResults, and each carries the
-// correct workspace-size pair:
+// Plan-spec path: a spec barred by deselect_engines() (engine-ID) and specs whose
+// finalized plan exceeds the deselect_workspace_greater_than() threshold although their
+// engine config reported less (the safety net) both surface as barredResults, and each
+// carries the correct workspace-size pair:
 //   - engine-deselected spec: never compiled, so workspaceSize == -1 (the
 //     "not applicable" sentinel) and estimatedWorkspaceSize == the spec estimate.
-//   - workspace-deselected spec: compiled, so workspaceSize == the real compiled
-//     size and estimatedWorkspaceSize == the spec estimate (the two differ).
+//   - safety-net spec: finalized, so workspaceSize == the real finalized size and
+//     estimatedWorkspaceSize == the spec estimate (the two differ).
 // A benchmarkable spec keeps the run OK so the barred entries surface in *results
 // alongside the winner, and the composition summary reports "3 deselected".
 TEST_F(TestGraph, AutotunePlanSpecDeselectBarredResultsRecordBothWorkspaceSizes)
@@ -11820,11 +15199,11 @@ TEST_F(TestGraph, AutotunePlanSpecDeselectBarredResultsRecordBothWorkspaceSizes)
 
     // Insertion order drives compile order. The engine-deselected spec is
     // removed in the spec-filter loop and never compiled, so the compile-order
-    // workspace queries are: fit, then the two workspace-deselect specs.
+    // workspace queries are: fit, then the two safety-net specs.
     graph.injectPlanSpec(fitEngineId, fitEstimate);
     // The barred specs are exhaustive-capable: their capability must surface on the
     // barred results. The engine-deselect bar is a pre-priming site and the
-    // workspace-deselect bar is a post-priming site; STANDARD mode here means no
+    // safety-net bar is a post-finalize site; STANDARD mode here means no
     // priming runs, so ranExhaustive stays false on all of them.
     graph.injectPlanSpec(engineDeselectId, engineDeselectEstimate, /*supportsExhaustive=*/true);
     graph.injectPlanSpec(
@@ -11835,8 +15214,24 @@ TEST_F(TestGraph, AutotunePlanSpecDeselectBarredResultsRecordBothWorkspaceSizes)
     graph.deselect_engines(std::vector<int64_t>{engineDeselectId});
     graph.deselect_workspace_greater_than(deselectThreshold);
 
-    // Compiled workspace per plan in compile order: fit (within), then the two
-    // workspace-deselect specs (over the deselect threshold).
+    // Every engine config reports a workspace within the threshold, so the limit passes
+    // each spec before finalizing and only the finalized size can bar one.
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(
+                    _, HIPDNN_ATTR_ENGINECFG_WORKSPACE_SIZE, HIPDNN_TYPE_INT64, 1, nullptr, _))
+        .Times(AnyNumber())
+        .WillRepeatedly([](hipdnnBackendDescriptor_t,
+                           hipdnnBackendAttributeName_t,
+                           hipdnnBackendAttributeType_t,
+                           int64_t,
+                           int64_t*,
+                           void* out) {
+            *static_cast<int64_t*>(out) = 100;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+
+    // Finalized workspace per plan in compile order: fit (within), then the two
+    // safety-net specs (over the deselect threshold).
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _, HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE, HIPDNN_TYPE_INT64, 1, nullptr, _))
@@ -11861,22 +15256,7 @@ TEST_F(TestGraph, AutotunePlanSpecDeselectBarredResultsRecordBothWorkspaceSizes)
         });
 
     // The fitting plan is benchmarked through the mocked backend.
-    EXPECT_CALL(*_mockBackend, backendExecute(_, _, _))
-        .Times(AnyNumber())
-        .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
-    EXPECT_CALL(*_mockBackend,
-                backendGetAttribute(
-                    _, HIPDNN_ATTR_PROFILING_ELAPSED_MS_EXT, HIPDNN_TYPE_FLOAT, 1, nullptr, _))
-        .Times(AnyNumber())
-        .WillRepeatedly([](hipdnnBackendDescriptor_t,
-                           hipdnnBackendAttributeName_t,
-                           hipdnnBackendAttributeType_t,
-                           int64_t,
-                           int64_t*,
-                           void* out) {
-            *static_cast<float*>(out) = 1.0f;
-            return HIPDNN_STATUS_SUCCESS;
-        });
+    mockSuccessfulBenchmarkExecution();
 
     const std::unordered_map<int64_t, void*> pack = {{1, reinterpret_cast<void*>(0x1)},
                                                      {2, reinterpret_cast<void*>(0x2)},
@@ -11887,13 +15267,14 @@ TEST_F(TestGraph, AutotunePlanSpecDeselectBarredResultsRecordBothWorkspaceSizes)
     const AutotuneConfig config; // STANDARD mode: no EXHAUSTIVE priming
     auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
 
-    std::vector<AutotuneResult> results;
     // A runtime ceiling well above every compiled size, so only the deselect
-    // filters (engine-ID and workspace-greater-than) bar plans. The
-    // deselect-workspace check runs before the runtime guard, so the
-    // workspace-deselected specs surface as barred (not workspace-skipped).
+    // filters (engine-ID and workspace-greater-than) bar plans. The deselect-workspace
+    // safety net runs before the runtime guard, so the over-threshold specs surface as
+    // barred (not workspace-skipped).
     const int64_t runtimeCeiling = 100000;
-    auto result = graph.autotune(_handle, pack, workspace, runtimeCeiling, config, {}, &results);
+    std::vector<AutotuneResult> results;
+    const auto result
+        = graph.autotune(_handle, pack, workspace, runtimeCeiling, config, {}, &results);
 
     // The fitting plan succeeded, so autotune returns OK.
     EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -11901,7 +15282,7 @@ TEST_F(TestGraph, AutotunePlanSpecDeselectBarredResultsRecordBothWorkspaceSizes)
     // Winner plus three barred specs.
     ASSERT_EQ(results.size(), 4u);
 
-    auto findResult = [&](int64_t engineId) -> const AutotuneResult* {
+    const auto findResult = [&](int64_t engineId) -> const AutotuneResult* {
         for(const auto& r : results)
         {
             if(r.engineId == engineId)
@@ -11945,14 +15326,17 @@ TEST_F(TestGraph, AutotunePlanSpecDeselectBarredResultsRecordBothWorkspaceSizes)
     EXPECT_FALSE(engineDeselected->ranExhaustive);
     EXPECT_TRUE(engineDeselected->exhaustiveNotRunReason.empty());
 
-    // Workspace-deselected: compiled, so workspaceSize is the real compiled size
-    // and the estimate is the spec estimate; the two differ.
+    // Safety-net barred: finalized, so workspaceSize is the real finalized size and
+    // the estimate is the spec estimate; the two differ.
     for(const auto* r : {workspaceDeselectedA, workspaceDeselectedB})
     {
         EXPECT_FALSE(r->succeeded);
         EXPECT_EQ(r->rank, -1);
         EXPECT_EQ(r->compiledPlanIndex, -1);
-        EXPECT_NE(r->errorMessage.find("Plan barred"), std::string::npos) << r->errorMessage;
+        EXPECT_NE(r->errorMessage.find("Plan barred: finalized workspace 8192 exceeds limit 2000 "
+                                       "(engine config reported 100)"),
+                  std::string::npos)
+            << r->errorMessage;
         EXPECT_EQ(r->workspaceSize, overCompiled);
         EXPECT_NE(r->estimatedWorkspaceSize, r->workspaceSize);
         // Capability carried on this post-priming bar; STANDARD mode so no priming ran.
@@ -12012,7 +15396,8 @@ TEST_F(TestGraph, AutotunePlanSpecCompileFailuresReportedInCompositionSummary)
     auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, pack, workspace, int64_t{1024}, config, {}, &results);
+    const auto result
+        = graph.autotune(_handle, pack, workspace, int64_t{1024}, config, {}, &results);
 
     // The only candidate failed to compile, so no plan is benchmarkable and the
     // composition summary surfaces the compile-failed count.
@@ -12075,7 +15460,8 @@ TEST_F(TestGraph, AutotunePlanSpecExhaustiveCompileFailureRetainsPrimingReason)
     auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, pack, workspace, int64_t{1024}, config, {}, &results);
+    const auto result
+        = graph.autotune(_handle, pack, workspace, int64_t{1024}, config, {}, &results);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE) << result.err_msg;
     EXPECT_NE(result.err_msg.find("1 failed to compile"), std::string::npos) << result.err_msg;
@@ -12141,7 +15527,7 @@ TEST_F(TestGraph, AutotunePlanSpecExhaustivePrimingSucceedsRealCompileFailsRetai
             });
 
     // Per-compile flag: set when this compile applies the benchmarking knob.
-    auto sawBenchmarkingKnob = std::make_shared<bool>(false);
+    const auto sawBenchmarkingKnob = std::make_shared<bool>(false);
     EXPECT_CALL(*_mockBackend,
                 backendSetAttribute(_, HIPDNN_ATTR_KNOB_CHOICE_KNOB_TYPE, HIPDNN_TYPE_CHAR, _, _))
         .Times(AnyNumber())
@@ -12201,7 +15587,8 @@ TEST_F(TestGraph, AutotunePlanSpecExhaustivePrimingSucceedsRealCompileFailsRetai
     auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, pack, workspace, int64_t{1024}, config, {}, &results);
+    const auto result
+        = graph.autotune(_handle, pack, workspace, int64_t{1024}, config, {}, &results);
 
     // The engine-config finalize is part of compilePlanFromSpec, so failing it
     // fails the REAL compile (not the later execution-plan finalize): the spec
@@ -12257,22 +15644,7 @@ TEST_F(TestGraph, AutotunePlanSpecEngineIdFilterExcludedReported)
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    EXPECT_CALL(*_mockBackend, backendExecute(_, _, _))
-        .Times(AnyNumber())
-        .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
-    EXPECT_CALL(*_mockBackend,
-                backendGetAttribute(
-                    _, HIPDNN_ATTR_PROFILING_ELAPSED_MS_EXT, HIPDNN_TYPE_FLOAT, 1, nullptr, _))
-        .Times(AnyNumber())
-        .WillRepeatedly([](hipdnnBackendDescriptor_t,
-                           hipdnnBackendAttributeName_t,
-                           hipdnnBackendAttributeType_t,
-                           int64_t,
-                           int64_t*,
-                           void* out) {
-            *static_cast<float*>(out) = 1.0f;
-            return HIPDNN_STATUS_SUCCESS;
-        });
+    mockSuccessfulBenchmarkExecution();
 
     const std::unordered_map<int64_t, void*> pack = {{1, reinterpret_cast<void*>(0x1)},
                                                      {2, reinterpret_cast<void*>(0x2)},
@@ -12286,14 +15658,15 @@ TEST_F(TestGraph, AutotunePlanSpecEngineIdFilterExcludedReported)
 
     std::vector<AutotuneResult> results;
     const int64_t runtimeCeiling = 100000;
-    auto result = graph.autotune(_handle, pack, workspace, runtimeCeiling, config, {}, &results);
+    const auto result
+        = graph.autotune(_handle, pack, workspace, runtimeCeiling, config, {}, &results);
 
     EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
     // Winner plus one filtered spec.
     ASSERT_EQ(results.size(), 2u);
 
-    auto findResult = [&](int64_t engineId) -> const AutotuneResult* {
+    const auto findResult = [&](int64_t engineId) -> const AutotuneResult* {
         for(const auto& r : results)
         {
             if(r.engineId == engineId)
@@ -12354,7 +15727,7 @@ TEST_F(TestGraph, AutotuneCompiledPlanEngineIdFilterExcludedReported)
     config.engineIdFilter = {999}; // no compiled plan has this engine ID
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, pack, /*workspace=*/nullptr, config, {}, &results);
+    const auto result = graph.autotune(_handle, pack, /*workspace=*/nullptr, config, {}, &results);
 
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(result.err_msg.find("3 excluded by engineIdFilter"), std::string::npos)
@@ -12408,7 +15781,7 @@ TEST_F(TestGraph, RankAndSelectWinnerDefaultRankingByMinTime)
 
     size_t activePlanIndex = 99;
     const AutotuneConfig config;
-    auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
+    const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
         results, config, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.err_msg;
@@ -12431,7 +15804,7 @@ TEST_F(TestGraph, RankAndSelectWinnerFailedEnginesRankAfterSucceeded)
 
     size_t activePlanIndex = 99;
     const AutotuneConfig config;
-    auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
+    const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
         results, config, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.err_msg;
@@ -12492,7 +15865,7 @@ TEST_F(TestGraph, RankAndSelectWinnerCustomRankingFnChangesWinnerThroughProducti
     };
 
     size_t activePlanIndex = 99;
-    auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
+    const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
         results, config, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.err_msg;
@@ -12537,7 +15910,7 @@ TEST_F(TestGraph, RankAndSelectWinnerContiguousRanksSucceededTimeOrderFailedMinu
 
     size_t activePlanIndex = 99;
     const AutotuneConfig config;
-    auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
+    const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
         results, config, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.err_msg;
@@ -12570,7 +15943,7 @@ TEST_F(TestGraph, RankAndSelectWinnerAllFailedReturnsBackendErrorWithPinnedMessa
 
     size_t activePlanIndex = 99;
     const AutotuneConfig config;
-    auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
+    const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
         results, config, activePlanIndex);
 
     EXPECT_FALSE(err.is_good());
@@ -12627,7 +16000,7 @@ TEST_F(TestGraph, AddEngineStripsBenchmarkingKnobFromPlanSpec)
                                     HIPDNN_TYPE_INT64,
                                     KnobValueVariant{int64_t{256}});
 
-    auto result = graph.add_engine(
+    const auto result = graph.add_engine(
         42,
         {KnobSetting("tile_size", int64_t{256}),
          KnobSetting(hipdnn_frontend::autotune::detail::BENCHMARKING_KNOB_NAME, int64_t{1})});
@@ -12651,7 +16024,7 @@ TEST_F(TestGraph, GetEstimatedMaxWorkspaceReturnsMaxOfPlanSpecs)
     graph.injectPlanSpec(3, 200);
 
     int64_t maxWs = -1;
-    auto result = graph.get_estimated_max_workspace_size(maxWs);
+    const auto result = graph.get_estimated_max_workspace_size(maxWs);
     ASSERT_TRUE(result.is_good()) << result.err_msg;
     EXPECT_EQ(maxWs, 500);
 }
@@ -12702,7 +16075,8 @@ TEST_F(TestGraph, EngineIdFilterSelectsSubset)
 
         std::vector<AutotuneResult> results;
         // The compiled-plan overload with a null workspace pointer.
-        auto result = graph.autotune(_handle, pack, /*workspace=*/nullptr, config, {}, &results);
+        const auto result
+            = graph.autotune(_handle, pack, /*workspace=*/nullptr, config, {}, &results);
 
         EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
         EXPECT_NE(result.err_msg.find("workspace pointer is null"), std::string::npos)
@@ -12726,7 +16100,8 @@ TEST_F(TestGraph, EngineIdFilterSelectsSubset)
         config.engineIdFilter = {999}; // no compiled plan has this engine ID
 
         std::vector<AutotuneResult> results;
-        auto result = graph.autotune(_handle, pack, /*workspace=*/nullptr, config, {}, &results);
+        const auto result
+            = graph.autotune(_handle, pack, /*workspace=*/nullptr, config, {}, &results);
 
         EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
         EXPECT_NE(result.err_msg.find("No execution plans were benchmarkable"), std::string::npos)
@@ -12770,7 +16145,7 @@ TEST_F(TestGraph, EngineVariantToKnobSettings)
     // The benchmarking knob must be dropped by the production conversion.
     variant.knobSettings[hipdnn_frontend::autotune::detail::BENCHMARKING_KNOB_NAME] = int64_t{1};
 
-    auto result = graph.add_engine_variants({variant});
+    const auto result = graph.add_engine_variants({variant});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     auto settings = graph.getPlanSpecKnobSettings();
@@ -12871,7 +16246,7 @@ TEST_F(TestGraph, ExhaustivePrimingKnobInjection)
 
     std::vector<AutotuneResult> results;
     // The general plan-spec overload with maxWorkspaceSize=0 (all plans exceed it).
-    auto result
+    const auto result
         = graph.autotune(_handle, pack, /*workspace=*/nullptr, int64_t{0}, config, {}, &results);
 
     // Early-returns at the workspace guard (priming already ran and captured).
@@ -12970,22 +16345,7 @@ TEST_F(TestGraph, AutotuneSkipsPlanWhoseCompiledWorkspaceGrowsPastLimit)
     // The fitting plan is benchmarked: its execution and profiling go through the
     // mocked backend. Execute succeeds; the profiling elapsed-ms query returns a
     // positive time so the benchmark produces a valid measurement.
-    EXPECT_CALL(*_mockBackend, backendExecute(_, _, _))
-        .Times(AnyNumber())
-        .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
-    EXPECT_CALL(*_mockBackend,
-                backendGetAttribute(
-                    _, HIPDNN_ATTR_PROFILING_ELAPSED_MS_EXT, HIPDNN_TYPE_FLOAT, 1, nullptr, _))
-        .Times(AnyNumber())
-        .WillRepeatedly([](hipdnnBackendDescriptor_t,
-                           hipdnnBackendAttributeName_t,
-                           hipdnnBackendAttributeType_t,
-                           int64_t,
-                           int64_t*,
-                           void* out) {
-            *static_cast<float*>(out) = 1.0f;
-            return HIPDNN_STATUS_SUCCESS;
-        });
+    mockSuccessfulBenchmarkExecution();
 
     const std::unordered_map<int64_t, void*> pack = {{1, reinterpret_cast<void*>(0x1)},
                                                      {2, reinterpret_cast<void*>(0x2)},
@@ -13002,7 +16362,8 @@ TEST_F(TestGraph, AutotuneSkipsPlanWhoseCompiledWorkspaceGrowsPastLimit)
 
     std::vector<AutotuneResult> results;
     // The general plan-spec overload with the binding workspace limit.
-    auto result = graph.autotune(_handle, pack, workspace, maxWorkspaceSize, config, {}, &results);
+    const auto result
+        = graph.autotune(_handle, pack, workspace, maxWorkspaceSize, config, {}, &results);
 
     // The fitting plan succeeded, so autotune returns OK.
     EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -13011,7 +16372,7 @@ TEST_F(TestGraph, AutotuneSkipsPlanWhoseCompiledWorkspaceGrowsPastLimit)
     // grown plan.
     ASSERT_EQ(results.size(), 2u);
 
-    auto findResult = [&](int64_t engineId) -> const AutotuneResult* {
+    const auto findResult = [&](int64_t engineId) -> const AutotuneResult* {
         for(const auto& r : results)
         {
             if(r.engineId == engineId)
@@ -13317,7 +16678,7 @@ TEST_F(TestGraph, SerializeNoPlanUsesGraphSerializerByteIdentical)
     EXPECT_CALL(*_mockBackend, backendGetSerializedBinaryGraphAndPlanExt(_, _, _, _, _)).Times(0);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
 
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeGraphBytes);
@@ -13381,7 +16742,7 @@ TEST_F(TestGraph, SerializeWithPlanUsesComboContainerApi)
     EXPECT_CALL(*_mockBackend, backendGetSerializedBinaryGraphExt(_, _, _, _)).Times(0);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
 
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeContainerBytes);
@@ -13428,7 +16789,7 @@ TEST_F(TestGraph, SerializeWithUnfinalizedPlanUsesGraphSerializer)
         .Times(0);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
 
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeGraphBytes);
@@ -13452,7 +16813,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtResetsActivePlanSerializationState)
     setupEngineWithNoKnobs(*_mockBackend);
 
     const int64_t engineId = -2;
-    auto result = graph.create_execution_plan_ext(engineId, {});
+    const auto result = graph.create_execution_plan_ext(engineId, {});
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     EXPECT_EQ(graph.getCompiledPlansCount(), 1u);
@@ -13468,7 +16829,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtResetsActivePlanSerializationState)
     expectGraphOnlySerialization(*_mockBackend, fakeGraphBytes);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeGraphBytes);
 }
@@ -13498,7 +16859,7 @@ TEST_F(TestGraph, CreateExecutionPlanExtBuildPlansSerializesComboContainer)
     expectComboContainerSerialization(*_mockBackend, fakeContainerBytes);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeContainerBytes);
 }
@@ -13513,7 +16874,7 @@ TEST_F(TestGraph, BuildPlansAllMarksFirstSuccessfulPlanSerializable)
     graph.injectValidCompiledPlan(/*engineId=*/-2, /*workspaceSize=*/-1, /*barred=*/false);
     graph.injectValidCompiledPlan(/*engineId=*/-3, /*workspaceSize=*/-1, /*barred=*/false);
 
-    auto result = graph.build_plans(BuildPlanPolicy::ALL);
+    const auto result = graph.build_plans(BuildPlanPolicy::ALL);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -13525,7 +16886,7 @@ TEST_F(TestGraph, BuildPlansAllMarksFirstSuccessfulPlanSerializable)
     expectComboContainerSerialization(*_mockBackend, fakeContainerBytes);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeContainerBytes);
 }
@@ -13540,7 +16901,7 @@ TEST_F(TestGraph, BuildPlanAtIndexUpdatesSerializableActivePlan)
     graph.injectValidCompiledPlan(/*engineId=*/-2, /*workspaceSize=*/-1, /*barred=*/false);
     graph.injectValidCompiledPlan(/*engineId=*/-3, /*workspaceSize=*/-1, /*barred=*/false);
 
-    auto result = graph.build_plan_at_index(1);
+    const auto result = graph.build_plan_at_index(1);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
     EXPECT_TRUE(graph.isExecutionPlanFinalized());
@@ -13552,7 +16913,7 @@ TEST_F(TestGraph, BuildPlanAtIndexUpdatesSerializableActivePlan)
     expectComboContainerSerialization(*_mockBackend, fakeContainerBytes);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeContainerBytes);
 }
@@ -13581,7 +16942,7 @@ TEST_F(TestGraph, CompiledPlanAutotuneWinnerUpdatesSerializableActivePlan)
                                                             {3, reinterpret_cast<void*>(0x3)},
                                                             {4, reinterpret_cast<void*>(0x4)},
                                                             {5, reinterpret_cast<void*>(0x5)}};
-    auto result = graph.autotune(_handle, variantPack, nullptr, config, {}, &results);
+    const auto result = graph.autotune(_handle, variantPack, nullptr, config, {}, &results);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(results.size(), 2u);
     // Compiled-plan path never primes, so every result (including the benchmarked
@@ -13601,7 +16962,7 @@ TEST_F(TestGraph, CompiledPlanAutotuneWinnerUpdatesSerializableActivePlan)
     expectComboContainerSerialization(*_mockBackend, fakeContainerBytes);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeContainerBytes);
 }
@@ -13648,7 +17009,7 @@ TEST_F(TestGraph, CompiledPlanAutotuneFailurePreservesActivePlanState)
     expectComboContainerSerialization(*_mockBackend, fakeContainerBytes);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeContainerBytes);
 }
@@ -13724,15 +17085,6 @@ struct WinnerLastRecorder
             });
     }
 };
-
-std::unordered_map<int64_t, void*> winnerLastVariantPack()
-{
-    return {{1, reinterpret_cast<void*>(0x1)},
-            {2, reinterpret_cast<void*>(0x2)},
-            {3, reinterpret_cast<void*>(0x3)},
-            {4, reinterpret_cast<void*>(0x4)},
-            {5, reinterpret_cast<void*>(0x5)}};
-}
 } // namespace
 
 // The caller's output buffers must hold the winner's output when autotune() returns, so the
@@ -13761,7 +17113,7 @@ TEST_F(TestGraph, AutotuneExecutesTheWinnerLastWhenTheWinnerIsNotTheLastTimedPla
     config.warmupIterations = 0;
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, winnerLastVariantPack(), nullptr, config, {}, &results);
+    const auto result = graph.autotune(_handle, testVariantPack(), nullptr, config, {}, &results);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
@@ -13810,7 +17162,7 @@ TEST_F(TestGraph, AutotuneExecutesTheWinnerChosenByACustomRankingFunction)
     };
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, winnerLastVariantPack(), nullptr, config, {}, &results);
+    const auto result = graph.autotune(_handle, testVariantPack(), nullptr, config, {}, &results);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
@@ -13856,8 +17208,8 @@ TEST_F(TestGraph, AutotuneReturnsTheErrorOfAFailedFinalWinnerExecuteAndKeepsTheW
     storageConfig.filePath = storagePath;
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(
-        _handle, winnerLastVariantPack(), nullptr, config, storageConfig, &results);
+    const auto result
+        = graph.autotune(_handle, testVariantPack(), nullptr, config, storageConfig, &results);
     const bool storageWritten = std::filesystem::exists(storagePath);
     std::filesystem::remove(storagePath);
 
@@ -13899,7 +17251,7 @@ TEST_F(TestGraph, AutotuneReturnsTheErrorOfAFailedSyncAfterTheFinalWinnerExecute
     config.warmupIterations = 0;
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, winnerLastVariantPack(), nullptr, config, {}, &results);
+    const auto result = graph.autotune(_handle, testVariantPack(), nullptr, config, {}, &results);
 
     ASSERT_EQ(recorder.executedPlans.size(), 3u);
     EXPECT_TRUE(result.is_bad());
@@ -13983,7 +17335,7 @@ TEST_F(TestGraph, AutotuneRestartsUnstalledOnceThenLaterCallCanStallAgain)
                                                             {3, reinterpret_cast<void*>(0x3)},
                                                             {4, reinterpret_cast<void*>(0x4)},
                                                             {5, reinterpret_cast<void*>(0x5)}};
-    auto result = graph.autotune(_handle, variantPack, nullptr, config, {}, &results);
+    const auto result = graph.autotune(_handle, variantPack, nullptr, config, {}, &results);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(results.size(), 2u);
 
@@ -14004,7 +17356,8 @@ TEST_F(TestGraph, AutotuneRestartsUnstalledOnceThenLaterCallCanStallAgain)
     // carried over.
 
     std::vector<AutotuneResult> secondResults;
-    auto secondResult = graph.autotune(_handle, variantPack, nullptr, config, {}, &secondResults);
+    const auto secondResult
+        = graph.autotune(_handle, variantPack, nullptr, config, {}, &secondResults);
     ASSERT_TRUE(secondResult.is_good()) << secondResult.get_message();
     ASSERT_EQ(secondResults.size(), 2u);
     EXPECT_EQ(stallArmCount, 1 + 2 * config.timedIterations);
@@ -14085,7 +17438,7 @@ TEST_F(TestGraph, AutotuneExecutesTheWinnerAfterAStalledRestartPass)
     config.warmupIterations = 0;
 
     std::vector<AutotuneResult> results;
-    auto result = graph.autotune(_handle, winnerLastVariantPack(), nullptr, config, {}, &results);
+    const auto result = graph.autotune(_handle, testVariantPack(), nullptr, config, {}, &results);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(stallArmCount, 1);
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
@@ -14164,8 +17517,8 @@ TEST_F(TestGraph, ExhaustiveSweepExecutesTheWinnerLast)
 
     std::vector<AutotuneResult> results;
     auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
-    auto result = graph.autotuneExhaustiveSweep(
-        _handle, winnerLastVariantPack(), workspace, int64_t{1024}, config, {}, &results);
+    const auto result = graph.autotuneExhaustiveSweep(
+        _handle, testVariantPack(), workspace, int64_t{1024}, config, {}, &results);
     ASSERT_TRUE(result.is_good()) << result.get_message();
 
     ASSERT_EQ(compiledPlanHandles.size(), 2u);
@@ -14262,13 +17615,8 @@ TEST_F(TestGraph, ExhaustiveSweepReturnsTheErrorOfAFailedFinalWinnerExecuteAndCa
 
     std::vector<AutotuneResult> results;
     auto* const workspace = reinterpret_cast<void*>(0xC0FFEE);
-    auto result = graph.autotuneExhaustiveSweep(_handle,
-                                                winnerLastVariantPack(),
-                                                workspace,
-                                                int64_t{1024},
-                                                config,
-                                                storageConfig,
-                                                &results);
+    const auto result = graph.autotuneExhaustiveSweep(
+        _handle, testVariantPack(), workspace, int64_t{1024}, config, storageConfig, &results);
     const bool storageWritten = std::filesystem::exists(storagePath);
     std::filesystem::remove(storagePath);
 
@@ -14349,7 +17697,7 @@ std::vector<AutotuneResult> autotuneTwoCompiledPlans(GraphTestUtils& graph,
                                                             {3, reinterpret_cast<void*>(0x3)},
                                                             {4, reinterpret_cast<void*>(0x4)},
                                                             {5, reinterpret_cast<void*>(0x5)}};
-    auto result = graph.autotune(handle, variantPack, nullptr, config, {}, &results);
+    const auto result = graph.autotune(handle, variantPack, nullptr, config, {}, &results);
     EXPECT_TRUE(result.is_good()) << result.get_message();
     return results;
 }
@@ -14437,7 +17785,7 @@ TEST_F(TestGraph, PlanSpecAutotuneWinnerUpdatesSerializableActivePlan)
     EngineConfigInfo engineB;
     engineB.engineId = -3;
     engineB.estimatedWorkspaceSize = 0;
-    auto addResult = graph.add_engine_configs({engineA, engineB});
+    const auto addResult = graph.add_engine_configs({engineA, engineB});
     ASSERT_TRUE(addResult.is_good()) << addResult.get_message();
 
     AutotuneConfig config;
@@ -14454,7 +17802,7 @@ TEST_F(TestGraph, PlanSpecAutotuneWinnerUpdatesSerializableActivePlan)
                                                             {3, reinterpret_cast<void*>(0x3)},
                                                             {4, reinterpret_cast<void*>(0x4)},
                                                             {5, reinterpret_cast<void*>(0x5)}};
-    auto result = graph.autotune(_handle, variantPack, nullptr, 0, config, {}, &results);
+    const auto result = graph.autotune(_handle, variantPack, nullptr, 0, config, {}, &results);
     ASSERT_TRUE(result.is_good()) << result.get_message();
     ASSERT_EQ(results.size(), 2u);
     EXPECT_EQ(graph.getActivePlanIndex(), 1u);
@@ -14467,7 +17815,7 @@ TEST_F(TestGraph, PlanSpecAutotuneWinnerUpdatesSerializableActivePlan)
     expectComboContainerSerialization(*_mockBackend, fakeContainerBytes);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeContainerBytes);
 }
@@ -14497,7 +17845,7 @@ TEST_F(TestGraph, PlanSpecAutotuneFailureLeavesCompiledPlanUnfinalized)
     EngineConfigInfo engine;
     engine.engineId = -2;
     engine.estimatedWorkspaceSize = 1024;
-    auto addResult = graph.add_engine_configs({engine});
+    const auto addResult = graph.add_engine_configs({engine});
     ASSERT_TRUE(addResult.is_good()) << addResult.get_message();
 
     AutotuneConfig config;
@@ -14512,7 +17860,7 @@ TEST_F(TestGraph, PlanSpecAutotuneFailureLeavesCompiledPlanUnfinalized)
                                                             {4, reinterpret_cast<void*>(0x4)},
                                                             {5, reinterpret_cast<void*>(0x5)}};
 
-    auto result = graph.autotune(_handle, variantPack, nullptr, 2048, config, {}, &results);
+    const auto result = graph.autotune(_handle, variantPack, nullptr, 2048, config, {}, &results);
     EXPECT_TRUE(result.is_bad());
     EXPECT_EQ(result.code, ErrorCode::INVALID_VALUE);
     EXPECT_EQ(graph.getActivePlanIndex(), 0u);
@@ -14526,7 +17874,7 @@ TEST_F(TestGraph, PlanSpecAutotuneFailureLeavesCompiledPlanUnfinalized)
     expectGraphOnlySerialization(*_mockBackend, fakeGraphBytes);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, fakeGraphBytes);
 }
@@ -14542,7 +17890,7 @@ TEST_F(TestGraph, SerializeCompiledPlanRejectsUnfinalizedActivePlan)
     EXPECT_CALL(*_mockBackend, backendGetSerializedExecutionPlanExt(_, _, _, _)).Times(0);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize_compiled_plan(data);
+    const auto err = graph.serialize_compiled_plan(data);
     EXPECT_TRUE(err.is_bad());
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
 }
@@ -14599,7 +17947,7 @@ TEST_F(TestGraph, SerializeWithPlanRejectsZeroLengthCombo)
         .Times(0);
 
     std::vector<uint8_t> data;
-    auto result = graph.serialize(data);
+    const auto result = graph.serialize(data);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_NE(result.get_message().find("zero-length binary graph and plan"), std::string::npos)
@@ -14646,7 +17994,7 @@ TEST_F(TestGraph, SerializePropagatesComboSizeQueryFailure)
         .WillByDefault(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
     std::vector<uint8_t> data;
-    auto result = graph.serialize(data);
+    const auto result = graph.serialize(data);
 
     EXPECT_TRUE(result.is_bad());
 }
@@ -14702,7 +18050,7 @@ TEST_F(TestGraph, SerializePropagatesComboFillFailure)
         });
 
     std::vector<uint8_t> data;
-    auto result = graph.serialize(data);
+    const auto result = graph.serialize(data);
 
     EXPECT_TRUE(result.is_bad());
 }
@@ -14743,7 +18091,7 @@ TEST_F(TestGraph, SerializeWithPlanButNoSelectedEngineFallsBackToGraphOnly)
     EXPECT_CALL(*_mockBackend, backendGetSerializedBinaryGraphAndPlanExt(_, _, _, _, _)).Times(0);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
 
     EXPECT_TRUE(err.is_good()) << err.get_message();
     // Output is the bare-graph bytes: the graph-only path was taken.
@@ -14774,7 +18122,7 @@ TEST_F(TestGraph, SerializeGraphOnlyRejectsZeroLengthGraphAfterPlanFallback)
     EXPECT_CALL(*_mockBackend, backendGetSerializedBinaryGraphAndPlanExt(_, _, _, _, _)).Times(0);
 
     std::vector<uint8_t> data;
-    auto result = graph.serialize(data);
+    const auto result = graph.serialize(data);
 
     EXPECT_TRUE(result.is_bad());
     EXPECT_NE(result.get_message().find("zero-length binary graph"), std::string::npos)
@@ -14840,7 +18188,7 @@ TEST_F(TestGraph, SerializeWithPlanQueriesEngineAndUsesComboWhenSupported)
     EXPECT_CALL(*_mockBackend, backendGetSerializedBinaryGraphExt(_, _, _, _)).Times(0);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, combo);
 }
@@ -14888,7 +18236,7 @@ TEST_F(TestGraph, SerializeWithPlanQueriesEngineAndUsesGraphOnlyWhenUnsupported)
     EXPECT_CALL(*_mockBackend, backendGetSerializedBinaryGraphAndPlanExt(_, _, _, _, _)).Times(0);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, bare);
 }
@@ -14931,7 +18279,7 @@ TEST_F(TestGraph, SerializeWithPlanBehaviorNoteQueryFailureFallsBackToGraphOnly)
     EXPECT_CALL(*_mockBackend, backendGetSerializedBinaryGraphAndPlanExt(_, _, _, _, _)).Times(0);
 
     std::vector<uint8_t> data;
-    auto err = graph.serialize(data);
+    const auto err = graph.serialize(data);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(data, bare);
 }
@@ -14959,7 +18307,7 @@ TEST_F(TestGraph, DeserializeNoPlanLeavesExecutionPlanNull)
 
     const std::vector<uint8_t> data = {0x10, 0x11, 0x12, 0x13};
     GraphTestUtils graph2;
-    auto result = graph2.deserialize(_handle, data);
+    const auto result = graph2.deserialize(_handle, data);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_FALSE(graph2.hasExecutionPlan());
@@ -15026,7 +18374,7 @@ TEST_F(TestGraph, DeserializeWithPlanFlagAndHandleAttachesPlan)
         });
 
     GraphTestUtils graph2;
-    auto result = graph2.deserialize(_handle, data);
+    const auto result = graph2.deserialize(_handle, data);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_TRUE(graph2.hasExecutionPlan());
@@ -15103,7 +18451,7 @@ TEST_F(TestGraph, DeserializeAttachWithEngineIdQueryFailureSerializesGraphOnly)
     EXPECT_CALL(*_mockBackend, backendGetSerializedBinaryGraphAndPlanExt(_, _, _, _, _)).Times(0);
 
     std::vector<uint8_t> out;
-    auto err = graph2.serialize(out);
+    const auto err = graph2.serialize(out);
     EXPECT_TRUE(err.is_good()) << err.get_message();
     EXPECT_EQ(out, fakeGraphBytes);
 }
@@ -15132,7 +18480,7 @@ TEST_F(TestGraph, DeserializeWithPlanFlagNoHandleDropsPlanAndWarns)
 
     const std::vector<uint8_t> data = {0x30, 0x31, 0x32, 0x33};
     GraphTestUtils graph2;
-    auto result = graph2.deserialize(data);
+    const auto result = graph2.deserialize(data);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_FALSE(graph2.hasExecutionPlan());
@@ -15155,7 +18503,7 @@ TEST_F(TestGraph, DeserializePropagatesContentsQueryFailure)
 
     const std::vector<uint8_t> data = {0x40, 0x41, 0x42, 0x43};
     GraphTestUtils graph2;
-    auto result = graph2.deserialize(_handle, data);
+    const auto result = graph2.deserialize(_handle, data);
 
     EXPECT_TRUE(result.is_bad());
 }
@@ -15184,7 +18532,7 @@ TEST_F(TestGraph, DeserializePropagatesPlanDeserializeFailure)
 
     const std::vector<uint8_t> data = {0x50, 0x51, 0x52, 0x53};
     GraphTestUtils graph2;
-    auto result = graph2.deserialize(_handle, data);
+    const auto result = graph2.deserialize(_handle, data);
 
     EXPECT_TRUE(result.is_bad());
 }
@@ -15212,77 +18560,17 @@ TEST_F(TestGraph, DeserializeLegacyBareGraphBlobReconstructsGraphNoPlan)
 
     const std::vector<uint8_t> data = {0xBB, 0xBB, 0xBB, 0xBB};
     GraphTestUtils graph2;
-    auto result = graph2.deserialize(_handle, data);
+    const auto result = graph2.deserialize(_handle, data);
 
     EXPECT_TRUE(result.is_good()) << result.get_message();
     EXPECT_FALSE(graph2.getPrivateGraphSubnodes().empty());
     EXPECT_FALSE(graph2.hasExecutionPlan());
 }
 
-// Config first, requested prediction policies in order without duplicates, StaticOrdering
-// last; HIPDNN_ATTR_ENGINEHEUR_MODE still carries exactly one FALLBACK mode.
-TEST_F(TestGraph, HeuristicModeAAndBTravelAsPolicyOrderNotAsBackendMode)
-{
-    auto* heurDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(0x9911);
-    EXPECT_CALL(*_mockBackend, backendCreateDescriptor(HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR, _))
-        .WillOnce(
-            [&heurDesc](hipdnnBackendDescriptorType_t, hipdnnBackendDescriptor_t* descriptor) {
-                *descriptor = heurDesc;
-                return HIPDNN_STATUS_SUCCESS;
-            });
-
-    EXPECT_CALL(*_mockBackend,
-                backendSetAttribute(heurDesc,
-                                    HIPDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH,
-                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
-                                    1,
-                                    _));
-
-    EXPECT_CALL(
-        *_mockBackend,
-        backendSetAttribute(heurDesc, HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_HEUR_MODE, 1, _))
-        .WillOnce([](hipdnnBackendDescriptor_t,
-                     hipdnnBackendAttributeName_t,
-                     hipdnnBackendAttributeType_t,
-                     int64_t,
-                     const void* arrayOfElements) {
-            EXPECT_EQ(*static_cast<const hipdnnBackendHeurMode_t*>(arrayOfElements),
-                      HIPDNN_HEUR_MODE_FALLBACK);
-            return HIPDNN_STATUS_SUCCESS;
-        });
-
-    std::vector<int64_t> policyOrder;
-    EXPECT_CALL(*_mockBackend,
-                backendSetAttribute(
-                    heurDesc, HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, _, _))
-        .WillOnce([&policyOrder](hipdnnBackendDescriptor_t,
-                                 hipdnnBackendAttributeName_t,
-                                 hipdnnBackendAttributeType_t,
-                                 int64_t count,
-                                 const void* arrayOfElements) {
-            const auto* ids = static_cast<const int64_t*>(arrayOfElements);
-            policyOrder.assign(ids, ids + count);
-            return HIPDNN_STATUS_SUCCESS;
-        });
-
-    detail::ScopedHipdnnBackendDescriptor heuristicDesc;
-    const auto error = detail::createEngineHeuristicDescriptorForGraph(
-        heuristicDesc,
-        reinterpret_cast<hipdnnBackendDescriptor_t>(0x4242),
-        {HeuristicMode::B, HeuristicMode::A, HeuristicMode::B, HeuristicMode::FALLBACK});
-    ASSERT_TRUE(error.is_good()) << error.get_message();
-
-    using hipdnn_data_sdk::utilities::policyNameToId;
-    EXPECT_EQ(policyOrder,
-              (std::vector<int64_t>{policyNameToId("SelectionHeuristic::Config"),
-                                    policyNameToId(hipdnn_data_sdk::utilities::MODE_B_POLICY_NAME),
-                                    policyNameToId(hipdnn_data_sdk::utilities::MODE_A_POLICY_NAME),
-                                    policyNameToId("SelectionHeuristic::StaticOrdering")}));
-}
-
-// Leaving both attributes unset keeps HIPDNN_HEUR_POLICY_ORDER, HIPDNN_HEUR_RANKING_METRIC
-// and the backend defaults in charge (RFC 0007 §5.3.3).
-TEST_F(TestGraph, FallbackOnlyHeuristicModeLeavesPolicyOrderUnset)
+// Each frontend mode travels as the backend heuristic mode, as CUDNN_ATTR_ENGINEHEUR_MODE does;
+// the frontend never sends a policy order of its own, leaving HIPDNN_HEUR_POLICY_ORDER, the
+// ranking metric and the mode's built-in policy list in charge (RFC 0007 §5.3).
+TEST_F(TestGraph, HeuristicModeTravelsAsTheBackendMode)
 {
     EXPECT_CALL(*_mockBackend,
                 backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, _, _, _))
@@ -15291,15 +18579,300 @@ TEST_F(TestGraph, FallbackOnlyHeuristicModeLeavesPolicyOrderUnset)
                 backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_RANKING_METRIC_EXT, _, _, _))
         .Times(0);
     EXPECT_CALL(*_mockBackend,
-                backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH, _, _, _));
-    EXPECT_CALL(*_mockBackend, backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_MODE, _, 1, _));
+                backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH, _, _, _))
+        .Times(AnyNumber());
+    hipdnnBackendHeurMode_t sent = HIPDNN_HEUR_MODE_FALLBACK;
+    EXPECT_CALL(*_mockBackend,
+                backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_HEUR_MODE, 1, _))
+        .WillRepeatedly([&sent](hipdnnBackendDescriptor_t,
+                                hipdnnBackendAttributeName_t,
+                                hipdnnBackendAttributeType_t,
+                                int64_t,
+                                const void* arrayOfElements) {
+            sent = *static_cast<const hipdnnBackendHeurMode_t*>(arrayOfElements);
+            return HIPDNN_STATUS_SUCCESS;
+        });
 
-    detail::ScopedHipdnnBackendDescriptor heuristicDesc;
-    const auto error = detail::createEngineHeuristicDescriptorForGraph(
-        heuristicDesc,
-        reinterpret_cast<hipdnnBackendDescriptor_t>(0x4242),
-        {HeuristicMode::FALLBACK});
-    EXPECT_TRUE(error.is_good()) << error.get_message();
+    const std::vector<std::pair<HeuristicMode, hipdnnBackendHeurMode_t>> cases{
+        {HeuristicMode::A, HIPDNN_HEUR_MODE_A},
+        {HeuristicMode::B, HIPDNN_HEUR_MODE_B},
+        {HeuristicMode::FALLBACK, HIPDNN_HEUR_MODE_FALLBACK},
+        {HeuristicMode::OPENSOURCE, HIPDNN_HEUR_MODE_FALLBACK}};
+    for(const auto& [mode, expected] : cases)
+    {
+        sent = static_cast<hipdnnBackendHeurMode_t>(-1);
+        detail::ScopedHipdnnBackendDescriptor heuristicDesc;
+        const auto error = detail::createEngineHeuristicDescriptorForGraph(
+            heuristicDesc, reinterpret_cast<hipdnnBackendDescriptor_t>(0x4242), mode);
+        ASSERT_TRUE(error.is_good()) << error.get_message();
+        EXPECT_EQ(sent, expected) << to_string(mode);
+    }
+}
+
+// A backend older than 0.5.0 rejects modes A and B, so the frontend sends what that backend
+// accepts (RFC 0005 §4.6.3): mode FALLBACK, plus the mode's policy order for A and B.
+TEST_F(TestGraph, OlderBackendGetsFallbackModeWithThePolicyOrder)
+{
+    using hipdnn_data_sdk::utilities::policyNameToId;
+    EXPECT_CALL(*_mockBackend, version())
+        .WillRepeatedly(Return(hipdnn_data_sdk::utilities::Version{0, 4, 0}));
+    EXPECT_CALL(*_mockBackend, versionString()).WillRepeatedly(Return("0.4.0"));
+    EXPECT_CALL(*_mockBackend,
+                backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH, _, _, _))
+        .Times(AnyNumber());
+    std::vector<hipdnnBackendHeurMode_t> sentModes;
+    EXPECT_CALL(*_mockBackend,
+                backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_HEUR_MODE, 1, _))
+        .WillRepeatedly([&sentModes](hipdnnBackendDescriptor_t,
+                                     hipdnnBackendAttributeName_t,
+                                     hipdnnBackendAttributeType_t,
+                                     int64_t,
+                                     const void* arrayOfElements) {
+            sentModes.push_back(*static_cast<const hipdnnBackendHeurMode_t*>(arrayOfElements));
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    std::vector<int64_t> sentOrder;
+    EXPECT_CALL(
+        *_mockBackend,
+        backendSetAttribute(_, HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, _, _))
+        .WillRepeatedly([&sentOrder](hipdnnBackendDescriptor_t,
+                                     hipdnnBackendAttributeName_t,
+                                     hipdnnBackendAttributeType_t,
+                                     int64_t elementCount,
+                                     const void* arrayOfElements) {
+            const auto* ids = static_cast<const int64_t*>(arrayOfElements);
+            sentOrder.assign(ids, ids + elementCount);
+            return HIPDNN_STATUS_SUCCESS;
+        });
+
+    const auto orderFor = [](const char* predictionPolicy) {
+        return std::vector<int64_t>{policyNameToId("SelectionHeuristic::Config"),
+                                    policyNameToId(predictionPolicy),
+                                    policyNameToId("SelectionHeuristic::StaticOrdering")};
+    };
+    const std::vector<std::pair<HeuristicMode, std::vector<int64_t>>> cases{
+        {HeuristicMode::A, orderFor(hipdnn_data_sdk::utilities::MODE_A_POLICY_NAME)},
+        {HeuristicMode::B, orderFor(hipdnn_data_sdk::utilities::MODE_B_POLICY_NAME)},
+        {HeuristicMode::FALLBACK, {}},
+        {HeuristicMode::OPENSOURCE, {}}};
+    for(const auto& [mode, expectedOrder] : cases)
+    {
+        sentModes.clear();
+        sentOrder.clear();
+        detail::ScopedHipdnnBackendDescriptor heuristicDesc;
+        const auto error = detail::createEngineHeuristicDescriptorForGraph(
+            heuristicDesc,
+            // NOLINTNEXTLINE(performance-no-int-to-ptr)
+            reinterpret_cast<hipdnnBackendDescriptor_t>(0x4242),
+            mode);
+        ASSERT_TRUE(error.is_good()) << error.get_message();
+        EXPECT_EQ(sentModes, std::vector<hipdnnBackendHeurMode_t>{HIPDNN_HEUR_MODE_FALLBACK})
+            << to_string(mode);
+        EXPECT_EQ(sentOrder, expectedOrder) << to_string(mode);
+    }
+}
+
+// The Graph entry points that query heuristics. A null `modes` calls the entry point without a
+// mode list, so its default applies. `ids` receives the engine IDs the call produced, in order,
+// when the entry point exposes them.
+struct HeuristicEntryPoint
+{
+    const char* name;
+    // build() lowers the operation graph itself; every other entry point needs it lowered.
+    bool lowersGraph;
+    // is_supported_ext() reports applicability only: one query, no engine list.
+    bool reportsEngines;
+    std::function<Error(
+        GraphTestUtils&, hipdnnHandle_t, const std::vector<HeuristicMode>*, std::vector<int64_t>&)>
+        call;
+};
+
+static std::vector<HeuristicEntryPoint> heuristicEntryPoints()
+{
+    using Modes = const std::vector<HeuristicMode>*;
+    const auto engineIdsOf = [](const std::vector<EngineConfigInfo>& configs) {
+        std::vector<int64_t> ids;
+        ids.reserve(configs.size());
+        for(const auto& config : configs)
+        {
+            ids.push_back(config.engineId);
+        }
+        return ids;
+    };
+    return {
+        {"get_ranked_engine_ids",
+         false,
+         true,
+         [](GraphTestUtils& graph, hipdnnHandle_t, Modes modes, std::vector<int64_t>& ids) {
+             return modes != nullptr ? graph.get_ranked_engine_ids(ids, *modes)
+                                     : graph.get_ranked_engine_ids(ids);
+         }},
+        {"create_execution_plans",
+         false,
+         true,
+         [](GraphTestUtils& graph, hipdnnHandle_t, Modes modes, std::vector<int64_t>& ids) {
+             auto error = modes != nullptr ? graph.create_execution_plans(*modes)
+                                           : graph.create_execution_plans();
+             ids = graph.getCompiledPlanEngineIds();
+             return error;
+         }},
+        {"get_engine_configs",
+         false,
+         true,
+         [engineIdsOf](
+             GraphTestUtils& graph, hipdnnHandle_t, Modes modes, std::vector<int64_t>& ids) {
+             std::vector<EngineConfigInfo> configs;
+             auto error = modes != nullptr ? graph.get_engine_configs(configs, *modes)
+                                           : graph.get_engine_configs(configs);
+             ids = engineIdsOf(configs);
+             return error;
+         }},
+        {"get_engine_configs with a handle",
+         false,
+         true,
+         [engineIdsOf](
+             GraphTestUtils& graph, hipdnnHandle_t, Modes modes, std::vector<int64_t>& ids) {
+             // A null handle selects the handle overload and skips the engine-name query.
+             std::vector<EngineConfigInfo> configs;
+             auto error = modes != nullptr ? graph.get_engine_configs(nullptr, configs, *modes)
+                                           : graph.get_engine_configs(nullptr, configs);
+             ids = engineIdsOf(configs);
+             return error;
+         }},
+        {"add_all_engines",
+         false,
+         true,
+         [](GraphTestUtils& graph, hipdnnHandle_t, Modes modes, std::vector<int64_t>& ids) {
+             auto error
+                 = modes != nullptr ? graph.add_all_engines(*modes) : graph.add_all_engines();
+             ids = graph.getPlanSpecEngineIds();
+             return error;
+         }},
+        {"is_supported_ext",
+         false,
+         false,
+         [](GraphTestUtils& graph, hipdnnHandle_t handle, Modes modes, std::vector<int64_t>&) {
+             return modes != nullptr ? graph.is_supported_ext(handle, *modes)
+                                     : graph.is_supported_ext(handle);
+         }},
+        {"build",
+         true,
+         true,
+         [](GraphTestUtils& graph, hipdnnHandle_t handle, Modes modes, std::vector<int64_t>& ids) {
+             auto error = modes != nullptr ? graph.build(handle, *modes) : graph.build(handle);
+             ids = graph.getCompiledPlanEngineIds();
+             return error;
+         }},
+    };
+}
+
+class TestGraphHeuristicEntryPoints : public TestGraph
+{
+protected:
+    // Calls `entry` on a fresh batchnorm graph, recording only the modes this call sends.
+    Error callOnFreshGraph(const HeuristicEntryPoint& entry,
+                           const std::vector<HeuristicMode>* modes,
+                           std::vector<int64_t>& ids)
+    {
+        GraphTestUtils graph;
+        createBasicBatchnormGraph(graph);
+        if(!entry.lowersGraph)
+        {
+            const auto built = graph.build_operation_graph(_handle);
+            EXPECT_TRUE(built.is_good()) << built.get_message();
+        }
+        _queriedModes.clear();
+        return entry.call(graph, _handle, modes, ids);
+    }
+
+    void SetUp() override
+    {
+        TestGraph::SetUp();
+        installEngineFilterMocks();
+        for(const int64_t engineId : {10, 20, 100, 200, 300, 400})
+        {
+            _engineConfigWorkspace[engineId] = 0;
+        }
+    }
+};
+
+// Called without a mode list, every entry point queries mode A alone: the frontend's default,
+// so default selection ranks engines by their L1 predictions (RFC 0019 §11.3). A default left
+// at FALLBACK sends FALLBACK and fails here.
+TEST_F(TestGraphHeuristicEntryPoints, EveryEntryPointDefaultsToModeA)
+{
+    _rankedEngineIds = {10, 20};
+    _rankedEngineIdsByMode[HIPDNN_HEUR_MODE_A] = {20, 10};
+    for(const auto& entry : heuristicEntryPoints())
+    {
+        SCOPED_TRACE(entry.name);
+        std::vector<int64_t> ids;
+        const auto error = callOnFreshGraph(entry, nullptr, ids);
+        ASSERT_TRUE(error.is_good()) << error.get_message();
+        EXPECT_EQ(_queriedModes, std::vector<hipdnnBackendHeurMode_t>{HIPDNN_HEUR_MODE_A});
+        if(entry.reportsEngines)
+        {
+            EXPECT_EQ(ids, (std::vector<int64_t>{20, 10}));
+        }
+    }
+}
+
+// As cudnn-frontend's get_heuristics_list: one query per mode in the order given, results
+// concatenated. An engine returned by an earlier mode is not repeated, and a repeated mode is
+// not queried again. is_supported_ext() asks only whether any engine applies, which does not
+// depend on the mode, so it queries the first mode once.
+TEST_F(TestGraphHeuristicEntryPoints, EveryEntryPointQueriesEachModeOnceAndConcatenates)
+{
+    _rankedEngineIdsByMode = {{HIPDNN_HEUR_MODE_B, {200, 100}},
+                              {HIPDNN_HEUR_MODE_A, {100, 300}},
+                              {HIPDNN_HEUR_MODE_FALLBACK, {300, 100, 200, 400}}};
+    const std::vector<HeuristicMode> modes{
+        HeuristicMode::B, HeuristicMode::A, HeuristicMode::B, HeuristicMode::FALLBACK};
+    for(const auto& entry : heuristicEntryPoints())
+    {
+        SCOPED_TRACE(entry.name);
+        std::vector<int64_t> ids;
+        const auto error = callOnFreshGraph(entry, &modes, ids);
+        ASSERT_TRUE(error.is_good()) << error.get_message();
+        if(entry.reportsEngines)
+        {
+            EXPECT_EQ(_queriedModes,
+                      (std::vector<hipdnnBackendHeurMode_t>{
+                          HIPDNN_HEUR_MODE_B, HIPDNN_HEUR_MODE_A, HIPDNN_HEUR_MODE_FALLBACK}));
+            EXPECT_EQ(ids, (std::vector<int64_t>{200, 100, 300, 400}));
+        }
+        else
+        {
+            EXPECT_EQ(_queriedModes, std::vector<hipdnnBackendHeurMode_t>{HIPDNN_HEUR_MODE_B});
+        }
+    }
+}
+
+// A mode list naming no mode is rejected with INVALID_VALUE before any heuristic query.
+TEST_F(TestGraphHeuristicEntryPoints, EveryEntryPointRejectsAnEmptyModeList)
+{
+    _rankedEngineIds = {10, 20};
+    const std::vector<HeuristicMode> noModes;
+    for(const auto& entry : heuristicEntryPoints())
+    {
+        SCOPED_TRACE(entry.name);
+        std::vector<int64_t> ids;
+        const auto error = callOnFreshGraph(entry, &noModes, ids);
+        EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
+        EXPECT_TRUE(_queriedModes.empty());
+    }
+}
+
+// hipDNN rejects a query that names no mode, without a backend call. (cudnn-frontend v1.33.0
+// accepts an empty list in create_execution_plans() and fails later, at check_support().)
+TEST_F(TestGraph, EmptyModeListIsRejected)
+{
+    EXPECT_CALL(*_mockBackend, backendCreateDescriptor(_, _)).Times(0);
+    std::vector<std::unique_ptr<detail::ScopedHipdnnBackendDescriptor>> configs;
+    std::vector<int64_t> engineIds;
+    const auto error = detail::getEngineConfigsForModes(
+        configs, engineIds, reinterpret_cast<hipdnnBackendDescriptor_t>(0x4242), {}, {});
+    EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
 }
 
 // Captures a HIPDNN_TYPE_CHAR attribute value as the backend reads it: count bytes, no NUL.
@@ -15350,7 +18923,7 @@ TEST_F(TestGraph, RankingMetricTravelsOnTheHeuristicDescriptor)
     const auto error = detail::createEngineHeuristicDescriptorForGraph(
         heuristicDesc,
         reinterpret_cast<hipdnnBackendDescriptor_t>(0x4242),
-        {HeuristicMode::A},
+        HeuristicMode::A,
         /*findFirst=*/false,
         "time");
     ASSERT_TRUE(error.is_good()) << error.get_message();
@@ -15429,7 +19002,7 @@ TEST_F(TestGraph, GraphRankingMetricReachesExplicitEngineConfigs)
         .WillOnce(captureStringAttribute(metric));
 
     setupEngineWithNoKnobs(*_mockBackend);
-    auto result = graph.create_execution_plan_ext(42, {});
+    const auto result = graph.create_execution_plan_ext(42, {});
     ASSERT_TRUE(result.is_good()) << result.get_message();
     EXPECT_EQ(metric, "time");
 }

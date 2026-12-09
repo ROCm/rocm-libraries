@@ -528,6 +528,28 @@ TEST(DsSpreadPacer, TheQueueFillLeavesAStageThatIssuedOrHasNotOpened) {
     EXPECT_EQ(issueBatch(p, 24, late), 2);
 }
 
+// 16 loads opened by the barrier wait at WMMA 71 of an 80-WMMA region. No fill: 3 batches of at
+// most 6. A fill of 4 leaves 2 batches of 8; a fill of 5 or more leaves one batch, all 16 in a row.
+TEST(DsSpreadPacer, HeldByFillGivesTheRunAQueueFillLeaves) {
+    Loads v;
+    add(v, 16, 0, 71);
+    DsSpreadPacer p;
+    p.plan(v, 80, 4, 0);
+    const DsSpreadPacer::Held now = p.heldByFill(71, 0);
+    EXPECT_EQ(now.loads, 16);
+    EXPECT_EQ(now.end, 80);
+    EXPECT_EQ(now.run, 6);
+    EXPECT_EQ(p.heldByFill(71, 4).run, 8);
+    EXPECT_EQ(p.heldByFill(71, 5).run, 16);
+    EXPECT_EQ(p.heldByFill(71, 9).run, 16);
+    // A stage that opens after the fill's end is not held.
+    EXPECT_EQ(p.heldByFill(60, 4).loads, 0);
+
+    // The query did not change the live pacer.
+    auto pending = ids(v);
+    EXPECT_EQ(issueBatch(p, 71, pending), 6);
+}
+
 TEST(DsSpreadPacer, AStageIsDueAtItsEndWithLoadsLeft) {
     Loads v;
     add(v, 2, 0, 8, 20);
@@ -556,4 +578,23 @@ TEST(DsSpreadPacer, TheRateLimitedWarningNamesTheStageTheRateAndTheShortfall) {
               "stage [0, 43) has 60 ds_loads that need 45 WMMAs at 6 cycles per load but has 43: "
               "the pace is too sparse for the stage, its last ds_load will land late (lower "
               "DsReadCyclesPerLoad)");
+}
+
+TEST(DsSpreadPacer, ThePlanSummaryNamesEveryStageAndFlagsACollapsedOne) {
+    // One stage spread over two batches, one whose window is shorter than a batch so every load
+    // of it is released at once -- the case the summary exists to make visible.
+    Loads v;
+    add(v, 6, 0, /*start=*/3, /*end=*/11);
+    add(v, 4, 6, /*start=*/12, /*end=*/13);
+    DsSpreadPacer p;
+    p.plan(v, /*wmmaTotal=*/16, /*batch=*/4, /*catchUp=*/0);
+    EXPECT_EQ(p.planSummary(),
+              "  stage [3, 11) loads=6 batches=2 lastDs=0 perBatch=3\n"
+              "  stage [12, 13) loads=4 batches=1 lastDs=0 perBatch=4"
+              "  <<< COLLAPSED (all at once)\n");
+}
+
+TEST(DsSpreadPacer, AnUnplannedPacerSummarisesNothing) {
+    DsSpreadPacer p;
+    EXPECT_EQ(p.planSummary(), "");
 }

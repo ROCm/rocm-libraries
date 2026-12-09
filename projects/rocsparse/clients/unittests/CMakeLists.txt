@@ -39,13 +39,16 @@ endif()
 
 # Unit-test sources (the tests themselves + a minimal gtest main).
 #
-# Subsequent per-area unit-test branches append their host-pure sources here.
+# Per-area host-only tests are added from cmake/unit_tests_<area>.cmake; see the
+# per-area foreach below.
 set(ROCSPARSE_UNIT_TEST_SOURCES
   rocsparse_unit_test_main.cpp
   unit_test_enum_traits.cpp
   unit_test_indextype_utils.cpp
   unit_test_datatype_utils.cpp
   unit_test_csrmv_adaptive_analysis.cpp
+  # gtsv_no_pivot medium-path launch chunks (gtsv_nopivot_index.hpp) [ROCM-33382]
+  unit_test_gtsv_nopivot_index.cpp
 )
 
 # Host-pure library translation units under test. These are compiled directly
@@ -188,9 +191,8 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   unit_test_internal_common_dense_grids.cpp
   # --- Block-index arithmetic of the remaining common launches [AISPARSE-700] -
   # Appended after the AISPARSE-699 leaf above, same reasoning. Needs
-  # rocsparse_valset.cpp (already listed), rocsparse_singularity.cpp and the two
-  # rocsparse_dense_transpose*.cpp compiled in (appended to
-  # ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES below).
+  # rocsparse_valset.cpp (already listed) and rocsparse_singularity.cpp compiled
+  # in (appended to ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES below).
   unit_test_internal_common_large_grids.cpp
   unit_test_internal_common_bsr_ind.cpp
   unit_test_internal_infostructs.cpp
@@ -210,6 +212,17 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   # Drives the public rocsparse_spgemm entry point with
   # handle->properties.maxGridSize[0] shrunk; no compile-in TUs.
   unit_test_internal_extra_gemm_calc_grids.cpp
+  # --- AISPARSE-654: forced-clamp coverage of rocsparse::conjugate ------------
+  # Distinct anchor at the end of the device source list. Needs
+  # rocsparse_conjugate.cpp compiled in (see ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES).
+  unit_test_internal_common_conjugate.cpp
+  # --- AISPARSE-649: forced-clamp coverage of gthr_strided_batched ----------
+  # Needs rocsparse_gthr_impl.cpp compiled in (see
+  # ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES).
+  unit_test_internal_level1_gthr_grids.cpp
+  # --- AISPARSE-656: bsrsv solve with a clamped grid ------------------------
+  # Drives the public rocsparse_dbsrsv_* entry points; no compile-in TUs.
+  unit_test_internal_level2_bsrsv_clamped_grid.cpp
   # Residual in-scope internal-routine coverage: device __global__ wrappers for
   # collective/atomic/hash device helpers, plus host-path primitive helpers.
   # unit_test_internal_primitives_host_extras.cpp additionally needs the
@@ -309,6 +322,8 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   unit_test_internal_level2_ell_sell.cpp
   # bsrxmv / bsrmv block-row grid clamp, through the public entry points.
   unit_test_internal_level2_bsrxmv_grid.cpp
+  # csrsv analysis and solve chunk loops on a forced grid.x clamp [AISPARSE-931]
+  unit_test_internal_level2_csrsv_grid_x_chunk.cpp
   # --- csr2ell strided-batched grid.y clamp regression [AISPARSE-683] -------
   # Distinct anchor at the end of the list so this leaf does not conflict with
   # sibling branches appending elsewhere. Needs the defining library TU in
@@ -338,9 +353,7 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   unit_test_internal_level2_csrmv_default_dispatch.cpp
 )
 
-if(BUILD_WITH_SPSORT)
-  list(APPEND ROCSPARSE_UNIT_TEST_DEVICE_SOURCES unit_test_host_conversion_spsort.cpp)
-endif()
+list(APPEND ROCSPARSE_UNIT_TEST_DEVICE_SOURCES unit_test_host_conversion_spsort.cpp)
 
 # Host building-block library translation units under test by the
 # unit_test_internal_hostblocks_*.cpp files. Compiled into the device (GPU) test binary
@@ -385,8 +398,6 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   # [AISPARSE-700], same hidden-visibility reason. rocsparse_valset.cpp is
   # already listed above.
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/common/rocsparse_singularity.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/common/rocsparse_dense_transpose.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/common/rocsparse_dense_transpose_back.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/common/rocsparse_argdescr.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/auxiliary/rocsparse_error.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/auxiliary/rocsparse_auxiliary.cpp
@@ -410,6 +421,9 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_csritsv_info.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_csrmv_alg.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_csrmv_info.cpp
+  # AISPARSE-654: rocsparse::conjugate is hidden in librocsparse; defining TU for
+  # unit_test_internal_common_conjugate.cpp.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/common/rocsparse_conjugate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/extra/rocsparse_spgeam.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/extra/rocsparse_csrgeam.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/extra/rocsparse_csrgeam_buffer_size.cpp
@@ -525,6 +539,7 @@ target_include_directories(rocsparse-unit-test-device PRIVATE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2>
 )
 
 # hip::device provides the HIP device-compilation flags (-x hip, --offload-arch).

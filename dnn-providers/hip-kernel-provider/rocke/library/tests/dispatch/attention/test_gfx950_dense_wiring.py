@@ -18,7 +18,6 @@ Covers:
 
 from __future__ import annotations
 
-import re
 import unittest
 from dataclasses import replace
 from itertools import islice
@@ -50,6 +49,7 @@ from kernels.gfx950.attention_dense import (
     supports_attention_dense,
 )
 from rocke.dispatch.core import opt_in_probe
+from rocke.tests.host_arrays import HostArray
 
 _GRID = "gfx950_dense_grid"
 _PERSIST = "gfx950_dense_persist"
@@ -620,32 +620,48 @@ class TestDenseSlidingWindowWiring(unittest.TestCase):
         self.assertIn("swa128", kname)
         self.assertIn("persist", kname)
 
-    def test_sliding_window_with_partial_tile_rejected_at_dispatch(self):
-        """A partial-tile length plus sliding_window is rejected by the spec
-        validator, so no dense variant admits the request. The graph is not
-        ragged, so the reason names the length, the tile and the window."""
-        req = _gfx950_dense_req(seqlen_q=500, seqlen_k=500, sliding_window=128)
-        with self.assertRaises(ValueError) as cm:
-            _spec(req)
-        err_msg = str(cm.exception)
-        # The spec never gets built, so read the tile out of the refusal. The
-        # sliding-window tile can be 128 rows, so assert it is a registered tile
-        # that really leaves a partial block rather than naming one value.
-        tile = re.search(
-            r"seqlen_q 500 is not a multiple of block_m (\d+); "
-            r"seqlen_kv 500 is not a multiple of block_n (\d+)",
-            err_msg,
+    def test_partial_tile_refusal_names_the_refused_specs_tile(self):
+        """The refusal names the lengths and the tile of the spec it rejects, so
+        a helper that always names one registered pair fails here: the expected
+        text differs per spec in the tile and in which length is partial."""
+        cases = (
+            # The sliding-window default is the 128-row tile and both lengths miss it.
+            (
+                dict(seqlen_q=500, seqlen_k=500),
+                {},
+                "seqlen_q 500 is not a multiple of block_m 128; "
+                "seqlen_kv 500 is not a multiple of block_n 64",
+            ),
+            # Only the key length is partial.
+            (
+                dict(seqlen_q=640, seqlen_k=672),
+                {},
+                "seqlen_kv 672 is not a multiple of block_n 64",
+            ),
+            # 640 is whole at 128 rows, so the 256-row knob is what is refused.
+            (
+                dict(seqlen_q=640, seqlen_k=640),
+                {"block_m": 256},
+                "seqlen_q 640 is not a multiple of block_m 256",
+            ),
+            # 576 is whole at 64 columns, so the 128-column knob is what is refused.
+            (
+                dict(seqlen_q=640, seqlen_k=576),
+                {"block_n": 128},
+                "seqlen_kv 576 is not a multiple of block_n 128",
+            ),
         )
-        self.assertIsNotNone(tile, err_msg)
-        block_m, block_n = int(tile.group(1)), int(tile.group(2))
-        self.assertIn(
-            (block_m, block_n),
-            {(g["block_m"], g["block_n"]) for g in DENSE_TILE_GEOMETRIES.values()},
-        )
-        self.assertNotEqual(500 % block_m, 0)
-        self.assertNotEqual(500 % block_n, 0)
-        self.assertIn("sliding_window", err_msg)
-        self.assertNotIn("ragged", err_msg)
+        for spec_id in (_GRID, _PERSIST):
+            for lengths, knobs, reason in cases:
+                with self.subTest(spec_id=spec_id, lengths=lengths, knobs=knobs):
+                    req = _gfx950_dense_req(sliding_window=128, **lengths)
+                    with self.assertRaises(ValueError) as cm:
+                        _spec(req, spec_id, **knobs)
+                    self.assertIn(
+                        f"sliding_window needs whole tiles: {reason} (the partial-tile",
+                        str(cm.exception),
+                    )
+                    self.assertNotIn("ragged", str(cm.exception))
 
     def test_sliding_window_without_ragged_accepted(self):
         spec = _spec(
@@ -729,283 +745,77 @@ class TestSWASinkComposition(unittest.TestCase):
 
 
 class TestSinksValidation(unittest.TestCase):
-    """Verify run_attention_dense_torch validates sinks parameter correctly."""
+    """Verify run_attention_dense_torch validates the sinks parameter before compiling
+    anything, with host-only stand-ins for the device arrays."""
+
+    _HEADS = 8
+
+    def _run(self, *, use_sinks, sinks):
+        from kernels.gfx950.attention_dense import (
+            AttentionDenseSpec,
+            run_attention_dense_torch,
+        )
+
+        spec = AttentionDenseSpec(
+            batch=1,
+            seqlen_q=512,
+            seqlen_kv=512,
+            num_query_heads=self._HEADS,
+            num_kv_heads=self._HEADS,
+            head_size=64,
+            dtype="bf16",
+            use_sinks=use_sinks,
+        )
+        shape = (spec.batch, spec.seqlen_q, self._HEADS, spec.head_size)
+        q = HostArray(shape, "bf16")
+        kv = HostArray(shape, "bf16")
+        with self.assertRaises(ValueError) as cm:
+            run_attention_dense_torch(
+                spec=spec, q=q, k=kv, v=kv, out=q, scale=0.125, sinks=sinks
+            )
+        return str(cm.exception)
+
+    def _sinks(self, shape=None, dtype="bf16", contiguous=True, on_gpu=True):
+        return HostArray(
+            shape or (self._HEADS,),
+            dtype,
+            strides=None if contiguous else (2,),
+            device=0 if on_gpu else None,
+        )
 
     def test_sinks_rejected_when_use_sinks_false(self):
         """Providing sinks when spec.use_sinks=False raises ValueError."""
-        from types import SimpleNamespace
-
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=512,
-            seqlen_kv=512,
-            num_query_heads=8,
-            num_kv_heads=8,
-            head_size=64,
-            dtype="bf16",
-            use_sinks=False,  # Sinks disabled
-        )
-
-        qshape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        kvshape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape)
-        k = SimpleNamespace(shape=kvshape)
-        v = SimpleNamespace(shape=kvshape)
-        out = SimpleNamespace(shape=qshape)
-        # Minimal mock for sinks (validation checks if it's not None)
-        sinks = [0.0] * spec.num_query_heads
-
-        with self.assertRaises(ValueError) as cm:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=k,
-                v=v,
-                out=out,
-                scale=0.125,
-                sinks=sinks,  # Should be rejected
-            )
-
-        self.assertIn("sinks provided but spec.use_sinks is False", str(cm.exception))
+        msg = self._run(use_sinks=False, sinks=self._sinks())
+        self.assertIn("sinks provided but spec.use_sinks is False", msg)
 
     def test_sinks_required_when_use_sinks_true(self):
         """Not providing sinks when spec.use_sinks=True raises ValueError."""
-        from types import SimpleNamespace
-
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=512,
-            seqlen_kv=512,
-            num_query_heads=8,
-            num_kv_heads=8,
-            head_size=64,
-            dtype="bf16",
-            use_sinks=True,  # Sinks enabled
-        )
-
-        qshape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        kvshape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape)
-        k = SimpleNamespace(shape=kvshape)
-        v = SimpleNamespace(shape=kvshape)
-        out = SimpleNamespace(shape=qshape)
-
-        with self.assertRaises(ValueError) as cm:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=k,
-                v=v,
-                out=out,
-                scale=0.125,
-                sinks=None,  # Missing sinks
-            )
-
-        self.assertIn("spec.use_sinks=True requires sinks", str(cm.exception))
+        msg = self._run(use_sinks=True, sinks=None)
+        self.assertIn("spec.use_sinks=True requires sinks", msg)
 
     def test_sinks_wrong_shape_rejected(self):
         """Sinks with incorrect shape raises ValueError."""
-        from types import SimpleNamespace
-
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=512,
-            seqlen_kv=512,
-            num_query_heads=8,
-            num_kv_heads=8,
-            head_size=64,
-            dtype="bf16",
-            use_sinks=True,
-        )
-
-        qshape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        kvshape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape, dtype="bfloat16")
-        k = SimpleNamespace(shape=kvshape)
-        v = SimpleNamespace(shape=kvshape)
-        out = SimpleNamespace(shape=qshape)
-        # Mock sinks with wrong shape (16 instead of spec.num_query_heads=8)
-        wrong_size = spec.num_query_heads * 2
-        sinks = SimpleNamespace(
-            shape=(wrong_size,),
-            dtype="bfloat16",
-            is_contiguous=lambda: True,
-            is_cuda=True,
-        )
-
-        with self.assertRaises(ValueError) as cm:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=k,
-                v=v,
-                out=out,
-                scale=0.125,
-                sinks=sinks,
-            )
-
-        err_msg = str(cm.exception)
-        self.assertIn("sinks must have shape", err_msg)
-        self.assertIn(f"({spec.num_query_heads},)", err_msg)
-        self.assertIn(f"({wrong_size},)", err_msg)
+        wrong_size = self._HEADS * 2
+        msg = self._run(use_sinks=True, sinks=self._sinks(shape=(wrong_size,)))
+        self.assertIn("sinks must have shape", msg)
+        self.assertIn(f"({self._HEADS},)", msg)
+        self.assertIn(f"({wrong_size},)", msg)
 
     def test_sinks_wrong_dtype_rejected(self):
-        """Sinks with dtype mismatch raises ValueError."""
-        from types import SimpleNamespace
-
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=512,
-            seqlen_kv=512,
-            num_query_heads=8,
-            num_kv_heads=8,
-            head_size=64,
-            dtype="bf16",
-            use_sinks=True,
-        )
-
-        qshape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        kvshape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape, dtype="bfloat16")
-        k = SimpleNamespace(shape=kvshape)
-        v = SimpleNamespace(shape=kvshape)
-        out = SimpleNamespace(shape=qshape)
-        # Mock sinks with wrong dtype (float16 instead of bfloat16)
-        sinks = SimpleNamespace(
-            shape=(spec.num_query_heads,),
-            dtype="float16",
-            is_contiguous=lambda: True,
-            is_cuda=True,
-        )
-
-        with self.assertRaises(ValueError) as cm:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=k,
-                v=v,
-                out=out,
-                scale=0.125,
-                sinks=sinks,
-            )
-
-        err_msg = str(cm.exception)
-        self.assertIn("sinks dtype", err_msg)
-        self.assertIn("must match q dtype", err_msg)
+        """Sinks in another dtype than q raises ValueError."""
+        msg = self._run(use_sinks=True, sinks=self._sinks(dtype="fp16"))
+        self.assertIn("sinks dtype", msg)
+        self.assertIn("must match q dtype", msg)
 
     def test_sinks_non_contiguous_rejected(self):
         """Non-contiguous sinks raises ValueError."""
-        from types import SimpleNamespace
+        msg = self._run(use_sinks=True, sinks=self._sinks(contiguous=False))
+        self.assertIn("sinks must be contiguous", msg)
 
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=512,
-            seqlen_kv=512,
-            num_query_heads=8,
-            num_kv_heads=8,
-            head_size=64,
-            dtype="bf16",
-            use_sinks=True,
-        )
-
-        qshape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        kvshape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape, dtype="bfloat16")
-        k = SimpleNamespace(shape=kvshape)
-        v = SimpleNamespace(shape=kvshape)
-        out = SimpleNamespace(shape=qshape)
-        # Mock non-contiguous sinks
-        sinks = SimpleNamespace(
-            shape=(spec.num_query_heads,),
-            dtype="bfloat16",
-            is_contiguous=lambda: False,
-            is_cuda=True,
-        )
-
-        with self.assertRaises(ValueError) as cm:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=k,
-                v=v,
-                out=out,
-                scale=0.125,
-                sinks=sinks,
-            )
-
-        self.assertIn("sinks must be contiguous", str(cm.exception))
-
-    def test_sinks_cpu_tensor_rejected(self):
-        """CPU sinks tensor raises ValueError (would silently produce garbage)."""
-        from types import SimpleNamespace
-
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=512,
-            seqlen_kv=512,
-            num_query_heads=8,
-            num_kv_heads=8,
-            head_size=64,
-            dtype="bf16",
-            use_sinks=True,
-        )
-
-        qshape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        kvshape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape, dtype="bfloat16")
-        k = SimpleNamespace(shape=kvshape)
-        v = SimpleNamespace(shape=kvshape)
-        out = SimpleNamespace(shape=qshape)
-        # Mock CPU tensor (is_cuda=False)
-        sinks = SimpleNamespace(
-            shape=(spec.num_query_heads,),
-            dtype="bfloat16",
-            is_contiguous=lambda: True,
-            is_cuda=False,
-        )
-
-        with self.assertRaises(ValueError) as cm:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=k,
-                v=v,
-                out=out,
-                scale=0.125,
-                sinks=sinks,
-            )
-
-        self.assertEqual(str(cm.exception), "sinks must be a CUDA tensor")
+    def test_sinks_host_array_rejected(self):
+        """Sinks in host memory raise ValueError."""
+        msg = self._run(use_sinks=True, sinks=self._sinks(on_gpu=False))
+        self.assertEqual(msg, "sinks must be a GPU array")
 
 
 class TestGfx950DenseCandidates(unittest.TestCase):

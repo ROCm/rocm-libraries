@@ -5,6 +5,17 @@
 # installed exactly like the engine's own C++ tests (platform/tests), so the
 # installed CTest file lists them with the rest.
 
+# Compile the installed emitter as a C client of the C++ library. Only the
+# test build needs a C compiler; the engine itself remains C++-only.
+enable_language(C)
+add_executable(rocke_gfx950_dense_parity_emit ../../tests/parity/attention_dense_gfx950_emit.c)
+target_compile_features(rocke_gfx950_dense_parity_emit PRIVATE c_std_11)
+target_include_directories(rocke_gfx950_dense_parity_emit PRIVATE "${ROCKE_PARITY_STDIO_DIR}")
+target_link_libraries(rocke_gfx950_dense_parity_emit PRIVATE rocke_library_core)
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx950_dense_parity_emit)
+set_target_properties(rocke_gfx950_dense_parity_emit PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx950_dense_parity_emit RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+
 # Stream-K wgrad host helpers and validator gates (auto CTA pool per arch,
 # grid, workspace layout, reject reasons): also invisible to the byte-identity
 # gate, and the Python-vs-C pytest needs the pybind module CI does not build,
@@ -28,9 +39,16 @@ set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
 # 66..85 of conv_implicit_gemm_emit, whose spec table it compiles in): the C++
 # verdicts and reasons against Python's. CI checks those configs with the
 # Python engine only, and the pybind engine-agreement tests skip there.
+if(NOT ROCKE_PARITY_STDIO_DIR)
+  message(FATAL_ERROR
+          "rocke_conv_implicit_gemm_spec_guards: ROCKE_PARITY_STDIO_DIR is empty, expected "
+          "the directory of parity_stdio.h, which platform/CMakeLists.txt sets when it "
+          "adds platform/tests")
+endif()
 add_executable(rocke_conv_implicit_gemm_spec_guards conv_implicit_gemm_spec_guards.cpp)
 target_include_directories(rocke_conv_implicit_gemm_spec_guards
-                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity")
+                           PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/parity"
+                                   "${ROCKE_PARITY_STDIO_DIR}")
 target_link_libraries(rocke_conv_implicit_gemm_spec_guards PRIVATE rocke_library_core)
 if(UNIX)
   target_link_libraries(rocke_conv_implicit_gemm_spec_guards PRIVATE m)
@@ -45,6 +63,44 @@ install(TARGETS rocke_conv_implicit_gemm_spec_guards
         RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_conv_implicit_gemm_spec_guards)
+
+# The C++ validator of the gfx950 ping-pong direct forward: CI does not build
+# the rocke_library_engine extension, so its refusal texts are pinned to
+# Python's here.
+add_executable(rocke_conv_direct_fwd_pp_mfma_host conv_direct_fwd_pp_mfma_host.cpp)
+target_link_libraries(rocke_conv_direct_fwd_pp_mfma_host PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_conv_direct_fwd_pp_mfma_host PRIVATE m)
+endif()
+add_test(NAME rocke_conv_direct_fwd_pp_mfma_host
+         COMMAND rocke_conv_direct_fwd_pp_mfma_host)
+set_tests_properties(rocke_conv_direct_fwd_pp_mfma_host PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_conv_direct_fwd_pp_mfma_host)
+set_target_properties(rocke_conv_direct_fwd_pp_mfma_host
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_conv_direct_fwd_pp_mfma_host
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_conv_direct_fwd_pp_mfma_host)
+
+# The C++ validator of the gfx950 flattened-pixel implicit-GEMM MFMA direct
+# forward: CI does not build the rocke_library_engine extension, so its
+# refusal texts are pinned to Python's here.
+add_executable(rocke_conv_direct_fwd_flex_mfma_host conv_direct_fwd_flex_mfma_host.cpp)
+target_link_libraries(rocke_conv_direct_fwd_flex_mfma_host PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_conv_direct_fwd_flex_mfma_host PRIVATE m)
+endif()
+add_test(NAME rocke_conv_direct_fwd_flex_mfma_host
+         COMMAND rocke_conv_direct_fwd_flex_mfma_host)
+set_tests_properties(rocke_conv_direct_fwd_flex_mfma_host PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_conv_direct_fwd_flex_mfma_host)
+set_target_properties(rocke_conv_direct_fwd_flex_mfma_host
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_conv_direct_fwd_flex_mfma_host
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_conv_direct_fwd_flex_mfma_host)
 
 # Depthwise dgrad entries the byte-identity gate cannot see: the lowering's
 # failure path when the kernel name overflows, the pad_w < -1 refusals and
@@ -63,6 +119,25 @@ install(TARGETS rocke_conv_direct_dw_dgrad_host
         RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_conv_direct_dw_dgrad_host)
+
+# The C++ validator of the gfx950 ping-pong direct dgrad: CI does not build
+# the rocke_library_engine extension, so its refusal texts are pinned to
+# Python's here.
+add_executable(rocke_conv_direct_dgrad_pp_mfma_host conv_direct_dgrad_pp_mfma_host.cpp)
+target_link_libraries(rocke_conv_direct_dgrad_pp_mfma_host PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_conv_direct_dgrad_pp_mfma_host PRIVATE m)
+endif()
+add_test(NAME rocke_conv_direct_dgrad_pp_mfma_host
+         COMMAND rocke_conv_direct_dgrad_pp_mfma_host)
+set_tests_properties(rocke_conv_direct_dgrad_pp_mfma_host PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_conv_direct_dgrad_pp_mfma_host)
+set_target_properties(rocke_conv_direct_dgrad_pp_mfma_host
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_conv_direct_dgrad_pp_mfma_host
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_conv_direct_dgrad_pp_mfma_host)
 
 # Every refusal of the gfx1250 direct wgrad specs (dense wave32,
 # image-per-block, small_c, depthwise) in the C++ validators, by reason. The
@@ -87,7 +162,25 @@ install(TARGETS rocke_conv_direct_wgrad_refusals_host
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_conv_direct_wgrad_refusals_host)
 
+# Native gfx950 dense attention builder ownership and concurrent emission.
+find_package(Threads REQUIRED)
+add_executable(rocke_gfx950_attention_dense_builder_host gfx950_attention_dense_builder_host.cpp)
+target_link_libraries(rocke_gfx950_attention_dense_builder_host PRIVATE rocke_library_core Threads::Threads)
+if(UNIX)
+  target_link_libraries(rocke_gfx950_attention_dense_builder_host PRIVATE m)
+endif()
+add_test(NAME rocke_gfx950_attention_dense_builder_host COMMAND rocke_gfx950_attention_dense_builder_host)
+set_tests_properties(rocke_gfx950_attention_dense_builder_host PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx950_attention_dense_builder_host)
+set_target_properties(rocke_gfx950_attention_dense_builder_host
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx950_attention_dense_builder_host
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_gfx950_attention_dense_builder_host)
+
 # YAML tier labels (ROCKE_ENGINE_test_categories_external.yaml lists every
-# test above). The labeler only reaches tests add_test()'d in the calling
-# directory, so platform/tests' own include does not cover them.
+# test above) and the quick timeout. Both reach only tests add_test()'d in the
+# calling directory, so platform/tests' own calls do not cover them.
 include("${rocke_SOURCE_DIR}/tests/cmake/TestCategoryLabels.cmake")
+rocke_set_quick_timeout_on_untimed_tests()

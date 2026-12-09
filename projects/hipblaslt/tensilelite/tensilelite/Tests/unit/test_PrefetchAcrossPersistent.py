@@ -23,7 +23,7 @@ import tensilelite.KernelWriterAssembly as kwa_module
 from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid, StreamKTwoTileDPFirst
 from tensilelite.Components.TDMFuse import TDM_GROUPS, tdmGrouping, tdmPapRejectReason, tdmScaleSharesDataSet
 from tensilelite.Components.TileProcessingStrategy import DataParallel
-from tensilelite.Components.PersistentLoop import PersistentLoopOn
+from tensilelite.Components.PersistentLoop import PersistentKernelState, PersistentLoopOn
 from tensilelite.Components.WorkAssignment import StaticGrid, DynamicWorkQueue, Hybrid
 from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
 from tensilelite.Common.RequiredParameters import getRequiredParametersMin
@@ -33,6 +33,8 @@ from tensilelite.Contractions import SizeMapping
 from tensilelite.SolutionStructs.Solution import (
     Solution,
     _disableUnsupportedRuntimeStaggerU,
+    separateEpilogueLdsOverlap,
+    papBankGapEpilogueOffset,
     validateParameterTypes,
 )
 
@@ -278,6 +280,9 @@ class _SetupNewTilePapTdmWriter:
 
     def calculateLoopNumIter(self, kernel, tpa, tpb, loop_idx):
         return self._module("calculateLoopNumIter")
+
+    def a2aSetupSegments(self, kernel, tpa, tpb):
+        return self._module("a2aSetupSegments")
 
     def localReadInitPointers(self, kernel, tpa, tpb):
         return self._module("localReadInitPointers_%s" % tpb["tensorChar"])
@@ -1096,6 +1101,44 @@ def test_classic_pap_saves_direct_to_lds_bank_state_after_priming():
     assert writer.states.ldsTensorTokenIdx == writer.states.memTokenLdsBuffer1
 
 
+@pytest.mark.parametrize(
+    "no_tail_loop, k_start, guarded",
+    [(False, "StreamKLocalStart", True), (True, "StreamKLocalStart", False), (False, None, False)],
+    ids=["streamk-tail", "streamk-no-tail-loop", "data-parallel"],
+)
+def test_classic_tdm_pap_skips_loads_for_next_range_without_full_iteration(no_tail_loop, k_start, guarded):
+    """A StreamK range holding only the partial last K iteration must not issue PAP loads.
+
+    Its first-PGR TDM read starts at the K-advanced base, where tensor dim1 no
+    longer clips K, so the full-DepthU read can run past the end of A/B.
+    """
+    from rocisa.code import Label
+
+    writer = _ClassicPapWriter(version=(12, 5, 0))
+    writer.labels = _StubLabels()
+    writer.loopCounterName = lambda kernel, loop_idx: "LoopCounterL"
+    writer.states.currentTileWork = SimpleNamespace(k_start=k_start)
+    kernel = _classic_kernel(enableTDMA=True, enableTDMB=True, NoTailLoop=no_tail_loop)
+    tpa, tpb = _tensor_parameters()
+
+    items = _module_items(writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb))
+    checks = _instruction_indices(items, kwa_module.SCmpEQU32, src_contains="LoopCounterL")
+    skips = [i for i, item in enumerate(items)
+             if isinstance(item, kwa_module.SCBranchSCC1) and "PapSkipZeroIterLoads" in str(item)]
+    joins = [i for i, item in enumerate(items)
+             if isinstance(item, Label) and "PapSkipZeroIterLoads" in str(item)]
+
+    if not guarded:
+        assert not checks and not skips and not joins
+        return
+    gr_a = _module_index(items, "globalReadDo_A")
+    gr_b = _module_index(items, "globalReadDo_B")
+    primed = _instruction_index(items, kwa_module.SMovB32, "s[sgprPersistentPrefetchState]", "1")
+    assert len(checks) == len(skips) == len(joins) == 1
+    assert checks[0] < skips[0] < gr_a
+    assert gr_b < joins[0] < primed
+
+
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):
     loop_vgpr = next(base for base, _, tag in writer.vgprPool.checked_out if tag == "PAP loop counters")
     orig_loop_vgpr = loop_vgpr + 1
@@ -1277,11 +1320,12 @@ def test_sk4_pap_setup_next_tile_uses_stashed_work_item(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# ReuseAcrossPersistent silences A for the whole reuse copy, but one load in it
-# belongs to the next tile, and that tile may not be able to reuse A.
+# ReuseAcrossPersistent silences the resident operand for the whole reuse copy,
+# but one load in it belongs to the next tile, and that tile may not be able to
+# reuse it.
 # ---------------------------------------------------------------------------
 class _RapTdmNullWriter:
-    """Just enough writer to render rapNullTdmDescriptorForEvenWaves.
+    """Just enough writer to render rapNullResidentTdmDescriptor.
 
     tdmParityPackedInArgType picks the parity form that needs no scratch, so what
     comes out is the parity compare plus the selects under test and nothing else.
@@ -1290,10 +1334,13 @@ class _RapTdmNullWriter:
     """
 
     _emitTdmWaveParitySCC = kwa_module.KernelWriterAssembly._emitTdmWaveParitySCC
+    rapResidentTcs = PersistentKernelState.rapResidentTcs
+    rapResidentTileSgpr = PersistentKernelState.rapResidentTileSgpr
+    _RAP_RESIDENT_TCS = PersistentKernelState._RAP_RESIDENT_TCS
 
     def __init__(self, in_pap_next_tile_prefetch):
         self.states = SimpleNamespace(
-            rapDropAResidentLoads=True,
+            rapDropResidentLoads=True,
             rapInPapNextTilePrefetch=in_pap_next_tile_prefetch,
             tdmParityPackedInArgType=True,
         )
@@ -1306,11 +1353,13 @@ class _RapTdmNullWriter:
         yield SimpleNamespace(idx=90, size=num)
 
 
-def _rap_null_tdm(in_pap_next_tile_prefetch):
+def _rap_null_tdm(in_pap_next_tile_prefetch, rap=1):
+    kernel = {"WavefrontSize": 32, "ReuseAcrossPersistent": rap, "NumWaves": 4, "TDMFuse": 0,
+              "ProblemType": {"MXBlockA": 32, "MXBlockB": 32}}
     return str(
-        kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+        kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
             _RapTdmNullWriter(in_pap_next_tile_prefetch),
-            {"WavefrontSize": 32},
+            kernel,
             "tdmAGroup0+0",
         )
     )
@@ -1345,7 +1394,7 @@ def test_rap_lets_the_next_tile_prefetch_fetch_a_when_a_changes():
     every phase turnover of rapPhaseWalkInit's walk, and with a runtime WGM also
     under the plain stride, where the remapped M-tile can hold for a few tiles
     before it changes. The guard and this prefetch have to agree on when A is
-    refilled. See rapNullTdmDescriptorForEvenWaves for the arithmetic.
+    refilled. See rapNullResidentTdmDescriptor for the arithmetic.
 
     WorkGroup* is the next tile's here: prefetchAcrossPersistent raises the flag
     only between setupNextTile and papRestoreCurrentTileIdentity.
@@ -1354,6 +1403,33 @@ def test_rap_lets_the_next_tile_prefetch_fetch_a_when_a_changes():
     assert "s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered
     assert "s[sgprWorkGroup0], s[sgprRAPResidentMTile]" in rendered
     assert "s[sgprtdmAGroup0+0]" in rendered
+
+
+def _selects(rendered):
+    return [line.split("//")[0].split() for line in rendered.splitlines() if "s_cselect_b32" in line]
+
+
+def test_rap_silences_the_parity_that_carries_the_resident_operand():
+    """A rides the even waves and B the odd ones, so a resident B nulls the odd set.
+
+    SCC holds "odd" after the parity test, and s_cselect keeps src0 on SCC: for A
+    the descriptor survives on odd waves, for B on even waves.
+    """
+    keepOnOdd = _selects(_rap_null_tdm(in_pap_next_tile_prefetch=False, rap=1))
+    keepOnEven = _selects(_rap_null_tdm(in_pap_next_tile_prefetch=False, rap=2))
+    assert keepOnOdd == [["s_cselect_b32", "s[sgprtdmAGroup0+0],", "s[sgprtdmAGroup0+0],", "0"]]
+    assert keepOnEven == [["s_cselect_b32", "s[sgprtdmAGroup0+0],", "0,", "s[sgprtdmAGroup0+0]"]]
+
+
+def test_rap_b_lets_the_next_tile_prefetch_fetch_b_when_b_changes():
+    """The keep-mask for a resident B follows the batch and the remapped N-tile."""
+    rendered = _rap_null_tdm(in_pap_next_tile_prefetch=True, rap=2)
+    assert "s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered
+    assert "s[sgprWorkGroup1], s[sgprRAPResidentNTile]" in rendered
+    assert "sgprRAPResidentMTile" not in rendered
+    assert "sgprWorkGroup0" not in rendered
+    # Even waves carry A, which the next tile always needs.
+    assert "s_cselect_b32 s90, 0, -1" in rendered
 
 
 # PrefetchAcrossPersistent against the non-default TDM descriptor groupings.
@@ -1613,7 +1689,7 @@ def _emit_asm(gfx1250_iim, assembler, **overrides):
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
     from tensilelite.create_library.run import (generateKernelObjectsFromSolutions,
                                                   processKernelSource)
-    from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+    from rocisa_test_state import preserve_rocisa_kernel_state
 
     sol = Solution(_make_params(gfx1250_iim, **overrides), False, True, False,
                    assembler, gfx1250_iim)
@@ -1720,6 +1796,82 @@ def test_persistent_vector_scratch_is_separate_only_with_pap(
         assert not sol["_SeparateEpilogueLds"]
         assert sol["LdsOffsetBias"] == 0
         assert sol["LdsNumBytes"] == baseline["LdsNumBytes"]
+
+
+
+# Shipped gfx1250 bf16 TN MT128x16x64: bank 0's data ends at 19584 in its
+# 32768-byte power-of-two stride, so the 1-2 KB scratch fits below bank 1 and
+# PAP1 keeps PAP0's 52352 bytes (6 WG/WGP under the 2 KB granule; appended it
+# was 53376 bytes, 5 WG/WGP).
+@pytest.mark.parametrize("bias,sav", [(1, 0), (0, 1), (1, 1)])
+def test_pap_vector_scratch_in_bank0_gap_keeps_bf16_mt128x16_lds(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, bias, sav):
+    sol, reason = _derive(gfx1250_iim, assembler, capsys,
+                          ProblemType=dict(_BF16_VECTOR_EPILOGUE, DestDataType="B",
+                                           UseBias=bias, UseScaleAlphaVec=sav),
+                          mi=[16, 16, 32, 1, 1, 2, 1, 4, 1], DepthU=64,
+                          PrefetchAcrossPersistent=1, SuppressNoLoadLoop=False)
+    assert sol.get("Valid"), reason
+    assert sol["_SeparateEpilogueLds"] and sol["LdsOffsetA_Blk"] == 32768
+    assert sol["LdsOffsetBias"] == sol["LdsOffsetBiasGSU"] == sol["LdsOffsetBiasNonGSU"] == 19584
+    assert sol["LdsNumBytes"] == 52352
+
+
+def _gap_state(**overrides):
+    """Two-bank [A|B] layout: A [0, 8192), B [8192, 12292), stride 16384."""
+    state = {
+        "1LDSBuffer": 0, "NumLdsBlk": 2, "PrefetchGlobalRead": 2, "LocalSplitU": 1,
+        "LDSSegmentInterleave": 0, "LDSSegInterleaveOffsets": {}, "TDMSplit": False,
+        "LDSSegmentBRotate": 0, "LdsOffsetA_Blk": 16384,
+        "LdsOffsetA": 0, "LdsNumElementsAlignedA": 8192,
+        "LdsOffsetMXSA": 8192, "LdsNumElementsAlignedMXSA": 0,
+        "LdsOffsetMXSB": 8192, "LdsNumElementsAlignedMXSB": 0,
+        "LdsOffsetMetadata": 8192, "LdsNumElementsAlignedMetadata": 0,
+        "LdsOffsetB": 8192, "LdsNumElementsAlignedB": 4100,
+    }
+    state.update(overrides)
+    return state
+
+
+@pytest.mark.parametrize("size,stride,expected", [
+    (16384 - 12304, 16384, 12304),      # ends exactly at bank 1
+    (16384 - 12304 + 1, 16384, None),   # one byte too many
+    (16, 12304, None),                  # unrounded stride: no gap
+])
+def test_bank_gap_offset_is_bank0_end_rounded_to_16_when_it_fits(size, stride, expected):
+    assert papBankGapEpilogueOffset(_gap_state(LdsOffsetA_Blk=stride), size) == expected
+
+
+@pytest.mark.parametrize("override", [
+    {"1LDSBuffer": 1}, {"NumLdsBlk": 3}, {"PrefetchGlobalRead": 0}, {"LocalSplitU": 2},
+    {"LDSSegmentInterleave": 1}, {"LDSSegInterleaveOffsets": {"pairedBuffers": True}},
+    {"TDMSplit": True}, {"LDSSegmentBRotate": 1},
+    {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 1},
+])
+def test_bank_gap_offset_only_for_the_ordinary_two_bank_layout(override):
+    assert papBankGapEpilogueOffset(_gap_state(**override), 1024) is None
+
+
+def _guard_state(offset, **overrides):
+    """_gap_state with the scratch at `offset`; B writes 4096 bytes (aligned 4100)."""
+    return _gap_state(**dict(dict(LdsOffsetBias=offset, ldsNumBytesB=4096,
+                                  LdsBytesNoAmax=32768, LdsNumBytes=32768), **overrides))
+
+
+# 16384 + 12288: the append fallback may start in bank 1's never-written
+# round-up to LdsNumElementsAlignedB.
+@pytest.mark.parametrize("offset", [12304, 16384 + 12288])
+def test_separate_epilogue_guard_accepts_disjoint_scratch(offset):
+    assert separateEpilogueLdsOverlap(_guard_state(offset), 1024) is None
+
+
+@pytest.mark.parametrize("offset,overrides,region", [
+    (12288 - 16, {}, "compute bank 0 [0, 12288)"),
+    (16384 - 16, {}, "compute bank 1 [16384, 28672)"),
+    (29696, dict(LdsBytesNoAmax=30208, LdsNumBytes=30464), "AmaxD reduction [30208, 30464)"),
+])
+def test_separate_epilogue_guard_rejects_overlap(offset, overrides, region):
+    assert "overlaps " + region in separateEpilogueLdsOverlap(_guard_state(offset, **overrides), 1024)
 
 
 def _assert_lds_sync_at_barrier(asm, comment):
@@ -1940,7 +2092,7 @@ def test_pap_tail_reset_rebuilds_every_set_before_offsetting_any(monkeypatch, fu
 def test_rap_nulls_an_every_wave_a_set_on_every_wave(fuse, in_pap_next_tile_prefetch):
     """Without MX scales A rides every wave on a set of its own, so no wave parity selects it."""
     kernel = dict(_ks(fuse=fuse, ProblemType={"MXBlockA": 0, "MXBlockB": 0}), WavefrontSize=32)
-    rendered = str(kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+    rendered = str(kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
         _RapTdmNullWriter(in_pap_next_tile_prefetch), kernel, "tdmAGroup0+0"))
     assert "s[sgprArgType]" not in rendered, "an every-wave A set was nulled by wave parity"
     assert ("s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered) is in_pap_next_tile_prefetch
@@ -1949,7 +2101,7 @@ def test_rap_nulls_an_every_wave_a_set_on_every_wave(fuse, in_pap_next_tile_pref
 
 def test_rap_keeps_wave_parity_on_the_default_grouping():
     kernel = dict(_ks(fuse=0, ProblemType={"MXBlockA": 0, "MXBlockB": 0}), WavefrontSize=32)
-    rendered = str(kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+    rendered = str(kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
         _RapTdmNullWriter(False), kernel, "tdmAGroup0+0"))
     assert "s[sgprArgType]" in rendered
 
@@ -2238,12 +2390,55 @@ def test_cluster_close_handoff_covers_only_reachable_backedges(
     assert "s_wait_tensorcnt" not in close
 
 
+def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """A peer's multicast load can land in this workgroup's LDS, so the PAP
+    prefetch waits for one full cluster phase, a primed tile still waits for
+    the tile-close arrive, and the current peer's phantom flag survives PAP."""
+    sol, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT,
+                         ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
+                         ForceDisableShadowInit=True, ClusterLocalRead=0)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    barrier = r"s_barrier_(?:signal|wait) -[13]"
+    prefetch = asm[asm.index("Do not prefetch a reservation twice"):]
+    prefetch = prefetch[:prefetch.index("checkpoint WorkGroup0 for PAP restore")]
+    assert re.findall(barrier, prefetch) == [
+        "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3", "s_barrier_wait -3"]
+    primed = re.findall(r"s_cbranch_scc1\s+(\w+)\s*//\s*skip first PGR group if primed", asm)
+    assert primed
+    for target in primed:
+        entry = asm[asm.index(target + ":"):]
+        entry = entry[:re.search(r"^label_SK_PrefetchPrimedMerge\w*:", entry, re.M).start()]
+        assert re.findall(barrier, entry) == ["s_barrier_wait -3"]
+    assert "restore current PersistentPhantomTile after PAP" in asm
+
+
+@pytest.mark.parametrize("wave_group", [[2, 1], [2, 2]], ids=["4-waves", "8-waves"])
+def test_pap_local_split_u_reduction_follows_the_compute_banks(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, wave_group):
+    """PAP's next-tile banks are live during the epilogue, so the LocalSplitU
+    reduction is based past them instead of at LDS 0."""
+    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1)
+    ref, _ = _derive(gfx1250_iim, assembler, capsys, **common)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, LocalSplitU=2, WorkGroup=[16, 16, 2], **common)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    offset = sol["LdsOffsetLSU"]
+    assert offset == (ref["LdsNumBytes"] + 15) // 16 * 16
+    assert sol["LdsNumBytes"] >= offset + 2 * sol["MacroTile0"] * sol["MacroTile1"] * 4
+    for begin, op in (("LocalSplitU: local write", "ds_store"), ("LocalSplitU: local read", "ds_load")):
+        section = asm[asm.index(begin):]
+        assert re.search(r"v_add_nc_u32 v\d+, %s, v\d+" % hex(offset), section[:section.index(op)])
+
+
 @pytest.mark.parametrize("assignment,tdma,tdmb,threads,drains,barriers", [
-    (StaticGrid, False, False, 64, 0, 0),
+    # Without TDM the next tile's local writes and DirectToLds loads reuse LDS too.
+    (StaticGrid, False, False, 32, 0, 0),
+    (StaticGrid, False, False, 64, 1, 1),
     (StaticGrid, True, False, 32, 0, 0),
     (StaticGrid, True, False, 64, 1, 1),
     (StaticGrid, False, True, 64, 1, 1),
-    (DynamicWorkQueue, False, False, 64, 0, 1),
+    (DynamicWorkQueue, False, False, 32, 0, 1),
+    (DynamicWorkQueue, False, False, 64, 1, 1),
 ])
 def test_persistent_handoff_scope(assignment, tdma, tdmb, threads, drains, barriers):
     from rocisa.instruction import SBarrier, SWaitCnt
@@ -2259,3 +2454,118 @@ def test_persistent_handoff_scope(assignment, tdma, tdmb, threads, drains, barri
     items = list(beforeReentry.flatitems())
     assert sum(isinstance(item, SWaitCnt) for item in items) == drains
     assert sum(isinstance(item, SBarrier) for item in items) == barriers
+
+
+@pytest.mark.parametrize("assignment,strategy", [
+    (StaticGrid, "DataParallel"),  # persistent data-parallel
+    (StaticGrid, "StreamK"),
+    (Hybrid, "StreamK"),           # static and dynamic closes
+])
+def test_every_multi_wave_persistent_back_edge_is_fenced(monkeypatch, assignment, strategy):
+    """A wave must not branch back to the next tile while other waves still read LDS."""
+    from rocisa.container import ContinuousRegister
+    from rocisa.instruction import SBarrier, SGetPCB64, SWaitCnt
+    from tensilelite.Component import Component
+    from tensilelite.Components.WorkAssignment import StaticPartition
+
+    partition = StaticPartition("PersistentIteration", "PersistentIterationEnd", "skGrid", "Rank")
+    monkeypatch.setattr(Component.TileProcessingStrategy, "find",
+                        lambda writer: SimpleNamespace(staticPartition=lambda: partition))
+    names = iter(range(1000))
+
+    @contextmanager
+    def alloc_tmp_sgpr(size, alignment=1, tag=""):
+        yield ContinuousRegister(100, size)
+
+    writer = SimpleNamespace(
+        labels=SimpleNamespace(getNameInc=lambda name: "%s%d" % (name, next(names))),
+        allocTmpSgpr=alloc_tmp_sgpr,
+        rapPersistentLoopEntryLabel=lambda kernel: "PersistentLoopStart",
+    )
+    kernel = dict(TileProcessingStrategy=strategy, WorkAssignment=assignment.__name__,
+                  ClusterDim=[1, 1], enableTDMA=False, enableTDMB=False,
+                  NumThreads=256, WavefrontSize=64, ReuseAcrossPersistent=0)
+    items = list(assignment().closeLoop(writer, kernel).flatitems())
+    backEdges = [i for i, item in enumerate(items) if isinstance(item, SGetPCB64)]
+    assert backEdges
+    previous = 0
+    for edge in backEdges:
+        handoff = items[previous:edge]
+        drain = max((i for i, item in enumerate(handoff) if isinstance(item, SWaitCnt)), default=-1)
+        barrier = max((i for i, item in enumerate(handoff) if isinstance(item, SBarrier)), default=-1)
+        assert -1 < drain < barrier, "back-edge %d lacks an LDS drain and barrier" % edge
+        previous = edge + 1
+
+
+# MT 64x512 F8: B's local reads span more than the 64 KB ds_load offset reach, so B has
+# three local-read bases (+0, +64K, +128K) and its reads go through +0 and +1.
+_WIDE_B_TILE = dict(mi=[16, 16, 128, 1, 1, 2, 16, 2, 2],
+                    ProblemType={"MacDataTypeB": "F8", "MXBlockA": 0, "MXBlockB": 0},
+                    PrefetchAcrossPersistent=1, SourceSwap=True, InitCIterWmma=1,
+                    ForceDisableShadowInit=True)
+_WIDE_B_LRAS = ("LocalReadAddrA", "LocalReadAddrB", "LocalReadAddrB+1", "LocalReadAddrB+2")
+
+
+def _lraShiftOperands(asm, name, what):
+    """(dst, src0, src1) of every v_add that moves `name` for `what`, by the instruction's comment."""
+    found = []
+    for line in asm.splitlines():
+        if "shift %s %s" % (name, what) not in line:
+            continue
+        m = re.match(r"v_add_nc_u32 v\[(vgpr\w+(?:\+\d+)?)(?:-\d+)?\], v\[(vgpr\w+(?:\+\d+)?)(?:-\d+)?\], (\S+)", line)
+        assert m, line
+        found.append(m.groups())
+    return found
+
+
+def _readsThrough(asm, name):
+    """ds_loads whose address operand is the local-read base `name`."""
+    return re.findall(r"^ds_load\S*\s+v\[[^\]]+\],\s*v\[vgpr%s(?:-\d+)?\]" % re.escape(name), asm, re.M)
+
+
+@pytest.mark.parametrize("rap", [0, 1], ids=["rap0", "rap1"])
+def test_pap_bank_restore_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys, rap):
+    """Every local-read base of B moves to the PAP bank, each by itself plus the bank offset.
+
+    The next tile after a high-bank prefetch reads B through +0 and +1; shifting +0 alone left
+    the reads through +1 in the other buffer. +2 is allocated but unread at this tile and moves
+    too, so the three bases stay 64 KB apart.
+    """
+    sol, asm = _emit_asm(gfx1250_iim, assembler, ReuseAcrossPersistent=rap,
+                         AssertSummationElementMultiple=256, **_WIDE_B_TILE)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    assert _readsThrough(asm, "LocalReadAddrB+1"), "B no longer reads past 64 KB; pick a wider tile"
+    bank = str(sol["LdsOffsetA_Blk"])
+    for name in _WIDE_B_LRAS:
+        shifts = _lraShiftOperands(asm, name, "to PAP bank")
+        # Once per copy of the compute section.
+        assert len(shifts) == (2 if rap else 1), name
+        assert all(op == ("vgpr" + name, "vgpr" + name, bank) for op in shifts), (name, shifts)
+
+
+def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                             monkeypatch):
+    """The tail loop's move to the TDM write bank covers every base of B, all by one bank SGPR.
+
+    K % DepthU != 0 at RAP 0 gives a separate tail loop, and its local reads go through B+1 too.
+    This kernel would tail-fold; a persistent PAP kernel that cannot fold (sparse, swizzled TDM, ...)
+    keeps the tail loop, so folding is turned off here to reach it.
+    """
+    import importlib
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, ReuseAcrossPersistent=0,
+                         AssertSummationElementMultiple=128, **_WIDE_B_TILE)
+    assert sol.get("Valid") and asm, capsys.readouterr().out
+    assert not sol["NoTailLoop"]
+    tail = asm.split("label_TailLoopBeginL:", 1)[1].split("label_TailLoopEndL:", 1)[0]
+    assert _readsThrough(tail, "LocalReadAddrB+1"), "the tail loop no longer reads past 64 KB"
+    banks = set()
+    for name in _WIDE_B_LRAS:
+        shifts = _lraShiftOperands(asm, "tail " + name, "to TDM write bank")
+        assert shifts, name
+        for dst, src0, src1 in shifts:
+            assert dst == src0 == "vgpr" + name, (name, dst, src0)
+            assert re.fullmatch(r"s\d+|s\[\w+\]", src1), (name, src1)
+            banks.add(src1)
+    assert len(banks) == 1, banks

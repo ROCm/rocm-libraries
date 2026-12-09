@@ -268,9 +268,13 @@ public:
 
             if(mp_lib == fft_mp_lib_mpi)
             {
+#if FFT_PARAMS_WITH_MPI
                 if(rocfft.plan_description_set_comm(desc, rocfft_comm_mpi, mp_comm)
                    != rocfft_status_success)
                     throw std::runtime_error("rocfft_plan_description_set_comm failed");
+#else
+                throw std::runtime_error("MPI is not enabled");
+#endif
             }
 
             if(run_callbacks == fft_callback_type_jit)
@@ -481,7 +485,9 @@ public:
 
     fft_status execute(void** in, void** out) override
     {
-        auto ret = rocfft.execute(plan, in, out, info);
+        // out_buffer is documented as ignored for in-place transforms
+        auto ret
+            = rocfft.execute(plan, in, placement == fft_placement_inplace ? nullptr : out, info);
         return fft_status_from_rocfftparams(ret);
     }
 

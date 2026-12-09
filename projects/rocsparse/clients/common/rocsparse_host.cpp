@@ -2787,10 +2787,13 @@ void host_bsrmm(rocsparse_handle     handle,
         return;
     }
 
-    if(transB != rocsparse_operation_none && transB != rocsparse_operation_transpose)
+    if(transB != rocsparse_operation_none && transB != rocsparse_operation_transpose
+       && transB != rocsparse_operation_conjugate_transpose)
     {
         return;
     }
+
+    const bool conj_B = (transB == rocsparse_operation_conjugate_transpose);
 
     J M = Mb * block_dim;
 
@@ -2833,7 +2836,7 @@ void host_bsrmm(rocsparse_handle     handle,
                     }
 
                     sum = std::fma(static_cast<T>(bsr_val_A[idx_A]),
-                                   static_cast<T>(dense_B[idx_B]),
+                                   static_cast<T>(conj_val(dense_B[idx_B], conj_B)),
                                    static_cast<T>(sum));
                 }
             }
@@ -6603,7 +6606,7 @@ void host_csric0(rocsparse_int                     M,
                 if(nnz_entries[col_k] != 0)
                 {
                     rocsparse_int idx = nnz_entries[col_k];
-                    local_sum = std::fma(csr_val[k], rocsparse_conj(csr_val[idx]), local_sum);
+                    local_sum = std::fma(csr_val[idx], rocsparse_conj(csr_val[k]), local_sum);
                 }
             }
 
@@ -7611,12 +7614,15 @@ void host_gpsv_interleaved_batch_qr(rocsparse_int m,
                - dw[batch_stride * (m - 3) + j] * x[batch_stride * (m - 1) + j])
               / d[batch_stride * (m - 3) + j];
 
-        x[batch_stride * (m - 4) + j]
-            = (x[batch_stride * (m - 4) + j]
-               - du[batch_stride * (m - 4) + j] * x[batch_stride * (m - 3) + j]
-               - dw[batch_stride * (m - 4) + j] * x[batch_stride * (m - 2) + j]
-               - r3[batch_count * (m - 4) + j] * x[batch_stride * (m - 1) + j])
-              / d[batch_stride * (m - 4) + j];
+        if(m >= 4)
+        {
+            x[batch_stride * (m - 4) + j]
+                = (x[batch_stride * (m - 4) + j]
+                   - du[batch_stride * (m - 4) + j] * x[batch_stride * (m - 3) + j]
+                   - dw[batch_stride * (m - 4) + j] * x[batch_stride * (m - 2) + j]
+                   - r3[batch_count * (m - 4) + j] * x[batch_stride * (m - 1) + j])
+                  / d[batch_stride * (m - 4) + j];
+        }
     }
 
     for(rocsparse_int i = m - 5; i >= 0; i--)
@@ -9561,7 +9567,9 @@ void host_bsrpad_value(rocsparse_int m,
             // then we pad.
             for(rocsparse_int i = start_local_index; i < block_dim; ++i)
             {
-                bsr_val[(end - 1) * block_dim * block_dim + i * block_dim + i] = value;
+                bsr_val[static_cast<int64_t>(end - 1) * block_dim * block_dim
+                        + static_cast<int64_t>(i) * block_dim + i]
+                    = value;
             }
         }
         else
@@ -9574,7 +9582,9 @@ void host_bsrpad_value(rocsparse_int m,
                     // then we pad.
                     for(int i = start_local_index; i < block_dim; ++i)
                     {
-                        bsr_val[index * block_dim * block_dim + i * block_dim + i] = value;
+                        bsr_val[static_cast<int64_t>(index) * block_dim * block_dim
+                                + static_cast<int64_t>(i) * block_dim + i]
+                            = value;
                     }
 
                     break;
