@@ -575,10 +575,11 @@ CK_TILE_DEVICE void run(Args a)
         else
             return true;
     }();
-    // Traverse all key columns before returning to an accumulator on long
-    // fixed shapes, increasing the distance between dependent QK instructions.
+    // Traverse all key columns before returning to an accumulator, increasing
+    // the distance between dependent QK instructions.
     constexpr bool DenseRectangle = !Generic && !Causal && QueryTiles == 16 && KeyTiles == 8;
-    constexpr bool DepthFirst = StaticS == 32768 || (StaticS == 16384 && !Causal) || DenseRectangle;
+    constexpr bool DepthFirst     = StaticS == 32768 || (StaticS == 16384 && !Causal) ||
+                                DenseRectangle || (DelayNativeValue && std::is_same_v<T, __bf16>);
     static_assert(!DepthFirst || (DQ == 128 && BN == 128));
     // Reverse the four depth slices on the longest dense specialization. This
     // preserves the QK reduction while changing the operand schedule.
