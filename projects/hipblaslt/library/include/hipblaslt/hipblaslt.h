@@ -731,21 +731,25 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  *  \retval HIPBLAS_STATUS_NOT_INITIALIZED The current device is not valid.
  *  \retval HIPBLAS_STATUS_INTERNAL_ERROR Another HIP call failed, for example
  * because no device is visible. With \p HIPBLASLT_LOG_LEVEL=1 the error log
- * names the failed operation and the HIP error.
+ * names the failed operation and the HIP error for the allocations, clears and
+ * device query that hipblasLtCreate() makes itself. A failure while setting up
+ * the rest of the handle returns its status without that detail.
  *
  *  When \p handle is not NULL and the status is not \p HIPBLAS_STATUS_SUCCESS,
  * \p *handle must not be passed to hipblasLtDestroy(). A failed HIP call
  * leaves \p *handle NULL, and the call passes any device memory it allocated
  * to hipFree() before it returns. If HIP refuses that hipFree() because another
- * thread started a stream capture, the library keeps the memory and retries the
- * free at the start of the next hipblasLtCreate() call, or hipblasLtDestroy()
- * call with a handle that is not NULL. The same applies to an optional buffer
+ * thread started a stream capture, the library keeps the memory and tries the
+ * free again at the start of later hipblasLtCreate() calls, and
+ * hipblasLtDestroy() calls with a handle that is not NULL. Each such call makes
+ * one best-effort pass, and skips a buffer another thread is retrying at that
+ * moment. The same applies to an optional buffer
  * the handle frees during its own setup, when setting that feature up fails and
  * HIP refuses the free: the check-numerics flag, its pinned host mirror, or the
  * probe buffer that \p HIPBLASLT_ADAPTIVE_SM_COUNT adds. The library keeps up
- * to 32 such buffers at a time. If all 32 slots are occupied or temporarily claimed
- * by concurrent retries, the library can't record another buffer; it attempts
- * to log the failure, and the buffer leaks.
+ * to 32 such buffers at a time. If it finds no free slot when it looks (slots
+ * occupied, or claimed by a concurrent retry), it can't record the buffer; it
+ * attempts to log the failure, and the buffer leaks.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);

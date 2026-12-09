@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <new>
@@ -868,6 +869,24 @@ namespace
 
     // If that buffer fails again for a reason other than a capture, the retry
     // returns the error, leaves only that buffer allocated, and destroys the handle.
+    // Two non-capture failures in one destroy, one on a core buffer and one on
+    // an optional buffer: the handle is destroyed, both buffers leak, and the
+    // first failure (the Synchronizer's) gives the status.
+    TEST(HandleFaults_Destroy, FirstFailureGivesStatus)
+    {
+        hipblasLtHandle_t handle = createTracked();
+        if(handle == nullptr)
+            return;
+        void* const sync = state.allocated[0];
+        void* const flag = state.allocated[kHandleBuffers - 1];
+        arm({"hipFree", 1, hipErrorInvalidValue}, {"hipFree", 3, hipErrorMemoryAllocation});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_INTERNAL_ERROR)
+            << "the Synchronizer's error should win over the flag's ALLOC_FAILED";
+        EXPECT_EQ(state.injected, 2);
+        EXPECT_EQ(state.live, (std::vector<void*>{sync, flag}));
+        releaseLive();
+    }
+
     TEST(HandleFaults_Destroy, RetryOtherFailureDestroysHandle)
     {
         hipblasLtHandle_t handle = keptAfterMixedFailure();
@@ -1237,6 +1256,62 @@ namespace
 
     // A failed probe allocation turns the controller off and still creates the
     // handle, even when the controller's log write throws (in the /dev/full run).
+    // Captures what the library writes to stderr, where the adaptive SM log goes
+    // without HIPBLASLT_LOG_FILE, while `body` runs.
+    template <class Body>
+    std::string captureStderr(Body body)
+    {
+        char      path[] = "/tmp/hipblaslt-handle-faults-XXXXXX";
+        const int fd     = mkstemp(path);
+        if(fd < 0)
+        {
+            ADD_FAILURE() << "mkstemp failed";
+            body();
+            return {};
+        }
+        std::cerr.flush();
+        const int saved = dup(STDERR_FILENO);
+        dup2(fd, STDERR_FILENO);
+        body();
+        std::cerr.flush();
+        dup2(saved, STDERR_FILENO);
+        close(saved);
+        std::string text;
+        char        buffer[4096];
+        lseek(fd, 0, SEEK_SET);
+        for(ssize_t n; (n = read(fd, buffer, sizeof(buffer))) > 0;)
+            text.append(buffer, size_t(n));
+        close(fd);
+        unlink(path);
+        return text;
+    }
+
+    // Controller setup fails after the probe allocation, and the probe's free
+    // fails for a reason other than a capture. The handle is still created, the
+    // probe leaks, and the leak is logged.
+    TEST(HandleFaults_AdaptiveSmProbe, FailedSetupFreeIsLogged)
+    {
+        if(outsideAdaptiveChild())
+            GTEST_SKIP() << "runs from HandleFaults_AdaptiveSm.ProbeCasesPassInChild";
+        state = State{};
+        arm({"hipHostGetDevicePointer", 1, hipErrorInvalidValue},
+            {"hipHostFree", 1, hipErrorInvalidValue});
+        state.active             = true;
+        hipblasLtHandle_t handle = nullptr;
+        hipblasStatus_t   status = HIPBLAS_STATUS_NOT_INITIALIZED;
+        const std::string log    = captureStderr([&] { status = hipblasLtCreate(&handle); });
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(state.injected, 2);
+        EXPECT_EQ(state.host.size(), 1u) << "expected one pinned host buffer, the probe";
+        if(std::getenv(kLogChildMarker) == nullptr)
+            EXPECT_NE(log.find("probe hipHostFree failed"), std::string::npos)
+                << "the leaked probe wasn't logged; stderr was:\n"
+                << log;
+        if(status == HIPBLAS_STATUS_SUCCESS)
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        releaseLive();
+    }
+
     TEST(HandleFaults_AdaptiveSmProbe, FailedAllocationStillCreatesHandle)
     {
         if(outsideAdaptiveChild())

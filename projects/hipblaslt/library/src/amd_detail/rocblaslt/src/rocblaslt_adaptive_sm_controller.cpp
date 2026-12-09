@@ -31,6 +31,23 @@ void rocblaslt_adaptive_sm_log(const std::string& line)
     }
 }
 
+namespace
+{
+    // Builds the line inside the try as well, so a failed allocation while
+    // formatting can't turn a recoverable setup or teardown failure into a throw.
+    template <typename Format>
+    void rocblaslt_adaptive_sm_log_best_effort(Format format) noexcept
+    {
+        try
+        {
+            rocblaslt_adaptive_sm_log(format());
+        }
+        catch(...)
+        {
+        }
+    }
+} // namespace
+
 const rocblaslt::adaptive_sm::Config& rocblaslt_adaptive_sm_config()
 {
     static const rocblaslt::adaptive_sm::Config cfg = [] {
@@ -39,7 +56,7 @@ const rocblaslt::adaptive_sm::Config& rocblaslt_adaptive_sm_config()
         for(auto const& w : warnings)
             rocblaslt_adaptive_sm_log(w);
         if(c.log)
-            rocblaslt_adaptive_sm_log(c.describe());
+            rocblaslt_adaptive_sm_log_best_effort([&] { return c.describe(); });
         return c;
     }();
     return cfg;
@@ -105,9 +122,10 @@ namespace rocblaslt
             // Warns once per process, for the first device it exceeds.
             static std::atomic<bool> warnedForce{false};
             if(cfg.force > nCu && !warnedForce.exchange(true))
-                rocblaslt_adaptive_sm_log(std::string(kEnvForce) + "=" + std::to_string(cfg.force)
-                                          + " exceeds the device's " + std::to_string(nCu)
-                                          + " CUs");
+                rocblaslt_adaptive_sm_log_best_effort([&] {
+                    return std::string(kEnvForce) + "=" + std::to_string(cfg.force)
+                           + " exceeds the device's " + std::to_string(nCu) + " CUs";
+                });
 
             std::unique_ptr<Controller> c(new Controller(cfg, streams, nCu));
             const size_t                bytes = streams * c_probeSlots * sizeof(uint32_t);
@@ -122,8 +140,10 @@ namespace rocblaslt
             }
             if(err != hipSuccess)
             {
-                rocblaslt_adaptive_sm_log("disabled: probe allocation failed (hipError="
-                                          + std::to_string(static_cast<int>(err)) + ")");
+                rocblaslt_adaptive_sm_log_best_effort([&] {
+                    return "disabled: probe allocation failed (hipError="
+                           + std::to_string(static_cast<int>(err)) + ")";
+                });
                 return nullptr;
             }
             for(size_t i = 0; i < streams; ++i)
@@ -136,8 +156,10 @@ namespace rocblaslt
                 {
                     st.event = nullptr;
                     static_cast<void>(hipGetLastError());
-                    rocblaslt_adaptive_sm_log("disabled: probe event creation failed (hipError="
-                                              + std::to_string(static_cast<int>(err)) + ")");
+                    rocblaslt_adaptive_sm_log_best_effort([&] {
+                        return "disabled: probe event creation failed (hipError="
+                               + std::to_string(static_cast<int>(err)) + ")";
+                    });
                     return nullptr;
                 }
             }
@@ -153,23 +175,21 @@ namespace rocblaslt
 
         // A controller that still holds a probe whose free HIP refused, such as one
         // whose setup failed after the allocation, would lose it here, so the
-        // library keeps it for the next hipblasLtCreate or hipblasLtDestroy. A
+        // library keeps it for the next hipblasLtCreate or hipblasLtDestroy. Any
+        // other failed free leaks the probe. Either way it's logged, best-effort. A
         // handle kept after a refusal keeps its controller instead.
         Controller::~Controller()
         {
-            if(releaseProbeBuffer(false) != hipErrorStreamCaptureUnsupported)
+            void* const      probe = m_probeHost;
+            const hipError_t e     = releaseProbeBuffer(false);
+            if(e == hipSuccess)
                 return;
-            const bool kept = hipblaslt_keep_refused_free(m_probeHost, true);
-            try
-            {
-                rocblaslt_adaptive_sm_log(kept ? "probe free refused during a stream capture; "
-                                                 "kept for a later retry"
-                                               : "probe free refused during a stream capture; "
-                                                 "it can't be recorded, so it leaks");
-            }
-            catch(...)
-            {
-            }
+            const bool kept
+                = e == hipErrorStreamCaptureUnsupported && hipblaslt_keep_refused_free(probe, true);
+            rocblaslt_adaptive_sm_log_best_effort([&] {
+                return "probe hipHostFree failed (hipError=" + std::to_string(static_cast<int>(e))
+                       + (kept ? "); kept for a later retry" : "); the probe leaks");
+            });
         }
 
         hipError_t Controller::releaseProbeBuffer(bool keepOnFailure)
