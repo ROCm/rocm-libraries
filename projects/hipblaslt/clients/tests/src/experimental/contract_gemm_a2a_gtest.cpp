@@ -822,6 +822,28 @@ TEST_F(pre_checkin_gemm_a2a_contract_prologue, RejectsMissingStagingBuffer)
     EXPECT_EQ(heuristic(), HIPBLAS_STATUS_INVALID_VALUE);
 }
 
+TEST_F(pre_checkin_gemm_a2a_contract_prologue, RejectsStagingKeepOnOneRank)
+{
+    registerOneRank();
+    completeAndAttach();
+    for(const uint32_t keep : {1u, 0u})
+    {
+        ASSERT_EQ(hipblasLtExperimentalFusionSetAttribute(
+                      prologue, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_KEEP, &keep, sizeof(keep)),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(heuristic(), keep ? HIPBLAS_STATUS_INVALID_VALUE : HIPBLAS_STATUS_SUCCESS)
+            << "keep " << keep;
+    }
+}
+
+TEST_F(pre_checkin_gemm_a2a_contract_prologue, StagingKeepNeedsAWholeWord)
+{
+    const uint16_t keep = 1;
+    EXPECT_EQ(hipblasLtExperimentalFusionSetAttribute(
+                  prologue, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_KEEP, &keep, sizeof(keep)),
+              HIPBLAS_STATUS_INVALID_VALUE);
+}
+
 TEST_F(pre_checkin_gemm_a2a_contract_prologue, RejectsMissingCommunicator)
 {
     completeAndAttach();

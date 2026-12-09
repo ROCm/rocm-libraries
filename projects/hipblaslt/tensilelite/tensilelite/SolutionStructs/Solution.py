@@ -4583,6 +4583,13 @@ class Solution(collections.abc.Mapping):
                % (state["DepthU"], asem))
         return
       state["AssertSummationElementMultiple"] = state["DepthU"]
+      threadsPerRowB = state["DepthU"] // state["GlobalReadVectorWidthB"]
+      if state["UseGeneralizedNLCOneB"] and state["NumThreads"] % threadsPerRowB != 0:
+        reject(state, printRejectionReason,
+               "FusedA2A=A2AGemm requires NumThreads (%u) to be a multiple of "
+               "DepthU / GlobalReadVectorWidthB (%u) under UseGeneralizedNLCOneB"
+               % (state["NumThreads"], threadsPerRowB))
+        return
 
     # NoTailLoop parameter initialization.
     # If ASEM is multiple of DepthU TailLoop will not be used.

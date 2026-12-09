@@ -2471,6 +2471,7 @@ namespace
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
+            tensileProblem.setA2AStagingKeep(fusedInfo.a2aStagingKeep);
         }
 
         // set Actvation
@@ -2827,12 +2828,14 @@ namespace
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
+            tensileProblem.setA2AStagingKeep(fusedInfo.a2aStagingKeep);
         }
         else
         {
             tensileProblem.setFusedA2A(TensileLite::FusedA2A::Disabled);
             tensileProblem.setFusedA2AExtent(0);
             tensileProblem.setWorld(1);
+            tensileProblem.setA2AStagingKeep(false);
         }
 
         // set Actvation
