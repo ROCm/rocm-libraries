@@ -30,7 +30,7 @@ import os
 import argparse
 import ctypes
 from fnmatch import fnmatchcase
-from typing import List, Tuple
+from typing import List, Tuple, Union
 try:  # Import either the C or pure-Python YAML parser
     from yaml import CLoader as Loader
 except ImportError:
@@ -53,6 +53,13 @@ INCLUDE_RE = re.compile(r'include\s*:\s*([-.\w/]+)')
 # swizzle_a and swizzle_b.
 PROFILE_LOG_KEYS = frozenset(
     {'call_count', 'any_stride', 'swizzleA', 'swizzleB', 'kernel_name', 'solution_Name'})
+
+# SolutionUID text: "0u" or "0U" followed by unpadded base62 digits, and the value 0.
+# The alphabet is frozen; it matches tensilelite.SolutionIdGen and the client's
+# solution_uid.hpp.
+BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+BASE62_LOOKUP = {character: digit for digit, character in enumerate(BASE62_ALPHABET)}
+UINT64_MAX = (1 << 64) - 1
 
 args = {}
 testcases = set()
@@ -347,6 +354,48 @@ def char_array_bytes(name, value, ctype):
     return data
 
 
+def decode_solution_uid(encoded_uid: Union[int, str]) -> int:
+    """Decode a test-data SolutionUID to its unsigned 64-bit value.
+
+    Args:
+        encoded_uid: Canonical ``0u``/``0U`` base62 text, or the integer or text
+            ``0``, which selects every solution.
+
+    Returns:
+        The unsigned 64-bit SolutionUID.
+
+    Raises:
+        TypeError: If the value is neither a string nor the integer zero.
+        ValueError: If the text is malformed, is ``0u0``, has a leading zero
+            digit, or is outside the unsigned 64-bit range.
+    """
+    if isinstance(encoded_uid, int) and not isinstance(encoded_uid, bool) and encoded_uid == 0:
+        return 0
+    if not isinstance(encoded_uid, str):
+        raise TypeError("SolutionUID must be 0 or a base62 string")
+    if encoded_uid == "0":
+        return 0
+    if len(encoded_uid) < 3 or encoded_uid[:2] not in ("0u", "0U"):
+        raise ValueError("SolutionUID must be 0 or start with 0u or 0U")
+
+    payload = encoded_uid[2:]
+    # 0u0 is the text of a solution without a UID; only 0 asks for a search.
+    if payload == "0":
+        raise ValueError("0u0 names no solution; use 0 to search the solutions that have a UID")
+    if len(payload) > 1 and payload[0] == "0":
+        raise ValueError("SolutionUID base62 payload must not have leading zeros")
+
+    value = 0
+    for character in payload:
+        digit = BASE62_LOOKUP.get(character)
+        if digit is None:
+            raise ValueError(f"Invalid SolutionUID base62 character: {character!r}")
+        if value > (UINT64_MAX - digit) // len(BASE62_ALPHABET):
+            raise ValueError("SolutionUID is out of range for uint64")
+        value = value * len(BASE62_ALPHABET) + digit
+    return value
+
+
 def write_test(test):
     """Write the test case out to the binary file if not seen already"""
 
@@ -377,9 +426,10 @@ def write_test(test):
             elif issubclass(ctype, ctypes.c_char):
                 arg.append(bytes(test[name], 'utf_8'))
             else:
-                arg.append(ctype(test[name]))
-        except TypeError as err:
-            sys.exit("TypeError: " + str(err) + " for " + name +
+                value = decode_solution_uid(test[name]) if name == "solution_uid" else test[name]
+                arg.append(ctype(value))
+        except (TypeError, ValueError) as err:
+            sys.exit(type(err).__name__ + ": " + str(err) + " for " + name +
                      ", which has type " + str(type(test[name])) + "\n")
     byt = bytes(param['Arguments'](*arg))
     if byt not in testcases:

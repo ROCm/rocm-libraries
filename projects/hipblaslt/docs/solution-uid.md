@@ -179,6 +179,33 @@ and its algo sets no workspace limit, since no problem is given; use the size
 `matmulIsAlgoSupported` returns. The first call reads the architecture's UID
 map, which has one entry per shipped solution.
 
+`hipblaslt-bench --algo_method uid --solution_uid <UID>` runs the solution with
+that UID, the same way `--algo_method index --solution_index <n>` runs a solution
+by index. `--solution_uid 0`, the default, searches the solutions that have a
+UID, as `--solution_index -1` does for indices: they are checked in batches of
+100, and the search stops at the first batch with a solution that supports the
+problem. With the C API, the default `--api_method c`, the bench keeps every
+solution in that batch that supports the problem and benchmarks each of them,
+so the default invocation can run more than one kernel. With `--api_method mix`
+or `cpp`, or a grouped GEMM, it keeps only the first. The client's
+YAML test data takes the same `solution_uid` text, and a solution is selected
+there, not on the command line: with `--yaml` or `--data`, the bench rejects
+`--solution_uid`, `--solution_index` and `--algo_method uid` or `index`, which
+the file runner would otherwise ignore. Only the bare `0` asks for
+a search: `0u0`, the text of a solution without a UID, is rejected on the
+command line and in YAML, so a command built from it cannot run another
+solution. A UID the library does not have, or one whose solution does not
+support the problem, is an error, not a fallback to another solution. A line
+names the UID and says which of the two it is, and the bench then
+prints `NO solution found!` but, like `--solution_index`, still exits 0,
+so a script must read that line rather than the exit code. `--solution_uid` is
+read only with `--algo_method uid`, and `--solution_index` only with
+`--algo_method index`; the bench warns when one is given with another method,
+and does not parse a `--solution_uid` it does not use.
+With `HIPBLASLT_TUNING_FILE` set, `--algo_method all`, `index` and `uid` use the
+heuristic, as before, and the bench warns that the method and the solution it
+names are not used.
+
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
 whatever UID the source solution had. Geko's `merge_solutions`, which a tune

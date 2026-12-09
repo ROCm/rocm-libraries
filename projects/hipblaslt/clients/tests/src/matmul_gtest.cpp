@@ -1298,6 +1298,8 @@ namespace
                     name << "_APIExtSet";
                 if(arg.algo_method == 2)
                     name << "_APIAlgoIndex";
+                else if(arg.algo_method == 3)
+                    name << "_APIAlgoUid";
                 else if(arg.algo_method == 1)
                     name << "_APIFindAllAlgo";
                 if(arg.use_user_args)
@@ -1374,6 +1376,142 @@ namespace
         }
         ASSERT_GE(arg.solution_index, 0) << "Required custom kernel is missing: " << kernel;
         testing_matmul(arg);
+    }
+
+    // ----------------------------------------------------------------------------
+    // Selection by SolutionUID (algo_method 3)
+    // ----------------------------------------------------------------------------
+
+    /**
+     * Find a SolutionUID that selects a solution supporting the problem of arg.
+     *
+     * Args:
+     *     arg: An NN GEMM, in and out of the same type, with a TensileLite solution.
+     *
+     * Returns:
+     *     The UID of the last algo that getAllAlgos lists with a UID and that supports
+     *     the problem, or 0 when there is none. The last one, so that a search that
+     *     stops at the first supported algo would not pass the test by chance.
+     *
+     * Raises:
+     *     None. A failed API call fails the test and returns 0.
+     */
+    uint64_t last_supported_uid(const Arguments& arg)
+    {
+        hipblaslt_local_handle                        handle;
+        std::vector<hipblasLtMatmulHeuristicResult_t> algos;
+        EXPECT_EQ(hipblaslt_ext::getAllAlgos(handle,
+                                             hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                             HIPBLAS_OP_N,
+                                             HIPBLAS_OP_N,
+                                             arg.a_type,
+                                             arg.b_type,
+                                             arg.c_type,
+                                             arg.d_type,
+                                             arg.compute_type,
+                                             algos),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        // isAlgoSupported reads the problem, not the buffers, so one byte stands in for each.
+        char                        buffer = 0;
+        float                       alpha  = 1.0f;
+        float                       beta   = 0.0f;
+        hipblaslt_ext::GemmInputs   inputs;
+        hipblaslt_ext::GemmEpilogue epilogue;
+        inputs.setA(&buffer);
+        inputs.setB(&buffer);
+        inputs.setC(&buffer);
+        inputs.setD(&buffer);
+        inputs.setAlpha(&alpha);
+        inputs.setBeta(&beta);
+        hipblaslt_ext::Gemm gemm(handle,
+                                 HIPBLAS_OP_N,
+                                 HIPBLAS_OP_N,
+                                 arg.a_type,
+                                 arg.b_type,
+                                 arg.c_type,
+                                 arg.d_type,
+                                 arg.compute_type);
+        EXPECT_EQ(gemm.setProblem(arg.M[0], arg.N[0], arg.K[0], 1, epilogue, inputs),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        uint64_t lastUid = 0;
+        for(auto& candidate : algos)
+        {
+            const uint64_t uid           = hipblaslt_ext::getUidFromAlgo(handle, candidate.algo);
+            size_t         workspaceSize = 0;
+            if(uid != 0
+               && gemm.isAlgoSupported(candidate.algo, workspaceSize) == HIPBLAS_STATUS_SUCCESS)
+                lastUid = uid;
+        }
+        return lastUid;
+    }
+
+    // --algo_method uid with a UID runs the solution the UID names, through both the C API
+    // and the extension API, and the CPU reference checks the result.
+    TEST(MatmulSolutionUid_pre_checkin, an_explicit_uid_runs_the_solution_it_names)
+    {
+        Arguments arg    = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method  = 3;
+        arg.solution_uid = last_supported_uid(arg);
+        ASSERT_NE(arg.solution_uid, 0u) << "No TensileLite solution supports the problem";
+
+        struct Restore
+        {
+            ~Restore()
+            {
+                hipblaslt_bench::algo_selection_observer_for_test = {};
+            }
+        } restore;
+        hipblaslt_local_handle handle;
+        size_t                 selections                 = 0;
+        hipblaslt_bench::algo_selection_observer_for_test = [&](const auto& selected) {
+            ++selections;
+            ASSERT_FALSE(selected.empty());
+            for(const auto& result : selected)
+                EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, result.algo), arg.solution_uid);
+        };
+
+        for(bool useExt : {false, true})
+        {
+            arg.use_ext = useExt;
+            SCOPED_TRACE(useExt ? "extension API" : "C API");
+            testing_matmul(arg);
+        }
+        EXPECT_EQ(selections, 2u);
+    }
+
+    // A UID the library does not have selects nothing, which is a failure rather than a
+    // silent fallback to another solution.
+    void run_unknown_uid_case()
+    {
+        Arguments arg    = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method  = 3;
+        arg.solution_uid = std::numeric_limits<uint64_t>::max();
+        testing_matmul(arg);
+    }
+
+    TEST(MatmulSolutionUid_pre_checkin, an_unknown_uid_finds_no_solution)
+    {
+        EXPECT_FATAL_FAILURE(run_unknown_uid_case(), "NO solution found!");
+    }
+
+    // A UID the library has, but whose solution is for another data type, is not
+    // replaced by a solution that supports the problem.
+    void run_unsupported_uid_case()
+    {
+        const uint64_t f32Uid = last_supported_uid(unit_check_case(128, 128, 64, HIP_R_32F));
+        ASSERT_NE(f32Uid, 0u) << "No TensileLite f32 solution has a UID";
+        Arguments arg    = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method  = 3;
+        arg.solution_uid = f32Uid;
+        testing_matmul(arg);
+    }
+
+    TEST(MatmulSolutionUid_pre_checkin,
+         a_uid_whose_solution_does_not_support_the_problem_finds_none)
+    {
+        EXPECT_FATAL_FAILURE(run_unsupported_uid_case(), "NO solution found!");
     }
 
     TEST_P(matmul_test, matmul)
@@ -1903,10 +2041,10 @@ namespace
         arg.rotating   = 1;
         arg.cold_iters = 0;
         arg.iters      = 2;
-        if(method == 2)
+        if(method == 2 || method == 3)
         {
-            // A regular GEMM index reaches the support check even on devices
-            // whose catalog has no grouped candidate for this problem type.
+            // A regular GEMM index or UID reaches the support check even on
+            // devices whose catalog has no grouped candidate for this problem type.
             hipblaslt_local_handle                        handle;
             std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
             ASSERT_EQ(hipblaslt_ext::getAllAlgos(handle,
@@ -1922,6 +2060,16 @@ namespace
                       HIPBLAS_STATUS_SUCCESS);
             ASSERT_FALSE(algorithms.empty());
             arg.solution_index = hipblaslt_ext::getIndexFromAlgo(algorithms.front().algo);
+            if(method == 3)
+            {
+                for(auto& candidate : algorithms)
+                {
+                    arg.solution_uid = hipblaslt_ext::getUidFromAlgo(handle, candidate.algo);
+                    if(arg.solution_uid != 0)
+                        break;
+                }
+                ASSERT_NE(arg.solution_uid, 0u) << "No algorithm has a SolutionUID";
+            }
         }
 
         int                          observed = 0;
@@ -1961,7 +2109,7 @@ namespace
         BenchScheduling,
         ::testing::Combine(::testing::Bool(),
                            ::testing::Bool(),
-                           ::testing::Values(0, 1, 2),
+                           ::testing::Values(0, 1, 2, 3),
                            ::testing::Values(HIPBLASLT_STREAMK_TILE_SCHEDULING_ON,
                                              HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO)));
 }

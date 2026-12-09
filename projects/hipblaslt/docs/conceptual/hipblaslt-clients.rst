@@ -110,8 +110,9 @@ For more information, run the command with the ``--help`` option. The output of 
    --post_bench_verify_iters <value>  After timing, relaunch each solution this many more times, untimed and without host synchronization between relaunches, and check on the GPU that every relaunch gives the same D, bit for bit, as the first launch. The timed launches are not checked. 0 turns it off. Implies --verify, so it also runs the CPU reference.  (Default value is: 0)
    --iters |-i <value>                Iterations to run inside timing loop                                                (Default value is: 10)
    --cold_iters |-j <value>           Cold Iterations to run before entering the timing loop                              (Default value is: 2)
-   --algo_method <value>              Use different algorithm search API. Options: heuristic, all, index.                 (Default value is: heuristic)
-   --solution_index <value>           Used with --algo_method 2.  Specify solution index to use in benchmark.             (Default value is: -1)
+   --algo_method <value>              Use different algorithm search API. Options: heuristic, all, index, uid (index is build-specific, uid persists across builds). With HIPBLASLT_TUNING_FILE set, all, index and uid use heuristic.            (Default value is: heuristic)
+   --solution_index <value>           Used with --algo_method index.  Specify solution index to use in benchmark. An index names a solution only in this build of the library; --algo_method uid selects the same solution in any build.         (Default value is: -1)
+   --solution_uid <value>             Used with --algo_method uid.  Specify a 0u base62 SolutionUID, as the --Solution UID line of --print_kernel_info shows it; 0 searches the solutions that have a UID.  (Default value is: 0)
    --requested_solution <value>       Requested solution num. Set to -1 to get all solutions. Only valid when algo_method is set to heuristic.  (Default value is: 1)
    --activation_type <value>          Options: none, gelu, relu, swish, clamp                                             (Default value is: none)
    --activation_arg1 <value>          First extra argument for activation function if needed.                             (Default value is: 0)
@@ -137,7 +138,7 @@ For more information, run the command with the ``--help`` option. The output of 
    --log_function_name                Function name precedes other items.
    --function_filter <value>          Simple strstr filter on function name only without wildcards
    --api_method <value>               Use extension API. c: C style API. mix: declaration with C hipblasLtMatmul Layout/Desc but set, initialize, and run the problem with C++ extension API. cpp: Using C++ extension API only. grouped_gemm_c: with --grouped_gemm, grouped matrix layouts and hipblasLtMatmul instead of the C++ GroupedGemm class. Options: c, mix, cpp, grouped_gemm_c.  (Default value is: c)
-   --print_kernel_info                Print solution, kernel name and solution index.
+   --print_kernel_info                Print solution, kernel name, solution index and SolutionUID.
    --rotating <value>                 Use rotating memory blocks for each iteration, size in MB.                          (Default value is: 0)
    --use_gpu_timer                    Use hipEventElapsedTime to profile elapsed time.
    --skip_slow_solution_ratio <value> Specifies a ratio to skip slow solution when warm up stage. Skip condition: (current solution's warm up time * ratio) > best solution's warm up time. Ratio range: 0 ~ 1. 0 means no skip.  (Default value is: 0)

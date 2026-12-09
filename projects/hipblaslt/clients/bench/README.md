@@ -57,8 +57,9 @@ cd hipBLASLt; cd build/release
 --adaptive_stability_window <value> Number of recent rel_iqr readings the stability fallback tests for a plateau (>= 2); requires --adaptive
 --adaptive_stability_interval <value> Record one rel_iqr reading for the stability fallback every N samples (>= 1); requires --adaptive
 (adaptive defaults are shown by --help / -h)
---algo_method <value>      Use different algorithm search API. Options: heuristic, all, index.                  (Default value is: heuristic)
---solution_index <value>   Used with --algo_method 2.  Specify solution index to use in benchmark.              (Default value is: -1)
+--algo_method <value>      Use different algorithm search API. Options: heuristic, all, index, uid (index is build-specific, uid persists across builds). With HIPBLASLT_TUNING_FILE set, all, index and uid use heuristic.             (Default value is: heuristic)
+--solution_index <value>   Used with --algo_method index.  Specify solution index to use in benchmark. An index names a solution only in this build of the library; --algo_method uid selects the same solution in any build.          (Default value is: -1)
+--solution_uid <value>     Used with --algo_method uid.  Specify a 0u base62 SolutionUID, as the --Solution UID line of --print_kernel_info shows it; 0 searches the solutions that have a UID.  (Default value is: 0)
 --requested_solution <value> Requested solution num. Set to -1 to get all solutions. Only valid when algo_method is set to heuristic.  (Default value is: 1)
 --activation_type <value>  Options: None, gelu, relu, swish, clamp                                              (Default value is: none)
 --activation_arg1 <value>  First extra argument for activation function if needed.                              (Default value is: 0)
