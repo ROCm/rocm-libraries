@@ -2066,6 +2066,26 @@ def cases():
             "bias_varlen_window_sq512",
             {"use_additive_bias": True, "varlen": True, "sliding_window": 64},
         ),
+        # --- ALiBi on both causal grids (the persistent one has its own
+        # work-item prologue), with the per-row LSE shift (full attention) and
+        # on the shifted diagonal.
+        ("alibi_sq512", {"use_alibi": True}),
+        (
+            "persist_alibi_sq512",
+            {"persistent": True, "num_persistent": 256, "use_alibi": True},
+        ),
+        (
+            "alibi_full_lse_sq512",
+            {
+                "use_alibi": True,
+                "causal": False,
+                "emit_lse": True,
+            },
+        ),
+        (
+            "alibi_bottom_right_sq256",
+            {"use_alibi": True, "seqlen_q": 256, "causal_bottom_right": True},
+        ),
     ):
         add(
             "attention_dense",
@@ -2289,6 +2309,18 @@ def cases():
                 "sliding_window": 256,
                 "block_m": 64,
                 "waves_per_eu": 4,
+            },
+        ),
+        # ALiBi on both grids (the persistent one reads the runtime head count)
+        # and with the LSE shift (full attention).
+        ("alibi_sq512", {"use_alibi": True}),
+        ("persist_alibi_sq512", {**_persist942, "use_alibi": True}),
+        (
+            "alibi_full_lse_sq512",
+            {
+                "use_alibi": True,
+                "causal": False,
+                "emit_lse": True,
             },
         ),
     ):

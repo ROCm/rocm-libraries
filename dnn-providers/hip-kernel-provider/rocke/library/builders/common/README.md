@@ -59,7 +59,7 @@ All remaining shapes.  Key knob decisions:
 | `use_mfma32_skip_legacy_qreg` | same as `use_transposed_scalar_state` |
 | `use_transposed_mask_once` + `use_transposed_mask_limit` | `(combo AND no-SW) OR _enable_transposed_subflags` |
 | `use_fast_paged_kv_desc` | combo AND no-SW AND bf16 AND `num_query_heads==64` AND `num_kv_heads==8` |
-| `use_register_pv` | `_enable_register_pv`: bf16, no sinks, no SW, no softcap, no alibi, no qq_bias, no additive bias, no fp8 KV, no 32x32 path |
+| `use_register_pv` | `_enable_register_pv`: bf16, no sinks, no SW, no softcap, no qq_bias, no additive bias (ALiBi allowed on gfx950 only), no fp8 KV, no 32x32 path |
 | `use_early_v_schedule` | `_enable_early_v_schedule` |
 | `use_v_double_buffer` | `_enable_v_double_buffer` (gfx950 spec only; injected via field-presence guard) |
 | `use_sched_barrier` | `_enable_sched_barrier` (gfx950 spec only; field-presence guard) |
@@ -164,7 +164,7 @@ head-count check — intentional.)
 to `P_lds` before the PV multiply.  Requires the 16x16x32 MFMA path
 (incompatible with `use_mfma_32x32`; the 32x32 path has its own in-register
 P pipeline).  Enabled for bf16 shapes not on the sinks / sliding-window /
-softcap / alibi / qq-bias / fp8-KV path.
+softcap / qq-bias / fp8-KV path (ALiBi stays on the path on gfx950; gfx942 keeps it off).
 
 **`use_agpr_alloc_zero`** — Requests zero AGPR allocation so the LLVM backend
 uses VGPR-form MFMA for the PV accumulators, avoiding the AGPR↔VGPR copy

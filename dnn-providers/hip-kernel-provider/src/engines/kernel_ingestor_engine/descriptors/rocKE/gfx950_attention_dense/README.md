@@ -26,6 +26,11 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   does for a row of `-inf` scores. A finite value, `finfo(float32).min` included, is a
   score like any other (a row of them gets the uniform softmax), and a NaN on a visible
   key makes its row NaN, as in the reference.
+- ALiBi (`use_alibi`, hipDNN's `alibi_mask` with the slopes computed in the kernel): the 26 kernels
+  (the causal plain variants of this bundle, built with ALiBi) live in the satellite bundle
+  `../gfx950_attention_dense_alibi/` (same engine and KMD, KDP of its own).
+- ALiBi together with an `attn_mask`: no kernel adds both, so the engine declines such a
+  graph under the cause `alibi_mask`.
 - Query heads and KV heads: any. They are not variant fields -- the kernel reads
   `num_query_heads` / `num_kv_heads` as kernargs from the graph, so one variant per
   (dtype, head_size, causal, tile) serves every head configuration, the bias variants
@@ -63,8 +68,8 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   K, V, O and the bias, the same way. This engine binds no stats output, so no gfx950 launch
   meets that check.
 - Saved plans: new plans are saved under `hipkernel.gfx950_attention_dense.dispatch.v4`, which
-  records the twelve strides, and plans with a bias under `dispatch.v5`, which also records the
-  bias. Plans saved under `dispatch.v1`, `dispatch.v2` and `dispatch.v3` (the bias contract
+  records the twelve strides, plans with a bias under `dispatch.v5`, which also records the
+  bias, and ALiBi plans under `dispatch.alibi.v1` (the `dispatch.v4` values). Plans saved under `dispatch.v1`, `dispatch.v2` and `dispatch.v3` (the bias contract
   before the strides) still restore and launch their own older 8-, 10- and 14-argument kernels.
   The restore re-checks the saved strides against the saved `block_n` and `reads_strides`
   flag, and refuses a `dispatch.v5` plan that says its bias kernel reads the strides. Beyond
@@ -98,14 +103,15 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   (the kernel reads the head counts and the strides at runtime), or `.v5` for a plan that
   serves a bias kernel (v4 plus the bias uid and its batch, query-head and query-row strides).
   Plans saved under `.v1` (head counts baked into the kernel), `.v2` (head counts at
-  runtime) and `.v3` (the bias contract before the strides) still load. All five stay
-  registered so saved plans keep loading. The five are one table,
+  runtime) and `.v3` (the bias contract before the strides) still load; `.alibi.v1` is the ALiBi
+  contract. All six stay
+  registered so saved plans keep loading. The six are one table,
   `GFX950_ATTENTION_DENSE_CONTRACTS` in `packs/Gfx950AttentionDenseLaunchValues.hpp` (symbol,
   kernel arguments, role); the descriptor, the dispatch handlers and the restore's name lookup
   derive from it. A new version is a new versioned name, one new row, and the row it
-  supersedes turned `LEGACY`. The bias contract is versioned with the current one, so a new
-  current version needs a new bias version too: two new names, two new rows with the bias
-  row after the current one (`isContractTable` refuses a table whose bias row comes first),
+  supersedes turned `LEGACY`. The bias and ALiBi contracts are versioned with the current one, so a new
+  current version needs a new bias and a new ALiBi version too: three new names, three new rows with the bias and ALiBi
+  rows after the current one (`isContractTable` refuses a table whose bias row comes first),
   and both superseded rows turned `LEGACY`. A table holds at most 8 legacy rows
   (`ATTENTION_DENSE_MAX_LEGACY_CONTRACTS`). A change of the kernel arguments also needs the
   shared ABI code (`AttentionDenseAbi` and the argument builders in

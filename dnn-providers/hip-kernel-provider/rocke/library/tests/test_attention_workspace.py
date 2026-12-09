@@ -1,8 +1,10 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Host checks for split-KV scratch ownership, independent of GPU scheduling."""
+"""Host checks for split-KV scratch ownership and the unified graph captures,
+independent of GPU scheduling."""
 
+import gc
 import sys
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
@@ -51,6 +53,17 @@ def runtime(monkeypatch):
     prepared = SimpleNamespace(workspace=lambda *args: shared)
     monkeypatch.setattr(au, "_get_3d_pipeline", lambda *args, **kwargs: prepared)
     return state
+
+
+@pytest.fixture
+def collector_on():
+    # A collection inside a capture can invalidate it (see capture_without_gc),
+    # so the captures below must see the collector off even when it is on.
+    was_enabled = gc.isenabled()
+    gc.enable()
+    yield
+    if not was_enabled:
+        gc.disable()
 
 
 def _arguments():
@@ -215,12 +228,13 @@ def test_prepared_pair_cannot_interleave(runtime, monkeypatch):
 
 @pytest.mark.parametrize("owned", [False, True])
 def test_graph_churn_bounds_resources_and_waits_before_eviction(
-    runtime, monkeypatch, owned
+    runtime, monkeypatch, owned, collector_on
 ):
     from collections import OrderedDict
 
     torch = sys.modules["torch"]
     operations = []
+    collector_at_capture = []
 
     class Graph:
         def replay(self):
@@ -228,6 +242,7 @@ def test_graph_churn_bounds_resources_and_waits_before_eviction(
 
     @contextmanager
     def graph_context(graph):
+        collector_at_capture.append(gc.isenabled())
         previous = runtime.stream
         runtime.stream = 41
         runtime.capturing = True
@@ -274,8 +289,69 @@ def test_graph_churn_bounds_resources_and_waits_before_eviction(
             assert all(len(e.refs) == 14 for e in resident.values())
     assert any(op[0] == "wait" and op[1] == 17 for op in operations)
     assert all(e.stream == 17 for e in resident.values())
+    assert collector_at_capture and not any(collector_at_capture)
     if owned:
         owner.close()
     else:
         au.clear_attention_3d_graph_cache()
     assert not resident
+
+
+def test_2d_graph_capture_pauses_the_collector(runtime, monkeypatch, collector_on):
+    torch = sys.modules["torch"]
+    launches = []
+    collector_at_capture = []
+
+    class Graph:
+        def replay(self):
+            launches.append("replay")
+
+    @contextmanager
+    def graph_context(graph):
+        collector_at_capture.append(gc.isenabled())
+        yield
+
+    torch.cuda.CUDAGraph = Graph
+    torch.cuda.graph = graph_context
+    monkeypatch.setattr(au, "_2D_GRAPHS", {})
+    monkeypatch.setattr(au, "_2D_GRAPH_REFS", {})
+    monkeypatch.setattr(
+        au, "supports_native_unified_attention_tiled", lambda problem, arch: (True, "")
+    )
+    monkeypatch.setattr(au, "_tiled_cache_key", lambda problem, arch: "key")
+    monkeypatch.setattr(
+        au,
+        "_get_2d_launcher",
+        lambda problem, key, *, arch: lambda values, *, config: launches.append(
+            "launch"
+        ),
+    )
+    monkeypatch.setattr(
+        au,
+        "_get_2d_launch_meta",
+        lambda problem, key, *, arch: SimpleNamespace(
+            grid=(1, 1, 1), block=(64, 1, 1), kv_addr_limit=0
+        ),
+    )
+    monkeypatch.setattr(au, "_attn_values", lambda **kwargs: {})
+    args = _arguments()
+    for name in ("warmup", "attempts"):
+        del args[name]
+    result = au._run_2d_graphed(
+        **args,
+        alibi_slopes=None,
+        qq_bias=None,
+        qq_bias_stride_0=0,
+        additive_bias=None,
+        additive_bias_batch_stride=0,
+        additive_bias_head_stride=0,
+        additive_bias_sq_stride=0,
+        k_scale=1.0,
+        v_scale=1.0,
+        out_scale=1.0,
+        stream=17,
+    )
+    assert result is None
+    assert launches == ["launch", "launch", "replay"]
+    assert collector_at_capture == [False]
+    assert gc.isenabled()

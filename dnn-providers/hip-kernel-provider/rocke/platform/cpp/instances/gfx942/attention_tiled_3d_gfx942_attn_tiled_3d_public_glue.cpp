@@ -42,6 +42,7 @@
 #include "rocke/helper_rocke.helpers.attention_arch_caps.h"
 #include "rocke/helper_rocke.helpers.distribution.h" /* make_static_tile_distribution */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_validate_tiled_attention_arch */
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
@@ -163,6 +164,16 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "use_additive_bias is not implemented on gfx942 yet");
         return false;
+    }
+    /* The reduce kernel writes the LSE, so the unified gates refuse ALiBi with
+     * it, not this spec. */
+    {
+        const char* why = rocke_attn_alibi_mask_reason(s->use_alibi, s->use_sinks, false, false);
+        if(why != NULL)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
     }
     if(s->num_segments < 1)
     {

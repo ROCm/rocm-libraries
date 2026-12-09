@@ -322,6 +322,10 @@ _SPEC_PERTURBATIONS = {
     "chiplet_num_xcds": (1, 4),
     "lazy_rescale": (False, True),
     "use_sinks": (True,),
+    "use_alibi": (True,),
+    # ALiBi mode lever: legal only with use_alibi -> the *_alibi base.
+    "alibi_mode": ("post_qk", "pre_qk_invariant"),
+    "emit_lse": (True, False),
 }
 
 # The gfx942-private half of the same table: fields Gfx942AttentionDenseSpec adds on
@@ -344,7 +348,6 @@ _PRIVATE_PERTURBATIONS = {
     "pv_sched_fence_mask": (0, 0x108),
     "causal_diag_split": (True,),
     "window_wave_skip": (True,),  # legal only with a causal window -> the *_swa base
-    "emit_lse": (True, False),
     "kv_segments": (2, 4),  # default grid only; skipped on the persistent base
     "use_additive_bias": (True,),
     # Legal only with use_additive_bias=True -> the *_bias bases. A value equal to the
@@ -414,6 +417,8 @@ _INJECTIVITY_BASES = {
     "d64_bf16": dict(head_size=64, dtype="bf16"),
     # The sliding-window base is what makes window_wave_skip reachable.
     "d128_fp16_swa": dict(head_size=128, dtype="fp16", sliding_window=128),
+    # The ALiBi base is what makes alibi_mode reachable.
+    "d128_bf16_alibi": dict(head_size=128, dtype="bf16", use_alibi=True),
     "persistent_d128_fp16": dict(
         head_size=128,
         dtype="fp16",
@@ -1762,12 +1767,9 @@ def test_bias_x4_policy_ignores_runtime_shape_fields():
 #   use_exp2_fast: numerically safe in both directions here (both softmax args are
 #     always <= 0), so it is a perf A/B, not a correctness or tile-exactness
 #     hazard. Gating it would make the config unsweepable.
-#   emit_lse: an optional extra output, legal on every config the body accepts.
 #   use_bias_x4: its one illegal value, a non-None choice with the bias off, fails in
 #     __post_init__ before supports() runs; both forms are legal on every bias body.
-_TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset(
-    {"use_exp2_fast", "emit_lse", "use_bias_x4"}
-)
+_TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset({"use_exp2_fast", "use_bias_x4"})
 
 # Rows are kwargs for a single :class:`Gfx942AttentionDenseSpec` -- there is one spec
 # and one builder signature, so the shared and gfx942-private knobs go in the same
@@ -1868,7 +1870,7 @@ _CONTRACT_GRID = [
     dict(sliding_window=64, causal_diag_split=True),  # REJECTED: no window
     dict(sliding_window=128, window_wave_skip=True),  # accepted
     dict(window_wave_skip=True),  # REJECTED: needs a sliding window
-    # --- private: emit_lse (no rejected region -- see the comment above) ---
+    # --- shared: emit_lse, on both grids ---
     dict(emit_lse=False),
     dict(emit_lse=True, persistent=True, num_persistent=304),
     # --- private: use_additive_bias (both grids; refused where the body cannot honour

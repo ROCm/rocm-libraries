@@ -443,10 +443,11 @@ class TestRegistrySplit(unittest.TestCase):
             req, spec, tensors, unsafe_skip_paged_value_validation=True
         )
 
-    def test_runner_rejects_tuning_spec_bias_mismatch(self):
+    def test_runner_rejects_tuning_spec_flag_mismatch(self):
         """``run_unified_attention_torch(tuning_spec=...)`` is a public entry too.
-        A spec and problem that disagree on ``use_additive_bias`` would misalign
-        the positional kernargs, so the runner refuses them before launch."""
+        A spec and problem that disagree on ``use_additive_bias`` would
+        misalign the positional kernargs, and on ``use_alibi`` would drop or add
+        the ALiBi term, so the runner refuses both before launch."""
         from kernels.common import attention_unified as au
 
         for prefix in (
@@ -458,35 +459,36 @@ class TestRegistrySplit(unittest.TestCase):
             )
             req = _req(algorithm=candidate.algorithm, spec_id=candidate.spec_id)
             spec = candidate.select_spec(req)
-            bias_spec = replace(
-                spec, kernel_spec=replace(spec.kernel_spec, use_additive_bias=True)
-            )
             problem = attention_problem(req)
-            for case, prob, tspec in (
-                (
-                    "bias_problem_plain_spec",
-                    replace(problem, use_additive_bias=True),
-                    spec,
-                ),
-                ("plain_problem_bias_spec", problem, bias_spec),
-            ):
-                with self.subTest(candidate=prefix, case=case), mock.patch.object(
-                    au, "_resolve_attention_arch", return_value="gfx950"
+            for flag in ("use_additive_bias", "use_alibi"):
+                flag_spec = replace(
+                    spec, kernel_spec=replace(spec.kernel_spec, **{flag: True})
+                )
+                for case, prob, tspec in (
+                    ("flag_problem_plain_spec", replace(problem, **{flag: True}), spec),
+                    ("plain_problem_flag_spec", problem, flag_spec),
                 ):
-                    with self.assertRaisesRegex(ValueError, "disagrees with problem"):
-                        au.run_unified_attention_torch(
-                            problem=prob,
-                            q=None,
-                            k=None,
-                            v=None,
-                            out=None,
-                            cu_seqlens_q=None,
-                            seqused_k=None,
-                            softmax_scale=1.0,
-                            block_table=None,
-                            softcap=0.0,
-                            tuning_spec=tspec,
-                        )
+                    with self.subTest(
+                        candidate=prefix, flag=flag, case=case
+                    ), mock.patch.object(
+                        au, "_resolve_attention_arch", return_value="gfx950"
+                    ):
+                        with self.assertRaisesRegex(
+                            ValueError, f"{flag}=.* disagrees with problem"
+                        ):
+                            au.run_unified_attention_torch(
+                                problem=prob,
+                                q=None,
+                                k=None,
+                                v=None,
+                                out=None,
+                                cu_seqlens_q=None,
+                                seqused_k=None,
+                                softmax_scale=1.0,
+                                block_table=None,
+                                softcap=0.0,
+                                tuning_spec=tspec,
+                            )
 
 
 if __name__ == "__main__":

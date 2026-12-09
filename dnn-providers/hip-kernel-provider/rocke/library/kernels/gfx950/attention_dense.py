@@ -163,6 +163,15 @@ from kernels.common._attention_additive_bias import (
     make_bias_floor,
     validate_dense_additive_bias,
 )
+from kernels.common._attention_alibi import (
+    alibi_dense_anchor,
+    alibi_dense_prologue,
+    alibi_invariant_tile_offsets,
+    alibi_lse_shift,
+    alibi_slope_log2,
+    alibi_tile_bias,
+    validate_alibi_slopes,
+)
 from kernels.common._lse_store import (
     dense_row_has_key,
     lse_store,
@@ -178,7 +187,6 @@ from kernels.common._attention_dense_strides import (
     emit_dense_slab_ptr,
     packed_launch_strides,
 )
-from kernels.common._spec_checks import require_bool
 
 LOG2E = 1.4426950408889634
 
@@ -277,7 +285,6 @@ class Gfx950AttentionDenseSpec(RuntimeShapeSpecMixin, _AttentionDenseSpecBase):
 
     lds_v_row_pad: int = _DEFAULT_GFX950_LAYOUT["lds_v_row_pad"]
     wide_lds_dma: bool = False
-    emit_lse: bool = field(default=False, kw_only=True)
     # Keys the query may see AHEAD of its diagonal: key ``k`` is visible to the query
     # at diagonal position ``d`` iff ``k <= d + right_bound``. Only meaningful with
     # ``causal=True`` (0 = plain causal, the default; R > 0 = lookahead). ``causal=False``
@@ -317,6 +324,9 @@ class Gfx950AttentionDenseSpec(RuntimeShapeSpecMixin, _AttentionDenseSpecBase):
     def _aligned_causal(self) -> bool:
         # The auto block orders were measured without a lookahead.
         return super()._aligned_causal and self.right_bound == 0
+
+    def _alibi_anchor_is_query(self) -> bool:
+        return super()._alibi_anchor_is_query() and self.right_bound == 0
 
     # Performance-only codegen knobs. Every legal value computes the same
     # attention output; defaults reproduce the shipped kernel byte-for-byte.
@@ -388,6 +398,10 @@ class Gfx950AttentionDenseSpec(RuntimeShapeSpecMixin, _AttentionDenseSpecBase):
             return "k_major" if self.wide_lds_dma else "d_major"
         return self.pv_loop_order
 
+    def _auto_alibi_mode(self) -> str:
+        # Grid and persistent bodies alike.
+        return "pre_qk_invariant" if self.head_size == 64 or self.causal else "pre_qk"
+
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
         return frozenset(
@@ -412,7 +426,6 @@ class Gfx950AttentionDenseSpec(RuntimeShapeSpecMixin, _AttentionDenseSpecBase):
                 f"kv_storage_dtype must be None or one of "
                 f"{sorted(_KV_STORAGE_DTYPES)}, got {self.kv_storage_dtype}"
             )
-        require_bool("emit_lse", self.emit_lse)
         if self.lds_v_row_pad < 0 or self.lds_v_row_pad % 8 != 0:
             raise ValueError(
                 "lds_v_row_pad must be a non-negative multiple of 8 bf16 "
@@ -460,6 +473,10 @@ class Gfx950AttentionDenseSpec(RuntimeShapeSpecMixin, _AttentionDenseSpecBase):
             # it is refused until one does.
             if self.kv_storage_dtype is not None:
                 raise ValueError("use_additive_bias is not supported with fp8 KV")
+            # The bias moves the scores into the log2 domain before the max, while
+            # the ALiBi term is written for raw scores; hipDNN sends one or the other.
+            if self.use_alibi:
+                raise ValueError("use_alibi is not supported with use_additive_bias")
         if self.kv_storage_dtype == "fp8e4m3":
             # First-cut fp8 KV lands on the default-grid, aligned contiguous builder.
             # The sync-dequant loader uses a plain in-bounds global load, so ragged /
@@ -1038,6 +1055,16 @@ def build_attention_dense(
         sinks = b.param(
             "sink_ptr", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
         )
+    ALIBI = spec.use_alibi
+    alibi_slopes = None
+    if spec.use_alibi:
+        alibi_slopes = b.param(
+            "alibi_slopes_ptr",
+            PtrType(F32, "global"),
+            noalias=True,
+            readonly=True,
+            align=4,
+        )
     if varlen:
         cu_q = b.param(
             "cu_seqlens_q", PtrType(I32, "global"), noalias=True, readonly=True, align=4
@@ -1137,6 +1164,32 @@ def build_attention_dense(
         )
     hkv = b.div(hq, _gqa())
     q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
+    # This body keeps raw scores, so post_qk adds the term after the MFMA.
+    ALIBI_MODE = spec.resolved_alibi_mode
+    ALIBI_INVARIANT = ALIBI and ALIBI_MODE == "pre_qk_invariant"
+    if ALIBI:
+        (
+            alibi_slope,
+            alibi_slope_raw,
+            alibi_query,
+            alibi_anchor,
+            alibi_lane_key,
+            alibi_anchor0,
+            alibi_seed,
+        ) = alibi_dense_prologue(
+            b,
+            hq,
+            num_heads=hq_p if spec.runtime_shape else Hq,
+            slopes=alibi_slopes,
+            qk_scale=qk_scale,
+            q_tok0=q_tok0,
+            lane_h=lane_h,
+            lane_col=lambda: mfma_32x32_c_col(b, lane, 0),
+            causal=causal,
+            anchor_off=DIAG_OFF + RIGHT,
+            seqlen_kv=seqlen_kv_p,
+            invariant=ALIBI_INVARIANT,
+        )
 
     if STRIDED:
         # Per-tensor slab bases: the batch and head part of every address, one 64-bit
@@ -1603,14 +1656,29 @@ def build_attention_dense(
 
     # ---- per-tile compute closures ----
 
-    def do_qk(kbuf):
+    def do_qk(kbuf, tile_idx):
         """QK MFMA: S^T = K@Q^T. mfma(a=K, bv=Q) => key on the 16 per-lane accumulator
         regs (+lane^32), query on lane%32 -- the layout that keeps softmax a cheap
         in-lane reduce + one lane^32 exchange, and lets CK-1's transposed PV consume P
         with no relayout shuffle."""
         s_reg = []
+        if ALIBI and not ALIBI_INVARIANT:
+            bias = alibi_tile_bias(
+                b,
+                alibi_slope_raw,
+                b.mul(tile_idx, b.const_i32(BN)),
+                alibi_lane_key,
+                alibi_anchor,
+                N_SUB,
+            )
         for nsub in range(N_SUB):
-            acc = b.zero_vec_f32(16)
+            # ALiBi seeds the accumulator, so the MFMA adds the bias for free.
+            if ALIBI and ALIBI_MODE == "pre_qk":
+                acc = b.vec_pack(bias[nsub], F32)
+            elif ALIBI_INVARIANT:
+                acc = alibi_seed
+            else:
+                acc = b.zero_vec_f32(16)
             if K_GROUP == 1:
                 krow = b.add(b.const_i32(nsub * 32), lane_m)
             else:
@@ -1626,8 +1694,20 @@ def build_attention_dense(
             # so the scale adds no per-score instruction. Needs qk_scale > 0
             # (max commutes with the scale); the runner enforces the
             # [DENSE_MIN_SCALE, DENSE_MAX_SCALE] range.
-            s_reg.append([b.vec_extract(acc, i) for i in range(16)])
-        return s_reg
+            vals = [b.vec_extract(acc, i) for i in range(16)]
+            if ALIBI and ALIBI_MODE == "post_qk":
+                vals = [b.fadd(v, bias[nsub][i]) for i, v in enumerate(vals)]
+            s_reg.append(vals)
+        offs = None
+        if ALIBI_INVARIANT:
+            offs = alibi_invariant_tile_offsets(
+                b,
+                alibi_slope_raw,
+                b.mul(tile_idx, b.const_i32(BN)),
+                alibi_anchor0,
+                N_SUB,
+            )
+        return s_reg, offs
 
     def do_mask(s_reg, tile_idx, lower=False, upper=True):
         """Apply causal (upper: ktok<=q) and/or sliding-window (lower:
@@ -1805,11 +1885,18 @@ def build_attention_dense(
             return _exp2(b.fadd(s, neg_m))
         return _exp2(b.fma(s, qk_scale, neg_m))
 
-    def softmax_max(s_reg, m_i):
+    def softmax_max(s_reg, offs, m_i):
         local_max = neg_inf
         for nsub in range(N_SUB):
+            if offs is None:
+                for i in range(16):
+                    local_max = b.fmax(local_max, s_reg[nsub][i])
+                continue
+            # pre_qk_invariant: the sub-block's offset completes the term of its max.
+            sub_max = neg_inf
             for i in range(16):
-                local_max = b.fmax(local_max, s_reg[nsub][i])
+                sub_max = b.fmax(sub_max, s_reg[nsub][i])
+            local_max = b.fmax(local_max, b.fadd(sub_max, offs[nsub]))
         tile_max_raw = b.fmax(local_max, b.warp_shuffle_xor(local_max, 32))
         # Into the log2 domain the running max, threshold, and sinks use (bias-on
         # scores are already there).
@@ -1880,7 +1967,7 @@ def build_attention_dense(
             for dt in range(D_TILES)
         ]
 
-    def pv_fused_exp(o_acc_in, p_packs, vbuf, s_reg, m_new):
+    def pv_fused_exp(o_acc_in, p_packs, vbuf, s_reg, offs, m_new):
         """Depth-1 cluster: interleave exp2(s * qk_scale - m_new) into the PV MFMA loop so the
         softmax VALU/TRANS co-executes in the MFMA shadow. The full per-step
         instruction population (DS_READ/MFMA/VALU/TRANS) is named to sched_group_barrier
@@ -1890,6 +1977,11 @@ def build_attention_dense(
         # fma(s, qk_scale, -m) is not bounded for huge scores: see the KNOWN
         # LIMITATION note above _EMPTY_ROW_MAX_GRID.
         neg_m = b.fneg(m_new)
+        neg_ms = (
+            [b.fma(offs[n], qk_scale, neg_m) for n in range(N_SUB)]
+            if offs
+            else [neg_m] * N_SUB
+        )
         slots = [(nsub, i) for nsub in range(N_SUB) for i in range(16)]
         p_vals = [[None] * 16 for _ in range(N_SUB)]
         it = iter(slots)
@@ -1904,7 +1996,7 @@ def build_attention_dense(
                 if slot is None:
                     break
                 nsub, i = slot
-                p_vals[nsub][i] = _p_exp(s_reg[nsub][i], neg_m)
+                p_vals[nsub][i] = _p_exp(s_reg[nsub][i], neg_ms[nsub])
                 n_emit += 1
             if SCHED_GROUP:
                 b.sched_group_barrier(DS_READ, SCHED_GROUP_DS_READ, 0)
@@ -1913,7 +2005,7 @@ def build_attention_dense(
                 b.sched_group_barrier(TRANS, max(1, n_emit), 0)
         for slot in it:
             nsub, i = slot
-            p_vals[nsub][i] = _p_exp(s_reg[nsub][i], neg_m)
+            p_vals[nsub][i] = _p_exp(s_reg[nsub][i], neg_ms[nsub])
         l_local = b.const_f32(0.0)
         for nsub in range(N_SUB):
             for i in range(16):
@@ -2006,7 +2098,7 @@ def build_attention_dense(
     # The window loops below never mask it: ragged + sliding_window is rejected by
     # the spec, so they cannot see a partial last KV tile.
     RAG_KBOUND = RAGGED and (Skv % BN != 0) and ((not causal) or Sq + RIGHT > Skv)
-    s0 = do_qk(start_buf)
+    s0, offs0 = do_qk(start_buf, start_tile)
     if USE_BIAS:
         add_bias(s0, start_tile)
     if W > 0:
@@ -2025,11 +2117,16 @@ def build_attention_dense(
     else:
         m_init = neg_inf
 
-    m0, alpha0, _skip0 = softmax_max(s0, m_init)
+    m0, alpha0, _skip0 = softmax_max(s0, offs0, m_init)
     # tile-0 softmax exp + relayout only; PV lags by one tile (fused into the loop).
     neg_m0 = b.fneg(m0)  # unbounded-score limitation: see above _EMPTY_ROW_MAX_GRID
+    neg_m0s = (
+        [b.fma(offs0[n], qk_scale, neg_m0) for n in range(N_SUB)]
+        if offs0
+        else [neg_m0] * N_SUB
+    )
     p0_vals = [
-        [_p_exp(s0[nsub][i], neg_m0) for i in range(16)] for nsub in range(N_SUB)
+        [_p_exp(s0[nsub][i], neg_m0s[nsub]) for i in range(16)] for nsub in range(N_SUB)
     ]
     l0_local = b.const_f32(0.0)
     for nsub in range(N_SUB):
@@ -2078,19 +2175,19 @@ def build_attention_dense(
             # add_bias's own group (vecs=None) is only the prologue's tile 0.
             bias_vecs = load_bias_x4(j)
             b.sched_barrier(0)
-        s = do_qk(kbuf)
+        s, offs = do_qk(kbuf, j)
         if USE_BIAS:
             add_bias(s, j, vecs=bias_vecs)
         if mask_lower or mask_upper:
             do_mask(s, j, lower=mask_lower, upper=mask_upper)
         if mask_kbound:
             do_kbound_mask(s, j)
-        m_new, alpha, skip = softmax_max(s, m_i)
+        m_new, alpha, skip = softmax_max(s, offs, m_i)
         if PV_FENCE:
             b.sched_barrier(PV_FENCE_MASK)  # depth-1 fence: m_new region-live-in
         if PV_PRIORITY:
             b.s_setprio(PV_PRIORITY)  # PV-only s_setprio (paired with PF ~+3.5%)
-        o_acc, p_vals, l_tile = pv_fused_exp(o_acc, p_prev, vbuf_prev, s, m_new)
+        o_acc, p_vals, l_tile = pv_fused_exp(o_acc, p_prev, vbuf_prev, s, offs, m_new)
         if PV_PRIORITY:
             b.s_setprio(0)
         if LAZY_RESCALE:
@@ -2288,7 +2385,7 @@ def build_attention_dense(
         # with LSE on its LSE is -inf. That covers a window row with no key too, the
         # case the EMPTY_ROWS test handles when bias is off. Without LSE the zeros
         # come from rcp_l here; with LSE they come from row_has_key, which gains
-        # bias_row_live below and zeroes O in _emit_o_store.
+        # bias_row_live below and zeroes O in emit_o_store.
         bias_row_live = b.fcmp("ogt", m_i, b.const_f32(_BIAS_LIVE_ROW_MIN))
         # A NaN bias on a visible key makes P and so l NaN, but the max ignores a NaN
         # score (maxnum), so a row of NaN keys alone keeps the sentinel as its max and
@@ -2343,11 +2440,16 @@ def build_attention_dense(
                 qtok,
             )
             row_exists = b.cmp_lt(qtok, seqlen_q_p)
+        m_lse = res[0]
+        if ALIBI and (not causal or RIGHT):
+            m_lse = b.fadd(
+                m_lse, alibi_lse_shift(b, alibi_slope, alibi_anchor, alibi_query)
+            )
         _dense_lse_output(
             b,
             lse,
             lse_index,
-            res[0],
+            m_lse,
             l_i,
             row_exists,
             row_has_key,
@@ -2582,6 +2684,17 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
         sinks = b.param(
             "sink_ptr", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
         )
+    ALIBI = spec.use_alibi
+    ALIBI_MODE = spec.resolved_alibi_mode
+    ALIBI_INVARIANT = ALIBI and ALIBI_MODE == "pre_qk_invariant"
+    if ALIBI:
+        alibi_slopes = b.param(
+            "alibi_slopes_ptr",
+            PtrType(F32, "global"),
+            noalias=True,
+            readonly=True,
+            align=4,
+        )
     if spec.emit_lse:
         lse = b.param(
             "lse_ptr",
@@ -2597,6 +2710,11 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     assert not STRIDED or RT, "the strided persistent body is the runtime-shape body"
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
     _exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2
+
+    alibi_heads = hq_p if RT else Hq
+    alibi_anchor_kw = dict(
+        causal=causal, anchor_off=RIGHT, seqlen_kv=seqlen_kv_p if RT else Skv
+    )
 
     # ----- CTA-invariant scalar setup (paid ONCE per persistent CTA) -----
     tid = b.thread_id_x()
@@ -2785,6 +2903,30 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             hkv = work_shape.div(hq, "gqa") if RT else b.div(hq, b.const_i32(gqa))
 
         q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
+        if ALIBI:
+            (
+                _slope,
+                alibi_slope_raw,
+                _,
+                alibi_anchor,
+                alibi_lane_key,
+                alibi_anchor0,
+                alibi_seed,
+            ) = alibi_dense_prologue(
+                b,
+                hq,
+                num_heads=alibi_heads,
+                slopes=alibi_slopes,
+                qk_scale=qk_scale,
+                q_tok0=q_tok0,
+                lane_h=lane_h,
+                lane_col=lambda: mfma_32x32_c_col(b, lane, 0),
+                invariant=ALIBI_INVARIANT,
+                **alibi_anchor_kw,
+            )
+            # ALiBi modes: raw units where the body folds the scale, else log2.
+            if ALIBI_MODE != "pre_qk":
+                alibi_slope_t = alibi_slope_raw if FOLD_SCALE else _slope
         if STRIDED:
             # This work item's slabs: Q from its slab with its own token stride, K and V
             # buffer resources over their slabs (O's slab is rebuilt in the epilogue from
@@ -3182,10 +3324,35 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             async_load_k(K_lds_addr, buf_val, tk0)
             async_load_v(V_lds_addr, buf_val, tk0)
 
-        def do_qk(kbuf):
+        def do_qk(kbuf, tile_idx):
             s_reg = []
+            if ALIBI and not ALIBI_INVARIANT:
+                bias = alibi_tile_bias(
+                    b,
+                    alibi_slope_raw if ALIBI_MODE == "pre_qk" else alibi_slope_t,
+                    b.mul(tile_idx, b.const_i32(BN)),
+                    alibi_lane_key,
+                    alibi_anchor,
+                    N_SUB,
+                )
+            if ALIBI_INVARIANT:
+                # A scaled body folds the offset into the scale FMA (no max/exp2
+                # change); a folded-scale body adds it to the max and exp2 offset.
+                offs = alibi_invariant_tile_offsets(
+                    b,
+                    alibi_slope_t,
+                    b.mul(tile_idx, b.const_i32(BN)),
+                    alibi_anchor0,
+                    N_SUB,
+                )
             for nsub in range(N_SUB):
-                acc = b.zero_vec_f32(16)
+                # ALiBi seeds the accumulator, so the MFMA adds the bias for free.
+                if ALIBI and ALIBI_MODE == "pre_qk":
+                    acc = b.vec_pack(bias[nsub], F32)
+                elif ALIBI_INVARIANT:
+                    acc = alibi_seed
+                else:
+                    acc = b.zero_vec_f32(16)
                 if WIDE_DMA:
                     kline = b.mod(lane_m, b.const_i32(8))
                     kelem_base = b.add(
@@ -3222,13 +3389,34 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                             K_lds, kbuf, krow, col, dtype=dtype, n=8
                         )
                     acc = mfma_32x32x16_for_dtype(b, dtype, k_pack, q_packs[ks], acc)
-                if FOLD_SCALE:
+                # The post_qk term or the pre_qk_invariant offset in the units of
+                # the score (raw or log2).
+                if ALIBI and ALIBI_MODE == "post_qk":
+                    term = bias[nsub]
+                elif ALIBI_INVARIANT and not FOLD_SCALE:
+                    term = [offs[nsub]] * 16
+                else:
+                    term = None
+                if FOLD_SCALE and term is not None:
+                    s_reg.append(
+                        [b.fadd(b.vec_extract(acc, i), term[i]) for i in range(16)]
+                    )
+                elif FOLD_SCALE:
                     s_reg.append([b.vec_extract(acc, i) for i in range(16)])
+                elif term is not None:
+                    s_reg.append(
+                        [
+                            b.fma(b.vec_extract(acc, i), qk_scale, term[i])
+                            for i in range(16)
+                        ]
+                    )
                 else:
                     s_reg.append(
                         [b.fmul(b.vec_extract(acc, i), qk_scale) for i in range(16)]
                     )
-            return s_reg
+            if ALIBI_INVARIANT and FOLD_SCALE:
+                return s_reg, offs
+            return s_reg, None
 
         def do_mask(s_reg, tile_idx, lower=False, upper=True):
             if not causal and not lower:
@@ -3275,11 +3463,19 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             lo, hi = b.permlane32_swap(b.bitcast(x, I32), b.bitcast(x, I32))
             return op(b.bitcast(lo, F32), b.bitcast(hi, F32))
 
-        def softmax_max(s_reg, m_i):
+        def softmax_max(s_reg, offs, m_i):
             local_max = neg_inf
             for nsub in range(N_SUB):
+                if offs is None:
+                    for i in range(16):
+                        local_max = b.fmax(local_max, s_reg[nsub][i])
+                    continue
+                # pre_qk_invariant: the sub-block's offset completes the term of its
+                # max.
+                sub_max = neg_inf
                 for i in range(16):
-                    local_max = b.fmax(local_max, s_reg[nsub][i])
+                    sub_max = b.fmax(sub_max, s_reg[nsub][i])
+                local_max = b.fmax(local_max, b.fadd(sub_max, offs[nsub]))
             tile_max = half_reduce(local_max, b.fmax)
             if FOLD_SCALE:
                 # Max of the unscaled scores; scale > 0, so scaling it gives the
@@ -3310,6 +3506,15 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 return b.fma(s_val, qk_scale, neg_m)
             return b.fsub(s_val, m_new)
 
+        def exp_offsets(offs, m_new, neg_m):
+            """Per sub-block (m_new, neg_m) for exp_arg; pre_qk_invariant moves them
+            by the sub-block's offset."""
+            if offs is None:
+                return [(m_new, neg_m)] * N_SUB
+            if FOLD_SCALE:
+                return [(m_new, b.fma(t, qk_scale, neg_m)) for t in offs]
+            return [(b.fsub(m_new, t), None) for t in offs]
+
         def row_sum(p):
             if not FOLD_SCALE:
                 l_local = b.const_f32(0.0)
@@ -3330,11 +3535,12 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 ]
             return b.fadd(b.vec_extract(pairs[0], 0), b.vec_extract(pairs[0], 1))
 
-        def softmax_stats(s_reg, m_i, l_i=None):
-            m_new, alpha, _skip = softmax_max(s_reg, m_i)
+        def softmax_stats(s_reg, offs, m_i, l_i=None):
+            m_new, alpha, _skip = softmax_max(s_reg, offs, m_i)
             neg_m = b.fneg(m_new) if FOLD_SCALE else None
+            eo = exp_offsets(offs, m_new, neg_m)
             p = [
-                [_exp2(exp_arg(s_reg[nsub][i], m_new, neg_m)) for i in range(16)]
+                [_exp2(exp_arg(s_reg[nsub][i], *eo[nsub])) for i in range(16)]
                 for nsub in range(N_SUB)
             ]
             l_tile = half_reduce(row_sum(p), b.fadd)
@@ -3423,8 +3629,9 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 for dt in range(D_TILES)
             ]
 
-        def pv_fused_exp(o_acc_in, p_packs, vbuf, s_reg, m_new):
+        def pv_fused_exp(o_acc_in, p_packs, vbuf, s_reg, offs, m_new):
             neg_m = b.fneg(m_new) if FOLD_SCALE else None
+            eo = exp_offsets(offs, m_new, neg_m)
             slots = [(nsub, i) for nsub in range(N_SUB) for i in range(16)]
             p_vals = [[None] * 16 for _ in range(N_SUB)]
             it = iter(slots)
@@ -3439,7 +3646,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     if slot is None:
                         break
                     nsub, i = slot
-                    p_vals[nsub][i] = _exp2(exp_arg(s_reg[nsub][i], m_new, neg_m))
+                    p_vals[nsub][i] = _exp2(exp_arg(s_reg[nsub][i], *eo[nsub]))
                     n_emit += 1
                 if SCHED_GROUP:
                     b.sched_group_barrier(DS_READ, SCHED_GROUP_DS_READ, 0)
@@ -3448,7 +3655,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     b.sched_group_barrier(TRANS, max(1, n_emit), 0)
             for slot in it:
                 nsub, i = slot
-                p_vals[nsub][i] = _exp2(exp_arg(s_reg[nsub][i], m_new, neg_m))
+                p_vals[nsub][i] = _exp2(exp_arg(s_reg[nsub][i], *eo[nsub]))
             l_tile = half_reduce(row_sum(p_vals), b.fadd)
             return out, p_vals, l_tile
 
@@ -3474,7 +3681,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             # of a full vmcnt(0) serialize. Bit-identical, raises MfmaUtil.
             b.s_waitcnt(vmcnt=LOOP_VMCNT)
             b.s_barrier_bare()
-            s = do_qk(kbuf)
+            s, offs = do_qk(kbuf, j)
             if EARLY_K:
                 next_key0 = b.mul(b.add(j, b.const_i32(1)), b.const_i32(BN))
                 # This wave's K reads for the tile are done, and every wave read
@@ -3486,14 +3693,16 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 do_mask(s, j, lower=mask_lower, upper=mask_upper)
             if mask_kbound:
                 do_kbound_mask(s, j)
-            m_new, alpha, skip = softmax_max(s, m_i)
+            m_new, alpha, skip = softmax_max(s, offs, m_i)
             if PV_FENCE:
                 b.sched_barrier(PV_FENCE_MASK)
             # PV-only s_setprio: the PV MFMA cluster wins issue slots; paired with
             # PF this converts to ~+3.5% (Sq=8192 causal, ~852 -> ~877 TFLOPS).
             if PV_PRIORITY:
                 b.s_setprio(PV_PRIORITY)
-            o_acc, p_vals, l_tile = pv_fused_exp(o_acc, p_prev, vbuf_prev, s, m_new)
+            o_acc, p_vals, l_tile = pv_fused_exp(
+                o_acc, p_prev, vbuf_prev, s, offs, m_new
+            )
             if PV_PRIORITY:
                 b.s_setprio(0)
             if LAZY_RESCALE:
@@ -3569,7 +3778,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
         load_tile(start_buf1, b.add(start_tile, b.const_i32(1)))
         b.s_waitcnt(vmcnt=0)
         b.s_barrier_bare()
-        s0 = do_qk(start_buf)
+        s0, offs0 = do_qk(start_buf, start_tile)
         if SW > 0:
             do_mask(s0, start_tile, lower=True, upper=causal)
         else:
@@ -3583,9 +3792,9 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             sink_f = b.fmul(b.cast_to_f32(sink_h), rcp_ln2)
             m_init = sink_f
             l_init = one_f
-            m0, _alpha0, p0, l0 = softmax_stats(s0, m_init, l_init)
+            m0, _alpha0, p0, l0 = softmax_stats(s0, offs0, m_init, l_init)
         else:
-            m0, _alpha0, p0, l0 = softmax_stats(s0, neg_inf)
+            m0, _alpha0, p0, l0 = softmax_stats(s0, offs0, neg_inf)
 
         o0 = [b.zero_vec_f32(16) for _ in range(D_TILES)]
         pk0 = relayout_p(p0)
@@ -3757,11 +3966,20 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 qtok,
             )
             row_exists = b.cmp_lt(qtok, _sq())
+            m_lse = res[0]
+            if ALIBI and (not causal or RIGHT):
+                # Recomputed from the epilogue decode: nothing ALiBi crosses the loop
+                # but the raw slope and the anchor.
+                _slope_e = alibi_slope_log2(
+                    b, hq_e, num_heads=alibi_heads, slopes=alibi_slopes
+                )
+                _anchor_e = alibi_dense_anchor(b, qtok, **alibi_anchor_kw)
+                m_lse = b.fadd(m_lse, alibi_lse_shift(b, _slope_e, _anchor_e, qtok))
             _dense_lse_output(
                 b,
                 lse,
                 lse_index,
-                res[0],
+                m_lse,
                 l_i,
                 row_exists,
                 row_has_key,
@@ -3867,7 +4085,8 @@ def attention_dense_runtime_args(spec: AttentionDenseSpec) -> dict[str, int]:
 
 def attention_dense_signature(spec: AttentionDenseSpec):
     """ABI signature for :class:`KernelLauncher`. q/k/v/o pointers + f32 scale,
-    plus optional sink_ptr when ``spec.use_sinks``, the two ``cu_seqlens``
+    plus optional sink_ptr when ``spec.use_sinks``, an f32 ``alibi_slopes_ptr``
+    (null for the built-in slopes) when ``spec.use_alibi``, the two ``cu_seqlens``
     i32 pointers when ``spec.varlen``, and the additive-bias pointer and its three
     strides when ``spec.use_additive_bias`` (see :func:`build_attention_dense`).
     Every body ends with the 12 i32 stride scalars of
@@ -3892,6 +4111,8 @@ def attention_dense_signature(spec: AttentionDenseSpec):
         sig = sig.scalar(field, "i32")
     if spec.use_sinks:
         sig = sig.ptr("sink_ptr", spec.dtype)
+    if spec.use_alibi:
+        sig = sig.ptr("alibi_slopes_ptr", "f32")
     if spec.varlen:
         sig = sig.ptr("cu_seqlens_q", "i32").ptr("cu_seqlens_kv", "i32")
     if spec.paged:
@@ -4005,6 +4226,7 @@ def run_attention_dense_torch(
     lse=None,
     workspace_allocator=None,
     additive_bias=None,
+    alibi_slopes=None,
 ):
     """High-level framework entry: compile (cached) + launch the dense prefill
     kernel on torch tensors. ``q``/``k``/``v``/``out`` are ``[B, S, H, D]`` views
@@ -4041,8 +4263,9 @@ def run_attention_dense_torch(
     views. Each of q/k/v/out needs ``shape``, ``stride()`` and ``data_ptr()``, or is
     a raw address, and some launches read more:
 
-    * ``q`` needs ``device`` for an additive-bias launch and ``dtype`` with
-      ``spec.use_sinks`` (a raw address there raises ``ValueError``), and
+    * ``q`` needs ``device`` for an additive-bias launch or caller
+      ``alibi_slopes`` and ``dtype`` with ``spec.use_sinks`` (a raw address there
+      raises ``ValueError``), and
       ``device`` for ``kv_segments > 1``;
     * a varlen launch whose offsets are checked (below) reads ``q.device`` and the
       token counts ``q.shape[0]`` and ``k.shape[0]``; with ``emit_lse`` it also
@@ -4118,7 +4341,11 @@ def run_attention_dense_torch(
     the mask removes is ignored. A varlen bias launch always checks its offsets, as
     above. With LSE on, the LSE buffer may not overlap the bias. ``ValueError`` for
     a missing, unexpected or malformed bias, ``NotImplementedError`` when its
-    largest element index reaches 2**31 (the kernel indexes it in i32)."""
+    largest element index reaches 2**31 (the kernel indexes it in i32).
+
+    ALiBi (``spec.use_alibi``): ``alibi_slopes`` is the optional fp32 per-query-head
+    slope ``[num_query_heads]``; ``None`` selects hipDNN's built-in slopes. The spec
+    refuses ALiBi together with an additive bias."""
     ok, why = supports_attention_dense(spec, arch=arch)
     if not ok:
         raise NotImplementedError(f"attention_dense unsupported for spec: {why}")
@@ -4140,13 +4367,18 @@ def run_attention_dense_torch(
     if not spec.varlen and (cu_seqlens_q is not None or cu_seqlens_kv is not None):
         raise ValueError("cu_seqlens_* provided but spec.varlen is False")
     validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
-    # The bias is checked against q's device and the sinks against q's dtype. A raw
-    # address (the SDPA replay's form) has neither, so such a launch refuses it
-    # before a check reads it: the bias here, ahead of the sinks checks.
+    # The bias and caller ALiBi slopes are checked against q's device and the sinks
+    # against q's dtype. A raw address (the SDPA replay's form) has neither, so such
+    # a launch refuses them before a check reads it, ahead of the sinks checks.
     if spec.use_additive_bias and not hasattr(q, "device"):
         raise ValueError(
             "spec.use_additive_bias=True requires q with a device to check "
             f"additive_bias against, got {type(q).__name__}"
+        )
+    if alibi_slopes is not None and not hasattr(q, "device"):
+        raise ValueError(
+            "alibi_slopes requires q with a device to check them against, "
+            f"got {type(q).__name__}"
         )
     if not spec.use_sinks and sinks is not None:
         raise ValueError("sinks provided but spec.use_sinks is False")
@@ -4168,6 +4400,9 @@ def run_attention_dense_torch(
             raise ValueError("sinks must be contiguous")
         if not sinks.is_cuda:
             raise ValueError("sinks must be a CUDA tensor")
+    validate_alibi_slopes(
+        spec, alibi_slopes, device=q.device if alibi_slopes is not None else None
+    )
     bias_strides = validate_dense_additive_bias(
         spec,
         additive_bias,
@@ -4248,6 +4483,8 @@ def run_attention_dense_torch(
         vals.update(paged_launch_args(block_tables, kv_lens))
     if spec.use_sinks:
         vals["sink_ptr"] = sinks
+    if spec.use_alibi:
+        vals["alibi_slopes_ptr"] = alibi_slopes if alibi_slopes is not None else 0
     if spec.emit_lse:
         vals["lse_ptr"] = lse
     if spec.kv_segments > 1:

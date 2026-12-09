@@ -65,7 +65,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->num_query_heads = 32;
         s->num_kv_heads = 32;
         s->dtype = "fp16";
-        s->use_sinks = true;
+        s->use_sinks = false;
         s->sliding_window = 512;
         s->has_softcap = true;
         s->use_alibi = true;

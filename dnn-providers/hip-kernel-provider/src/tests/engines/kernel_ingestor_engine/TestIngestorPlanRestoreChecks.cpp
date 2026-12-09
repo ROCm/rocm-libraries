@@ -665,14 +665,25 @@ AttentionDenseStrides fixtureStrides()
     return attention_dense::packedI32LaunchStrides(problem).value();
 }
 
+/// The kernel argument an ALiBi kernel takes before any lse_ptr (null at launch).
+KernelArgument alibiSlopesArgument()
+{
+    return KernelArgument{"global_buffer", 8, 56, "alibi_slopes_ptr"};
+}
+
 /// A gfx950 payload under the strided contract that passes every check before the module
 /// load when @p recordsStrides: its code object records v2's ten arguments, then the strides
 /// unless told otherwise. Saved as prepare() saves a plan for a grid kernel, whose body reads
-/// the strides, unless @p readsStrides says otherwise (a gqa_pair or bias body).
+/// the strides, unless @p readsStrides says otherwise (a gqa_pair or bias body). With
+/// @p alibi the plan is saved under the ALiBi contract, whose code object takes
+/// alibi_slopes_ptr before the strides, unless @p recordsAlibi says otherwise.
 IngestorPlanPayload gfx950AttentionDenseStridedPayload(bool recordsStrides,
-                                                       bool readsStrides = true)
+                                                       bool readsStrides = true,
+                                                       bool alibi = false,
+                                                       bool recordsAlibi = true)
 {
     AttentionDenseBinding binding{1, 2, 3, 4, 1, 0, 0.125F};
+    binding.alibi = alibi;
     binding.strides = fixtureStrides();
     binding.blockN = 64;
     binding.readsStrides = readsStrides;
@@ -685,13 +696,15 @@ IngestorPlanPayload gfx950AttentionDenseStridedPayload(bool recordsStrides,
     problem.headSize = 128;
     problem.dataType = data_objects::DataType::BFLOAT16;
 
-    auto payload = gfx950AttentionDensePayload(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
-                                               /*withHeads=*/true);
-    payload.launchValues = launchValuesUnder(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
-                                             gfx950AttentionDenseArch(),
-                                             binding,
-                                             problem,
-                                             int64_t{256});
+    const std::string_view symbol = alibi ? GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1
+                                          : GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED;
+    auto payload = gfx950AttentionDensePayload(symbol, /*withHeads=*/true);
+    payload.launchValues
+        = launchValuesUnder(symbol, gfx950AttentionDenseArch(), binding, problem, int64_t{256});
+    if(alibi && recordsAlibi)
+    {
+        payload.recordedSignature.push_back(alibiSlopesArgument());
+    }
     if(recordsStrides)
     {
         appendRecordedStrides(payload.recordedSignature);
@@ -700,12 +713,14 @@ IngestorPlanPayload gfx950AttentionDenseStridedPayload(bool recordsStrides,
 }
 
 /// The same for gfx942, saved with stats uid @p stats; lse_ptr precedes the strides when
-/// @p writesLse.
+/// @p writesLse, and alibi_slopes_ptr precedes lse_ptr under @p alibi.
 IngestorPlanPayload gfx942AttentionDenseStridedPayload(bool recordsStrides,
                                                        int64_t stats = ATTENTION_DENSE_NO_STATS,
-                                                       bool writesLse = false)
+                                                       bool writesLse = false,
+                                                       bool alibi = false)
 {
     AttentionDenseBinding binding{1, 2, 3, 4, 1, 128, 0.125F};
+    binding.alibi = alibi;
     binding.stats = stats;
     binding.strides = fixtureStrides();
     binding.blockN = 64;
@@ -719,13 +734,17 @@ IngestorPlanPayload gfx942AttentionDenseStridedPayload(bool recordsStrides,
     problem.headSize = 128;
     problem.dataType = data_objects::DataType::HALF;
 
+    const std::string_view symbol = alibi ? GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1
+                                          : GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED;
     auto payload = gfx942AttentionDensePayload(/*withHeads=*/true, stats, writesLse);
-    payload.dispatchSymbol = std::string(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED);
-    payload.launchValues = launchValuesUnder(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
-                                             gfx942AttentionDenseArch(),
-                                             binding,
-                                             problem,
-                                             int64_t{256});
+    payload.dispatchSymbol = std::string(symbol);
+    payload.launchValues
+        = launchValuesUnder(symbol, gfx942AttentionDenseArch(), binding, problem, int64_t{256});
+    if(alibi)
+    {
+        auto& recorded = payload.recordedSignature;
+        recorded.insert(writesLse ? recorded.end() - 1 : recorded.end(), alibiSlopesArgument());
+    }
     if(recordsStrides)
     {
         appendRecordedStrides(payload.recordedSignature);
@@ -735,19 +754,53 @@ IngestorPlanPayload gfx942AttentionDenseStridedPayload(bool recordsStrides,
 
 // The matching signature passes: the plan reaches the launch-value check, which a block_m
 // the arch does not build then refuses.
+// The ALiBi contracts are strided too, and restore their own code object the same way.
 TEST_F(TestIngestorPlanRestoreChecks, AttentionDenseStridedContractsAcceptTheirOwnSignature)
 {
-    auto gfx950 = gfx950AttentionDenseStridedPayload(/*recordsStrides=*/true);
-    gfx950.launchValues["block_m"] = int64_t{64};
-    expectRefusal(gfx950, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'block_m'");
-
-    for(const auto& [stats, writesLse] :
-        {std::pair{ATTENTION_DENSE_NO_STATS, false}, std::pair{int64_t{7}, true}})
+    for(const bool alibi : {false, true})
     {
-        SCOPED_TRACE(stats);
-        auto gfx942 = gfx942AttentionDenseStridedPayload(/*recordsStrides=*/true, stats, writesLse);
-        gfx942.launchValues["block_m"] = int64_t{48};
-        expectRefusal(gfx942, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'block_m'");
+        SCOPED_TRACE(alibi ? "alibi" : "plain");
+        auto gfx950 = gfx950AttentionDenseStridedPayload(/*recordsStrides=*/true, true, alibi);
+        gfx950.launchValues["block_m"] = int64_t{64};
+        expectRefusal(gfx950, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'block_m'");
+
+        for(const auto& [stats, writesLse] :
+            {std::pair{ATTENTION_DENSE_NO_STATS, false}, std::pair{int64_t{7}, true}})
+        {
+            SCOPED_TRACE(stats);
+            auto gfx942 = gfx942AttentionDenseStridedPayload(
+                /*recordsStrides=*/true, stats, writesLse, alibi);
+            gfx942.launchValues["block_m"] = int64_t{48};
+            expectRefusal(gfx942, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'block_m'");
+        }
+    }
+}
+
+// An ALiBi plan restores only a code object that takes the slopes pointer, and a plain strided
+// plan only one that does not: either way the launch would pass an argument list the kernel was
+// not built for. On gfx942 the slopes pointer also has to precede lse_ptr.
+TEST_F(TestIngestorPlanRestoreChecks, AttentionDenseAlibiContractsRefuseTheOtherSignature)
+{
+    auto plainKernelUnderAlibi = gfx950AttentionDenseStridedPayload(
+        /*recordsStrides=*/true, true, /*alibi=*/true, /*recordsAlibi=*/false);
+    auto alibiKernelUnderPlain = gfx950AttentionDenseStridedPayload(/*recordsStrides=*/true);
+    alibiKernelUnderPlain.recordedSignature.insert(
+        alibiKernelUnderPlain.recordedSignature.begin() + 10, alibiSlopesArgument());
+    auto gfx942Swapped = gfx942AttentionDenseStridedPayload(
+        /*recordsStrides=*/true, int64_t{7}, /*writesLse=*/true, /*alibi=*/true);
+    std::swap(gfx942Swapped.recordedSignature.at(10).name,
+              gfx942Swapped.recordedSignature.at(11).name);
+    auto gfx942AlibiWithoutStrides = gfx942AttentionDenseStridedPayload(
+        /*recordsStrides=*/false, ATTENTION_DENSE_NO_STATS, false, /*alibi=*/true);
+    for(const auto* payload : {&plainKernelUnderAlibi,
+                               &alibiKernelUnderPlain,
+                               &gfx942Swapped,
+                               &gfx942AlibiWithoutStrides})
+    {
+        SCOPED_TRACE(payload->dispatchSymbol);
+        expectRefusal(*payload,
+                      HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                      "the saved kernel's arguments do not match what this provider launches");
     }
 }
 

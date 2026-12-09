@@ -47,6 +47,7 @@
 #endif
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "IngestorMetadataKey.hpp"
 #include "ScopedPluginLogCapture.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/RankingTraceSupport.hpp"
@@ -308,42 +309,6 @@ void forEachServedKernel(const ServedEngine& engine, Visit&& visit)
             visit(kernel);
         }
     }
-}
-
-// A kernel metadata field and the value a case expects it to carry.
-using MetadataKey = std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::MetadataValue>>;
-
-inline std::string describeKey(const MetadataKey& key)
-{
-    std::string text;
-    for(const auto& [field, value] : key)
-    {
-        text += (text.empty() ? "" : " ") + field + "=";
-        std::visit(
-            [&text](const auto& alternative) {
-                using Alternative = std::decay_t<decltype(alternative)>;
-                if constexpr(std::is_same_v<Alternative, std::string>)
-                {
-                    text += alternative;
-                }
-                else if constexpr(std::is_arithmetic_v<Alternative>)
-                {
-                    text += std::to_string(alternative);
-                }
-            },
-            value);
-    }
-    return text;
-}
-
-// Whether kernel carries every field of key at the key's value.
-inline bool carriesKey(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel,
-                       const MetadataKey& key)
-{
-    return std::all_of(key.begin(), key.end(), [&kernel](const auto& field) {
-        const auto value = kernel.metadata.find(field.first);
-        return value != kernel.metadata.end() && value->second == field.second;
-    });
 }
 
 // The id of the one kernel engine serves that carries key, as the selection line spells it.
@@ -640,6 +605,9 @@ struct IngestorSdpaGraphSpec
     // The layouts of K and V. Q and O are BSHD.
     SdpaLayout kLayout = SdpaLayout::BSHD;
     SdpaLayout vLayout = SdpaLayout::BSHD;
+    // Sets alibi_mask: hipDNN's ALiBi, which hipDNN defines with a top-left causal mask only
+    // (SdpaSemanticsRegister SEM-021).
+    bool alibi = false;
     // K and V are one tensor (one descriptor, one buffer), so the graph has three unique
     // inputs instead of four. vLayout is ignored.
     bool sharedKv = false;
@@ -792,6 +760,10 @@ inline SdpaGraph buildSdpaGraph(const std::string& name, const IngestorSdpaGraph
     if(shape.withStats)
     {
         attributes.set_generate_stats(true);
+    }
+    if(shape.alibi)
+    {
+        attributes.set_alibi_mask(true);
     }
     if(shape.bias != IngestorSdpaBias::NONE)
     {

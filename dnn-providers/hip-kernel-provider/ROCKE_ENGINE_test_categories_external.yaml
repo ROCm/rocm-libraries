@@ -278,6 +278,7 @@ test_categories:
       - "rocke_library_gdn_pytest"
       - "rocke_library_attention_gpu_pytest"
       - "rocke_library_attention_bias_gpu_pytest"
+      - "rocke_library_attention_alibi_gpu_pytest"
       - "rocke_library_attention_strided_gpu_pytest"
       - "rocke_library_mla_pytest"
       - "rocke_library_sdpa_pytest"
@@ -320,6 +321,21 @@ test_categories:
       - "comprehensive"
       - "full"
       - "host"
+      - "python"
+      - "ckc"
+      - "hip-kernel-provider"
+
+  gpu-standard:
+    description: "rocKE GPU numeric checks that start at the standard tier, not quick"
+    test_patterns:
+      # GPU numerics of one feature, not a published operation's pinned reference
+      # lane, so not quick (TESTING.md 5.0.3).
+      - "rocke_library_attention_alibi_gpu_pytest"
+    labels:
+      - "standard"
+      - "comprehensive"
+      - "full"
+      - "gpu"
       - "python"
       - "ckc"
       - "hip-kernel-provider"

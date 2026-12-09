@@ -18,9 +18,8 @@ decision is a PURE function of the problem
 on the C++ side. Backend coverage is gated by
 :func:`attention_unified.supports_native_unified_attention` (head_size /
 block_size / dtype / feature gate -- also pure); for a problem with a
-tiled-only feature (additive bias, the LSE output),
-:func:`_unified_path_coverage` runs that scalar gate with the feature stripped
-and then lets the path's own tiled gate judge the feature.
+tiled-only feature, :func:`_unified_path_coverage` runs that scalar gate with
+the feature stripped and then lets the path's own tiled gate judge the feature.
 
 The structural identity used for selection parity is therefore::
 
@@ -199,6 +198,11 @@ class AttentionRequest(OperatorRequest):
     layout: str = "auto"  # "auto" | "dense" | "ragged" | "paged"
     use_softcap: bool = False
     use_alibi: bool = False
+    # With ``use_alibi``: the caller binds the slopes as ``tensors["alibi_slopes"]``
+    # (feature ``alibi_external_slopes``) instead of using hipDNN's per-head slopes
+    # from ``nhead_q`` (feature ``alibi``). Admission only: CDNA kernels take either
+    # at run time, while gfx1151 implements caller slopes alone.
+    use_alibi_external_slopes: bool = False
     use_qq_bias: bool = False
     # Dense additive attention bias ``[B|1, H|1, Sq|1, Sk]`` (unit-stride keys)
     # added to the scaled scores; ``attn_bias_dtype`` is "f32" or "q" (the Q
@@ -358,7 +362,9 @@ class AttentionRequest(OperatorRequest):
         if bool(self.use_softcap):
             active.add("softcap")
         if bool(self.use_alibi):
-            active.add("alibi")
+            active.add(
+                "alibi_external_slopes" if self.use_alibi_external_slopes else "alibi"
+            )
         if bool(self.use_qq_bias):
             active.add("qq_bias")
         if bool(self.use_attn_bias):
@@ -462,12 +468,20 @@ def _request_errors(
             f"{type(req.runtime_head_dims).__name__}"
         )
     # Checked before any candidate coerces them: bool("false") is True, so a
-    # string flag would select an fp8 kernel, and bool(None) is False, so a
+    # string flag would select an fp8 or ALiBi kernel, and bool(None) is False, so a
     # missing encoding would pass as OCP instead of being refused.
-    for field in (*QUERY_SIDE_OPTIONS, "use_fp8", "fp8_fnuz"):
+    for field in (
+        *QUERY_SIDE_OPTIONS,
+        "use_fp8",
+        "fp8_fnuz",
+        "use_alibi",
+        "use_alibi_external_slopes",
+    ):
         value = getattr(req, field)
         if type(value) is not bool:
             errors.append(f"{field} must be a bool, got {type(value).__name__}")
+    if req.use_alibi_external_slopes and not req.use_alibi:
+        errors.append("use_alibi_external_slopes requires use_alibi")
     for field in ("batch", "nhead_q", "nhead_k", "seqlen_q", "seqlen_k", "hdim_q"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
@@ -811,7 +825,14 @@ def normalize_band(
         return AttentionBand(
             None, 0 if sq == 1 and not uniform_lengths else None, Alignment.BOTTOM_RIGHT
         )
-    if sq == sk and (uniform_lengths or not _has_no_mask_kernel(req.arch)):
+    # The arch fold would turn top-left ALiBi with LSE or sinks into the bottom-right
+    # case its gate refuses as undefined; unfolded, the arch gate names the missing
+    # kernel.
+    alibi_on_diagonal = bool(req.use_alibi) and (
+        bool(req.emit_lse) or bool(req.use_sinks)
+    )
+    folds = not _has_no_mask_kernel(req.arch) and not alibi_on_diagonal
+    if sq == sk and (uniform_lengths or folds):
         align = Alignment.BOTTOM_RIGHT
     return AttentionBand(left_bound, right_bound, align)
 
@@ -859,6 +880,7 @@ def _problem_with_num_cus(
         causal_top_left=band.top_left,
         right_bound=band.kernel_right_bound,
         emit_lse=bool(req.emit_lse),
+        use_alibi=bool(req.use_alibi),
     )
 
 
@@ -868,22 +890,24 @@ def _unified_path_coverage(
     """Whether the unified ``path`` ("2d" / "3d") can run ``problem``.
 
     The scalar gate knows nothing about the tiled-only features (additive
-    bias, the LSE output), so it judges the problem with both stripped: its
-    other checks (e.g. a q_dtype override) apply whether or not either feature
-    is requested. When the stripped problem passes and either feature is on,
-    the path's tiled gate (``_explicit_path_supported``, shared with the
-    strided-decode candidate) judges the real problem; it limits each feature
-    to the arches and paths that implement it. The unified kernels take an
-    fp32 bias only, which only the request can tell.
+    bias, the LSE output, ALiBi), so it judges the problem with them stripped:
+    its other checks (e.g. a q_dtype override) apply whether or not any of them
+    is requested. When the stripped problem passes and one is on, the path's
+    tiled gate (``_explicit_path_supported``, shared with the strided-decode
+    candidate) judges the real problem; it limits each feature to the arches and
+    paths that implement it. The unified kernels take an fp32 bias only, which
+    only the request can tell, and never ALiBi together with a bias.
     """
     if problem.use_additive_bias and str(req.attn_bias_dtype).strip().lower() != "f32":
         return False, (
             "unified attention takes an f32 additive bias only, got "
             f"attn_bias_dtype={req.attn_bias_dtype!r}"
         )
-    base = replace(problem, emit_lse=False, use_additive_bias=False)
+    if problem.use_alibi and problem.use_additive_bias:
+        return False, "unified ALiBi does not combine with an additive bias"
+    base = replace(problem, emit_lse=False, use_additive_bias=False, use_alibi=False)
     ok, why = supports_native_unified_attention(base, arch=arch)
-    if ok and (problem.use_additive_bias or problem.emit_lse):
+    if ok and (problem.use_additive_bias or problem.emit_lse or problem.use_alibi):
         return _explicit_path_supported(problem, None, path, arch)
     return ok, why
 
@@ -1098,17 +1122,26 @@ class AttentionTuningSpec:
                 return None
             if not is_dataclass(spec):
                 raise TypeError(f"tuning kernel spec must be a dataclass, got {spec!r}")
+
             # LSE fields at their defaults are left out (emit_lse off, lse_layout
             # token-major), so those keys and the spec_hash taken over them are the
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
             # of the same names) are left out the same way while they are off.
+            # ``alibi_mode`` is keyed by the mode the body emits, so "auto" and
+            # the mode it picks share a key; left out with ALiBi off, while
+            # ALiBi-on keys carry it.
+            def value(name):
+                if name == "alibi_mode":
+                    return spec.resolved_alibi_mode
+                return getattr(spec, name)
+
             return tuple(
-                (f.name, repr(getattr(spec, f.name)))
+                (f.name, repr(value(f.name)))
                 for f in fields(spec)
                 if not (
-                    f.name in ("emit_lse", *QUERY_SIDE_OPTIONS)
-                    and not getattr(spec, f.name)
+                    f.name in ("emit_lse", "alibi_mode", *QUERY_SIDE_OPTIONS)
+                    and not value(f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")
             )

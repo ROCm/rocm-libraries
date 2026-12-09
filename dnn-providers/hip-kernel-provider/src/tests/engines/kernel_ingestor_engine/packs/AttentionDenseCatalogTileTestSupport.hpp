@@ -95,7 +95,7 @@ inline void
 /**
  * @brief Requires every kernel @p engineName loads to record exactly the argument list
  *        @p arch's current contract launches it with: its bias contract, for a kernel that
- *        adds an additive bias.
+ *        adds an additive bias, and its ALiBi contract, for a kernel that adds ALiBi.
  *
  * The expected list is attention_dense::kernelSignature for the contract's ABI at the
  * kernel's own launch grid and LSE form, read from its metadata through the arch's own hooks,
@@ -147,7 +147,26 @@ inline void expectEveryShippedAttentionDenseKernelTakesTheLaunchedArguments(
                 addsBias = *candidateAddsBias;
             }
 
-            const auto& contract = addsBias ? arch.biasContract : arch.currentContract;
+            bool usesAlibi = false;
+            if(arch.servesAlibi())
+            {
+                const auto candidateUsesAlibi = arch.candidateUsesAlibi(definition);
+                ASSERT_TRUE(candidateUsesAlibi.has_value()) << "declares no valid use_alibi";
+                usesAlibi = *candidateUsesAlibi;
+            }
+            ASSERT_FALSE(usesAlibi && addsBias) << "adds both ALiBi and an additive bias";
+
+            const auto& contract = [&]() -> const auto& {
+                if(usesAlibi)
+                {
+                    return arch.alibiContract;
+                }
+                if(addsBias)
+                {
+                    return arch.biasContract;
+                }
+                return arch.currentContract;
+            }();
             const auto expected = attention_dense::kernelSignature(contract.abi, grid, writesLse);
             const auto& recorded = kernel.source.signature;
             const std::string both

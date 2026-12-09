@@ -26,6 +26,7 @@
 
 #include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/instance_attention_unified_internal.h"
 #include "rocke/ir.h"
 
@@ -207,6 +208,24 @@ int rocke_attention_tiled_2d_spec_n_blocks_per_tile(const rocke_attention_tiled_
     return rocke_attention_tiled_2d_spec_tile_size_eff(s) / bs;
 }
 
+const char*
+    rocke_attention_tiled_2d_spec_resolved_alibi_mode(const rocke_attention_tiled_2d_spec_t* s)
+{
+    if(!s->use_alibi)
+        return NULL;
+    if(s->alibi_mode != NULL && strcmp(s->alibi_mode, "auto") != 0)
+        return s->alibi_mode;
+    if(s->use_transposed_mask_limit)
+        return s->head_size == 64 ? "pre_qk_invariant" : "pre_qk";
+    if(s->use_register_pv && !s->use_mfma_32x32x8)
+        return "post_qk";
+    /* The 16x16 path takes post_qk wherever the spec check admits it; KV block 32
+     * keeps the add (post_qk measured slower there on one compiler). */
+    if(s->block_m_per_warp == 16 && s->block_size != 32 && !s->has_softcap && !s->use_qq_bias)
+        return "post_qk";
+    return "post_score";
+}
+
 int rocke_attention_tiled_2d_spec_kq_lds_pad_slab_rows(const rocke_attention_tiled_2d_spec_t* s)
 {
     if(!s->use_kq_lds_pad || s->use_fp8_mfma_qk || s->kq_lds_pad_halves == 0
@@ -285,6 +304,25 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
+    {
+        char msg[ROCKE_ERR_MSG_CAP];
+        const char* why = rocke_attn_alibi_check_mode(s->alibi_mode,
+                                                      s->use_alibi,
+                                                      s->has_softcap,
+                                                      s->use_qq_bias,
+                                                      "QQ",
+                                                      (s->use_mfma_32x32 || s->use_mfma_32x32x8)
+                                                          && !s->use_transposed_qk_32x32,
+                                                      s->use_transposed_mask_limit,
+                                                      msg,
+                                                      sizeof(msg));
+        if(why != NULL)
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
+    }
+
     /* The Python gfx942 spec has no band fields; only a hand-built C spec can
      * carry one, so this message has no Python counterpart. */
     if(s->causal_top_left || s->right_bound != 0)
@@ -294,6 +332,15 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         rocke_attn2d_set_err(
             b, ROCKE_ERR_VALUE, "gfx942 tiled attention does not implement %s masks", label);
         return false;
+    }
+    {
+        const char* why = rocke_attn_alibi_mask_reason(
+            s->use_alibi, s->use_sinks, s->emit_lse, s->causal_top_left);
+        if(why != NULL)
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
     }
 
     /* gfx950-only experimental knobs rejected up front on gfx942, named in
@@ -707,12 +754,11 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
                 b, ROCKE_ERR_VALUE, "transposed softmax VALU opts require no sliding window");
             return false;
         }
-        if(s->has_softcap || s->use_alibi || s->use_qq_bias)
+        if(s->has_softcap || s->use_qq_bias)
         {
             rocke_attn2d_set_err(b,
                                  ROCKE_ERR_VALUE,
-                                 "transposed softmax VALU opts do not support softcap, ALiBi, "
-                                 "or QQ bias");
+                                 "transposed softmax VALU opts do not support softcap or QQ bias");
             return false;
         }
     }
@@ -778,10 +824,9 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
                 b, ROCKE_ERR_VALUE, "use_register_pv v1 requires no sliding window and no softcap");
             return false;
         }
-        if(s->use_alibi || s->use_qq_bias)
+        if(s->use_qq_bias)
         {
-            rocke_attn2d_set_err(
-                b, ROCKE_ERR_VALUE, "use_register_pv v1 does not support ALiBi or QQ bias");
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "use_register_pv v1 does not support QQ bias");
             return false;
         }
     }

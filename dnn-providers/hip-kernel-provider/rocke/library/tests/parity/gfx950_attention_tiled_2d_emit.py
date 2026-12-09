@@ -213,6 +213,7 @@ _CONFIGS = {
         has_softcap=True,
         use_alibi=True,
         use_qq_bias=True,
+        causal_top_left=True,
     ),
     # --- idx18: num_warps=8 (BLOCK_M=128), no tile_size
     18: dict(
@@ -1165,6 +1166,7 @@ _CONFIGS = {
         use_alibi=True,
         use_qq_bias=True,
         use_additive_bias=True,
+        causal_top_left=True,
     ),
     # idx109: the transposed 32x32 combo the selector builds for a biased
     # d64/b32/GQA-8 problem (mask-once and mask-limit off).
@@ -1331,7 +1333,12 @@ _CONFIGS = {
 _CONFIGS[64] = {**_CONFIGS[55], "emit_lse": True}
 _CONFIGS[65] = {**_CONFIGS[32], "emit_lse": True}
 _CONFIGS[66] = {**_CONFIGS[3], "emit_lse": True}
-_CONFIGS[67] = {**_CONFIGS[5], "use_alibi": True, "emit_lse": True}
+_CONFIGS[67] = {
+    **_CONFIGS[5],
+    "use_alibi": True,
+    "emit_lse": True,
+    "causal_top_left": True,
+}
 # --- idx72-74: lse_layout="head_major" at each store site (idx64-66 + head-major).
 # idx71 is cfg71 above (bf16 D192 one warp); these three sit after it.
 _CONFIGS[72] = {**_CONFIGS[64], "lse_layout": "head_major"}
@@ -1346,7 +1353,7 @@ _CONFIGS[117] = {**_CONFIGS[107], "emit_lse": True}
 # reason, a typo included).
 _EXPECTED_REJECTIONS = {
     111: r"use_additive_bias does not support use_transposed_mask_once",
-    112: r"use_register_pv v1 does not support ALiBi, QQ bias, or additive bias",
+    112: r"use_register_pv v1 does not support QQ bias or additive bias",
     113: r"use_additive_bias does not support use_transposed_invariant_hoist",
     114: r"use_additive_bias does not support the non-transposed 32x32 path",
     115: r"use_grouped_kv2_softmax v1 does not support .*additive bias",
@@ -1988,6 +1995,103 @@ _CONFIGS[123] = {
     "use_k_single_buffer": False,
     "use_v_double_buffer": True,
 }
+
+# --- idx124-127: ALiBi at the slope sites idx16/17 miss: per-row hoist (124, GQA with 24 heads so the slope formula's
+#     tail heads appear), and the transposed 32x32 per-iter (125, mask-once),
+#     hoisted (126) and inline (127) per-lane slopes.
+_CONFIGS[124] = dict(
+    head_size=64,
+    block_size=32,
+    num_query_heads=24,
+    num_kv_heads=6,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+)
+_TRANSPOSED_ALIBI = dict(
+    head_size=64,
+    block_size=32,
+    num_query_heads=32,
+    num_kv_heads=32,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+    use_mfma_32x32=True,
+    use_transposed_qk_32x32=True,
+    block_m_per_warp=32,
+    tile_size=64,
+)
+_CONFIGS[125] = {**_TRANSPOSED_ALIBI, "use_transposed_mask_once": True}
+_CONFIGS[126] = {**_TRANSPOSED_ALIBI, "use_transposed_invariant_hoist": True}
+_CONFIGS[127] = dict(_TRANSPOSED_ALIBI)
+
+# --- idx128-139: the ALiBi arms (alibi_mode). 128-130 each arm on the transposed
+#     mask-limit softmax; default arms: 131 D256 and 132 D192 mask-limit
+#     (pre_qk), 133 grouped_kv2 and 134 register-P (post_qk); 135-137 each arm
+#     on the 16x16 path (two atoms, four N-tiles); 138-139 the other arms on
+#     grouped_kv2 (second-tile seed, two offset groups).
+_MLIM_ALIBI = {
+    **_TRANSPOSED_ALIBI,
+    "use_transposed_scalar_state": True,
+    "use_transposed_mask_once": True,
+    "use_transposed_half_local_pv": True,
+    "use_mfma32_skip_legacy_qreg": True,
+    "use_transposed_mask_limit": True,
+}
+_ALIBI_16X16 = dict(
+    head_size=64,
+    block_size=32,
+    num_query_heads=24,
+    num_kv_heads=6,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+    block_m_per_warp=32,
+    tile_size=64,
+)
+_CONFIGS[128] = {**_MLIM_ALIBI, "alibi_mode": "pre_qk"}
+_CONFIGS[129] = {**_MLIM_ALIBI, "alibi_mode": "post_qk"}
+_CONFIGS[130] = {**_MLIM_ALIBI, "alibi_mode": "pre_qk_invariant"}
+_CONFIGS[131] = {**_MLIM_ALIBI, "head_size": 256}
+_CONFIGS[132] = {**_MLIM_ALIBI, "head_size": 192}
+_CONFIGS[133] = {**_TRANSPOSED_ALIBI, "use_grouped_kv2_softmax": True}
+_CONFIGS[134] = dict(
+    head_size=64,
+    block_size=32,
+    num_query_heads=32,
+    num_kv_heads=32,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+    num_seqs=2,
+    waves_per_eu=2,
+    use_register_pv=True,
+    tile_size=64,
+)
+_CONFIGS[135] = {**_ALIBI_16X16, "alibi_mode": "pre_qk"}
+_CONFIGS[136] = {**_ALIBI_16X16, "alibi_mode": "post_qk"}
+_CONFIGS[137] = {**_ALIBI_16X16, "alibi_mode": "pre_qk_invariant"}
+_CONFIGS[138] = {**_CONFIGS[133], "alibi_mode": "pre_qk"}
+_CONFIGS[139] = {**_CONFIGS[133], "alibi_mode": "pre_qk_invariant"}
+# idx140: pre_qk_invariant on the mask-limit softmax with GQA 32/8, sinks and
+# top-left.
+_CONFIGS[140] = {
+    **_MLIM_ALIBI,
+    "num_kv_heads": 8,
+    "use_sinks": True,
+    "causal_top_left": True,
+    "alibi_mode": "pre_qk_invariant",
+}
+# idx141: the default arm of the D128 mask-limit softmax without K single-buffer.
+_CONFIGS[141] = {**_MLIM_ALIBI, "head_size": 128}
 
 
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:

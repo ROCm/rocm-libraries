@@ -157,11 +157,13 @@ foreach(_arch gfx950 gfx942)
         file(GLOB_RECURSE _kdp
              "${HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT}/*${_arch}_attention_dense.kdp.json")
     endif()
-    if(_kdp)
-        list(GET _kdp 0 _kdp)
-        list(APPEND _dense_served_args "--generator-arg=${_arch}=${_kdp}")
-        list(APPEND _dense_served_inputs "${_kdp}")
-    endif()
+    # The engine loads every pack of the arch (the ALiBi satellite's KDP has the home's file
+    # name), and the census requires a row for each kernel it loads.
+    list(SORT _kdp)
+    foreach(_one IN LISTS _kdp)
+        list(APPEND _dense_served_args "--generator-arg=${_arch}=${_one}")
+        list(APPEND _dense_served_inputs "${_one}")
+    endforeach()
 endforeach()
 set(_dense_served_inc "${_gfx942_u3d_generated}/AttentionDenseServedSetTable.inc")
 add_custom_command(

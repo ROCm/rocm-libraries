@@ -14,6 +14,9 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 | `rocKE/gfx942_attention_unified_2d/` | `hipkernel:Gfx942AttentionUnified2D` | `packs/Gfx942AttentionUnified2DNative.cpp` |
 | `rocKE/gfx942_attention_unified_3d/` | `hipkernel:Gfx942AttentionUnified3d` | `packs/Gfx942AttentionUnified3dNative.cpp` |
 | `rocKE/gfx942_attention_dense/` | `hipkernel:Gfx942AttentionDense` | `packs/Gfx942AttentionDenseNative.cpp` (shares `packs/AttentionDenseNative.cpp` with gfx950) |
+| `rocKE/gfx942_attention_dense_alibi/` | `hipkernel:Gfx942AttentionDense` (satellite: the ALiBi kernels, KDP of its own) | `packs/Gfx942AttentionDenseNative.cpp` |
+| `rocKE/gfx950_attention_dense_alibi/` | `hipkernel:Gfx950AttentionDense` (satellite) | `packs/Gfx950AttentionDenseNative.cpp` |
+| `rocKE/gfx950_attention_unified_2d_alibi/` | `hipkernel:Gfx950AttentionUnified2D` (satellite) | `packs/Gfx950AttentionUnified2DNative.cpp` |
 | `rocKE/gfx1151_wmma_attention/` | `hipkernel:Gfx1151WmmaAttention` | `packs/Gfx1151WmmaAttentionNative.cpp` |
 | `rocKE/gfx1151_wmma_attention_decode/` | `hipkernel:Gfx1151WmmaAttentionDecode` | `packs/Gfx1151WmmaAttentionNative.cpp` |
 | `rocKE/gfx950_conv_fwd_aot/` | `hipkernel:Gfx950ConvFwdAot` | `packs/Gfx950ConvFwdNative.cpp` |
@@ -22,7 +25,7 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 | `rocKE/attention_general_bwd/` | `hipkernel:AttentionGeneralBwd` | `packs/AttentionGeneralBwdNative.cpp` |
 
 The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_unified_3d`,
-`gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`,
+`gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`, the three `*_alibi` satellite bundles,
 `gfx950_conv_fwd_aot`, `gfx950_conv_dgrad_aot` and `gfx1250_conv_dgrad_aot` KDPs are stored in
 DVC (see [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare
 gfx950, gfx942 or gfx1250 only; `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`

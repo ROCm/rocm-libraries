@@ -101,6 +101,14 @@ extern "C" {
 /* QK / PV N-tiles (T/QK_MFMA_N or HD/16); <=16. */
 #define ROCKE_GFX950_ATTN2D_MAX_N_TILES 16
 
+/* Resolved ALiBi mode (Python resolved_alibi_mode; ALIBI_MODES). NONE = ALiBi
+ * off. */
+#define ROCKE_GFX950_ATTN2D_ALIBI_NONE 0
+#define ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK 1
+#define ROCKE_GFX950_ATTN2D_ALIBI_POST_QK 2
+#define ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK_INVARIANT 3
+#define ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE 4
+
 /* ============================================================ *
  *  rocke_gfx950_attn2d_build_ctx_t
  *
@@ -387,6 +395,29 @@ typedef struct rocke_gfx950_attn2d_build_ctx
     rocke_value_t* st_row_ok_hoist;
     rocke_value_t* st_causal_lim_hoist;
     rocke_value_t* st_alibi_slope_hoist;
+
+    /* ---- ALiBi modes (Python resolved_alibi_mode and the alibi_* state) ---- *
+     * ALIBI_MODE is the resolved mode (ROCKE_GFX950_ATTN2D_ALIBI_*); POST_SCORE
+     * is the per-score add. The values are loop-invariant, set by the LICM
+     * hoist: slopes in log2 score units, the raw ones divided by qk_scale (raw
+     * MFMA units). Transposed 32x32: one query per lane (alibi_log2_slope,
+     * alibi_anchor, alibi_key_off, alibi_lane_terms[16]); 16x16: one slope per
+     * reg (alibi_log2_slope_r) and the lane terms [reg][n]. ALIBI_INVARIANT
+     * (pre_qk_invariant): the offsets take the wave's first anchor
+     * alibi_anchor0. */
+    int ALIBI_MODE;
+    bool ALIBI_PRE_QK, ALIBI_INVARIANT;
+    rocke_value_t* alibi_log2_slope;
+    rocke_value_t* alibi_anchor;
+    rocke_value_t* alibi_anchor0;
+    rocke_value_t* alibi_key_off;
+    rocke_value_t* alibi_raw_slope;
+    rocke_value_t* alibi_lane_terms[16];
+    rocke_value_t* alibi_seed_vec;
+    rocke_value_t* alibi_log2_slope_r[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE];
+    rocke_value_t* alibi_raw_slope_r[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE];
+    rocke_value_t* alibi_lane_terms16[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE]
+                                     [ROCKE_GFX950_ATTN2D_MAX_N_TILES];
 
     /* ---- KV-loop body live carry (set per _emit_kv_body invocation) ---- *
      * The current loop iter var + the unpacked m/l/acc carry the inner QK/mask/

@@ -63,6 +63,7 @@ import sys
 from dataclasses import MISSING, fields
 from pathlib import Path
 
+from kernels.common._attention_alibi import ALIBI_MODES
 from kernels.common.attention_dense_decode import NONPERSIST_DECODES, PERSIST_DECODES
 from kernels.common.attention_dense_spec import (
     DENSE_TILE_GEOMETRIES,
@@ -91,6 +92,12 @@ VECTORS = next(
     _ROOT / "platform" / "tests" / "golden" / "attention_dense_spec_vectors.json",
 )
 CPP_MIRROR = "platform/cpp/instances/common/attention_dense_spec.cpp"
+
+# Builder-only fields the C++ port does not mirror (hipDNN descriptors take their
+# defaults): kept out of the vectors (fields, defaults, case specs) and their
+# rejects out of the reject sites. Each must default to a value that leaves every
+# mirrored answer unchanged.
+_NON_MIRRORED_FIELDS = ("alibi_mode",)
 
 _BASE = dict(
     batch=1,
@@ -262,6 +269,26 @@ _CASES: tuple[dict, ...] = (
         block_size=16,
         num_kv_blocks=512,
     ),
+    # ALiBi: each excluded mode on its own.
+    dict(use_alibi=True, causal_bottom_right=True, emit_lse=True),
+    dict(use_alibi=True, emit_lse=True),  # top-left causal: accepted
+    dict(use_alibi=True, use_sinks=True),  # top-left causal: accepted
+    dict(use_alibi=True, use_sinks=True, sliding_window=128),  # accepted
+    dict(use_alibi=True, use_sinks=True, causal=False),
+    dict(use_alibi=True, use_sinks=True, causal_bottom_right=True),
+    dict(
+        use_alibi=True, paged=True, block_size=16, num_kv_blocks=64, sliding_window=256
+    ),
+    dict(use_alibi=True, varlen=True),
+    # The ALiBi rejects come before the sinks ones.
+    dict(
+        use_alibi=True,
+        use_sinks=True,
+        paged=True,
+        block_size=16,
+        num_kv_blocks=64,
+        sliding_window=256,
+    ),
     dict(
         use_sinks=True, paged=True, block_size=16, num_kv_blocks=64, sliding_window=256
     ),
@@ -328,6 +355,10 @@ _CASES: tuple[dict, ...] = (
     dict(head_size=64, block_n=32, lds_k_group_pad=16),
     dict(seqlen_q=256, seqlen_kv=1024, causal_bottom_right=True, sliding_window=256),
     dict(ragged=True, seqlen_q=500, seqlen_kv=500, use_sinks=True),
+    dict(use_alibi=True),
+    dict(use_alibi=True, sliding_window=128),
+    dict(use_alibi=True, causal_bottom_right=True, seqlen_q=256, seqlen_kv=1024),
+    dict(use_alibi=True, causal=False, persistent=True, num_persistent=4),
     dict(varlen=True, batch=4, sliding_window=128),
     dict(paged=True, block_size=16, num_kv_blocks=64, sliding_window=256),
     dict(persistent=True, num_persistent=304, interleave=True),
@@ -501,6 +532,19 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         # Auto-decode boundaries (review, 10-29).
         dict(seqlen_q=512, seqlen_kv=512, sliding_window=512, persistent=True),
         dict(causal_bottom_right=True, seqlen_q=256, seqlen_kv=1024),
+        # ALiBi with LSE: rejected with bottom-right only.
+        dict(
+            use_alibi=True,
+            causal_bottom_right=True,
+            seqlen_q=256,
+            seqlen_kv=1024,
+            emit_lse=True,
+        ),
+        # Sinks + ALiBi need right bound 0 (a lookahead moves the anchor).
+        dict(use_alibi=True, use_sinks=True, right_bound=64),
+        dict(use_alibi=True, use_sinks=True, sliding_window=128),
+        # "auto" ALiBi mode: pre_qk where the base picks pre_qk_invariant.
+        dict(use_alibi=True, causal=False),
     ),
     _G942: (
         {},  # runtime shape: head and shape parts off
@@ -513,6 +557,9 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         dict(nonpersist_decode="bt_hkv_minor"),
         dict(causal=False, sliding_window=128),  # no noncausal window on gfx942
         dict(batch=0),  # preflight-only reject, with gfx942's validator
+        # "auto" ALiBi mode: pre_qk on top-left causal D128, where the base picks
+        # pre_qk_invariant.
+        dict(use_alibi=True),
     ),
 }
 
@@ -530,11 +577,14 @@ _HOOKS = (
     "_band_name_parts",
     "_algorithm_name_parts",
     "_persist_decode_name_part",
+    "_auto_alibi_mode",
 )
 
 
 def _field_names() -> list[str]:
-    return [f.name for f in fields(AttentionDenseSpec)]
+    return [
+        f.name for f in fields(AttentionDenseSpec) if f.name not in _NON_MIRRORED_FIELDS
+    ]
 
 
 def _defaults() -> dict:
@@ -543,7 +593,7 @@ def _defaults() -> dict:
     return {
         f.name: f.default
         for f in fields(AttentionDenseSpec)
-        if f.default is not MISSING
+        if f.default is not MISSING and f.name not in _NON_MIRRORED_FIELDS
     }
 
 
@@ -653,6 +703,10 @@ def _name_parts(spec) -> dict:
             else ""
         ),
     }
+    if spec.use_alibi:
+        # Recorded only with ALiBi on, so the other cases keep their form.
+        parts["alibi"] = "am" + ALIBI_MODES[spec.resolved_alibi_mode]
+        assert len(parts["alibi"]) <= _NAME_PART_CHARS
     for key in ("layout", "band", "algorithm"):
         assert len(parts[key]) <= _NAME_PART_SLOTS, (key, parts[key])
         assert all(len(p) <= _NAME_PART_CHARS for p in parts[key]), parts[key]
@@ -920,7 +974,7 @@ def _reject_sites() -> tuple[set, set]:
 
 
 def test_cases_reach_every_reject_site():
-    """Every reject the C++ port mirrors is hit by some base case. A count would
+    """Every reject the C++ port mirrors is hit by some base or hook case. A count would
     not notice a site that no case reaches. Reaching a site is necessary, not
     sufficient: a condition with several terms still needs a case each term
     decides on its own (as the varlen and paged pair-decode rows do)."""
@@ -953,6 +1007,9 @@ def test_cases_reach_every_reject_site():
     try:
         for c in _load()["cases"]:
             _evaluate(c["spec"])
+        for cls, table in _HOOK_CASES.items():
+            for overrides in table:
+                _expect(_hook_spec(cls, overrides))
     finally:
         sys.settrace(None)
     missed = sorted(sites - hit)

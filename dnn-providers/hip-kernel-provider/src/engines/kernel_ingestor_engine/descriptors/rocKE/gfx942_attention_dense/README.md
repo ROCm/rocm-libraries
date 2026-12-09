@@ -43,6 +43,20 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   does for a row of `-inf` scores. A finite value, `finfo(float32).min` included, is a
   score like any other (a row of them gets the uniform softmax), and a NaN on a visible
   key makes its row NaN, as in the reference.
+- ALiBi (`alibi_mask`, SdpaSemanticsRegister SEM-021): the `use_alibi` variants (KMD field
+  `use_alibi` 1, name slot `_alibi`; 88 kernels in the satellite bundle `../gfx942_attention_dense_alibi/`,
+  same engine and KMD, KDP of its own) add hipDNN's ALiBi term with slopes the kernel
+  computes from the query head count; the launch passes a null `alibi_slopes_ptr` after
+  the shape and any fast-division pairs, before `lse_ptr` and the twelve strides. hipDNN
+  defines ALiBi only on the top-left causal band (any left window, no right bound), so an ALiBi graph with no
+  mask or a bottom-right diagonal is declined. An ALiBi graph is served only by them and
+  every other graph only by the `use_alibi` 0 variants (a record without the field is
+  one). Coverage (tiles, grids, windows, seqlen multiples): `../gfx942_attention_dense_alibi/README.md`.
+  Their plans save under `hipkernel.gfx942_attention_dense.dispatch.alibi.v1`, which records the twelve
+  strides as `dispatch.v3` does. ALiBi does not depend on the operand layout: an ALiBi variant reads the
+  strides under the same rule as its plain twin (see Layouts).
+- ALiBi together with an `attn_mask`: no kernel adds both, so the engine declines such a
+  graph under the cause `alibi_mask`.
 - Launch grids: the one-workgroup-per-block grid at the `qb_minor` block order (every cell),
   `bt_hkv_minor` and `hq_minor_swz` where the reduction kept them, and at D128 without a
   window the persistent grid: 304 workgroups (`num_persistent`) striding over the work items in
@@ -78,7 +92,8 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   admits (`packs/AttentionDenseStrides.hpp`, the C++ twin of rocKE's `dense_strides_admit`), so
   BSHD, BHSD, batch slices and packed QKV graphs are served. Every variant takes the twelve
   `stride_{q,k,v,o}_{batch,head,token}` arguments last (after `lse_ptr` where there is one,
-  and after the bias pointer and its three strides in a bias variant).
+  after the bias pointer and its three strides in a bias variant, and after
+  `alibi_slopes_ptr` in an ALiBi variant).
   The grid and persistent variants read them. Two kinds of variant ignore them, so a graph
   whose operands are not packed BSHD never matches those: the `v_reg_prefetch` and
   `lds_num_buffers` 2 pipelines, and the bias variants (`use_additive_bias` 1), whose bias
@@ -107,7 +122,8 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   read the inputs and write O.
 - Saved plans: new plans are saved under `hipkernel.gfx942_attention_dense.dispatch.v3`, which
   records the twelve strides, and plans with a bias under `dispatch.v4`, which also records the
-  bias. Plans saved under `dispatch.v1` and `dispatch.v2` (the bias contract before the
+  bias; ALiBi plans save under `dispatch.alibi.v1` (see ALiBi above). Plans saved under
+  `dispatch.v1` and `dispatch.v2` (the bias contract before the
   strides) still restore and launch their own older kernel arguments. The restore re-checks the
   saved strides against the saved `block_n` and `reads_strides` flag, and refuses a `dispatch.v4`
   plan that says its bias kernel reads the strides. Beyond that, `reads_strides` and `block_n` are
@@ -226,13 +242,13 @@ order. Release builds set `HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON`, which 
   (the kernel reads the head counts and the strides at runtime), or `.v4` for a plan that
   serves a bias kernel (v3 plus the bias uid and its batch, query-head and query-row
   strides). Plans saved under `.v1` (this engine's first contract: head counts at runtime)
-  and `.v2` (its bias contract before the strides) still load. All four stay registered so
-  saved plans keep loading. The four are one table, `GFX942_ATTENTION_DENSE_CONTRACTS` in
+  and `.v2` (its bias contract before the strides) still load; `.alibi.v1` is the ALiBi
+  contract (ALiBi above). All five stay registered so saved plans keep loading. The five are one table, `GFX942_ATTENTION_DENSE_CONTRACTS` in
   `packs/Gfx942AttentionDenseLaunchValues.hpp` (symbol, kernel arguments, role); the
   descriptor, the dispatch handlers and the restore's name lookup derive from it. A new
   version is a new versioned name, one new row, and the row it supersedes turned `LEGACY`.
-  The bias contract is versioned with the current one, so a new current version needs a new
-  bias version too: two new names, two new rows with the bias row after the current one
+  The bias and ALiBi contracts are versioned with the current one, so a new current version
+  needs a new bias and a new ALiBi version too: three new names, three new rows, the bias and ALiBi rows after the current one
   (`isContractTable` refuses a table whose bias row comes first), and both superseded rows
   turned `LEGACY`. A table holds at most 8 legacy rows (`ATTENTION_DENSE_MAX_LEGACY_CONTRACTS`).
   A change of the

@@ -105,6 +105,14 @@ extern "C" {
 /* QK / PV N-tiles (T/16 or HD/16); <=16. */
 #define ROCKE_GFX942_ATTN2D_MAX_N_TILES 16
 
+/* Resolved ALiBi mode (Python resolved_alibi_mode; ALIBI_MODES). NONE = ALiBi
+ * off. */
+#define ROCKE_GFX942_ATTN2D_ALIBI_NONE 0
+#define ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK 1
+#define ROCKE_GFX942_ATTN2D_ALIBI_POST_QK 2
+#define ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK_INVARIANT 3
+#define ROCKE_GFX942_ATTN2D_ALIBI_POST_SCORE 4
+
 /* ============================================================ *
  *  rocke_gfx942_attn2d_build_ctx_t
  *
@@ -365,11 +373,42 @@ typedef struct rocke_gfx942_attn2d_build_ctx
     rocke_value_t* hoist_q_head[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
     rocke_value_t* hoist_row_mask[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
     /* Transposed-32x32 per-lane invariants hoisted before the KV loop under
-     * TRANSPOSED_INVARIANT_HOIST (NULL otherwise). */
+     * TRANSPOSED_INVARIANT_HOIST (NULL otherwise). st_alibi_slope_hoist is the
+     * per-lane slope of the per-score add (LEGACY_ALIBI only). */
     rocke_value_t* st_qp_hoist;
+    rocke_value_t* st_qh_hoist;
     rocke_value_t* st_row_ok_hoist;
     rocke_value_t* st_causal_lim_hoist;
     rocke_value_t* st_alibi_slope_hoist;
+
+    /* ---- ALiBi modes (Python resolved_alibi_mode and the alibi_* state) ---- *
+     * ALIBI_MODE is the resolved mode (ROCKE_GFX942_ATTN2D_ALIBI_*); POST_SCORE
+     * is the per-score add (LEGACY_ALIBI). The values are
+     * loop-invariant, set by the LICM hoist. alibi_term_slope is the slope in
+     * the units the term enters with (raw score units for the pre_qk modes,
+     * log2 units for post_qk); alibi_log2_slope builds pre_qk_invariant's
+     * per-tile offset. Transposed 32x32 (ALIBI_TRANSPOSED): one query per lane
+     * (scalars, alibi_lane_terms[16] / alibi_seed); 16x16: one query per
+     * accumulator row slot (the *_r arrays, alibi_lane_terms16[reg][n],
+     * alibi_seed16[atom][n]); the anchor is hoist_state_row. ALIBI_INVARIANT
+     * (pre_qk_invariant): the offsets take the wave's first anchor
+     * alibi_anchor0. */
+    int ALIBI_MODE;
+    bool LEGACY_ALIBI, ALIBI_PRE_QK, ALIBI_INVARIANT, ALIBI_TRANSPOSED;
+    rocke_value_t* alibi_term_slope;
+    rocke_value_t* alibi_log2_slope;
+    rocke_value_t* alibi_anchor;
+    rocke_value_t* alibi_anchor0;
+    rocke_value_t* alibi_key_off;
+    rocke_value_t* alibi_lane_terms[16];
+    rocke_value_t* alibi_seed;
+    rocke_value_t* alibi_term_slope_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+    rocke_value_t* alibi_log2_slope_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+    rocke_value_t* alibi_rel_key_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+    rocke_value_t* alibi_lane_terms16[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE]
+                                     [ROCKE_GFX942_ATTN2D_MAX_N_TILES];
+    rocke_value_t* alibi_seed16[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE]
+                               [ROCKE_GFX942_ATTN2D_MAX_N_TILES];
 
     /* ---- KV-loop body live carry (set per _emit_kv_body invocation) ---- *
      * The current loop iter var + the unpacked m/l/acc carry the inner QK/mask/

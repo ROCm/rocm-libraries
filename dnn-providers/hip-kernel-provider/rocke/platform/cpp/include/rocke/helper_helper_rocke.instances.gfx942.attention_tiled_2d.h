@@ -191,9 +191,12 @@ typedef struct rocke_attention_tiled_2d_spec
     bool causal_top_left; /* False */
     int right_bound; /* 0 */
     /* gfx950 only (on gfx942, rocke_gfx942_attn2d_build_ctx_init rejects it).
-     * Adds four kernel params, before lse_ptr. Kept last: inserting a field
-     * moves every later one (abi.h). */
+     * Adds four kernel params, before lse_ptr. New fields go at the end:
+     * inserting a field moves every later one (abi.h). */
     bool use_additive_bias; /* False */
+    /* alibi_mode (Python str, "auto" = the path's pick; NULL is read as
+     * "auto"). */
+    const char* alibi_mode; /* NULL */
 } rocke_attention_tiled_2d_spec_t;
 
 /* Materialise every defaulted field (the dataclass defaults). The required
@@ -216,6 +219,10 @@ int rocke_attention_tiled_2d_spec_block_q(const rocke_attention_tiled_2d_spec_t*
 int rocke_attention_tiled_2d_spec_tile_size_eff(const rocke_attention_tiled_2d_spec_t* s);
 /* n_blocks_per_tile = tile_size_eff // block_size */
 int rocke_attention_tiled_2d_spec_n_blocks_per_tile(const rocke_attention_tiled_2d_spec_t* s);
+/* resolved_alibi_mode of the gfx942 spec: the ALiBi mode name the body emits,
+ * NULL with ALiBi off. */
+const char*
+    rocke_attention_tiled_2d_spec_resolved_alibi_mode(const rocke_attention_tiled_2d_spec_t* s);
 /* One wave's async-DMA slab, in halves: the unit the gfx950 KQ LDS pad lays out. */
 #define ROCKE_ATTENTION_KQ_PAD_SLAB_HALVES 512
 /* kq_lds_pad_slab_rows: K rows per padded K_lds slab when use_kq_lds_pad is laid out

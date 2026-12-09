@@ -1108,8 +1108,8 @@ TEST(TestPackLaunchValues, Gfx950AttentionDenseSavesAndReadsNoStatsUid)
     }
 }
 
-// gfx942 has four contracts: v1 and v2 (with a bias), which predate the strides, the strided
-// v3 and the strided bias v4. gfx950's version names, a version gfx942 never defined, and
+// gfx942 has five contracts: v1 and v2 (with a bias), which predate the strides, the strided
+// v3, the strided bias v4 and the strided ALiBi alibi.v1. gfx950's version names, a version gfx942 never defined, and
 // its values under them, are none of them; each is refused against the current, strided one.
 TEST(TestPackLaunchValues, Gfx942AttentionDenseReadsOnlyItsOwnContracts)
 {
@@ -1117,6 +1117,7 @@ TEST(TestPackLaunchValues, Gfx942AttentionDenseReadsOnlyItsOwnContracts)
                              "hipkernel.gfx950_attention_dense.dispatch.v1",
                              "hipkernel.gfx950_attention_dense.dispatch.v2",
                              "hipkernel.gfx950_attention_dense.dispatch.v3",
+                             "hipkernel.gfx950_attention_dense.dispatch.alibi.v1",
                              "hipkernel.gfx950_attention_dense.dispatch.v4",
                              "hipkernel.gfx950_attention_dense.dispatch.v5"})
     {
@@ -1630,6 +1631,94 @@ TEST(TestPackLaunchValues, AttentionDenseStridedAndLegacyValueSetsDoNotMix)
                       "launch value 'stride_layout' is not part of the contract");
 }
 
+// ALiBi binds no tensor (the kernel derives hipDNN's slopes from the query head count), so the
+// ALiBi contract saves the strided contract's value set unchanged, the strides, block_n and
+// reads_strides included, and only its name carries the flag. hipDNN defines ALiBi only on the
+// top-left causal band (SdpaSemanticsRegister SEM-021), so a saved non-causal ALiBi plan is
+// refused; a window is checked as in any plan. No kernel adds both ALiBi and a bias, so the ALiBi
+// contract holds no bias values.
+TEST(TestPackLaunchValues, AttentionDenseReadsAlibiFromTheContractNameAlone)
+{
+    EXPECT_EQ(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1,
+              "hipkernel.gfx950_attention_dense.dispatch.alibi.v1");
+    EXPECT_EQ(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1,
+              "hipkernel.gfx942_attention_dense.dispatch.alibi.v1");
+    for(const auto& [label, alibiSymbol, stridedSymbol, arch, read, launch] :
+        {std::tuple{"gfx950",
+                    GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1,
+                    GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
+                    &gfx950AttentionDenseArch,
+                    &readGfx950AttentionDenseLaunchInputs,
+                    withPackedStrides(gfx950AttentionDenseInputs())},
+         std::tuple{"gfx942",
+                    GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1,
+                    GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED,
+                    &gfx942AttentionDenseArch,
+                    &readGfx942AttentionDenseLaunchInputs,
+                    withPackedStrides(gfx942AttentionDenseInputs())}})
+    {
+        SCOPED_TRACE(label);
+        auto alibiBinding = launch.binding;
+        alibiBinding.alibi = true;
+        const auto values
+            = launchValuesUnder(alibiSymbol, arch(), alibiBinding, launch.problem, launch.blockM);
+        EXPECT_EQ(values,
+                  launchValuesUnder(
+                      stridedSymbol, arch(), launch.binding, launch.problem, launch.blockM));
+
+        const SavedLaunchInputs alibi{std::string(alibiSymbol), values};
+        const auto fromAlibi = read(alibi);
+        EXPECT_TRUE(fromAlibi.binding.alibi);
+        EXPECT_EQ(fromAlibi.binding.q, launch.binding.q);
+        EXPECT_EQ(fromAlibi.binding.causal, launch.binding.causal);
+        EXPECT_EQ(fromAlibi.binding.slidingWindow, launch.binding.slidingWindow);
+        EXPECT_EQ(fromAlibi.binding.strides, launch.binding.strides);
+        EXPECT_EQ(fromAlibi.binding.blockN, launch.binding.blockN);
+        EXPECT_EQ(fromAlibi.binding.readsStrides, launch.binding.readsStrides);
+        EXPECT_EQ(fromAlibi.problem.numQueryHeads, launch.problem.numQueryHeads);
+        EXPECT_EQ(fromAlibi.blockM, launch.blockM);
+        EXPECT_FALSE(read({std::string(stridedSymbol), values}).binding.alibi);
+
+        auto nonCausal = alibi;
+        nonCausal.values["causal"] = int64_t{0};
+        nonCausal.values["sliding_window"] = int64_t{0};
+        expectReadRefusal(read, nonCausal, "in an ALiBi plan");
+
+        auto withBias = alibi;
+        withBias.values["bias.uid"] = int64_t{57};
+        expectReadRefusal(read, withBias, "launch value 'bias.uid' is not part of the contract");
+
+        // The ALiBi value set is the strided one, so a legacy plan's is refused under its name.
+        auto legacyLayout = alibi;
+        legacyLayout.values["stride_layout"] = std::string("bshd");
+        expectReadRefusal(
+            read, legacyLayout, "launch value 'stride_layout' is not part of the contract");
+    }
+
+    // gfx942 saves the stats uid and the grid under the ALiBi contract as under the strided one.
+    auto launch = withPackedStrides(gfx942AttentionDenseInputs());
+    launch.binding.slidingWindow = 0;
+    launch.binding.stats = 65;
+    launch.binding.alibi = true;
+    attention_dense::AttentionDenseGrid grid;
+    grid.order = attention_dense::AttentionDenseGridOrder::PERSISTENT;
+    grid.decode = attention_dense::AttentionDensePersistDecode::BT_HKV_MINOR;
+    grid.numPersistent = 304;
+    const auto fromAlibi = readGfx942AttentionDenseLaunchInputs(
+        {std::string(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1),
+         launchValuesUnder(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1,
+                           gfx942AttentionDenseArch(),
+                           launch.binding,
+                           launch.problem,
+                           launch.blockM,
+                           grid)});
+    EXPECT_TRUE(fromAlibi.binding.alibi);
+    EXPECT_EQ(fromAlibi.binding.stats, launch.binding.stats);
+    EXPECT_EQ(fromAlibi.grid.order, grid.order);
+    EXPECT_EQ(fromAlibi.grid.decode, grid.decode);
+    EXPECT_EQ(fromAlibi.grid.numPersistent, grid.numPersistent);
+}
+
 TEST(TestPackLaunchValues, AttentionDenseStridedRefusesMalformedValues)
 {
     expectCommonReadRefusals(&readGfx950AttentionDenseLaunchInputs,
@@ -1699,7 +1788,23 @@ struct StridedPlanArch
     int64_t largeBlockNStride;
 };
 
-const std::array<StridedPlanArch, 2> STRIDED_PLAN_ARCHES{
+// The strided plans above saved under the ALiBi contract: ALiBi is orthogonal to the layout, so
+// each strided rule holds for an ALiBi plan unchanged.
+SavedLaunchInputs savedGfx950AttentionDenseStridedAlibi()
+{
+    auto saved = savedGfx950AttentionDenseStrided();
+    saved.dispatchSymbol = std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1);
+    return saved;
+}
+
+SavedLaunchInputs savedGfx942AttentionDenseStridedAlibi()
+{
+    auto saved = savedGfx942AttentionDenseStrided();
+    saved.dispatchSymbol = std::string(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1);
+    return saved;
+}
+
+const std::array<StridedPlanArch, 4> STRIDED_PLAN_ARCHES{
     StridedPlanArch{"gfx950",
                     &readGfx950AttentionDenseLaunchInputs,
                     &savedGfx950AttentionDenseStrided,
@@ -1709,6 +1814,18 @@ const std::array<StridedPlanArch, 2> STRIDED_PLAN_ARCHES{
     StridedPlanArch{"gfx942",
                     &readGfx942AttentionDenseLaunchInputs,
                     &savedGfx942AttentionDenseStrided,
+                    &gfx942AttentionDenseInputs,
+                    256,
+                    500000},
+    StridedPlanArch{"gfx950 alibi",
+                    &readGfx950AttentionDenseLaunchInputs,
+                    &savedGfx950AttentionDenseStridedAlibi,
+                    &gfx950AttentionDenseInputs,
+                    128,
+                    600000},
+    StridedPlanArch{"gfx942 alibi",
+                    &readGfx942AttentionDenseLaunchInputs,
+                    &savedGfx942AttentionDenseStridedAlibi,
                     &gfx942AttentionDenseInputs,
                     256,
                     500000}};

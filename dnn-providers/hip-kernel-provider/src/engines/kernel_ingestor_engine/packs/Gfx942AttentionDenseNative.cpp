@@ -38,9 +38,11 @@
  * causal sliding window baked per candidate, the stats
  * (LSE) output an emit_lse candidate writes, the launch grid each candidate is built for
  * (the qb_minor, bt_hkv_minor or hq_minor_swz block order, or the D128 persistent grid),
- * and the launch contracts: the strided one the catalog dispatches through (a kernel with an
- * additive bias takes its own strided bias contract: the bias pointer and its strides before
- * the twelve), and the legacy v1 (no bias) and v2 (bias) ones older plans restore through.
+ * the use_alibi variants that serve ALiBi, and the launch contracts: the strided one the
+ * catalog dispatches through (a kernel with an additive bias takes its own strided bias
+ * contract: the bias pointer and its strides before the twelve; an ALiBi kernel the strided
+ * ALiBi contract, alibi.v1), and the legacy v1 (no bias) and v2 (bias) ones older plans
+ * restore through.
  * The bias itself (fp32 attn_mask) is matched and launched by the shared code, as on gfx950;
  * its body addresses packed Q/K/V/O and ignores the strides.
  *
@@ -239,6 +241,7 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     arch.tokens.biasStrideBatch = "gfx942_attention_dense.bias.stride_batch";
     arch.tokens.biasStrideHead = "gfx942_attention_dense.bias.stride_head";
     arch.tokens.biasStrideQuery = "gfx942_attention_dense.bias.stride_query";
+    arch.tokens.alibi = "gfx942_attention_dense.alibi";
     // The head fields of the KMD are canonical build inputs, never compared.
     arch.isSupportedTile = &isSupportedGfx942AttentionDenseTile;
     arch.geometry = &gfx942Geometry;
@@ -255,8 +258,13 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     // catalog pairs each kernel with a graph that has one or has none. The shared hook reads
     // the field as gfx950 does: absent is the KMD default 0, not a malformed record.
     arch.candidateAddsBias = &attention_dense::candidateAdditiveBias;
-    // A bias kernel takes the strided arguments and the bias's before the strides, so its
-    // plans are saved under their own name; the current handler serves both.
+    // ALiBi with hipDNN's slopes on the top-left causal band: the use_alibi variants serve
+    // it, on every grid, with or without LSE, and (qb_minor grid) with every shipped window;
+    // strided operands as their plain twins do.
+    arch.candidateUsesAlibi = &attention_dense::candidateAlibi;
+    // A bias kernel takes the strided arguments and the bias's before the strides, and an
+    // ALiBi kernel the strided arguments with alibi_slopes_ptr, so their plans are saved under
+    // their own names; the current handler serves all three.
     arch.setContracts(GFX942_ATTENTION_DENSE_CONTRACTS);
     return arch;
 }

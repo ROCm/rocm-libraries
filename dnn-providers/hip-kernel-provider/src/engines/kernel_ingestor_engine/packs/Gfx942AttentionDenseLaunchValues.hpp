@@ -71,6 +71,16 @@ inline constexpr std::string_view GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V3
 inline constexpr std::string_view GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V4
     = "hipkernel.gfx942_attention_dense.dispatch.v4";
 
+/// The ALiBi contract: v3's values (the strides, `block_n` and `reads_strides`), and the
+/// launch passes v3's arguments with a null alibi_slopes_ptr after the head counts and any fast-division
+/// pairs, before lse_ptr (the use_alibi kernels' position for it), and the twelve strides last
+/// (23, 24, 27, 28, 29 or 30 kernel arguments), for use_alibi kernels; the kernel computes hipDNN's slopes
+/// (SdpaSemanticsRegister SEM-021). An ALiBi body reads the strides exactly when its plain twin
+/// does. Named rather than numbered, so it does not take the next version of the plain contract.
+/// Its role (the ALiBi contract) is the contract table's.
+inline constexpr std::string_view GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1
+    = "hipkernel.gfx942_attention_dense.dispatch.alibi.v1";
+
 /**
  * Every launch contract of the gfx942 engine, oldest first: the dispatch name its plans are
  * saved under, the kernel arguments a launch under it passes (which also decide what a plan under
@@ -79,10 +89,12 @@ inline constexpr std::string_view GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V4
  * from this one table. The bias contract is versioned with the current one, so a new current
  * version is two names above, two new rows (current, then bias) and two changed rows (the
  * superseded current and bias rows turn LEGACY); isContractTable refuses a bias row left before
- * the current one. A new bias version alone is one name, one new row and one changed row. No
+ * the current one. A new bias version alone is one name, one new row and one changed row. The
+ * ALiBi row follows the current row's value set the same way: a new current version also needs
+ * a new ALiBi name and row, which isContractTable likewise holds after the current one. No
  * gfx942 kernel ever baked the head counts, so every row takes them at runtime.
  */
-inline constexpr std::array<attention_dense::AttentionDenseContractRow, 4>
+inline constexpr std::array<attention_dense::AttentionDenseContractRow, 5>
     GFX942_ATTENTION_DENSE_CONTRACTS{{
         // v1: the ten arguments, then any fast-division pairs and lse_ptr; plans save
         // `stride_layout`, the stats uid and the grid.
@@ -102,11 +114,16 @@ inline constexpr std::array<attention_dense::AttentionDenseContractRow, 4>
         {{GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V4,
           attention_dense::AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS},
          attention_dense::AttentionDenseContractRole::BIAS},
+        // alibi.v1: v3's with alibi_slopes_ptr before any lse_ptr; v3's values.
+        {{GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_ALIBI_V1,
+          attention_dense::AttentionDenseAbi::RUNTIME_STRIDES_WITH_ALIBI},
+         attention_dense::AttentionDenseContractRole::ALIBI},
     }};
 static_assert(
     attention_dense::isContractTable(GFX942_ATTENTION_DENSE_CONTRACTS),
-    "GFX942_ATTENTION_DENSE_CONTRACTS needs one current row, at most one bias row and that one "
-    "after it (a new current version needs a new bias version), and at most "
+    "GFX942_ATTENTION_DENSE_CONTRACTS needs one current row, at most one bias row and at most "
+    "one ALiBi row, each after it (a new current version needs new bias and ALiBi versions), "
+    "and at most "
     "ATTENTION_DENSE_MAX_LEGACY_CONTRACTS legacy rows (raise the cap to keep more)");
 
 /// The contract new plans without an additive bias are saved under: the table's current row.
@@ -124,12 +141,13 @@ inline constexpr std::string_view GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED
 /// Everything a gfx942 dense-attention launch is computed from.
 using Gfx942AttentionDenseLaunchInputs = AttentionDenseLaunchInputs;
 
-/// The engine's arch descriptor: its current, bias and legacy contracts, each with the kernel
+/// The engine's arch descriptor: its current, bias, ALiBi and legacy contracts, each with the kernel
 /// arguments it launches (attention_dense::kernelSignature), and the per-candidate rules the
 /// shared matching and dispatch apply. Process-lifetime.
 const attention_dense::AttentionDenseArch& gfx942AttentionDenseArch();
 
-/// Reads the values of the strided contract, the strided bias contract, or of the
+/// Reads the values of the strided contract, the strided bias contract, the ALiBi contract
+/// (the binding's `alibi` is true for it only), or of the
 /// `hipkernel.gfx942_attention_dense.dispatch.v1` or `.v2` contract (the legacy ones differ
 /// in the bias values v2 adds and the kernel arguments the launch passes). `block_m` must be
 /// one gfx942 builds: a positive multiple of 32 within a 1024-thread workgroup. For every

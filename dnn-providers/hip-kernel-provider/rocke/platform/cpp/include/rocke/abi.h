@@ -155,8 +155,13 @@ extern "C" {
  *     Later, without a bump: rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row/_col
  *     were removed from instance_gfx950_attention_tiled_2d.h (now the internal
  *     rocke__mfma_32x32_c_row/_col); nothing outside rocKE's instances called
- *     them, and a missing symbol fails at link/load time, not silently. */
-#define ROCKE_ABI_VERSION 22
+ *     them, and a missing symbol fails at link/load time, not silently.
+ * 23: rocke_attention_tiled_2d_spec_t gained alibi_mode (const char*, NULL
+ *     = "auto") after use_additive_bias, at its end, which changes its size;
+ *     rocke_attention_dense_spec_t gained use_alibi and emit_lse at its end
+ *     and rocke_attention_dense_name_parts_t gained alibi (the ALiBi name
+ *     token) at its end, which changes both sizes. */
+#define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
