@@ -189,7 +189,7 @@ macro(fetch_monorepo_dep_impl)
       # are not in a hipccl sub directory.
       get_filename_component(
         dep_source_dir
-        "${CMAKE_CURRENT_SOURCE_DIR}/../${repo_root_dir}/${arg_fetch_PACKAGE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../${arg_fetch_PACKAGE}"
         ABSOLUTE
       )
     elseif(NOT ${is_hipccl_subproject})
