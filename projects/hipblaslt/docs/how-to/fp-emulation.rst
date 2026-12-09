@@ -79,6 +79,11 @@ type you want to emulate before you start the application:
    export HIPBLAS_EMULATE_DOUBLE_PRECISION=1   # FP64 GEMMs
    export HIPBLAS_EMULATE_SINGLE_PRECISION=1   # FP32 GEMMs
 
+Emulation still requires a workspace buffer larger than the 128 MiB reserve
+from the application. If your application does not already allocate and pass a
+sufficient workspace to ``hipblasLtMatmul``, the call runs natively. See
+`Allocating the workspace`_.
+
 To enable emulation for a specific matmul, create its matmul descriptor with an
 emulated compute type. The scale type must match the data type:
 
@@ -153,9 +158,10 @@ Precision target
 ----------------
 
 hipBLASLt uses Automatic Dynamic Precision (ADP). For each call, ADP examines
-the dynamic range of the inputs and selects the minimum number of moduli needed
-to reach the precision target. Each modulus adds one INT8 GEMM pass, so a lower
-target means fewer passes and faster execution.
+the dynamic range of the inputs and selects the minimum number of moduli
+(2 to 20 for FP64, 2 to 12 for FP32) needed to reach the precision target.
+Each modulus adds one INT8 GEMM pass, so a lower target means fewer passes and
+faster execution.
 
 You express the target as a number of mantissa bits:
 
@@ -259,8 +265,12 @@ Allocating the workspace
 
 Emulation requires a workspace buffer, which you allocate and pass to
 ``hipblasLtMatmul``. hipBLASLt doesn't allocate it for you, even when you enable
-emulation through an environment variable. Without a workspace, the call falls
-back to the native GEMM and prints a warning.
+emulation through an environment variable. Without a workspace larger than the
+128 MiB reserve, the call runs as a native GEMM. Under the default
+``performant`` strategy on GPUs with measured performance values, the
+performance model typically rejects a missing or too-small workspace silently.
+Under ``eager`` (or on GPUs using arithmetic-intensity thresholds), hipBLASLt
+prints a warning when it falls back.
 
 To size the workspace for a problem, call ``hipblasLtEmulationWorkspaceSize``:
 
@@ -276,8 +286,9 @@ input type, matching the compute type. Pass ``NULL`` for ``matmul`` to size the
 workspace from the environment variable settings alone.
 
 The function returns 0 when emulation can't apply, for example on an
-unsupported GPU, when ``batch_count`` isn't 1, or when the compute type doesn't
-match the input type.
+unsupported GPU, when ``batch_count`` isn't 1, when the compute type doesn't
+match the input type, or when the ``performant`` strategy predicts that the
+native GEMM is faster.
 
 Pass the same size to the matmul preference, so that the performance model
 accounts for it:
@@ -292,12 +303,15 @@ accounts for it:
 When emulation applies, ``hipblasLtMatmulAlgoGetHeuristic`` reports the
 emulation workspace size in the ``workspaceSize`` field of each result.
 
-The returned size is optimal: it lets emulation run all INT8 GEMM passes at
-once. Emulation also works with a smaller workspace, but it then splits the
-work into more passes, or into smaller tiles of the output, which reduces
-throughput. With the ``performant`` strategy on a GPU with measured
-performance values, if the smaller workspace makes emulation slower than the
-native GEMM, the call runs natively and prints a warning with the optimal size.
+The returned size is optimal: it is sized for the maximum number of moduli
+(20 for FP64, 12 for FP32) regardless of the precision target, so emulation can
+run all INT8 GEMM passes at once. For very large shapes, you can cap the
+allocation to a fixed budget. Emulation also works with a smaller workspace,
+but it then splits the work into more passes, or into smaller tiles of the
+output, which reduces throughput. With the ``performant`` strategy on a GPU
+with measured performance values, if the smaller workspace makes emulation
+slower than the native GEMM, the call runs natively and prints a warning with
+the optimal size.
 
 The workspace must be larger than the 128 MiB that emulation reserves for its
 internal INT8 GEMMs. If you reuse one buffer for many problems, at least 512 MiB
