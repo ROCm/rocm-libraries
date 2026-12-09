@@ -354,7 +354,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
             // including General and head-padded variants.
             constexpr bool cooperative_native_prefetch =
                 kIsGroupMode && kHeadDim == 192 && kM0 == 128;
-            constexpr bool optimize_native_fp16 = !kIsGroupMode && !kStoreLSE;
+            constexpr bool optimize_native_value = !kIsGroupMode && !kStoreLSE;
             detail::fmha_cr::run<kCausal,
                                  true,
                                  false,
@@ -381,7 +381,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
                                  Tuning::kLateValue,
                                  prefix_unroll,
                                  cooperative_native_prefetch,
-                                 optimize_native_fp16>(a);
+                                 optimize_native_value>(a);
         }
         else
         {

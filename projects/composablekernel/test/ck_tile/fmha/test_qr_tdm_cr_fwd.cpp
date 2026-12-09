@@ -1939,6 +1939,20 @@ TEST_F(CrForward, GroupAndEmptyKeys)
     CheckForward<ck_tile::half_t, 64, true, false, 64>(129, 257, 2);
 }
 #else
+TEST_F(CrForward, NativeBf16NoLseDenseTail)
+{
+    ForwardTestOptions options;
+    options.fixed_tolerance = true;
+    options.check_all_rows  = true;
+    options.general_tuning  = false;
+    for(auto pattern : {InputPattern::Random, InputPattern::Rescaling})
+    {
+        options.input_pattern = pattern;
+        CheckForward<ck_tile::bf16_t, 128, false, false, 128, true, 2, false>(
+            257, 515, 2, 0, -1, options);
+    }
+}
+
 TEST_F(CrForward, NativeFp16NoLseDenseTail)
 {
     ForwardTestOptions options;

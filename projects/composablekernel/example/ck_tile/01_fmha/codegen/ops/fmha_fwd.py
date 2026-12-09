@@ -349,6 +349,22 @@ def qr_tdm_cr_dense_2k_preference() -> CppConstraint:
     )
 
 
+def qr_tdm_cr_masked_m128_preference() -> CppConstraint:
+    """Prefer M128 for wide masked views with at least two blocks per CU."""
+    return CppConstraint(
+        "!t.is_group_mode && a.mask_type != 0 && "
+        "a.window_size_right == 0 && (a.window_size_left < 0 || a.window_size_left >= 2048) && "
+        "a.seqlen_q >= 4096 && a.seqlen_q == a.seqlen_k && "
+        "a.nhead_q == a.nhead_k && "
+        "a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr && "
+        "int64_t{a.batch} * a.nhead_q <= 32 && "
+        "a.sink_ptr == nullptr && a.scale_s > 0 && fmha_fwd_cr_preferred_args(a) && "
+        "a.stride_q == a.hdim_q && a.stride_k == a.hdim_q && "
+        "a.stride_v == a.hdim_v && a.stride_o == a.hdim_v && "
+        "get_num_blocks(128) >= 2 * num_cus"
+    )
+
+
 def qr_tdm_cr_m64_preference(dtype, hdim, hdim_v) -> CppConstraint:
     """Prefer M64 for short queries or sparse masked grids."""
     small = (
@@ -904,6 +920,22 @@ class FmhaFwdApiPool:
 
             filter_fn = accept_all
 
+        requested_filter = filter_fn
+        cr_only = (
+            self.get_num_traits(
+                lambda trait: requested_filter(trait)
+                and trait.pipeline_tag != "qr_tdm_cr"
+            )
+            == 0
+        )
+
+        def filter_fn(trait):
+            return requested_filter(trait) and (
+                cr_only
+                or trait.pipeline_tag != "qr_tdm_cr"
+                or (trait.dtype == "bf16" and int(trait.hdim) == trait.bn1 == 128)
+            )
+
         def has_traits(node) -> bool:
             """Recursively traverse nested OrderedDicts and lists to determine if any FmhaFwdApiTrait satisfies filter_fn()."""
             if isinstance(node, list):
@@ -937,6 +969,26 @@ class FmhaFwdApiPool:
                             trait.pipeline_tag == "qr_tdm_cr" and trait.dvpad != "f",
                         ),
                     )
+                    if not cr_only:
+                        default_cr = CppConstraint(
+                            "a.hdim_q == 128 && a.hdim_v == 128 && "
+                            "!(!t.is_group_mode && !t.has_logits_soft_cap && "
+                            "t.bias_type == bias_enum::no_bias && !t.has_sink && "
+                            "a.sink_ptr == nullptr && a.mask_type == 0 && "
+                            "a.batch == 2 && a.nhead_q == 8 && a.nhead_k == 8 && "
+                            "a.seqlen_q == 2048 && a.seqlen_k == 2048 && "
+                            "a.stride_q == 128 && a.stride_k == 128 && "
+                            "a.stride_v == 128 && a.stride_o == 128)"
+                        )
+                        traits = [
+                            replace(
+                                trait,
+                                constraint=trait.constraint & default_cr,
+                            )
+                            if trait.pipeline_tag == "qr_tdm_cr"
+                            else trait
+                            for trait in traits
+                        ]
                     preferred_cr = [
                         replace(
                             trait,
@@ -971,6 +1023,26 @@ class FmhaFwdApiPool:
                             and trait.bm0 == trait.bn0 == 128
                             and trait.mode == "batch"
                             and trait.mask in ("no", "s_no")
+                            and trait.dpad == trait.dvpad == "f"
+                            and trait.logits
+                            == trait.sink
+                            == trait.skip
+                            == trait.lse
+                            == "f"
+                            and trait.bias == "no"
+                        )
+                    if dtype == "bf16" and (int(hdim), int(hdim_v)) == (128, 128):
+                        preferred_cr.extend(
+                            replace(
+                                trait,
+                                constraint=trait.constraint
+                                & qr_tdm_cr_masked_m128_preference(),
+                            )
+                            for trait in traits
+                            if trait.pipeline_tag == "qr_tdm_cr"
+                            and trait.bm0 == trait.bn0 == 128
+                            and trait.mode == "batch"
+                            and trait.mask not in ("no", "s_no")
                             and trait.dpad == trait.dvpad == "f"
                             and trait.logits
                             == trait.sink
@@ -1128,7 +1200,21 @@ class FmhaFwdApiPool:
                         and trait.sink == trait.skip == "f"
                         and (int(hdim) != 64 or trait.mask not in ("no", "s_no"))
                     ]
-                    traits = long_cr + native_long_cr + preferred_cr + traits
+                    traits = (
+                        long_cr
+                        + native_long_cr
+                        + preferred_cr
+                        + [
+                            trait
+                            for trait in traits
+                            if trait.pipeline_tag == "qr_tdm_cr"
+                        ]
+                        + [
+                            trait
+                            for trait in traits
+                            if trait.pipeline_tag != "qr_tdm_cr"
+                        ]
+                    )
                     max_bm0 = max((trait.bm0 for trait in traits), default=0)
                     inners = str()
                     for i_trait, trait in enumerate(traits):

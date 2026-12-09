@@ -177,7 +177,7 @@ template <bool Causal,
           bool LateValue                 = false,
           int PrefixUnroll               = LoopUnroll,
           bool CooperativeNativePrefetch = false,
-          bool OptimizeNativeFp16        = false>
+          bool OptimizeNativeValue       = false>
 CK_TILE_DEVICE void run(Args a)
 {
 #if defined(__gfx1250__) || defined(__gfx1250_strict__)
@@ -201,12 +201,13 @@ CK_TILE_DEVICE void run(Args a)
                                  (std::is_same_v<Args, StridedArguments> ||
                                   std::is_same_v<Args, GeneralArguments>)));
     // Reuse the first score fragment's registers before reading V. Keeping V
-    // live across both softmax fragments pushes the native FP16 D128 kernel
+    // live across both softmax fragments pushes the native D128 kernel
     // above 512 VGPRs and halves its resident waves on gfx1250.
-    constexpr bool DelayNativeFp16Value =
-        OptimizeNativeFp16 && std::is_same_v<Args, StridedArguments> &&
-        std::is_same_v<T, _Float16> && DQ == 128 && DV == 128 && BM == 128 && BN == 128;
-    constexpr bool SoftmaxV = (DeferredValueWait && BM == 128) || LateValue || DelayNativeFp16Value;
+    constexpr bool DelayNativeValue =
+        OptimizeNativeValue && std::is_same_v<Args, StridedArguments> &&
+        (std::is_same_v<T, _Float16> || (std::is_same_v<T, __bf16> && !Causal)) && DQ == 128 &&
+        DV == 128 && BM == 128 && BN == 128;
+    constexpr bool SoftmaxV = (DeferredValueWait && BM == 128) || LateValue || DelayNativeValue;
     // Wide causal ALiBi tiles rescale often enough to favor a maximum before
     // every exponentiation. A finite base also avoids per-lane reinitialization
     // while a row is fully masked; those tiles still contribute zero weight.
@@ -952,9 +953,8 @@ CK_TILE_DEVICE void run(Args a)
                 if constexpr(decltype(mask_last)::value)
                     if(mask.IsEdgeTile(tile * BM, start, number<BM>{}, number<BN>{}))
                     {
-                        // Share row bounds across native FP16 D128 score columns too.
-                        if constexpr((std::is_same_v<T, __bf16> ||
-                                      (DelayNativeFp16Value && Causal)) &&
+                        // Reuse each row's bounds across its score columns.
+                        if constexpr((std::is_same_v<T, __bf16> || (DelayNativeValue && Causal)) &&
                                      !HeadPadded && (DQ == 64 || DQ == 128) &&
                                      Args::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
                                      !Args::kHasLogitsSoftCap && !Args::kHasSink &&
