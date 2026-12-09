@@ -12,6 +12,7 @@ packaging
 PyYAML>=5.1
 msgpack
 joblib>=1.4.0
+filelock
 simplejson
 ujson
 orjson
