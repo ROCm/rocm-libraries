@@ -25,6 +25,10 @@ include_guard(DIRECTORY)
 include(${CMAKE_CURRENT_LIST_DIR}/rocm-cmake.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/utils.cmake)
 
+# Working directory for the git commands below. Saved at file scope
+# because inside a macro CMAKE_CURRENT_LIST_DIR is the caller's directory.
+set(_monorepo_module_dir "${CMAKE_CURRENT_LIST_DIR}")
+
 # Adds the 'roc::' target names that hipCUB and rocThrust link against. This
 # is called whether rocPRIM was fetched or was already part of the build, so
 # this must be idempotent.
@@ -144,9 +148,14 @@ macro(fetch_monorepo_dep_impl)
       )
     endif()
   elseif(${fetch_method_name} STREQUAL "MONOREPO")
+    # This branch needs git, both to find the repository root and to restore a
+    # sparse checkout below.
+    find_git()
+
     execute_process(
       COMMAND
-      "git" "rev-parse" "--show-toplevel"
+      ${GIT_PATH} "rev-parse" "--show-toplevel"
+      WORKING_DIRECTORY "${_monorepo_module_dir}"
       COMMAND_ERROR_IS_FATAL ANY
       OUTPUT_VARIABLE monorepo_root
     )
@@ -197,14 +206,20 @@ macro(fetch_monorepo_dep_impl)
     if(NOT IS_DIRECTORY "${dep_source_dir}")
       # The source directory of the dependency does not exist in the monorepo.
       # Maybe this is a sparse checkout and we need to add it.
-      #
-      # This requires git!
-      find_git()
 
-      # Add the project directory to the sparse checkout.
+      # Git wants a repo-relative path here. In cone mode it rejects an
+      # absolute path outright. The path is read relative to the repo root,
+      # not WORKING_DIRECTORY.
+      cmake_path(
+        RELATIVE_PATH dep_source_dir
+        BASE_DIRECTORY "${monorepo_root}/"
+        OUTPUT_VARIABLE dep_relative_dir
+      )
+
       execute_process(
         COMMAND
-        ${GIT_PATH} "sparse-checkout" "add" "${dep_source_dir}"
+        ${GIT_PATH} "sparse-checkout" "add" "${dep_relative_dir}"
+        WORKING_DIRECTORY "${_monorepo_module_dir}"
         COMMAND_ERROR_IS_FATAL ANY
       )
     endif()
