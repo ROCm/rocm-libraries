@@ -19681,7 +19681,7 @@ class KernelWriterAssembly(KernelWriter):
 
   def _shiftSrdImpl(self, sgprLo, sgprHi) -> Module:
     module = Module("shiftSrd")
-    if self.states.version[:2] == (12, 5):
+    if self.states.archCaps["PacksSrdNumRecordsIntoSrd1"]:
       with self.allocTmpSgpr(1, tag="shiftSrd_tmpSgprRes") as stmpRes:
         # gfx125x encodes low record-count bits in Srd+1, so this must run
         # after the final Srd+2 limit value is known.
@@ -19704,7 +19704,7 @@ class KernelWriterAssembly(KernelWriter):
     """
     module = Module("vecSrdNonNullMask")
     numRecords = sgpr("Srd%s+2"%addressStr)
-    if self.states.version[:2] == (12, 5):
+    if self.states.archCaps["PacksSrdNumRecordsIntoSrd1"]:
       numRecords = sgpr("Address%s"%addressStr)
       module.add(SLShiftRightB32(dst=numRecords, shiftHex=25, src=sgpr("Srd%s+1"%addressStr), comment="num_records low bits (gfx125x)"))
       module.add(SOrB32(dst=numRecords, src0=numRecords, src1=sgpr("Srd%s+2"%addressStr), comment="num_records != 0 iff any bit set"))

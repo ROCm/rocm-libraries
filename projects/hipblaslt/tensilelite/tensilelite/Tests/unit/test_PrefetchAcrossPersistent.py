@@ -98,6 +98,9 @@ class _ClassicPapWriter:
             use64bShadowLimit=use64b_shadow,
             use64bShadowLimitMX=use64b_shadow_mx,
             version=version,
+            # restoreShadowLimitSrd (KW:3630) reads this; only gfx125x packs the
+            # SRD num_records into Srd+1, other archs keep the normal encoding.
+            archCaps={"PacksSrdNumRecordsIntoSrd1": version[0] == 12 and version[1] == 5},
         )
         self._next_tmp_sgpr = 100
         self.vgprPool = _TrackingRegisterPool(RegisterType.Vgpr)

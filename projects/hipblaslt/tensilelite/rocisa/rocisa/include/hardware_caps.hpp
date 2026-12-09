@@ -558,6 +558,9 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // the same LDS bytes, so those kernels emit an LDS no-op atomic (AsmMemoryHelpers) to force
     // the ordering. True for gfx1250 (12.5.0 and 12.5.1), false elsewhere.
     rv["NeedsLdsNoopAtomic"]         = isaVersion[0] == 12 && isaVersion[1] == 5;
+    // gfx125x packs the low 7 bits of a buffer descriptor's num_records into Srd+1[31:25]
+    // (a 25-bit split encoding), so the SRD shift/restore/null-check paths repack accordingly.
+    rv["PacksSrdNumRecordsIntoSrd1"] = isaVersion[0] == 12 && isaVersion[1] == 5;
     rv["CrosslaneWait"]      = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}});
     rv["TransOpWait"]        = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
     rv["SDWAWait"]           = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});

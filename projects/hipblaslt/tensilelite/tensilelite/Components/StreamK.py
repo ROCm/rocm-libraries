@@ -649,7 +649,7 @@ class StreamK(TileProcessingStrategy):
 
     def shiftSrd(self, writer, srdIdx) -> Module:
       module = Module("shiftSrd")
-      if writer.states.version[:2] == (12, 5):
+      if writer.states.archCaps["PacksSrdNumRecordsIntoSrd1"]:
         with writer.allocTmpSgpr(1, tag="shiftSrd_tmpSgprRes") as stmpRes:
           module.addComment("Shift num records for gfx125x")
           module.add(SAndB32(sgpr(stmpRes.idx), sgpr(srdIdx+2), 0x7F))

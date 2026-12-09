@@ -3644,7 +3644,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       tc = tP["tensorChar"]
       module.add(SCmpEQU32(src0=sgpr("ShadowLimit%s+1" % tc), src1=0, comment="are we within 2^32?"))
       module.add(SCSelectB32(dst=sgpr("Srd%s+2" % tc), src0=sgpr("ShadowLimit%s+0" % tc), src1="BufferLimit", comment="Move shadow to real if we are within 2^32"))
-      if self.states.version[:2] == (12, 5):
+      if self.states.archCaps["PacksSrdNumRecordsIntoSrd1"]:
         # gfx125x encodes low record-count bits in Srd+1, so repack after
         # restoring Srd+2 from ShadowLimit.
         module.addComment0("Shift num records for gfx125x")
