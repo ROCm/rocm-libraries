@@ -563,6 +563,59 @@ def test_dual_period_depthu_128_pins_pgr2(mxfp8_groups: list) -> None:
 
 
 @pytest.mark.cg_components
+def test_deep_plr_is_kept_only_where_tl_reads_ahead(mxfp8_groups: list) -> None:
+    """A group TL cannot read two or three K steps ahead for pins PrefetchLocalRead; the rest keep the global fork.
+
+    TL rejects PrefetchLocalRead >= 2 with the dual-period schedule and with a multi-DU split (a macro tile wider
+    than half the DepthU), and rejects 3 when a LocalSplitU group has fewer than three loop iterations.
+    """
+    seen = set()
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        mi = group["MatrixInstruction"].values
+        depthu = meta["DepthU"]
+        dual_period = "PrefetchGlobalRead" in group
+        multi_du = not dual_period and max(meta["MT"]) > depthu * mi[2] // 256
+        iterations = depthu // (mi[2] * meta["LSU"])
+        if dual_period or multi_du:
+            expected = [1]
+        elif iterations < 3:
+            expected = [1, 2]
+        else:
+            expected = None
+        assert (group["PrefetchLocalRead"].values if "PrefetchLocalRead" in group else None) == expected
+        seen.add("global" if expected is None else tuple(expected))
+    assert seen == {"global", (1,), (1, 2)}
+
+
+@pytest.mark.cg_components
+def test_mxfp4_groups_pin_plr_to_one(tmp_path: Path) -> None:
+    """TL reads ahead for MXFP8 only, so every MXFP4 group keeps PrefetchLocalRead 1."""
+    groups = _mx_subtile_groups(tmp_path, "F4", (4096, 4096, 1, 8192))
+    assert groups
+    assert all(g["PrefetchLocalRead"].values == [1] for g in groups)
+
+
+@pytest.mark.cg_components
+def test_non_tn_mxfp8_groups_pin_plr_to_one(tmp_path: Path) -> None:
+    """TL reads ahead for TN only, so every NN group keeps PrefetchLocalRead 1."""
+    cfg = _base_template()
+    cfg["search_space"] = "subtile"
+    cfg["DataType"] = "F8"
+    cfg["Sizes"] = [[4096, 4096, 1, 8192]]
+    validate_input_config(cfg)
+    apply_input_config_defaults(cfg)
+    get_gemm_problem(cfg)
+    cfg["GemmProblem"] = cfg["GemmProblems"][0]
+    mi_log = tmp_path / "MI_finder_log"
+    mi_log.mkdir()
+    designer = MIDesign(str(mi_log), cfg, mx_block_values=(32, 32), subtile_enabled=True)
+    groups = designer.generate_for_size((4096, 4096, 1, 8192), depthu_values=[64, 128, 256, 512, 1024])
+    assert groups
+    assert all(g["PrefetchLocalRead"].values == [1] for g in groups)
+
+
+@pytest.mark.cg_components
 def test_mx_scale_bytes_rounds_macro_tile_to_32() -> None:
     """The scale byte count uses roundUp(MT, 32) rows, as TensileLite does."""
     assert MIDesign._mx_scale_bytes(256, 32, 16) == 8 * 32

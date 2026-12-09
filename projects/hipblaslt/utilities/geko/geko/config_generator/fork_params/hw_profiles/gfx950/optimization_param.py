@@ -619,7 +619,9 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @param
     def prefetch_local_read(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("PrefetchLocalRead", [0, 1])
+        # 0 would only repeat 1: the subtile scheduler reads one step ahead for both.
+        # MI groups that TL cannot read deeper for pin their own values (MIDesign._deep_plr_values).
+        return self._make_param("PrefetchLocalRead", [1, 2, 3])
 
     @param
     def stagger_u(self, ctx: SizeContext) -> ForkParameter:

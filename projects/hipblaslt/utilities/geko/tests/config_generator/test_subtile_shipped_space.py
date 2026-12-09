@@ -35,11 +35,16 @@ SHIPPED_PARAMS: Dict[str, Any] = {
     "NonTemporalC": 0,
     "NonTemporalD": 0,
     "PrefetchGlobalRead": 1,
-    "PrefetchLocalRead": 1,
+    "PrefetchLocalRead": 1,  # shipped 0 counts as 1, see _equivalent_value
     "StaggerU": None,
     "WorkGroupMapping": None,
     "WorkGroupMappingXCC": None,
 }
+
+
+def _equivalent_value(name: str, value: Any) -> Any:
+    """The searched value that builds the same kernel: TL's subtile scheduler reads one step ahead for PrefetchLocalRead 0 and 1."""
+    return 1 if name == "PrefetchLocalRead" and value == 0 else value
 
 
 def _load_shipped_solutions() -> list:
@@ -118,7 +123,7 @@ def shipped_solutions() -> list:
 def test_shipped_param_values_are_searched(name: str, large_space: Dict[str, Any], shipped_solutions: list) -> None:
     """Every value a shipped MXFP8 subtile kernel uses for this parameter is searched."""
     default = SHIPPED_PARAMS[name]
-    shipped = {s.get(name, default) for s in shipped_solutions} - {None}
+    shipped = {_equivalent_value(name, s.get(name, default)) for s in shipped_solutions} - {None}
     assert shipped
     assert shipped <= _searched_values(large_space, name)
 
@@ -151,3 +156,9 @@ def test_skinny_depthu_1024_lsu1_mt16x16_group(tmp_path: Path, monkeypatch) -> N
     # A LocalSplitU group carries an explicit WorkGroup.
     assert [entry for entry in groups if "WorkGroup" not in entry and entry["MatrixInstruction"].metadata["LSU"] == 1]
     assert {0, 1, 2, 4, 8, 16} <= _searched_values(fork_params, "WorkGroupMapping")
+
+
+@pytest.mark.cg_components
+def test_prefetch_local_read_searches_one_to_three(large_space: Dict[str, Any]) -> None:
+    """PrefetchLocalRead 0 is not searched (it repeats 1); 2 and 3 are."""
+    assert _searched_values(large_space, "PrefetchLocalRead") == {1, 2, 3}

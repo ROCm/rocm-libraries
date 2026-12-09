@@ -522,6 +522,39 @@ class MIDesign:
             and MX_SCALE_SWIZZLE_K % depthu == 0
             and MX_SCALE_SWIZZLE_K // depthu >= 2)
 
+  def _is_multi_du(self, mfma_cand: MFMACandidate, depthu: int, dual_period: bool) -> bool:
+    """Whether TL splits each K iteration into several data DepthU (the legacy mxfp8 multi-DU path) at this DepthU.
+
+    Necessary conditions of TL's multi-DU (Solution.py depthUIteration): the data unroll is half the DepthU
+    for a 128 K instruction, and the split applies when a macro tile is wider than it.
+    """
+    mfma = mfma_cand.mfma
+    data_depthu = depthu * mfma.K // MX_SCALE_SWIZZLE_K
+    return (not dual_period
+            and data_depthu < depthu
+            and max(mfma_cand.MT0, mfma_cand.MT1) > data_depthu)
+
+  def _deep_plr_values(self, mfma_cand: MFMACandidate, depthu: int, dual_period: bool) -> Optional[List[int]]:
+    """PrefetchLocalRead values this MI group keeps, or None to keep the global fork.
+
+    TL reads local data two or three K steps ahead (PrefetchLocalRead 2 and 3) only for gfx950 MXFP8 TN with a
+    single DepthU per K iteration (Solution.py subtileDeepPlrRefusal); the group is pinned to 1 otherwise.
+    A PrefetchLocalRead of 3 also needs three loop iterations when the local read width is the TL default
+    (the classic LoopIters check), which a DepthU of at most two instructions per LocalSplitU group lacks.
+    """
+    if not self._subtile_enabled:
+      return None
+    mfma = mfma_cand.mfma
+    supported = (self._mx_enabled
+                 and self.config["ARCH"] == "gfx950"
+                 and self._gt.data_type in F8_DATA_TYPES
+                 and self._gt.transA == "T" and self._gt.transB == "N")
+    if not supported or dual_period or self._is_multi_du(mfma_cand, depthu, dual_period):
+      return [1]
+    if depthu // (mfma.K * mfma_cand.LSU) < 3:
+      return [1, 2]
+    return None
+
   @staticmethod
   def _mx_scale_bytes(period: int, mx_block: int, mt: int, rows_per_group: int = 32) -> int:
     """Bytes of one operand's MX scales over a scale period, in 32-row groups as TL loads them.
@@ -662,6 +695,9 @@ class MIDesign:
             # A group key replaces the global fork parameter of the same name, so the other groups keep the global PGR values.
             if pin_pgr:
                 mfma_dict["PrefetchGlobalRead"] = [2]
+            plr_values = self._deep_plr_values(mfma_cand, depthu, pin_pgr) if depthu is not None else None
+            if plr_values is not None:
+                mfma_dict["PrefetchLocalRead"] = plr_values
 
             log_output += "# - MatrixInstruction: [{:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}] # {}\n".format(mfma_cand.mfma.M, mfma_cand.mfma.N, mfma_cand.mfma.K, mfma_cand.mfma.B, mfma_cand.mfma.MIBlockM, mfma_cand.mfma.waveTileM, mfma_cand.mfma.waveTileN, mfma_cand.mfma.waveM, mfma_cand.mfma.waveN, comment)
             if mfma_cand.LSU > 1:
@@ -672,6 +708,8 @@ class MIDesign:
                 log_output += f"#   DepthU: [{depthu}]\n"
             if pin_pgr:
                 log_output += "#   PrefetchGlobalRead: [2]\n"
+            if plr_values is not None:
+                log_output += f"#   PrefetchLocalRead: {plr_values}\n"
 
             if mfma_dict not in mi_groups: # This is to avoid duplicate MIs in StreamK.
                 mi_groups.append(mfma_dict)
@@ -686,6 +724,8 @@ class MIDesign:
                     meta["DepthU"] = depthu
                 if pin_pgr:
                     meta["PrefetchGlobalRead"] = 2
+                if plr_values is not None:
+                    meta["PrefetchLocalRead"] = plr_values
                 metadata.append(meta)
 
     with open(mi_log_path,'w') as out:
