@@ -1893,6 +1893,8 @@ def _order_items():
         "fix3": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(3), src2=vgpr(9), comment=""),
         "fix5": lambda: VPermB32(dst=vgpr(5), src0=vgpr(5), src1=vgpr(5), src2=vgpr(9), comment=""),
         "other_perm": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(3), src2=vgpr(10), comment=""),
+        "plainfix3": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(3), src2=vgpr(10), comment=""),
+        "plainfix5": lambda: VPermB32(dst=vgpr(5), src0=vgpr(5), src1=vgpr(5), src2=vgpr(10), comment=""),
         "bad_fix": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(5), src2=vgpr(9), comment=""),
         "mfma3": lambda: MXMFMAInstruction(instType=InstType.INST_F8, accType=InstType.INST_F32, variant=[16, 16, 128, 1],
                                            acc=vgpr(40, 8), a=vgpr(50, 8), b=vgpr(60, 8), acc2=vgpr(40, 8), mxsa=vgpr(3), mxsb=vgpr(7),
@@ -1967,6 +1969,104 @@ def test_scale_fix_order_is_not_checked_for_even_kernels(gp_gfx950, gfx950_iim, 
     def check(module, selectorVgprs, where):
         raise AssertionError("checked " + where)
     monkeypatch.setattr(LS, "checkScaleFixOrder", check)
+    _emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 4, 4, 2, 2])
+
+
+# ---------------------------------------------------------------------------
+# gfx950: a scale fix-up is a VALU write; the MFMA that reads the register
+# needs two instructions after it (WaitAluInsertion.insertScaleFixMfmaWait).
+# ---------------------------------------------------------------------------
+def _fix_wait(names):
+    """Mnemonics (s_nop with its operand) of a section after the pass, and whether the module was rebuilt."""
+    from rocisa.code import Module
+    from tensilelite.Components.Subtile.WaitAluInsertion import insertScaleFixMfmaWait
+    items = _order_items()
+    module = Module("section")
+    for name in names.split():
+        module.add(items[name]())
+    out = insertScaleFixMfmaWait(module, {9})
+    text = []
+    for inst in out.flatitems():
+        words = str(inst).split("//")[0].split()
+        if words:
+            text.append(" ".join(words[:2]) if words[0] == "s_nop" else words[0].rstrip(":"))
+    return text, out is not module
+
+
+@pytest.mark.parametrize("order,nops", [
+    ("read3 read5 wait fix5 mfma5", ["s_nop 1"]),                          # nothing in between: two slots
+    ("read3 read5 wait fix3 data mfma3", ["s_nop 0"]),                     # one instruction in between: one slot
+    ("read3 read5 wait fix3 data data mfma3", []),                         # far enough
+    ("read3 read5 wait fix3 label mfma3", ["s_nop 1"]),                    # a label is not an instruction
+    # fix5 is the one instruction between fix3 and mfma3: one slot is missing.
+    # That nop and mfma3 are then the two instructions between fix5 and mfma5.
+    ("read3 read5 wait fix3 fix5 mfma3 mfma5", ["s_nop 0"]),
+    ("read3 read5 wait fix3 fix5 mfma5 mfma3", ["s_nop 1"]),               # the later fix-up is consumed first
+    ("read3 read5 wait fix3 mfma5 mfma3", ["s_nop 0"]),                    # an MFMA of another register counts as an instruction
+    ("read3 read5 wait other_perm mfma3", []),                             # a v_perm_b32 with another selector is not tracked
+    ("read3 read5 wait mfma3 mfma5", []),                                  # a section without a fix-up is returned as it is
+])
+def test_scale_fix_keeps_two_instructions_ahead_of_its_mfma(order, nops):
+    text, rebuilt = _fix_wait(order)
+    assert [t for t in text if t.startswith("s_nop")] == nops
+    assert rebuilt == bool(nops)
+    assert [t for t in text if not t.startswith("s_nop")] == _fix_wait(order.replace("fix", "plainfix"))[0], "nothing else moved"
+    for i, t in enumerate(text):
+        if t.startswith("s_nop"):
+            assert text[i + 1].startswith(("v_mfma", "v_wmma")), "the nop sits directly in front of the MFMA"
+
+
+def _hazard_distances(src):
+    """(slots between, line) of every v_perm_b32 fix-up that an MFMA reads as a scale operand within two instructions."""
+    insts = []
+    for line in src.splitlines():
+        code = line.split("//")[0].strip()
+        if not code or code.startswith((".", "/*")) or code.endswith(":"):
+            continue
+        insts.append(code)
+    bad = []
+    for i, code in enumerate(insts):
+        if not code.startswith("v_mfma_scale"):
+            continue
+        scales = set(re.findall(r"\bv(\d+)\b", code.split("op_sel")[0].split("],")[-1]))
+        slots, j = 0, i - 1
+        while j >= 0 and slots < 2:
+            prev = insts[j]
+            m = re.match(r"v_perm_b32 v(\d+),", prev)
+            if m and m.group(1) in scales:
+                bad.append((slots, prev))
+            m = re.match(r"s_nop (\d+)", prev)
+            slots += int(m.group(1)) + 1 if m else 1
+            j -= 1
+    return bad
+
+
+@pytest.mark.parametrize("mi,over", [
+    ([16, 16, 128, 1, 1, 1, 1, 1, 1], dict(depth_u=512)),
+    ([16, 16, 128, 1, 1, 3, 1, 1, 1], dict(depth_u=512)),
+    (_BOTH_ODD_1W, {}),
+    (_BOTH_ODD_2W, {}),
+    (_ODD_M7_2W, _DU256),
+])
+def test_no_scale_fix_directly_ahead_of_its_mfma_in_a_kernel(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi, over):
+    """The emitted kernel has no fix-up within two instructions of an MFMA that reads it; without the pass it has."""
+    import tensilelite.Components.Subtile.LogicalScheduler as LS
+    import tensilelite.Components.Subtile.WaitAluInsertion as WAI
+    src = _emit(gfx950_iim, assembler, mi, **over)
+    assert _hazard_distances(src) == []
+    monkeypatch.setattr(WAI, "insertScaleFixMfmaWait", lambda module, selectorVgprs: module)
+    plain = _emit(gfx950_iim, assembler, mi, **over)
+    marker = WAI.SCALE_FIX_MFMA_WAIT_COMMENT
+    kept = [l for l in src.splitlines() if marker not in l]
+    assert kept == plain.splitlines(), "the pass only adds s_nop lines"
+    assert (len(kept) != len(src.splitlines())) == bool(_hazard_distances(plain))
+
+
+def test_scale_fix_wait_is_not_run_for_even_kernels(gp_gfx950, gfx950_iim, assembler, monkeypatch):
+    import tensilelite.Components.Subtile.WaitAluInsertion as WAI
+    def run(module, selectorVgprs):
+        raise AssertionError("ran on an even kernel")
+    monkeypatch.setattr(WAI, "insertScaleFixMfmaWait", run)
     _emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 4, 4, 2, 2])
 
 
