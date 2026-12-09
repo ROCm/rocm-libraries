@@ -106,6 +106,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - NumElementsPerBatchStore: [-1, 0, 4, 8, 16]  # TEST batch sizes
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]

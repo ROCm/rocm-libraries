@@ -49,6 +49,7 @@ BenchmarkProblems:
         - ScheduleIterAlg: [3]
         - LdsPadA: [-1]
         - LdsPadB: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

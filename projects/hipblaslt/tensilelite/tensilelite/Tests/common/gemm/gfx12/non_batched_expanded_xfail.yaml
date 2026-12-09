@@ -103,6 +103,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - ScheduleIterAlg: [3]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 256]   # TransposeA
@@ -131,6 +132,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - ScheduleIterAlg: [3]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 128]   # FP8 non-batched

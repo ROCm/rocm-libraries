@@ -99,6 +99,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - AssertAIGreaterThanEqual: [0, 1]
         - AssertAILessThanEqual: [0, 1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 256]

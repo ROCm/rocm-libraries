@@ -119,6 +119,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - StreamK: [3]
         - NonVolatileWS: [0, 1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

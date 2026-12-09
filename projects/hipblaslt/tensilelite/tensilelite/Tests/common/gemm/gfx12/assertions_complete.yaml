@@ -105,6 +105,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - AssertSizeEqual: [{0: 1}]  # Assert M == N (dict inside list for Fork)
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]

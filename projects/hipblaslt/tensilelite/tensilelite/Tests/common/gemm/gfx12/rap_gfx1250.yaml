@@ -100,6 +100,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -169,6 +170,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -260,6 +262,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -340,6 +343,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -409,6 +413,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -476,6 +481,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -545,6 +551,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -621,6 +628,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -729,6 +737,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -796,6 +805,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -860,6 +870,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -919,6 +930,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -984,6 +996,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

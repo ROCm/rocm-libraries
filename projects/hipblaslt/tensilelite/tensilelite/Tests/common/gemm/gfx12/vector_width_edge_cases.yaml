@@ -78,6 +78,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - LocalReadVectorWidthA: [-1, 1, 2, 4, 8]  # TEST separate A width
         - LocalReadVectorWidthB: [-1, 1, 2, 4, 8]  # TEST separate B width
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]

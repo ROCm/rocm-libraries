@@ -82,6 +82,7 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]  # Required >=2 for UnrollLoopSwapGlobalReadOrder
         - ExpandPointerSwap: [False]  # Must be False with UnrollLoopSwapGlobalReadOrder
         - UnrollLoopSwapGlobalReadOrder: [0, 1]  # TEST swap GR order
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]

@@ -58,6 +58,7 @@ BenchmarkProblems:
         - GlobalReadVectorWidthA: [16, 2]
         - GlobalReadVectorWidthB: [-1, 2]
         - LocalReadVectorWidth: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]
@@ -92,6 +93,7 @@ BenchmarkProblems:
         - ClusterDim: [[1, 1]]
         - GlobalReadVectorWidthA: [-1]
         - GlobalReadVectorWidthB: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]
@@ -127,6 +129,7 @@ BenchmarkProblems:
         - TDMInst: [3]
         - LDSSegmentInterleave: [0]
         - ClusterDim: [[1, 1]]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [32, 32, 1, 64]    # Small
@@ -165,6 +168,7 @@ BenchmarkProblems:
         - GlobalReadVectorWidthA: [1, 2, 4]
         - GlobalReadVectorWidthB: [1, 2, 4]
         - LocalReadVectorWidth: [1, 2]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]
@@ -195,6 +199,7 @@ BenchmarkProblems:
         - TDMInst: [3]
         - LDSSegmentInterleave: [1]
         - ClusterDim: [[1, 1]]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 2, 128]  # batch=2
@@ -231,6 +236,7 @@ BenchmarkProblems:
         - TDMInst: [3]
         - LDSSegmentInterleave: [0]
         - ClusterDim: [[1, 1]]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]
@@ -266,6 +272,7 @@ BenchmarkProblems:
         - TDMInst: [3]
         - LDSSegmentInterleave: [0]
         - ClusterDim: [[1, 1]]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]   # NT
@@ -300,6 +307,7 @@ BenchmarkProblems:
         - TDMInst: [3]
         - LDSSegmentInterleave: [0]
         - ClusterDim: [[1, 1]]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]
@@ -333,6 +341,7 @@ BenchmarkProblems:
         - TDMInst: [3]
         - LDSSegmentInterleave: [0]
         - ClusterDim: [[1, 1]]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]

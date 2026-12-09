@@ -77,6 +77,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - StaggerU: [4]
         - StaggerUStride: [-1, 0, 32, 64, 128, 256]  # TEST stride values
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 256]
@@ -166,6 +167,7 @@ BenchmarkProblems:
         - StaggerU: [4, 8]
         - StaggerUStride: [64, 128]
         - StaggerUMapping: [0, 2]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 512]

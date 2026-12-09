@@ -81,6 +81,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - OptNoLoadLoop: [0, 1]
         - SuppressNoLoadLoop: [True, False]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

@@ -87,6 +87,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - BufferLoad: [True]
         - BufferStore: [True]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

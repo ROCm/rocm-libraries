@@ -82,6 +82,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - TDMInst: [3]
         - TDMLoadWaveSync: [True, False]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

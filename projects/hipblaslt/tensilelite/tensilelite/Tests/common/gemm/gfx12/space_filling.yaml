@@ -102,6 +102,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - SpaceFillingAlgo:
           - [1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 256]

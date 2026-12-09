@@ -81,6 +81,7 @@ BenchmarkProblems:
         - DepthU: [32]
         - WavefrontSize: [32]
         - ScheduleIterAlg: [3]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

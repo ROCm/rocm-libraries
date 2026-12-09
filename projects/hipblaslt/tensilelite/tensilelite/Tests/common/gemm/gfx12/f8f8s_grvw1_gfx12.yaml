@@ -85,6 +85,7 @@ BenchmarkProblems:
         - PrefetchLocalRead: [3]
         - PrefetchGlobalRead: [2]
         - SourceSwap: [true] # known bug for dst f8/b8
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -160,6 +161,7 @@ BenchmarkProblems:
         - PrefetchLocalRead: [3]
         - PrefetchGlobalRead: [2]
         - SourceSwap: [true] # known bug for dst f8/b8
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -235,6 +237,7 @@ BenchmarkProblems:
         - PrefetchLocalRead: [3]
         - PrefetchGlobalRead: [2]
         - SourceSwap: [true] # known bug for dst f8/b8
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -309,6 +312,7 @@ BenchmarkProblems:
         - PrefetchLocalRead: [3]
         - PrefetchGlobalRead: [2]
         - SourceSwap: [true] # known bug for dst f8/b8
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:

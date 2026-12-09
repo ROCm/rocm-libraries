@@ -119,6 +119,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UsePLRPack: [1]
         - UseDualFMAC: [False]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

@@ -79,6 +79,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ScheduleIterAlg: [3]
         - LocalWritePerMfma: [-1, 0.5, 1.0, 2.0]  # TEST auto and specific values
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]

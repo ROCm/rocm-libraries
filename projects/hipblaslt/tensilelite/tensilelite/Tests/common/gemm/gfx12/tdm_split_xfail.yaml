@@ -46,6 +46,7 @@ BenchmarkProblems:
         - TDMInst: [3]
         - TDMSplit: [False, True]  # Test both modes
         - ScheduleIterAlg: [3]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]

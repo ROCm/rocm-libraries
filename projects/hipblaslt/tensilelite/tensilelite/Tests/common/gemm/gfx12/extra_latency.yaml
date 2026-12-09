@@ -119,6 +119,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ExtraLatencyForLR: [2]
         - ExtraMiLatencyLeft: [1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

@@ -102,6 +102,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - TemporalHintMetadata: [0, 1]
         - NonVolatileMetadata: [0, 1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 256]

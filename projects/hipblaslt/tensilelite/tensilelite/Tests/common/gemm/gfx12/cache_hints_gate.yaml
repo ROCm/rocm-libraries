@@ -78,6 +78,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - NonVolatileGate: [0, 1]  # TEST non-volatile (0=False, 1=True)
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]

@@ -79,6 +79,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - GlobalSplitU: [2, 4]
         - GlobalSplitUWorkGroupMappingRoundRobin: [False, True]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

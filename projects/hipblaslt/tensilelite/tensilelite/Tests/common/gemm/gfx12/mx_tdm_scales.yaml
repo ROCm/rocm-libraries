@@ -56,6 +56,7 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
         - 1LDSBuffer: [0]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]
@@ -93,6 +94,7 @@ BenchmarkProblems:
         - ScheduleIterAlg: [3]
         - TDMInst: [3]
         - LDSSegmentInterleave: [0]  # Only NoSwizzle - LDSSegmentInterleave=1 requires unrollMajor
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 2, 64]    # batch=2

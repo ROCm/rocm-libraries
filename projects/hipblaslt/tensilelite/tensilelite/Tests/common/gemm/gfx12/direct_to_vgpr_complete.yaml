@@ -80,6 +80,7 @@ BenchmarkProblems:
         - DirectToVgprA: [False]
         - DirectToVgprB: [False, True]  # TEST DirectToVgprB
         - GlobalReadVectorWidthB: [4, 8]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]

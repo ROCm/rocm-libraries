@@ -72,6 +72,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ScheduleGlobalRead: [1]
         - ScheduleLocalWrite: [1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 256]

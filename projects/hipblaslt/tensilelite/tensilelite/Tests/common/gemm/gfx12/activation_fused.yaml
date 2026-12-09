@@ -120,6 +120,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - ActivationFuncCall: [False, True]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

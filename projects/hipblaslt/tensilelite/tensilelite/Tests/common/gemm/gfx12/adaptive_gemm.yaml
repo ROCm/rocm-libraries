@@ -120,6 +120,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - AdaptiveGemmNTAB: [0, 1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

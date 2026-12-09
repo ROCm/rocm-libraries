@@ -80,6 +80,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - TileProcessingStrategy: ["None", "DataParallel", "StreamK"]  # TEST all strategies
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]
@@ -171,6 +172,7 @@ BenchmarkProblems:
         - StreamK: [3]  # StreamK mode for persistent kernels
         - PersistentXCCMapping: [0, 2, 4]  # TEST XCC mapping modes
         - WorkQueueStealing: [0, 1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]

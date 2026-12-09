@@ -60,7 +60,7 @@ def _params(iim, vwb, rotate):
         "GlobalReadVectorWidthA": -1, "GlobalReadVectorWidthB": -1, "LocalReadVectorWidth": -1,
         "SourceSwap": True, "ExpandPointerSwap": False,
         "GlobalSplitUAlgorithm": "MultipleBuffer", "TDMInst": 3, "TDMIterateMode": -1,
-        "HalfPLR": 1, "TDMSplit": False, "LDSTrInst": False, "LDSSegmentInterleave": 1,
+        "HalfPLR": 1, "_HalfPLR": 1, "TDMSplit": False, "LDSTrInst": False, "LDSSegmentInterleave": 1,
         "LDSSegmentBRotate": rotate, "StreamK": 0, "PrefetchAcrossPersistent": 0,
         "UseSubtileImpl": False, "StoreRemapVectorWidth": 0, "DirectToVgprA": False,
         "DirectToVgprB": False, "DirectToVgprSparseMetadata": False, "WorkGroupMapping": 1,

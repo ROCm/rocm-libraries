@@ -82,6 +82,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - StreamK: [4]
         - StreamKXCCMapping: [0, 2]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

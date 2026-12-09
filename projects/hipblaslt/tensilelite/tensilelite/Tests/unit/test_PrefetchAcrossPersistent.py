@@ -463,6 +463,7 @@ _CLASSIC_KERNEL_BASE = {
     "GuaranteeNoPartialA": False,
     "GuaranteeNoPartialB": False,
     "HalfPLR": 0,
+    "_HalfPLR": 0,
     "NoTailLoop": False,
     "PrefetchGlobalRead": 2,
     "PrefetchGL2": 0,
@@ -515,11 +516,14 @@ def _setup_new_tile_tdm_kernel(prefetch_across_persistent=1, **overrides):
 
 def _pap_wrapper_kernel(**overrides):
     overrides.setdefault("TileProcessingStrategy", "StreamK")
-    return _classic_kernel(
+    kernel = _classic_kernel(
         PrefetchAcrossPersistent=1,
         SpaceFillingAlgo=[],
         **overrides,
     )
+    # Off UseLoopModel the derived value is the request; the scaffold reads the former.
+    kernel["_HalfPLR"] = kernel["HalfPLR"]
+    return kernel
 
 
 def _tensor_parameters(*, with_mx=False, with_metadata=False):
@@ -1497,7 +1501,10 @@ def test_default_grouping_is_not_rejected():
     assert tdmPapRejectReason(_ks(fuse=0)) is None
 
 
-@pytest.mark.parametrize("decline", [{"NumWaves": 1}, {"TDMSplit": True},
+# The split is not a decline: `TDMSplitA`/`TDMSplitB` are per operand, so a split alone leaves
+# the row standing and its set still shares -- `test_scale_less_types_share_nothing` covers the
+# case that does collapse.
+@pytest.mark.parametrize("decline", [{"NumWaves": 1},
                                      {"UseSubtileImpl": True}, {"TDMInst": 1}])
 def test_declined_grouping_answers_with_the_fallback(decline):
     """A grouping TDMFuse asked for but the predicates declined shares nothing."""

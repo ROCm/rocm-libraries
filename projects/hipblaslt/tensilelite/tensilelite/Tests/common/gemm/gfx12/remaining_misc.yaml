@@ -83,6 +83,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - UseSgprForGRO: [-1, 0, 1]  # TEST SGPR for global read offset
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]

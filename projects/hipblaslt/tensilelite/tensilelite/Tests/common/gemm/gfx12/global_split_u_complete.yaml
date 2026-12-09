@@ -108,6 +108,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - GlobalSplitU: [4]
         - GlobalSplitUCoalesced: [False, True]  # TEST coalesced access
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 512]

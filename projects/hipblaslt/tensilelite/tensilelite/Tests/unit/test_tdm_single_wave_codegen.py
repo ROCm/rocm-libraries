@@ -19,11 +19,15 @@ def _instructions(source):
 
 @pytest.fixture(scope="module")
 def kernels():
-    # HalfPLR x DepthU x ClusterDim x StreamK; HalfPLR needs DepthU 64 here
-    # (LoopIters > 1), so 12 of the 16 forks survive.
-    results = emit_kernels_from_config(_CONFIG, limit=16, arch="gfx1250", canonical=False,
-                                       expected_fork_count=16)
-    assert len(results) == 12
+    # HalfPLR x DepthU x ClusterDim x StreamK x UseLoopModel. HalfPLR needs DepthU 64 here
+    # (LoopIters > 1), and the loop model does not take the persistent StreamK arm, so 20 of the
+    # 32 forks survive: the same 12 legacy kernels as before the loop-model arm was added, plus 8
+    # that carry GIR marks. Four of those eight are shapes whose walk fully degenerates, which
+    # used to raise an IndexError the fork loop swallowed, dropping them with no reason given.
+    results = emit_kernels_from_config(_CONFIG, limit=32, arch="gfx1250", canonical=False,
+                                       expected_fork_count=32)
+    assert len(results) == 20
+    assert sum("<GIR:" in src for _, src, _ in results) == 8
     for name, _, error in results:
         assert error == 0, (name, error)
     return results
@@ -42,6 +46,12 @@ def test_halfplr_keeps_global_read_increments(kernels):
     for name, source in halfPLR:
         for line in _instructions(source):
             assert not re.match(r"s_c?mov_b32 s\[sgprGlobalReadIncs[AB]\]", line), (name, line)
+    # The comment is the SCAFFOLD's way of saying it: _HalfPLR is 0 under the loop model, where
+    # GIR silences the last iterations itself and emits no such line. The clearing-in-place
+    # check above is the property, and it is asserted on both paths.
+    scaffold = [(name, source) for name, source in halfPLR if "<GIR:" not in source]
+    assert scaffold, "no scaffold HalfPLR kernel left to check the marker on"
+    for name, source in scaffold:
         assert "no increment on the last iters" in source, name
 
 

@@ -115,6 +115,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - PrefetchGlobalRead: [2]
         - PrefetchGL2: [0, 1, 2]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]

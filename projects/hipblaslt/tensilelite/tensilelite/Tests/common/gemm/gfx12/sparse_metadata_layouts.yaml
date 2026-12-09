@@ -114,6 +114,7 @@ BenchmarkProblems:
         - ScheduleIterAlg: [4]
         - TransposeLDSMetadata: [0]
         - LdsPadMetadata: [0]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 128]

@@ -201,6 +201,7 @@ BenchmarkProblems:
         - WorkGroup: [[8, 8, 1]]  # For MacroTile [128,128] with MIWaveGroup=[2,2]
         - ScheduleIterAlg: [3]
         - StreamK: [3, 4]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 256]

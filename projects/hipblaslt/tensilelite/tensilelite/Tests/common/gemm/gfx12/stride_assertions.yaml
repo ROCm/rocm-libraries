@@ -74,6 +74,7 @@ BenchmarkProblems:
         - DepthU: [64]
         - WavefrontSize: [32]
         - AssertStrideBEqual: [{0: 1}]  # Assert ldb equals value (dict in list)
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]
@@ -163,6 +164,7 @@ BenchmarkProblems:
         - AssertStrideBEqual: [{0: 1}]
         - AssertStrideCEqual: [{0: 1}]
         - AssertStrideDEqual: [{0: 1}]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]

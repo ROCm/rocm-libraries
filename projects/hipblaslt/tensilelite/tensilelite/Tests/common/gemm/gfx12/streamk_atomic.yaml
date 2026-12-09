@@ -101,6 +101,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - StreamK: [5]
         - StreamKAtomic: [0, 1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [512, 512, 1, 512]

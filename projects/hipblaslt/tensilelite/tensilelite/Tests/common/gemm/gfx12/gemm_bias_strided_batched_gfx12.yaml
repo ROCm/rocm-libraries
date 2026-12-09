@@ -324,6 +324,7 @@ BenchmarkProblems:
         #- DirectToVgprSparseMetadata: [0]
         #- WorkGroupMapping: [18]
         #- StoreVectorWidth: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -389,6 +390,7 @@ BenchmarkProblems:
         #- DirectToVgprSparseMetadata: [0]
         #- WorkGroupMapping: [18]
         #- StoreVectorWidth: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -454,6 +456,7 @@ BenchmarkProblems:
         #- DirectToVgprSparseMetadata: [0]
         #- WorkGroupMapping: [18]
         #- StoreVectorWidth: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -519,6 +522,7 @@ BenchmarkProblems:
         #- DirectToVgprSparseMetadata: [0]
         #- WorkGroupMapping: [18]
         #- StoreVectorWidth: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

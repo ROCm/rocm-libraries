@@ -82,6 +82,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - NumLoadsCoalescedA: [1, 2]
         - NumLoadsCoalescedB: [1, 2]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

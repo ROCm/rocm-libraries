@@ -51,6 +51,7 @@ BenchmarkProblems:
         - WaveSeparateGlobalReadA: [1]  # Required for LDSSegmentInterleave
         - LDSSegmentInterleave: [0, 1]  # Test both disabled and enabled
         - ScheduleIterAlg: [3]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===
@@ -132,6 +133,7 @@ BenchmarkProblems:
         - WaveSeparateGlobalReadA: [1]  # Required for LDSSegmentInterleave
         - LDSSegmentInterleave: [0, 1]
         - ScheduleIterAlg: [3]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

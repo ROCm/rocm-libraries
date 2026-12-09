@@ -443,3 +443,76 @@ class TestScaleSelectEffect:
         kernel["ProblemType"] = {"MXBlockFreeA": 128, "MXBlockA": 128}
         mapping = [_scale_sel(stub, kernel, "MXSA", 0, idx) for idx in range(4)]
         assert mapping == [(0, 0), (0, 1), (1, 0), (1, 1)]
+
+
+class _E8M0:
+    """The scale element type: one byte, which is the only width the model maps directly."""
+
+    @staticmethod
+    def numBytes():
+        return 1
+
+
+class TestLoopModelScaleMerge:
+    """The MODELLED merge must equal the grouping the scale reads actually emit.
+
+    `loopModelTarget` tells theta how many tiles one scale ds_load covers, and theta turns that
+    into the carrier a consumer addresses; a merge wider than the fill sends a consumer to a
+    carrier the fill never wrote, which the register-dataflow check reports as WRONG SOURCE.
+    The width is the SCALE's own in either layout -- contiguous A moves rows, not read groups.
+    """
+
+    @staticmethod
+    def _kernel(contiguous):
+        return {
+            "ProblemType": {"DataTypeMXSA": _E8M0()},
+            "UnrollMajorLDSMXSA": 1,
+            "MXScaleFormat": "InMemorySwizzle",
+            # Equal by derivation (`VectorWidthMXSA = VectorWidthA`); set both so a width taken
+            # from the parent cannot pass by accident.
+            "VectorWidthA": 2,
+            "VectorWidthMXSA": 2,
+            "_WaveTileContiguousA": contiguous,
+        }
+
+    @pytest.mark.parametrize("contiguous", [False, True])
+    def test_merge_follows_the_scale_read_width(self, contiguous):
+        from tensilelite.Components.LoopModel.Theta import mxScaleTilesPerRead
+
+        stub = types.SimpleNamespace(
+            states=types.SimpleNamespace(asmCaps={"HasWMMA_V3": True}))
+        merged = mxScaleTilesPerRead(stub, self._kernel(contiguous), "MXSA", 4, 4)
+        assert merged == 2, "a ds_load covers VectorWidthMXSA tiles' scales in either layout"
+
+
+class TestContiguousFreePosition:
+    """`_WaveTileContiguousA` moves the GROUP JUMP, and only that.
+
+    `localReadDo`'s contiguous arm is `vCols = vIdx*matrixInstT*vw` with
+    `offset_val = (eIdx + vCols)*tileStride`, so a wave's `vw` adjacent tiles stay adjacent and
+    the next group starts `matrixInstT*vw` along instead of one wave-group along.  A model that
+    scaled the within-group step too would place every tile but the first wrong.
+    """
+
+    MI_T, VW, GROUP = 16, 2, 64        # GROUP = MatrixInstM * MIWaveGroup * VW, the ordinary jump
+
+    def _ctx(self, contiguous):
+        return types.SimpleNamespace(
+            vectorWidth=self.VW, MIWaveGroupShape=(self.GROUP, self.GROUP), tile01=0,
+            segRowShape=0,
+            contiguousRowShape=(self.MI_T * self.VW) if contiguous else 0)
+
+    def test_ordinary_wave_steps_by_the_wave_group_shape(self):
+        from tensilelite.Lowering.lds_geometry import free_position
+
+        ctx = self._ctx(False)
+        assert [free_position(ctx, t) for t in range(4)] == [0, 1, self.GROUP, self.GROUP + 1]
+
+    def test_contiguous_wave_steps_by_its_own_rows(self):
+        from tensilelite.Lowering.lds_geometry import free_position
+
+        ctx = self._ctx(True)
+        step = self.MI_T * self.VW
+        assert [free_position(ctx, t) for t in range(4)] == [0, 1, step, step + 1]
+        # A `t * matrixInstT` collapse would agree on tile 0 only.
+        assert free_position(ctx, 1) != self.MI_T

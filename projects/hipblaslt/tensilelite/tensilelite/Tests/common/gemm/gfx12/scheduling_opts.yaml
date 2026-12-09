@@ -119,6 +119,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TailloopInNll: [True, False]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

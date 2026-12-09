@@ -81,6 +81,7 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - LDSSegmentInterleave: [-1, 0, 1]
         - GlobalReadVectorWidthA: [8]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 1, 64]
@@ -112,6 +113,7 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - LDSSegmentInterleave: [0, 1]  # Test on vs off
         - GlobalReadVectorWidthB: [8]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 128]

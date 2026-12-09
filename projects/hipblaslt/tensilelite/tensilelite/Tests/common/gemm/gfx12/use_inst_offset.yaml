@@ -119,6 +119,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - UseInstOffsetForGRO: [1]
         - Use64bShadowLimit: [True]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

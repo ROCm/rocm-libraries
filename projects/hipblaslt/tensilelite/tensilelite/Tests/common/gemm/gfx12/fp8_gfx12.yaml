@@ -80,6 +80,7 @@ BenchmarkProblems:
         - DirectToVgprB: [false, true]
         - NumElementsPerBatchStore: [0]
         - StorePriorityOpt: [false]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -155,6 +156,7 @@ BenchmarkProblems:
         - DirectToVgprB: [false, true]
         - NumElementsPerBatchStore: [0]
         - StorePriorityOpt: [false]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -221,6 +223,7 @@ BenchmarkProblems:
         - DirectToVgprB: [false, true]
         - NumElementsPerBatchStore: [0]
         - StorePriorityOpt: [false]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -304,6 +307,7 @@ BenchmarkProblems:
         - DirectToVgprB: [false, true]
         - NumElementsPerBatchStore: [0]
         - StorePriorityOpt: [false]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -393,6 +397,7 @@ BenchmarkProblems:
         - GlobalSplitU: [1, 2]
         - PreloadKernArgs: [true]
         - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:

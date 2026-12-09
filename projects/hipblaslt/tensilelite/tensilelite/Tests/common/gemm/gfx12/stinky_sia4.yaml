@@ -62,6 +62,7 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - GlobalSplitU: [1]
         - WavefrontSize: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -172,6 +173,7 @@ BenchmarkProblems:
         - PrefetchLocalRead: [1]
         - SourceSwap: [true]
         - WavefrontSize: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -246,6 +248,7 @@ BenchmarkProblems:
         - PrefetchLocalRead: [1]
         - SourceSwap: [true]
         - WavefrontSize: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -359,6 +362,7 @@ BenchmarkProblems:
         - PrefetchLocalRead: [1]
         - SourceSwap: [true]
         - WavefrontSize: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -435,6 +439,7 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - SourceSwap: [true]
         - WavefrontSize: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

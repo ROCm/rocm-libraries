@@ -55,6 +55,7 @@ BenchmarkProblems:
         - ScheduleIterAlg: [3]
         - LdsPadA: [-1]
         - LdsPadB: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [16, 16, 1, 64]    # Minimal MxN, K=DepthU

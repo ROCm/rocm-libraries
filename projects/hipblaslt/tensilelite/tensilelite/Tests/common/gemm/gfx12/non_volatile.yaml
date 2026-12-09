@@ -120,6 +120,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - NonVolatileC: [0, 1]
         - NonVolatileD: [0, 1]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           # === EXACT SIZES ===

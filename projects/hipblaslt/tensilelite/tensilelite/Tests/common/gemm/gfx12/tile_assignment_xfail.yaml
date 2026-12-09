@@ -188,6 +188,7 @@ BenchmarkProblems:
         - ScheduleIterAlg: [3]
         - MacroTile: [[64, 64], [128, 128], [128, 64]]
         - WorkGroup: [[16, 16, 1], [32, 8, 1]]
+        - UseLoopModel: [False, True]
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [256, 256, 1, 256]
