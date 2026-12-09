@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -97,7 +98,8 @@ namespace
         }
     }
 
-    // UE4M3 / UE5M3 scales are U[0, 1] rounded to the scale format: values in [0, 1], mean 0.5.
+    // UE4M3 / UE5M3 scales are U[0, 1] rounded to the scale format: values in [0, 1], mean 0.5,
+    // variance 1/12, and many distinct codes (bounds and mean alone accept a constant 0.5).
     TEST(HostUnitMXDataGenMaf2_1, smoke_ue4m3_ue5m3_scales_are_value_uniform)
     {
         struct ScaleFormat
@@ -113,24 +115,36 @@ namespace
         {
             SCOPED_TRACE("scale type " + std::to_string(f.type));
             const auto g = generate(static_cast<hipDataType>(HIP_R_4F_E2M1), f.type, 16, "maf2_1");
-            double     sum = 0;
+            double     sum = 0, sumSq = 0;
+            std::set<uint8_t> distinct;
             for(uint8_t s : g.scales)
             {
                 const double v = decodeScale(s, f.exponentBits);
                 ASSERT_LE(v, 1.0) << int(s);
                 sum += v;
+                sumSq += v * v;
+                distinct.insert(s);
             }
-            EXPECT_NEAR(sum / g.scales.size(), 0.5, 0.03);
+            const double mean = sum / g.scales.size();
+            EXPECT_NEAR(mean, 0.5, 0.03);
+            EXPECT_NEAR(sumSq / g.scales.size() - mean * mean, 1.0 / 12.0, 0.012);
+            EXPECT_GE(distinct.size(), 16u);
         }
     }
 
     // The reference is the data value times its block scale; with data in [-1, 1], every reference
-    // magnitude is at most the largest scale (1). A and B, and maf2_0, use different streams.
+    // magnitude is at most the largest scale (1). The data spreads over many FP8 codes with half of
+    // them negative. A and B, and maf2_0, use different streams.
     TEST(HostUnitMXDataGenMaf2_1, smoke_data_bounded_and_streams_differ)
     {
         const auto a = generate(HIP_R_8F_E4M3, HIP_R_8F_UE8M0, 32, "maf2_1", 0);
         for(float v : a.ref)
             ASSERT_LE(std::fabs(v), 1.0f);
+        const std::set<uint8_t> codes(a.data.begin(), a.data.end());
+        EXPECT_GE(codes.size(), 64u);
+        const auto negative = std::count_if(
+            a.data.begin(), a.data.end(), [](uint8_t c) { return (c & 0x80) != 0; });
+        EXPECT_NEAR(double(negative) / a.data.size(), 0.5, 0.03);
         const auto b = generate(HIP_R_8F_E4M3, HIP_R_8F_UE8M0, 32, "maf2_1", 1);
         const auto n = generate(HIP_R_8F_E4M3, HIP_R_8F_UE8M0, 32, "maf2_0", 0);
         EXPECT_NE(a.data, b.data);
