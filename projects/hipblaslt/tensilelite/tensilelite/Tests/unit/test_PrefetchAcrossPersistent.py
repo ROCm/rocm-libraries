@@ -94,6 +94,7 @@ class _ClassicPapWriter:
             numItersPLR=0,
             numLDSBlk=2,
             papDeferredIssue=None,
+            papIssueInLastTrip=False,
             staggerUCode=False,
             unrollIdx=0,
             use64bShadowLimit=use64b_shadow,
@@ -398,7 +399,7 @@ class _ClassicPapWrapperWriter:
         # rapInPapNextTilePrefetch: prefetchAcrossPersistent raises it over the
         # window where WorkGroup* names the next tile, so RAP's A silencing can
         # tell a next-tile load from an in-loop one.
-        self.states = SimpleNamespace(unrollIdx=0, rapInPapNextTilePrefetch=False)
+        self.states = SimpleNamespace(unrollIdx=0, rapInPapNextTilePrefetch=False, papIssueInLastTrip=False)
         self.vgprPool = _TrackingRegisterPool(RegisterType.Vgpr)
 
     def isPrefetchAcrossPersistentEnabled(self, kernel):
