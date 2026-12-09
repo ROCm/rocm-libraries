@@ -160,6 +160,18 @@ kernel, or any UID when the UID map is missing) has no result and makes the call
 return `HIPBLAS_STATUS_INVALID_VALUE`; the results of the UIDs that were found
 are still returned.
 
+`hipblaslt-bench --algo_method uid --solution_uid <UID>` runs the solution with
+that UID, the same way `--algo_method index --solution_index <n>` runs a solution
+by index. `--solution_uid 0`, the default, searches the solutions that have a
+UID, as `--solution_index -1` does for indices: they are checked in batches, and
+the first batch with a solution that supports the problem is used. The client's
+YAML test data takes the same `solution_uid` text. A UID the library does not
+have is an error, not a fallback to another solution. `--solution_uid` is read
+only with `--algo_method uid`, and `--solution_index` only with
+`--algo_method index`; the bench warns when one is given with another method.
+With `HIPBLASLT_TUNING_FILE` set, `--algo_method all`, `index` and `uid` use the
+heuristic, as before.
+
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
 whatever UID the source solution had. Geko's `merge_solutions`, which a tune

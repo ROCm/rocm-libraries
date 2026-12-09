@@ -638,6 +638,7 @@ Arguments:
   - adaptive: c_bool
   - algo: c_uint32
   - solution_index: c_int32
+  - solution_uid: c_uint64
   - requested_solution_num: c_int32
   - a_type: hipDataType
   - b_type: hipDataType
@@ -820,6 +821,7 @@ Defaults:
   adaptive: false
   algo: 0
   solution_index: -1
+  solution_uid: 0
   requested_solution_num: 1
   initialization: rand_int
   category: nightly
