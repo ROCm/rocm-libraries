@@ -4002,16 +4002,12 @@ rocblaslt_status rocblaslt_copy_matmul(rocblaslt_matmul_desc src, rocblaslt_matm
  * GPU architecture-related functions
  ******************************************************************************/
 
-struct ArchName
+std::string rocblaslt_internal_get_arch_name(const hipDeviceProp_t& prop)
 {
-    std::string operator()(const hipDeviceProp_t& prop) const
-    {
-        // strip out xnack/ecc from name
-        std::string gcnArchName(prop.gcnArchName);
-        std::string gcnArch = gcnArchName.substr(0, gcnArchName.find(":"));
-        return gcnArch;
-    }
-};
+    // strip out xnack/ecc from name
+    std::string gcnArchName(prop.gcnArchName);
+    return gcnArchName.substr(0, gcnArchName.find(":"));
+}
 
 // exported. Get architecture name
 std::string rocblaslt_internal_get_arch_name()
@@ -4075,7 +4071,7 @@ namespace
                     if(err != hipSuccess)
                         throw std::runtime_error(std::string("hipGetDeviceProperties failed: ")
                                                  + hipGetErrorString(err));
-                    device.name = ArchName{}(deviceProperties);
+                    device.name = rocblaslt_internal_get_arch_name(deviceProperties);
                     device.known.store(true, std::memory_order_release);
                 }
             }

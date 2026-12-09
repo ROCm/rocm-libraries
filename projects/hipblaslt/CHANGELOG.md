@@ -27,6 +27,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * w4a16 GEMM support on gfx1150: the w4a16 scale modes (`HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16BF_EXT` through `HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16F_ZP_EXT`) now have kernels for bf16 and fp16 activations, both int4 encodings, and group sizes 32, 64, and 128.
 * `HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED` (`0x40000000`) in `hipblasLtMatmulDescAttributes_t`. It is not an attribute, and `hipblasLtMatmulDescSetAttribute` rejects it. It reserves the range of experimental matmul attributes, so that in C++ they are valid values of the enum, which converting them to was undefined behavior before. The enum's size and underlying type are unchanged.
 * `hipblaslt_ext::getUidFromAlgo`, which returns the SolutionUID of an algo (0 when it has none, such as a JIT kernel or a kernel registered with `hipblasLtLocalKernelRegister`), and the `--Solution UID:` line that `hipblaslt-bench --print_kernel_info` prints for each solution.
+* `HIPBLASLT_TENSILE_LIBPATH` may point at an installed library directory with one sub-directory per architecture (`<path>/<arch>/`); each device uses its own architecture's sub-directory when it holds that architecture's Tensile library, and the directory itself otherwise.
 
 ### Experimental
 
@@ -44,6 +45,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * `tensilelite-client` now moves each remote peer's SDMA queue off KFD's recommended engine by default (`--fused-a2a-sdma-rotate`, default `-1`), in both fused modes. Remote peer queues need an even xGMI SDMA engine from KFD, and a nonzero rotation also needs 14 xGMI SDMA engines; on other nodes pass `--fused-a2a-sdma-rotate=0`.
 * The value of the `GemmA2AShape` solution predicate is now `[MacroTile0, pitch bits, width bits]` instead of `MacroTile0`: the size limits of a `FusedA2A: GemmA2A` solution follow the SDMA copy command of its architecture. Device libraries with such solutions from before this change must be regenerated.
 * `hipblaslt.h` no longer includes `<regex>`, which none of the hipBLASLt headers use. Code that uses `std::regex` must include `<regex>` itself.
+* `hipblasltExtSoftmax`, `hipblasltExtLayerNorm`, `hipblasltExtAMax` and `hipblasLtMatrixTransform` return `HIPBLAS_STATUS_ARCH_MISMATCH` on a device whose architecture has no ExtOp or transform kernels, instead of terminating the process or returning `HIPBLAS_STATUS_INTERNAL_ERROR`. GEMM APIs still return `HIPBLAS_STATUS_INVALID_VALUE` when no Tensile library is available for the device.
 
 ### Removed
 
@@ -83,6 +85,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * gfx1200 and gfx1201 GEMM kernels, and the amax, layer norm and softmax extension-op kernels, now include the `s_wait_alu` instructions these GPUs require, as LLVM does for compiled code. Once a vector instruction has read a scalar register, a later write to that register needs a wait before the next read, or the read can return the old value. Small GEMMs can run 1-4% slower.
 * Fixed a user split-K override (for example `GemmTuning` split-K above 1) on the gfx950 skinny TN custom kernels writing D to the workspace instead of D. Their solutions now refuse split-K and WGM overrides, which the kernels do not take.
 * Fixed `hipblasLtMatmul` accepting a negative leading dimension, and the `hipblaslt_ext` `Gemm` and `GroupedGemm` `setProblem` functions accepting a negative M, N, K or leading dimension. The GPU kernels received these as 32-bit unsigned values near 4 billion. Calls with a negative leading dimension, which used to be accepted, now return `HIPBLAS_STATUS_INVALID_VALUE`, and so do the extension API calls with a negative M, N or K. Grouped layouts (`HIPBLASLT_BATCH_MODE_GROUPED`) with a negative uniform leading dimension are refused the same way, in `hipblasLtMatmul` and `hipblasLtMatmulAlgoGetHeuristic`. For a non-grouped layout with a negative leading dimension, `hipblasLtMatmulAlgoGetHeuristic` returns `HIPBLAS_STATUS_SUCCESS` with no algorithms.
+* Processes using GPUs of different architectures now get each device's own GEMM, ExtOp and matrix-transform kernels. Previously only the architecture of the first device to use hipBLASLt was loaded: other devices found no GEMM algorithms (or all devices failed when the first one had no kernels), ExtOps on them terminated the process, and matrix transforms failed. Also, `hipblasLtMatrixTransform` now always runs on the handle's device, making it current for the call (buffers and stream must belong to that device), and rocRoller's gfx950 custom kernels are preloaded only for gfx950 devices.
 
 ## hipBLASLt 1.5.0 for ROCm 10.2.0
 

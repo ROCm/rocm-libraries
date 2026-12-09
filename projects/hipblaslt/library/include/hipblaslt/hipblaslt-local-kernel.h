@@ -38,14 +38,14 @@
  *  or world-writable, or if the process is running with elevated privileges
  *  (set-user-ID, set-group-ID or file capabilities).
  *
- *  As for the shipped kernels, hipBLASLt describes all devices of one
- *  architecture name in a process by one of them, and heuristic queries on
- *  any of them see that one's kind. Local kernels are therefore not
- *  supported on a device of another kind than that one, as in a process whose
- *  devices of one architecture name differ in compute unit count or chip ID:
+ *  As for the shipped kernels, hipBLASLt describes each device by itself, and
+ *  heuristic queries on a device see its own kind. A device therefore finds
+ *  the local kernels of its kind, also in a process whose devices of one
+ *  architecture name differ in compute unit count or chip ID.
  *  \ref hipblasLtLocalKernelRegister,
  *  \ref hipblasLtLocalKernelSetExactMatch and \ref hipblasLtLocalKernelRefresh
- *  fail on it with HIPBLAS_STATUS_ARCH_MISMATCH.
+ *  fail with HIPBLAS_STATUS_ARCH_MISMATCH on a device whose queries see another
+ *  kind than its own.
  */
 
 #pragma once
