@@ -458,6 +458,13 @@ public:
                 throw std::invalid_argument(
                     "CpuFpReferenceSdpa: numHeads must be divisible by numHeadsK and numHeadsV");
             }
+            // dequantize() walks each tensor's own batch while a per-(batch, KV-head) descale is
+            // validated against Q's batch.
+            if(k.dims()[0] != q.dims()[0] || v.dims()[0] != q.dims()[0])
+            {
+                throw std::invalid_argument(
+                    "CpuFpReferenceSdpa: descales need K and V batch equal to Q batch");
+            }
             validateDescaleShape(options.descaleQ, "descaleQ", q.dims()[0], numHeadsK);
             validateDescaleShape(options.descaleK, "descaleK", q.dims()[0], numHeadsK);
             validateDescaleShape(options.descaleV, "descaleV", q.dims()[0], numHeadsV);

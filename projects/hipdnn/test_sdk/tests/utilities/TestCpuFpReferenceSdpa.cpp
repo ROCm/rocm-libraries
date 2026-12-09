@@ -1180,11 +1180,19 @@ TEST(TestCpuFpReferenceSdpaFp64, AttnMaskWrongShapeThrows)
 
     Tensor<float> wrongKv({3, 6}); // Skv + 1
     Tensor<float> wrongHeads({1, 3, 3, 5}); // H = 3 neither matches 2 nor broadcasts
+    Tensor<float> wrongSq({1, 2, 4, 5}); // Sq + 1, neither 3 nor 1
     Tensor<float> rankFive({1, 1, 2, 3, 5});
-    for(const auto* mask : {&wrongKv, &wrongHeads, &rankFive})
+    for(const auto* mask : {&wrongKv, &wrongHeads, &wrongSq, &rankFive})
     {
-        EXPECT_THROW(CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(mask)),
-                     std::invalid_argument);
+        try
+        {
+            CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(mask));
+            ADD_FAILURE() << "expected std::invalid_argument";
+        }
+        catch(const std::invalid_argument& e)
+        {
+            EXPECT_NE(std::string(e.what()).find("attnMask"), std::string::npos) << e.what();
+        }
     }
 
     Tensor<float> broadcastSq({2, 1, 5}); // [H, 1, Skv]
@@ -2774,10 +2782,21 @@ TEST(TestCpuFpReferenceSdpaBwd, BackwardAttnMaskWrongShapeThrows)
             q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&wrongKv).setDBias(&dBias)),
         std::invalid_argument);
 
+    const auto expectAttnMaskThrow = [&](const SdpaBwdOptions<float>& options) {
+        try
+        {
+            CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV, options);
+            ADD_FAILURE() << "expected std::invalid_argument";
+        }
+        catch(const std::invalid_argument& e)
+        {
+            EXPECT_NE(std::string(e.what()).find("attnMask"), std::string::npos) << e.what();
+        }
+    };
+    const Tensor<float> wrongSq({1, 2, 4, 5}); // Sq + 1, neither 3 nor 1
+    expectAttnMaskThrow(SdpaBwdOptions<float>{}.setMask(&wrongSq));
     const Tensor<float> rankFive({1, 1, 2, 3, 5});
-    EXPECT_THROW(CpuFpReferenceSdpa::backward(
-                     q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&rankFive)),
-                 std::invalid_argument);
+    expectAttnMaskThrow(SdpaBwdOptions<float>{}.setMask(&rankFive));
 }
 
 TEST(TestCpuFpReferenceSdpaBwd, BackwardBatchMismatch)
@@ -3784,4 +3803,57 @@ TEST(TestCpuFpReferenceSdpaFp8, InvalidDescaleShapeThrows)
             o,
             SdpaFwdOptions<float>{}.setMask(noMask).setDescales(&descaleBad, nullptr, nullptr))),
         std::invalid_argument);
+}
+
+// dequantize() walks K's and V's own batch while a per-(batch, KV-head) descale is sized by Q's
+// batch, so a K or V batch other than Q's is rejected before any descale is read.
+TEST(TestCpuFpReferenceSdpaFp8, DescaleWithKvBatchMismatchThrows)
+{
+    const int64_t batch = 1;
+    const int64_t numHeads = 2;
+    const int64_t seqQ = 2;
+    const int64_t seqKv = 2;
+    const int64_t headDim = 2;
+    const int64_t headDimV = 2;
+    Tensor<fp8_e4m3> q({batch, numHeads, seqQ, headDim});
+    Tensor<fp8_e4m3> k({batch, numHeads, seqKv, headDim});
+    Tensor<fp8_e4m3> v({batch, numHeads, seqKv, headDimV});
+    Tensor<fp8_e4m3> kWideBatch({batch + 1, numHeads, seqKv, headDim});
+    Tensor<fp8_e4m3> vWideBatch({batch + 1, numHeads, seqKv, headDimV});
+    Tensor<bfloat16> o({batch, numHeads, seqQ, headDimV});
+    for(auto* t : {&q, &k, &v, &kWideBatch, &vWideBatch})
+    {
+        t->fillWithValue(safeTestTypeCast<fp8_e4m3>(0.5f));
+    }
+
+    // Per-(batch, KV-head) [B, H_kv, 1, 1], sized by Q's batch.
+    Tensor<float> descale({batch, numHeads, 1, 1});
+    descale.fillWithValue(1.0f);
+
+    const TensorBase<float>* noMask = nullptr;
+    const auto runWith = [&](const Tensor<fp8_e4m3>& kIn, const Tensor<fp8_e4m3>& vIn) {
+        CpuFpReferenceSdpa::forward<fp8_e4m3, fp8_e4m3, fp8_e4m3, bfloat16, float>(
+            q,
+            kIn,
+            vIn,
+            o,
+            SdpaFwdOptions<float>{}.setMask(noMask).setDescales(&descale, &descale, &descale));
+    };
+    const auto expectBatchThrow = [&](const Tensor<fp8_e4m3>& kIn, const Tensor<fp8_e4m3>& vIn) {
+        try
+        {
+            runWith(kIn, vIn);
+            ADD_FAILURE() << "expected std::invalid_argument";
+        }
+        catch(const std::invalid_argument& e)
+        {
+            EXPECT_NE(std::string(e.what()).find("K and V batch equal to Q batch"),
+                      std::string::npos)
+                << e.what();
+        }
+    };
+
+    expectBatchThrow(kWideBatch, v);
+    expectBatchThrow(k, vWideBatch);
+    EXPECT_NO_THROW(runWith(k, v));
 }
