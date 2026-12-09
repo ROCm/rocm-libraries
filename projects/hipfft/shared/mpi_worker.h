@@ -130,25 +130,43 @@ static bool multiple_devices_on_rank(const std::vector<fft_params::fft_brick>& b
     return false;
 }
 
-// Gather a whole field to a host buffer on rank 0, using MPI_Gatherv.
-// This is only possible if each rank's bricks are on a single device.
-// local_bricks is the contiguous buffer allocated by
-// alloc_local_bricks with all of the current rank's bricks.
-static void gather_field_v(MPI_Comm                                  mpi_comm,
-                           const std::vector<fft_params::fft_brick>& bricks,
-                           const std::vector<size_t>&                field_stride,
-                           size_t                                    field_dist,
-                           const fft_precision                       precision,
-                           const fft_array_type                      array_type,
-                           std::map<int, gpubuf>&                    local_bricks,
-                           hostbuf&                                  output)
+// Wait for the work on every device holding this rank's bricks, returning false if any wait failed.
+static bool synchronize_local_devices(const std::map<int, gpubuf>& local_bricks)
 {
-    int mpi_rank = 0;
-    MPI_Comm_rank(mpi_comm, &mpi_rank);
-    int mpi_size = 0;
+    bool success = true;
+    for(const auto& local_brick : local_bricks)
+    {
+        rocfft_scoped_device dev(local_brick.first);
+        if(hipDeviceSynchronize() != hipSuccess)
+            success = false;
+    }
+    return success;
+}
+
+// gather_field using MPI_Gatherv: each rank's bricks must share one buffer, with no gap
+// between consecutive bricks.
+static hostbuf gather_field_v(const fft_params&      src_params,
+                              fft_io                 io,
+                              std::map<int, gpubuf>& local_bricks,
+                              const fft_params&      dest_params)
+{
+    const MPI_Comm mpi_comm = *src_params.mp_comm;
+    const int      mpi_rank = src_params.get_process_rank();
+    int            mpi_size = 0;
     MPI_Comm_size(mpi_comm, &mpi_size);
 
+    const bool  is_input     = io == fft_io::fft_io_in;
+    const auto& bricks       = (is_input ? src_params.ifields : src_params.ofields).front().bricks;
+    const auto  precision    = src_params.precision;
+    const auto  array_type   = is_input ? src_params.itype : src_params.otype;
+    const auto& field_stride = is_input ? dest_params.istride : dest_params.ostride;
+    const auto  field_dist   = is_input ? dest_params.idist : dest_params.odist;
+
     auto elem_size = var_size<size_t>(precision, array_type);
+
+    hostbuf output;
+    if(mpi_rank == 0)
+        output.alloc((is_input ? dest_params.isize : dest_params.osize).front() * elem_size);
 
     hostbuf recvbuf;
 
@@ -184,13 +202,13 @@ static void gather_field_v(MPI_Comm                                  mpi_comm,
     // gather brick(s) to rank 0 (to host memory)
     auto mpi_type = get_mpi_type(elem_size);
     // make sure init/execution kernels are done before sending data
-    const auto hip_status = hipDeviceSynchronize();
+    const bool synchronized = synchronize_local_devices(local_bricks);
     // check that all buffers are at least as large as they need
     // for what the process is expected to send
     const bool local_buffer_is_too_small
         = send_count > 0
           && (local_bricks.empty() || send_count > local_bricks.begin()->second.size() / elem_size);
-    bool global_check = hip_status != hipSuccess || local_buffer_is_too_small;
+    bool global_check = !synchronized || local_buffer_is_too_small;
     MPI_Allreduce(MPI_IN_PLACE, &global_check, 1, MPI_CXX_BOOL, MPI_LOR, mpi_comm);
     if(global_check)
     {
@@ -262,26 +280,38 @@ static void gather_field_v(MPI_Comm                                  mpi_comm,
             }
         }
     }
+    return output;
 }
 
-// Gather a whole field to a host buffer on rank 0, using MPI
-// point-to-point operations.  local_bricks is the contiguous buffer
-// allocated by alloc_local_bricks with all of the current rank's
-// bricks.
-static void gather_field_p2p(MPI_Comm                                  mpi_comm,
-                             const std::vector<fft_params::fft_brick>& bricks,
-                             const std::vector<size_t>&                field_stride,
-                             size_t                                    field_dist,
-                             const fft_precision                       precision,
-                             const fft_array_type                      array_type,
-                             std::map<int, gpubuf>&                    local_bricks,
-                             hostbuf&                                  output)
+// gather_field using MPI point-to-point operations.  local_bricks holds the per-device
+// buffers allocated by alloc_local_bricks for the current rank's bricks.
+static hostbuf gather_field_p2p(const fft_params&      src_params,
+                                fft_io                 io,
+                                std::map<int, gpubuf>& local_bricks,
+                                const fft_params&      dest_params)
 {
-    int mpi_rank = 0;
-    MPI_Comm_rank(mpi_comm, &mpi_rank);
+    const MPI_Comm mpi_comm = *src_params.mp_comm;
+    const int      mpi_rank = src_params.get_process_rank();
+
+    const bool  is_input     = io == fft_io::fft_io_in;
+    const auto& bricks       = (is_input ? src_params.ifields : src_params.ofields).front().bricks;
+    const auto  precision    = src_params.precision;
+    const auto  array_type   = is_input ? src_params.itype : src_params.otype;
+    const auto& field_stride = is_input ? dest_params.istride : dest_params.ostride;
+    const auto  field_dist   = is_input ? dest_params.idist : dest_params.odist;
 
     auto elem_size = var_size<size_t>(precision, array_type);
     auto mpi_type  = get_mpi_type(elem_size);
+
+    hostbuf output;
+    if(mpi_rank == 0)
+        output.alloc((is_input ? dest_params.isize : dest_params.osize).front() * elem_size);
+
+    // make sure init/execution kernels are done before sending data
+    bool sync_failed = !synchronize_local_devices(local_bricks);
+    MPI_Allreduce(MPI_IN_PLACE, &sync_failed, 1, MPI_CXX_BOOL, MPI_LOR, mpi_comm);
+    if(sync_failed)
+        throw std::runtime_error("Device synchronization failed on some process");
 
     // map device -> offset, to keep track of the offset of each
     // brick in the per-device buffers
@@ -304,7 +334,8 @@ static void gather_field_p2p(MPI_Comm                                  mpi_comm,
             // get pointer to this brick in the per-device buffer
             auto& cur_offset = offsets.emplace(brick.device, static_cast<size_t>(0)).first->second;
             brick_ptr        = local_brick->second.data_offset(cur_offset);
-            cur_offset += brick_elems * elem_size;
+            // slots may be larger than their bricks (in-place with unequal in/out sizes)
+            cur_offset += src_params.buffer_bytes_for_brick(io, i);
         }
 
         // rank 0 needs to receive the data
@@ -384,70 +415,55 @@ static void gather_field_p2p(MPI_Comm                                  mpi_comm,
                          {0});
         }
     }
+    return output;
 }
 
-// Gather a whole field to a host buffer on rank 0.
-static void gather_field(MPI_Comm                                  mpi_comm,
-                         const std::vector<fft_params::fft_brick>& bricks,
-                         const std::vector<size_t>&                field_stride,
-                         size_t                                    field_dist,
-                         const fft_precision                       precision,
-                         const fft_array_type                      array_type,
-                         std::map<int, gpubuf>&                    local_bricks,
-                         hostbuf&                                  output)
+// Gather src_params's io field (its bricks) to a host buffer on rank 0, laid out per
+// dest_params's global strides, distance and size (dest_params's fields are ignored).
+static hostbuf gather_field(const fft_params&      src_params,
+                            fft_io                 io,
+                            std::map<int, gpubuf>& local_bricks,
+                            const fft_params&      dest_params)
 {
-    if(multiple_devices_on_rank(bricks))
-    {
-        // Can't do MPI_Gather, as MPI assumes we only have one pointer per rank
-        gather_field_p2p(mpi_comm,
-                         bricks,
-                         field_stride,
-                         field_dist,
-                         precision,
-                         array_type,
-                         local_bricks,
-                         output);
-    }
-    else
-    {
-        // Do gather, which is more efficient
-        gather_field_v(mpi_comm,
-                       bricks,
-                       field_stride,
-                       field_dist,
-                       precision,
-                       array_type,
-                       local_bricks,
-                       output);
-    }
+    const bool  is_input = io == fft_io::fft_io_in;
+    const auto& bricks   = (is_input ? src_params.ifields : src_params.ofields).front().bricks;
+    const auto  elem_size
+        = var_size<size_t>(src_params.precision, is_input ? src_params.itype : src_params.otype);
+
+    // MPI_Gatherv needs one buffer per rank, with no gap between its bricks
+    bool use_p2p = multiple_devices_on_rank(bricks);
+    for(size_t i = 0; !use_p2p && i < bricks.size(); ++i)
+        use_p2p = src_params.buffer_bytes_for_brick(io, i)
+                  > compute_ptrdiff(bricks[i].length(), bricks[i].stride) * elem_size;
+
+    // MPI_Gatherv is more efficient
+    return use_p2p ? gather_field_p2p(src_params, io, local_bricks, dest_params)
+                   : gather_field_v(src_params, io, local_bricks, dest_params);
 }
 
-// Allocate device buffer(s) to hold all of the bricks for this rank.
-// A rank can have N bricks on it but this will allocate one
-// contiguous buffer per device and return pointers to each of the N bricks.
-static void
-    alloc_local_bricks(int                                       mpi_rank,
-                       const std::vector<fft_params::fft_brick>& bricks,
-                       size_t                                    elem_size,
-                       std::map<int, gpubuf>&                    buffers,
-                       std::vector<void*>&                       buffer_ptrs,
-                       const std::vector<fft_params::fft_brick>* corresponding_in_place_bricks
-                       = nullptr,
-                       size_t corresponding_in_place_elem_size = 0)
+// Allocate device buffer(s) to hold all of the current rank's bricks
+// of the io side of params.  A rank can have N bricks on it but this
+// will allocate one contiguous buffer per device and return pointers
+// to each of the N bricks.
+static void alloc_local_bricks(const fft_params&      params,
+                               fft_io                 io,
+                               std::map<int, gpubuf>& buffers,
+                               std::vector<void*>&    buffer_ptrs)
 {
+    const int   mpi_rank = params.get_process_rank();
+    const bool  is_input = io == fft_io::fft_io_in;
+    const auto& bricks   = (is_input ? params.ifields : params.ofields).front().bricks;
+
     // Get bricks that are local to this rank
     auto local_range = std::equal_range(bricks.begin(), bricks.end(), mpi_rank, match_rank());
-    if(corresponding_in_place_bricks)
+    if(params.placement == fft_placement_inplace)
     {
-        if(corresponding_in_place_elem_size == 0)
-            throw std::invalid_argument("Invalid element size for corresponding in-place I/O data");
-
+        const auto& other_bricks = (is_input ? params.ofields : params.ifields).front().bricks;
         for(auto brick = local_range.first; brick != local_range.second; ++brick)
         {
             const size_t brick_idx = std::distance(bricks.begin(), brick);
-            if(brick_idx >= corresponding_in_place_bricks->size()
-               || corresponding_in_place_bricks->at(brick_idx).rank != mpi_rank
-               || corresponding_in_place_bricks->at(brick_idx).device != brick->device)
+            if(brick_idx >= other_bricks.size() || other_bricks[brick_idx].rank != mpi_rank
+               || other_bricks[brick_idx].device != brick->device)
                 throw std::invalid_argument("Invalid configuration for in-place operations");
         }
     }
@@ -459,12 +475,7 @@ static void
     {
         const size_t brick_idx = std::distance(bricks.begin(), brick);
         buffer_byte_sizes.insert({brick->device, static_cast<size_t>(0)}).first->second
-            += std::max(compute_ptrdiff(brick->length(), brick->stride) * elem_size,
-                        corresponding_in_place_bricks
-                            ? compute_ptrdiff(corresponding_in_place_bricks->at(brick_idx).length(),
-                                              corresponding_in_place_bricks->at(brick_idx).stride)
-                                  * corresponding_in_place_elem_size
-                            : 0);
+            += params.buffer_bytes_for_brick(io, brick_idx);
     }
 
     // Alloc buffers for each device
@@ -488,13 +499,7 @@ static void
         // Use buffer_byte_sizes to count down bricks for each device
         auto& remaining_byte_size = buffer_byte_sizes[brick->device];
         auto  offset_bytes        = buf.size() - remaining_byte_size;
-        remaining_byte_size
-            -= std::max(compute_ptrdiff(brick->length(), brick->stride) * elem_size,
-                        corresponding_in_place_bricks
-                            ? compute_ptrdiff(corresponding_in_place_bricks->at(brick_idx).length(),
-                                              corresponding_in_place_bricks->at(brick_idx).stride)
-                                  * corresponding_in_place_elem_size
-                            : 0);
+        remaining_byte_size -= params.buffer_bytes_for_brick(io, brick_idx);
         buffer_ptrs.push_back(buf.data_offset(offset_bytes));
     }
 }
@@ -529,12 +534,12 @@ void exec_testcases(MPI_Comm                          mpi_comm,
                     const std::string&                token,
                     const std::vector<std::string>&   lib_strings,
                     std::vector<std::vector<double>>& gpu_time,
-                    std::map<int, gpubuf>&            local_inputs,
-                    std::vector<void*>&               local_input_ptrs,
-                    std::map<int, gpubuf>&            local_outputs,
-                    std::vector<void*>&               local_output_ptrs,
                     size_t                            ntrial)
 {
+    // there would be no output to validate
+    if(ntrial == 0)
+        return;
+
     const param_creator_t<params_t> make_params;
     auto                            all_params = make_params(lib_strings);
 
@@ -598,19 +603,16 @@ void exec_testcases(MPI_Comm                          mpi_comm,
 
     // use first params to know things like precision, type that
     // won't change between libraries
-    auto&      params        = all_params.front();
-    const auto in_elem_size  = var_size<size_t>(params.precision, params.itype);
-    const auto out_elem_size = var_size<size_t>(params.precision, params.otype);
+    auto&      params       = all_params.front();
+    const auto in_elem_size = var_size<size_t>(params.precision, params.itype);
+
+    std::map<int, gpubuf> local_inputs;
+    std::vector<void*>    local_input_ptrs;
+    std::map<int, gpubuf> local_outputs;
+    std::vector<void*>    local_output_ptrs;
 
     // allocate and initialize input buffers
-    alloc_local_bricks(mpi_rank,
-                       params.ifields.back().bricks,
-                       in_elem_size,
-                       local_inputs,
-                       local_input_ptrs,
-                       params.placement == fft_placement_inplace ? &params.ofields.back().bricks
-                                                                 : nullptr,
-                       out_elem_size);
+    alloc_local_bricks(params, fft_io::fft_io_in, local_inputs, local_input_ptrs);
 
     init_local_input<decltype(params), gpubuf>(
         mpi_rank, params, params.ifields.back().bricks, in_elem_size, local_input_ptrs);
@@ -619,18 +621,8 @@ void exec_testcases(MPI_Comm                          mpi_comm,
     std::optional<reference_fft_data_t> reference_fft;
     if(fftw_compare)
     {
-        hostbuf    ref_input;
         const auto ref_params = params.make_params_for_reference_cpu();
-        ref_input.alloc(ref_params.isize.front() * in_elem_size);
-
-        gather_field(mpi_comm,
-                     params.ifields.front().bricks,
-                     ref_params.istride,
-                     ref_params.idist,
-                     params.precision,
-                     params.itype,
-                     local_inputs,
-                     ref_input);
+        hostbuf    ref_input  = gather_field(params, fft_io::fft_io_in, local_inputs, ref_params);
 
         if(mpi_rank == 0)
         {
@@ -646,11 +638,7 @@ void exec_testcases(MPI_Comm                          mpi_comm,
     }
     else
     {
-        alloc_local_bricks(mpi_rank,
-                           params.ofields.back().bricks,
-                           out_elem_size,
-                           local_outputs,
-                           local_output_ptrs);
+        alloc_local_bricks(params, fft_io::fft_io_out, local_outputs, local_output_ptrs);
     }
 
     // execute FFTs
@@ -739,19 +727,13 @@ void exec_testcases(MPI_Comm                          mpi_comm,
         VectorNorms          cpu_output_norm;
 
         if(mpi_rank == 0)
-        {
             cpu_output_norm = reference_fft->get_norm<fft_io::fft_io_out>(params.nbatch).get();
-            gpu_output.front().alloc(params.osize.front() * out_elem_size);
-        }
 
-        gather_field(mpi_comm,
-                     params.ofields.front().bricks,
-                     params.ostride,
-                     params.odist,
-                     params.precision,
-                     params.otype,
-                     params.placement == fft_placement_inplace ? local_inputs : local_outputs,
-                     gpu_output.front());
+        gpu_output.front()
+            = gather_field(params,
+                           fft_io::fft_io_out,
+                           params.placement == fft_placement_inplace ? local_inputs : local_outputs,
+                           params);
 
         if(mpi_rank == 0)
         {
@@ -1136,12 +1118,6 @@ int mpi_worker_main(const std::string& description, int argc, char* argv[])
         }
     }
 
-    // Resize buffers based on the number of GPUs assigned
-    std::map<int, gpubuf> local_inputs;
-    std::vector<void*>    local_input_ptrs;
-    std::map<int, gpubuf> local_outputs;
-    std::vector<void*>    local_output_ptrs;
-
     // timing results - for each lib, store a vector of measured
     // times
     std::vector<std::vector<double>> gpu_time;
@@ -1149,18 +1125,8 @@ int mpi_worker_main(const std::string& description, int argc, char* argv[])
 
     // if reversing, cut runs in half for first pass
     size_t ntrial_pass1 = reverse ? (ntrial + 1) / 2 : ntrial;
-    exec_testcases<params_t>(mpi_comm,
-                             mpi_rank,
-                             run_bench,
-                             test_sequence,
-                             token,
-                             lib_strings,
-                             gpu_time,
-                             local_inputs,
-                             local_input_ptrs,
-                             local_outputs,
-                             local_output_ptrs,
-                             ntrial_pass1);
+    exec_testcases<params_t>(
+        mpi_comm, mpi_rank, run_bench, test_sequence, token, lib_strings, gpu_time, ntrial_pass1);
     if(reverse)
     {
         size_t ntrial_pass2 = ntrial / 2;
@@ -1175,10 +1141,6 @@ int mpi_worker_main(const std::string& description, int argc, char* argv[])
                                  token,
                                  lib_strings,
                                  gpu_time,
-                                 local_inputs,
-                                 local_input_ptrs,
-                                 local_outputs,
-                                 local_output_ptrs,
                                  ntrial_pass2);
         // put back to normal order
         std::reverse(lib_strings.begin(), lib_strings.end());

@@ -2,10 +2,15 @@
 // SPDX-License-Identifier:  MIT
 
 #include "Utils.hpp"
+#include "Handle.hpp"
 
 #include <algorithm>
+#include <limits>
+#include <memory>
+#include <utility>
 
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/engine_details_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
@@ -45,9 +50,10 @@ ActivationParams
         }
         if(attrs.relu_lower_clip().has_value() && attrs.relu_lower_clip().value() != 0.f)
         {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Standard relu with a non-zero lower_clip is not supported");
+            return ActivationParams{ActivationMode::CLAMP,
+                                    static_cast<double>(*attrs.relu_lower_clip()),
+                                    static_cast<double>(std::numeric_limits<float>::max()),
+                                    0.0};
         }
         return ActivationParams{ActivationMode::RELU, 0.0, 0.0, 0.0};
     }
@@ -90,7 +96,7 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& findTensorAttribut
         tensorMap,
     int64_t uid)
 {
-    if(auto tensorAttr = tensorMap.find(uid); tensorAttr != tensorMap.end())
+    if(const auto tensorAttr = tensorMap.find(uid); tensorAttr != tensorMap.end())
     {
         return *tensorAttr->second;
     }
@@ -184,6 +190,30 @@ bool hasOnly16ByteAlignedTensors(
                || (tensor->alignment() >= REQUIRED_ALIGNMENT
                    && tensor->alignment() % REQUIRED_ALIGNMENT == 0);
     });
+}
+
+void storeEngineDetails(Handle& handle,
+                        int64_t engineId,
+                        const std::vector<hipdnn_flatbuffers_sdk::data_objects::KnobT>& knobs,
+                        const std::vector<int32_t>& behaviorNotes,
+                        hipdnnPluginConstData_t& detailsOut)
+{
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Knob>> knobOffsets;
+    knobOffsets.reserve(knobs.size());
+    for(const auto& knob : knobs)
+    {
+        knobOffsets.push_back(hipdnn_flatbuffers_sdk::data_objects::Knob::Pack(builder, &knob));
+    }
+    const auto knobVector = builder.CreateVector(knobOffsets);
+    const auto behaviorNoteVector = builder.CreateVector(behaviorNotes);
+    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(
+        builder, engineId, knobVector, behaviorNoteVector));
+
+    auto detachedBuffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+    detailsOut.ptr = detachedBuffer->data();
+    detailsOut.size = detachedBuffer->size();
+    handle.storeEngineDetailsDetachedBuffer(detailsOut.ptr, std::move(detachedBuffer));
 }
 
 bool hasNoStrayRaggedOffsetMultiplier(

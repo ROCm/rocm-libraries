@@ -18,10 +18,11 @@ struct Arguments;
 // stream during timed runs (0 disables it); cotenant_max_occupancy caps its
 // workgroups per CU through LDS reservation.
 //
-// sm_count_target maps to HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET and
-// streamk_tile_scheduling_mode maps to HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT
-// as a tri-state {0=OFF, 1=ON, 2=AUTO}. The resolved mode defaults to -1
-// ("unset"): a negative value tells the bench to leave the attribute untouched
+// sm_count_target sets the handle's compute-unit target for both C and C++ problems.
+// streamk_tile_scheduling_mode sets the matmul descriptor, C++ GEMM instance,
+// and C++ heuristic preference as a tri-state {0=OFF, 1=ON, 2=AUTO}.
+// The resolved mode defaults to -1
+// ("unset"): a negative value tells the bench to leave the setting untouched
 // so the library default applies. streamk_tile_scheduling_mode_str() holds the raw
 // CLI token (off|on|auto or 0|1|2) before client.cpp resolves it.
 //
@@ -31,10 +32,13 @@ struct Arguments;
 //
 // verification_failures counts the -v checks of D that failed: one per gemm, per solution,
 // for each of the norm and allclose checks, plus one per solution whose post_bench_verify_iters
-// relaunches differed from the first launch (however many gemms or relaunches differed). With
+// relaunches differed from the first launch (however many gemms or relaunches differed), plus
+// one per solution whose uniform_check failed with uniform summation order on. With
 // verify_strict set, verification_exit_code turns a run that would exit 0 into exit code 2 when
-// any check failed. apply_to enables these checks for every case when verify_strict
+// any check of D failed. apply_to enables these checks for every case when verify_strict
 // is set, even if a case disables them; strict verification is a run-wide requirement.
+// extra_check_failures counts the failed norm checks of E, the bias gradient and amaxD,
+// which do not affect the exit code; reported_failures is the sum of both.
 //
 // post_bench_verify_iters is the number of untimed relaunches of each solution after timing
 // (0 turns them off); every relaunch must give the same D, bit for bit, as the first launch.
@@ -52,6 +56,8 @@ namespace hipblaslt_bench_options
     std::string& uniform_summation_order_str();
     bool&        verify_strict();
     int64_t&     verification_failures();
+    int64_t&     extra_check_failures();
+    int64_t      reported_failures();
     int          verification_exit_code(int ret);
     // Defined in hipblaslt_arguments.cpp because tensilelite-tests compiles
     // hipblaslt_bench_options.cpp without the headers required by Arguments.
