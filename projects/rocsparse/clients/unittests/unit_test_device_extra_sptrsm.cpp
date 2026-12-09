@@ -999,7 +999,7 @@ namespace grid_clamp_before_write
             }
         }
 
-        DeviceBuffer(const DeviceBuffer&)            = delete;
+        DeviceBuffer(const DeviceBuffer&) = delete;
         DeviceBuffer& operator=(const DeviceBuffer&) = delete;
     };
 

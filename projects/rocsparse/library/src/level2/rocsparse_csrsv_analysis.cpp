@@ -163,7 +163,7 @@ static rocsparse_status rocsparse_trm_transpose(rocsparse_handle          handle
     size_t csrt_row_ptr_size_in_bytes{};
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::csrsm_bytes(m_plus_one, sizeof_I, csrt_row_ptr_size_in_bytes));
-    void**       ref_csrt_row_ptr           = info->get_ref_transposed_row_ptr();
+    void** ref_csrt_row_ptr = info->get_ref_transposed_row_ptr();
 
     RETURN_IF_HIP_ERROR(
         rocsparse_hipMallocAsync(ref_csrt_row_ptr, csrt_row_ptr_size_in_bytes, stream));
@@ -393,12 +393,12 @@ rocsparse_status rocsparse::gtrm_analysis(rocsparse_handle          handle,
     RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(temp_buffer, 0, zero_size_in_bytes, stream));
 
     // workspace
-    const rocsparse_indextype workspace_indextype     = csr_col_ind_indextype;
-    void*                     workspace               = ptr;
+    const rocsparse_indextype workspace_indextype = csr_col_ind_indextype;
+    void*                     workspace           = ptr;
     ptr += workspace_size_in_bytes;
 
     // workspace22
-    void*        workspace2               = ptr;
+    void* workspace2 = ptr;
     ptr += workspace2_size_in_bytes;
 
     // rocprim buffer
