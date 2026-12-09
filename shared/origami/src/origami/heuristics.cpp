@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <utility>
 
 #include "origami/gemm.hpp"
 #include "origami/hardware.hpp"
@@ -128,6 +129,36 @@ constexpr std::array<cms_kernel_entry_t, 37> gfx950_cms_kernels = {{
 }};
 
 constexpr size_t cms_kernel_entry_count() { return gfx950_cms_kernels.size(); }
+
+// The MX FP8 TN subtile kernels with a 320-wide macro tile cover a problem in fewer, longer
+// workgroups than the 256-wide tiles do. That wins once the main loop is long enough to pay
+// for the lower occupancy, and loses below it. The model does not place the crossover, so
+// reject these tiles below the measured K.
+constexpr size_t mx_fp8_wide_tile_min_k = 576;
+
+constexpr std::array<std::pair<uint16_t, uint16_t>, 2> mx_fp8_wide_tiles = {
+    {{320, 256}, {256, 320}}};
+
+void register_mx_fp8_wide_tiles(origami::heuristics_database_t& db) {
+  origami::heuristic_params_t rejected;
+  rejected.reject = true;
+
+  for (const auto& [mt_m, mt_n] : mx_fp8_wide_tiles) {
+    origami::heuristic_key_t key;
+    key.arch        = origami::hardware_t::architecture_t::gfx950;
+    key.a_dtype     = origami::data_type_t::Float8;
+    key.b_dtype     = origami::data_type_t::Float8;
+    key.a_transpose = origami::transpose_t::T;
+    key.b_transpose = origami::transpose_t::N;
+    key.mt_m        = mt_m;
+    key.mt_n        = mt_n;
+    key.mt_k        = 128;
+    key.subtile     = true;
+    key.max_k       = mx_fp8_wide_tile_min_k - 1;
+
+    db.add_entry(key, rejected);
+  }
+}
 
 void register_cms_kernels(origami::heuristics_database_t& db) {
   for (const auto& entry : gfx950_cms_kernels) {
@@ -384,6 +415,8 @@ bool heuristics_database_t::has_hand_optimized_entry(hardware_t::architecture_t 
 void heuristics_database_t::initialize_defaults() {
   // CMS kernel efficiencies
   register_cms_kernels(*this);
+
+  register_mx_fp8_wide_tiles(*this);
 }
 
 // ============================================================================
