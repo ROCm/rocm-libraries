@@ -5542,7 +5542,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     """gfx1250: s_prefetch_inst[_pc_rel] is a no-op unless MODE.SCALAR_PREFETCH_EN (hwreg 1, bit 24)
     is set, so set it whenever software instruction prefetch is enabled for this kernel."""
     module = Module("ScalarPrefetchEnable")
-    if self.states.version == (12, 5, 0):
+    if self.states.archCaps["HasScalarInstPrefetch"]:
       swpRelEn, swpAbsEn = resolveSwInstructionPrefetch(
           kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
           True,
@@ -8105,7 +8105,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # downstream by the baseSgpr=-1 reservation gate and the C++ passes.
       swpRelEnable, swpAbsEnable = resolveSwInstructionPrefetch(
           kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
-          self.states.version == (12, 5, 0),
+          self.states.archCaps["HasScalarInstPrefetch"],
           bool(isPersistent(kernel)),
           kernel["ProblemType"]["DataType"].isDouble())
 
@@ -11511,11 +11511,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # The StreamK/ISA guards below mirror the resolver (defense-in-depth).
     swpAbsRequested = resolveSwInstructionPrefetch(
         kernel.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO),
-        self.states.version == (12, 5, 0),
+        self.states.archCaps["HasScalarInstPrefetch"],
         bool(isPersistent(kernel)),
         kernel["ProblemType"]["DataType"].isDouble())[1]
     if swpAbsRequested and not isPersistent(kernel) \
-       and self.states.version == (12, 5, 0):
+       and self.states.archCaps["HasScalarInstPrefetch"]:
       # Force the base past the live-in kernarg preload region when preloading is enabled.
       prefetchPreloadGuard = []
       if kernel["PreloadKernArgs"]:

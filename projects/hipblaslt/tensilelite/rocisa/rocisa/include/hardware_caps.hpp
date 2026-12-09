@@ -568,6 +568,12 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // gfx125x packs the low 7 bits of a buffer descriptor's num_records into Srd+1[31:25]
     // (a 25-bit split encoding), so the SRD shift/restore/null-check paths repack accordingly.
     rv["PacksSrdNumRecordsIntoSrd1"] = isaVersion[0] == 12 && isaVersion[1] == 5;
+    // gfx1250 has s_prefetch_inst[_pc_rel] software instruction prefetch, which is a no-op
+    // unless MODE.SCALAR_PREFETCH_EN (hwreg 1, bit 24) is set. KernelWriter emits that
+    // s_setreg, resolves the rel/abs enable pair, and reserves the abs base SGPR triple only
+    // on this arch. Exactly (12,5,0): gfx1251 (12,5,1) is NOT treated as having it, so unlike
+    // the (12,5)-wide caps above this one is pinned to the single stepping.
+    rv["HasScalarInstPrefetch"] = checkInList(isaVersion, {{12, 5, 0}});
     rv["CrosslaneWait"]      = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}});
     rv["TransOpWait"]        = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
     rv["SDWAWait"]           = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
