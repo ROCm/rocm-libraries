@@ -3747,7 +3747,7 @@ Tests:
   unit_check: 0
   gpu_arch: '1250'
 
-# BF16 maf2_1: each double draw is rounded to float, then to BF16.
+# BF16 maf2_1: each double draw is rounded once to BF16 (nearest even).
 - name: matmul_one_bf16_maf2_1
   category: quick
   function:
