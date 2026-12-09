@@ -1,1 +1,2 @@
 _ZN11TensileLite5Debug8InstanceEv
+_ZN11TensileLite24innermostQueryMatchScopeINS_19SolutionMatchingTagEEERPNS_15QueryMatchScopeIT_EEv

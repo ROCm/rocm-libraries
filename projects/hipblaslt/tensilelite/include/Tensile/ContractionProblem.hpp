@@ -26,6 +26,10 @@
 
 #pragma once
 
+#include <optional>
+#include <utility>
+#include <vector>
+
 #include <Tensile/Activation.hpp>
 #include <Tensile/KernelLanguageTypes.hpp>
 #include <Tensile/PerformanceMetricTypes.hpp>
@@ -1763,6 +1767,12 @@ namespace TensileLite
                                  bool                                 useGateResidual = false,
                                  std::vector<rocisa::DataType> const& gateResidualDataTypeWhiteList
                                  = std::vector<rocisa::DataType>());
+
+        /**
+         * How a library query matched a solution. A query given this problem
+         * records it in the QueryMatchScope open on its thread.
+         */
+        using QueryMatchTag = SolutionMatchingTag;
 
     private:
         TensorOps m_aOps;

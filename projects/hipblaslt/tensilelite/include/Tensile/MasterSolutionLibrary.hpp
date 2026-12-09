@@ -36,9 +36,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <Tensile/Debug.hpp>
+#include <Tensile/ExternalSolutionResolver.hpp>
 #include <Tensile/ReadMostlyMap.hpp>
 #include <Tensile/SingleSolutionLibrary.hpp>
 #include <Tensile/SolutionBlobCache.hpp>
@@ -86,6 +89,15 @@ namespace TensileLite
         // the first few fields.
         std::map<std::string, std::shared_ptr<SolutionBlobCache<MySolution>>>* solutionSources
             = nullptr;
+
+        // The ExternalUID stubs of the file being read, if it has any. Leaves
+        // that name a stub index capture it.
+        std::shared_ptr<ExternalSolutionResolver<MySolution>> externals;
+
+        // What the stubs of the master reading this file reach through. A
+        // placeholder keeps it, to point the stubs of the shard it loads at
+        // this master.
+        std::weak_ptr<ExternalSolutionMaster<MySolution>> externalMaster;
     };
 
     /**
@@ -136,6 +148,13 @@ namespace TensileLite
         if(ctx == nullptr || (ctx->solutions == nullptr && ctx->blobCache == nullptr))
             return nullptr;
 
+        if(ctx->externals)
+        {
+            auto stub = ctx->externals->targets.find(index);
+            if(stub != ctx->externals->targets.end())
+                return std::make_shared<SSLib>(index, stub->second, ctx->externals);
+        }
+
         if(ctx->blobCache)
         {
             if(!ctx->blobCache->contains(index))
@@ -157,7 +176,9 @@ namespace TensileLite
  * for serialization purposes.
  */
     template <typename MyProblem, typename MySolution = typename MyProblem::Solution>
-    struct MasterSolutionLibrary : public SolutionLibrary<MyProblem, MySolution>
+    struct MasterSolutionLibrary
+        : public SolutionLibrary<MyProblem, MySolution>,
+          public std::enable_shared_from_this<MasterSolutionLibrary<MyProblem, MySolution>>
     {
         static std::string Type()
         {
@@ -226,6 +247,16 @@ namespace TensileLite
         std::shared_ptr<SolutionBlobCache<MySolution>> blobCache;
         mutable std::map<std::string, std::shared_ptr<SolutionBlobCache<MySolution>>>
             solutionSources;
+
+        // This file's ExternalUID stubs; null when it has none.
+        std::shared_ptr<ExternalSolutionResolver<MySolution>> externals;
+        // Target index of every stub of the architecture's library, including
+        // those in shards not yet loaded. externalTargetApplies walks no stubs
+        // for any other index.
+        std::set<int> externalTargets;
+        // resolveSolutionByIndex of this master, for its stubs and those of
+        // the shards its placeholders load, which hold it weakly.
+        std::shared_ptr<ExternalSolutionMaster<MySolution>> externalMaster;
 
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
         // Consulted by the master the caller queries, for GEMM queries only:
@@ -381,6 +412,11 @@ namespace TensileLite
             // name on the cache so it is applied as each one is parsed.
             if(mLibrary->blobCache)
                 mLibrary->blobCache->setCodeObjectFilename(filePrefix + ".co");
+
+            // The shard master is dropped below, and a stub's target can be
+            // in any shard, so the stubs resolve through this master.
+            if(mLibrary->externals)
+                mLibrary->externals->master = externalMaster;
 
             std::lock_guard<std::mutex> lock(solutionsGuard);
             if(loadedFiles.find(filePrefix) != loadedFiles.end())
@@ -551,6 +587,59 @@ namespace TensileLite
             return solution;
         }
 
+        /**
+         * Whether an ExternalUID stub of a file selected for `hardware` has
+         * stood for the solution at `index` in a query of this master. Such a
+         * target runs on `hardware` although its own hardware predicate, from
+         * the file that holds it, is for other hardware.
+         *
+         * @param index    The target's solution index.
+         * @param hardware The hardware to run on.
+         * @return True once a query on `hardware` has reached such a stub.
+         * @throws Nothing beyond allocation failure.
+         */
+        bool externalTargetReached(const int index, Hardware const& hardware) const
+        {
+            return externalMaster && externalMaster->reached(index, hardware);
+        }
+
+        /**
+         * Whether an ExternalUID stub of a file selected for `hardware`, in a
+         * table for `problem`'s GEMM type, names the solution at `index`. The
+         * answer does not depend on earlier queries: when no query has reached
+         * such a stub yet, as for a saved algorithm replayed in a new process,
+         * the stubs of that GEMM type on `hardware` are walked once, for every
+         * target of that type. No stub is walked for an index that no stub of
+         * the library names.
+         *
+         * @param problem  The problem to run.
+         * @param hardware The hardware to run on.
+         * @param index    The target's solution index.
+         * @return True when such a stub names the target; false also when the
+         *         target is missing or of another GEMM type than `problem`.
+         * @throws What loading a shard throws.
+         */
+        bool externalTargetApplies(MyProblem const& problem,
+                                   Hardware const&  hardware,
+                                   const int        index) const
+        {
+            if(!externalMaster || !externalTargets.count(index))
+                return false;
+            // The walk settles every target of the problem's GEMM type, so
+            // only a problem of the target's type can settle this one.
+            auto target = resolveSolutionByIndex(index);
+            if(!target || !isGemmTypeSame(*target, problem))
+                return externalMaster->reached(index, hardware);
+            // The walk visits only the tables of the problem's operation, and
+            // a GEMM type covers both a transpose and its conjugate.
+            auto const walkKey
+                = concatenate(gemmTypeKey(problem), '|', problem.operationIdentifier());
+            return externalMaster->reachedAfterWalk(index, hardware, walkKey, [&] {
+                static_cast<void>(library->findAllSolutions(
+                    problem, hardware, SolutionLibrarySearchType::GEMM_TYPE_ONLY));
+            });
+        }
+
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
                                                                Hardware const&  hardware,
                                                                const int index) const override
@@ -680,6 +769,7 @@ namespace TensileLite
                                                              double*          fitness
                                                              = nullptr) const override
         {
+            clearQueryMatches(problem);
             if(Debug::Instance().printSolutionSelectionTime())
             {
                 auto start  = std::chrono::steady_clock::now();
@@ -726,7 +816,8 @@ namespace TensileLite
                     Task task(hardware, problem, *(selected_solution));
                     if((*selected_solution->problemPredicate)(problem)
                        && (*selected_solution->taskPredicate)(task)
-                       && (*selected_solution->hardwarePredicate)(hardware)
+                       && ((*selected_solution->hardwarePredicate)(hardware)
+                           || externalTargetApplies(problem, hardware, solution_index))
                        && selected_solution->deviceScalarAlphaSupported(problem))
                         rv = selected_solution;
                     else
@@ -740,6 +831,7 @@ namespace TensileLite
                 {
                     if(fitness)
                         *fitness = 0.0;
+                    recordQueryMatch(problem, rv->index, MySolution::MatchingTag::Equal);
                 }
                 else
 #endif
@@ -788,6 +880,7 @@ namespace TensileLite
                                                             Hardware const&  hardware,
                                                             int numSolutions) const override
         {
+            clearQueryMatches(problem);
             if(Debug::Instance().printSolutionSelectionTime())
             {
                 auto   start  = std::chrono::steady_clock::now();
@@ -817,6 +910,7 @@ namespace TensileLite
                 local = localLibrary->findExact(problem, hardware);
             if(local)
             {
+                recordQueryMatch(problem, local->index, MySolution::MatchingTag::Equal);
                 SolutionVector<MySolution> rv{local};
                 if(numSolutions == 1)
                     return rv;
@@ -849,5 +943,38 @@ namespace TensileLite
         // file is parsed. If it throws, nothing is registered.
         virtual void beforeShardLoaded(std::string const& /*filePrefix*/) const {}
     };
+
+    /**
+     * Load a library file to query it directly, as hipBLASLt does. A lazy
+     * MessagePack master, TensileLibrary_lazy_<arch>.dat, also loads its
+     * index-to-shard mapping: without it, an index lookup, such as an
+     * ExternalUID stub's target in a shard not loaded yet, finds nothing.
+     *
+     * The file may be named by its compressed ".dat.zlib" name, which the
+     * loader accepts; the mapping is found from the logical ".dat" name. The
+     * mapping file is MessagePack, which a YAML build cannot read, so a YAML
+     * master loads its shards by name only, as it always has.
+     *
+     * @param filename The library file.
+     * @return The master, or null when the file does not load as one.
+     * @throws std::runtime_error When a lazy MessagePack master's mapping does
+     *         not load.
+     */
+    template <typename MyProblem, typename MySolution = typename MyProblem::Solution>
+    std::shared_ptr<MasterSolutionLibrary<MyProblem, MySolution>>
+        LoadMasterLibraryFile(std::string const& filename)
+    {
+        auto master = std::dynamic_pointer_cast<MasterSolutionLibrary<MyProblem, MySolution>>(
+            LoadLibraryFile<MyProblem, MySolution>(filename));
+
+        fs::path logical(filename);
+        if(logical.extension() == ".zlib")
+            logical.replace_extension();
+        const bool lazy = logical.extension() == ".dat"
+                          && logical.stem().string().rfind("TensileLibrary_lazy_", 0) == 0;
+        if(master && lazy && !master->initLibraryMapping(logical.string()))
+            throw std::runtime_error("Cannot load the solution index mapping of " + filename);
+        return master;
+    }
 
 } // namespace TensileLite

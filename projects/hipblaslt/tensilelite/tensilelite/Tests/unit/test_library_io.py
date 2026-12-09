@@ -526,6 +526,25 @@ def test_shared_indexed_writer_rejects_incomplete_master_state(tmp_path, payload
     assert not path.with_suffix(".dat.zlib").exists()
 
 
+def test_shared_indexed_writer_keeps_the_stub_fields(tmp_path: Path) -> None:
+    """The indexed layout keeps ``externals`` and ``externalTargets``.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If either field is dropped.
+    """
+    path = tmp_path / "library.dat"
+    writeMessagePack(path, {"solutions": [], "library": {}, "externals": [9, 7],
+                            "externalTargets": [7]}, indexed=True)
+    data = msgpack.unpackb(zlib.decompress(path.with_suffix(".dat.zlib").read_bytes()), raw=False)
+    assert (data["externals"], data["externalTargets"]) == ([9, 7], [7])
+
+
 def test_shared_metadata_utilities_work_without_generator_imports(tmp_path):
     """Use both utilities in a fresh interpreter with generator imports forbidden."""
     # A fresh interpreter keeps pytest's already-imported generator modules from

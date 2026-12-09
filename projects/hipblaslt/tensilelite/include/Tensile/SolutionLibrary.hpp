@@ -27,12 +27,15 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include <Tensile/Tensile.hpp>
 #include <Tensile/Task.hpp>
+#include <Tensile/Tensile.hpp>
+#include <Tensile/Utils.hpp>
 
 #include <tensilelitehost/export.h>
 
@@ -44,6 +47,221 @@ namespace TensileLite
  *
  * \copydoc TensileLite::SolutionLibrary
  */
+
+    template <typename Tag>
+    class QueryMatchScope;
+
+    /**
+     * The innermost QueryMatchScope open on this thread for a tag type.
+     *
+     * Defined only in tensilelite-host, for each problem type's
+     * QueryMatchTag, so a library that opens a scope, such as hipBLASLt,
+     * shares the slot that tensilelite-host's queries record into.
+     *
+     * @tparam Tag The matching tag type.
+     * @return The slot; null when no scope is open.
+     * @throws Nothing.
+     */
+    template <typename Tag>
+    TENSILELITEHOST_EXPORT QueryMatchScope<Tag>*& innermostQueryMatchScope();
+
+    /**
+     * How the queries made while it is open matched the solutions they
+     * returned, by solution index. A query records into the innermost scope
+     * open on its own thread, so two queries never share a record, even when
+     * they share a problem. With no scope open, nothing is recorded.
+     *
+     * @tparam Tag The matching tag type, a problem type's QueryMatchTag.
+     */
+    template <typename Tag>
+    class QueryMatchScope
+    {
+    public:
+        QueryMatchScope()
+            : m_outer(innermostQueryMatchScope<Tag>())
+        {
+            innermostQueryMatchScope<Tag>() = this;
+        }
+
+        ~QueryMatchScope()
+        {
+            innermostQueryMatchScope<Tag>() = m_outer;
+        }
+
+        QueryMatchScope(QueryMatchScope const&)            = delete;
+        QueryMatchScope& operator=(QueryMatchScope const&) = delete;
+
+        /** The innermost scope open on this thread, or null. */
+        static QueryMatchScope* current()
+        {
+            return innermostQueryMatchScope<Tag>();
+        }
+
+        void clear()
+        {
+            m_matches.clear();
+        }
+
+        /** Record how the solution at `index` matched, replacing an earlier record of it. */
+        void record(int index, Tag tag)
+        {
+            for(auto& match : m_matches)
+                if(match.first == index)
+                {
+                    match.second = tag;
+                    return;
+                }
+            m_matches.emplace_back(index, tag);
+        }
+
+        std::optional<Tag> matchOf(int index) const
+        {
+            for(auto const& match : m_matches)
+                if(match.first == index)
+                    return match.second;
+            return std::nullopt;
+        }
+
+        std::vector<std::pair<int, Tag>> const& matches() const
+        {
+            return m_matches;
+        }
+
+    private:
+        QueryMatchScope*                 m_outer;
+        std::vector<std::pair<int, Tag>> m_matches;
+    };
+
+    /** A problem type whose queries record how they matched, such as ContractionProblemGemm. */
+    template <typename MyProblem>
+    concept KeepsQueryMatches = requires { typename MyProblem::QueryMatchTag; };
+
+    /**
+     * Start a query's match record, in the scope open on this thread, for a
+     * problem type that keeps one; do nothing for any other.
+     *
+     * @param problem The query's problem.
+     * @return Nothing.
+     * @throws Nothing.
+     */
+    template <typename MyProblem>
+    void clearQueryMatches(MyProblem const& problem)
+    {
+        if constexpr(KeepsQueryMatches<MyProblem>)
+            if(auto* scope = QueryMatchScope<typename MyProblem::QueryMatchTag>::current())
+                scope->clear();
+    }
+
+    /**
+     * Record how a query matched the solution at `index`, in the scope open on
+     * this thread, for a problem type that keeps one; do nothing for any other.
+     *
+     * @param problem The query's problem.
+     * @param index   The solution's index.
+     * @param tag     How a row matched it.
+     * @return Nothing.
+     * @throws Nothing beyond allocation failure.
+     */
+    template <typename MyProblem, typename Tag>
+    void recordQueryMatch(MyProblem const& problem, int index, Tag tag)
+    {
+        if constexpr(KeepsQueryMatches<MyProblem>)
+            if(auto* scope = QueryMatchScope<typename MyProblem::QueryMatchTag>::current())
+                scope->record(index, tag);
+    }
+
+    /**
+     * The matches recorded in the scope open on this thread, for a problem
+     * type that keeps them; empty for any other or with no scope open.
+     *
+     * @param problem The query's problem.
+     * @return A copy of the matches.
+     * @throws Nothing beyond allocation failure.
+     */
+    template <typename MyProblem>
+    auto queryMatchesOf(MyProblem const& problem)
+    {
+        if constexpr(KeepsQueryMatches<MyProblem>)
+        {
+            using Tag        = typename MyProblem::QueryMatchTag;
+            auto const* open = QueryMatchScope<Tag>::current();
+            return open ? open->matches() : std::vector<std::pair<int, Tag>>{};
+        }
+        else
+            return std::vector<std::pair<int, int>>{};
+    }
+
+    template <typename MyProblem>
+    using QueryMatches = decltype(queryMatchesOf(std::declval<MyProblem const&>()));
+
+    /**
+     * Record saved matches again, for a cached result that skips the query
+     * that recorded them.
+     *
+     * @param problem The query's problem.
+     * @param matches What queryMatchesOf returned for the query that filled
+     *                the cache.
+     * @return Nothing.
+     * @throws Nothing beyond allocation failure.
+     */
+    template <typename MyProblem>
+    void replayQueryMatches(MyProblem const& problem, QueryMatches<MyProblem> const& matches)
+    {
+        for(auto const& [index, tag] : matches)
+            recordQueryMatch(problem, index, tag);
+    }
+
+    /**
+     * Run a query with what it matched recorded apart from the scope open on
+     * this thread, so a caller can keep the records of only the results it
+     * keeps.
+     *
+     * @param problem The query's problem.
+     * @param query   Runs the query and returns its result.
+     * @return The query's result and its matches; no matches when nothing
+     *         would record them.
+     * @throws Whatever `query` throws.
+     */
+    template <typename MyProblem, typename Query>
+    auto queryWithMatchesApart(MyProblem const& problem, Query const& query)
+        -> std::pair<decltype(query()), QueryMatches<MyProblem>>
+    {
+        if constexpr(KeepsQueryMatches<MyProblem>)
+        {
+            if(QueryMatchScope<typename MyProblem::QueryMatchTag>::current())
+            {
+                QueryMatchScope<typename MyProblem::QueryMatchTag> apart;
+                auto result = query();
+                return {std::move(result), apart.matches()};
+            }
+        }
+        return {query(), {}};
+    }
+
+    /**
+     * Run a query in a scope of its own, so what it matched is collected
+     * whether or not the caller opened a scope, as a cache that keeps the
+     * matches with a result needs.
+     *
+     * @param problem The query's problem.
+     * @param query   Runs the query and returns its result.
+     * @return The query's result and its matches; no matches for a problem
+     *         type that keeps none.
+     * @throws Whatever `query` throws.
+     */
+    template <typename MyProblem, typename Query>
+    auto queryCollectingMatches(MyProblem const& problem, Query const& query)
+        -> std::pair<decltype(query()), QueryMatches<MyProblem>>
+    {
+        if constexpr(KeepsQueryMatches<MyProblem>)
+        {
+            QueryMatchScope<typename MyProblem::QueryMatchTag> own;
+            auto                                               result = query();
+            return {std::move(result), own.matches()};
+        }
+        else
+            return {query(), {}};
+    }
 
     enum class SolutionLibrarySearchType
     {
@@ -108,6 +326,45 @@ namespace TensileLite
            && solutions.problemType.fusedA2A == problem.fusedA2A())
             return true;
         return false;
+    }
+
+    /**
+     * The fields isGemmTypeSame compares, as one key: two problems have the
+     * same key exactly when every solution is of the GEMM type of both or of
+     * neither.
+     *
+     * @param problem The problem.
+     * @return The key.
+     * @throws Nothing beyond allocation failure.
+     */
+    template <typename MyProblem>
+    std::string gemmTypeKey(const MyProblem& problem)
+    {
+        return concatenate(problem.transA(),
+                           ',',
+                           problem.transB(),
+                           ',',
+                           static_cast<int>(problem.a().dataType()),
+                           ',',
+                           static_cast<int>(problem.b().dataType()),
+                           ',',
+                           static_cast<int>(problem.c().dataType()),
+                           ',',
+                           static_cast<int>(problem.d().dataType()),
+                           ',',
+                           static_cast<int>(problem.computeType()),
+                           ',',
+                           problem.groupedGemm(),
+                           ',',
+                           problem.mxBlockA(),
+                           ',',
+                           problem.mxBlockB(),
+                           ',',
+                           problem.mxBlockFreeA(),
+                           ',',
+                           problem.mxBlockFreeB(),
+                           ',',
+                           static_cast<int>(problem.fusedA2A()));
     }
 
     template <typename MySolution, typename MyProblem>

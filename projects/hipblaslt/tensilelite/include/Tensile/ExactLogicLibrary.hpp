@@ -76,6 +76,63 @@ namespace TensileLite
         {
         }
 
+        /**
+         * The matching tag of a solution a row returns, or none for a row that
+         * is not a matching table, such as a hardware row.
+         *
+         * @param row The row the solution came from.
+         * @return The tag, or std::nullopt.
+         * @throws Nothing.
+         */
+        static std::optional<typename MySolution::MatchingTag> rowTag(Row const& row)
+        {
+            using Tag  = typename MySolution::MatchingTag;
+            auto value = row.first.value.get();
+            if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(value))
+                return Tag::Equal;
+            if(dynamic_cast<Predicates::Contraction::GridBasedMatching*>(value))
+                return Tag::GridBased;
+            if(dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(value))
+                return Tag::MeshBased;
+            if(dynamic_cast<Predicates::Contraction::RangeMatching*>(value))
+                return Tag::Range;
+            if(dynamic_cast<Predicates::Contraction::FreeSizeMatching*>(value))
+                return Tag::FreeSize;
+            if(dynamic_cast<Predicates::Contraction::PredictionMatching*>(value))
+                return Tag::Prediction;
+            return std::nullopt;
+        }
+
+        /**
+         * Record how this row matched a solution in the query's
+         * QueryMatchScope, for hipblaslt_ext::matmulIsTuned(), which opens the
+         * scope around its query.
+         *
+         * The solution's own tag is shared by every query that returns it,
+         * including through the ExternalUID stubs of other files, so a
+         * concurrent or cached query would read another query's answer there.
+         * It is written only for the debug log that prints it.
+         *
+         * @param problem  The query's problem.
+         * @param row      The row the solution came from.
+         * @param solution The solution, or null.
+         * @return Nothing.
+         * @throws Nothing beyond allocation failure.
+         */
+        static void tagResult(MyProblem const&                   problem,
+                              Row const&                         row,
+                              std::shared_ptr<MySolution> const& solution)
+        {
+            if(!solution)
+                return;
+            auto tag = rowTag(row);
+            if(!tag)
+                return;
+            recordQueryMatch(problem, solution->index, *tag);
+            if(Debug::Instance().printPropertyEvaluation())
+                solution->tag = *tag;
+        }
+
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
                                                                Hardware const&  hardware,
                                                                const int index) const override
@@ -124,16 +181,7 @@ namespace TensileLite
                 if(!row.first.isFallbackMatch(hardware))
                 {
                     auto rv = row.second->findBestSolution(problem, hardware, fitness);
-
-                    if(rv
-                       && dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
-                        rv->tag = MySolution::MatchingTag::Equal;
-
-                    if(rv
-                       && dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                           row.first.value.get()))
-                        rv->tag = MySolution::MatchingTag::MeshBased;
+                    tagResult(problem, row, rv);
 
                     if(rv)
                     {
@@ -148,16 +196,7 @@ namespace TensileLite
                 else if(!fallbackRv)
                 {
                     fallbackRv = row.second->findBestSolution(problem, hardware, fitness);
-
-                    if(fallbackRv
-                       && dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
-                        fallbackRv->tag = MySolution::MatchingTag::Equal;
-
-                    if(fallbackRv
-                       && dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                           row.first.value.get()))
-                        fallbackRv->tag = MySolution::MatchingTag::MeshBased;
+                    tagResult(problem, row, fallbackRv);
                 }
             }
 
@@ -290,7 +329,6 @@ namespace TensileLite
                                                             int numSolutions) const override
         {
             SolutionVector<MySolution> rv, solutions;
-            const bool                 debug   = Debug::Instance().printPropertyEvaluation();
             const bool                 streamK = Debug::Instance().useExperimentalSelection() == 2;
 
             const auto forceDynamic = Debug::Instance().streamK5ForceMode();
@@ -322,60 +360,26 @@ namespace TensileLite
 
                 if(row.first(problem, hardware))
                 {
-                    const int wanted = mesh ? std::min<int>(numSolutions - rv.size(), 1)
-                                            : numSolutions - rv.size();
-
-                    solutions = row.second->findTopSolutions(problem, hardware, wanted);
-                    if(mesh && solutions.size() > static_cast<size_t>(wanted))
-                        solutions.resize(wanted);
-                    if(mesh && !solutions.empty())
-                        meshSupplied = true;
-
-                    // hipblaslt_ext::matmulIsTuned() -> rocblaslt_matmul_is_tuned() needs this Equal test
-                    if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
+                    auto fetch = [&](int count) {
+                        return queryWithMatchesApart(problem, [&] {
+                            return row.second->findTopSolutions(problem, hardware, count);
+                        });
+                    };
+                    if(mesh)
                     {
-                        for(auto& sol : solutions)
-                            sol->tag = MySolution::MatchingTag::Equal;
+                        auto [found, matches] = fetch(1);
+                        solutions             = std::move(found);
+                        if(solutions.size() > 1)
+                            solutions.resize(1);
+                        if(!solutions.empty())
+                            meshSupplied = true;
+                        appendDistinct(rv, solutions, numSolutions, &problem, &row, matches);
                     }
-                    // except for Equal, we test others only when debug mode.
-                    else if(debug)
+                    else
                     {
-                        if(dynamic_cast<Predicates::Contraction::GridBasedMatching*>(
-                               row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::GridBased;
-                        }
-                        else if(dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                                    row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::MeshBased;
-                        }
-                        else if(dynamic_cast<Predicates::Contraction::RangeMatching*>(
-                                    row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::Range;
-                        }
-                        else if(dynamic_cast<Predicates::Contraction::FreeSizeMatching*>(
-                                    row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::FreeSize;
-                        }
-                        else if(dynamic_cast<Predicates::Contraction::PredictionMatching*>(
-                                    row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::Prediction;
-                        }
-                        // TODO- Experimental
+                        fillFromRow(rv, numSolutions, &problem, &row, fetch);
                     }
-
-                    rv.insert(std::end(rv), std::begin(solutions), std::end(solutions));
-                    if(rv.size() == numSolutions)
+                    if(static_cast<int>(rv.size()) >= numSolutions)
                         return rv;
                 }
             }
@@ -388,21 +392,110 @@ namespace TensileLite
                                         Hardware const&               hardware,
                                         int                           numSolutions) const override
         {
-            SolutionVector<MySolution> rv, solutions;
+            SolutionVector<MySolution> rv;
 
             for(auto const& row : rows)
             {
                 if(row.first(problems[0], hardware))
                 {
-                    solutions = row.second->findTopSolutionsGroupedGemm(
-                        problems, hardware, numSolutions - rv.size());
-                    rv.insert(std::end(rv), std::begin(solutions), std::end(solutions));
-                    if(rv.size() == numSolutions)
+                    fillFromRow(rv, numSolutions, nullptr, nullptr, [&](int count) {
+                        return std::make_pair(
+                            row.second->findTopSolutionsGroupedGemm(problems, hardware, count),
+                            QueryMatches<MyProblem>{});
+                    });
+                    if(static_cast<int>(rv.size()) >= numSolutions)
                         return rv;
                 }
             }
 
             return rv;
+        }
+
+    private:
+        /**
+         * Fill `rv` from one row up to `numSolutions`. The row is asked for the
+         * missing count first, and for `numSolutions` only when some of its
+         * results were ones `rv` already had, so that it can fill the rest.
+         *
+         * @param rv           The results so far.
+         * @param numSolutions How many results the caller wants.
+         * @param problem      The query's problem, to record how each
+         *                     appended solution matched; null to record none.
+         * @param row          The row the solutions come from; null to record
+         *                     none.
+         * @param fetch        Returns the row's best `count` solutions for
+         *                     `fetch(count)`, with what its library recorded
+         *                     about how it matched them.
+         * @return Nothing.
+         * @throws Whatever `fetch` throws.
+         */
+        template <typename Fetch>
+        static void fillFromRow(SolutionVector<MySolution>& rv,
+                                int                         numSolutions,
+                                MyProblem const*            problem,
+                                Row const*                  row,
+                                Fetch const&                fetch)
+        {
+            const int missing = numSolutions - static_cast<int>(rv.size());
+            if(missing <= 0)
+                return;
+            auto const [solutions, matches] = fetch(missing);
+            if(appendDistinct(rv, solutions, numSolutions, problem, row, matches))
+                return;
+            if(static_cast<int>(solutions.size()) >= missing)
+            {
+                auto const [all, allMatches] = fetch(numSolutions);
+                appendDistinct(rv, all, numSolutions, problem, row, allMatches);
+            }
+        }
+
+        /**
+         * Append the solutions of one row that `rv` does not have yet, until it
+         * holds `numSolutions`. Two rows can return the same solution, as an
+         * ExternalUID stub row and a ranking row naming its target can, and a
+         * caller that asks for two solutions wants two.
+         *
+         * @param rv           The results so far.
+         * @param solutions    The row's results, best first.
+         * @param numSolutions How many results the caller wants.
+         * @param problem      The query's problem, to record how each
+         *                     appended solution matched; null to record none.
+         * @param row          The row the solutions come from; null to record
+         *                     none.
+         * @param rowMatches   How the row's library matched its results. Only
+         *                     the records of the results appended here are
+         *                     kept, so a row cannot retag a result that an
+         *                     earlier row supplied.
+         * @return True once `rv` holds `numSolutions`.
+         * @throws Nothing beyond allocation failure.
+         */
+        static bool appendDistinct(SolutionVector<MySolution>&       rv,
+                                   SolutionVector<MySolution> const& solutions,
+                                   int                               numSolutions,
+                                   MyProblem const*                  problem,
+                                   Row const*                        row,
+                                   QueryMatches<MyProblem> const&    rowMatches)
+        {
+            for(auto const& solution : solutions)
+            {
+                if(static_cast<int>(rv.size()) >= numSolutions)
+                    break;
+                if(!solution)
+                    continue;
+                const bool seen = std::any_of(rv.begin(), rv.end(), [&](auto const& kept) {
+                    return kept->index == solution->index;
+                });
+                if(seen)
+                    continue;
+                if(problem)
+                    for(auto const& [index, tag] : rowMatches)
+                        if(index == solution->index)
+                            recordQueryMatch(*problem, index, tag);
+                if(problem && row)
+                    tagResult(*problem, *row, solution);
+                rv.push_back(solution);
+            }
+            return static_cast<int>(rv.size()) >= numSolutions;
         }
     };
 
@@ -555,4 +648,3 @@ namespace TensileLite
  */
 
 } // namespace TensileLite
-

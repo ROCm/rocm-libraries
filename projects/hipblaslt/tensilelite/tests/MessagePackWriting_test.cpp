@@ -673,6 +673,38 @@ TEST(MessagePackWritingTest, FixtureRoundTripIsStable)
     EXPECT_EQ(selectedIndex(*reloaded, unmatched, hardware), -1);
 }
 
+// A loaded library's queries run in libtensilelite-host, while the scope is
+// opened here, outside it, as hipBLASLt's matmulIsTuned() opens it. The match
+// a tuned size records must reach that scope.
+TEST(MessagePackWritingTest, LoadedLibraryRecordsMatchesInTheCallersScope)
+{
+    using MatchScope = QueryMatchScope<ContractionSolution::MatchingTag>;
+
+    auto lib = loadKernelsLite();
+    if(lib == nullptr)
+    {
+        if(!HasFailure())
+            GTEST_SKIP() << "KernelsLite.dat did not load";
+        return;
+    }
+    auto       hardware = mi300();
+    auto const problem  = kernelsLiteProblem(*lib, 16, 2048, 8192);
+
+    {
+        MatchScope matches;
+        auto       best = lib->findBestSolution(problem, hardware);
+        ASSERT_NE(best, nullptr) << "a tuned size should select a solution";
+        EXPECT_EQ(matches.matchOf(best->index), ContractionSolution::MatchingTag::Equal)
+            << "the loaded library recorded the match outside the caller's scope";
+    }
+    {
+        MatchScope matches;
+        auto       top = lib->findTopSolutions(problem, hardware, 1);
+        ASSERT_FALSE(top.empty());
+        EXPECT_EQ(matches.matchOf(top.front()->index), ContractionSolution::MatchingTag::Equal);
+    }
+}
+
 TEST(MessagePackWritingTest, IndexedLibraryWritesAsItsEagerForm)
 {
     auto lib = loadKernelsLite();

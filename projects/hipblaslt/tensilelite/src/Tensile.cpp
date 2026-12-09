@@ -28,6 +28,7 @@
 
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/SolutionLibrary.hpp>
 
 namespace TensileLite
 {
@@ -48,4 +49,14 @@ namespace TensileLite
     template TENSILELITEHOST_EXPORT
         std::shared_ptr<SolutionLibrary<ContractionProblemGemm, ContractionSolution>>
         LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(std::string const& filename);
+
+    template <typename Tag>
+    QueryMatchScope<Tag>*& innermostQueryMatchScope()
+    {
+        thread_local QueryMatchScope<Tag>* scope = nullptr;
+        return scope;
+    }
+
+    template TENSILELITEHOST_EXPORT QueryMatchScope<ContractionProblemGemm::QueryMatchTag>*&
+        innermostQueryMatchScope<ContractionProblemGemm::QueryMatchTag>();
 } // namespace TensileLite

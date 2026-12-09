@@ -112,6 +112,10 @@ _SYNCSPERBENCHMARK_OPT_OUTS = {
         "LibraryLogic requires benchmark data to build the library table",
     ),
     SyncsPerBenchmarkOptOut(
+        "common/gemm/gfx950/lazy_library_loading.yaml",
+        "LibraryLogic requires benchmark data to build the lazy library the client loads",
+    ),
+    SyncsPerBenchmarkOptOut(
         "common/gemm/icache_flush.yaml",
         "flush_icache is launched only inside the benchmark sync loop",
     ),

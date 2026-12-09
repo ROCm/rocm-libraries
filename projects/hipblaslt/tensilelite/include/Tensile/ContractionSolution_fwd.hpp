@@ -32,5 +32,21 @@ namespace TensileLite
 {
     class ContractionSolution;
     struct SizeMapping;
+
+    /**
+     * How a library row matched a solution, as ContractionSolution::MatchingTag.
+     * Declared here so a problem can record it for the query it was given.
+     */
+    enum class SolutionMatchingTag
+    {
+        Equal, // EqualityMatching
+        Range, // RangeMatching
+        FreeSize, // FreeSizeMatching
+        GridBased, // GridBasedMatching
+        MeshBased, // MeshBasedMatching
+        Prediction, // PredictionMatching
+        Experimental, // ExperimentalStreamK or ExperimentalMLP
+        Others, // Default
+    };
 }
 
