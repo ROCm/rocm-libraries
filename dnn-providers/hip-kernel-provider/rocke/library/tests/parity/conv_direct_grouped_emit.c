@@ -173,6 +173,8 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define WGRAD_STEM_CFG_BASE 356
 #define WGRAD_AUTO_CFG_BASE 359
 #define WGRAD_PP_CFG_BASE 364
+/* Runtime-pad non-grouped configs (mirrors Python _nongrouped_runtime_pad_spec). */
+#define NONGROUPED_RUNTIME_PAD_CFG_BASE 371
 
 /* Problem helper mirroring prob() in the Python _dw_wgrad_spec: N=2, H=9,
  * W=13, groups = C, cpg = kpg. */
@@ -1163,6 +1165,49 @@ static int make_nongrouped_cfg(int idx, rocke_direct_conv_nongrouped_spec_t* s, 
         s->double_buffer = true;
         s->iglp = 1;
         s->chiplet_swizzle = false;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+/* Runtime-pad non-grouped configs, emitted as NONGROUPED_RUNTIME_PAD_CFG_BASE + idx
+ * (mirrors Python _nongrouped_runtime_pad_spec). Returns 0 on success, -1 past
+ * the last one. */
+static int make_nongrouped_runtime_pad_cfg(int idx,
+                                           rocke_direct_conv_nongrouped_spec_t* s,
+                                           const char** arch)
+{
+    rocke_direct_conv_problem_t p;
+    *arch = "gfx950";
+    switch(idx)
+    {
+    case 0:
+        /* PAD 2 on a 3x3 filter, runtime padding. */
+        p = mk_nongrouped_problem(2, 16, 32, 64, 128, 3, 3, 2, 1, "bf16");
+        *s = mk_nongrouped_spec(p);
+        s->runtime_pad = true;
+        return 0;
+    case 1:
+        /* fp16, dilation 2, stride 2, double-buffered LDS, PAD 1, runtime padding. */
+        p = mk_nongrouped_problem(1, 32, 64, 64, 64, 3, 3, 1, 2, "fp16");
+        p.dil_h = 2;
+        p.dil_w = 2;
+        *s = mk_nongrouped_spec(p);
+        s->ck = 16;
+        s->double_buffer = true;
+        s->runtime_pad = true;
+        return 0;
+    case 2:
+        /* Grouped (halo) form: four groups of 16 channels, PAD 2. */
+        p = mk_nongrouped_problem(1, 16, 32, 64, 64, 3, 3, 2, 1, "bf16");
+        p.groups = 4;
+        p.cpg = 16;
+        p.kpg = 16;
+        *s = mk_nongrouped_spec(p);
+        s->grouped = true;
+        s->group_merge = 1;
+        s->runtime_pad = true;
         return 0;
     default:
         return -1;
@@ -3492,7 +3537,18 @@ int main(int argc, char** argv)
     rocke_direct_depthwise_dgrad_stream_spec_t sdgs;
     rocke_direct_depthwise_wgrad_spec_t sdww;
     const char* arch = "gfx950";
-    if(idx >= WGRAD_PP_CFG_BASE)
+    if(idx >= NONGROUPED_RUNTIME_PAD_CFG_BASE)
+    {
+        kind = KIND_NONGROUPED;
+        if(make_nongrouped_runtime_pad_cfg(
+               idx - NONGROUPED_RUNTIME_PAD_CFG_BASE, &snongrouped, &arch)
+           != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+    }
+    else if(idx >= WGRAD_PP_CFG_BASE)
     {
         if(make_wgrad_pp_cfg(idx - WGRAD_PP_CFG_BASE, &swd.tiled) != 0)
         {

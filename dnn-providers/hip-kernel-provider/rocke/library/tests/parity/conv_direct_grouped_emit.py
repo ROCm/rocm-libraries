@@ -1748,6 +1748,52 @@ def _nongrouped_s(problem, **kw):
     return DirectNongroupedConvSpec(problem=problem, **{**_NONGROUPED_BASE, **kw})
 
 
+def _nongrouped_runtime_pad_spec(idx: int):
+    """Return (spec, arch) for runtime-pad non-grouped config ``idx`` (emitted as
+    ``_NONGROUPED_RUNTIME_PAD_CFG_BASE + idx``), or None past the last one."""
+    if idx == 0:
+        # PAD 2 on a 3x3 filter, the padding the baked registry never serves at
+        # dilation 1: the kernarg is the only place it is.
+        return (
+            _nongrouped_s(_nongrouped_p(2, 16, 32, 64, 128, PAD=2), runtime_pad=True),
+            "gfx950",
+        )
+    if idx == 1:
+        # fp16, dilation 2, stride 2, double-buffered LDS, PAD 1: the padding of a
+        # dilated baked config (PAD 2) at a runtime padding.
+        return (
+            _nongrouped_s(
+                _nongrouped_p(
+                    1, 32, 64, 64, 64, PAD=1, stride=2, dtype="fp16", dil_h=2, dil_w=2
+                ),
+                ck=16,
+                double_buffer=True,
+                runtime_pad=True,
+            ),
+            "gfx950",
+        )
+    if idx == 2:
+        # Grouped (halo) form: four groups of 16 channels, PAD 2.
+        problem = DirectConvProblem(
+            N=1,
+            H=16,
+            W=32,
+            groups=4,
+            cpg=16,
+            kpg=16,
+            KH=3,
+            KW=3,
+            PAD=2,
+            stride=1,
+            dtype="bf16",
+        )
+        return (
+            _nongrouped_s(problem, grouped=True, group_merge=1, runtime_pad=True),
+            "gfx950",
+        )
+    return None
+
+
 def _nongrouped_split_spec(idx: int):
     """Return (kind, spec, arch) for split-C config ``idx`` (emitted as
     ``_NONGROUPED_SPLIT_CFG_BASE + idx``), or None past the last one. The
@@ -2482,6 +2528,9 @@ def _wgrad_auto_spec(idx: int):
 # auto launch (rows_per_seg 0) on one row stream.
 # ---------------------------------------------------------------------------
 _WGRAD_PP_CFG_BASE = 364
+# Runtime-pad non-grouped configs (DirectNongroupedConvSpec.runtime_pad), see
+# _nongrouped_runtime_pad_spec. Emitted as _NONGROUPED_RUNTIME_PAD_CFG_BASE + idx.
+_NONGROUPED_RUNTIME_PAD_CFG_BASE = 371
 
 
 def _wgrad_pp_spec(idx: int):
@@ -2522,6 +2571,11 @@ def _wgrad_pp_spec(idx: int):
 
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _NONGROUPED_RUNTIME_PAD_CFG_BASE:
+        sel = _nongrouped_runtime_pad_spec(idx - _NONGROUPED_RUNTIME_PAD_CFG_BASE)
+        if sel is not None:
+            return ("nongrouped", *sel)
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _WGRAD_PP_CFG_BASE:
         sel = _wgrad_pp_spec(idx - _WGRAD_PP_CFG_BASE)
         if sel is not None:

@@ -188,6 +188,7 @@ rocke_direct_conv_nongrouped_spec_t rocke_direct_conv_nongrouped_spec_default(vo
     spec.split_c = 1;
     spec.grouped = false;
     spec.group_merge = 1;
+    spec.runtime_pad = false;
     return spec;
 }
 
@@ -314,7 +315,7 @@ rocke_status_t rocke_direct_conv_nongrouped_kernel_name(
     char grp_buf[24];
     char d_buf[32];
     char pad_buf[24];
-    const char* parts[14];
+    const char* parts[15];
     const char* dtype;
     const char* dtype_flag;
 
@@ -376,6 +377,7 @@ rocke_status_t rocke_direct_conv_nongrouped_kernel_name(
     parts[9] = we_buf;
     parts[10] = sc_buf;
     parts[11] = grp_buf;
+    parts[12] = spec->runtime_pad ? "rp" : "";
     /* fp32 storage only: a pad other than the conflict-free default. (16-bit
      * names never carried the pad; they keep their names.) */
     dtype = nongrouped_dtype(spec);
@@ -385,12 +387,12 @@ rocke_status_t rocke_direct_conv_nongrouped_kernel_name(
     {
         snprintf(pad_buf, sizeof(pad_buf), "p%d", spec->lds_pad);
     }
-    parts[12] = pad_buf;
+    parts[13] = pad_buf;
     /* _DTYPE_FLAG.get(dtype, dtype): fp16 has none (the historical names);
      * fp32 storage needs one or its binaries would collide with the fp16 names. */
     dtype_flag = strcmp(dtype, "fp16") == 0 ? "" : dtype;
-    parts[13] = dtype_flag;
-    return rocke_kernel_name_join(spec->name, parts, 14, NULL, NULL, 0, out, out_cap, NULL);
+    parts[14] = dtype_flag;
+    return rocke_kernel_name_join(spec->name, parts, 15, NULL, NULL, 0, out, out_cap, NULL);
 }
 
 /* ===================================================================== *
@@ -930,7 +932,7 @@ bool nongrouped_prologue(nongrouped_ctx& c, const char* arch)
         rocke_attr_set_int(b, &b->kernel->attrs, "waves_per_eu", spec->waves_per_eu);
     }
 
-    rocke_dconv_emit_params(b, &c.params, "fwd", c.io_type);
+    rocke_dconv_emit_params_ex(b, &c.params, "fwd", c.io_type, spec->runtime_pad);
     if(!rocke_ir_builder_ok(b))
     {
         return false;
@@ -1110,11 +1112,11 @@ void nongrouped_grid_decode(nongrouped_ctx& c)
     /* Input origin of the staged (halo-inclusive) activation tile. */
     k = nongrouped_c(c, c.S);
     t = rocke_b_mul(b, c.out_h0, k);
-    k = nongrouped_c(c, c.PAD);
+    k = spec->runtime_pad ? c.params.p_pH : nongrouped_c(c, c.PAD);
     c.in_h0 = rocke_b_sub(b, t, k);
     k = nongrouped_c(c, c.S);
     t = rocke_b_mul(b, c.out_w0, k);
-    k = nongrouped_c(c, c.PAD);
+    k = spec->runtime_pad ? c.params.p_pW : nongrouped_c(c, c.PAD);
     c.in_w0 = rocke_b_sub(b, t, k);
 }
 

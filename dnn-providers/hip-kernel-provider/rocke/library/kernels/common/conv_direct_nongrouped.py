@@ -87,8 +87,9 @@ The kernel takes the direct-conv kernarg block of
 batch, input and output extents, ``C`` (``p_total_c``), ``K`` (``p_total_k``)
 and the NHWC / NHWK strides are runtime values, so one binary serves any image
 size and any channel counts its tile divides. The filter (``KH``/``KW``),
-``stride`` and ``PAD`` shape the staged halo and the unrolled tap loop, so they
-stay build-time capabilities, like the tile geometry. Unlike the grouped
+``stride`` shapes the staged halo and the unrolled tap loop, so it stays a
+build-time capability, like the tile geometry. ``PAD`` only offsets the staged
+origin: with ``runtime_pad`` it is the ``p_pH`` / ``p_pW`` kernargs as well. Unlike the grouped
 kernels this family does not bake ``C``/``K`` either: they only set the channel
 loop's trip count and the store / staging masks.
 
@@ -267,6 +268,11 @@ class DirectNongroupedConvSpec:
     # memory-bound. ``grouped=False`` is the dense (``groups == 1``) kernel.
     grouped: bool = False
     group_merge: int = 1
+    # Read the padding from the kernargs ``p_pH`` / ``p_pW`` instead of baking
+    # PAD into the input origin. The filter, stride, dilation and tile are
+    # still baked, so one binary serves every padding of that geometry. Off
+    # by default: the baked kernel is emitted unchanged.
+    runtime_pad: bool = False
 
     # ---- derived geometry -------------------------------------------------
 
@@ -428,6 +434,7 @@ class DirectNongroupedConvSpec:
             f"we{self.waves_per_eu}" if self.waves_per_eu is not None else "",
             f"sc{self.split_c}" if self.split_c > 1 else "",
             f"grp{self.group_merge}" if self.grouped else "",
+            "rp" if self.runtime_pad else "",
             # fp32 storage only: a pad other than the conflict-free default.
             # (16-bit names never carried the pad; they keep their names.)
             (
@@ -1048,9 +1055,10 @@ def build_direct_conv_nongrouped(
 ) -> KernelDef:
     """Build the IR for one non-grouped NHWC direct convolution kernel.
 
-    AOT: the binary bakes the filter, ``stride``, ``PAD``, the dilation, dtype
-    and the tile geometry of ``spec``; batch, extents and channel counts are kernargs (see
-    the module docstring). ``spec.problem`` only has to pass the validator --
+    AOT: the binary bakes the filter, ``stride``, the dilation, dtype and the
+    tile geometry of ``spec``, and ``PAD`` unless ``spec.runtime_pad`` (then
+    ``p_pH`` / ``p_pW`` are kernargs); batch, extents and channel counts are
+    kernargs (see the module docstring). ``spec.problem`` only has to pass the validator --
     the emitted IR does not depend on its ``N``/``H``/``W``/``C``/``K``.
     """
     ok, why = is_valid_nongrouped_spec(spec, arch=arch)
@@ -1106,7 +1114,7 @@ def build_direct_conv_nongrouped(
     if spec.waves_per_eu is not None:
         b.kernel.attrs["waves_per_eu"] = spec.waves_per_eu
 
-    params = emit_direct_params(b, io_type=io_type)
+    params = emit_direct_params(b, io_type=io_type, runtime_pad=spec.runtime_pad)
     A = params["A"]
     Bp = params["B"]
     D = params["D"]
@@ -1237,8 +1245,13 @@ def build_direct_conv_nongrouped(
     k_base = b.mul(k_tile, b.const_i32(TK))
 
     # Input origin of the staged (halo-inclusive) activation tile.
-    in_h0 = b.sub(b.mul(out_h0, b.const_i32(S)), b.const_i32(PAD))
-    in_w0 = b.sub(b.mul(out_w0, b.const_i32(S)), b.const_i32(PAD))
+    def _pad_operand(kernarg: str) -> Value:
+        # The constant is emitted where the baked form always emitted it, so a
+        # baked spec's IR is unchanged.
+        return params[kernarg] if spec.runtime_pad else b.const_i32(PAD)
+
+    in_h0 = b.sub(b.mul(out_h0, b.const_i32(S)), _pad_operand("p_pH"))
+    in_w0 = b.sub(b.mul(out_w0, b.const_i32(S)), _pad_operand("p_pW"))
 
     # ---- staging metadata (channel-independent; hoisted out of the C loop) --
 
