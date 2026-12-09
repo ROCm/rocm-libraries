@@ -11,7 +11,7 @@ from config_harness import assert_assembles, emit_kernels_from_config
 from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
 
 pytestmark = pytest.mark.unit
-_CONFIG = Path(__file__).resolve().parents[1] / "common/streamk/gfx1250/core/sk_bf16gemm_tdm_subtile.yaml"
+_CONFIG = Path(__file__).resolve().parents[1] / "common/persistent/gfx1250/streamk/sk_bf16gemm_tdm_subtile.yaml"
 
 
 @pytest.fixture(scope="module")

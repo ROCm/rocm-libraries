@@ -113,10 +113,10 @@ def _assert_multicast_completion(src):
 ])
 def test_streamk_cluster_completion_assembles(tmp_path, feature, cluster, pgr, tree):
     fixture = {
-        "subtile": "streamk/gfx1250/core/sk_bf16gemm_tdm_subtile.yaml",
+        "subtile": "persistent/gfx1250/streamk/sk_bf16gemm_tdm_subtile.yaml",
         "sparse_a": "sparse/gfx1250/spmm_tdm_multicast.yaml",
         "sparse_b": "sparse/gfx1250/spmm_tdm_multicast.yaml",
-    }.get(feature, "streamk/gfx1250/static_streamk_cluster_multicast_boundaries.yaml")
+    }.get(feature, "persistent/gfx1250/streamk/static_streamk_cluster_multicast_boundaries.yaml")
     config = yaml.safe_load((_COMMON / fixture).read_text())
     problem = config["BenchmarkProblems"][int(feature == "sparse_b")]
     config["BenchmarkProblems"] = [problem[:2]]

@@ -45,7 +45,7 @@ _TOP_OF_POOL = [16, 16, 128, 1, 1, 6, 10, 2, 2]  # MT192x320: 60 tiles per wave,
 _SMALL = [16, 16, 128, 1, 1, 4, 4, 2, 2]         # MT128x128
 
 
-# the bf16 Stream-K subtile kernel of Tests/common/streamk/gfx1250/core/sk_bf16gemm_tdm_subtile.yaml (MT96x96)
+# the bf16 Stream-K subtile kernel of Tests/common/persistent/gfx1250/streamk/sk_bf16gemm_tdm_subtile.yaml (MT96x96)
 _GFX1250_MI = [16, 16, 32, 1, 1, 3, 3, 2, 2]
 
 

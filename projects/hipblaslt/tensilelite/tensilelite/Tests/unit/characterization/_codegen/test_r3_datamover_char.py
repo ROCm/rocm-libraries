@@ -47,9 +47,9 @@ _SUBTILE_CONFIG = os.path.abspath(
         "..",
         "..",
         "common",
-        "streamk",
+        "persistent",
         "gfx1250",
-        "core",
+        "streamk",
         "sk_bf16gemm_tdm_subtile.yaml",
     )
 )

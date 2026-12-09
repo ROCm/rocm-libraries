@@ -170,7 +170,7 @@ class TestValidation:
         import yaml
         from config_harness import derive_states
 
-        fixture = Path(__file__).parents[1] / "common/streamk/gfx1250/static_streamk_cluster_multicast_boundaries.yaml"
+        fixture = Path(__file__).parents[1] / "common/persistent/gfx1250/streamk/static_streamk_cluster_multicast_boundaries.yaml"
         config = yaml.safe_load(fixture.read_text())
         config["BenchmarkProblems"][0] = config["BenchmarkProblems"][0][:2]
         fork = config["BenchmarkProblems"][0][1]["ForkParameters"]

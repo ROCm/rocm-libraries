@@ -27,7 +27,8 @@ _COMMON = os.path.join(_UNIT, os.pardir, "common")
 _KEY = "DisableXdlArbStall"
 _ARCH = "gfx1250"
 _STREAMK = os.path.join(_DESIGNED, _ARCH, "streamk.yaml")
-_PERSISTENT_DP = os.path.join(_COMMON, "streamk", _ARCH, "data_parallel_cluster_multicast_boundaries.yaml")
+_PERSISTENT_DP = os.path.join(_COMMON, "persistent", _ARCH, "data_parallel",
+                              "data_parallel_cluster_multicast_boundaries.yaml")
 _SPARSE = os.path.join(_COMMON, "sparse", _ARCH, "spmm_f16.yaml")
 
 _STATES = {}

@@ -744,8 +744,8 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
     # derive in this process: pool workers would not see the patch
     monkeypatch.setattr(importlib.import_module("tensilelite.Common.Parallel"), "CPUThreadCount", lambda enable=True: 1)
 
-    config = (Path(__file__).resolve().parents[1] / "common" / "streamk" /
-              "gfx1250" / "core" / "paired_lds_tail.yaml")
+    config = (Path(__file__).resolve().parents[1] / "common" / "persistent" /
+              "gfx1250" / "paired_lds_tail.yaml")
     solutions = solutions_from_config(config, arch="gfx1250", problem_index=problem_index,
                                      expected_fork_count=4)
     # A supported YAML fork must not disappear or silently use the old layout.

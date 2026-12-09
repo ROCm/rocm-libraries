@@ -19,11 +19,11 @@ _CASES = [
   # f8 TN, PrefetchGL2 1 / 2, ClusterDim 1x1 / 2x2 / 4x4, ClusterAIDMapping -1 / -2
   ("gemm/gfx12/tdm_multicast_gfx1250.yaml", 2, 0),
   # persistent: StreamK StaticGrid, PrefetchGL2 1, ClusterDim 1x1 / 2x2
-  ("streamk/gfx1250/static_streamk_cluster_multicast_boundaries.yaml", 0, 4),
+  ("persistent/gfx1250/streamk/static_streamk_cluster_multicast_boundaries.yaml", 0, 4),
   # persistent: DataParallel, PrefetchGL2 1 / 2, ClusterDim 2x2
-  ("streamk/gfx1250/data_parallel_cluster_multicast_boundaries.yaml", 0, 4),
+  ("persistent/gfx1250/data_parallel/data_parallel_cluster_multicast_boundaries.yaml", 0, 4),
   # persistent: StreamK StaticGrid / DynamicWorkQueue / Hybrid
-  ("streamk/gfx1250/core/sk_tdm_general_batched.yaml", 0, 0),
+  ("persistent/gfx1250/streamk/sk_tdm_general_batched.yaml", 0, 0),
   # persistent: DataParallel + ReuseAcrossPersistent, two compute sections
   ("gemm/gfx12/tdm_store_gfx1250.yaml", 14, 0),
 ]

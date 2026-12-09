@@ -131,7 +131,7 @@ _BASES = {
     ),
     # StreamK with a spatial cluster on gfx1250 (PersistentLoopArgsVersion 2).
     "gfx1250-streamk-cluster": lambda: _config_solution(
-        "tensilelite/Tests/common/streamk/gfx1250/static_streamk_cluster_alpha0.yaml",
+        "tensilelite/Tests/common/persistent/gfx1250/streamk/static_streamk_cluster_alpha0.yaml",
         "gfx1250",
         0,
     ),

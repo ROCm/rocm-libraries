@@ -353,7 +353,7 @@ def test_streamk_generated_signature_descriptor_and_reader_agree(tmp_path, recor
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
     from tensilelite.create_library.run import generateKernelObjectsFromSolutions
 
-    fixture = Path(__file__).parents[1] / "common/streamk/gfx1250/static_streamk_cluster_multicast_boundaries.yaml"
+    fixture = Path(__file__).parents[1] / "common/persistent/gfx1250/streamk/static_streamk_cluster_multicast_boundaries.yaml"
     config = yaml.safe_load(fixture.read_text())
     config["BenchmarkProblems"][0] = config["BenchmarkProblems"][0][:2]
     fork = config["BenchmarkProblems"][0][1]["ForkParameters"]
