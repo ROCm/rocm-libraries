@@ -1458,8 +1458,15 @@ TEST_F(PrecondItilu0, public_interface_sweep_kernels)
             to_host(r.dilu), host_ilu0(a), iterative_tolerance<double>(true, max_row_length(a)));
         ASSERT_GE(niter, 1);
         ASSERT_LE(niter, 80);
+        // async_inplace doesn't compute the correction norm and leaves its entries untouched.
+        const bool correction = (alg != rocsparse_itilu0_alg_async_inplace);
         for(rocsparse_int i = 0; i < 2 * niter; ++i)
         {
+            if(!correction && i < niter)
+            {
+                EXPECT_EQ(log[i], -1.0) << "entry " << i;
+                continue;
+            }
             EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
             EXPECT_GE(log[i], 0.0) << "entry " << i;
         }
