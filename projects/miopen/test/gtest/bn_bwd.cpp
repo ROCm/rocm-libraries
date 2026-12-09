@@ -249,7 +249,7 @@ TEST_P(GPU_BNBWDRecomputeStats_FP32, LargeOffsetSmallSpread)
     const size_t hw = GetParam();
     const BN2DTestCase config{2, 4, hw, hw, miopen::batchnorm::Direction::Backward, false, false};
 
-    BNBwdTestData<float, float, float, float, float, float, double, BN2DTestCase> data;
+    BNBwdTestData<float, float, float, float, float, float, double, BN2DTestCase> data{};
     data.SetUpImpl(config, miopenBNSpatial, miopenTensorNCHW);
 
     // Offset 1000 with a spread of 0.5; dy keeps its random values.
