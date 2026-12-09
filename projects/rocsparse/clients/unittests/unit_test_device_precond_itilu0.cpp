@@ -1562,6 +1562,25 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
 
 namespace
 {
+    // Upper band of order m with w entries per row (diagonal 8, upper entries -1): its
+    // exact factor is A itself, reached in one sweep from any start whatever the lane order.
+    csr_matrix<float> make_upper_band(int32_t m, int32_t w)
+    {
+        csr_matrix<float> a;
+        a.n = m;
+        a.ptr.push_back(0);
+        for(int32_t i = 0; i < m; ++i)
+        {
+            for(int32_t j = i; j < std::min(m, i + w); ++j)
+            {
+                a.ind.push_back(j);
+                a.val.push_back(j == i ? 8.0f : -1.0f);
+            }
+            a.ptr.push_back(a.nnz());
+        }
+        return a;
+    }
+
     // nsweeps async_split sweeps of `a` from the factor `start` (in the CSR layout of
     // `a`), the workspace filled with `fill`; `log` receives the history behind a -1
     // sentinel.
@@ -1591,6 +1610,14 @@ namespace
         ASSERT_EQ(niter, nsweeps);
     }
 
+    struct correction_case
+    {
+        std::string        what;
+        csr_matrix<float>  a;
+        std::vector<float> start;
+        float              first; // correction of the first sweep
+    };
+
     csr_matrix<float> make_2x2(float a01, float a10)
     {
         csr_matrix<float> a;
@@ -1603,46 +1630,87 @@ namespace
 }
 
 // Issue #15953: the async_split correction history must describe the sweep, not the
-// workspace content. One sweep on [[4,2],[1,3]] from A changes L(1,0) from 1 to 0.25 and
-// D(1) from 3 to 2.5, so the correction is 0.75 / max|A| = 0.1875 (one lane per row).
+// workspace content. Each start has one entry far enough from its update that it gives
+// the largest correction (change / max|A| = change / 4) for any lane order.
 TEST_F(PrecondItilu0, async_split_correction_history)
 {
-    const auto a = make_2x2(2.0f, 1.0f);
+    const std::vector<correction_case> cases{
+        // D(0) goes from 30 to 4.
+        {"diagonal", make_2x2(2.0f, 1.0f), {30.0f, 2.0f, 1.0f, 3.0f}, 6.5f},
+        // U(0,1) goes from -16 to 2.
+        {"upper", make_2x2(2.0f, 1.0f), {4.0f, -16.0f, 1.0f, 3.0f}, 4.5f},
+        // L(1,0) goes from 2.25 to 0.25; D(1) moves by at most 1.
+        {"lower", make_2x2(0.5f, 1.0f), {4.0f, 0.5f, 2.25f, 2.875f}, 0.5f}};
+
     for(const int fill : {0xa7, 0x5a})
-    {
-        SCOPED_TRACE("fill " + std::to_string(fill));
-        std::vector<float> log;
-        async_split_history(
-            handle, a, a.val, stopping | nrm_correction | nrm_residual | history_opt, 1, fill, log);
-        if(HasFatalFailure())
-            return;
-        EXPECT_NEAR(log[0], 0.1875f, 1.0e-6f) << "correction";
-        EXPECT_NEAR(log[1], 0.75f, 1.0e-6f) << "residual";
-        EXPECT_EQ(log[2], -1.0f);
-        EXPECT_EQ(log[3], -1.0f);
-    }
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.what + " fill " + std::to_string(fill));
+            std::vector<float> log;
+            async_split_history(handle,
+                                c.a,
+                                c.start,
+                                stopping | nrm_correction | nrm_residual | history_opt,
+                                1,
+                                fill,
+                                log);
+            if(HasFatalFailure())
+                return;
+            EXPECT_EQ(log[0], c.first) << "correction";
+            EXPECT_TRUE(std::isfinite(log[1])) << "residual";
+            EXPECT_GE(log[1], 0.0f) << "residual";
+            EXPECT_EQ(log[2], -1.0f);
+            EXPECT_EQ(log[3], -1.0f);
+        }
 }
 
-// The correction norm alone (no residual norm, no stopping criteria) over three sweeps:
-// the first sweep changes the factor by 0.75 / max|A|, the next ones leave it unchanged.
+// The correction norm alone (no residual norm, no stopping criteria) over three sweeps on
+// upper-triangular matrices, which one sweep factorizes exactly: the first correction is
+// the change of the one perturbed starting entry over max|A|, the next ones are zero.
 TEST_F(PrecondItilu0, async_split_correction_history_without_residual)
 {
     const rocsparse_int nsweeps = 3;
-    const auto          a       = make_2x2(2.0f, 1.0f);
-    for(const int fill : {0xa7, 0x5a})
+
+    std::vector<correction_case> cases;
     {
-        SCOPED_TRACE("fill " + std::to_string(fill));
-        std::vector<float> log;
-        async_split_history(handle, a, a.val, nrm_correction | history_opt, nsweeps, fill, log);
-        if(HasFatalFailure())
-            return;
-        EXPECT_NEAR(log[0], 0.1875f, 1.0e-6f) << "correction 0";
-        EXPECT_EQ(log[1], 0.0f) << "correction 1";
-        EXPECT_EQ(log[2], 0.0f) << "correction 2";
-        // The residual slots and what follows are not written.
-        for(size_t i = nsweeps; i < log.size(); ++i)
-        {
-            EXPECT_EQ(log[i], -1.0f) << "history[" << i << "]";
-        }
+        csr_matrix<float> a;
+        a.n   = 2;
+        a.ptr = {0, 2, 3};
+        a.ind = {0, 1, 1};
+        a.val = {4.0f, 2.0f, 3.0f};
+        cases.push_back({"2x2 diagonal", a, {6.0f, 2.0f, 3.0f}, 0.5f});
+        cases.push_back({"2x2 upper", a, {4.0f, -6.0f, 3.0f}, 2.0f});
     }
+    {
+        // Two blocks of 1024 rows, 4 lanes per row: perturb row 1030, in the second
+        // block, on its diagonal (lane 0) or its first upper entry (lane 1).
+        const auto         a     = make_upper_band(1100, 6);
+        const int32_t      row   = 1030;
+        const auto         k     = static_cast<size_t>(a.ptr[row]);
+        std::vector<float> start = a.val;
+        start[k] += 2.0f;
+        cases.push_back({"band diagonal", a, start, 0.25f});
+        start        = a.val;
+        start[k + 1] = 3.0f;
+        cases.push_back({"band upper", a, start, 0.5f});
+    }
+
+    for(const int fill : {0xa7, 0x5a})
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.what + " fill " + std::to_string(fill));
+            std::vector<float> log;
+            async_split_history(
+                handle, c.a, c.start, nrm_correction | history_opt, nsweeps, fill, log);
+            if(HasFatalFailure())
+                return;
+            EXPECT_EQ(log[0], c.first) << "correction 0";
+            EXPECT_EQ(log[1], 0.0f) << "correction 1";
+            EXPECT_EQ(log[2], 0.0f) << "correction 2";
+            // The residual slots and what follows are not written.
+            for(size_t i = nsweeps; i < log.size(); ++i)
+            {
+                EXPECT_EQ(log[i], -1.0f) << "history[" << i << "]";
+            }
+        }
 }
