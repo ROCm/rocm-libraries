@@ -1630,6 +1630,10 @@ TEST_F(PrecondItilu0, result_does_not_depend_on_the_buffer_content)
             EXPECT_EQ(zeros.nmaxiter, ones.nmaxiter);
             EXPECT_EQ(zeros.ilu, ones.ilu);
             EXPECT_EQ(zeros.history, ones.history);
+            // Both runs could otherwise reach the cap with the same wrong factor.
+            EXPECT_GE(zeros.nmaxiter, 1);
+            EXPECT_LT(zeros.nmaxiter, 200);
+            expect_close(zeros.ilu, host_ilu0(a), iterative_tolerance<T>(true, max_row_length(a)));
             return;
         }
 
@@ -1655,6 +1659,8 @@ TEST_F(PrecondItilu0, result_does_not_depend_on_the_buffer_content)
         check(double{}, alg);
         check(float{}, alg);
     }
+    check(rocsparse_float_complex{}, rocsparse_itilu0_alg_sync_split);
+    check(rocsparse_double_complex{}, rocsparse_itilu0_alg_sync_split);
 }
 
 // A sweep that rejects an update can't stop the iteration on the correction: with
