@@ -351,6 +351,16 @@ TEST(TestLayernormFwdKernelBfp16, WideRowsLoadSixteenBytesPerThread)
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=512"));
 }
 
+TEST(TestLayernormFwdKernelFp16, WideRowsLoadSixteenBytesPerThread)
+{
+    auto [fbb, params] = createParamsFromGraph(
+        {4096, 1, 1, 1}, {1, 4096, 1, 1}, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF);
+    const auto options = defaultBuildOptions(params);
+
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_VEC_SIZE=8"));
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=512"));
+}
+
 TEST(TestLayernormFwdKernel, StridedShortRowsShareOneBlockPerOuterIndex)
 {
     // 12 elements with stride 32: a 4 x 32 block covers every row of one outer index, each
