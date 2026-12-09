@@ -46,8 +46,9 @@ bool needsSwPrefetchXcntWait(BasicBlock& bb, IRList::iterator insertBefore, bool
 /// prefetch between the two would make that setter run before the group drains, so place
 /// it in front of the setter instead: "mem; prefetch; setter; mem". The prefetch then joins
 /// or ends the group as anywhere else, and the setter no longer follows open memory. Only
-/// zero-byte non-label pseudos may sit between the setter and \p insertBefore, so the move
-/// shifts no label and keeps the byte walk exact.
+/// nodes the hazard pass also treats as adjacency-preserving (`gfx1250::isZeroByteNonLabel`)
+/// may sit between the setter and \p insertBefore, so the move shifts no label and keeps
+/// the byte walk exact.
 IRList::iterator swPrefetchInsertPoint(IRList::iterator insertBefore, bool emitXnackWait) {
     if (!emitXnackWait) return insertBefore;
     auto realInst = [](IRBase* node) -> StinkyInstruction* {
@@ -65,9 +66,7 @@ IRList::iterator swPrefetchInsertPoint(IRList::iterator insertBefore, bool emitX
             gfx1250::ReplayGroupKind::None)
         return insertBefore;
     IRBase* node = insertBefore.getNodePtr()->getPrev();
-    for (StinkyInstruction* p = realInst(node);
-         p != nullptr && isPseudoInst(p) && p->getUnifiedOpcode() != GFX::LABEL; p = realInst(node))
-        node = node->getPrev();
+    while (node != nullptr && gfx1250::isZeroByteNonLabel(*node)) node = node->getPrev();
     StinkyInstruction* setter = realInst(node);
     if (setter == nullptr || setter->getUnifiedOpcode() != GFX::s_set_vgpr_msb) return insertBefore;
     // The hazard pass ignores pseudos and directives when it tracks the open group.
