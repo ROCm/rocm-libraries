@@ -163,7 +163,7 @@ namespace level2
             if(d)
                 (void)destroy(d);
         }
-        created(const created&)            = delete;
+        created(const created&) = delete;
         created& operator=(const created&) = delete;
         operator D() const
         {
@@ -175,9 +175,9 @@ namespace level2
     template <typename D, auto destroy>
     struct owned
     {
-        D d                            = nullptr;
-        owned()                        = default;
-        owned(const owned&)            = delete;
+        D d                 = nullptr;
+        owned()             = default;
+        owned(const owned&) = delete;
         owned& operator=(const owned&) = delete;
         ~owned()
         {
@@ -231,7 +231,7 @@ namespace level2
             (void)rocsparse_set_pointer_mode(handle, saved);
         }
 
-        scoped_pointer_mode(const scoped_pointer_mode&)            = delete;
+        scoped_pointer_mode(const scoped_pointer_mode&) = delete;
         scoped_pointer_mode& operator=(const scoped_pointer_mode&) = delete;
     };
 
@@ -805,8 +805,8 @@ namespace level2
 
     // The operations of the products.
     const rocsparse_operation all_ops[] = {rocsparse_operation_none,
-                                        rocsparse_operation_transpose,
-                                        rocsparse_operation_conjugate_transpose};
+                                           rocsparse_operation_transpose,
+                                           rocsparse_operation_conjugate_transpose};
 
     // ----- precision dispatch of the C API -----------------------------------
     // NAME<T>(args...) calls rocsparse_{s,d,c,z}NAME. The arguments are forwarded, so
