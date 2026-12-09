@@ -1889,6 +1889,64 @@ def reduce_spec_for(
     )
 
 
+def _reduce_workspace_mismatch(
+    spec: UnifiedAttention3DTiledSpec,
+    reduce_spec: UnifiedAttentionReduceTiledSpec,
+) -> Optional[str]:
+    """Check that ``reduce_spec`` consumes ``spec``'s per-segment workspace layout."""
+    if not isinstance(reduce_spec, UnifiedAttentionReduceTiledSpec):
+        return (
+            "reduce_spec must be a UnifiedAttentionReduceTiledSpec "
+            f"(got {type(reduce_spec).__name__})"
+        )
+    for field_name in (
+        "head_size",
+        "num_query_heads",
+        "num_kv_heads",
+        "dtype",
+        "num_segments",
+    ):
+        seg_val = getattr(spec, field_name)
+        red_val = getattr(reduce_spec, field_name)
+        if seg_val != red_val:
+            return (
+                f"reduce_spec.{field_name}={red_val!r} does not match "
+                f"segment spec.{field_name}={seg_val!r}"
+            )
+    return None
+
+
+def pack_unified_attention_3d_tiled_module(
+    spec: UnifiedAttention3DTiledSpec,
+    *,
+    arch: str = "gfx950",
+    reduce_spec: Optional[UnifiedAttentionReduceTiledSpec] = None,
+):
+    """Pack the split-KV segment kernel with its reduce kernel as one code object.
+
+    Returns ``rocke.helpers.KernelModule(primary=<segment>, companions={"reduce":
+    <reduce>})`` for :func:`rocke.helpers.compile_module` / hkp_pack. When
+    ``reduce_spec`` is omitted, the companion is :func:`reduce_spec_for` ``(spec)``;
+    when provided (e.g., a dispatcher-selected ``use_scalar_reduce=True`` pair),
+    its workspace geometry must match ``spec``.
+    """
+    if reduce_spec is not None:
+        mismatch = _reduce_workspace_mismatch(spec, reduce_spec)
+        if mismatch is not None:
+            raise ValueError(mismatch)
+        resolved_reduce = reduce_spec
+    else:
+        resolved_reduce = reduce_spec_for(spec)
+    from rocke.helpers import KernelModule
+
+    return KernelModule(
+        primary=build_unified_attention_3d_tiled(spec, arch=arch),
+        companions={
+            "reduce": build_unified_attention_reduce_tiled(resolved_reduce, arch=arch)
+        },
+    )
+
+
 def build_unified_attention_3d_tiled_module(
     spec: UnifiedAttention3DTiledSpec, *, arch: str = "gfx950"
 ):
@@ -1898,25 +1956,30 @@ def build_unified_attention_3d_tiled_module(
     <reduce>})`` for :func:`rocke.helpers.compile_module` / hkp_pack, so a host that loaded
     the segment kernel finds the reduce in the same module by name. The reduce is
     :func:`reduce_spec_for` ``(spec)``, so ``spec.emit_lse`` adds its trailing ``lse_ptr``.
+    To pack a dispatcher-selected reduce carrying reduce-only tuning knobs (such as
+    ``use_scalar_reduce``), use :func:`pack_unified_attention_3d_tiled_module`.
     """
-    from rocke.helpers import KernelModule
-
-    return KernelModule(
-        primary=build_unified_attention_3d_tiled(spec, arch=arch),
-        companions={
-            "reduce": build_unified_attention_reduce_tiled(
-                reduce_spec_for(spec), arch=arch
-            )
-        },
-    )
+    return pack_unified_attention_3d_tiled_module(spec, arch=arch)
 
 
 def supports_unified_attention_3d_tiled_module(
-    spec: UnifiedAttention3DTiledSpec, *, arch: str = "gfx950"
+    spec: UnifiedAttention3DTiledSpec,
+    *,
+    arch: str = "gfx950",
+    reduce_spec: Optional[UnifiedAttentionReduceTiledSpec] = None,
 ) -> Tuple[bool, str]:
-    """Spec-first predicate for :func:`build_unified_attention_3d_tiled_module`: the
-    segment kernel's and its derived reduce kernel's predicates must both accept."""
+    """Spec-first predicate for :func:`build_unified_attention_3d_tiled_module` and
+    :func:`pack_unified_attention_3d_tiled_module`: the segment kernel's predicate,
+    optional ``reduce_spec`` workspace compatibility, and the reduce kernel's
+    predicate must all accept."""
     ok, why = supports_tiled_3d_spec(spec, arch=arch)
     if not ok:
         return ok, why
-    return supports_tiled_reduce_spec(reduce_spec_for(spec), arch=arch)
+    if reduce_spec is not None:
+        mismatch = _reduce_workspace_mismatch(spec, reduce_spec)
+        if mismatch is not None:
+            return False, mismatch
+        resolved_reduce = reduce_spec
+    else:
+        resolved_reduce = reduce_spec_for(spec)
+    return supports_tiled_reduce_spec(resolved_reduce, arch=arch)

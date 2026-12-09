@@ -59,6 +59,7 @@ from rocke.helpers.spec import require_annotated_bool_fields
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
 from kernels.common.attention_mask_type import AttentionMaskType
+from kernels.common.attention_dense_spec import DEFAULT_OFF_DENSE_OPTIONS
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
     gfx942_3d_kv_needs_i64_addr,

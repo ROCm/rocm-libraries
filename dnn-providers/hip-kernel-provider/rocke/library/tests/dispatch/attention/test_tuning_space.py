@@ -172,6 +172,18 @@ class TestTuningSpace(unittest.TestCase):
         # use_kv_lds_swizzle x use_wave_page_id_load x use_scalar_reduce.
         self.assertEqual(len(specs), 80)
 
+    def test_3d_space_drops_use_scalar_reduce_above_64_segments(self):
+        specs = _sampled(
+            "attention_gfx950_u3d_splitkv_seg128_t1xb",
+            256,
+            seqlen_q=1,
+            seqlen_k=8192,
+        )
+        # waves_per_eu (5) x kv_cache_policy (2) x use_kv_lds_swizzle (2) x
+        # use_wave_page_id_load (2); use_scalar_reduce is gated to seg <= 64.
+        self.assertEqual(len(specs), 40)
+        self.assertFalse(any(s.reduce_spec.use_scalar_reduce for s in specs))
+
     def test_3d_space_drops_kv_lds_swizzle_at_head_size_192(self):
         """24 chunks per K/V row: the XOR swizzle would leave the row."""
         for arch in ("gfx950", "gfx942"):
@@ -1551,6 +1563,169 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     self.assertNotEqual(
                         dispatched.spec.kernel_name(), base_res.spec.kernel_name()
                     )
+
+    def test_default_off_scalar_knobs_preserve_pre_pr_tuning_id_and_spec_hash(self):
+        """Default-off scalar_dma_offset and scalar_mask_key must stay omitted
+        from _dense_defaults and attention_dense_cache_key while False, keeping
+        pre-PR gfx950 dense tuning_id and spec_hash values identical to develop."""
+        from dispatch.attention.common import DEFAULT_OFF_DENSE_OPTIONS
+        from dispatch.attention.dense_rules import _dense_defaults
+        from kernels.common.attention_dense_spec import attention_dense_cache_key
+
+        self.assertEqual(
+            DEFAULT_OFF_DENSE_OPTIONS, ("scalar_dma_offset", "scalar_mask_key")
+        )
+        pre_pr_pins = (
+            (
+                "gfx950_dense_grid",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "grid_wpe2@dab4585de61a5387",
+                "a6e1df5063a5bdda",
+            ),
+            (
+                "gfx950_dense_grid",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=2,
+                    nhead_q=16,
+                    nhead_k=4,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=64,
+                    hdim_v=64,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="fp16",
+                ),
+                "grid_wpe2@dab4585de61a5387",
+                "fbfb94c64f7eb681",
+            ),
+            (
+                "gfx950_dense_persist",
+                DENSE_PERSIST_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "persist_wpe2@5c97d28ad73bf418",
+                "dc8306a33f2bc4af",
+            ),
+            (
+                "gfx950_dense_persist_widedma",
+                DENSE_PERSIST_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=16,
+                    nhead_k=16,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="fp16",
+                ),
+                "persist_widedma_wpe2@89a8913eeda03773",
+                "b59658824de7838f",
+            ),
+            (
+                "gfx950_dense_qbminor",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "qbminor_wpe2@05eef12b2e2ae517",
+                "e09c592d553df030",
+            ),
+        )
+        for spec_id, algorithm, req_kw, want_tid, want_hash in pre_pr_pins:
+            with self.subTest(spec_id=spec_id, dtype=req_kw["dtype"]):
+                req = AttentionRequest(**req_kw)
+                tuning = attention_tuning_spec(req, spec_id)
+                dispatched = dispatch_attention(
+                    replace(req, algorithm=algorithm, spec_id=spec_id)
+                )
+                self.assertEqual(tuning.tuning_id, want_tid)
+                self.assertEqual(dispatched.kernel_id.spec_hash, want_hash)
+                default_names = {
+                    name for name, _ in _dense_defaults(tuning.kernel_spec, frozenset())
+                }
+                key_names = {
+                    name
+                    for name, _ in attention_dense_cache_key(
+                        tuning.kernel_spec, arch="gfx950"
+                    )[2]
+                }
+                for opt in DEFAULT_OFF_DENSE_OPTIONS:
+                    self.assertNotIn(opt, default_names)
+                    self.assertNotIn(opt, key_names)
+
+        # Turning either option True must split cache_key, tuning_id, and spec_hash.
+        req = AttentionRequest(
+            batch=1,
+            nhead_q=32,
+            nhead_k=8,
+            seqlen_q=512,
+            seqlen_k=512,
+            hdim_q=128,
+            hdim_v=128,
+            arch="gfx950",
+            mask_type=1,
+            dtype="bf16",
+        )
+        base = dispatch_attention(
+            replace(req, algorithm=DENSE_GRID_ALGORITHM, spec_id="gfx950_dense_grid")
+        )
+        for opt in DEFAULT_OFF_DENSE_OPTIONS:
+            with self.subTest(enabled=opt):
+                on_tuning = tuning_spec_with_knobs(
+                    req, "gfx950_dense_grid", {opt: True}
+                )
+                on_disp = dispatch_attention(
+                    replace(
+                        req,
+                        algorithm=DENSE_GRID_ALGORITHM,
+                        spec_id="gfx950_dense_grid",
+                        tuning_id=on_tuning.tuning_id,
+                    )
+                )
+                self.assertNotEqual(on_tuning.tuning_id, base.spec.tuning_id)
+                self.assertNotEqual(
+                    on_disp.kernel_id.spec_hash, base.kernel_id.spec_hash
+                )
+                self.assertNotEqual(
+                    attention_dense_cache_key(on_tuning.kernel_spec, arch="gfx950"),
+                    attention_dense_cache_key(base.spec.kernel_spec, arch="gfx950"),
+                )
 
 
 if __name__ == "__main__":

@@ -503,6 +503,238 @@ def test_gfx942_3d_refuses_use_scalar_reduce_knob():
         )
 
 
+def test_unified_space_gates_use_scalar_reduce_to_num_segments_le_64():
+    from dispatch.attention import (
+        attention_candidates,
+        attention_sweep_space,
+        attention_tuning_spec,
+        tuning_spec_with_knobs,
+    )
+    from dispatch.attention.common import attention_problem
+    from kernels.common.attention_unified import _num_segments
+
+    req = _decode_request("gfx950")
+
+    # Boundary seg64 stays admitted in full sweep and explicit knob pinning.
+    seg64_id = "gfx950_u3d_splitkv_seg64_t1xb"
+    cand64 = next(c for c in attention_candidates() if c.spec_id == seg64_id)
+    swept64 = tuple(
+        attention_sweep_space(
+            dataclasses.replace(req, algorithm=cand64.algorithm, spec_id=seg64_id),
+            sweep_level="full",
+            tuning_sample=0,
+        )
+    )
+    assert {s.reduce_spec.use_scalar_reduce for s in swept64} == {False, True}
+    pinned64 = tuning_spec_with_knobs(req, seg64_id, {"use_scalar_reduce": True})
+    assert pinned64.reduce_spec.use_scalar_reduce is True
+
+    # Fixed seg128 excludes use_scalar_reduce from full sweep and refuses True,
+    # while explicit False canonicalizes cleanly to default.
+    seg128_id = "gfx950_u3d_splitkv_seg128_t1xb"
+    cand128 = next(c for c in attention_candidates() if c.spec_id == seg128_id)
+    swept128 = tuple(
+        attention_sweep_space(
+            dataclasses.replace(req, algorithm=cand128.algorithm, spec_id=seg128_id),
+            sweep_level="full",
+            tuning_sample=0,
+        )
+    )
+    assert swept128
+    assert {s.reduce_spec.use_scalar_reduce for s in swept128} == {False}
+    with pytest.raises(ValueError, match="num_segments <= 64"):
+        tuning_spec_with_knobs(req, seg128_id, {"use_scalar_reduce": True})
+    default128 = attention_tuning_spec(req, seg128_id)
+    assert (
+        tuning_spec_with_knobs(
+            req, seg128_id, {**dict(default128.knobs), "use_scalar_reduce": False}
+        )
+        == default128
+    )
+
+    # Auto-segment variant resolving to 128 segments is gated identically.
+    auto_id = "gfx950_u3d_splitkv_segauto_t1xb"
+    cand_auto = next(c for c in attention_candidates() if c.spec_id == auto_id)
+    req_auto128 = _decode_request(
+        "gfx950",
+        batch=1,
+        nhead_q=32,
+        nhead_k=4,
+        seqlen_q=1,
+        seqlen_k=65536,
+        num_cus=256,
+    )
+    assert _num_segments(attention_problem(req_auto128), "gfx950") == 128
+    swept_auto128 = tuple(
+        attention_sweep_space(
+            dataclasses.replace(
+                req_auto128, algorithm=cand_auto.algorithm, spec_id=auto_id
+            ),
+            sweep_level="full",
+            tuning_sample=0,
+        )
+    )
+    assert swept_auto128
+    assert {s.reduce_spec.use_scalar_reduce for s in swept_auto128} == {False}
+    with pytest.raises(ValueError, match="num_segments <= 64"):
+        tuning_spec_with_knobs(req_auto128, auto_id, {"use_scalar_reduce": True})
+
+
+@pytest.mark.parametrize(
+    "head_size, num_segments",
+    [
+        (128, 1),
+        (128, 16),
+        (128, 64),
+        (192, 64),
+        (256, 64),
+        (128, 128),
+    ],
+)
+def test_scalar_reduce_ir_byte_offsets_match_default(head_size, num_segments):
+    """Evaluate emitted Pass 3 IR address expressions for ``use_scalar_reduce``
+    vs default and prove every ``segm_output`` load and ``output`` store lands
+    at the identical byte offset, with power-of-two ``page_segs`` and in-range
+    12-bit ``voff`` across D=128/192/256 and seg=1..128."""
+    off_k = build_unified_attention_reduce_tiled(
+        _reduce_spec(
+            head_size=head_size, num_segments=num_segments, use_scalar_reduce=False
+        ),
+        arch="gfx950",
+    )
+    on_k = build_unified_attention_reduce_tiled(
+        _reduce_spec(
+            head_size=head_size, num_segments=num_segments, use_scalar_reduce=True
+        ),
+        arch="gfx950",
+    )
+
+    def _walk(region):
+        for op in region.ops:
+            yield op
+            for inner in op.regions:
+                yield from _walk(inner)
+
+    def _eval_int(val, env):
+        if id(val) in env:
+            return env[id(val)]
+        if val.name in env:
+            return env[val.name]
+        op = val.op
+        if op is None:
+            raise AssertionError(f"unbound IR parameter {val.name}")
+        name = op.name
+        if name == "arith.constant":
+            res = int(op.attrs["value"])
+        elif name == "gpu.thread_id":
+            res = env["tid"]
+        elif name == "gpu.block_id":
+            res = env[f"bid_{op.attrs['axis']}"]
+        elif name == "arith.zext":
+            res = _eval_int(op.operands[0], env)
+        elif name == "arith.add":
+            res = _eval_int(op.operands[0], env) + _eval_int(op.operands[1], env)
+        elif name == "arith.mul":
+            res = _eval_int(op.operands[0], env) * _eval_int(op.operands[1], env)
+        elif name == "arith.div":
+            res = _eval_int(op.operands[0], env) // _eval_int(op.operands[1], env)
+        elif name == "arith.mod":
+            res = _eval_int(op.operands[0], env) % _eval_int(op.operands[1], env)
+        else:
+            raise AssertionError(f"unexpected IR op in reduce address chain: {name}")
+        env[id(val)] = res
+        return res
+
+    # Verify power-of-two page_segs divisor in the emitted scalar-reduce IR.
+    div_consts = {
+        int(op.operands[1].op.attrs["value"])
+        for op in _walk(on_k.body)
+        if op.name == "arith.div"
+        and op.operands[1].op is not None
+        and op.operands[1].op.name == "arith.constant"
+    }
+    assert div_consts, "expected page_segs div in scalar-reduce IR"
+    for page_segs in div_consts:
+        assert page_segs >= 1 and (page_segs & (page_segs - 1)) == 0
+    (page_segs,) = div_consts
+
+    off_seg_loads = [
+        op
+        for op in _walk(off_k.body)
+        if op.name == "memref.global_load_typed"
+        and op.operands[0].name == "%segm_output_ptr"
+    ]
+    on_seg_loads = [op for op in _walk(on_k.body) if op.name == "tile.buffer_load"]
+    assert len(on_seg_loads) == len(off_seg_loads) == head_size // 64
+
+    off_out_stores = [
+        op
+        for op in _walk(off_k.body)
+        if op.name == "memref.global_store_typed"
+        and op.operands[0].name == "%output_ptr"
+    ]
+    on_out_stores = [
+        op
+        for op in _walk(on_k.body)
+        if op.name == "memref.global_store_typed"
+        and op.operands[0].op is not None
+        and op.operands[0].op.name == "tile.global_ptr_add"
+        and op.operands[0].op.operands[0].name == "%output_ptr"
+    ]
+    assert len(on_out_stores) == len(off_out_stores) == head_size // 64
+
+    seg_samples = sorted(
+        {
+            s
+            for s in (0, 1, page_segs - 1, page_segs, page_segs + 1, num_segments - 1)
+            if 0 <= s < num_segments
+        }
+    )
+    for q_token, q_head, num_qh in ((0, 0, 32), (3, 17, 32), (7, 23, 24)):
+        for tid in (0, 1, 31, 63):
+            for sv in seg_samples:
+                off_env = {
+                    "%num_query_heads": num_qh,
+                    "tid": tid,
+                    "bid_x": q_token,
+                    "bid_y": q_head,
+                }
+                on_env = dict(off_env)
+                for op in _walk(off_k.body):
+                    if op.name == "scf.for":
+                        off_env[op.attrs["iv"]] = sv
+                for op in _walk(on_k.body):
+                    if op.name == "scf.for":
+                        on_env[op.attrs["iv"]] = sv
+
+                off_load_bytes = [
+                    _eval_int(ld.operands[1], off_env) * 4 for ld in off_seg_loads
+                ]
+                on_load_bytes = []
+                for ld in on_seg_loads:
+                    rsrc_op = ld.operands[0].op
+                    assert rsrc_op is not None and rsrc_op.name == "tile.buffer_rsrc"
+                    ptr_op = rsrc_op.operands[0].op
+                    assert ptr_op is not None and ptr_op.name == "tile.global_ptr_add"
+                    assert ptr_op.operands[0].name == "%segm_output_ptr"
+                    base_b = _eval_int(ptr_op.operands[1], on_env)
+                    voff_b = _eval_int(ld.operands[1], on_env)
+                    soff_b = _eval_int(ld.operands[2], on_env)
+                    assert 0 <= voff_b < 4096
+                    on_load_bytes.append(base_b + soff_b + voff_b)
+                assert on_load_bytes == off_load_bytes
+
+            off_store_bytes = [
+                _eval_int(st.operands[1], off_env) * 2 for st in off_out_stores
+            ]
+            on_store_bytes = [
+                _eval_int(st.operands[0].op.operands[1], on_env)
+                + _eval_int(st.operands[1], on_env) * 2
+                for st in on_out_stores
+            ]
+            assert on_store_bytes == off_store_bytes
+
+
 # --------------------------------------------------------------------------- GPU
 
 
@@ -646,6 +878,17 @@ def _launch_reduce(
         config=LaunchConfig(grid=(total_q, spec.num_query_heads, 1), block=(64, 1, 1)),
     )
     return out_dev.read(), (None if lse_dev is None else lse_dev.read())
+
+
+def _device_array_with_nan_tail(arr: np.ndarray, *, tail_elements: int):
+    """Contiguous FP32 ``DeviceArray`` whose backing allocation holds
+    ``tail_elements`` NaNs immediately past the last logical element."""
+    from rocke.runtime.device_array import DeviceArray
+
+    flat = np.ascontiguousarray(arr, dtype=np.float32).ravel()
+    padded = np.full(flat.size + tail_elements, np.nan, dtype=np.float32)
+    padded[: flat.size] = flat
+    return DeviceArray(padded).view(arr.shape, offset=0)
 
 
 def _assert_scalar_reduce_matches_default_and_ref(
@@ -806,6 +1049,106 @@ class TestScalarReduceGpu:
             emit_lse=True,
             all_masked=True,
             seed=99 + head_size + num_segments,
+        )
+
+    @pytest.mark.parametrize(
+        "head_size, num_segments, dtype",
+        [
+            (128, 16, "bf16"),
+            (192, 64, "bf16"),
+            (256, 32, "fp16"),
+        ],
+    )
+    def test_last_slice_nan_guarded_tail_bitwise_equal_and_finite(
+        self, head_size, num_segments, dtype
+    ):
+        """Guard ``segm_output``, ``segm_max``, and ``segm_expsum`` with extra
+        NaN-filled memory immediately after the final ``(token, head)`` slice.
+
+        Verifies that the final active slice neither over-reads past its
+        rebased ``seg_rsrc`` buffer span in Pass 3 nor lets lanes
+        ``tid >= num_segments`` read past ``segm_max``/``segm_expsum`` in Pass 1.
+        """
+        from rocke.numeric import storage
+        from rocke.runtime.device_array import DeviceArray
+
+        current_device_arch_in(("gfx950",), "the gfx950 scalarized split-KV reduce")
+        total_q, num_query_heads, num_kv_heads = 3, 8, 2
+        seed = 313 + head_size + num_segments
+        segm_output, segm_max, segm_expsum = _make_reduce_workspace(
+            total_q,
+            num_query_heads,
+            num_segments,
+            head_size,
+            seed=seed,
+        )
+        # Keep the final (token, head) slice active so its accumulation,
+        # normalization, and LSE sit directly against the NaN guard tail.
+        rng = np.random.default_rng(seed + 1)
+        segm_max[-1, -1, :] = rng.uniform(-6.0, 3.0, size=(num_segments,)).astype(
+            np.float32
+        )
+        segm_expsum[-1, -1, :] = rng.uniform(0.5, 3.5, size=(num_segments,)).astype(
+            np.float32
+        )
+        segm_output[-1, -1, :, :] = (
+            rng.uniform(-2.0, 2.0, size=(num_segments, head_size)).astype(np.float32)
+            * segm_expsum[-1, -1, :, None]
+        )
+
+        segm_output_dev = _device_array_with_nan_tail(
+            segm_output, tail_elements=max(64, num_segments) * head_size
+        )
+        segm_max_dev = _device_array_with_nan_tail(
+            segm_max, tail_elements=max(128, num_segments)
+        )
+        segm_expsum_dev = _device_array_with_nan_tail(
+            segm_expsum, tail_elements=max(128, num_segments)
+        )
+        seq_lens_dev = DeviceArray(np.ones((total_q,), dtype=np.int32))
+
+        common = dict(
+            head_size=head_size,
+            num_query_heads=num_query_heads,
+            num_kv_heads=num_kv_heads,
+            dtype=dtype,
+            num_segments=num_segments,
+            emit_lse=True,
+        )
+        out_off, lse_off = _launch_reduce(
+            _reduce_spec(**common, use_scalar_reduce=False),
+            segm_output_dev=segm_output_dev,
+            segm_max_dev=segm_max_dev,
+            segm_expsum_dev=segm_expsum_dev,
+            seq_lens_dev=seq_lens_dev,
+            total_q=total_q,
+        )
+        out_on, lse_on = _launch_reduce(
+            _reduce_spec(**common, use_scalar_reduce=True),
+            segm_output_dev=segm_output_dev,
+            segm_max_dev=segm_max_dev,
+            segm_expsum_dev=segm_expsum_dev,
+            seq_lens_dev=seq_lens_dev,
+            total_q=total_q,
+        )
+
+        np.testing.assert_array_equal(out_on.view(np.uint16), out_off.view(np.uint16))
+        assert lse_on is not None and lse_off is not None
+        np.testing.assert_array_equal(lse_on.view(np.uint32), lse_off.view(np.uint32))
+
+        ref_out, ref_lse, has_mass = _reduce_reference_fp32(
+            segm_output, segm_max, segm_expsum
+        )
+        assert bool(has_mass[-1, -1]) is True
+        got_out = storage.decode(out_on, dtype)
+        atol, rtol = (1e-2, 2e-2) if dtype == "bf16" else (2e-3, 5e-3)
+        assert np.isfinite(got_out[has_mass]).all()
+        np.testing.assert_allclose(
+            got_out[has_mass], ref_out[has_mass], atol=atol, rtol=rtol
+        )
+        assert np.isfinite(lse_on[has_mass]).all()
+        np.testing.assert_allclose(
+            lse_on[has_mass], ref_lse[has_mass], atol=1e-4, rtol=1e-4
         )
 
 

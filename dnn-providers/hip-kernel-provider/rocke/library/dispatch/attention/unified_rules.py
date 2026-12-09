@@ -154,6 +154,12 @@ def _variant_axes(variant: AttentionGeometryVariant):
     return tuning_axes(variant.arch, variant.path)
 
 
+# ``use_scalar_reduce`` is admitted in the tuning space only where Pass 1/2
+# keeps per-segment factors in wave registers via ``v_readlane_b32``
+# (``num_segments <= 64``), guaranteeing 0-LDS codegen and 100% bit-exact
+# output on both bf16 and fp16.
+_SCALAR_REDUCE_MAX_SEGMENTS = 64
+
 _LSE_OUTPUT_FIELDS = frozenset({"emit_lse", "lse_layout"})
 
 
@@ -309,8 +315,25 @@ class UnifiedSpace(WavesPerEuSpace):
     # legal full-space point; auto takes the first one that is not a dead end.
     default_from_full = True
 
+    def _resolved_num_segments(self, base) -> int:
+        return resolve_num_segments(base, self.variant.num_segments, arch=self.arch)
+
+    def _scalar_reduce_admitted(self, base) -> bool:
+        return (
+            self.arch == "gfx950"
+            and self.path == "3d"
+            and self._resolved_num_segments(base) <= _SCALAR_REDUCE_MAX_SEGMENTS
+        )
+
     def axes(self, base):
-        return _variant_axes(self.variant)
+        axes = _variant_axes(self.variant)
+        if (
+            self.arch == "gfx950"
+            and self.path == "3d"
+            and not self._scalar_reduce_admitted(base)
+        ):
+            return tuple(a for a in axes if a.name != "use_scalar_reduce")
+        return axes
 
     def fixed(self, base):
         return _CODEPATH_KNOBS.get((self.arch, self.variant.codepath), {})
@@ -320,7 +343,7 @@ class UnifiedSpace(WavesPerEuSpace):
         return self.path == "3d" and self.variant.num_segments == 0
 
     def known_knobs(self, base):
-        known = axis_knob_names(self.axes(base))
+        known = axis_knob_names(_variant_axes(self.variant))
         # A rule variant's id records the count the rule resolved to.
         return known | {"num_segments"} if self._rule_segments() else known
 
@@ -328,6 +351,17 @@ class UnifiedSpace(WavesPerEuSpace):
         wrong = sorted(k for k in KNOWN_WRONG_KNOBS.get(self.arch, ()) if knobs.get(k))
         if wrong:
             return f"{wrong} are known to produce wrong output on {self.arch}"
+        if (
+            self.arch == "gfx950"
+            and self.path == "3d"
+            and knobs.get("use_scalar_reduce")
+            and not self._scalar_reduce_admitted(base)
+        ):
+            nseg = self._resolved_num_segments(base)
+            return (
+                f"use_scalar_reduce requires num_segments <= "
+                f"{_SCALAR_REDUCE_MAX_SEGMENTS} (got {nseg})"
+            )
         if self._rule_segments() and "num_segments" in knobs:
             # A recorded count replays only while the rule still resolves to it.
             want = resolve_num_segments(base, 0, arch=self.arch)
@@ -407,6 +441,19 @@ class UnifiedSpace(WavesPerEuSpace):
         return {} if why is None else dict.fromkeys(_KQ_PAD_KNOBS, why)
 
     def validate(self, base, kernel):
+        if (
+            self.arch == "gfx950"
+            and self.path == "3d"
+            and kernel.reduce_spec is not None
+            and getattr(kernel.reduce_spec, "use_scalar_reduce", False)
+            and kernel.reduce_spec.num_segments > _SCALAR_REDUCE_MAX_SEGMENTS
+        ):
+            return (
+                False,
+                f"use_scalar_reduce requires num_segments <= "
+                f"{_SCALAR_REDUCE_MAX_SEGMENTS} "
+                f"(got {kernel.reduce_spec.num_segments})",
+            )
         if not self._gfx950_2d():
             return True, "ok"
         return _gfx950_2d_legality(kernel.kernel_spec)

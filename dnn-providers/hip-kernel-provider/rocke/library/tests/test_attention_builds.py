@@ -3922,6 +3922,202 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                     off_ir,
                 )
 
+    def test_scalar_dma_offset_ir_byte_offsets_match_default(self):
+        """Evaluate emitted IR address expressions for every K/V async DMA load
+        and prove flag-on (base_offset + voff + soff) equals flag-off byte offset
+        and preserves the clamped remaining byte extent across D=64/128,
+        grid/persistent, and runtime/baked-shape modes."""
+        from kernels.gfx950.attention_dense import attention_dense_runtime_args
+
+        def _walk(region):
+            for op in region.ops:
+                yield op
+                for inner in op.regions:
+                    yield from _walk(inner)
+
+        def _eval_int(val, env):
+            if id(val) in env:
+                return env[id(val)]
+            if val.name in env:
+                return env[val.name]
+            op = val.op
+            if op is None:
+                raise AssertionError(f"unbound IR parameter {val.name}")
+            name = op.name
+            if name == "arith.constant":
+                res = int(op.attrs["value"])
+            elif name == "gpu.thread_id":
+                res = env["tid"]
+            elif name == "gpu.block_id":
+                res = env[f"bid_{op.attrs['axis']}"]
+            elif name == "tile.lane_id":
+                res = env["tid"] % 64
+            elif name in ("arith.zext", "tile.readfirstlane", "tile.pin_sgpr"):
+                res = _eval_int(op.operands[0], env)
+            elif name == "arith.add":
+                res = _eval_int(op.operands[0], env) + _eval_int(op.operands[1], env)
+            elif name == "arith.sub":
+                res = _eval_int(op.operands[0], env) - _eval_int(op.operands[1], env)
+            elif name == "arith.mul":
+                res = _eval_int(op.operands[0], env) * _eval_int(op.operands[1], env)
+            elif name == "arith.div":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                res = int(a / c)  # C/LLVM sdiv truncates toward zero
+            elif name == "arith.mod":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                res = a - int(a / c) * c
+            elif name == "arith.shl":
+                res = _eval_int(op.operands[0], env) << _eval_int(op.operands[1], env)
+            elif name == "arith.lshr":
+                a = _eval_int(op.operands[0], env) & 0xFFFFFFFF
+                res = a >> _eval_int(op.operands[1], env)
+            elif name == "arith.umul_hi_i32":
+                a = _eval_int(op.operands[0], env) & 0xFFFFFFFF
+                c = _eval_int(op.operands[1], env) & 0xFFFFFFFF
+                res = (a * c) >> 32
+            elif name == "arith.smax":
+                res = max(
+                    _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                )
+            elif name == "arith.cmp":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                pred = op.attrs["pred"]
+                if pred == "lt":
+                    res = int(a < c)
+                elif pred == "le":
+                    res = int(a <= c)
+                elif pred == "gt":
+                    res = int(a > c)
+                elif pred == "ge":
+                    res = int(a >= c)
+                elif pred == "eq":
+                    res = int(a == c)
+                else:
+                    raise AssertionError(f"unexpected cmp pred {pred}")
+            elif name == "arith.select":
+                cond = _eval_int(op.operands[0], env)
+                res = (
+                    _eval_int(op.operands[1], env)
+                    if cond
+                    else _eval_int(op.operands[2], env)
+                )
+            elif name == "tile.smem_ptr_add":
+                res = _eval_int(op.operands[1], env)
+            elif name == "scf.for":
+                # Bind loop IV / iter_args directly via env[id(val)] below.
+                raise AssertionError(f"unbound scf.for value {val.name}")
+            else:
+                raise AssertionError(f"unexpected IR op in DMA address chain: {name}")
+            env[id(val)] = res
+            return res
+
+        def _bind_loop_ivs(kernel, env, iv_values):
+            idx = 0
+            for op in _walk(kernel.body):
+                if op.name == "scf.for":
+                    env[op.attrs["iv"]] = iv_values[idx % len(iv_values)]
+                    idx += 1
+                    for arg in op.attrs.get("iter_args", ()):
+                        # Buffer-index iter_args alternate 0/1; pin deterministically.
+                        env[arg["name"]] = 1
+
+        cases = (
+            ("grid_d64", dict(self._GRID, head_size=64)),
+            ("grid_d128", dict(self._GRID, head_size=128)),
+            (
+                "persist_d64",
+                dict(self._GRID, head_size=64, persistent=True, num_persistent=16),
+            ),
+            (
+                "persist_d128",
+                dict(self._GRID, head_size=128, persistent=True, num_persistent=16),
+            ),
+            (
+                "persist_ragged_d128",
+                dict(
+                    self._GRID,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                    persistent=True,
+                    num_persistent=16,
+                ),
+            ),
+        )
+        for label, base in cases:
+            with self.subTest(case=label):
+                spec_base = {**base, "batch": 2}
+                off_spec = self._spec(spec_base, scalar_dma_offset=False)
+                on_spec = self._spec(spec_base, scalar_dma_offset=True)
+                off_k = self._build(off_spec)
+                on_k = self._build(on_spec)
+                off_loads = [
+                    op
+                    for op in _walk(off_k.body)
+                    if op.name == "tile.async_buffer_load_lds_addr"
+                ]
+                on_loads = [
+                    op
+                    for op in _walk(on_k.body)
+                    if op.name == "tile.async_buffer_load_lds_addr"
+                ]
+                self.assertEqual(len(on_loads), len(off_loads))
+                self.assertGreater(len(on_loads), 0)
+
+                rt_args = attention_dense_runtime_args(off_spec)
+                base_params = {f"%{k}": int(v) for k, v in rt_args.items()}
+                for wave in (0, 1, 3):
+                    for lane in (0, 1, 31, 32, 63):
+                        tid = wave * 64 + lane
+                        for bid_x, bid_y, bid_z, ivs in (
+                            (0, 0, 0, (0, 1)),
+                            (1, 3, 1, (2, 3)),
+                        ):
+                            off_env = {
+                                **base_params,
+                                "tid": tid,
+                                "bid_x": bid_x,
+                                "bid_y": bid_y,
+                                "bid_z": bid_z,
+                            }
+                            on_env = dict(off_env)
+                            _bind_loop_ivs(off_k, off_env, ivs)
+                            _bind_loop_ivs(on_k, on_env, ivs)
+
+                            for off_ld, on_ld in zip(off_loads, on_loads):
+                                off_rsrc = off_ld.operands[0].op
+                                on_rsrc = on_ld.operands[0].op
+                                self.assertEqual(off_rsrc.name, "tile.buffer_rsrc")
+                                self.assertEqual(on_rsrc.name, "tile.buffer_rsrc")
+                                on_ptr_op = on_rsrc.operands[0].op
+                                self.assertEqual(
+                                    on_ptr_op.name, "tile.global_ptr_offset"
+                                )
+                                self.assertEqual(
+                                    on_ptr_op.operands[0].name,
+                                    off_rsrc.operands[0].name,
+                                )
+
+                                off_lds = _eval_int(off_ld.operands[1], off_env)
+                                on_lds = _eval_int(on_ld.operands[1], on_env)
+                                self.assertEqual(on_lds, off_lds)
+
+                                off_byte = _eval_int(
+                                    off_ld.operands[2], off_env
+                                ) + _eval_int(off_ld.operands[3], off_env)
+                                on_base_off = _eval_int(on_ptr_op.operands[1], on_env)
+                                on_voff = _eval_int(on_ld.operands[2], on_env)
+                                on_soff = _eval_int(on_ld.operands[3], on_env)
+                                self.assertEqual(on_soff, 0)
+                                self.assertEqual(on_base_off + on_voff, off_byte)
+
+                                off_bound = _eval_int(off_rsrc.operands[1], off_env)
+                                on_bound = _eval_int(on_rsrc.operands[1], on_env)
+                                self.assertEqual(
+                                    on_bound, max(off_bound - on_base_off, 0)
+                                )
+
 
 # ---------------------------------------------------------------------
 # AttentionDenseSpec — runtime-shape cache-key/IR collision guard

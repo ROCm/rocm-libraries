@@ -169,6 +169,14 @@ _CONFIGS = (
     dict(
         varlen=True, batch=2, scalar_dma_offset=True
     ),  # 93: varlen + scalar DMA rebase
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_dma_offset=True,
+        **_PERSIST,
+    ),  # 94: persistent ragged baked-shape scalar DMA rebase
 )
 
 

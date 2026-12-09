@@ -30,7 +30,7 @@ from .axes import (
     axis_knob_names,
     tuning_axes,
 )
-from .common import AttentionTuningSpec
+from .common import AttentionTuningSpec, DEFAULT_OFF_DENSE_OPTIONS
 from .waves import waves_per_eu_sweep_values
 
 DenseSupports = Callable[..., Tuple[bool, str]]
@@ -391,7 +391,9 @@ def _dense_defaults(base, recorded: frozenset) -> Tuple[Tuple[str, object], ...]
     return tuple(
         (f.name, getattr(base, f.name))
         for f in _dataclass_fields(base)
-        if f.name not in _REQUEST_FIELDS and f.name not in recorded
+        if f.name not in _REQUEST_FIELDS
+        and f.name not in recorded
+        and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and getattr(base, f.name) is False)
     )
 
 

@@ -149,6 +149,8 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
             s->scalar_mask_key = true);
         ROW(92, s->scalar_dma_offset = true; s->scalar_mask_key = true);
         ROW(93, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
+        ROW(94, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
+            s->scalar_dma_offset = true);
     default:
         return -1;
     }

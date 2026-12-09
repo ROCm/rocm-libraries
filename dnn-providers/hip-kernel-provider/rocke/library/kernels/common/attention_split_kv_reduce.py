@@ -6,8 +6,11 @@
 One home for which segment fields the reduce kernel reads. The dispatcher
 (``dispatch.attention.tuning_specs.make_explicit_attention_3d_specs``) builds its
 launched pair through :func:`split_kv_reduce_spec`, and the gfx950 module export
-(``kernels.gfx950.attention_tiled_3d.reduce_spec_for``) derives the reduce it packs
-through it too, so the pairing cannot drift between them. Both LDS gates (the
+(``kernels.gfx950.attention_tiled_3d.reduce_spec_for``) derives the default reduce
+it packs through it too, so default pairs agree. When reduce-only tuning knobs
+(such as gfx950's ``use_scalar_reduce``) are enabled, callers pack the launched
+reduce via ``pack_unified_attention_3d_tiled_module(..., reduce_spec=...)``, which
+validates workspace geometry against the segment spec. Both LDS gates (the
 strided-KV dispatcher's and ``supports_tiled_reduce_spec``) size the reduce through
 :func:`split_kv_reduce_lds_bytes`.
 """
