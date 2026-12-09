@@ -71,7 +71,9 @@ from ._attention_additive_bias import (
     check_additive_bias_reach,
     check_additive_bias_tensor,
 )
-from .attention_mask_type import check_right_bound, diagonal_offset, right_bound_tag
+from rocke.helpers.attention_band import TiledBand, diagonal_offset
+
+from .attention_mask_type import check_right_bound, right_bound_tag
 from ._lse_store import validate_unified_lse
 from ._spec_checks import require_bool
 
@@ -6992,21 +6994,21 @@ def _scalar_band_ok(
     query_pos,
     kpos,
 ) -> Optional[Value]:
-    """Visibility of key ``kpos`` for the query: the right bound ``k <= d + right``
-    (``d = context_len + query_pos``) AND the left bound ``d - k < sliding_window``.
-    ``None`` when neither bounds anything (the loop range already limits to kv_len).
+    """Visibility of key ``kpos`` for the query through the forward band: the
+    right bound ``k <= d + right`` (``d = context_len + query_pos``) AND the left
+    bound ``d - k < sliding_window``. ``None`` when neither bounds anything (the
+    loop range already limits to kv_len).
     """
-    ok = None
-    if p.right_bound >= 0:
-        upper = b.add(context_len, query_pos)
-        if p.right_bound > 0:
-            upper = b.add(upper, b.const_i32(p.right_bound))
-        ok = b.cmp_le(kpos, upper)
-    if p.sliding_window > 0:
-        dist = b.sub(b.add(context_len, query_pos), kpos)
-        sw_ok = b.cmp_lt(dist, b.const_i32(p.sliding_window))
-        ok = sw_ok if ok is None else b.land(ok, sw_ok)
-    return ok
+    if p.right_bound < 0 and p.sliding_window <= 0:
+        return None
+    window = b.const_i32(p.sliding_window) if p.sliding_window > 0 else None
+    band = TiledBand(b, p.right_bound, window)
+    lim = band.causal_limit(context_len, query_pos)
+    ok = band.upper_ok(kpos, lim)
+    win = band.window_ok(lim, kpos)
+    if win is None:
+        return ok
+    return win if ok is None else b.land(ok, win)
 
 
 def build_unified_attention_2d(

@@ -308,7 +308,7 @@ def test_dense_mask_score_matches_keep(causal, right, window, diag):
 
 
 @pytest.mark.parametrize("causal,right,window,diag", _DENSE_SHIFTED)
-def test_dense_row_has_key_matches_keep(causal, right, window, diag):
+def test_dense_band_row_has_key_matches_keep(causal, right, window, diag):
     b = IRBuilder("dense_row")
     q, sk = b.param("q", I32), b.param("sk", I32)
     has = DenseBand(b, causal, right, window).row_has_key(q, sk, diagonal=diag)

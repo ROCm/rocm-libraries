@@ -6,8 +6,8 @@
 Three consumers share the math here (``natural_lse_from_log2_stats``):
 
 * the gfx942 / gfx950 dense prefill kernels: ``lse_store`` emits the optional
-  LSE store, ``dense_row_has_key`` / ``zero_keyless_row`` the empty-row output
-  masking, ``validate_dense_lse`` is the host-side contract for the
+  LSE store, ``zero_keyless_row`` the empty-row output masking (keyed by
+  ``DenseBand.row_has_key``), ``validate_dense_lse`` is the host-side contract for the
   caller-owned LSE buffer, and ``validate_dense_varlen_offsets`` the host check
   every packed varlen launch runs on its offsets (inside ``validate_dense_lse``
   with LSE, in the launcher without);
@@ -58,14 +58,12 @@ from dataclasses import field
 from typing import Any, Callable, Optional, Union
 
 from rocke.core.ir import I16, I32, I64, IRBuilder, Value, VectorType
-from rocke.helpers.attention_band import DenseBand
 from rocke.helpers.attention_fwd_ext import RowEpilogue, natural_lse_from_log2_stats
 
 from ._attention_bwd_addr import as_i32
 
 __all__ = [
     "LSE_ROWS_PER_LANE",
-    "dense_row_has_key",
     "emit_lse_field",
     "lse_row_value",
     "lse_row_has_mass",
@@ -196,20 +194,6 @@ def reduce_lse_store(
             overall_expsum,
             row_has_mass=lse_row_has_mass(b, overall_expsum),
         )
-
-
-def dense_row_has_key(
-    b, query_row, kv_length, *, causal, diagonal, window, right_bound=0
-):
-    """Key existence is independent of the finite score-mask sentinel.
-
-    ``right_bound`` is the causal lookahead: the last visible key is
-    ``diagonal + query_row + right_bound``.  The band rule is
-    :meth:`rocke.helpers.attention_band.DenseBand.row_has_key`.
-    """
-    return DenseBand(b, causal, right_bound, window).row_has_key(
-        query_row, kv_length, diagonal=diagonal
-    )
 
 
 def zero_keyless_row(b, packed, row_has_key, dtype, width=4):

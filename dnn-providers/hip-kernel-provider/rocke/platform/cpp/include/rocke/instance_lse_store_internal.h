@@ -1,8 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 /* LSE store internals. Mirrors library/kernels/common/_lse_store.py
- * (lse_store, lse_row_has_mass, and the dense-attention dense_row_has_key and
- * zero_keyless_row) and natural_lse_from_log2_stats from
+ * (lse_store, lse_row_has_mass, and the dense-attention zero_keyless_row) and natural_lse_from_log2_stats from
  * rocke/helpers/attention_fwd_ext.py, op for op and in the same order, so the
  * two engines emit byte-identical IR. Every builder call is its own statement:
  * C leaves the evaluation order of call arguments unspecified, and the order
@@ -17,7 +16,6 @@
 #include <math.h>
 #include <stdbool.h>
 
-#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
@@ -86,25 +84,6 @@ static inline rocke_value_t* rocke_unified_lse_offset(rocke_ir_builder_t* b,
     rocke_value_t* head_base = rocke_b_mul(b, head, q_len);
     rocke_value_t* row_base = rocke_b_add(b, seq_base, head_base);
     return rocke_b_add(b, row_base, pos);
-}
-
-/* dense_row_has_key(b, query_row, kv_length, *, causal, diagonal, window,
- * right_bound=0): DenseBand(b, causal, right_bound, window).row_has_key(
- * query_row, kv_length, diagonal=diagonal). NULL if the band is rejected. */
-static inline rocke_value_t* rocke_dense_row_has_key(rocke_ir_builder_t* b,
-                                                     rocke_value_t* query_row,
-                                                     rocke_value_t* kv_length,
-                                                     bool causal,
-                                                     int diagonal,
-                                                     int window,
-                                                     int right_bound)
-{
-    rocke_dense_band_t band;
-    if(rocke_dense_band_init(&band, b, causal, right_bound, window) != ROCKE_OK)
-    {
-        return NULL;
-    }
-    return rocke_dense_band_row_has_key(&band, query_row, kv_length, diagonal);
 }
 
 /* zero_keyless_row(b, packed, row_has_key, dtype, width=4): zero the packed

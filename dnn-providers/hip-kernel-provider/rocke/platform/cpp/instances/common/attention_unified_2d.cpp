@@ -27,6 +27,7 @@
  * Lifetime: every emitted node is arena-owned (rocke_ir_builder_t.arena). Nothing
  * is freed individually; the arena bulk-frees the whole graph.
  */
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/instance_attention_unified_internal.h"
 
 /* --------------------------------------------------------------------------
@@ -77,25 +78,25 @@ rocke_value_t* rocke_attn_unified_scalar_band_ok(rocke_attn_unified_build_ctx_t*
 {
     rocke_ir_builder_t* b = ctx->b;
     const rocke_unified_attention_problem_t* p = ctx->p;
-    rocke_value_t* ok = NULL;
 
-    if(p->right_bound >= 0)
+    if(p->right_bound < 0 && p->sliding_window <= 0)
     {
-        rocke_value_t* upper = rocke_b_add(b, ctx->context_len, ctx->query_pos);
-        if(p->right_bound > 0)
-        {
-            upper = rocke_b_add(b, upper, rocke_b_const_i32(b, p->right_bound));
-        }
-        ok = rocke_b_cmp_le(b, kpos, upper);
+        return NULL;
     }
-    if(p->sliding_window > 0)
+    rocke_value_t* window = p->sliding_window > 0 ? rocke_b_const_i32(b, p->sliding_window) : NULL;
+    rocke_tiled_band_t band;
+    if(rocke_tiled_band_init(&band, b, p->right_bound, window) != ROCKE_OK)
     {
-        rocke_value_t* dist
-            = rocke_b_sub(b, rocke_b_add(b, ctx->context_len, ctx->query_pos), kpos);
-        rocke_value_t* sw_ok = rocke_b_cmp_lt(b, dist, rocke_b_const_i32(b, p->sliding_window));
-        ok = (ok == NULL) ? sw_ok : rocke_b_land(b, ok, sw_ok);
+        return NULL;
     }
-    return ok;
+    rocke_value_t* lim = rocke_tiled_band_causal_limit(&band, ctx->context_len, ctx->query_pos);
+    rocke_value_t* ok = rocke_tiled_band_upper_ok(&band, kpos, lim);
+    rocke_value_t* win = rocke_tiled_band_window_ok(&band, lim, kpos);
+    if(win == NULL)
+    {
+        return ok;
+    }
+    return (ok == NULL) ? win : rocke_b_land(b, ok, win);
 }
 
 /* ==========================================================================

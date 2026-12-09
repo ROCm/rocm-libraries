@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/instance_lse_store_internal.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -57,8 +58,12 @@ static void build(rocke_ir_builder_t* b, const lse_cfg_t* c)
     rocke_value_t* l = rocke_b_param(b, "l", rocke_f32(), NULL);
     rocke_value_t* tid = rocke_b_thread_id_x(b);
     rocke_value_t* query_row = rocke_b_add(b, q_base, tid);
-    rocke_value_t* has_key = rocke_dense_row_has_key(
-        b, query_row, kv_len, c->causal, c->diagonal, c->window, c->right_bound);
+    rocke_dense_band_t band;
+    if(rocke_dense_band_init(&band, b, c->causal, c->right_bound, c->window) != ROCKE_OK)
+    {
+        return;
+    }
+    rocke_value_t* has_key = rocke_dense_band_row_has_key(&band, query_row, kv_len, c->diagonal);
     rocke_lse_store(b, lse, tid, m, l, has_key);
     rocke_value_t* val = rocke_b_cast_f32_to(b, m, dtype);
     rocke_value_t* vals[4] = {val, val, val, val};

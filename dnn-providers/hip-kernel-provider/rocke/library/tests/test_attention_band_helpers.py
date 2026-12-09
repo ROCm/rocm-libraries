@@ -3,10 +3,11 @@
 
 """Offline tests for the shared attention band helpers (no GPU needed).
 
-``kernels/common/attention_mask_type.py`` names the band in kernel names, validates
-``right_bound`` for the tiled and dense specs, and emits the right-bound compares
-of the bodies. Its contract: the causal band (``right_bound == 0``) emits nothing
-beyond the causal IR, so a default spec builds the IR it built before the band.
+``kernels/common/attention_mask_type.py`` names the band in kernel names and
+validates ``right_bound`` for the tiled and dense specs; ``TiledBand`` in
+``rocke.helpers.attention_band`` emits the right-bound compares of the bodies. The
+contract: the causal band (``right_bound == 0``) emits nothing beyond the causal
+IR, so a default spec builds the IR it built before the band.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import pytest
 
 from kernels.common import attention_mask_type as band
 from rocke.core.ir import I32, IRBuilder
+from rocke.helpers.attention_band import TiledBand, diagonal_offset
 
 
 def _builder(name):
@@ -140,30 +142,30 @@ def test_dense_right_bound_rejected(spec, message):
 @pytest.mark.parametrize("right_bound", [0, -1])
 def test_upper_lim_without_lookahead_emits_nothing(right_bound):
     b, (x, _, _) = _builder("band_upper_lim")
-    out, ops = _new_ops(b, lambda: band.upper_lim(b, x, right_bound))
+    out, ops = _new_ops(b, lambda: TiledBand(b, right_bound).upper_lim(x))
     assert out is x and ops == []
 
 
 def test_upper_lim_lookahead_adds_one_constant_and_one_add():
     b, (x, _, _) = _builder("band_upper_lim_rb")
-    _, ops = _new_ops(b, lambda: band.upper_lim(b, x, 5))
+    _, ops = _new_ops(b, lambda: TiledBand(b, 5).upper_lim(x))
     assert len(ops) == 2
 
 
 def test_diagonal_offset():
     b, (kv_len, q_len, _) = _builder("band_diagonal")
-    _, top_left = _new_ops(b, lambda: band.diagonal_offset(b, True, kv_len, q_len))
-    _, bottom_right = _new_ops(b, lambda: band.diagonal_offset(b, False, kv_len, q_len))
+    _, top_left = _new_ops(b, lambda: diagonal_offset(b, True, kv_len, q_len))
+    _, bottom_right = _new_ops(b, lambda: diagonal_offset(b, False, kv_len, q_len))
     assert len(top_left) == 1 and len(bottom_right) == 1
     assert top_left != bottom_right
 
 
 def test_causal_band_mask_emits_only_the_causal_ops():
-    """Each ``BandMask`` helper at ``right_bound == 0`` emits exactly what the
+    """Each ``TiledBand`` helper at ``right_bound == 0`` emits exactly what the
     causal body did; a lookahead adds one constant and one add per limit."""
     for rb, extra in ((0, 0), (5, 2)):
         b, (x, y, z) = _builder(f"band_mask_rb{rb}")
-        m = band.BandMask(b, rb)
+        m = TiledBand(b, rb)
         _, ops = _new_ops(b, lambda: m.upper_lim(x))
         assert len(ops) == extra
         upper, ops = _new_ops(b, lambda: m.upper_ok(x, y))
@@ -178,7 +180,7 @@ def test_causal_band_mask_emits_only_the_causal_ops():
 
 def test_unbounded_band_mask_skips_the_right_compare():
     b, (x, y, z) = _builder("band_mask_rbu")
-    m = band.BandMask(b, -1)
+    m = TiledBand(b, -1)
     upper, ops = _new_ops(b, lambda: m.upper_ok(x, y))
     assert upper is None and ops == []
     _, ops = _new_ops(b, lambda: m.row_mask(x, upper, z))

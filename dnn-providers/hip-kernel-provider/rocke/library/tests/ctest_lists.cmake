@@ -313,6 +313,9 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TEST_RELPATHS
     # Standard tier: the attention band helpers (name parts, checks, no IR at
     # right_bound 0) run in well under a second.
     "tests/library/tests/test_attention_band_helpers.py"
+    # Standard tier: the forward band grep gate (a text scan of the forward
+    # bodies and their C++ twins; the C++ half skips without the sources).
+    "tests/library/tests/test_attention_fwd_band_grep_gate.py"
     "tests/library/tests/test_attention_combo_sweep_fp8.py"
     "tests/library/tests/test_dense_prefill_emit_shapes.py"
     "tests/library/tests/dispatch/attention/test_review_followups.py"
