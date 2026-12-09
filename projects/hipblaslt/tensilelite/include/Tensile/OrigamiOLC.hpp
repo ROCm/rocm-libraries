@@ -56,7 +56,9 @@ namespace TensileLite
      * origami::rank_configs (inference_mode_t::analytical_rerank).
      *
      * Off unless HIPBLASLT_ORIGAMI_OLC=1. A prediction row's model is the one origami_nn_index
-     * in its library directory maps the row's logic stem to (backend olc), loaded when the row
+     * in its library directory maps the row's logic stem (or, for a CU/ID variant of a logic
+     * file, its base stem) to (backend olc), or a variant fine-tune next to it
+     * (modelPathForLogic), loaded when the row
      * is deserialized, once per model file, and used only if it matches this build (feature schema) and
      * its manifest diff accepts that library (libraryManifest): kernels may be
      * removed, and added when their gated structural values were seen in training. Dtype
@@ -88,10 +90,31 @@ namespace TensileLite
         TENSILELITEHOST_EXPORT char const* problemClass(ContractionProblemGemm const& problem);
 
         /**
-         * The OLC model origami_nn_index in @p libdir maps @p logicStem to
-         * (origami::nn::index_weights_path), loaded with origami::nn::load_olc_model for the
-         * stem's arch and dtype class and the kernel library in @p libdir. Each model file is
-         * loaded once; its outcome goes to the load loggers.
+         * Variant of a logic stem: the tokens between the D tensor and the arch of
+         * TensileLibrary_..._Cijk_Dijk[_<variant>]_<arch>, e.g. "CU96" or "CU256_ID75a0"; "" for
+         * a base stem. @p baseStem (if given) gets the stem without them.
+         */
+        TENSILELITEHOST_EXPORT std::string logicVariant(std::string const& logicStem,
+                                                        std::string*       baseStem = nullptr);
+
+        /**
+         * Model file of a logic stem in @p libdir, "" if none:
+         *  1. base model: the origami_nn_index entry (backend olc) of the stem, or, if it has
+         *     none, of its base stem (logicVariant), so every variant uses its base's model;
+         *  2. for a stem with a variant, a fine-tune named <base model>_<variant in lower case>.orr
+         *     next to the base model (e.g. origami_olc_gfx1250_bf16_cu96.orr for the CU96 stems
+         *     whose base model is origami_olc_gfx1250_bf16.orr) replaces it when the file exists.
+         * Base stems resolve exactly as their index entry says. @p how (if given) says which
+         * rule applied.
+         */
+        TENSILELITEHOST_EXPORT std::string modelPathForLogic(std::string const& logicStem,
+                                                             std::string const& libdir,
+                                                             std::string*       how = nullptr);
+
+        /**
+         * The OLC model of @p logicStem in @p libdir (modelPathForLogic), loaded with
+         * origami::nn::load_olc_model for the stem's arch and dtype class and the kernel library
+         * in @p libdir. Each model file is loaded once; its outcome goes to the load loggers.
          * @return origami::nn::invalid_handle if the stem has no model or it is refused.
          */
         TENSILELITEHOST_EXPORT origami::nn::model_handle_t

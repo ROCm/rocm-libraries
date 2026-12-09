@@ -38,16 +38,24 @@ the backends' indexes into one `origami_nn_index`, and installs them with the li
 
 ```
 data/nn/olc/<arch>/
-  origami_nn_index                # TensileLibrary_<BB|HH|SS|F8F8>_..._<arch> -> model of its dtype class
-  origami_olc_<arch>_<dtype>.orr  # ORIOLC model per dtype class
+  origami_nn_index                          # TensileLibrary_<BB|HH|SS|F8F8>_..._<arch> -> model of its dtype class
+  origami_olc_<arch>_<dtype>.orr            # ORIOLC model per dtype class: the base model
+  origami_olc_<arch>_<dtype>_<variant>.orr  # optional fine-tune for one logic-file variant
 ```
 
 | Arch | Models (dtype class) |
 | --- | --- |
 | `gfx950` | `bf16`, `tf32`, `fp8` |
-| `gfx1250` | `bf16`, `fp8`, and `fp16` (experimental: the `bf16` trees, nothing was trained on FP16) |
+| `gfx1250` | `bf16` (and its `CU96` fine-tune), `fp8`, and `fp16` (experimental: the `bf16` trees, nothing was trained on FP16) |
 
-The six models are tracked (2.2–3.2 MB each, 16 MB together; `*.orr binary` in
+A logic file's model (hipBLASLt `OrigamiOLC::modelPathForLogic`): its `origami_nn_index` entry, or,
+when it has none, the entry of its base stem. A variant is the part of the stem between `_Dijk`
+and `_<arch>` (`..._Cijk_Dijk_CU96_gfx1250` is the `CU96` variant of `..._Cijk_Dijk_gfx1250`),
+so every CU/ID variant uses the base model. If a file named after that model plus the variant in
+lower case exists next to it (`origami_olc_gfx1250_bf16_cu96.orr`), the variant uses it instead.
+Adding a fine-tune means dropping in that file; the index is not edited.
+
+The seven models are tracked (2.2–3.3 MB each, 19 MB together; `*.orr binary` in
 `shared/origami/.gitattributes`). An OLC model loads only through `origami::nn::load_olc_model`,
 which checks it against the build and the kernel library it serves.
 

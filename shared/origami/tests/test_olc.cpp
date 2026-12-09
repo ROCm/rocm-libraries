@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -1360,7 +1361,6 @@ TEST_CASE("OLC: shipped models load in this build", "[nn][olc][shipped]") {
       ++models;
       const std::string name = path.filename().string();
       INFO("shipped model " << path.string());
-      CHECK(indexed.count(name) == 1);
       status_t    st;
       std::string detail;
       const auto  m = ensemble_t::load_file(path.string(), st, detail);
@@ -1368,7 +1368,27 @@ TEST_CASE("OLC: shipped models load in this build", "[nn][olc][shipped]") {
       const std::string dtype = m->head_string("dtype");
       CHECK(m->head_string("arch") == arch);
       CHECK((dtype == "bf16" || dtype == "tf32" || dtype == "fp8" || dtype == "fp16"));
-      CHECK(name == "origami_olc_" + arch + "_" + dtype + ".orr");
+      // A base model origami_olc_<arch>_<dtype>.orr is indexed. A variant fine-tune
+      // origami_olc_<arch>_<dtype>_<variant>.orr (lower-case logic-file variant, e.g. cu96) is
+      // found by its name next to its indexed base model (hipBLASLt OrigamiOLC::modelPathForLogic).
+      const std::string base = "origami_olc_" + arch + "_" + dtype;
+      const std::string variant =
+          name.size() > base.size() + 5 && name.rfind(base + "_", 0) == 0 &&
+                  name.compare(name.size() - 4, 4, ".orr") == 0
+              ? name.substr(base.size() + 1, name.size() - base.size() - 5)
+              : std::string{};
+      const bool variant_ok =
+          !variant.empty() && std::all_of(variant.begin(), variant.end(), [](unsigned char c) {
+            return std::islower(c) || std::isdigit(c) || c == '_';
+          });
+      CHECK((name == base + ".orr" || variant_ok));
+      if (name == base + ".orr") {
+        CHECK(indexed.count(name) == 1);
+      } else {
+        INFO("variant fine-tune of " << base << ".orr");
+        CHECK(indexed.count(base + ".orr") == 1);
+        CHECK(fs::is_regular_file(dir / (base + ".orr")));
+      }
       if (m->head_string("feature_schema_hash") != build.feature_schema_hash &&
           m->head_string("feature_schema_hash") != features::v5_feature_names_hash)
         FAIL_CHECK("trained on feature schema " << m->head_string("feature_schema_hash")

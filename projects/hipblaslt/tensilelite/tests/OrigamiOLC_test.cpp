@@ -280,6 +280,66 @@ namespace
     }
 } // namespace
 
+// A logic file's model: its index entry, else its base stem's (a CU/ID variant uses the base
+// model), and a variant fine-tune <base model>_<variant>.orr next to the base model replaces it.
+TEST(OrigamiOLC, ModelPathForLogic)
+{
+    namespace OLC = TensileLite::OrigamiOLC;
+    const std::string stem
+        = "TensileLibrary_BB_BB_HA_Bias_SAV_UA_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk";
+    const std::string hh
+        = "TensileLibrary_HH_HH_HA_Bias_SAV_UA_Type_HH_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk";
+    std::string base;
+    EXPECT_EQ(OLC::logicVariant(stem + "_gfx1250", &base), "");
+    EXPECT_EQ(base, stem + "_gfx1250");
+    EXPECT_EQ(OLC::logicVariant(stem + "_CU96_gfx1250", &base), "CU96");
+    EXPECT_EQ(base, stem + "_gfx1250");
+    EXPECT_EQ(OLC::logicVariant(stem + "_CU256_ID75a0_gfx950", &base), "CU256_ID75a0");
+    EXPECT_EQ(base, stem + "_gfx950");
+    EXPECT_EQ(OLC::logicVariant("TensileLiteLibrary_lazy_gfx1250_Mapping"), "");
+
+    const fs::path dir = fs::temp_directory_path()
+                         / ("olc_model_path_" + std::to_string(std::chrono::steady_clock::now()
+                                                                   .time_since_epoch()
+                                                                   .count()));
+    fs::create_directories(dir);
+    {
+        std::ofstream(dir / "origami_nn_index")
+            << stem << "_gfx1250\tolc\torigami_olc_gfx1250_bf16.orr\n"
+            << hh << "_gfx1250\tolc\torigami_olc_gfx1250_fp16.orr\n"
+            << stem << "_CU192_gfx1250\tolc\torigami_olc_gfx1250_bf16_cu192x.orr\n";
+        for(auto f : {"origami_olc_gfx1250_bf16.orr",
+                      "origami_olc_gfx1250_fp16.orr",
+                      "origami_olc_gfx1250_bf16_cu192x.orr"})
+            std::ofstream(dir / f) << "x";
+    }
+    auto file = [&](std::string const& s, std::string* how = nullptr) {
+        const std::string p = OLC::modelPathForLogic(s, dir.string(), how);
+        return p.empty() ? p : fs::path(p).filename().string();
+    };
+    std::string how;
+    // Base stems: the index entry, never a fine-tune.
+    EXPECT_EQ(file(stem + "_gfx1250"), "origami_olc_gfx1250_bf16.orr");
+    EXPECT_EQ(file(hh + "_gfx1250"), "origami_olc_gfx1250_fp16.orr");
+    // Variants without a fine-tune use the base model.
+    EXPECT_EQ(file(stem + "_CU96_gfx1250", &how), "origami_olc_gfx1250_bf16.orr");
+    EXPECT_NE(how.find("base model"), std::string::npos) << how;
+    EXPECT_EQ(file(hh + "_CU96_gfx1250"), "origami_olc_gfx1250_fp16.orr");
+    // No base entry, no model.
+    EXPECT_EQ(file("TensileLibrary_BB_BB_UA_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_CU96_"
+                   "gfx1250"),
+              "");
+    // A dropped-in fine-tune replaces the base model for that variant only.
+    std::ofstream(dir / "origami_olc_gfx1250_bf16_cu96.orr") << "x";
+    EXPECT_EQ(file(stem + "_CU96_gfx1250", &how), "origami_olc_gfx1250_bf16_cu96.orr");
+    EXPECT_NE(how.find("fine-tune for CU96"), std::string::npos) << how;
+    EXPECT_EQ(file(hh + "_CU96_gfx1250"), "origami_olc_gfx1250_fp16.orr");
+    EXPECT_EQ(file(stem + "_gfx1250"), "origami_olc_gfx1250_bf16.orr");
+    // An explicit index entry of a variant is its base model.
+    EXPECT_EQ(file(stem + "_CU192_gfx1250"), "origami_olc_gfx1250_bf16_cu192x.orr");
+    fs::remove_all(dir);
+}
+
 // The row below is built through the MessagePack reader.
 #if defined(TENSILE_MSGPACK)
 namespace

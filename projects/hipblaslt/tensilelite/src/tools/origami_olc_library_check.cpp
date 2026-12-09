@@ -7,14 +7,13 @@
 // For every model (*.orr) colocated in the directory it reads the library's PredictionMatching
 // rows of the model's dtype class and takes origami::nn::olc::check_library's verdict: the
 // manifest diff hipBLASLt runs at load, and how much of what the model would be given, on the
-// rows origami_nn_index maps to it, it was trained on. A model that must be retrained for this
-// library, or cannot be checked, is a warning (exit 0): OLC is off unless HIPBLASLT_ORIGAMI_OLC=1,
-// and hipBLASLt keeps Origami's order for a model it refuses. With --strict it is an error
-// (exit 1). Needs no device.
+// rows whose logic file resolves to it, it was trained on. A model that must be retrained for
+// this library, or cannot be checked, is a warning (exit 0): OLC is off unless
+// HIPBLASLT_ORIGAMI_OLC=1, and hipBLASLt keeps Origami's order for a model it refuses. With
+// --strict it is an error (exit 1). Needs no device.
 
 #include <Tensile/OrigamiOLC.hpp>
 
-#include <origami/nn/nn.hpp>
 #include <origami/nn/olc/library_stamp.hpp>
 #include <origami/nn/olc/loaded_model.hpp>
 
@@ -29,7 +28,6 @@
 int main(int argc, char** argv)
 {
     namespace fs  = std::filesystem;
-    namespace nn  = origami::nn;
     namespace olc = origami::nn::olc;
     const bool strict = argc == 4 && std::string(argv[3]) == "--strict";
     if(argc != 3 && !strict)
@@ -74,13 +72,13 @@ int main(int argc, char** argv)
                 ++failed;
                 continue;
             }
-            // The model ranks the rows origami_nn_index maps to it.
+            // The model ranks the rows whose logic file resolves to it (modelPathForLogic).
             for(auto& row : rows)
             {
                 // The logic stem, as the deserializer takes it: the name up to the first '.'.
                 const std::string stem = row.name.substr(0, row.name.find('.'));
                 const fs::path    mapped
-                    = nn::index_weights_path(stem, nn::backend_id_t::olc_v1, dir.string());
+                    = TensileLite::OrigamiOLC::modelPathForLogic(stem, dir.string());
                 row.ranked = mapped.filename() == path.filename();
             }
             const auto check = olc::check_library(*model, olc::nominal_hardware(arch), rows);
