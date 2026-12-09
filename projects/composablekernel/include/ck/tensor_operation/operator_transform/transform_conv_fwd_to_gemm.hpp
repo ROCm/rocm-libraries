@@ -118,52 +118,33 @@ struct TransformConvFwdToGemm
     // m_padded and k_padded are the padded GEMM lengths of the A descriptor.
     __host__ bool IsCustomTransformPaddingRangeSupported(index_t m_padded, index_t k_padded) const
     {
-        const auto arr = [](auto... v) {
-            return Array<long_index_t, sizeof...(v)>{{static_cast<long_index_t>(v)...}};
+        // the (depth, height, width) values of a quantity, without the leading dimensions that the
+        // convolution does not have (their members are 1)
+        const auto spatial = [](auto depth, auto height, auto width) {
+            const long_index_t all[3] = {static_cast<long_index_t>(depth),
+                                         static_cast<long_index_t>(height),
+                                         static_cast<long_index_t>(width)};
+            Array<long_index_t, NDimSpatial> values{};
+            for(index_t d = 0; d < NDimSpatial; ++d)
+            {
+                values(d) = all[3 - NDimSpatial + d];
+            }
+            return values;
         };
-        if constexpr(NDimSpatial == 1)
-            return IsConvInputTransformRangeSupported<1>(N_,
-                                                         C_,
-                                                         arr(Wi_),
-                                                         arr(X_),
-                                                         arr(Wo_),
-                                                         arr(ConvStrideW_),
-                                                         arr(ConvDilationW_),
-                                                         arr(InLeftPadW_),
-                                                         m_padded,
-                                                         k_padded,
-                                                         NStrideTensorA_,
-                                                         arr(WiStride_),
-                                                         CStrideTensorA_);
-        else if constexpr(NDimSpatial == 2)
-            return IsConvInputTransformRangeSupported<2>(N_,
-                                                         C_,
-                                                         arr(Hi_, Wi_),
-                                                         arr(Y_, X_),
-                                                         arr(Ho_, Wo_),
-                                                         arr(ConvStrideH_, ConvStrideW_),
-                                                         arr(ConvDilationH_, ConvDilationW_),
-                                                         arr(InLeftPadH_, InLeftPadW_),
-                                                         m_padded,
-                                                         k_padded,
-                                                         NStrideTensorA_,
-                                                         arr(HiStride_, WiStride_),
-                                                         CStrideTensorA_);
-        else
-            return IsConvInputTransformRangeSupported<3>(
-                N_,
-                C_,
-                arr(Di_, Hi_, Wi_),
-                arr(Z_, Y_, X_),
-                arr(Do_, Ho_, Wo_),
-                arr(ConvStrideD_, ConvStrideH_, ConvStrideW_),
-                arr(ConvDilationD_, ConvDilationH_, ConvDilationW_),
-                arr(InLeftPadD_, InLeftPadH_, InLeftPadW_),
-                m_padded,
-                k_padded,
-                NStrideTensorA_,
-                arr(DiStride_, HiStride_, WiStride_),
-                CStrideTensorA_);
+        return IsConvInputTransformRangeSupported<NDimSpatial>(
+            N_,
+            C_,
+            spatial(Di_, Hi_, Wi_),
+            spatial(Z_, Y_, X_),
+            spatial(Do_, Ho_, Wo_),
+            spatial(ConvStrideD_, ConvStrideH_, ConvStrideW_),
+            spatial(ConvDilationD_, ConvDilationH_, ConvDilationW_),
+            spatial(InLeftPadD_, InLeftPadH_, InLeftPadW_),
+            m_padded,
+            k_padded,
+            NStrideTensorA_,
+            spatial(DiStride_, HiStride_, WiStride_),
+            CStrideTensorA_);
     }
 
     template <typename TransformConvFwdToGemmBase>
