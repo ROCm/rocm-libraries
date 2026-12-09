@@ -848,9 +848,10 @@ class DirectConv16cSpec:
 # (and their C++ builders) keep in 32 bits must not exceed it.
 I32_MAX = (1 << 31) - 1
 
-#: Hardware cap on gridDim.y and gridDim.z. The scalar depthwise validators
-#: refuse a problem whose grid Z (batch, times the row tiles where the kernel
-#: tiles rows) exceeds it.
+#: Hardware cap on gridDim.y and gridDim.z. The scalar depthwise forward and the
+#: depthwise dgrad validators (scalar, streaming, windowed) refuse a problem
+#: whose grid Z (batch, times the row tiles where the kernel tiles rows)
+#: exceeds it.
 DIRECT_MAX_GRID_DIM = 65535
 
 
@@ -9876,6 +9877,10 @@ def is_valid_depthwise_dgrad_spec(
         return False, why
     if p.cpg != 1 or p.kpg != 1:
         return False, f"requires cpg=kpg=1 (got {p.cpg}, {p.kpg})"
+    # Grid Z = N (direct_launch_geometry).
+    why = _grid_z_reason(p.N)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -10185,6 +10190,10 @@ def is_valid_depthwise_dgrad_stream_spec(
             f"{spec.cpl * spec.block_w * p.KH} accumulator-rows per lane "
             f"(max {_DW_MAX_PRELOAD_TAPS} / {_DW_DGRAD_CPL_MAX_ACC})"
         )
+    # Grid Z = N (direct_launch_geometry).
+    why = _grid_z_reason(p.N)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -11150,6 +11159,11 @@ def _depthwise_dgrad_win_check(
             f"unrolled body too large ({spec.unrolled_fmas()} FMAs > "
             f"{DW_DGRAD_WIN_MAX_UNROLL}); lower block_w or block_h"
         )
+    # Grid Z = n_tiles * h_tiles (grid()): images (w_fold per tile in the MFMA
+    # form) times the row tiles of H.
+    why = _grid_z_reason(spec.n_tiles * spec.h_tiles)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 

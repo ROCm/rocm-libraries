@@ -1577,7 +1577,7 @@ bool rocke_dconv_depthwise_cpl_reason(
 
 /* Python _grid_z_reason: whether a launch grid Z of grid_z blocks exceeds the
  * hardware cap; writes the reason when it does. */
-static bool rocke_dconv_grid_z_reason(long long grid_z, char* reason, size_t reason_cap)
+bool rocke_dconv_grid_z_reason(long long grid_z, char* reason, size_t reason_cap)
 {
     if(grid_z <= ROCKE_DCONV_MAX_GRID_DIM)
         return false;
@@ -2705,6 +2705,9 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
         }
         return false;
     }
+    /* Grid Z = N (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(p->N, reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }

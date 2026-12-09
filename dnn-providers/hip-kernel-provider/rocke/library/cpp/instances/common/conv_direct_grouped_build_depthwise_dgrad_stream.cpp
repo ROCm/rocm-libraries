@@ -879,6 +879,9 @@ bool rocke_direct_depthwise_dgrad_stream_is_valid_spec(
             return false;
         }
     }
+    /* Grid Z = N (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(p->N, reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }

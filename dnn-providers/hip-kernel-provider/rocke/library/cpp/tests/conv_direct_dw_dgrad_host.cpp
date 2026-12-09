@@ -728,6 +728,83 @@ static void test_scalar_dw_and_smallc_grid_caps(void)
     }
 }
 
+/* Grid Z of the depthwise dgrad kernels: N (scalar, streaming) or
+ * n_tiles * ceil(H / block_h) (windowed), and the gfx950 forward
+ * direct_depthwise_win, the windowed MFMA form on the transposed problem (Python:
+ * test_direct_depthwise_col_validate.py test_scalar_depthwise_refuses_a_grid_z_past_the_cap). */
+static void test_dw_dgrad_grid_z_caps(void)
+{
+    rocke_direct_conv_problem_t p = dw_problem(3, 3, 1, -1);
+    p.N = 1;
+    p.H = 4;
+    p.W = 4;
+    p.groups = 16;
+
+    {
+        rocke_direct_depthwise_dgrad_spec_t at = rocke_direct_depthwise_dgrad_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_dgrad_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_dgrad",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_is_valid_spec);
+    }
+    {
+        rocke_direct_depthwise_dgrad_stream_spec_t at
+            = rocke_direct_depthwise_dgrad_stream_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_dgrad_stream_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_dgrad_stream",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_stream_is_valid_spec);
+    }
+    {
+        /* VALU form: N 3, ceil(H / 8) 21845 -> 65535. */
+        rocke_direct_depthwise_dgrad_win_spec_t at
+            = rocke_direct_depthwise_dgrad_win_spec_default();
+        at.problem = p;
+        at.problem.N = 3;
+        at.problem.H = 8 * 21845;
+        rocke_direct_depthwise_dgrad_win_spec_t over = at;
+        over.problem.H = 8 * 21845 + 1;
+        check_grid_cap("direct_depthwise_dgrad_win",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_win_is_valid_spec);
+    }
+    {
+        /* gfx950 forward direct_depthwise_win, w_fold 2: ceil(N / 2) * ceil(H / 4)
+         * with H = 4 -> N / 2. A 3x3 PAD 1 stride-1 problem is its own transpose. */
+        rocke_direct_depthwise_dgrad_win_spec_t at
+            = rocke_direct_depthwise_dgrad_win_spec_default();
+        at.problem = p;
+        at.problem.N = 2 * 65535;
+        at.mfma = true;
+        at.fwd = true;
+        at.w_fold = 2;
+        at.block_h = 4;
+        rocke_direct_depthwise_dgrad_win_spec_t over = at;
+        over.problem.N = (2 * 65535) + 1;
+        check_grid_cap("direct_depthwise_win",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_win_is_valid_spec);
+    }
+}
+
 static void test_toeplitz_wmma_refusals(void)
 {
     char reason[ERR_CAP];
@@ -1346,6 +1423,7 @@ int main(void)
     test_dw_fwd_build_null_arch();
     test_dw_fwd_grid_z_boundary();
     test_scalar_dw_and_smallc_grid_caps();
+    test_dw_dgrad_grid_z_caps();
     test_fwd_wmma_strided_view_refusals();
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();

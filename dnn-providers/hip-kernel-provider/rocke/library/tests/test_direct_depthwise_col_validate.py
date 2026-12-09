@@ -36,6 +36,9 @@ from kernels.common.conv_direct_grouped import (
     DIRECT_MAX_GRID_DIM,
     DirectConvProblem,
     DirectDepthwiseColSpec,
+    DirectDepthwiseDgradSpec,
+    DirectDepthwiseDgradStreamSpec,
+    DirectDepthwiseDgradWindowedSpec,
     DirectDepthwiseSpatialSpec,
     DirectDepthwiseSpec,
     DirectDepthwiseTiledSpec,
@@ -43,7 +46,11 @@ from kernels.common.conv_direct_grouped import (
     build_direct_depthwise,
     build_direct_depthwise_col,
     direct_launch_geometry,
+    dw_win_fwd_problem,
     is_valid_depthwise_col_spec,
+    is_valid_depthwise_dgrad_spec,
+    is_valid_depthwise_dgrad_stream_spec,
+    is_valid_depthwise_dgrad_win_spec,
     is_valid_depthwise_spatial_spec,
     is_valid_depthwise_spec,
     is_valid_depthwise_tiled_spec,
@@ -392,7 +399,7 @@ def test_tiled_spec_rejects_empty_output(pkw, wants):
     assert ok, reason
 
 
-# --- grid Z cap of the scalar depthwise forward kernels ----------------------
+# --- grid Z cap of the scalar depthwise forward and depthwise dgrad kernels --
 # Each launches a grid Z of N (row-streaming, spatial) or N * ceil(Ho / block_h)
 # (tiled, col); a problem past the hardware cap of 65535 is refused by the
 # validator itself, so the dispatcher never hands out a grid the hardware
@@ -438,6 +445,48 @@ _GRID_Z_CASES = [
             problem=_dw_problem(N=3, H=16 * 21845 + 1, W=8), block_h=16
         ),
         is_valid_depthwise_col_spec,
+    ),
+    # The depthwise dgrad kernels launch a grid Z of N (scalar, streaming) or
+    # n_tiles * ceil(H / block_h) (windowed), and the gfx950 forward
+    # direct_depthwise_win runs the windowed MFMA form on the transposed problem.
+    (
+        "dgrad",
+        DirectDepthwiseDgradSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM)),
+        DirectDepthwiseDgradSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM + 1)),
+        is_valid_depthwise_dgrad_spec,
+    ),
+    (
+        "dgrad_stream",
+        DirectDepthwiseDgradStreamSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM)),
+        DirectDepthwiseDgradStreamSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM + 1)),
+        is_valid_depthwise_dgrad_stream_spec,
+    ),
+    (
+        # VALU form: N 3, ceil(H / 8) 21845 -> 65535.
+        "dgrad_win",
+        DirectDepthwiseDgradWindowedSpec(problem=_dw_problem(N=3, H=8 * 21845)),
+        DirectDepthwiseDgradWindowedSpec(problem=_dw_problem(N=3, H=8 * 21845 + 1)),
+        is_valid_depthwise_dgrad_win_spec,
+    ),
+    (
+        # gfx950 forward direct_depthwise_win, w_fold 2: ceil(N / 2) * ceil(Ho / 4)
+        # with Ho = 4 -> N / 2.
+        "depthwise_win_fwd",
+        DirectDepthwiseDgradWindowedSpec(
+            problem=dw_win_fwd_problem(_dw_problem(N=2 * DIRECT_MAX_GRID_DIM)),
+            mfma=True,
+            fwd=True,
+            w_fold=2,
+            block_h=4,
+        ),
+        DirectDepthwiseDgradWindowedSpec(
+            problem=dw_win_fwd_problem(_dw_problem(N=2 * DIRECT_MAX_GRID_DIM + 1)),
+            mfma=True,
+            fwd=True,
+            w_fold=2,
+            block_h=4,
+        ),
+        is_valid_depthwise_dgrad_win_spec,
     ),
 ]
 
