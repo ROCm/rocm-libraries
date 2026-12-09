@@ -1929,6 +1929,60 @@ namespace
         checkDefaultPicksUniform(problem);
     }
 
+    // The 16-token tile, whose workgroups take 64 rows: m not a multiple of 64,
+    // n below the tile, and a bias of D's type with alpha 0.7.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcF16BiasTail_1040x12x4096)
+    {
+        Problem problem{1040, 12, 4096, HIP_R_16F, 0, true, HIPBLAS_OP_T, HIP_R_16F};
+        problem.biasType = HIP_R_16F;
+        problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKrc_vllm_f16_tn_n16_k512"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // K blocks of 256 elements, with a bias of D's type and alpha 0.7.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcBf16Bias_256x20x3584)
+    {
+        Problem problem{256, 20, 3584, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
+        problem.biasType = HIP_R_16BF;
+        problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKrc_vllm_bf16_tn_n32_k256"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // Each wvSplitKrc kernel is the default pick for the matmul_skinny_krc_* shape
+    // written for it, so a row change that moves one of those shapes to another
+    // kernel fails here rather than leaving the kernel untested.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcPicks)
+    {
+        const struct
+        {
+            int64_t     m, n, k;
+            hipDataType type;
+            const char* kernel;
+        } cases[] = {
+            {1024, 16, 4096, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n16_k512"},
+            {256, 20, 3584, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n32_k256"},
+            {272, 32, 7168, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n32_k512"},
+            {128, 64, 2880, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n64_k256"},
+            {512, 40, 7168, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n64_k512"},
+            {256, 100, 5120, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n128_k512"},
+            {1024, 16, 4096, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n16_k512"},
+            {768, 32, 1024, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n32_k256"},
+            {384, 20, 7168, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n32_k512"},
+            {128, 64, 2880, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n64_k256"},
+            {512, 40, 7168, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n64_k512"},
+            {128, 128, 5120, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n128_k256"},
+            {208, 100, 7168, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n128_k512"},
+        };
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.kernel);
+            ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(
+                {c.m, c.n, c.k, c.type, 0, false, HIPBLAS_OP_T, c.type}, c.kernel));
+        }
+    }
+
     // The counters the kernel leaves in the handle's Synchronizer are clear for
     // the next call.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcF16Repeats_256x64x7168)

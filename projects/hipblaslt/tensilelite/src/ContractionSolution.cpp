@@ -2124,8 +2124,10 @@ namespace TensileLite
 
     size_t ContractionSolution::customTilesK(ContractionSolution::Problem const& problem) const
     {
+        // std::invalid_argument, so WorkspaceCheck drops the solution instead of
+        // failing the whole query.
         if(customKernel.macrotile.z == 0)
-            throw std::runtime_error(concatenate(
+            throw std::invalid_argument(concatenate(
                 "Custom kernel ", customKernel.name, " splits K but has no macrotile depth"));
         size_t k = 1;
         for(size_t i = 0; i < problem.boundIndices().size(); i++)

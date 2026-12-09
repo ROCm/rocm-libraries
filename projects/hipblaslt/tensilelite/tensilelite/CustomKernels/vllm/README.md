@@ -508,7 +508,9 @@ from vLLM:
   when a token row is not 16-byte aligned, which LDS DMA needs;
 - a grid of row blocks by K blocks replaces vLLM's grid of one workgroup per
   CU, so the kernels also run shapes that need more workgroups than there are
-  CUs, which vLLM gives to other kernels;
+  CUs, which vLLM gives to other kernels. They take the row-block count from
+  m, not `gridDim.x`: at code object v4, `gridDim` is loaded from the dispatch
+  packet, which made a call through hipBLASLt 2.6 times slower;
 - the partials go in the caller's workspace and the counters in the handle's
   Synchronizer (below).
 
@@ -534,7 +536,13 @@ The counters, `m * N / 4` ints, sit at the start of the handle's GSU
 Synchronizer, which hipBLASLt zeroes when it creates the handle and which every
 kernel that uses it leaves at zero; the last workgroup of each row block
 resets its counters. The predicate keeps them inside the 409,600 ints of the
-first problem's slot.
+first problem's slot. Every stream on a handle shares that buffer, so, like
+the split-K kernels that use it, these kernels must not run at the same time
+on two streams with one handle, which hipBLASLt does not allow (`hipblaslt.h`
+asks for one handle per stream). Another kernel's counters would make a row
+block sum its partials too early or never, so D would come back wrong or
+unwritten, with no error. hipBLASLt's previous kernels for these shapes do not
+use the buffer: they split K and reduce in a second kernel, or do not split.
 
 Each element of D is the sum of its row block's partials in K-block order, and
 each partial is reduced by the same MFMA sequence, whichever workgroup computes

@@ -337,7 +337,7 @@ TEST(CustomKernelTest, TilesKLaunchesOneWorkgroupPerKBlock)
     solution.customKernel.macrotile.z = 0;
     EXPECT_THROW(
         solution.generateCustomCall<false>(tilesKProblem(100, 20, 1000), inputs, device, sk),
-        std::runtime_error);
+        std::invalid_argument);
 }
 
 // The partials take one macrotile per workgroup and batch, so a kernel whose rows
@@ -353,6 +353,12 @@ TEST(CustomKernelTest, TilesKPartialsReserveATilePerWorkgroup)
               7u * 16 * 32 * 4 * 4);
     EXPECT_EQ(solution.requiredWorkspaceSize(tilesKProblem(100, 20, 1000, 3), device),
               3u * 7 * 16 * 32 * 4 * 4);
+
+    // WorkspaceCheck drops a solution that throws std::invalid_argument.
+    solution.customKernel.macrotile.z = 0;
+    EXPECT_THROW(solution.requiredWorkspaceSize(tilesKProblem(100, 20, 1000), device),
+                 std::invalid_argument);
+    solution.customKernel.macrotile.z = 256;
 
     solution.customKernel.workspaceType         = CustomWorkspaceType::None;
     solution.customKernel.workspaceSizePerElemC = 0;
