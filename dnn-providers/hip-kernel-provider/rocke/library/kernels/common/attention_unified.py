@@ -202,9 +202,9 @@ class UnifiedAttentionProblem:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
-        # q + right_bound overflows i32 in _scalar_band_ok and the tiled builders
-        # (_upper_lim/_upper_ok causal_lim + RIGHT, const_i32(bm1_div_nqk + 1 + RIGHT)).
-        # Relies on per-sequence KV lengths < I32_FAR, which nothing checks at runtime.
+        # Past this cap, q + right_bound overflows i32 in _scalar_band_ok and the tiled
+        # builders (causal_lim + RIGHT, const_i32(bm1_div_nqk + 1 + RIGHT)). Relies on
+        # per-sequence KV lengths < I32_FAR, which nothing checks at runtime.
         if self.right_bound >= I32_FAR:
             raise ValueError(
                 "right_bound must be < 1073741824 (2**30): a larger bound is past "

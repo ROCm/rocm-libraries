@@ -254,7 +254,7 @@ class UnifiedAttention3DTiledSpec:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
-        # Overflow sites: _upper_lim/_upper_ok (causal_lim + RIGHT) and
+        # Overflow sites: _upper_ok (causal_lim + RIGHT) and
         # const_i32(bm1_div_nqk + 1 + RIGHT). Relies on KV lengths < I32_FAR (unchecked).
         if self.right_bound >= I32_FAR:
             raise ValueError(
