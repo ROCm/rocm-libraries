@@ -6,6 +6,7 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -65,7 +66,9 @@ using FmhaBwdTestParam     = std::tuple<      //
     FmhaBwdDimsMaskParam,
     bool // deterministic
     >;
-void fmha_bwd_test(const FmhaBwdTestParam& param, bool require_instance = false)
+void fmha_bwd_test(const FmhaBwdTestParam& param,
+                   bool require_instance     = false,
+                   fmha_bwd_capture* capture = nullptr)
 {
     auto [mode, hdims, perm, bias_str, use_dbias, p_drop, drop_misc, dims_mask, det] = param;
     auto [hdim_q, hdim_v]                                                            = hdims;
@@ -99,7 +102,10 @@ void fmha_bwd_test(const FmhaBwdTestParam& param, bool require_instance = false)
         init_method,
         static_cast<uint32_t>(ck_tile::EnvValue(CK_TILE_ENV(CK_TILE_TEST_SEED))),
         1,
-        stream_config);
+        stream_config,
+        std::nullopt, // json
+        sink_regime::sensitive,
+        capture);
 
     if(result == bwd_result::no_instance && !require_instance)
         GTEST_SKIP() << "No instance for current parameters";
@@ -228,7 +234,8 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaBwd,
                                         std::tuple{34534564645, 7876878876864, true}),
                                  // The last two exercise short queries at low
                                  // grid sizes; DecodeDropout below additionally
-                                 // clears the gfx1250 decode dispatch threshold.
+                                 // clears the gfx950 and gfx1250 decode dispatch
+                                 // thresholds.
                                  Values(std::tuple{2, 6, 2, 180, 512, "0"},
                                         std::tuple{3, 2, 2, 256, 128, "1"},
                                         std::tuple{4, 2, 1, 100, 768, "2"},
@@ -340,6 +347,75 @@ TEST_P(DecodeD128NoMask, DataTypeConfig)
                                                false});
     ASSERT_EQ(launcher.selected_max_seqlen_q(), 32);
     fmha_bwd_test(GetParam(), true);
+}
+
+// gfx950 decode tiles run one workgroup per (batch, head), so they dispatch only from
+// batch * nhead_q >= 2.75 * CUs * clamp(seqlen_k - 128, 0, 640) / 640; smaller grids take
+// the generic tile. On 256 CUs the batch-mode rows straddle 704 at seqlen_k 768 and 352 at
+// 448 (with GQA), and the last row is a small grid at short seqlen_k that keeps decode.
+const auto DecodeMinGridGfx950Dims = Values(std::tuple{704, 1, 1, 16, 768, "0"},
+                                            std::tuple{703, 1, 1, 16, 768, "0"},
+                                            std::tuple{44, 8, 2, 8, 448, "0"},
+                                            std::tuple{43, 8, 2, 8, 448, "0"},
+                                            std::tuple{4, 8, 2, 16, 96, "0"});
+
+static void decode_min_grid_gfx950_test(const FmhaBwdTestParam& param)
+{
+    if constexpr(std::is_same_v<DataTypeConfig, FmhaBwdFp32>)
+        GTEST_SKIP() << "Decode instances support fp16 and bf16";
+    if(!ck_tile::is_gfx95_supported())
+        GTEST_SKIP() << "gfx950 decode dispatch";
+    const auto& [hdim, hdim_v]                                 = std::get<1>(param);
+    const auto& [batch, nhead, nhead_k, seqlen_q, seqlen_k, m] = std::get<7>(param);
+    const bool det                                             = std::get<8>(param);
+
+    fmha_bwd_capture capture;
+    capture.runs      = det ? 3 : 1;
+    capture.reprepare = false;
+    // receipt 3 (the default) builds no deterministic instances
+    fmha_bwd_test(param, !det, &capture);
+    if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
+        return;
+    const auto cus  = static_cast<long long>(ck_tile::get_num_cus());
+    const auto ramp = std::clamp(capture.max_seqlen_k - 128, 0, 640);
+    const bool fits = 2560LL * batch * nhead >= 11LL * cus * ramp;
+    EXPECT_EQ(capture.decode_max_seq, fits ? (hdim == 64 ? 32 : 16) : 0);
+    EXPECT_TRUE(capture.runs_identical);
+}
+
+class DecodeMinGridGfx950 : public TestWithParam<FmhaBwdTestParam>
+{
+};
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaBwd,
+                         DecodeMinGridGfx950,
+                         Combine(ModeValues,
+                                 Values(std::tuple{64, -1}, std::tuple{128, -1}),
+                                 Values(std::tuple{true, true}),
+                                 Values("n"),
+                                 Values(false),
+                                 Values(0.0f, 0.123f),
+                                 Values(std::tuple{10, 123, true}),
+                                 DecodeMinGridGfx950Dims,
+                                 Values(false)));
+TEST_P(DecodeMinGridGfx950, DataTypeConfig) { decode_min_grid_gfx950_test(GetParam()); }
+
+class DecodeMinGridGfx950Deterministic : public TestWithParam<FmhaBwdTestParam>
+{
+};
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaBwd,
+                         DecodeMinGridGfx950Deterministic,
+                         Combine(ModeValues,
+                                 Values(std::tuple{64, -1}, std::tuple{128, -1}),
+                                 Values(std::tuple{true, true}),
+                                 Values("n"),
+                                 Values(false),
+                                 Values(0.0f),
+                                 Values(std::tuple{0, 0, false}),
+                                 DecodeMinGridGfx950Dims,
+                                 Values(true)));
+TEST_P(DecodeMinGridGfx950Deterministic, DataTypeConfig)
+{
+    decode_min_grid_gfx950_test(GetParam());
 }
 
 class Deterministic : public TestWithParam<FmhaBwdTestParam>
@@ -664,7 +740,10 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaBwd,
                                      // Test case 4: Zero K length (first batch)
                                      std::tuple{3, 2, 2, 128, 0, "0"},
                                      // Test case 5: Mixed zero lengths with padding
-                                     std::tuple{4, 2, 2, 80, 100, "0"}),
+                                     std::tuple{4, 2, 2, 80, 100, "0"},
+                                     // Test case 1 at batch * nhead_q = 768 (max query
+                                     // length 20): decode on gfx1250, d64 decode on gfx950
+                                     std::tuple{3, 256, 256, 0, 128, "0"}),
                                  Values(false)));
 
 TEST_P(ZeroLengthPadding, DataTypeConfig)
@@ -1574,7 +1653,7 @@ TEST_P(DeterministicSink, DataTypeConfig)
     EXPECT_TRUE(capture.runs_identical);
 
     // The decode cases mirror DecodeDropout's shapes, which clear the decode dispatch
-    // threshold on gfx1250; other archs run them through ConvertQGrad instead.
-    if(is_gfx125() && hdim == 64 && seqlen_qs.front() <= 32)
+    // thresholds on gfx950 and gfx1250; other archs run them through ConvertQGrad instead.
+    if((is_gfx125() || ck_tile::is_gfx95_supported()) && hdim == 64 && seqlen_qs.front() <= 32)
         EXPECT_GT(capture.decode_max_seq, 0) << "expected a decode kernel set";
 }

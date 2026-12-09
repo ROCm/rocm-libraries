@@ -469,7 +469,8 @@ set_tests_properties(${FMHA_FWD_TUNE_CONFIG_PY_TEST}
 # gfx950 must stay off the TDM decode pipeline (it has no tensor loads), gfx1250
 # must take it, and the two trailing problem-template flags must be emitted in
 # the declared order -- swapping them compiles and silently picks the wrong
-# pipeline. Pure Python, no GPU required.
+# pipeline. Also checks the decode dispatch guards and that every guarded decode
+# entry has a fallback. Pure Python, no GPU required.
 set(FMHA_BWD_CODEGEN_PY_TEST test_ck_tile_fmha_bwd_codegen)
 add_test(
     NAME ${FMHA_BWD_CODEGEN_PY_TEST}
