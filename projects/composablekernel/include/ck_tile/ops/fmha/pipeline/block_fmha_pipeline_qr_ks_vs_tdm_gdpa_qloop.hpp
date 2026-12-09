@@ -905,6 +905,47 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         ignore = norm;
 #endif
     }
+    // The masked score on the scores (row r, column c of the tile) out of the band
+    // diag_lo <= c - r <= diag_hi, as qr_tdm_pingpong's MaskBand takes a mask's band: a score's
+    // diagonal c - r is a lane part, the same for all of a thread's scores, plus a constant per
+    // register. The lane part less the lower bound is taken once a trip, opaque, so a score
+    // costs one unsigned compare against the band's width and a select; left visible, the
+    // compiler hoists every score's lane part plus constant out of the loop, a VGPR each.
+    template <typename SaccTile>
+    CK_TILE_DEVICE static void MaskWindow(SaccTile& s_acc, index_t diag_lo, index_t diag_hi)
+    {
+        using Dstr           = remove_cvref_t<decltype(s_acc.get_tile_distribution())>;
+        constexpr auto spans = SaccTile::get_distributed_spans();
+        const auto partition = get_partition_index(Dstr{});
+        using Partition      = remove_cvref_t<decltype(partition)>;
+        constexpr Partition origin{};
+        const auto diagonal = [](auto x) { return x.at(I1) - x.at(I0); };
+        // the lane part, from any score
+        index_t lane_part = 0;
+        sweep_tile_span(spans[I0], [&](auto idx0) {
+            sweep_tile_span(spans[I1], [&](auto idx1) {
+                constexpr auto idx = make_tuple(idx0, idx1);
+                constexpr index_t c =
+                    diagonal(get_x_indices_from_distributed_indices(Dstr{}, idx, origin));
+                lane_part =
+                    diagonal(get_x_indices_from_distributed_indices(Dstr{}, idx, partition)) - c;
+            });
+        });
+        index_t lane_rel = lane_part - diag_lo;
+#if defined(__gfx125__)
+        asm volatile("" : "+v"(lane_rel));
+#endif
+        const uint32_t width = uint32_t(diag_hi) - uint32_t(diag_lo);
+        sweep_tile_span(spans[I0], [&](auto idx0) {
+            sweep_tile_span(spans[I1], [&](auto idx1) {
+                constexpr auto idx = make_tuple(idx0, idx1);
+                constexpr index_t c =
+                    diagonal(get_x_indices_from_distributed_indices(Dstr{}, idx, origin));
+                if(uint32_t(lane_rel + c) > width)
+                    s_acc(idx) = type_convert<SaccDataType>(Base::kMaskedScore);
+            });
+        });
+    }
     // (the query tile of a team's trips, parked for the trips that mask: see the trip)
     CK_TILE_DEVICE static void ParkTile(char* arena, index_t team, index_t i_q)
     {
@@ -1978,6 +2019,30 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // team keeps no K slice across a tile's end, where the registers are short: it reads
         // a tile's first one before the tile's trips.)
         const auto trip = [&](bool prefetch = true) {
+            // The general copy's mask, a window of keys a query (as qr_tdm_pingpong takes a
+            // mask's tiles): a key tile wholly within the query tile's windows takes no mask,
+            // any other masks its scores (MaskWindow).
+            [[maybe_unused]] bool window_edge   = false;
+            [[maybe_unused]] index_t window_row = 0;
+            [[maybe_unused]] index_t window_lo  = 0;
+            [[maybe_unused]] index_t window_hi  = 0;
+            if constexpr(!default_call)
+            {
+                const index_t left  = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_left);
+                const index_t right = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_right);
+                if(left >= 0 || right >= 0)
+                {
+                    window_row = q_origin.at(I0) + (first_q_tile + ParkedTile(arena, team)) * kM0 +
+                                 NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_shift);
+                    window_lo = left >= 0 ? -left : -0x40000000;
+                    window_hi = right >= 0 ? right : 0x40000000;
+                    // (key - query over the tile: from d_min at its last row and first key
+                    // to d_max at its first row and last key)
+                    const index_t d_min = i_k * kN0 - (window_row + kM0 - 1);
+                    const index_t d_max = i_k * kN0 + kN0 - 1 - window_row;
+                    window_edge         = d_min < window_lo || d_max > window_hi;
+                }
+            }
             // S = Q K^T: the first slice already in registers
             clear_tile(s_acc);
             static_for<0, k0_loops, 1>{}([&](auto i_k0) {
@@ -2013,23 +2078,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 make_static_distributed_tensor<SMPLComputeDataType>(s_acc.get_tile_distribution());
             if constexpr(!default_call)
             {
-                // the mask: the keys out of a query's window at a score of 0, as the keys past
-                // the end
-                const index_t left  = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_left);
-                const index_t right = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_right);
-                if(left >= 0 || right >= 0)
-                {
-                    const index_t row0 =
-                        q_origin.at(I0) + (first_q_tile + ParkedTile(arena, team)) * kM0 +
-                        NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_shift);
-                    const index_t lo = left >= 0 ? -left : -0x40000000;
-                    const index_t hi = right >= 0 ? right : 0x40000000;
-                    set_tile_if(
-                        s_acc, type_convert<SaccDataType>(Base::kMaskedScore), [&](auto tile_idx) {
-                            const index_t d = k_start + tile_idx.at(I1) - (row0 + tile_idx.at(I0));
-                            return d < lo || d > hi;
-                        });
-                }
+                // (an edge tile of the window: the keys out of a query's window at a score of 0,
+                // as the keys past the end)
+                if(window_edge)
+                    MaskWindow(s_acc,
+                               window_lo - (k_start - window_row),
+                               window_hi - (k_start - window_row));
             }
             // The activation's constants (attention_activation_selected_core) are on the staged K
             // and V (prescale_tiles), or the scale on the score and the rest on O past the
