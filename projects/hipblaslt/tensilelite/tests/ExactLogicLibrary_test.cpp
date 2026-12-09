@@ -225,6 +225,38 @@ namespace
         std::string m_previousValue;
     };
 
+    class ScopedPredictionLib
+    {
+    public:
+        explicit ScopedPredictionLib(std::optional<std::string> value)
+        {
+            m_previous = std::getenv("TENSILE_PREDICTION_LIB");
+            if(m_previous)
+                m_previousValue = m_previous;
+
+            if(value)
+                setenv("TENSILE_PREDICTION_LIB", value->c_str(), 1);
+            else
+                unsetenv("TENSILE_PREDICTION_LIB");
+
+            Debug::Instance().reloadDebugBitsForTest();
+        }
+
+        ~ScopedPredictionLib()
+        {
+            if(m_previous)
+                setenv("TENSILE_PREDICTION_LIB", m_previousValue.c_str(), 1);
+            else
+                unsetenv("TENSILE_PREDICTION_LIB");
+
+            Debug::Instance().reloadDebugBitsForTest();
+        }
+
+    private:
+        const char* m_previous = nullptr;
+        std::string m_previousValue;
+    };
+
     ContractionProblemPredicate makeRowPredicate(
         std::shared_ptr<Predicates::Predicate<ContractionProblemGemm>> predicate)
     {
@@ -856,4 +888,41 @@ TEST(ExactLogicLibraryTest, FindTopSolutionsTakesOneKernelAcrossMeshRows)
                        std::make_shared<ListTopLibrary>("meshB", 8));
     EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 2)),
               (std::vector<std::string>{"meshB0", "prediction0"}));
+}
+
+// TENSILE_PREDICTION_LIB drops Equality, Range and the mesh from lists, even with the mesh on.
+TEST(ExactLogicLibraryTest, FindTopSolutionsPredictionLibSkipsMesh)
+{
+    ScopedMeshBasedLib  meshOn("1");
+    ScopedPredictionLib predictionOnly("1");
+
+    auto         lib    = buildMatchingRowsWithMeshLibrary();
+    const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(dummyProblem(), device, 3)),
+              (std::vector<std::string>{"prediction"}));
+}
+
+TEST(ExactLogicLibraryTest, FindBestSolutionPredictionLibSkipsMesh)
+{
+    ScopedMeshBasedLib  meshOn("1");
+    ScopedPredictionLib predictionOnly("1");
+    auto lib = buildMeshAndPredictionLibrary({}, makeSolution("meshbased", 2));
+
+    EXPECT_EQ(bestName(*lib, meshProblem(1024, 1024, 1024)), "prediction");
+}
+
+// Dynamic Stream-K drops Equality and Range from lists but keeps the mesh.
+TEST(ExactLogicLibraryTest, FindTopSolutionsStreamKSchedulingKeepsMesh)
+{
+    ScopedMeshBasedLib  meshOn("1");
+    ScopedPredictionLib predictionUnset(std::nullopt);
+
+    auto lib     = buildMatchingRowsWithMeshLibrary();
+    auto problem = dummyProblem();
+    problem.setParams().setStreamKTileSchedulingMode(1);
+    const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 3)),
+              (std::vector<std::string>{"meshbased", "prediction"}));
 }

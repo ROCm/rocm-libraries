@@ -106,11 +106,16 @@ namespace TensileLite
         {
             std::shared_ptr<MySolution> fallbackRv;
             const bool                  streamK = Debug::Instance().useExperimentalSelection() == 2;
+            const bool predictionOnly           = Debug::Instance().usePredictionLibrary();
 
             // Return exact match immediately; otherwise keep first successful fallback.
             for(auto const& row : rows)
             {
                 if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
+                    continue;
+
+                // TENSILE_PREDICTION_LIB drops the mesh, whatever TENSILE_USE_MESHBASED says.
+                if(predictionOnly && row.first.value->type() == "MeshBasedMatching")
                     continue;
 
                 if(!row.first(problem, hardware))
@@ -292,7 +297,8 @@ namespace TensileLite
             const bool effectiveDynamic =
                 (forceDynamic == 1) ||
                 (forceDynamic != 0 && problem.getParams().streamKTileSchedulingMode() != 0);
-            const bool                 predictionLib = Debug::Instance().usePredictionLibrary() || effectiveDynamic;
+            const bool                 predictionOnly = Debug::Instance().usePredictionLibrary();
+            const bool                 predictionLib  = predictionOnly || effectiveDynamic;
 
             // The mesh supplies at most one kernel per request, even when several mesh rows
             // match; the libraries after it fill the rest of the list.
@@ -308,8 +314,10 @@ namespace TensileLite
                        || (row.first.value->type() == "RangeMatching")))
                     continue;
 
+                // TENSILE_PREDICTION_LIB also drops the mesh from lists, whatever
+                // TENSILE_USE_MESHBASED says.
                 const bool mesh = row.first.value->type() == "MeshBasedMatching";
-                if(mesh && meshSupplied)
+                if(mesh && (meshSupplied || predictionOnly))
                     continue;
 
                 if(row.first(problem, hardware))
