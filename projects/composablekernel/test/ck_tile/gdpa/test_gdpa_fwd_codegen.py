@@ -181,6 +181,7 @@ struct gdpa_fwd_args {
         int nhead_q; int nhead_k; long stride_o; long nhead_stride_o; long batch_stride_o;
     const void* rms_norm_weight_ptr = nullptr; const void* layernorm_weight_ptr = nullptr;
     const void* layernorm_bias_ptr = nullptr; const void* norm_residual_ptr = nullptr;
+    void* norm_scratch_ptr = nullptr;
     const void* q_ptr = nullptr; long stride_q = 0; long nhead_stride_q = 0; long batch_stride_q = 0;
     int seqlen_q = 0; int seqlen_k = 0; float scale_s = 1;
 };
@@ -357,8 +358,7 @@ class TestDispatch(unittest.TestCase):
 
     def test_norms_select_mega(self):
         # the RMS norm (1), with the Q residual (2) and the layer norm (4): the mega kernel
-        # of that combination on any grid, with three heads only; up to 128 keys a batch
-        # staged, more streaming
+        # of that combination on any grid; up to 128 keys a batch staged, more streaming
         for norms, path in (
             (1, "mega"),
             (3, "mega_qres"),
@@ -378,7 +378,10 @@ class TestDispatch(unittest.TestCase):
             self.assertEqual(
                 self.select(norms=norms, group=0, dtype="fp16", seqlen_k=1)[2], path
             )
-            self.assertIsNone(self.select(norms=norms, nhead=2))
+            # one to three heads in the workgroup; more are a cluster of workgroups, which
+            # needs the caller's scratch for the rows' sums (norm_scratch_ptr: none here)
+            self.assertEqual(self.select(norms=norms, nhead=2)[2], path + "_stream")
+            self.assertEqual(self.select(norms=norms, nhead=1, nhead_k=1)[2], path + "_stream")
             self.assertIsNone(self.select(norms=norms, nhead=6, nhead_k=3))
         self.assertEqual(self.select(norms=1, nhead_k=1, seqlen_k=64)[2], "mega")
         # the Q residual and the layer norm come with the RMS norm only
