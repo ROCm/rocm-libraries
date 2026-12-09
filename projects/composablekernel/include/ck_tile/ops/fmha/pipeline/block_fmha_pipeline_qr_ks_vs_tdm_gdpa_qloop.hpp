@@ -1885,8 +1885,30 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         }();
         // (the default call's copy, or the general one: RunQTiles)
         constexpr bool default_call = kDefaultCall;
-        if constexpr(!default_call || kHeadTeams)
+        if constexpr(kHeadTeams)
             ParkNormArgs(arena, team, norm);
+        // The general copy's arguments where a trip reads them, and the query tile of its
+        // trips: parked in LDS for a head a team, whose registers are short (NormArgOf,
+        // ParkTile); in registers for the other kernels, which have them to spare.
+        [[maybe_unused]] index_t tile_now   = 0;
+        [[maybe_unused]] const auto run_arg = [&](auto member) {
+            if constexpr(kHeadTeams)
+                return NormArgOf(arena, team, member);
+            else
+                return norm.*member;
+        };
+        [[maybe_unused]] const auto set_tile = [&](index_t i_tile) {
+            if constexpr(kHeadTeams)
+                ParkTile(arena, team, i_tile);
+            else
+                tile_now = i_tile;
+        };
+        [[maybe_unused]] const auto tile_of_trip = [&]() -> index_t {
+            if constexpr(kHeadTeams)
+                return ParkedTile(arena, team);
+            else
+                return tile_now;
+        };
         // The norms' scalars at a query tile's end: the default copy's are in registers (the
         // heads' count is a constant there); the general copy reads its own where it needs
         // them, as it reads the rest (NormArgOf), and keeps no register for them over the trips.
@@ -1955,16 +1977,14 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 return {0, nk};
             else
             {
-                const index_t left =
-                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_size_left);
-                const index_t right =
-                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_size_right);
+                const index_t left  = run_arg(&QrTdmGdpaRowNormArgs::window_size_left);
+                const index_t right = run_arg(&QrTdmGdpaRowNormArgs::window_size_right);
                 if((left < 0 && right < 0) || nk <= 0)
                     return {0, nk};
                 // (the tile's rows take the keys from its first row's first to its last row's
                 // last)
                 const index_t row = q_origin.at(I0) + (first_q_tile + i_q) * kM0 +
-                                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_shift);
+                                    run_arg(&QrTdmGdpaRowNormArgs::window_shift);
                 index_t lo = 0;
                 index_t hi = nk;
                 if(left >= 0)
@@ -2132,14 +2152,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             [[maybe_unused]] index_t window_hi  = 0;
             if constexpr(!default_call)
             {
-                const index_t left =
-                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_size_left);
-                const index_t right =
-                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_size_right);
+                const index_t left  = run_arg(&QrTdmGdpaRowNormArgs::window_size_left);
+                const index_t right = run_arg(&QrTdmGdpaRowNormArgs::window_size_right);
                 if(left >= 0 || right >= 0)
                 {
-                    window_row = q_origin.at(I0) + (first_q_tile + ParkedTile(arena, team)) * kM0 +
-                                 NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_shift);
+                    window_row = q_origin.at(I0) + (first_q_tile + tile_of_trip()) * kM0 +
+                                 run_arg(&QrTdmGdpaRowNormArgs::window_shift);
                     window_lo = left >= 0 ? -left : -0x40000000;
                     window_hi = right >= 0 ? right : 0x40000000;
                     // (key - query over the tile: from d_min at its last row and first key
@@ -2199,7 +2217,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     if constexpr(default_call)
                         return kDefaultActivationId;
                     else
-                        return NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::activation);
+                        return run_arg(&QrTdmGdpaRowNormArgs::activation);
                 }();
                 if constexpr(prescaled)
                     attention_activation_selected_core(s_acc.get_thread_buffer(),
@@ -2223,7 +2241,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                         if constexpr(default_call)
                             return 1.f;
                         else
-                            return NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::out_scale);
+                            return run_arg(&QrTdmGdpaRowNormArgs::out_scale);
                     }();
                     attention_activation_selected_core(s_acc.get_thread_buffer(),
                                                        p_compute.get_thread_buffer(),
@@ -2430,7 +2448,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
                     if constexpr(!default_call)
-                        ParkTile(arena, team, i_q);
+                        set_tile(i_q);
                     const bool next = i_q + 1 < num_q_tiles;
                     const KRange kr = k_range(i_q);
                     if constexpr(!default_call)
@@ -2503,7 +2521,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
                         if constexpr(!default_call)
-                            ParkTile(arena, team, i_q);
+                            set_tile(i_q);
                         const bool next = i_q + 1 < num_q_tiles;
                         const KRange kr = k_range(i_q);
                         // (a pass even without keys: the next Q's issue)
@@ -2585,7 +2603,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
                     if constexpr(!default_call)
-                        ParkTile(arena, team, i_q);
+                        set_tile(i_q);
                     const bool next = i_q + 1 < num_q_tiles;
                     const KRange kr = k_range(i_q);
                     // (the tile's first K slice: its tile landed by the last head)
@@ -2692,7 +2710,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                 for(i_k = first; i_k < last; ++i_k)
                                 {
                                     if constexpr(!default_call)
-                                        ParkTile(arena, team, i_q);
+                                        set_tile(i_q);
                                     trip();
                                 }
                             }
@@ -2786,7 +2804,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             }
 
             if constexpr(!default_call)
-                ParkTile(arena, team, i_q);
+                set_tile(i_q);
             // (the general copy's resident tiles: a query tile's last trip reads no K slice
             // ahead, the next query tile's first key tile being another)
             if constexpr(kResident && !default_call)

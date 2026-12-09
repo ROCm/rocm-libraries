@@ -299,6 +299,107 @@ INSTANTIATE_TEST_SUITE_P(BigGrid,
                          param_name);
 
 // group mode with a batch without keys and one without queries (O of the first all zeros)
+// The arguments a call gives at run time: the activation (one a head too), the mask, the scale
+// past the activation, the query heads of the fused norms. Each but the defaults runs the
+// kernels' general copy.
+// (dtype, fused norms, activation or "a,b,c" for a list a head, mask, out_scale, nhead_q, keys)
+using RunTimeParam = std::tuple<std::string, bool, std::string, std::string, float, int, int>;
+
+class GdpaFwdRunTime : public testing::TestWithParam<RunTimeParam>
+{
+};
+
+TEST_P(GdpaFwdRunTime, MatchesReference)
+{
+    const auto [dtype, norms, activation, mask, out_scale, nhead_q, keys] = GetParam();
+
+    gdpa_fwd_problem p;
+    p.mode      = mode_enum::group;
+    p.nhead_q   = nhead_q;
+    p.batch     = 4;
+    p.scale     = 1.f / 16;
+    p.out_scale = out_scale;
+    p.mask      = mask_info::decode(mask);
+    if(activation.find(',') == std::string::npos)
+        p.activation = activation;
+    else
+    {
+        std::istringstream names(activation);
+        for(std::string name; std::getline(names, name, ',');)
+            p.head_activations.push_back(name);
+    }
+    p.rms_norm   = norms;
+    p.q_residual = norms;
+    p.layernorm  = norms;
+    p.seqlen_q   = {300, 1, 129, 257};
+    p.seqlen_k   = {keys, std::max(1, keys - 1), 64, std::max(1, keys - 37)};
+    gdpa_fwd_run_config config;
+    config.repeat = 0; // no timing
+    EXPECT_EQ(dtype == "fp16" ? run_gdpa_fwd<GdpaFwdFp16>(p, config)
+                              : run_gdpa_fwd<GdpaFwdBf16>(p, config),
+              gdpa_fwd_result::success);
+}
+
+// every activation, on the keys' resident and streaming paths, without and with the norms
+INSTANTIATE_TEST_SUITE_P(Activations,
+                         GdpaFwdRunTime,
+                         testing::Combine(testing::Values("bf16"),
+                                          testing::Bool(),
+                                          testing::Values("raw",
+                                                          "gelu",
+                                                          "gelu_approx",
+                                                          "leaky_relu",
+                                                          "relu",
+                                                          "fast_gelu_bf16",
+                                                          "silu",
+                                                          "fast_silu",
+                                                          "hardswish",
+                                                          "relu_square"),
+                                          testing::Values("0"),
+                                          testing::Values(1.f),
+                                          testing::Values(3),
+                                          testing::Values(100, 300)));
+INSTANTIATE_TEST_SUITE_P(ActivationsFp16,
+                         GdpaFwdRunTime,
+                         testing::Combine(testing::Values("fp16"),
+                                          testing::Bool(),
+                                          testing::Values("gelu", "relu", "silu", "hardswish"),
+                                          testing::Values("0"),
+                                          testing::Values(0.5f),
+                                          testing::Values(3),
+                                          testing::Values(100, 300)));
+INSTANTIATE_TEST_SUITE_P(ActivationAHead,
+                         GdpaFwdRunTime,
+                         testing::Combine(testing::Values("bf16", "fp16"),
+                                          testing::Bool(),
+                                          testing::Values("gelu,silu,fast_gelu",
+                                                          "relu,fast_gelu,hardswish"),
+                                          testing::Values("0", "b"),
+                                          testing::Values(1.f),
+                                          testing::Values(3),
+                                          testing::Values(100, 300)));
+// masks: causal and windows from either corner, over one key tile and over many (the key
+// tiles out of a query tile's windows are left out)
+INSTANTIATE_TEST_SUITE_P(Masks,
+                         GdpaFwdRunTime,
+                         testing::Combine(testing::Values("bf16"),
+                                          testing::Bool(),
+                                          testing::Values("fast_gelu", "relu"),
+                                          testing::Values("t", "b", "t:20,5", "b:200,0", "xb:255"),
+                                          testing::Values(1.f, 0.25f),
+                                          testing::Values(3),
+                                          testing::Values(100, 300, 900)));
+// the fused norms' query heads: fewer than a workgroup's teams, and clusters of workgroups
+INSTANTIATE_TEST_SUITE_P(Heads,
+                         GdpaFwdRunTime,
+                         testing::Combine(testing::Values("bf16", "fp16"),
+                                          testing::Values(true),
+                                          testing::Values("fast_gelu", "silu"),
+                                          testing::Values("0", "b:64,0"),
+                                          testing::Values(1.f),
+                                          testing::Values(1, 2, 4, 7, 12, 48),
+                                          testing::Values(100, 300)));
+
 TEST(GdpaFwdEdge, EmptyBatches)
 {
     for(bool big_grid : {false, true})
