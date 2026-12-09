@@ -91,4 +91,6 @@ clock so the helper-kernel compile is cold in both runs.
 
 GPU architectures (see `tensilelite/Common/Architectures.py`): gfx900, gfx906, gfx908, gfx90a, gfx942, gfx950, gfx1010/1011/1012, gfx1030, gfx1100/1101/1102, gfx1200/1201, gfx1250 (each with optional `:xnack+/-`).
 
+Every directory in a common config's path under `tensilelite/Tests` is a marker on it, so `-m gemm`, `-m streamk` or `-m gfx1250` select by location. The gfx1250 configs for the persistent tile processing strategies are under `Tests/common/persistent/gfx1250/`: DataParallel-only configs in `data_parallel/`, StreamK-only configs in `streamk/`, and configs that fork over both at the top level. `-m persistent` selects all of them, `-m data_parallel` and `-m streamk` the one-mode directories. Persistent configs for other architectures are still under `Tests/common/streamk/`.
+
 Test markers for architectures (see `pytest.ini`): `gfx11`, `gfx12`, `gfx94x`, `gfx950`, `gfx1250`, plus per-arch `xfail-gfxNNN` / `skip-gfxNNN`, and the device-tag mark `skip-mi300a` for a known bug on MI300A only (gfx942 with 228 CUs). Data type markers: `Float`, `Double`, `Half`, `BFloat16`, `Int8`, `Float8`/`BFloat8` (OCP and `_fnuz` NANOO variants), mixed `Float8BFloat8`, `Float4`, `Float6`, `BFloat6`.

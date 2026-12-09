@@ -533,7 +533,7 @@ def test_fp4_32x16_rejected_on_gfx1250_strict_without_source_swap(
     _gp_gfx1250, gfx1250_iim, gfx1250_strict_iim, capsys
 ):
     """The other half of the SourceSwap space, and a real shipped shape
-    (streamk/gfx1250/sk_mxf4gemm_tdm_ext.yaml is 32x16 fp4 with SourceSwap false).
+    (persistent/gfx1250/streamk/sk_mxf4gemm_tdm_ext.yaml is 32x16 fp4 with SourceSwap false).
 
     Here the effective dims equal the physical ones, so this passes under either
     gate -- together with the SourceSwap=True case above it pins that the gate

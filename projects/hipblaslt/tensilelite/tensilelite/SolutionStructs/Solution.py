@@ -5435,7 +5435,7 @@ class Solution(collections.abc.Mapping):
       # MIBlock[0]/[1], not the effective MatrixInstM/N: under SourceSwap the effective extents
       # transpose (32x16 -> 16x32) while the physical opcode is unchanged. Real 32x16 fp4 configs
       # ship with SourceSwap both ways (true in mxf4_gfx1250.yaml, false in
-      # streamk/gfx1250/sk_mxf4gemm_tdm_ext.yaml), so only the physical dims identify the opcode.
+      # persistent/gfx1250/streamk/sk_mxf4gemm_tdm_ext.yaml), so only the physical dims identify the opcode.
       if isFloat4 and not isaInfoMap[isa].asmCaps.get("HasWMMA_f4_32x16", True) \
           and len(state.get("MIBlock", [])) >= 2 \
           and state["MIBlock"][0] == 32 and state["MIBlock"][1] == 16:
