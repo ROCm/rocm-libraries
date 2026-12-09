@@ -1213,6 +1213,40 @@ TEST(TestJson, NormalizationPhasesKeepWireEncodingAndRejectInvalidValues)
     }
 }
 
+TEST(TestJson, RMSNormForwardPhaseReadsIgnoringAsciiCase)
+{
+    const auto rmsBuilder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const nlohmann::json rmsGraph = *GetGraph(rmsBuilder.GetBufferPointer());
+    auto rmsNode = rmsGraph.at("nodes").at(0);
+
+    const auto decodePhase = [&rmsNode](const std::string& token) {
+        rmsNode["forward_phase"] = token;
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::json::to<Node>(builder, rmsNode));
+        return flatbuffers::GetRoot<Node>(builder.GetBufferPointer())
+            ->attributes_as_RMSNormAttributes()
+            ->forward_phase();
+    };
+
+    for(const auto phase : EnumValuesNormFwdPhase())
+    {
+        if(phase == NormFwdPhase::NOT_SET)
+        {
+            continue;
+        }
+        const std::string upper = EnumNameNormFwdPhase(phase);
+        std::string lower = upper;
+        for(auto& c : lower)
+        {
+            c = hipdnn_flatbuffers_sdk::json::detail::toLowerAscii(c);
+        }
+        SCOPED_TRACE(upper);
+        EXPECT_EQ(decodePhase(upper), phase);
+        EXPECT_EQ(decodePhase(lower), phase);
+        EXPECT_THROW((void)decodePhase(upper + " "), std::invalid_argument);
+    }
+}
+
 TEST(TestJson, LayernormForwardPhaseReadsUnsignedIntegers)
 {
     using Json = nlohmann::json;
