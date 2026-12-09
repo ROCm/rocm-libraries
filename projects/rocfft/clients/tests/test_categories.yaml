@@ -46,8 +46,9 @@ test_categories:
 
   # Multi-process subset: the *multi_gpu* tests over 4 MPI ranks, as math-ci's
   # rocFFT multigpu job runs them. Needs rocFFT built with MPI, so only TheRock's
-  # rocfft-mpi job (an MPI build on 8-GPU runners) queries the mpi_* labels. The
-  # worker path is relative to bin/rocfft, the install-tree test directory.
+  # rocfft-mpi job (an MPI build on 8-GPU runners) queries the mpi_* labels. Both
+  # paths are relative to bin/rocfft, the install-tree test directory, where
+  # TheRock bundles mpirun; rocfft-test starts the launcher without a PATH lookup.
   mpi:
     description: "MPI - rocfft-test *multi_gpu* over 4 MPI ranks (MPI build, multi-GPU runner)"
     test_patterns:
@@ -61,7 +62,7 @@ test_categories:
       - "--mp_ranks"
       - "4"
       - "--mp_launch"
-      - "mpirun --np 4 ../rocfft_mpi_worker"
+      - "../mpirun --np 4 ../rocfft_mpi_worker"
     labels:
       - "mpi_comprehensive"
       - "mpi_full"
