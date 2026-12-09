@@ -1057,10 +1057,11 @@ its `benchmark`; `feature-search --group-by` names the columns that together ide
 Every LightGBM fit (the ranking, cross-validation and a `tree_data` gate) runs at most
 `--num-boost-round` rounds and stops early. It holds out a seeded 15% of its training graphs,
 whole, as the MLP holds out its own; it stops once its RMSE there has not fallen for
-`--early-stopping` rounds (50 by default, as `train`; 0 or less keeps every round and fits every
-row, as `train` does), and it predicts with its best round. A search's cost therefore follows
-the rounds a fit needs, not `--num-boost-round`. Under `generate --feature-search` both options
-bound the search's LightGBM fits whatever the `--adapter`.
+`--early-stopping` rounds (50 by default, as `train`; 0 or less keeps every round, as it does for
+`train`, and the fit then reads every row), and it predicts with its best round. A search's cost
+therefore follows the rounds a fit needs, not `--num-boost-round`. Under
+`generate --feature-search` both options bound the search's LightGBM fits whatever the
+`--adapter`.
 
 The output directory (`feature_search/` beside the model for `generate`, whose
 `generation_manifest.json` records a summary under `feature_search`: the report's `schema`

@@ -726,18 +726,37 @@ def test_only_a_patience_below_one_keeps_every_round_on_every_row(
     real = lightgbm.train
 
     def train(params, data, num_boost_round, **options):
-        calls.append((len(data.label), num_boost_round, "valid_sets" in options))
+        held = options.get("valid_sets", [None])[0]
+        calls.append(
+            {
+                "rounds": num_boost_round,
+                # Column 0 of the matrix is each row's index.
+                "fit": data.data[:, 0].astype(int).tolist(),
+                "held": [] if held is None else held.data[:, 0].astype(int).tolist(),
+            }
+        )
         return real(params, data, num_boost_round=num_boost_round, **options)
 
     monkeypatch.setattr(lightgbm, "train", train)
-    rng = np.random.default_rng(0)
-    matrix, label = rng.random((80, 2)), rng.standard_normal(80)
+    groups = np.repeat(np.arange(20), 4)
+    matrix = np.column_stack(
+        [np.arange(len(groups)), np.random.default_rng(0).random(len(groups))]
+    )
+    label = np.random.default_rng(1).standard_normal(len(groups))
+    rows = np.arange(8, 72)
     trainer = feature_search._Trainer(30, patience, None, seed=0)
-    booster = trainer.tree(matrix, label, np.repeat(np.arange(20), 4), np.arange(8, 72))
-    # 64 rows of 16 graphs; an early stop holds out 2 of them.
-    assert calls == [(56, 30, True)] if stops else [(64, 30, False)]
+    booster = trainer.tree(matrix, label, groups, rows)
+    [call] = calls
+    assert call["rounds"] == 30
+    assert sorted(call["fit"] + call["held"]) == rows.tolist()
     assert trainer.trees == [booster.current_iteration()]
-    assert (trainer.trees[0] < 30) if stops else (trainer.trees == [30])
+    if stops:
+        # 64 rows of 16 graphs: an early stop holds out 2 of them, whole.
+        assert len(call["held"]) == 8
+        assert not set(groups[call["fit"]]) & set(groups[call["held"]])
+        assert trainer.trees[0] < 30
+    else:
+        assert call["held"] == [] and trainer.trees == [30]
 
 
 def test_the_report_summarises_the_fits_best_rounds():

@@ -24,8 +24,9 @@ otherwise the search returns the baseline. Standard errors are
 over graphs, the losses of a graph's problems averaged first. Every LightGBM fit stops early:
 it holds out a seeded share of its own graphs, whole, as `fit_mlp` does, stops once its RMSE
 there has not fallen for `early_stopping_rounds` rounds, and predicts with its best round; a
-patience below 1 keeps every round and holds no graph out, as `train` does. The result is a
-canonical features-signature array, usable as `uhd_gen generate --feature-signature`.
+patience below 1 keeps every round, as it does for `train`, and the fit then holds no graph
+out. The result is a canonical features-signature array, usable as
+`uhd_gen generate --feature-signature`.
 """
 from __future__ import annotations
 
@@ -1411,8 +1412,8 @@ def add_feature_search_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=DEFAULT_EARLY_STOPPING,
         help="Rounds without a fall in a LightGBM fit's RMSE on its held-out graphs after "
-        "which it stops; 0 or less keeps every round and holds no graph out, as "
-        f"`train --early-stopping` (default: {DEFAULT_EARLY_STOPPING})",
+        "which it stops; 0 or less keeps every round, as `train --early-stopping` does, "
+        f"and the fit then holds no graph out (default: {DEFAULT_EARLY_STOPPING})",
     )
     add_search_budget_arguments(parser)
     parser.add_argument(
