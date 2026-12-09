@@ -37,8 +37,8 @@
 -- the table refuses).
 -- Hardware verification of std itself: VERIFIED(hw) = a std self-test or a std-built kernel passed on
 -- that GPU; COMPILED = compiles there, never run; SOURCED = from documents only.
--- Do not use for: facts the compiler already exposes (wave_size, lds_bytes, has_wmma, has_mfma); read
--- `target` for those.
+-- Do not use for: facts the compiler already exposes (wave_size, lds_bytes, has_wmma, has_mfma,
+-- has_packed_fp32: v_pk_fma_f32 and the other packed f32 ops); read `target` for those.
 -- Targets: the target table except gfx906 and gfx9-4-generic (no facts yet: an error, like an unknown target).
 
 local M = {}

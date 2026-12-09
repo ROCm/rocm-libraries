@@ -664,7 +664,8 @@ const char* jitkcTargetFactsJson(const char* target)
                  {"vgpr_granule", t->vgprGranule},
                  {"max_waves", t->maxWaves},
                  {"agpr", t->agpr},
-                 {"sgpr_full_occupancy", t->sgprFullOccupancy}}
+                 {"sgpr_full_occupancy", t->sgprFullOccupancy},
+                 {"has_packed_fp32", t->packedFp32}}
                 .dump();
     }
     return s.c_str();

@@ -3969,7 +3969,8 @@ Generator jklGenerator(const desc::KernelFile& kf, const std::string& chunkName)
                              "vgpr_granule",
                              "max_waves",
                              "agpr",
-                             "sgpr_full_occupancy"})
+                             "sgpr_full_occupancy",
+                             "has_packed_fp32"})
         {
             if(auto v = desc::targetFact(gc.target, f))
             {

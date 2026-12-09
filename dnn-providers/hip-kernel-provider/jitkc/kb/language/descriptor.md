@@ -80,7 +80,7 @@ evaluates it (through the C API).
   `/` and `%` truncate toward zero (C semantics). `&&`/`||` short-circuit. Strings support `==`/`!=` only.
 - Functions: `ceil_div(a, b)`, `align_up(a, b)`, `min(...)`, `max(...)`, `log2(a)` (floor; a > 0), `pow2(n)` (2^n, 0 <= n <= 62), `is_pow2(a)`, and the magic-number division helpers `udiv_shift(d)` (ceil(log2 d)), `udiv_magic32(d)` (1 <= d < 2^31) and `udiv_magic64(d)` (1 <= d < 2^32): the biased magic numbers `std.index.divisor_from` / `divisor64_from` take as kernel lets.
 - Target facts: `target.name`, `target.wave_size`, `target.lds_bytes`, `target.is_rdna`, `target.is_cdna`,
-  `target.has_wmma`, `target.has_mfma`, `target.gfx_major`, `target.buffer_rsrc_word3`, `target.wmma_layout`, and the register file (`target.vgpr_file`, `target.vgpr_granule`, `target.max_waves`, `target.agpr`, `target.sgpr_full_occupancy`: occupancy as a constraint), from an explicit per-target table (reference.md, Targets); an unknown target is an error.
+  `target.has_wmma`, `target.has_mfma`, `target.gfx_major`, `target.buffer_rsrc_word3`, `target.wmma_layout`, and the register file (`target.vgpr_file`, `target.vgpr_granule`, `target.max_waves`, `target.agpr`, `target.sgpr_full_occupancy`: occupancy as a constraint), `target.has_packed_fp32`, from an explicit per-target table (reference.md, Targets); an unknown target is an error.
 - Errors (unknown name, type mismatch, division by zero) are diagnostics, never crashes.
 
 ## Constraints vs applicability

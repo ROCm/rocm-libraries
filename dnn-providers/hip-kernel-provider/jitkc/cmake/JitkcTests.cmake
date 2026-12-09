@@ -99,6 +99,10 @@ if(Python3_FOUND)
   # std.index.divisor64's arithmetic against exact division (the device check is std_test_index64).
   add_test(NAME jitkc_divisor64_model COMMAND ${_py} ${_B}/tests/unit/check_divisor64.py)
   set_tests_properties(jitkc_divisor64_model PROPERTIES LABELS "nogpu" TIMEOUT 300)
+  # target.has_packed_fp32 against LLVM's instruction selection (v_pk_fma_f32), every table target
+  add_test(NAME jitkc_target_packed_fp32 COMMAND ${_py} ${_B}/tests/unit/check_target_packed_fp32.py ${CMAKE_BINARY_DIR}
+                                                 ${_jitkc_targets_csv})
+  set_tests_properties(jitkc_target_packed_fp32 PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # register-file target facts against LLVM's occupancy (recorded, and live with the build's clang)
   # jitkc.fma is one rounding per call on every target: no further fusion (fdot2 combine) of an explicit FMA chain
   add_test(NAME jitkc_fma_exact COMMAND ${_py} ${_B}/tests/unit/check_fma_exact.py ${CMAKE_BINARY_DIR})

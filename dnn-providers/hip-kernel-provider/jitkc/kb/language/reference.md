@@ -91,6 +91,13 @@ gfx9-4-generic (one object for gfx942 and gfx950) has gfx942's LDS and only the 
 Each target also has a minimum LLVM (`min_llvm` in `jitkcTargetFactsJson`: 20, gfx1250 22); an older
 code generator refuses the target as unsupported instead of failing in instruction selection.
 Key kernel paths on `has_wmma` / `has_mfma` / `wave_size`, not on `is_rdna` (gfx1250 is wave32 WMMA but not RDNA).
+`has_packed_fp32` is LLVM's packed-fp32-ops feature: gfx90a, gfx942, gfx950, gfx9-4-generic and gfx1250 issue two f32
+FMAs (or multiplies, or adds) as one `v_pk_fma_f32` on a 64-bit register pair; `jitkc.fma` on `vec<f32,2>` selects
+to it. On other targets the same `vec<f32,2>` FMA is two scalar FMAs. A hot loop of independent f32 FMAs that share
+an operand (a VALU convolution's accumulators) pairs them explicitly on these targets rather than relying on LLVM's
+SLP vectorizer, which packs only some of them (conv_group_valu_wrw on gfx90a: 1010 FMA instructions in the main loop
+for 1152 FMAs, 576 when paired by hand). `tests/unit/check_target_packed_fp32.py` checks the fact against LLVM on
+every table target.
 `has_wmma` does not mean one WMMA layout: gfx11 and gfx12 differ in intrinsic operand types and in the lane
 layout (`wmma_layout`; kb/gpu/matrix-instructions.md). A gfx11-layout kernel compiled for gfx1201 dies in the
 LLVM backend (`LLVM ERROR: Cannot select: intrinsic %llvm.amdgcn.wmma.f32.16x16x16.f16`), which aborts the
