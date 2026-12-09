@@ -579,6 +579,27 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // must not use this as-is.
     rv["MfmaToAccReadLatency"] = checkInList(isaVersion, {{9, 5, 0}}) ? 17 : 0;
 
+    // MFMA issue-latency / dependency / hazard facts, mirrored from the architecture so the
+    // writer and getMFMAIssueLatency no longer test ISA versions directly. Each is a
+    // version-gated micro-architecture behaviour (not assembler-probeable), so it belongs here
+    // in the arch caps. The dtype / matrixInstB / MatrixInstruction conditions stay in the
+    // consumers; these caps carry only the per-arch part.
+    //
+    // CDNA3/4 (gfx940/941/942, gfx950): small input types (<=16-bit incl. 8-bit float) on a
+    // single-block MFMA issue at mi_divisor 4 / issue-latency 1.
+    rv["MFMASmallTypeFastIssue"]
+        = checkInList(isaVersion, {{9, 4, 0}, {9, 4, 1}, {9, 4, 2}, {9, 5, 0}});
+    // gfx950 halves the MFMA divisor (mi_divisor 2) for 8-bit float inputs.
+    rv["MFMAF8HalfDivisor"]        = checkInList(isaVersion, {{9, 5, 0}});
+    // gfx950 16-bit MFMA: issue latency is MatrixInstM / 2 (the VALU/DS 4-cycle window).
+    rv["MFMAF16LatencyHalfM"]      = checkInList(isaVersion, {{9, 5, 0}});
+    // gfx90a double 4x4x4x4 MFMA forces a 4-instruction dependency gap (0 = no gap).
+    rv["MFMAF64x4MiDependency"]    = checkInList(isaVersion, {{9, 0, 10}}) ? 4 : 0;
+    // gfx1250 has the MFMA-result -> next-VALU data hazard (miVALUInstrDataHazard).
+    rv["HasMiVALUInstrDataHazard"] = checkInList(isaVersion, {{12, 5, 0}});
+    // gfx1250 MX sub-iteration needs a dependent local-read wait.
+    rv["HasMxDependentLrWait"]     = checkInList(isaVersion, {{12, 5, 0}});
+
     // True on archs whose MFMA-scale path can consume a swizzled MX scale
     // layout: gfx950 (HostPreSwizzle via the subtile path) and gfx1250
     // (InMemorySwizzle via TDM). The kernel-side MXScaleFormat enum and the

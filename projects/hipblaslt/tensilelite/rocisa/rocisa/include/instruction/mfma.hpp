@@ -40,14 +40,11 @@ namespace rocisa
     template <bool isSparse>
     auto getMFMAIssueLatency(DataType dataType, int matrixInstM, int matrixInstB)
     {
-        auto numBytes       = dataTypeToBytes(dataType);
-        int  mi_divisor     = 2;
-        int  miIssueLatency = 2;
-        auto isaVersion     = rocIsa::getInstance().getKernel().isaVersion;
-        if((isaVersion == std::array<int, 3>{9, 4, 0} || isaVersion == std::array<int, 3>{9, 4, 1}
-            || isaVersion == std::array<int, 3>{9, 4, 2}
-            || isaVersion == std::array<int, 3>{9, 5, 0})
-           && matrixInstB == 1)
+        auto        numBytes       = dataTypeToBytes(dataType);
+        int         mi_divisor     = 2;
+        int         miIssueLatency = 2;
+        const auto& archCaps       = rocIsa::getInstance().getArchCaps();
+        if(capOrDefault(archCaps, "MFMASmallTypeFastIssue") && matrixInstB == 1)
         {
             if(dataType == DataType::Half || dataType == DataType::BFloat16
                || dataType == DataType::Int8 || is8bitFloat(dataType) || numBytes < 1)
@@ -65,7 +62,7 @@ namespace rocisa
         }
 
         // special checking : F8 MFMA takes 2x more cycles and computes 4xK in gfx950
-        if(isaVersion == std::array<int, 3>{9, 5, 0} && is8bitFloat(dataType))
+        if(capOrDefault(archCaps, "MFMAF8HalfDivisor") && is8bitFloat(dataType))
         {
             mi_divisor = 2;
         }
