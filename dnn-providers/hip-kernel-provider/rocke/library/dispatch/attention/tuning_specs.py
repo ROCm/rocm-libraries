@@ -9,7 +9,7 @@ fields come from the operator problem.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Mapping, Optional, Tuple
 
 from kernels.common.attention_split_kv_reduce import split_kv_reduce_spec
@@ -184,10 +184,12 @@ _SEMANTIC_FIELDS = frozenset(
     }
 )
 
-# 3D tuning knobs owned by the split-KV reduce spec (gfx950) rather than the
-# segment spec. Routed into ``split_kv_reduce_spec`` by
-# ``make_explicit_attention_3d_specs`` and refused on other arches.
-_REDUCE_3D_KNOBS = frozenset({"use_scalar_reduce"})
+
+def _reduce_only_knob_names(spec_type, reduce_type) -> frozenset[str]:
+    """Fields owned by ``reduce_type`` rather than the paired segment ``spec_type``."""
+    return frozenset(f.name for f in fields(reduce_type)) - frozenset(
+        f.name for f in fields(spec_type)
+    )
 
 
 def _checked_knobs(knobs: Mapping[str, object]) -> dict[str, object]:
@@ -315,14 +317,21 @@ def make_explicit_attention_3d_specs(
 
     spec_type, reduce_type, _, _, supports = _tiled_3d_impl(arch)
     knobs = _checked_knobs(config.knob_dict())
-    reduce_knobs = {
-        name: knobs.pop(name) for name in tuple(knobs) if name in _REDUCE_3D_KNOBS
-    }
-    if reduce_knobs and arch != "gfx950":
-        raise ValueError(
-            f"reduce tuning knobs {sorted(reduce_knobs)} are not yet implemented on "
-            f"{arch} (gfx950-only)"
+    reduce_only = _reduce_only_knob_names(spec_type, reduce_type)
+    if arch != "gfx950":
+        gfx950_spec_type, gfx950_reduce_type, *_ = _tiled_3d_impl("gfx950")
+        gfx950_only = (
+            _reduce_only_knob_names(gfx950_spec_type, gfx950_reduce_type) - reduce_only
         )
+        unsupported_reduce = sorted(name for name in knobs if name in gfx950_only)
+        if unsupported_reduce:
+            raise ValueError(
+                f"reduce tuning knobs {unsupported_reduce} are not yet implemented on "
+                f"{arch} (gfx950-only)"
+            )
+    reduce_knobs = {
+        name: knobs.pop(name) for name in tuple(knobs) if name in reduce_only
+    }
     if arch == "gfx950" and any(
         bool(knobs.get(name, False))
         for name in ("use_invariant_hoist", "use_wide_kv_load")

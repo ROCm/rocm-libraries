@@ -41,6 +41,7 @@ from .axes import (
 )
 from .common import (
     ATTENTION_ABI_VERSION,
+    DEFAULT_OFF_REDUCE_OPTIONS,
     AttentionRequest,
     AttentionTuningSpec,
     attention_problem,
@@ -375,7 +376,7 @@ class UnifiedSpace(WavesPerEuSpace):
                     name: value
                     for name, value in _declared_defaults(type(reduce))
                     if name not in _LSE_OUTPUT_FIELDS
-                    and not (name == "use_scalar_reduce" and value is False)
+                    and not (name in DEFAULT_OFF_REDUCE_OPTIONS and value is False)
                 }
             ),
         }

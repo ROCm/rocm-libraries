@@ -1425,6 +1425,29 @@ std::string t3d950_lower(const py::dict& d, const std::string& arch)
     }
     return out;
 }
+std::string t3d950_reduce_lower(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    Store st;
+    rocke_unified_attention_3d_tiled_spec_t s = t3d_build(d, st);
+    rocke_unified_attention_reduce_tiled_spec_t r
+        = rocke_unified_attention_reduce_tiled_spec_default();
+    r.head_size = s.head_size;
+    r.num_query_heads = s.num_query_heads;
+    r.num_kv_heads = s.num_kv_heads;
+    r.dtype = s.dtype;
+    r.num_segments = s.num_segments;
+    r.has_waves_per_eu = s.has_waves_per_eu;
+    r.waves_per_eu = s.waves_per_eu;
+    r.emit_lse = reduce_emit_lse_of(d, s.emit_lse);
+    r.use_scalar_reduce = reduce_use_scalar_reduce_of(d);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t status = rocke_build_unified_attention_reduce_tiled_gfx950_lower_to_llvm(
+        &r, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_ll(status, ll, err, "rocke_engine.gfx950_attention_tiled_3d_reduce_lower_llvm");
+}
 std::string t3d950_serialize(const py::dict& d, const std::string& arch)
 {
     require_arch(arch);
@@ -1625,6 +1648,11 @@ void register_attention(py::module_& m)
     reg3(m, "gfx950_attention_tiled_2d_fastkv_regp", &fkv_lower, &fkv_serialize, &fkv_verify);
     reg3(m, "gfx942_attention_tiled_3d", &t3d942_lower, &t3d942_serialize, &t3d942_verify);
     reg3(m, "gfx950_attention_tiled_3d", &t3d950_lower, &t3d950_serialize, &t3d950_verify);
+    m.def("gfx950_attention_tiled_3d_reduce_lower_llvm",
+          &t3d950_reduce_lower,
+          py::arg("spec"),
+          py::arg("arch") = std::string("gfx950"),
+          "Build and lower the gfx950 split-KV 3D reduce kernel via the C++ engine.");
 
     m.def(
         "gfx950_attn_tiled_spec_from_problem",
