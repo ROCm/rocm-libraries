@@ -1343,27 +1343,6 @@ void hipblaslt_init_device(ABC_dims                 abc,
                                << std::endl;
             }
             break;
-        case hipblaslt_initialization::inf_neg_inf:
-            if constexpr(std::is_floating_point_v<T> || std::is_same_v<T, hipblasLtHalf>
-                         || std::is_same_v<T, hip_bfloat16>)
-            {
-                if(abc == ABC_dims::B)
-                    fill_batch(A, M, N, lda, stride, batch_count, [](size_t idx) -> T {
-                        return T(-std::numeric_limits<float>::infinity());
-                    });
-                else
-                    fill_batch(A, M, N, lda, stride, batch_count, [](size_t idx) -> T {
-                        return T(std::numeric_limits<float>::infinity());
-                    });
-            }
-            else
-            {
-                hipblaslt_cerr
-                    << "hipblaslt_init_device: inf_neg_inf initialization only supported "
-                       "for floating-point types"
-                    << std::endl;
-            }
-            break;
         case hipblaslt_initialization::nan:
             if constexpr(std::is_floating_point_v<T> || std::is_same_v<T, hipblasLtHalf>
                          || std::is_same_v<T, hip_bfloat16>)
@@ -1402,6 +1381,14 @@ void hipblaslt_init_device(ABC_dims                 abc,
                            int                      norm_dist_one_special_type,
                            size_t                   batch_index)
 {
+    if(init == hipblaslt_initialization::inf_neg_inf && !is_nan)
+    {
+        if(type != HIP_R_16F && type != HIP_R_16BF && type != HIP_R_32F && type != HIP_R_64F)
+            throw std::invalid_argument("inf_neg_inf requires f16, bf16, f32, or f64 storage");
+        init = abc == ABC_dims::B ? hipblaslt_initialization::neg_inf
+                                  : hipblaslt_initialization::inf;
+    }
+
     switch(type)
     {
     case HIP_R_32F:
