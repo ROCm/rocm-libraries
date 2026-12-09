@@ -34,7 +34,7 @@ from .correctness import (
 from .bench_env import bench_environment
 from .corpus_io import graph_key, write_json
 from .coverage import device_field_coverage, enforce_device_coverage, propose_features
-from .feature_search import SEARCH_ADAPTERS, add_search_budget_arguments, search_seeds
+from .feature_search import SEARCH_ADAPTERS, add_search_budget_arguments
 from .evaluate import (
     BENCHMARK_COLUMN,
     SOURCE_COLUMN,
@@ -209,14 +209,14 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--feature-search",
         action="store_true",
-        help="Search the feature recipe (padding, ratio, grid and tier expressions over "
-        "the published columns) on the training rows instead of proposing one; the report "
-        "is written beside the model and summarised in generation_manifest.json. The "
-        "search is scored for one metric's label and for the --adapter tree_data or "
-        "mlp_data model, over the seeds --seed to --seed + 2, so it takes one --metric and "
-        "not --adapter linear_data. Edit feature_search/recipe.json and pass it as "
-        "--feature-signature to choose a subset. Not with --features, --feature-signature "
-        "or --dim-tile",
+        help="Search what to add to the proposed recipe (padding, ratio, grid, tier and, for "
+        "a catalog ranker, kernel tile expressions over the published columns) on the "
+        "training rows, scored by the role's own loss (top-1 regret, or the relative error "
+        "of an engine estimate). The additions are kept only if the --adapter tree_data or "
+        "mlp_data model beats the proposal on a gate fold of the training graphs the "
+        "selection never saw; otherwise the proposal is used. The report is written beside "
+        "the model and summarised in generation_manifest.json. One --metric, not "
+        "--adapter linear_data, and not with --features or --feature-signature",
     )
     add_search_budget_arguments(parser)
     parser.add_argument(
@@ -225,8 +225,7 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar="DIMENSION=KERNEL_FIELD",
         help="Author-declared dimension-to-tile pair used to propose ceil_div/remainder "
-        "features (not with --feature-search, whose grid and tier templates take the "
-        "catalog's own fields)",
+        "features (with --feature-search they are part of the proposal the search adds to)",
     )
     parser.add_argument(
         "--feature-evaluator", help="Shared hipdnn_uhd_features executable"
@@ -1127,6 +1126,9 @@ def collect_graph(
             "stddevMs": result.get("stddev_ms"),
             "iters": result.get("iterations"),
             "knob_settings": json.dumps(candidate["knob_settings"], sort_keys=True),
+            # The revision the plugin computed the problem features at (RFC 0019 §6.9):
+            # recorded for whoever trains on the row, never checked here.
+            "feature_semantics_revision": first.get("feature_semantics_revision"),
         }
         if not result["is_valid"]:
             # Not timed, so no timings: a bench that wrote zeros for them would otherwise
@@ -2063,11 +2065,6 @@ def _check_generate_arguments(
             "pass one or the other"
         )
     if args.feature_search:
-        if args.dim_tile:
-            raise ValueError(
-                "--feature-search searches for a recipe and --dim-tile asks a proposal for "
-                "the ceil_div/remainder features of a tile; pass one or the other"
-            )
         if args.adapter not in SEARCH_ADAPTERS:
             raise ValueError(
                 f"--feature-search scores its candidates for a {' or '.join(SEARCH_ADAPTERS)} "
@@ -2239,14 +2236,14 @@ def _split_for_training(
 
 
 def _mlp_options(args: argparse.Namespace) -> dict:
-    """The `fit_mlp` options the caller gave `--mlp-*`, for the search's MLP pass; the pass
-    always fits one member, and seeds each fit itself."""
+    """The `fit_mlp` options the caller gave `--mlp-*`, for the search's gate, which fits the
+    ensemble the model will be (its members included) and seeds each fit itself."""
     from .__main__ import mlp_fit_options
 
     return {
         option: value
         for option, value in mlp_fit_options(args).items()
-        if option not in ("members", "seed")
+        if option != "seed"
     }
 
 
@@ -2271,10 +2268,18 @@ def _search_recipe(
     grouping,
     tree: Path,
     stage: Path,
+    proposal: list,
+    proposal_omitted: list,
+    immediate: bool,
 ) -> dict:
-    """The recipe `--feature-search` finds on the training rows (never the evaluation slice),
-    for the label of the run's one metric: the recipe, the proposals omitted, and the summary
-    the manifest records. The report and `recipe.json` are written under `stage`."""
+    """What `--feature-search` adds to `proposal` on the training rows (never the evaluation
+    slice), for the label of the run's one metric: the recipe, the proposals omitted, and the
+    summary the manifest records. The search reads the proposal as `train` reads it (its
+    optional features guarded for the metric) and records the proposal's omissions: it reads
+    no column the proposal does not, and the recipe keeps every proposal entry, so an entry
+    the search alone leaves out (an `optional_categorical` column the proposal reads) would
+    name a column the recipe reads. The report and `recipe.json` are written under `stage`.
+    """
     from .feature_search import (
         catalog_values_from_tree,
         search_features,
@@ -2283,7 +2288,7 @@ def _search_recipe(
     )
 
     declared, target = label[0], label[1]
-    columns, identifiers, guards, omitted = search_inputs(
+    columns, identifiers, guards, _ = search_inputs(
         train_frame, published, kmd_fields, knobs, declared, args.feature_evaluator
     )
     report = search_features(
@@ -2296,15 +2301,20 @@ def _search_recipe(
         # Folds hold whole graphs, as `train` validates: a graph's rows on several devices
         # stay on one side.
         groups=train_frame[grouping.columns[0]].astype(str),
+        # A catalog ranker is judged by the regret within each problem, as `evaluate`
+        # groups one; an engine estimate by its error.
+        problems=None if immediate else problem_keys(train_frame, grouping),
+        baseline=proposal,
         catalog_values=catalog_values_from_tree(tree, args.engine),
         catalog_source=str(tree),
-        seeds=search_seeds(args.seed),
+        seed=args.seed,
         max_candidates=args.max_candidates,
-        omitted=omitted,
+        omitted=proposal_omitted,
         feature_evaluator=args.feature_evaluator,
-        adapter=SEARCH_ADAPTERS[args.adapter],
-        adapter_pass_budget=args.adapter_pass_budget,
+        adapter=args.adapter,
+        boost_rounds=args.num_boost_round,
         mlp_options=_mlp_options(args),
+        metric=declared,
     )
     paths = write_search(report, stage / "feature_search")
     return {
@@ -2359,6 +2369,47 @@ def _feature_signature(
             f"features are not published by this engine: {sorted(unknown)}"
         )
     return signature, omitted, withheld
+
+
+def _recipe(
+    args: argparse.Namespace,
+    train_frame: pd.DataFrame,
+    published: set,
+    kmd_fields: list | None,
+    knobs: list,
+    immediate: bool,
+    label: tuple,
+    grouping,
+    tree: Path,
+    stage: Path,
+) -> tuple[list, list, list, dict | None]:
+    """The recipe the run trains, the proposals omitted, the KMD fields withheld, and the
+    search (None without `--feature-search`). The search adds to the proposal, `--dim-tile`
+    pairs included, records the proposal's omissions, and keeps the proposal whenever the
+    gate does not pass."""
+    search = None
+    if args.feature_search:
+        proposal, proposal_omitted, _ = _feature_signature(
+            args, train_frame, published, kmd_fields, knobs, immediate
+        )
+        search = _search_recipe(
+            args,
+            train_frame,
+            published,
+            kmd_fields,
+            knobs,
+            label,
+            grouping,
+            tree,
+            stage,
+            proposal,
+            proposal_omitted,
+            immediate,
+        )
+    signature, omitted, withheld = _feature_signature(
+        args, train_frame, published, kmd_fields, knobs, immediate, search
+    )
+    return signature, omitted, withheld, search
 
 
 def _promote_all(
@@ -2649,23 +2700,17 @@ def run_generate(args: argparse.Namespace) -> int:
             raise ValueError(
                 "multiple observed architectures require an explicit --arch promotion target"
             )
-        search = (
-            _search_recipe(
-                args,
-                train_frame,
-                published,
-                kmd_fields,
-                knobs,
-                labels[0],
-                grouping,
-                tree,
-                stage,
-            )
-            if args.feature_search
-            else None
-        )
-        signature, omitted, withheld = _feature_signature(
-            args, train_frame, published, kmd_fields, knobs, immediate, search
+        signature, omitted, withheld, search = _recipe(
+            args,
+            train_frame,
+            published,
+            kmd_fields,
+            knobs,
+            immediate,
+            labels[0],
+            grouping,
+            tree,
+            stage,
         )
         enforce_device_coverage(signature, coverage)
         write_json(stage / "features.json", signature)
