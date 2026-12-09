@@ -15,6 +15,10 @@
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/Common.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/json/MoeGroupedMatmulAttributes.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/json/PointwiseAttributes.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/json/ReductionAttributes.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/json/SdpaAttributes.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
@@ -22,6 +26,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -587,8 +592,8 @@ TEST(TestJson, LinearAttentionRejectsUnknownGateDomain)
     for(const auto& [op, graphBuilder] : graphs)
     {
         const nlohmann::json validJson = *GetGraph(graphBuilder.GetBufferPointer());
-        for(const nlohmann::json& gateDomain : {nlohmann::json("Linear"),
-                                                nlohmann::json("LOG"),
+        for(const nlohmann::json& gateDomain : {nlohmann::json("lin"),
+                                                nlohmann::json("log "),
                                                 nlohmann::json("exp"),
                                                 nlohmann::json(1)})
         {
@@ -599,6 +604,35 @@ TEST(TestJson, LinearAttentionRejectsUnknownGateDomain)
                          std::runtime_error)
                 << op << " gate_domain " << gateDomain.dump();
         }
+    }
+}
+
+TEST(TestJson, LinearAttentionReadsGateDomainIgnoringAsciiCase)
+{
+    using namespace hipdnn_test_sdk::utilities;
+    const auto readGateDomain
+        = [](const flatbuffers::FlatBufferBuilder& graphBuilder, const char* token) {
+              nlohmann::json graphJson = *GetGraph(graphBuilder.GetBufferPointer());
+              graphJson.at("nodes").at(0).at("attributes")["gate_domain"] = token;
+              flatbuffers::FlatBufferBuilder decoded;
+              decoded.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(decoded, graphJson));
+              const auto* node = GetGraph(decoded.GetBufferPointer())->nodes()->Get(0);
+              if(const auto* gdn = node->attributes_as_GdnAttributes())
+              {
+                  return gdn->gate_domain();
+              }
+              return node->attributes_as_KdaAttributes()->gate_domain();
+          };
+
+    const auto gdnBuilder = createValidGdnGraph();
+    const auto kdaBuilder = createValidKdaGraph();
+    for(const auto& [token, expected] :
+        {std::pair<const char*, GateDomain>{"LOG", GateDomain::LOG},
+         std::pair<const char*, GateDomain>{"Linear", GateDomain::LINEAR}})
+    {
+        SCOPED_TRACE(token);
+        EXPECT_EQ(readGateDomain(gdnBuilder, token), expected) << "GDN";
+        EXPECT_EQ(readGateDomain(kdaBuilder, token), expected) << "KDA";
     }
 }
 
@@ -1048,6 +1082,66 @@ TEST(TestJson, GraphEnumsKeepWireTokensAndRejectUnmappedValues)
     expectStrictEnum(DiagonalAlignment::TOP_LEFT, "TOP_LEFT");
     expectStrictEnum(AttentionImplementation::AUTO, "AUTO");
     expectStrictEnum(MoeGroupedMatmulMode::NONE, "none");
+}
+
+TEST(TestJson, EnumReadersMatchNamesIgnoringAsciiCase)
+{
+    EXPECT_EQ(nlohmann::json("UNSET").get<DataType>(), DataType::UNSET);
+    EXPECT_EQ(nlohmann::json("Unset").get<DataType>(), DataType::UNSET);
+    EXPECT_EQ(nlohmann::json("HALF").get<DataType>(), DataType::HALF);
+    EXPECT_EQ(nlohmann::json("unset").get<ConvMode>(), ConvMode::UNSET);
+    EXPECT_EQ(nlohmann::json("top_left").get<DiagonalAlignment>(), DiagonalAlignment::TOP_LEFT);
+
+    // The writer keeps the table spelling whatever spelling was read.
+    const auto readUppercase = nlohmann::json("UNSET").get<DataType>();
+    EXPECT_EQ(nlohmann::json(readUppercase), "unset");
+
+    for(const char* nearMiss : {"unset ", "un_set", "\xC3\x9Anset"})
+    {
+        SCOPED_TRACE(nearMiss);
+        EXPECT_THROW((void)nlohmann::json(nearMiss).get<DataType>(), std::invalid_argument);
+    }
+}
+
+TEST(TestJson, EnumJsonNameTablesAreUniqueIgnoringAsciiCase)
+{
+    using hipdnn_flatbuffers_sdk::json::detail::namesUniqueIgnoringAsciiCase;
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(DataTypeJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(TensorValueJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(ResampleModeJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(PaddingModeJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(GateDomainJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(NodeAttributesJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(ConvModeJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(MoeGroupedMatmulModeJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(PointwiseModeJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(ReductionModeJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(DiagonalAlignmentJsonNames));
+    EXPECT_TRUE(namesUniqueIgnoringAsciiCase(AttentionImplementationJsonNames));
+
+    EXPECT_FALSE(namesUniqueIgnoringAsciiCase<DataType>(
+        {{DataType::HALF, "half"}, {DataType::FLOAT, "HALF"}}));
+}
+
+// Published SDPA graphs spell mma_core_mode in upper case.
+TEST(TestJson, SdpaGraphReadsUppercaseMmaCoreMode)
+{
+    const auto sourceBuilder = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph();
+    nlohmann::json graphJson = *GetGraph(sourceBuilder.GetBufferPointer());
+
+    for(const auto& [token, expected] : {std::pair<const char*, DataType>{"UNSET", DataType::UNSET},
+                                         std::pair<const char*, DataType>{"HALF", DataType::HALF}})
+    {
+        SCOPED_TRACE(token);
+        graphJson.at("nodes").at(0).at("attributes")["mma_core_mode"] = token;
+
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graphJson));
+        const auto* sdpa
+            = GetGraph(builder.GetBufferPointer())->nodes()->Get(0)->attributes_as_SdpaAttributes();
+        ASSERT_NE(sdpa, nullptr);
+        EXPECT_EQ(sdpa->mma_core_mode(), expected);
+    }
 }
 
 TEST(TestJson, NormalizationPhasesKeepWireEncodingAndRejectInvalidValues)
