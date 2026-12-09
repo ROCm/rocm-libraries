@@ -3146,11 +3146,14 @@ namespace
         {
             const auto buffers     = fusedA2ABufferTable(fusedInfo, prob);
             inputs.fusedA2ACounter = prob.Synchronizer;
-            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(prob.fused_a2a_peer_flag,
-                                                                      buffers.data(),
-                                                                      prob.fused_a2a_world,
-                                                                      fusedInfo.commChannel,
-                                                                      fusedInfo.a2aSdmaQueues);
+            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(
+                prob.fused_a2a_peer_flag,
+                buffers.data(),
+                prob.fused_a2a_world,
+                fusedInfo.commChannel,
+                fusedInfo.a2aSdmaQueues,
+                fusedInfo.mode == RocblasltFusionInfo::Mode::GemmA2A ? prob.fused_a2a_direct
+                                                                       : nullptr);
             inputs.fusedA2AMyRank  = prob.fused_a2a_rank;
             inputs.fusedA2ADrain   = rocblaslt::fusedA2ADrainFor(fusedInfo.a2aCompletionMode);
         }
@@ -8520,7 +8523,8 @@ static rocblaslt_status
     rocblaslt_status                   status = rocblaslt_status_success;
     if(rankedAlready == nullptr)
     {
-        status = rankRocRollerSelectedTiles(prob, rankedStorage);
+        status
+            = rankRocRollerSelectedTiles(prob, handle->device, handle->properties, rankedStorage);
         if(status != rocblaslt_status_success)
             return status;
     }
@@ -8537,6 +8541,15 @@ static rocblaslt_status
         log_info(__func__,
                  "no block-scaled rocRoller kernels for ",
                  handle->properties.gcnArchName);
+        return rocblaslt_status_success;
+    }
+    // Nothing ranked leaves nothing to look up, so the library is not loaded.
+    if(ranked.empty())
+    {
+        if(returnAlgoCount)
+            *returnAlgoCount = 0;
+        for(int i = 0; i < requestedAlgoCount; i++)
+            heuristicResultsArray[i].state = rocblaslt_status_invalid_value;
         return rocblaslt_status_success;
     }
     const auto needed = rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType);
@@ -9029,7 +9042,8 @@ rocblaslt_status getAllSolutions(RocblasltContractionProblem&                   
     if(useRocRoller(handle, prob))
     {
         std::vector<RocRollerSelectedTile>             rankedTiles;
-        rocblaslt_status                               status = rankRocRollerSelectedTiles(prob, rankedTiles);
+        rocblaslt_status                               status
+            = rankRocRollerSelectedTiles(prob, handle->device, handle->properties, rankedTiles);
         if(status != rocblaslt_status_success)
             return status;
         std::vector<rocblaslt_matmul_heuristic_result> ranked(rankedTiles.size());
