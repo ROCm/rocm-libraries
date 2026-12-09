@@ -23,7 +23,7 @@ from rocisa.instruction import (
     DSLoadB128,
     DSLoadB64TrB4,
     SMovB32, SMovB64,
-    VAddU32, VAndB32, VMovB32, VOrB32, VXorB32,
+    VAddU32, VAndB32, VBfeU32, VMovB32, VOrB32, VXorB32,
     VLShiftLeftB32, VLShiftRightB32,
     VMulLOU32, VMulU32U24, VPermlane16SwapB32,
 )
@@ -31,6 +31,9 @@ from rocisa.instruction import (
 from .SubtileGeometry import (
     LRTag_1x1, LRTag_1x2, LRTag_TLU1,
 )
+from .SubtileLdsSwap import emitReadOffsetsAdvance
+from ...Common.Utilities import C0C1_BLOCK_ROWS, C0C1_LOW_PLANE_BYTES
+from .SubtileFp6Planes import KSTEP_BYTES, LINE_BYTES, READ_BYTES, UNIT_BYTES
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -187,14 +190,13 @@ def _emitLRDTLInit_1x2(tag, tile, ti, writer, kernel):
 def _emitLRLDSSwap_1x2(tag, tile, ti, writer, kernel):
   """Toggle LR read offsets between double-buffer halves.
 
-  XOR each sharedVgprLROffset with its swap mask to flip to the other buffer.
+  XOR each sharedVgprLROffset with its swap mask to flip to the other buffer;
+  a single-buffered operand stays put.
   """
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(tile.sharedVgprLROffset)):
-    vOff  = tile.sharedVgprLROffset[i]
-    vSwap = tile.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+  module.add(emitReadOffsetsAdvance(writer, kernel, tile.sharedVgprLROffset,
+                                    tile.sharedVgprLROffsetSwap, ti.tc))
   return module
 
 
@@ -451,6 +453,9 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(2), src=vgpr(tmp), comment=f"row in block * {groups * groupBytes}"))
   module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment="canonical fp6 operand"))
   for tileInfo in (tileInfoA, tileInfoB):
+    if tileInfo.isLinePlanes:
+      _lraLinePlanes(module, writer, tileInfo, lane16, group)
+      continue
     off0, off1 = tileInfo.sharedVgprLROffset
     if tileInfo.isC0C1:
       module.add(VLShiftLeftB32(dst=vgpr(off0), shiftHex=hex(4), src=vgpr(laneId),
@@ -464,24 +469,85 @@ def _lraTileAssignment_fp6(writer, kernel, module):
         module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
+  for tileInfo in (tileInfoA, tileInfoB):
+    if tileInfo.c0c1Linear:
+      # The c1 plane holds half as many bytes per tile, after the c0 plane.
+      off0, off1 = tileInfo.sharedVgprLROffset
+      module.add(VLShiftRightB32(dst=vgpr(off1), shiftHex=hex(1), src=vgpr(off0),
+                                 comment=f"{tileInfo.tc}: c0 / 2"))
+      module.add(VAddU32(dst=vgpr(off1), src0=hex(C0C1_LOW_PLANE_BYTES), src1=vgpr(off1),
+                         comment=f"{tileInfo.tc}: c1 = {C0C1_LOW_PLANE_BYTES} + c0 / 2"))
   for off in tileInfoB.sharedVgprLROffset:
     module.add(VAddU32(dst=vgpr(off), src0=writer.ldsStartOffsetB, src1=vgpr(off),
                comment="B matrix offset in LDS"))
+  if writer.ldsStartOffsetA:
+    for off in tileInfoA.sharedVgprLROffset:
+      module.add(VAddU32(dst=vgpr(off), src0=writer.ldsStartOffsetA, src1=vgpr(off),
+                 comment="A matrix offset in LDS"))
   return module
 
 
-def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
+def _lraLinePlanes(module, writer, tileInfo, lane16, kGroup):
+  """Per-lane LDS addresses of a line-plane fp6 operand, one per address group
+  (SubtileFp6Planes.lrAddressGroups), before the wave and tensor offsets.
+
+  lane16 and kGroup hold the lane's MFMA row and K group.
+  """
+  tc = tileInfo.tc
+  v = writer.vgprPool.checkOut(5, tag="_lraLinePlanes_v")
+  swz, rowBytes, o, x, y = range(v, v + 5)
+  module.addComment0("%s: line-plane LR addresses" % tc)
+  # rowBytes = r * 128; swz = r / 2
+  module.add(VLShiftLeftB32(dst=vgpr(rowBytes), shiftHex=hex(LINE_BYTES.bit_length() - 1), src=vgpr(lane16),
+                            comment="%s: row in plane" % tc))
+  module.add(VLShiftRightB32(dst=vgpr(swz), shiftHex=hex(1), src=vgpr(lane16), comment="%s: unit swizzle" % tc))
+  for reg, (k, c) in zip(tileInfo.sharedVgprLROffset, tileInfo.linePlaneLRReps):
+    # o = 96k + 8c + 24q: the byte of the row's DepthU this read starts at
+    module.add(VMulLOU32(dst=vgpr(o), src0=24, src1=vgpr(kGroup), comment=""))
+    module.add(VAddU32(dst=vgpr(o), src0=KSTEP_BYTES * k + READ_BYTES * c, src1=vgpr(o),
+                       comment="%s: K step %u read %u" % (tc, k, c)))
+    # reg = plane * planeBytes + rowBytes + (unit ^ swz) * 16 + o % 16
+    module.add(VLShiftRightB32(dst=vgpr(x), shiftHex=hex(LINE_BYTES.bit_length() - 1), src=vgpr(o), comment="plane"))
+    module.add(VMulU32U24(dst=vgpr(reg), src0=tileInfo.linePlaneBytes, src1=vgpr(x), comment=""))
+    module.add(VAddU32(dst=vgpr(reg), src0=vgpr(reg), src1=vgpr(rowBytes), comment=""))
+    module.add(VBfeU32(dst=vgpr(x), src0=vgpr(o), src1=UNIT_BYTES.bit_length() - 1,
+                       src2=(LINE_BYTES // UNIT_BYTES).bit_length() - 1, comment="unit"))
+    module.add(VXorB32(dst=vgpr(x), src0=vgpr(x), src1=vgpr(swz), comment="swizzled unit"))
+    module.add(VLShiftLeftB32(dst=vgpr(x), shiftHex=hex(UNIT_BYTES.bit_length() - 1), src=vgpr(x), comment=""))
+    module.add(VAndB32(dst=vgpr(y), src0=UNIT_BYTES - 1, src1=vgpr(o), comment="byte in unit"))
+    module.add(VAddU32(dst=vgpr(x), src0=vgpr(x), src1=vgpr(y), comment=""))
+    module.add(VAddU32(dst=vgpr(reg), src0=vgpr(reg), src1=vgpr(x), comment="%s: LR address" % tc))
+  writer.vgprPool.checkIn(v)
+
+
+def _emitLinePlaneTileDsRead(tileInfo, dstVgpr, tileOffset, kStep, tag):
+  """Read one fp6 MFMA operand (6 VGPRs) of K step kStep from line planes."""
+  module = Module()
+  for c in range(3):
+    reg, imm = tileInfo.linePlaneLRMap[(kStep, c)]
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + 2 * c, 2), src=vgpr(tileInfo.sharedVgprLROffset[reg]),
+                         ds=DSModifiers(offset=tileOffset + imm), comment="%s b64 %u" % (tag, c)))
+  return module
+
+
+def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag, sId0=0, sId1=0):
   """Read one fp6 MFMA operand (6 VGPRs).
 
-  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64.
+  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64; a linear
+  image (TileInfo.c0c1Linear) steps them 1 KB and 512 B per tile.
   Canonical: the 24 B packed in its row, as three b64.
   """
   module = Module()
   slot0, slot1 = addrVgprs
   if tileInfo.isC0C1:
-    module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=offset),
+    off0 = off1 = offset
+    if tileInfo.c0c1Linear:
+      window = tileInfo.ldsSubtileOffset(0, sId1)
+      off0 = window + sId0 * C0C1_LOW_PLANE_BYTES // (C0C1_BLOCK_ROWS // 16)
+      off1 = window + sId0 * (C0C1_LOW_PLANE_BYTES // 2) // (C0C1_BLOCK_ROWS // 16)
+    module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=off0),
                           comment="%s c0" % tag))
-    module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=offset),
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=off1),
                          comment="%s c1" % tag))
     return module
   for dw in range(0, 6, 2):
@@ -931,10 +997,14 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
 
   dstVgpr = dstTile.regList.indices[0]
   numRegs = len(dstTile.regList.indices)
+  if tileInfo.isLinePlanes:
+    return _emitLinePlaneTileDsRead(tileInfo, dstVgpr, sId0 * int(tileInfo.ldsSubtileSize), sId1,
+                                    "Subtile%s[%u, %u]" % (tileInfo.tc, sId0, sId1))
   if tileInfo.isFp6:
     slots = tileInfo.sharedVgprLROffset[2 * mfmaId:2 * mfmaId + 2]
     return _emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
-                              "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, subIterK))
+                              "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, subIterK),
+                              sId0, sId1)
   numReadsForTile = numRegs // REGS_PER_DS_READ
 
   module = Module()
@@ -966,10 +1036,16 @@ def emitSubtileDsRead(writer, kernel, tileInfo, subtileId):
     dstTile = tileInfo.vgprTiles[tileIdx]
     dstVgpr = dstTile.regList.indices[0]
     numRegs = len(dstTile.regList.indices)
+    if tileInfo.isLinePlanes:
+      assert tileInfo.subtileShape[1] == 1
+      module.add(_emitLinePlaneTileDsRead(tileInfo, dstVgpr, sId0 * int(tileInfo.ldsSubtileSize), sId1,
+                                          "Subtile%s[%u, %u]" % (tileInfo.tc, sId0, sId1)))
+      continue
     if tileInfo.isFp6:
       slots = tileInfo.sharedVgprLROffset[lrOffsetIdx:lrOffsetIdx + 2]
       module.add(_emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
-                                    "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, du)))
+                                    "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, du),
+                                    sId0, sId1))
       lrOffsetIdx += 2
       continue
     # Each tile may need multiple ds_read_b128 when numRegs > 4 (e.g. FP8 8-vgpr tiles).
