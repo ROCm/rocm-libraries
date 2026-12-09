@@ -139,6 +139,19 @@ def test_timing_must_resolve_exact_enrolled_identity(
         _collect(monkeypatch, tmp_path, [_sweep(page, timed["results"][0])])
 
 
+@pytest.mark.parametrize("reported", [2, None])
+def test_catalog_rows_record_the_revision_their_page_reports(
+    monkeypatch, tmp_path, reported
+):
+    """RFC 0019 §6.9: the plugin's candidate page names the feature semantics revision its
+    problem features were computed at; each catalog row records it, or none."""
+    page = _page()
+    if reported is not None:
+        page["feature_semantics_revision"] = reported
+    row = _collect(monkeypatch, tmp_path, [_sweep(page)])[0][0]
+    assert row["feature_semantics_revision"] == reported
+
+
 def test_incomplete_enumeration_is_not_a_training_corpus(monkeypatch, tmp_path):
     page = _page()
     page["total_count"] = 2
