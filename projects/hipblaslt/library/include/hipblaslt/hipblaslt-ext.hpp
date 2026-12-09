@@ -1241,6 +1241,7 @@ namespace hipblaslt_ext
      *  algo    The algorithm.
      *
      *  \retval uint64_t The solution UID of a solution in the installed library,
+     * which \ref getAlgosFromUid resolves back to the solution,
      * or 0 when there is none. 0 is returned for a non-TensileLite algorithm,
      * for prebuilt metadata with no UID, for an index this library does not have,
      * for a JIT kernel or a kernel registered with hipblasLtLocalKernelRegister
@@ -1300,6 +1301,43 @@ namespace hipblaslt_ext
         getAlgosFromIndex(hipblasLtHandle_t                              handle,
                           std::vector<int>&                              algoIndex,
                           std::vector<hipblasLtMatmulHeuristicResult_t>& heuristicResults);
+
+    /*! \ingroup library_module
+     *  \brief Retrieve the algorithms of the given solution UIDs.
+     *
+     *  \details
+     *  Resolves each SolutionUID, as returned by \ref getUidFromAlgo, to the
+     * solution it names in the installed library. Unlike an index, a UID that
+     * is persisted in the logic YAML names the same solution in every build, so
+     * it can be stored and used across library versions. Use matmulIsAlgoSupported()
+     * to check whether the algorithm supports the problem before executing
+     * hipblasLtMatmul().
+     *
+     *  ``heuristicResults`` is cleared first. One result is appended for each UID
+     * found, in the order of ``algoUid``; a UID the library does not know has no
+     * result, so the results do not line up with ``algoUid`` position by position.
+     * A UID listed more than once gets one result each time.
+     * Zero, a JIT kernel, a kernel registered with hipblasLtLocalKernelRegister, and
+     * any UID of a library without a UID map are unknown.
+     *
+     *  @param[in]
+     *  handle                  Pointer to the allocated hipBLASLt handle for the
+     * hipBLASLt context. See \ref hipblasLtHandle_t.
+     *  @param[in]
+     *  algoUid                 The solution UIDs.
+     *  @param[out]
+     *  heuristicResults        The algorithm heuristic vector.
+     *
+     *  \retval HIPBLAS_STATUS_SUCCESS           If every UID was found.
+     *  \retval HIPBLAS_STATUS_INVALID_VALUE     If any UID is unknown. The results for
+     * the UIDs that were found are still returned.
+     *  \retval HIPBLAS_STATUS_NOT_INITIALIZED   If ``handle`` is null.
+     */
+    HIPBLASLT_EXPORT
+    hipblasStatus_t
+        getAlgosFromUid(hipblasLtHandle_t                              handle,
+                        const std::vector<uint64_t>&                   algoUid,
+                        std::vector<hipblasLtMatmulHeuristicResult_t>& heuristicResults);
 
     /*! \ingroup library_module
      *  \brief Check whether the algorithm supports the problem for the hipBLASLt API.

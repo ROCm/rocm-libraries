@@ -9280,6 +9280,36 @@ static rocblaslt_status validateGemmLibraryAndHardware(const GemmMasterLibraryPt
     return rocblaslt_status_success;
 }
 
+/**
+ * Build the heuristic result for a solution looked up by index or by UID. The
+ * algo carries the solution's build index, which is what every later call on the
+ * algo reads.
+ *
+ * Args:
+ *     solution: The solution found in the library.
+ *     maxWorkSpaceBytes: Workspace limit recorded in the algo.
+ *
+ * Returns:
+ *     A successful result whose algo names the solution.
+ *
+ * Raises:
+ *     None.
+ */
+static rocblaslt_matmul_heuristic_result
+    makeIndexAlgoResult(const TensileLite::ContractionSolution& solution, size_t maxWorkSpaceBytes)
+{
+    rocblaslt_matmul_heuristic_result result;
+    memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
+    memset(result.algo.data, 0, sizeof(result.algo.data));
+    int* const pAlgoIndex           = reinterpret_cast<int*>(result.algo.data);
+    *pAlgoIndex                     = solution.index;
+    result.algo.max_workspace_bytes = maxWorkSpaceBytes;
+    result.algo.fallback            = false;
+    result.state                    = rocblaslt_status_success;
+    result.workspaceSize            = 0;
+    return result;
+}
+
 rocblaslt_status
     getSolutionsFromIndex(rocblaslt_handle                                handle,
                           std::vector<int>&                               solutionIndex,
@@ -9320,19 +9350,50 @@ rocblaslt_status
             isOutOfBound = true;
             continue;
         }
-        rocblaslt_matmul_heuristic_result result;
-        memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
-        memset(result.algo.data, 0, sizeof(result.algo.data));
-        int* const pAlgoIndex = reinterpret_cast<int*>(result.algo.data);
-        *pAlgoIndex           = solution->index;
-        result.algo.max_workspace_bytes = maxWorkSpaceBytes;
-        result.algo.fallback            = false;
-        result.state                    = rocblaslt_status_success;
-        result.workspaceSize            = 0;
         i++;
-        heuristicResults.push_back(result);
+        heuristicResults.push_back(makeIndexAlgoResult(*solution, maxWorkSpaceBytes));
     }
     if(isOutOfBound)
+        return rocblaslt_status_invalid_value;
+    return rocblaslt_status_success;
+}
+
+rocblaslt_status
+    getSolutionsFromUid(rocblaslt_handle                                handle,
+                        const std::vector<uint64_t>&                    solutionUid,
+                        std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
+                        size_t                                          maxWorkSpaceBytes)
+{
+    GemmMasterLibraryPtr                   library;
+    std::shared_ptr<hipDeviceProp_t>       deviceProp;
+    std::shared_ptr<TensileLite::Hardware> hardware;
+
+    auto adapter = get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+
+    if(rocblaslt_status const st = validateGemmLibraryAndHardware(
+           library,
+           hardware,
+           __func__,
+           "Tensile Hardware is null; cannot resolve solution UIDs (library not "
+           "initialized for this device?)");
+       st != rocblaslt_status_success)
+        return st;
+
+    // A UID the library does not know does not stop the others: a caller that
+    // passes several still gets every solution it can have, and learns of the
+    // rest from the status. Zero is never a stored UID, so it is unknown too.
+    bool hasUnknownUid = false;
+    for(auto uid : solutionUid)
+    {
+        auto solution = library->getSolutionByUid(*hardware, uid);
+        if(!solution)
+        {
+            hasUnknownUid = true;
+            continue;
+        }
+        heuristicResults.push_back(makeIndexAlgoResult(*solution, maxWorkSpaceBytes));
+    }
+    if(hasUnknownUid)
         return rocblaslt_status_invalid_value;
     return rocblaslt_status_success;
 }

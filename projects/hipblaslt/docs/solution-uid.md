@@ -149,6 +149,17 @@ for the life of the process. Registered local kernels and JIT kernels are not
 in the map, so a lookup never returns them; a local kernel that reuses a
 shipped UID resolves to the shipped solution.
 
+The public extension API exposes this lookup. `hipblaslt_ext::getUidFromAlgo`
+returns the UID of an algo, and `hipblaslt_ext::getAlgosFromUid` returns the
+algos of a list of UIDs, so a caller can store a UID and resolve it in a later
+build. That holds for a UID stored in the logic YAML; a UID assigned at build
+time, for a file that stores none, can change on rebuild. The algo it returns still holds the build's solution index, so
+`getIndexFromAlgo`, `getAlgosFromIndex` and everything else that takes an algo
+work on it as before. A UID the library does not know (zero, a JIT or local
+kernel, or any UID when the UID map is missing) has no result and makes the call
+return `HIPBLAS_STATUS_INVALID_VALUE`; the results of the UIDs that were found
+are still returned.
+
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
 whatever UID the source solution had. Geko's `merge_solutions`, which a tune
