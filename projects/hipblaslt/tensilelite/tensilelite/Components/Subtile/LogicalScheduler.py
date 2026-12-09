@@ -212,7 +212,7 @@ class MFMATileRange:
 
 
 class HalfDisjointPlanRefused(RuntimeError):
-    """A uniformPgrEpoch schedule has no half-disjoint load plan.
+    """A half-disjoint uniformPgrEpoch schedule has no load plan.
 
     Kernel.mainLoop skips the partition candidate, and fails the kernel's
     codegen when no candidate is left.
@@ -336,14 +336,25 @@ class SchedulerConfig:
     # partitions load n+1, wrapping partitions load n+2).  Uniform epoch mode
     # makes every A/B GR in a body target n+2, while preserving the independent
     # scale cadence.  The preloop correspondingly seeds a complete n+1 A/B
-    # epoch so the first steady-state wrap has a producer.  Each K iteration
-    # splits into two halves of the partition sequence.  A tile's
-    # direct-to-LDS load goes in the half that does not read it, and one VMEM
-    # wait and barrier open each half.  Every A/B tile must be read in a
-    # single half: place_LRs raises HalfDisjointPlanRefused for any other
-    # schedule, so a built schedule has halfDisjoint set exactly when this
-    # is.  The plan also needs a dual scale period.
+    # epoch so the first steady-state wrap has a producer.  halfDisjointLds
+    # picks which of two schedules places the epoch's loads.
     uniformPgrEpoch: bool = False
+    # The schedule of a uniform epoch.  The scheduler reads it only when
+    # uniformPgrEpoch is set; the emitter also takes from it whether to emit
+    # the half-disjoint kernel's tail pad and MT-tagged comments, so that off
+    # is the pre-#15157 kernel (Common.Utilities.halfDisjointLdsForWaveTile).
+    # True, half-disjoint: each K iteration splits into two halves of the
+    # partition sequence.  A tile's direct-to-LDS load goes in the half that
+    # does not read it, and one VMEM wait and barrier open each half.  Every
+    # A/B tile must be read in a single half: place_LRs raises
+    # HalfDisjointPlanRefused for any other schedule, so a built schedule has
+    # halfDisjoint set exactly when both fields are.  The plan also needs a
+    # dual scale period.
+    # False, the uniform-epoch cohort schedule (pre-#15157): the epoch's loads issue in cohorts up to the first
+    # slot that reads the next epoch, one VMEM wait there publishes the whole
+    # epoch (_apply_uniform_epoch_wait), and the reads the first cohort
+    # overwrites are hoisted into partition zero.  No layout is refused.
+    halfDisjointLds: bool = True
     # Buffer loads one GR atom issues, per tensor.  A tensor missing here
     # issues one load per atom.
     grLoadsPerAtom: Dict[str, int] = field(default_factory=dict)
@@ -518,6 +529,18 @@ class SchedulerConfig:
         self._prefixN = self._build_prefix(self._partitionSizesN)
         assert self.partitionOrder in ("m-major", "n-major"), \
             f"partitionOrder must be m-major or n-major, got {self.partitionOrder}"
+        if self.uniformPgrEpoch and not self.halfDisjointLds:
+            # The derived cohort exists to make the epoch span the slots
+            # without saturating the last one.  State that as the contract so
+            # a future change to either side has to keep it.  Needs the
+            # partition sizes, hence its position here.
+            slots = self.numPartitions * self.numSubIterK
+            atoms = self.uniformEpochVmemAtoms
+            cohort = self.uniformEpochVmemCohortSize
+            assert cohort >= 1, "uniform epoch cohort must be >= 1"
+            assert (atoms - 1) // cohort <= slots - 1, \
+                (f"uniform epoch cohort {cohort} overflows the last of "
+                 f"{slots} slots with {atoms} atoms")
 
         # plr=-1 auto-derives from pgr (legacy: 0 when pgr==0, else 1).
         if self.plr == -1:
@@ -608,6 +631,39 @@ class SchedulerConfig:
     def numPartitions(self) -> int:
         return self.numPartitionsM * self.numPartitionsN
 
+    @property
+    def uniformEpochVmemAtoms(self) -> int:
+        """Atomic VMEM requests one uniform epoch issues.
+
+        A and B contribute one request per `gr*.mn` tiles; the two scale
+        tensors contribute one each, since a scale dword covers the whole
+        epoch.  This is the closed form of what _distribute_grs explodes the
+        epoch's GR entries into.
+        """
+        atoms = (-(-self.numMFMATilesM // self.grA.mn)
+                 + -(-self.numMFMATilesN // self.grB.mn))
+        return atoms + (2 if self.hasScale else 0)
+
+    @property
+    def uniformEpochVmemCohortSize(self) -> int:
+        """Atomic A/B VMEM requests per non-frontier cohort.
+
+        _distribute_grs sends atom i to slot `i // cohort`, so the epoch
+        spans every slot exactly when the cohort is the atom count divided
+        over the slots.  A larger cohort leaves late slots empty and piles
+        the epoch into the early ones; a smaller one overflows the last slot,
+        because the slot index saturates.
+
+        The same width selects the partition-zero overwrite cohort, so it
+        also decides how many current-epoch local reads get hoisted ahead of
+        the first future write -- and hoisted reads serialize against the
+        MFMAs they were previously interleaved with.  Deriving the width
+        rather than fixing it keeps that hoist no larger than the overwrite
+        it has to protect.
+        """
+        slots = self.numPartitions * self.numSubIterK
+        return max(1, -(-self.uniformEpochVmemAtoms // slots))
+
     def partition_coords(self, pi: int) -> Tuple[int, int]:
         """Return (M-partition, N-partition) in configured execution order."""
         assert 0 <= pi < self.numPartitions
@@ -688,6 +744,7 @@ class LRPlacement(Emittable):
     subIterK_slot: int         # which subIterK this LR is placed in
     partition: int = 0         # which partition this LR belongs to
     targetPartition: int = 0   # partition that consumes the loaded operands
+    mustPrecedeP0Overwrite: bool = False  # hoisted read protecting p0 future write
     balancedCurrentCell: bool = False  # half-disjoint balance: wrap tile read in its own first half
     # A balanced current-cell read: rank, in the body's MFMA order, of the
     # first MFMA that reads its tiles (_balance_half_disjoint_reads).
@@ -1237,9 +1294,14 @@ class LogicalScheduler:
         if cfg.dualPeriodScale:
             self._place_scale_LRs_epoch(partitions)
 
-        self._balance_half_disjoint_reads(partitions)
-        self._halfLoadHalf = self._plan_half_disjoint_loads(partitions)
-        if self._halfLoadHalf is None and cfg.uniformPgrEpoch:
+        if cfg.uniformPgrEpoch and not cfg.halfDisjointLds:
+            self._move_uniform_epoch_p0_overwrite_reads(partitions)
+            self._halfLoadHalf = None
+        else:
+            self._balance_half_disjoint_reads(partitions)
+            self._halfLoadHalf = self._plan_half_disjoint_loads(partitions)
+        if (self._halfLoadHalf is None and cfg.uniformPgrEpoch
+                and cfg.halfDisjointLds):
             failures = self._half_disjoint_gate_failures()
             raise HalfDisjointPlanRefused(
                 "half-disjoint plan refused: "
@@ -1249,6 +1311,86 @@ class LogicalScheduler:
 
         self._partitions = partitions
         return partitions
+
+    def _move_uniform_epoch_p0_overwrite_reads(self, partitions):
+        """Make the first future-write cohort legal in partition zero.
+
+        Uniform epochs are ordered canonically as A then B.  The first
+        cohort is therefore the first configured number of atomic A/B requests.
+        Pull any current-epoch local-read placement overlapping that cohort
+        into partition zero.  Those reads can then drain LDS before the
+        overwrite instead of deferring the whole cohort to partition one.
+
+        A logical LR may cover more than one atomic GR tile.  Split at the
+        selected GR boundaries and hoist only the overlapping segment.  VGPR
+        tiles have not been assigned at this pass, so the split is lossless.
+        """
+        cfg = self.config
+        if len(partitions) < 2:
+            return
+
+        first_atoms = []
+        cohortSize = cfg.uniformEpochVmemCohortSize
+        for tensor, gran, num_tiles in (
+                ('A', cfg.grA, cfg.numMFMATilesM),
+                ('B', cfg.grB, cfg.numMFMATilesN)):
+            for tile in range(0, num_tiles, gran.mn):
+                first_atoms.append((tensor, tile, tile + gran.mn))
+                if len(first_atoms) == cohortSize:
+                    break
+            if len(first_atoms) == cohortSize:
+                break
+
+        selected = {}
+        for tensor, tile_start, tile_end in first_atoms:
+            selected.setdefault(tensor, []).append((tile_start, tile_end))
+
+        p0 = partitions[0][0]
+        for partition in partitions[1:]:
+            for slot in partition:
+                for index in range(len(slot.lrs) - 1, -1, -1):
+                    lr = slot.lrs[index]
+                    if lr.mtIteration != 0 or lr.tensor not in ('A', 'B'):
+                        continue
+                    target_ranges = selected.get(lr.tensor, [])
+                    if not any(
+                            lr.tiles.tileId_start < tile_end
+                            and tile_start < lr.tiles.tileId_end
+                            for tile_start, tile_end in target_ranges):
+                        continue
+
+                    cuts = {lr.tiles.tileId_start, lr.tiles.tileId_end}
+                    for tile_start, tile_end in target_ranges:
+                        if lr.tiles.tileId_start < tile_start < lr.tiles.tileId_end:
+                            cuts.add(tile_start)
+                        if lr.tiles.tileId_start < tile_end < lr.tiles.tileId_end:
+                            cuts.add(tile_end)
+
+                    remaining = []
+                    boundaries = sorted(cuts)
+                    for tile_start, tile_end in zip(boundaries, boundaries[1:]):
+                        segment = copy.copy(lr)
+                        segment.deps = []
+                        segment.preOps = []
+                        segment.postOps = []
+                        segment.vgpr_tile_map = []
+                        segment.tiles = MFMATileRange(
+                            lr.tiles.subIterK_start,
+                            lr.tiles.subIterK_end,
+                            tile_start,
+                            tile_end)
+                        is_selected = any(
+                            tile_start < target_end
+                            and target_start < tile_end
+                            for target_start, target_end in target_ranges)
+                        if is_selected:
+                            segment.partition = 0
+                            segment.subIterK_slot = 0
+                            segment.mustPrecedeP0Overwrite = True
+                            p0.lrs.append(segment)
+                        else:
+                            remaining.append(segment)
+                    slot.lrs[index:index + 1] = remaining
 
     def _half_disjoint_gate_failures(self) -> List[str]:
         """The config terms that rule the half-disjoint plan out before any layout check."""
@@ -1451,6 +1593,7 @@ class LogicalScheduler:
                 and cfg.pgr == 2
                 and cfg.prefetchNextPartition
                 and cfg.uniformPgrEpoch
+                and cfg.halfDisjointLds
                 and cfg.numSubIterK == 1
                 and cfg.numPartitionsM > 1
                 and cfg.numPartitionsN > 1
@@ -2346,6 +2489,13 @@ class LogicalScheduler:
             if cfg.grPlacement == GRPlacementStrategy.BUNCHED:
                 # TDM: pin every GR atom to partition 0, subIterK 0.
                 rel = 0
+            elif cfg.uniformPgrEpoch and not cfg.halfDisjointLds:
+                # Bound each non-frontier cohort by the configured size.  The
+                # frontier receives the remainder immediately before its epoch
+                # wait.  Do not shrink the chunk to a small partition's MFMA
+                # count; that moves the scale request across the wait.
+                nonfrontier_chunk = cfg.uniformEpochVmemCohortSize
+                rel = min(i // nonfrontier_chunk, len(dist_slots) - 1)
             else:
                 rel = min(bisect_left(slot_boundaries, i * total_weight + 1),
                           len(dist_slots) - 1) if nAtoms else 0
@@ -2487,6 +2637,13 @@ class LogicalScheduler:
         maxUnroll = max(self.config.numUnroll.values())
         gr_slot_bounds = self._build_gr_slot_bounds()
         numK = self.config.numSubIterK
+        uniform_slots = None
+        if self.config.uniformPgrEpoch and not self.config.halfDisjointLds:
+            frontier = self._uniform_epoch_frontier_slot()
+            # Include the frontier slot itself.  Its future-epoch GR cohort is
+            # ordered before the epoch wait, and the wait's vmcnt adjustment
+            # accounts for those same-slot requests.
+            uniform_slots = list(range(0, frontier + 1))
         last_uid_slot = None
         if maxUnroll > 1 and pgr == 1:
             # Multi-DU shares one SRD: all uid=0 GRs must finish (and
@@ -2504,6 +2661,10 @@ class LogicalScheduler:
             if uid > 0 and last_uid_slot is not None:
                 self._distribute_grs(gr_list, gr_slot_bounds, unrollId=uid,
                                       allowed_slots=[last_uid_slot])
+            elif uniform_slots is not None:
+                self._distribute_grs(
+                    gr_list, gr_slot_bounds, unrollId=uid,
+                    allowed_slots=uniform_slots)
             elif self.halfDisjoint:
                 self._distribute_grs_half_disjoint(gr_list, unrollId=uid)
             else:
@@ -3281,6 +3442,89 @@ class LogicalScheduler:
 
         if self.halfDisjoint:
             self._apply_half_disjoint_sync()
+        elif self.config.uniformPgrEpoch:
+            self._apply_uniform_epoch_wait()
+
+    def _uniform_epoch_frontier_slot(self) -> int:
+        """Return the first flat slot that consumes the next A/B epoch.
+
+        Uniform PGR2 issues a complete future epoch before this frontier.  A
+        single VMEM wait there can then publish that epoch for every later
+        consumer and, on the next body, for consumers in the prefix.
+        """
+        numK = self.config.numSubIterK
+        frontiers = [
+            pi * numK + slot.subIterK
+            for pi, partition_slots in enumerate(self._partitions)
+            for slot in partition_slots
+            for lr in slot.lrs
+            if lr.tensor in ('A', 'B') and lr.mtIteration > 0
+        ]
+        if not frontiers:
+            raise ValueError(
+                "uniformPgrEpoch requires an A/B next-epoch LR frontier")
+        return min(frontiers)
+
+    def _apply_uniform_epoch_wait(self):
+        """Replace per-partition VMEM waits with one complete-epoch frontier.
+
+        All requests for the body's future A/B epoch have already been
+        constrained to the slots preceding the first next-epoch LR.  At that
+        LR, requests from the prior body are older in the VMEM FIFO than every
+        current-body future request.  Waiting with the number of those younger
+        requests therefore retires the complete producer epoch without
+        draining the prefetch epoch.
+
+        Dual-period scale requests are absent from unroll body C1, so retain a
+        per-body count instead of weakening C1 with C0's two extra requests.
+        LDS read-before-overwrite synchronization on GR placements is left
+        untouched; this only consolidates producer-completion waits.
+        """
+        cfg = self.config
+        frontier_flat = self._uniform_epoch_frontier_slot()
+        numK = cfg.numSubIterK
+        frontier_pi, frontier_si = divmod(frontier_flat, numK)
+        frontier_slot = self._partitions[frontier_pi][frontier_si]
+        consumers = [
+            lr for lr in frontier_slot.lrs
+            if lr.tensor in ('A', 'B') and lr.mtIteration > 0
+        ]
+        if not consumers:
+            raise ValueError(
+                "uniformPgrEpoch frontier has no next-epoch A/B consumer")
+
+        for partition_slots in self._partitions:
+            for slot in partition_slots:
+                for lr in slot.lrs:
+                    lr.preOps = [
+                        op for op in lr.preOps
+                        if not isinstance(op, WaitGROp)
+                    ]
+
+        num_bodies = cfg.scaleReuse if cfg.dualPeriodScale else 1
+        counts_by_unroll = []
+        for unroll_iter in range(num_bodies):
+            counts = WaitGRCounts()
+            for flat in range(frontier_flat):
+                pi, si = divmod(flat, numK)
+                for gr in self._partitions[pi][si].grs:
+                    if gr.mtIteration < cfg.pgr:
+                        continue
+                    if (gr.tensor in ('SA', 'SB')
+                            and cfg.dualPeriodScale
+                            and unroll_iter > 0):
+                        continue
+                    setattr(
+                        counts, gr.tensor,
+                        getattr(counts, gr.tensor)
+                        + self._count_gr_atoms(gr))
+            counts_by_unroll.append(counts)
+
+        consumers[0].preOps.append(WaitGROp(
+            wait_gr_counts=counts_by_unroll[0],
+            wait_gr_counts_by_unroll=tuple(counts_by_unroll),
+            has_sync=True,
+            adjustVmcnt=True))
 
     def _half_loads(self, body: int, h: int) -> WaitGRCounts:
         """GR atoms one half of unroll body ``body`` issues."""
@@ -4917,7 +5161,7 @@ class LogicalScheduler:
         the full MT0 drain.
         """
         kernel = self._kernel
-        if not (kernel and self.config.uniformPgrEpoch):
+        if not (kernel and self.halfDisjoint):
             return False
         pap = (kernel.get("UseSubtileImpl") and kernel.get("PrefetchAcrossPersistent")
                and hasStaticAssignment(kernel))
@@ -8363,7 +8607,10 @@ class LogicalScheduler:
             checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
         bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
         exitPaths = self._exitPaths(bodies, module) + self._fusedExitPaths(bodies)
-        if self.halfDisjoint:
+        if self.config.uniformPgrEpoch:
+            # Both uniform-epoch schedules, half-disjoint or cohort: a load
+            # of MT n+2 overwrites the LDS the reads of MT n took, whichever
+            # way the loads are spread over the body.
             # A pass that rebuilt the tagged instructions would leave both
             # checks with nothing to look at, so an empty check is an error.
             if not checkMainLoopLdsOverwrites(bodies, self._mainLoopOrigins):
@@ -8374,9 +8621,17 @@ class LogicalScheduler:
                     "the main-loop LDS read check found no tagged read")
             for path in exitPaths:
                 checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1)
+        if self.halfDisjoint:
             # remove_unnecessary_wait_lr_sync drops an opener's drain on the
             # strength of where the opener is placed; this holds the placement
             # to it for every tensor, scales included.
+            # Half-disjoint only.  "No read in flight at any barrier" is a
+            # rule of that schedule, not of LDS safety: the cohort schedule
+            # follows its frontier barrier with the next epoch's reads and a
+            # second barrier, which those reads cross in flight, and the loads
+            # behind it fill the other buffer (the pre-#15157 two-partition loops,
+            # e.g. MI wave tile 2x6).  The overwrite check above holds each
+            # load to the reads of its own tiles.
             if not checkBarriersFollowLocalReadDrain(bodies):
                 raise RuntimeError(
                     "the main-loop barrier check found no s_barrier")
