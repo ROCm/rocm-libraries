@@ -70,6 +70,7 @@
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_t, rocke_mmaop_t       */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom_t                     */
 #include "rocke/helper_rocke.helpers.attention.h" /* binary_search / softmax reduces     */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_tiled_band_t (the keep rule) */
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t             */
 #include "rocke/instance_attention_paged_kv_copies_internal.h" /* rocke_kv_page_copies_t */
 #include "rocke/instance_gfx942_attention_tiled_2d.h" /* spec_t + config_t (via helper hdr) */
@@ -289,6 +290,7 @@ typedef struct rocke_gfx942_attn2d_build_ctx
     rocke_value_t* rcp_ln2_v; /* b.const_f32(1.4426950408889634) (1895) */
     rocke_value_t* qk_scale_v; /* derived from scale_p            */
     rocke_value_t* sw_const_v; /* sliding_window_p, else const_i32(SLIDING_WINDOW) */
+    rocke_tiled_band_t band; /* TiledBand(b, right_bound, window) */
 
     /* ---- paged-KV byte descriptor (full transform DAG, lines 2163-2351) ---- */
     rocke_tensor_descriptor_t* q_desc; /* output/query [token,head,dim]   */

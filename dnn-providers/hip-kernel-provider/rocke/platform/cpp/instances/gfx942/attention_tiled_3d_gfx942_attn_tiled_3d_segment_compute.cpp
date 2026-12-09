@@ -232,7 +232,8 @@ void rocke_gfx942_attention_tiled_3d_emit_softmax_loop(
             rocke_value_t* row_vr = rocke_b_cmp_lt(b, ctx->lane_col, vr);
             ctx->row_ok = rocke_b_land(b, ctx->row_ok, row_vr);
         }
-        ctx->row_causal_lim = rocke_b_add(b, ctx->context_len, ctx->row_qp);
+        ctx->row_causal_lim
+            = rocke_tiled_band_causal_limit(&ctx->band, ctx->context_len, ctx->row_qp);
         ctx->row_alibi = NULL;
         if(cfg->USE_ALIBI)
         {
@@ -433,17 +434,10 @@ void rocke_gfx942_attention_tiled_3d_emit_softmax_loop(
                 rocke_value_t* ca_16 = rocke_b_const_i32(b, 16);
                 rocke_value_t* col_abs = rocke_b_add(
                     b, rocke_b_add(b, tile_off, rocke_b_mul(b, ca_n, ca_16)), tok_in_blk);
-                rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, ctx->row_causal_lim);
-                rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, ctx->max_seq_prefix_len);
-                rocke_value_t* m_ok
-                    = rocke_b_land(b, rocke_b_land(b, ctx->row_ok, causal_ok), in_prefix);
+                rocke_value_t* m_ok = rocke_tiled_band_cell_mask(
+                    &ctx->band, ctx->row_ok, col_abs, ctx->row_causal_lim, ctx->max_seq_prefix_len);
                 rocke_value_t* s_raw;
                 rocke_value_t* s_scaled;
-                if(cfg->SLIDING_WINDOW > 0)
-                {
-                    rocke_value_t* dist = rocke_b_sub(b, ctx->row_causal_lim, col_abs);
-                    m_ok = rocke_b_land(b, m_ok, rocke_b_cmp_lt(b, dist, ctx->sw_const));
-                }
                 s_raw = rocke_b_vec_extract(b, S_n[n], reg);
                 s_scaled = rocke_b_fmul(b, s_raw, ctx->qk_scale);
                 if(cfg->USE_SOFTCAP)

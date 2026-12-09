@@ -1126,6 +1126,11 @@ _CONFIGS[58] = dict(
     use_transposed_scalar_state=True,
     use_transposed_mask_once=True,
 )
+# cfg59 / cfg60: the causal mask phase split (cfg31 transposed cfv, cfg32
+# narrow 16x16) on the top-left diagonal, where the full-tile phase is clipped
+# by the prefix.
+_CONFIGS[59] = dict(_CONFIGS[31], causal_top_left=True)
+_CONFIGS[60] = dict(_CONFIGS[32], causal_top_left=True)
 
 
 def _kernel(idx: int):

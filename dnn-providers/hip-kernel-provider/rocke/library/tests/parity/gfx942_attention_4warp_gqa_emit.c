@@ -83,6 +83,19 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_waves_per_eu = false;
         s->waves_per_eu = 0;
         break;
+    case 9: /* Top-left: D256 lean. */
+        set_shape(s, 256, 16, 16, 2, "bf16", 0, 1, 32);
+        s->use_register_pv = true;
+        s->causal_top_left = true;
+        break;
+    case 10: /* Top-left: D128 pipe + head-fold, window-start keyless row. */
+        set_shape(s, 128, 16, 32, 8, "bf16", 4096, 1, 32);
+        s->causal_top_left = true;
+        break;
+    case 11: /* Top-left: D128 bs64 single-buffer body. */
+        set_shape(s, 128, 64, 32, 8, "fp16", 2048, 2, 64);
+        s->causal_top_left = true;
+        break;
     default:
         return -1;
     }

@@ -138,6 +138,45 @@ _CONFIGS = {
         tile_size=32,
         waves_per_eu=None,
     ),
+    # Top-left mask (context_len 0): the lean body, the fold pipe whose keyless
+    # row is the window-start form, and the bs64 body.
+    9: dict(
+        _ROUTE,
+        head_size=256,
+        block_size=16,
+        num_query_heads=16,
+        num_kv_heads=2,
+        dtype="bf16",
+        sliding_window=0,
+        num_seqs=1,
+        tile_size=32,
+        use_register_pv=True,
+        causal_top_left=True,
+    ),
+    10: dict(
+        _ROUTE,
+        head_size=128,
+        block_size=16,
+        num_query_heads=32,
+        num_kv_heads=8,
+        dtype="bf16",
+        sliding_window=4096,
+        num_seqs=1,
+        tile_size=32,
+        causal_top_left=True,
+    ),
+    11: dict(
+        _ROUTE,
+        head_size=128,
+        block_size=64,
+        num_query_heads=32,
+        num_kv_heads=8,
+        dtype="fp16",
+        sliding_window=2048,
+        num_seqs=2,
+        tile_size=64,
+        causal_top_left=True,
+    ),
 }
 
 

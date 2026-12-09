@@ -24,6 +24,7 @@
 #include "rocke/error_boundary.hpp"
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_binary_search_seq_idx */
 #include "rocke/helper_rocke.helpers.atoms.h"
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/helper_rocke.helpers.mfma_gemm_inner.h" /* rocke_decode_mfma_lanes */
 #include "rocke/helper_rocke.helpers.transforms.h"
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
@@ -184,6 +185,9 @@ typedef struct fwg_ctx
     rocke_value_t* hq; /* num_query_heads kernarg */
     rocke_value_t* hkv; /* num_kv_heads kernarg */
     rocke_value_t* window; /* sliding_window kernarg */
+    /* The keep rule of the shared attention band (causal: right_bound 0). */
+    rocke_tiled_band_t band;
+    bool top_left;
     /* Last valid key (both bodies); general body: its page too. */
     rocke_value_t* k_last;
     rocke_value_t* k_last_page;
@@ -588,9 +592,11 @@ static void fwg_epilogue(fwg_ctx_t* c,
                 oi = rocke_b_add(b, row, c->qhead);
             }
             /* A row whose diagonal is left of key 0 (qlen > klen) sees no key:
-             * every score was masked, so m/l/acc hold no softmax. Its O is 0. */
-            rocke_value_t* diag = rocke_b_add(b, context_off, q_inseq);
-            rocke_value_t* no_key = rocke_b_cmp_lt(b, diag, ci(c, 0));
+             * every score was masked, so m/l/acc hold no softmax. Its O is 0.
+             * Top-left with a window instead empties a row whose window starts
+             * past the last key. */
+            rocke_value_t* no_key = rocke_tiled_band_keyless_row(
+                &c->band, context_off, q_inseq, s->klen, c->top_left);
             rocke_value_t* e = rocke_b_vec_extract(b, accs_f[nt], i);
             rocke_value_t* o = rocke_b_select(b, no_key, c->zf, rocke_b_fmul(b, e, recip));
             rocke_value_t* val = rocke_b_cast_f32_to(b, o, c->dtype);
@@ -663,13 +669,12 @@ static rocke_kernel_def_t* fwg_build_lean(rocke_ir_builder_t* b,
         iters[2 + nt].name = fwg_name(b, "a", nt);
         iters[2 + nt].init = rocke_b_zero_vec_f32(b, c->CPL);
     }
-    rocke_value_t* context_off = rocke_b_sub(b, s.klen, s.qlen);
-    rocke_value_t* cq = rocke_b_add(b, context_off, s.qbase);
-    cq = rocke_b_add(b, cq, ci(c, 128 + c->BN - 1));
-    rocke_value_t* causal_t = rocke_b_div(b, cq, ci(c, c->BN));
-    rocke_value_t* kl = rocke_b_add(b, s.klen, ci(c, c->BN - 1));
-    rocke_value_t* klen_t = rocke_b_div(b, kl, ci(c, c->BN));
-    rocke_value_t* kvend = rocke_b_select(b, rocke_b_cmp_lt(b, causal_t, klen_t), causal_t, klen_t);
+    c->top_left = spec->causal_top_left;
+    rocke_value_t* context_off = rocke_attn_diagonal_offset(b, c->top_left, s.klen, s.qlen);
+    if(rocke_tiled_band_init(&c->band, b, spec->right_bound, NULL) != ROCKE_OK)
+        return NULL;
+    rocke_value_t* kvend
+        = rocke_tiled_band_diagonal_tile_end(&c->band, context_off, s.qbase, 128, s.klen, c->BN);
     rocke_value_t* lo = ci(c, 0);
     rocke_value_t* step = ci(c, 1);
     rocke_for_t loop
@@ -731,10 +736,8 @@ static rocke_kernel_def_t* fwg_build_lean(rocke_ir_builder_t* b,
                 rocke_value_t* key_g = rocke_b_add(b, k0, rr);
                 rocke_value_t* q0 = rocke_b_add(b, c->wq, col);
                 q0 = rocke_b_add(b, s.qbase, q0);
-                rocke_value_t* q_g = rocke_b_add(b, context_off, q0);
-                rocke_value_t* m_causal = rocke_b_cmp_gt(b, key_g, q_g);
-                rocke_value_t* m_varlen = rocke_b_cmp_ge(b, key_g, s.klen);
-                rocke_value_t* mask = rocke_b_lor(b, m_causal, m_varlen);
+                rocke_value_t* q_g = rocke_tiled_band_causal_limit(&c->band, context_off, q0);
+                rocke_value_t* mask = rocke_tiled_band_cell_dropped(&c->band, key_g, q_g, s.klen);
                 rocke_value_t* raw = rocke_b_vec_extract(b, S_T[kt], i);
                 Sm[kt][i] = rocke_b_select(b, mask, c->ninf, raw);
             }
@@ -795,7 +798,6 @@ typedef struct fwg_gen
     bool pipe;
     bool fold;
     bool swzh;
-    int window;
     int GQAG;
     int v_fill_epw;
     int v_fill_nloads;
@@ -818,14 +820,6 @@ static rocke_value_t* fwg_swz(fwg_ctx_t* c, rocke_value_t* row, rocke_value_t* c
     rocke_value_t* xm = rocke_b_mul(b, x, ci(c, 8));
     rocke_value_t* cm = rocke_b_mod(b, col, ci(c, 8));
     return rocke_b_add(b, xm, cm);
-}
-
-static rocke_value_t*
-    fwg_clamp(fwg_ctx_t* c, rocke_value_t* x, rocke_value_t* lo, rocke_value_t* hi)
-{
-    rocke_ir_builder_t* b = c->b;
-    x = rocke_b_select(b, rocke_b_cmp_lt(b, x, lo), lo, x);
-    return rocke_b_select(b, rocke_b_cmp_lt(b, hi, x), hi, x);
 }
 
 /* lin = tid * v_fill_epw + idx * 8; key = lin / HD; hd = lin % HD */
@@ -993,16 +987,8 @@ static void fwg_body(
             if(g->fold)
                 q0 = rocke_b_div(b, q0, ci(c, FWG_FOLD_HEADS));
             q0 = rocke_b_add(b, s->qbase, q0);
-            rocke_value_t* q_g = rocke_b_add(b, g->context_off, q0);
-            rocke_value_t* mc = rocke_b_cmp_gt(b, key_g, q_g);
-            rocke_value_t* mv = rocke_b_cmp_ge(b, key_g, s->klen);
-            rocke_value_t* mask_cond = rocke_b_lor(b, mc, mv);
-            if(g->window > 0)
-            {
-                rocke_value_t* dist = rocke_b_sub(b, q_g, key_g);
-                rocke_value_t* mw = rocke_b_cmp_ge(b, dist, c->window);
-                mask_cond = rocke_b_lor(b, mask_cond, mw);
-            }
+            rocke_value_t* q_g = rocke_tiled_band_causal_limit(&c->band, g->context_off, q0);
+            rocke_value_t* mask_cond = rocke_tiled_band_cell_dropped(&c->band, key_g, q_g, s->klen);
             Sm[kt][i] = rocke_b_select(b, mask_cond, c->ninf, raw);
         }
     }
@@ -1243,57 +1229,24 @@ static rocke_kernel_def_t* fwg_build_general(rocke_ir_builder_t* b,
         iters[2 + nt].name = fwg_name(b, "a", nt);
         iters[2 + nt].init = rocke_b_zero_vec_f32(b, c->CPL);
     }
-    g->context_off = rocke_b_sub(b, s.klen, s.qlen);
-    g->window = spec->sliding_window;
+    c->top_left = spec->causal_top_left;
+    g->context_off = rocke_attn_diagonal_offset(b, c->top_left, s.klen, s.qlen);
+    rocke_value_t* window = spec->sliding_window > 0 ? c->window : NULL;
+    if(rocke_tiled_band_init(&c->band, b, spec->right_bound, window) != ROCKE_OK)
+        return NULL;
     const int BN = c->BN;
-    rocke_value_t* cq = rocke_b_add(b, g->context_off, s.qbase);
-    cq = rocke_b_add(b, cq, ci(c, TOKBLK + BN - 1));
-    rocke_value_t* causal_t = rocke_b_div(b, cq, ci(c, BN));
-    rocke_value_t* kl = rocke_b_add(b, s.klen, ci(c, BN - 1));
-    rocke_value_t* klen_t = rocke_b_div(b, kl, ci(c, BN));
-    g->kvend = rocke_b_select(b, rocke_b_cmp_lt(b, causal_t, klen_t), causal_t, klen_t);
-    rocke_value_t* kvstart;
-    if(g->window > 0)
-    {
-        rocke_value_t* ks = rocke_b_add(b, g->context_off, s.qbase);
-        ks = rocke_b_sub(b, ks, c->window);
-        rocke_value_t* pos = rocke_b_cmp_gt(b, ks, ci(c, 0));
-        ks = rocke_b_select(b, pos, ks, ci(c, 0));
-        kvstart = rocke_b_div(b, ks, ci(c, BN));
-    }
-    else
-    {
-        kvstart = ci(c, 0);
-    }
-    /* Loop split: fully interior tiles skip the per-element causal / window /
-     * varlen mask. */
-    rocke_value_t* q_blk_lo = rocke_b_add(b, g->context_off, s.qbase);
-    rocke_value_t* q_blk_hi = rocke_b_add(b, g->context_off, s.qbase);
-    q_blk_hi = rocke_b_add(b, q_blk_hi, ci(c, TOKBLK - 1));
-    rocke_value_t* cn = rocke_b_sub(b, q_blk_lo, ci(c, BN - 1));
-    rocke_value_t* cn_neg = rocke_b_cmp_lt(b, cn, ci(c, 0));
-    rocke_value_t* zero = ci(c, 0);
-    rocke_value_t* cnd = rocke_b_div(b, cn, ci(c, BN));
-    rocke_value_t* cn1 = rocke_b_add(b, cnd, ci(c, 1));
-    rocke_value_t* int_end_c = rocke_b_select(b, cn_neg, zero, cn1);
-    rocke_value_t* int_end_r = rocke_b_div(b, s.klen, ci(c, BN));
-    rocke_value_t* int_end
-        = rocke_b_select(b, rocke_b_cmp_lt(b, int_end_c, int_end_r), int_end_c, int_end_r);
-    rocke_value_t* int_start;
-    if(g->window > 0)
-    {
-        rocke_value_t* sn = rocke_b_add(b, q_blk_hi, ci(c, 1));
-        sn = rocke_b_sub(b, sn, c->window);
-        rocke_value_t* sc = rocke_b_add(b, sn, ci(c, BN - 1));
-        rocke_value_t* cs = rocke_b_div(b, sc, ci(c, BN));
-        int_start = rocke_b_select(b, rocke_b_cmp_lt(b, sn, ci(c, 0)), kvstart, cs);
-    }
-    else
-    {
-        int_start = kvstart;
-    }
-    rocke_value_t* a_bnd = fwg_clamp(c, int_start, kvstart, g->kvend);
-    rocke_value_t* b_bnd = fwg_clamp(c, int_end, a_bnd, g->kvend);
+    g->kvend
+        = rocke_tiled_band_diagonal_tile_end(&c->band, g->context_off, s.qbase, TOKBLK, s.klen, BN);
+    /* Windowed KV-loop start: skip tiles fully before the window. */
+    rocke_value_t* kvstart
+        = rocke_tiled_band_window_tile_start(&c->band, g->context_off, s.qbase, BN);
+    /* Loop split: [a_bnd, b_bnd) holds the tiles every row of the block keeps
+     * whole, which skip the per-element mask. */
+    rocke_value_t *a_bnd, *b_bnd;
+    if(rocke_tiled_band_interior_tile_range(
+           &c->band, g->context_off, s.qbase, TOKBLK, s.klen, BN, kvstart, g->kvend, &a_bnd, &b_bnd)
+       != ROCKE_OK)
+        return NULL;
 
     /* Swizzle-hoist: the bank-swizzle columns depend only on the lane, so the
      * pipe computes them once instead of per K/V store and read. */
