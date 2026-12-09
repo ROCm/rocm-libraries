@@ -12694,9 +12694,9 @@ class KernelWriterAssembly(KernelWriter):
     return module
 
   def _wmmaFillerOf(self, kernel,
-                    wmma: Union[MFMAInstruction, MXMFMAInstruction]
-                    ) -> Union[MFMAInstruction, MXMFMAInstruction]:
-    """Filler WMMA for wmma of a ring kernel (see wmmaTailEntryFillerNeeded).
+                    wmma: Union[MFMAInstruction, SMFMAInstruction, MXMFMAInstruction]
+                    ) -> Union[MFMAInstruction, SMFMAInstruction, MXMFMAInstruction]:
+    """Filler WMMA for wmma of a single-tile kernel (see wmmaSecondAccNeeded).
 
     It repeats the operation of wmma on the same sources but accumulates into the
     second accumulator, whose value nothing reads there, so that the WMMAs on
@@ -12705,20 +12705,23 @@ class KernelWriterAssembly(KernelWriter):
     filler = deepcopy(wmma)
     numVgprs = self.wmmaAccNumVgprs(kernel)
     filler.acc = vgpr(self.states.startVgprWmmaSecondAcc, numVgprs)
-    filler.acc2 = vgpr(self.states.startVgprWmmaSecondAcc, numVgprs)
+    if not isinstance(filler, SMFMAInstruction):
+      filler.acc2 = vgpr(self.states.startVgprWmmaSecondAcc, numVgprs)
     filler.comment = "filler: keep consecutive WMMAs on different accumulators"
     return filler
 
   def _singleAccWmmas(self, kernel,
-                      wmma: Union[MFMAInstruction, MXMFMAInstruction],
+                      wmma: Union[MFMAInstruction, SMFMAInstruction, MXMFMAInstruction],
                       stepIdx: int) -> Module:
     """wmma of a single-tile kernel, ordered against the WMMAs around it.
 
     In the unrolled loops of a ring kernel (see wmmaAccRingPossible), WMMA
     stepIdx of the body moves the running sum from ValuC to the second
-    accumulator (even stepIdx) or back (odd stepIdx). The tail loop accumulates
-    in place; its first WMMA also provides the filler in front of the tail loop
-    where one is needed (see wmmaTailEntryFillerNeeded).
+    accumulator (even stepIdx) or back (odd stepIdx). In the unrolled loops of
+    the other kernels (see wmmaFillerInBodyNeeded), a filler WMMA into the
+    second accumulator goes before every WMMA of the body but the first. The
+    tail loop accumulates in place; its first WMMA also provides the filler in
+    front of the tail loop where one is needed (see wmmaTailEntryFillerNeeded).
     """
     module = Module("single-accumulator WMMA")
     if self.states.inTailLoop:
@@ -12732,6 +12735,8 @@ class KernelWriterAssembly(KernelWriter):
       else:
         wmma.acc2 = second
       wmma.comment += ", accumulator ring step %u" % (stepIdx % 2)
+    elif stepIdx > 0:
+      module.add(self._wmmaFillerOf(kernel, wmma))
     module.add(wmma)
     return module
 
@@ -13653,15 +13658,15 @@ class KernelWriterAssembly(KernelWriter):
                 miWaveTile = kernel["MIWaveTileB"] if kernel["ProblemType"]["Sparse"] == 2 else kernel["MIWaveTileA"]
                 idx = idx1 if kernel["ProblemType"]["Sparse"] == 2 else idx0
                 accInStart = miWaveTile * kernel["LoopIters"] * unrollLoopIdx + idx * kernel["LoopIters"] + unrollIdx
-                imod.add(SMFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                wmmaInst = SMFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                                         acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                         a=src0, b=src1, metadata=vgpr("ValuMetadata+%u"%(accInStart)), neg=neg_flag, \
-                                        comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                                        comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx))
               else:
-                imod.add(SMFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                wmmaInst = SMFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                            acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                            a=src0, b=src1, metadata=mStr, neg=neg_flag, \
-                           comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                           comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx))
             else:
               acc2_args = {"acc2": self.accVgprReadWriteIndex(kernel, accStart, (accEnd-accStart+1))}
 

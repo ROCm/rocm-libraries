@@ -11957,9 +11957,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     With a single tile per wave (MIWaveTile [1,1]) every WMMA of the kernel
     accumulates into the same 16x16 accumulator. On WMMA v3, the WMMAs of an
     unrolled loop body with an even number of them pass the running sum between
-    ValuC and the second accumulator (see wmmaAccRingPossible). Kernels with
-    one WMMA per unrolled loop body wait on local reads between consecutive
-    WMMAs and keep accumulating in place. The results do not change.
+    ValuC and the second accumulator (see wmmaAccRingPossible), and sparse
+    kernels with more than one WMMA per unrolled loop body put a filler WMMA
+    into it between them (see wmmaFillerInBodyNeeded). Kernels with one WMMA
+    per unrolled loop body wait on local reads between consecutive WMMAs and
+    keep accumulating in place. The results do not change.
 
     F32X emulation orders its WMMAs over several tiles instead.
     """
@@ -11971,7 +11973,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return True
     if tuple(kernel["MIWaveTile"]) != (1, 1) or kernel["UseF32XEmulation"]:
       return False
-    return self.wmmaAccRingPossible(kernel)
+    return self.wmmaAccRingPossible(kernel) or self.wmmaFillerInBodyNeeded(kernel)
 
   def wmmaAccRingPossible(self, kernel) -> bool:
     """True if the unrolled loops of a single-tile kernel can use an accumulator ring.
@@ -11994,6 +11996,26 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 and not kernel["ProblemType"]["DataType"].isComplex()
                 and (kernel["LoopIters"] * kernel["InnerUnroll"]) % 2 == 0
                 and not kernel["UseCustomMainLoopSchedule"])
+
+  def wmmaFillerInBodyNeeded(self, kernel) -> bool:
+    """True if a sparse single-tile kernel puts filler WMMAs into its unrolled loops.
+
+    SWMMAC accumulates into its destination, so its WMMAs cannot pass the sum
+    on. When the unrolled loop body holds more than one of them, a filler WMMA
+    into the second accumulator, on the same sources, goes between every two
+    consecutive WMMAs of the body (see _singleAccWmmas); nothing reads its
+    result. A body of two WMMAs with a local read prefetch of one iteration
+    and a single copy of the loop (LoopIters 2, InnerUnroll 1,
+    PrefetchLocalRead 1, no ExpandPointerSwap) reads the operands of the second
+    WMMA after the first one and waits for them before the second, so it goes
+    without.
+    """
+    if not (kernel["ProblemType"]["Sparse"]
+            and kernel["LoopIters"] * kernel["InnerUnroll"] >= 2):
+      return False
+    return not (kernel["LoopIters"] == 2 and kernel["InnerUnroll"] == 1
+                and kernel["PrefetchLocalRead"] == 1
+                and not kernel["ExpandPointerSwap"])
 
   def wmmaTailEntryFillerNeeded(self, kernel) -> bool:
     """True if a filler WMMA goes in front of the tail loop of a ring kernel.
