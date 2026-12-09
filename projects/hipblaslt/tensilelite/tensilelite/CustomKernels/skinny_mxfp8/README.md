@@ -181,7 +181,9 @@ tune other shapes, pass `--problem-sizes` with a YAML list of `Exact` sizes inst
 shard, give it the shard's file name and `ProblemType`, which turns on bias, `hipblaslt_all` activation, `UseScaleAB`
 and `UseScaleAlphaVec` (each solution's `Features` turn bias, activation and the scale-alpha vector off again). Then
 copy each solution's `Assert*` keys and launch geometry (`WorkGroup`, `MIWaveTile`, threads, macrotile) from the
-kernel's `custom.config`; `test_skinny_mxfp8_logic.py` checks both.
+kernel's `custom.config`; `test_skinny_mxfp8_logic.py` checks both. Keep the shard's `SolutionUID` for each kernel:
+tuning gives every solution a new one, and a UID stays stable only while the logic file keeps it (see
+`projects/hipblaslt/docs/solution-uid.md`).
 
 ### Building
 

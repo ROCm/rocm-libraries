@@ -6,15 +6,13 @@ TestParameters:
 
 GlobalParameters:
   MinimumRequiredVersion: 5.0.0
-  SleepPercent: 50
+  SyncsPerBenchmark: 0
   NumElementsToValidate: -1
   DataInitTypeBeta: 0
   DataInitTypeAlpha: 1
   DataInitTypeA: 3
   DataInitTypeB: 3
   DataInitTypeBias: 3
-  CSVExportWinner: true
-  CSVMergeSameProblemID: true
   Device: 0
   PrintSolutionRejectionReason: True
   ValidateMetadata: True
@@ -119,9 +117,3 @@ BenchmarkProblems:
           - Exact: [4096, 5, 1, 2048, 4096, 4096, 2048, 2052]
           - Exact: [2048, 5, 1, 6560, 2048, 2048, 6563, 6564]
         - BiasTypeArgs: [B]
-
-LibraryLogic:
-    ScheduleName: "gfx1201"
-    DeviceNames: ["Device 73f0"]
-    ArchitectureName: "gfx1201"
-    LibraryType: "GridBased"

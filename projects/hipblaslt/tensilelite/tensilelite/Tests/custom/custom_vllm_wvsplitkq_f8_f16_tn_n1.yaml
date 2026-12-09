@@ -6,7 +6,7 @@ TestParameters:
 
 GlobalParameters:
   MinimumRequiredVersion: 5.0.0
-  SleepPercent: 50
+  SyncsPerBenchmark: 0
   NumElementsToValidate: -1
   DataInitTypeBeta: 0
   DataInitTypeAlpha: 1
@@ -15,8 +15,6 @@ GlobalParameters:
   DataInitTypeScaleA: 2
   DataInitTypeScaleB: 3
   DataInitTypeBias: 3
-  CSVExportWinner: true
-  CSVMergeSameProblemID: true
   Device: 0
   PrintSolutionRejectionReason: True
   ValidateMetadata: True
@@ -102,9 +100,3 @@ BenchmarkProblems:
           # Token rows off a 16-byte boundary: staged without LDS DMA.
           - Exact: [4096, 1, 1, 2048, 4096, 4096, 2048, 2056]
           - Exact: [2048, 1, 1, 163856, 2048, 2048, 163856, 163864]
-
-LibraryLogic:
-    ScheduleName: "gfx950"
-    DeviceNames: ["Device 0049", "Device 0050"]
-    ArchitectureName: "gfx950"
-    LibraryType: "GridBased"
