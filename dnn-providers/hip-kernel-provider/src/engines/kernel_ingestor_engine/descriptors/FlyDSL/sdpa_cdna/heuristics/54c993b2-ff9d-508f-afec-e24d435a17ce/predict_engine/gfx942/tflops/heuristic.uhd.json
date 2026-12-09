@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "id": "55bb4a27-1d49-4050-9680-c194863fe285",
-  "name": "hipkernel:flydsl_sdpa_cdna (gfx942, 359 contribution(s))",
+  "id": "23ed57a9-eaa6-4b12-b0af-db740c1733fd",
+  "name": "hipkernel:flydsl_sdpa_cdna (gfx942, 100 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
     "$flydsl_sdpa_cdna.bias.vectorized",
@@ -680,8 +680,26 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/119381509fa05359429ce115cdd39f1c19c89fea2832e56f851bc22b503a89f2",
-    "feature_semantics_revision": 1
+    "selector_revision": "generic-untuned-v1/d0c8a1f67501185f7c9de4d8debee199b106f230d74242645d25b442dd8e4a46",
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "feature_semantics_revision",
+        "from": 1,
+        "to": 2,
+        "proof": "forced",
+        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
+        "unproven": [
+          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
+        ],
+        "reads": [
+          "graph.arithmetic_intensity",
+          "graph.flops",
+          "graph.logical_bytes",
+          "graph.nodes[0].flops"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {
@@ -691,6 +709,6 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "7b6026d2bcc8682b0052f903ba195aa1aff7204db447b430d66aacc4d8f781d2"
+    "hash": "9a1c0a2c78b865c9a0587f0cbd85cfe7cd76b2a02637d584e5a94817e826fbc1"
   }
 }

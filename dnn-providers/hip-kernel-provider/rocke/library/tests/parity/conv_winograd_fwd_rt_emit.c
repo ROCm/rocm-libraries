@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_winograd_fwd_rt.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -105,6 +106,7 @@ static int stage_of(const char* name, rocke_winograd_rt_stage_t* out)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

@@ -81,7 +81,7 @@ cd hipBLASLt; cd build/release
 --log_function_name        Function name precedes other items.
 --function_filter <value>  Simple strstr filter on function name only without wildcards
 --api_method <value>       Use extension API. c: C style API. mix: declaration with C hipblasLtMatmul Layout/Desc but set, initialize, and run the problem with C++ extension API. cpp: Using C++ extension API only. Options: c, mix, cpp.  (Default value is: c)
---print_kernel_info        Print solution, kernel name and solution index.
+--print_kernel_info        Print solution, kernel name, solution index and SolutionUID.
 --rotating <value>         Use rotating memory blocks for each iteration, size in MB.                           (Default value is: 0)
 --use_gpu_timer            Use hipEventElapsedTime to profile elapsed time.                                    (Default value is: false)
 --splitk <value>           [Tuning parameter] Set split K for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
@@ -91,6 +91,7 @@ cd hipBLASLt; cd build/release
 --hybrid_assignment_policy <value>  Select the assignment policy for a Hybrid kernel: Default, DynamicWorkQueue, or Auto (case-sensitive). (Default value is: unset)
 --streamk_tile_scheduling <value>  Legacy alias for hybrid_assignment_policy: off|0, on|1, or auto|2 (case-insensitive). (Default value is: unset)
 --uniform_summation_order <value>  Set the handle-level request for every API method: off|0 or on|1. An explicit YAML case value overrides this option. When both are unset, the library default for the device applies.
+--uniform_check <value>            none, row or column. row makes every row of op(A), C, E and the bias, scaleA and scaleAlpha vectors along M equal row 0, and checks after timing that every row of D is bitwise equal to row 0, adding the row_uniform (pass, FAIL or skip), row_uniform_bad_cols and row_uniform_first_row columns. column does the same along N (every column of op(B), C and E equal column 0 and the scaleB vector constant; every column of D equal column 0) and adds col_uniform, col_uniform_bad_rows and col_uniform_first_col; a row-major PyTorch X@W reaches hipBLASLt as W^T X^T, so equal rows of X are equal columns of op(B) and its output rows are columns of D. Check row and column in separate runs. A FAIL is also reported on stderr and does not stop the run. With uniform summation order on, a FAIL counts as a failed check for `--verify_strict`. Inputs that sum exactly in any order (rand_int, integer_exact, integer types, ...) get a warning, since a pass shows little. Also a YAML key. (Default value is: none)
 --help |-h                 produces this help message
 --version <value>          Prints the version number
 ```
@@ -103,7 +104,11 @@ cd hipBLASLt; cd build/release
 | `DynamicWorkQueue` | `on` or `1` | Force dynamic work-queue assignment. |
 | `Auto` | `auto` or `2` | Always use the Origami heuristic to select static or dynamic assignment. |
 
-Omitting both options leaves `HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT` unset.
+SM-count and assignment-policy options apply to `--api_method c`, `mix`, and `cpp`,
+with heuristic, explicit-index, or all-algorithm selection. The `mix` and `cpp` methods
+also forward both options for grouped GEMMs. The separate `grouped_gemm_c` method currently
+forwards only the SM-count request.
+Omitting both policy options leaves the scheduling mode unset.
 Matching old and new options are accepted; conflicting values are rejected.
 These options do not select the kernel family or change the public C API names.
 For debugging, `TENSILE_PERSISTENT_HYBRID_FORCE_MODE` overrides the policy: `-1` respects it,
