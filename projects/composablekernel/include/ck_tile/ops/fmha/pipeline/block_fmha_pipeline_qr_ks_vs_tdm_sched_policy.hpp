@@ -586,20 +586,24 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseCountdownLoop()
     {
-        // Derive the key origin from the prefetched V window only when no sink phase or bias
-        // origin is needed. D192 N128 retains the index loop to limit register pressure.
-        return !Problem::kHasSink && Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+        // Derive the key origin from the prefetched V window only when no sink prefix or bias
+        // origin is needed; a dense sink has no sink prefix (num_sink_loop == 0).
+        // D192 N128 retains the index loop to limit register pressure.
+        return (!Problem::kHasSink || !Problem::FmhaMask::IsMasking) &&
+               Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
                !(Geometry::kHeadDimQK == 192 && Geometry::kN == 128);
     }
 
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool DeferTensorReady()
     {
-        // Defer the V tensor wait only for the supported geometry and problem cases.
+        // Defer the V tensor wait only for the supported geometry and problem cases; only a sink
+        // prefix (sink with a mask) reorders the KV tiles.
         return (Geometry::kHeadDimQK == 128 ||
                 (std::is_same_v<Geometry, FmhaTdmSchedBf16D192N64Geometry> &&
                  !Problem::FmhaMask::IsMasking)) &&
-               !Problem::kHasSink && Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+               !(Problem::kHasSink && Problem::FmhaMask::IsMasking) &&
+               Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
                Problem::BlockFmhaShape::Gemm0BlockWarps::at(number<1>{}) == 1;
     }
 

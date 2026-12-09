@@ -6,6 +6,7 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
+#include "ck_tile/ops/fmha/block/block_fmha_packed_gqa_sink.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
 #include "ck_tile/ops/fmha/block/cast_tile_mx.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_policy.hpp"
@@ -457,12 +458,14 @@ struct BlockFmhaPipelineQRKSVSTdm
     // biases the whole row. Merging it here instead -- one extra max-frame step on the final
     // (m,l,O), algebraically the same as appending a score whose value vector is zero -- keeps
     // the frame set by the real scores.
-    template <typename RowTile, typename OutputTile>
+    template <typename RowTile, typename OutputTile, typename SinkValue>
     CK_TILE_DEVICE static void
-    MergeSink(RowTile& m, RowTile& l, OutputTile& o_acc, float sink_v, float scale_s)
+    MergeSink(RowTile& m, RowTile& l, OutputTile& o_acc, SinkValue sink_v, float scale_s)
     {
         if constexpr(kDeferSink)
         {
+            static_assert(!is_fmha_row_sink_v<SinkValue>,
+                          "a deferred sink is merged with a scalar sink logit");
             if(__builtin_isinf_sign(sink_v) >= 0)
             {
                 // Same split the pre-seed used: the bias paths carry scale_s inside m, the
@@ -539,6 +542,7 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
+              typename SinkValue,
               typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto run_single_v_double_k_lds_buffer(
         const QDramBlockWindowTmp& q_dram_block_window_tmp,       // M0*K0 tile
@@ -550,7 +554,7 @@ struct BlockFmhaPipelineQRKSVSTdm
         PositionEncoding position_encoding,
         float scale_s,
         void* smem_arena,
-        float sink_v,
+        SinkValue sink_v,
         const float* k_descale_ptr,
         const float* v_descale_ptr,
         index_t block_scale_size_kv,
@@ -623,7 +627,29 @@ struct BlockFmhaPipelineQRKSVSTdm
         clear_tile(o_acc);
         // kDeferSink folds to false at compile time for every non-deferred instance; the
         // else branch below must stay reachable in both cases, so this is one runtime if.
-        if(!kDeferSink && __builtin_isinf_sign(sink_v) >= 0)
+        if constexpr(is_fmha_row_sink_v<SinkValue>)
+        {
+            // Host-packed GQA: each row seeds m/l with the sink of its own Q head.
+            static_assert(!kDeferSink, "a deferred sink is merged with a scalar sink logit");
+            const index_t q_row0 = q_dram_block_window_tmp.get_window_origin().at(I0);
+            sweep_tile_span(MLBlockTileType::get_distributed_spans()[I0], [&](auto idx0) {
+                constexpr auto i_idx = make_tuple(idx0);
+                const float sink     = FmhaRowSink(sink_v, m, q_row0, idx0);
+#if CK_TILE_FMHA_FWD_FAST_EXP2
+                if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
+                             BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                             kHasLogitsSoftCap)
+                    m(i_idx) = sink * scale_s * C_LOG2E;
+                else
+                    m(i_idx) = sink * C_LOG2E;
+#else
+                m(i_idx) = sink;
+#endif
+                l(i_idx) = __builtin_isinf_sign(sink) >= 0 ? SMPLComputeDataType{1.0f}
+                                                           : SMPLComputeDataType{0.0f};
+            });
+        }
+        else if(!kDeferSink && __builtin_isinf_sign(sink_v) >= 0)
         {
 #if CK_TILE_FMHA_FWD_FAST_EXP2
             if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
@@ -677,7 +703,18 @@ struct BlockFmhaPipelineQRKSVSTdm
                     auto lse_acc =
                         make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
 
-                    if(__builtin_isinf_sign(sink_v) >= 0)
+                    if constexpr(is_fmha_row_sink_v<SinkValue>)
+                    {
+                        const index_t q_row0 = q_dram_block_window_tmp.get_window_origin().at(I0);
+                        sweep_tile_span(lse_acc.get_distributed_spans()[I0], [&](auto idx0) {
+                            const float sink = FmhaRowSink(sink_v, lse_acc, q_row0, idx0);
+                            lse_acc(make_tuple(idx0)) =
+                                __builtin_isinf_sign(sink) >= 0
+                                    ? SMPLComputeDataType{sink * scale_s}
+                                    : -numeric<SMPLComputeDataType>::infinity();
+                        });
+                    }
+                    else if(__builtin_isinf_sign(sink_v) >= 0)
                     {
                         set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
                     }
@@ -1378,6 +1415,7 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
+              typename SinkValue,
               typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto run_double_kv_lds_buffer(
         const QDramBlockWindowTmp& __restrict__ q_dram_block_window_tmp,       // M0*K0 tile
@@ -1389,7 +1427,7 @@ struct BlockFmhaPipelineQRKSVSTdm
         PositionEncoding position_encoding,
         float scale_s,
         void* __restrict__ smem_arena,
-        float sink_v,
+        SinkValue sink_v,
         const float* k_descale_ptr,
         const float* v_descale_ptr,
         index_t block_scale_size_kv,
@@ -1462,7 +1500,29 @@ struct BlockFmhaPipelineQRKSVSTdm
         clear_tile(o_acc);
         // kDeferSink folds to false at compile time for every non-deferred instance; the
         // else branch below must stay reachable in both cases, so this is one runtime if.
-        if(!kDeferSink && __builtin_isinf_sign(sink_v) >= 0)
+        if constexpr(is_fmha_row_sink_v<SinkValue>)
+        {
+            // Host-packed GQA: each row seeds m/l with the sink of its own Q head.
+            static_assert(!kDeferSink, "a deferred sink is merged with a scalar sink logit");
+            const index_t q_row0 = q_dram_block_window_tmp.get_window_origin().at(I0);
+            sweep_tile_span(MLBlockTileType::get_distributed_spans()[I0], [&](auto idx0) {
+                constexpr auto i_idx = make_tuple(idx0);
+                const float sink     = FmhaRowSink(sink_v, m, q_row0, idx0);
+#if CK_TILE_FMHA_FWD_FAST_EXP2
+                if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
+                             BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                             kHasLogitsSoftCap)
+                    m(i_idx) = sink * scale_s * C_LOG2E;
+                else
+                    m(i_idx) = sink * C_LOG2E;
+#else
+                m(i_idx) = sink;
+#endif
+                l(i_idx) = __builtin_isinf_sign(sink) >= 0 ? SMPLComputeDataType{1.0f}
+                                                           : SMPLComputeDataType{0.0f};
+            });
+        }
+        else if(!kDeferSink && __builtin_isinf_sign(sink_v) >= 0)
         {
 #if CK_TILE_FMHA_FWD_FAST_EXP2
             if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
@@ -1513,7 +1573,18 @@ struct BlockFmhaPipelineQRKSVSTdm
                     auto lse_acc =
                         make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
 
-                    if(__builtin_isinf_sign(sink_v) >= 0)
+                    if constexpr(is_fmha_row_sink_v<SinkValue>)
+                    {
+                        const index_t q_row0 = q_dram_block_window_tmp.get_window_origin().at(I0);
+                        sweep_tile_span(lse_acc.get_distributed_spans()[I0], [&](auto idx0) {
+                            const float sink = FmhaRowSink(sink_v, lse_acc, q_row0, idx0);
+                            lse_acc(make_tuple(idx0)) =
+                                __builtin_isinf_sign(sink) >= 0
+                                    ? SMPLComputeDataType{sink * scale_s}
+                                    : -numeric<SMPLComputeDataType>::infinity();
+                        });
+                    }
+                    else if(__builtin_isinf_sign(sink_v) >= 0)
                     {
                         set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
                     }
@@ -2383,6 +2454,7 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
+              typename SinkValue,
               typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
@@ -2393,7 +2465,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                                         PositionEncoding position_encoding,
                                         float scale_s,
                                         void* smem_ptr,
-                                        float sink_v,
+                                        SinkValue sink_v,
                                         const Features& features = {}) const
     {
         static_assert(!kQuantized, "qr_tdm pipeline: this granularity needs the descale arguments");
@@ -2437,6 +2509,7 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
+              typename SinkValue,
               typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
@@ -2447,7 +2520,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                                         PositionEncoding position_encoding,
                                         float scale_s,
                                         void* smem_ptr,
-                                        float sink_v,
+                                        SinkValue sink_v,
                                         const float* k_descale_ptr,
                                         const float* v_descale_ptr,
                                         index_t block_scale_size_kv,
@@ -2496,6 +2569,7 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
+              typename SinkValue,
               typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
@@ -2505,7 +2579,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                                         FmhaMask mask,
                                         PositionEncoding position_encoding,
                                         float scale_s,
-                                        float sink_v,
+                                        SinkValue sink_v,
                                         void* smem_arena,
                                         const Features& features = {}) const
     {
@@ -2550,6 +2624,7 @@ struct BlockFmhaPipelineQRKSVSTdm
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
+              typename SinkValue,
               typename Features = tuple<identity, identity>>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
@@ -2559,7 +2634,7 @@ struct BlockFmhaPipelineQRKSVSTdm
                                         FmhaMask mask,
                                         PositionEncoding position_encoding,
                                         float scale_s,
-                                        float sink_v,
+                                        SinkValue sink_v,
                                         void* smem_arena,
                                         const float* k_descale_ptr,
                                         const float* v_descale_ptr,

@@ -816,15 +816,22 @@ fwd_result fmha_fwd_run(mode_enum mode,
     const int nhead_ratio = nhead / nhead_k;
     int pack_gqa_nhead    = nhead;
     int pack_gqa_seqlen_q = shape_seqlen_q;
+    // The gfx125 dense fp16/bf16 qr_tdm* kernels read the sink of each packed row's own Q head
+    // (fmha_fwd_args::sink_pack_seqlen_q); every other path reads one sink per head.
+    const bool pack_sink_supported = (std::is_same_v<DataTypeConfig, FmhaFwdFp16> ||
+                                      std::is_same_v<DataTypeConfig, FmhaFwdBf16>) &&
+                                     ck_tile::is_gfx125_supported() && num_splits == 1 &&
+                                     !use_kvcache;
     if(pack_gqa && nhead_ratio > 1 && mask.type == mask_enum::no_mask &&
        bias.type == bias_enum::no_bias && i_perm && o_perm && mode == mode_enum::batch &&
        q_eff_lens_per_batch.empty() && kv_eff_lens_per_batch.empty() &&
        qscale.type != quant_scale_enum::mx)
     {
         // sink is one logit per logical Q head, but packing folds those heads into seqlen and
-        // the kernel indexes sink_ptr by its own head index, which is the K head. Alibi and the
-        // perhead descale are per-Q-head for the same reason and are excluded as well.
-        if(init_sink_value != 0)
+        // the kernel indexes sink_ptr by its own head index, which is the K head, unless it takes
+        // the per-row sinks (pack_sink_supported). Alibi and the perhead descale are per-Q-head
+        // for the same reason and are excluded as well.
+        if(init_sink_value != 0 && !pack_sink_supported)
         {
             std::cerr << "pack_gqa is not supported with a sink. ignoring the 'pack_gqa' option"
                       << std::endl;
@@ -1500,8 +1507,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
         args.nhead_k  = nhead_k;
         if constexpr(std::is_same_v<fmha_fwd_args, std::decay_t<decltype(args)>>)
         {
-            args.num_head_q_total     = pack_gqa_nhead_;
-            args.head_start           = 0;
+            args.num_head_q_total = pack_gqa_nhead_;
+            args.head_start       = 0;
+            args.sink_pack_seqlen_q =
+                (pack_gqa_nhead_ != nhead && init_sink_value != 0) ? shape_seqlen_q : 0;
             args.selected_kernel_name = selected_kernel_name;
             args.max_logits_ptr = store_max_logits ? max_logits_buf.GetDeviceBuffer() : nullptr;
         }

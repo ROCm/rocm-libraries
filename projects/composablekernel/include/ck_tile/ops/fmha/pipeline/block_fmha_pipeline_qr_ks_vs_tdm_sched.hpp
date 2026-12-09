@@ -6,6 +6,7 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
+#include "ck_tile/ops/fmha/block/block_fmha_packed_gqa_sink.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_sched_policy.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
@@ -212,7 +213,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
               typename VDramBlockWindowTmp,
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
-              typename PositionEncoding>
+              typename PositionEncoding,
+              typename SinkValue>
     CK_TILE_HOST_DEVICE auto
     run(const QDramBlockWindowTmp& __restrict__ q_dram_block_window_tmp,       // M0*K0 tile
         const KDramBlockWindowTmp& __restrict__ k_dram_block_window_tmp,       // N0*K0 tile
@@ -226,8 +228,10 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         void* __restrict__ smem_ptrk1,
         void* __restrict__ smem_ptrv0,
         void* __restrict__ smem_ptrv1,
-        float sink_v) const
+        SinkValue sink_v) const
     {
+        static_assert(!is_fmha_row_sink_v<SinkValue> || BiasEnum == BlockAttentionBiasEnum::NO_BIAS,
+                      "a per-row sink logit is merged without bias only");
         static_assert(
             std::is_same_v<QDataType, remove_cvref_t<typename QDramBlockWindowTmp::DataType>> &&
                 std::is_same_v<KDataType, remove_cvref_t<typename KDramBlockWindowTmp::DataType>> &&
@@ -345,7 +349,17 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     auto lse_acc =
                         make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
 
-                    if(__builtin_isinf_sign(sink_v) >= 0)
+                    if constexpr(is_fmha_row_sink_v<SinkValue>)
+                    {
+                        sweep_tile_span(lse_acc.get_distributed_spans()[I0], [&](auto idx0) {
+                            const float sink = FmhaRowSink(sink_v, lse_acc, q_origin.at(I0), idx0);
+                            lse_acc(make_tuple(idx0)) =
+                                __builtin_isinf_sign(sink) >= 0
+                                    ? SMPLComputeDataType{sink * scale_s}
+                                    : -numeric<SMPLComputeDataType>::infinity();
+                        });
+                    }
+                    else if(__builtin_isinf_sign(sink_v) >= 0)
                     {
                         set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
                     }
@@ -1039,41 +1053,46 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         auto output = Policy::OutputFragments::template Reconstruct<OaccBlockTileType>(o_acc);
         constexpr auto o_spans = decltype(output)::get_distributed_spans();
 
+        auto real_token_lse = [&](auto& lse_acc) {
+            constexpr auto lse_acc_spans =
+                remove_cvref_t<decltype(lse_acc)>::get_distributed_spans();
+            sweep_tile_span(lse_acc_spans[I0], [&, m_ = m, l_ = l](auto idx0) {
+                constexpr auto i_idx = make_tuple(idx0);
+                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                             BiasEnum == BlockAttentionBiasEnum::ALIBI)
+                {
+                    lse_acc(i_idx) = m_[i_idx] / C_LOG2E + log(l_[i_idx]);
+                }
+                else
+                {
+                    lse_acc(i_idx) = m_[i_idx] * scale_s / C_LOG2E + log(l_[i_idx]);
+                }
+            });
+        };
+
+        auto real_token_scale = [&](auto i_idx) {
+            if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                         FmhaMask::IsMasking)
+            {
+                return l[i_idx] == 0.f ? 0.f : 1 / l[i_idx];
+            }
+            else
+                return 1 / l[i_idx];
+        };
+
         auto finalize_real_tokens = [&]() {
             if constexpr(kStoreLSE)
             {
                 // store lse acc
                 auto lse_acc =
                     make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
-
-                constexpr auto lse_acc_spans = decltype(lse_acc)::get_distributed_spans();
-                sweep_tile_span(lse_acc_spans[I0], [&, m_ = m, l_ = l](auto idx0) {
-                    constexpr auto i_idx = make_tuple(idx0);
-                    if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                 BiasEnum == BlockAttentionBiasEnum::ALIBI)
-                    {
-                        lse_acc(i_idx) = m_[i_idx] / C_LOG2E + log(l_[i_idx]);
-                    }
-                    else
-                    {
-                        lse_acc(i_idx) = m_[i_idx] * scale_s / C_LOG2E + log(l_[i_idx]);
-                    }
-                });
-
+                real_token_lse(lse_acc);
                 store_tile(lse_acc_dram_window_tmp, lse_acc);
             }
 
             sweep_tile_span(o_spans[I0], [&](auto idx0) {
                 constexpr auto i_idx = make_tuple(idx0);
-                const auto tmp       = [&]() {
-                    if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                 FmhaMask::IsMasking)
-                    {
-                        return l[i_idx] == 0.f ? 0.f : 1 / l[i_idx];
-                    }
-                    else
-                        return 1 / l[i_idx];
-                }();
+                const auto tmp       = real_token_scale(i_idx);
                 sweep_tile_span(o_spans[I1], [&](auto idx1) {
                     constexpr auto i_j_idx = make_tuple(idx0, idx1);
                     output(i_j_idx) *= tmp;
@@ -1083,14 +1102,37 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
         if constexpr(kEnableVirtualSink && BiasEnum == BlockAttentionBiasEnum::NO_BIAS)
         {
-            if(__builtin_isinf_sign(sink_v) != -1)
+            // Each arm only fills the per-row output scale and LSE; one multiply after the join
+            // normalizes every row, as finalize_real_tokens does, so a null sink matches the
+            // nsink code. The sink is wave-uniform: no sink pointer, or a -inf scalar sink.
+            auto lse_acc   = make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
+            auto row_scale = make_static_distributed_tensor<float>(m.get_tile_distribution());
+            const bool null_sink = [&]() {
+                if constexpr(is_fmha_row_sink_v<SinkValue>)
+                    return sink_v.sink_ptr == nullptr;
+                else
+                    return __builtin_isinf_sign(sink_v) == -1;
+            }();
+            if(null_sink)
             {
-                auto lse_acc =
-                    make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
-                const float sink_natural = sink_v * scale_s;
-                const float sink_log2    = sink_natural * C_LOG2E;
+                if constexpr(kStoreLSE)
+                    real_token_lse(lse_acc);
                 sweep_tile_span(o_spans[I0], [&](auto idx0) {
                     constexpr auto i_idx = make_tuple(idx0);
+                    row_scale(i_idx)     = real_token_scale(i_idx);
+                });
+            }
+            else
+            {
+                sweep_tile_span(o_spans[I0], [&](auto idx0) {
+                    constexpr auto i_idx = make_tuple(idx0);
+                    float sink_natural;
+                    if constexpr(is_fmha_row_sink_v<SinkValue>)
+                        sink_natural =
+                            FmhaRowSink(sink_v, lse_acc, q_origin.at(I0), idx0) * scale_s;
+                    else
+                        sink_natural = sink_v * scale_s;
+                    const float sink_log2 = sink_natural * C_LOG2E;
                     float output_scale;
                     float merged_lse;
                     if(__builtin_isnan(sink_natural))
@@ -1115,20 +1157,28 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     }
                     if constexpr(kStoreLSE)
                         lse_acc(i_idx) = merged_lse;
-                    sweep_tile_span(o_spans[I1], [&](auto idx1) {
-                        constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                        // Explicit zeros also cover empty rows and an infinite sink.
-                        output(i_j_idx) =
-                            output_scale == 0.f ? 0.f : output(i_j_idx) * output_scale;
-                    });
+                    row_scale(i_idx) = output_scale;
+                    // Zero rows (empty or infinite sink) are cleared before the shared multiply,
+                    // so no select separates it from the narrowing and inf / NaN inputs give 0.
+                    if(output_scale == 0.f)
+                    {
+                        sweep_tile_span(o_spans[I1], [&](auto idx1) {
+                            constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                            output(i_j_idx)        = 0.f;
+                        });
+                    }
                 });
-                if constexpr(kStoreLSE)
-                    store_tile(lse_acc_dram_window_tmp, lse_acc);
             }
-            else
-            {
-                finalize_real_tokens();
-            }
+            if constexpr(kStoreLSE)
+                store_tile(lse_acc_dram_window_tmp, lse_acc);
+            sweep_tile_span(o_spans[I0], [&](auto idx0) {
+                constexpr auto i_idx = make_tuple(idx0);
+                const auto tmp       = row_scale(i_idx);
+                sweep_tile_span(o_spans[I1], [&](auto idx1) {
+                    constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                    output(i_j_idx) *= tmp;
+                });
+            });
         }
         else
         {
@@ -1153,7 +1203,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
               typename VDramBlockWindowTmp,
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
-              typename PositionEncoding>
+              typename PositionEncoding,
+              typename SinkValue>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                         const VDramBlockWindowTmp& v_dram_block_window_tmp,
@@ -1162,7 +1213,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                         FmhaMask mask,
                                         PositionEncoding position_encoding,
                                         float scale_s,
-                                        float sink_v,
+                                        SinkValue sink_v,
                                         void* smem_ptrk0,
                                         void* smem_ptrk1,
                                         void* smem_ptrv0,

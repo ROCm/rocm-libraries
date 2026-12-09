@@ -33,8 +33,12 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     KernelComponentFactoryGfx125,
     KernelContext,
     ProblemContext,
+    SINK_ALIAS_DTYPES,
+    SINK_ALIAS_MASKS,
+    SINK_ALIAS_PIPELINES,
     api_trait_fmt_args,
     get_fwd_blobs,
+    shares_sink_twin,
     write_fwd_api,
 )
 
@@ -57,6 +61,38 @@ def _fp8_sched_dispatch_order(api):
         r"[^;]*?QRKSVS_TDM_SCHED_FP8,[^;]*?(, true)?>;"
     )
     return [(int(m[1]), m[2] is not None) for m in re.finditer(pattern, api)]
+
+
+_DENSE_MASKS = ("no", "s_no")
+
+
+def _with_alias_slots(kernels):
+    """The blobs in dispatch order, each dense scheduled sink twin preceded by the nsink slot that calls it.
+    That slot has no blob (shares_sink_twin), so it is rebuilt from the twin."""
+    out = []
+    for k in kernels:
+        nsink = replace(k.F_pipeline, F_sink="f")
+        if (
+            k.F_pipeline.tag == "qr_tdm_sched"
+            and k.F_pipeline.F_sink == "t"
+            and shares_sink_twin(k.F_arch, k.F_dtype, nsink)
+        ):
+            out.append(replace(k, F_pipeline=nsink))
+        out.append(k)
+    return out
+
+
+def _split_sched_sink(test, kernels):
+    """Scheduled blobs as (nsink slots, dense sink twins). A dense nsink slot calls the sink twin of the same
+    trait and has no blob: the nsink blobs are the masked keys only, the sink blobs the dense keys only, and the
+    nsink slots are the masked blobs plus one rebuilt slot per twin (_with_alias_slots)."""
+    blobs = [k for k in kernels if k.F_pipeline.F_sink == "f"]
+    sink = [k for k in kernels if k.F_pipeline.F_sink == "t"]
+    test.assertEqual([k.name for k in blobs if k.F_pipeline.F_mask in _DENSE_MASKS], [])
+    test.assertTrue(all(k.F_pipeline.F_mask in _DENSE_MASKS for k in sink))
+    slots = [k for k in _with_alias_slots(kernels) if k.F_pipeline.F_sink == "f"]
+    test.assertEqual(len(slots), len(blobs) + len(sink))
+    return slots, sink
 
 
 _SUPPORTED_FEATURE_FILTER = (
@@ -82,7 +118,10 @@ _D192_GROUP_NMASK_FILENAME = _D192_BATCH_NMASK_FILENAME.replace("_batch_", "_gro
 _D192_BATCH_N128_FILENAME = _D192_BATCH_NMASK_FILENAME.replace(
     "b128x64x32", "b128x128x32"
 ).replace("_o2_", "_o1_")
-_D192_SELECTOR = (
+# The dense keys (sink twins and the nsink slots that call them) take any sink_ptr; the masked
+# nsink slots keep a.sink_ptr == nullptr.
+_D192_SELECTOR = "a.hdim_q == 192 && a.hdim_v == 128 && a.max_seqlen_q >= 128"
+_D192_MASKED_NSINK_SELECTOR = (
     "a.hdim_q == 192 && a.hdim_v == 128 && a.sink_ptr == nullptr && "
     "a.max_seqlen_q >= 128"
 )
@@ -171,6 +210,7 @@ struct fmha_fwd_args {
     int window_size_left = -1, window_size_right = -1;
     int batch = 2, nhead_q = 8, nhead_k = 2;
     const void* sink_ptr = nullptr;
+    int sink_size = 0;
     const void* seqlen_k_ptr = nullptr;
     const void* cu_seqlen_k_ptr = nullptr;
     const void* o_ptr = nullptr;
@@ -315,10 +355,24 @@ class _CompiledDispatcher:
                 return kernel.F_pipeline.tag
             return getattr(kernel.F_pipeline, "F_" + name)
 
+        def has(kernel, name, expected):
+            if value(kernel, name) == expected:
+                return True
+            # A shared nsink slot runs the sink twin: the twin answers for both.
+            return (
+                name == "sink"
+                and expected == "f"
+                and shares_sink_twin(
+                    kernel.F_arch,
+                    kernel.F_dtype,
+                    replace(kernel.F_pipeline, F_sink="f"),
+                )
+            )
+
         matches = {
             index
             for kernel, index in self.kernel_ids
-            if all(value(kernel, key) == expected for key, expected in fields.items())
+            if all(has(kernel, key, expected) for key, expected in fields.items())
         }
         if len(matches) != 1:
             raise AssertionError(
@@ -394,7 +448,9 @@ def _check_sched_m64_twins(test, kernels):
     They are emitted in group mode only, one for each group-mode M128xN128 scheduled trait with
     the same pipeline traits (check_qr_tdm_sched_codegen_compatibility).
     """
-    sched = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
+    sched = [
+        k for k in _with_alias_slots(kernels) if k.F_pipeline.tag == "qr_tdm_sched"
+    ]
     m64 = [k for k in sched if k.F_tile.F_bm0 == 64]
     for kernel in m64:
         test.assertEqual(kernel.F_mode, "group", kernel.filename)
@@ -626,6 +682,7 @@ message(\"options:${{options}}\")
                 ]
 
                 self.assertTrue(candidates)
+                nsink, _ = _split_sched_sink(self, candidates)
                 for kernel in candidates:
                     self.assertEqual(kernel.F_arch.name, "gfx125")
                     self.assertEqual(kernel.F_dtype, "bf16")
@@ -647,7 +704,6 @@ message(\"options:${{options}}\")
                     self.assertEqual(kernel.F_pipeline.F_dropout, "f")
                     self.assertEqual(kernel.F_pipeline.F_qscale, "no")
                     self.assertEqual(kernel.F_pipeline.F_skip, "f")
-                    self.assertEqual(kernel.F_pipeline.F_sink, "f")
                     self.assertRegex(kernel.filename, _D192_ESM2_FILENAME)
 
                 for kernel in kernels:
@@ -663,7 +719,7 @@ message(\"options:${{options}}\")
                     )
                 )
                 self.assertEqual(
-                    sum(kernel.F_tile.F_bn0 == 128 for kernel in candidates),
+                    sum(kernel.F_tile.F_bn0 == 128 for kernel in nsink),
                     2 if receipt == 600 else 1,
                 )
 
@@ -712,16 +768,18 @@ message(\"options:${{options}}\")
                 )
                 self.assertNotIn("is_gfx125_tdm_v128_enabled", api)
 
+                # The _nmask candidates are the dense keys: sink twins, which the nsink slots call.
                 candidate = next(
                     kernel
                     for kernel in kernels
                     if kernel.F_pipeline.tag == _D192_PIPELINE
                 )
+                self.assertEqual(candidate.F_pipeline.F_sink, "t")
                 self.assertEqual((candidate.F_hdim, candidate.F_tile.F_bn1), (192, 128))
                 source = candidate.render()
                 self.assertIn("BlockFmhaPipelineQRKSVSTdmSched", source)
                 self.assertIn(
-                    "FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false", source
+                    "FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, true", source
                 )
                 self.assertIn("QRKSVS_TDM_SCHED", source)
                 self.assertIn(_D192_PIPELINE, candidate.name)
@@ -749,11 +807,34 @@ message(\"options:${{options}}\")
                     api = (output_path / "fmha_fwd_api.cpp").read_text()
 
                 self.assertTrue(kernels)
-                self.assertFalse(
-                    any(kernel.F_pipeline.tag == _D192_PIPELINE for kernel in kernels)
-                )
-                self.assertNotIn("QRKSVS_TDM_SCHED", api)
-                self.assertNotIn(_D192_SELECTOR, api)
+                family = [k for k in kernels if k.F_pipeline.tag == _D192_PIPELINE]
+                if feature == "sink":
+                    # The scheduled family has a dense sink instance, so a sink-only filter keeps it
+                    # (its selector has no sink_ptr guard); no masked nsink slot (a.sink_ptr ==
+                    # nullptr) is emitted and the qr_tdm sink fallback stays emitted ungated.
+                    self.assertTrue(family)
+                    self.assertTrue(
+                        all(
+                            k.F_pipeline.F_sink == "t"
+                            and k.F_pipeline.F_mask in _DENSE_MASKS
+                            for k in family
+                        )
+                    )
+                    self.assertIn("QRKSVS_TDM_SCHED", api)
+                    self.assertIn(_D192_SELECTOR, api)
+                    self.assertTrue(
+                        any(
+                            k.F_hdim == 192
+                            and k.F_pipeline.tag == "qr_tdm"
+                            and k.F_pipeline.F_sink == "t"
+                            for k in kernels
+                        )
+                    )
+                else:
+                    self.assertFalse(family)
+                    self.assertNotIn("QRKSVS_TDM_SCHED", api)
+                    self.assertNotIn(_D192_SELECTOR, api)
+                self.assertNotIn(_D192_MASKED_NSINK_SELECTOR, api)
 
         _, qscale_kernels = get_fwd_blobs(
             targets=["gfx1250"],
@@ -841,9 +922,10 @@ message(\"options:${{options}}\")
             for kernel in kernels
             if kernel.F_pipeline.tag == _D192_PIPELINE and kernel.F_tile.F_bn0 == 128
         ]
+        n128_nsink, n128_sink = _split_sched_sink(self, n128)
         actual = Counter(
             (kernel.F_mode, kernel.F_pipeline.F_mask, kernel.F_pipeline.F_lse)
-            for kernel in n128
+            for kernel in n128_nsink
         )
         expected = Counter(
             {
@@ -854,6 +936,13 @@ message(\"options:${{options}}\")
             }
         )
         self.assertEqual(actual, expected)
+        self.assertEqual(
+            Counter(
+                (kernel.F_mode, kernel.F_pipeline.F_mask, kernel.F_pipeline.F_lse)
+                for kernel in n128_sink
+            ),
+            Counter({key: 1 for key in expected if key[1] in _DENSE_MASKS}),
+        )
         for kernel in n128:
             required_pad = "t" if kernel.F_mode == "group" else "f"
             self.assertEqual(kernel.F_pipeline.F_spad, required_pad)
@@ -883,7 +972,9 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         return _CompiledDispatcher(self, pool, kernels, filter_fn, mutate), kernels
 
     @staticmethod
-    def candidate_id(dispatch, mode, mask="s_no", lse="f", bn0=64, dtype="bf16"):
+    def candidate_id(
+        dispatch, mode, mask="s_no", lse="f", bn0=64, dtype="bf16", sink="f"
+    ):
         return dispatch.expected_id(
             mode=mode,
             dtype=dtype,
@@ -892,7 +983,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             mask=mask,
             lse=lse,
             bn0=bn0,
-            sink="f",
+            sink=sink,
         )
 
     @staticmethod
@@ -1345,8 +1436,21 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                     self.assertEqual(
                         dispatch.run(group=group, mask=mask, lse=lse), [candidate]
                     )
-            sink = self.fallback_id(dispatch, mode, sink="t")
-            self.assertEqual(dispatch.run(group=group, sink=1), [sink])
+            # A dense sink call takes the scheduled sink instance; short queries and masked
+            # sink calls (the scheduled family has no masked sink) stay on the qr_tdm sink.
+            self.assertEqual(
+                dispatch.run(group=group, sink=1),
+                [self.candidate_id(dispatch, mode, sink="t")],
+            )
+            self.assertEqual(
+                dispatch.run(group=group, sink=1, seqlen_q=64),
+                [self.fallback_id(dispatch, mode, sink="t", bm0=64)],
+            )
+            for mask in (1, 2, 3):
+                self.assertEqual(
+                    dispatch.run(group=group, sink=1, mask=mask),
+                    [self.fallback_id(dispatch, mode, mask="s_mask", sink="t")],
+                )
         for changes in (
             dict(row=0),
             dict(logits=1),
@@ -1613,7 +1717,8 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                 else:
                     expected = self.n64_ids(dispatch, dtype=dtype, **fields)
                 self.assertIn(result[0], expected)
-        self.assertNotEqual(
+        # A dense nsink call with a finite sink_ptr still runs the sched sink twin, which reads it.
+        self.assertEqual(
             dispatch.run(dtype=dtype, has_sink_ptr=1, **self.case()),
             [self.sched_id(dispatch, dtype=dtype, bn0=128)],
         )
@@ -1735,8 +1840,14 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
                 )
             custom.append(kernel)
         rebuilt = FmhaFwdApiPool()
-        for kernel in custom:
+        # A dense nsink slot has no blob: it is registered ahead of its sink twin, calling it.
+        for kernel in _with_alias_slots(custom):
             trait = kernel.api_trait()
+            trait.sink_alias = (
+                kernel.F_pipeline.tag == "qr_tdm_sched"
+                and kernel.F_pipeline.F_sink == "f"
+                and kernel.F_pipeline.F_mask in _DENSE_MASKS
+            )
             if kernel.F_tile.F_bn0 == 128:
                 for needle in (
                     "a.seqlen_k % 128 == 0",
@@ -1896,9 +2007,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
             else {64, 128, 192}.intersection(dimensions)
         )
         self.assertEqual({k.F_hdim for k in kernels}, selected_dims)
+        nsink, _ = _split_sched_sink(self, kernels)
         m64 = _check_sched_m64_twins(self, kernels)
         self.assertEqual(
-            len(kernels) - len(m64),
+            len(nsink) - len([k for k in m64 if k.F_pipeline.F_sink == "f"]),
             sum(
                 (
                     2 * {0: 12, 100: 8, 200: 4, 600: 12}[receipt]
@@ -1947,7 +2059,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
             pool, kernels = get_fwd_blobs(
                 ["gfx1250"], f"*d64_{dtype}*_qr_tdm_sched_*", 600, [64], "simplified"
             )
+            _split_sched_sink(self, kernels)
             m64 = _check_sched_m64_twins(self, kernels)
+            kernels = _with_alias_slots(kernels)
             self.assertTrue(m64)
             for kernel in m64:
                 self.assertEqual(kernel.F_tile.F_occupancy, 3)
@@ -1957,9 +2071,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
             kernels = [k for k in kernels if k.F_tile.F_bm0 == 128]
             n64 = [k for k in kernels if k.F_tile.F_bn0 == 64]
             n128 = [k for k in kernels if k.F_tile.F_bn0 == 128]
-            self.assertEqual(len(n64), 12)
+            self.assertEqual(len([k for k in n64 if k.F_pipeline.F_sink == "f"]), 12)
             # Both widths share aligned/padded batch and padded group traits.
-            self.assertEqual(len(n128), 12)
+            self.assertEqual(len([k for k in n128 if k.F_pipeline.F_sink == "f"]), 12)
             for kernel in kernels:
                 self.assertEqual(kernel.F_tile.F_bm0, 128)
                 self.assertEqual(kernel.F_tile.F_bn1, 64)
@@ -1984,18 +2098,181 @@ class TestGfx125V128Codegen(unittest.TestCase):
             self.assertEqual({k.F_pipeline.F_spad for k in n128}, {"f", "t"})
             self.assertIn("a.hdim_v == 64", pool.render("test"))
 
+    def test_nsink_slot_keeps_its_blob_when_the_sink_twin_is_pruned(self):
+        # npad nsink survives padding pruning (its pddv nsink is filtered out) while its
+        # npad sink twin is replaced by pddv sink: the slot must not alias a missing blob.
+        flt = (
+            "*d32_fp16_batch_b64x*_qr_tdm_vr_npad_*_nmask_*|"
+            "*d32_fp16_batch_b64x*_qr_tdm_vr_pddv_*_nmask_*_sink"
+        )
+        pool, kernels = get_fwd_blobs(["gfx1250"], flt, 0, [32], "simplified")
+        nsink = [
+            k for k in kernels if "_npad_" in k.name and k.F_pipeline.F_sink == "f"
+        ]
+        sink = [k for k in kernels if "_pddv_" in k.name and k.F_pipeline.F_sink == "t"]
+        self.assertTrue(nsink and sink)
+        traits = [
+            t
+            for by_dtype in pool.pool.values()
+            for by_hdim in by_dtype.values()
+            for ts in by_hdim.values()
+            for t in ts
+        ]
+        for kernel in nsink:
+            registered = [
+                t for t in traits if replace(t, sink_alias=False) == kernel.api_trait()
+            ]
+            self.assertEqual(len(registered), 1, kernel.filename)
+            self.assertFalse(registered[0].sink_alias, kernel.filename)
+
+    def test_alias_slot_keeps_the_plain_nsink_check(self):
+        # The slot of a sink twin without an nsink blob is textually develop's t.has_sink == false.
+        flt = "*d32_fp16_batch_b64x*_qr_tdm_vr_npad_*_nmask_*"
+        pool, kernels = get_fwd_blobs(["gfx1250"], flt, 0, [32], "simplified")
+        self.assertTrue(
+            any(
+                t.sink_alias
+                for by_dtype in pool.pool.values()
+                for by_hdim in by_dtype.values()
+                for ts in by_hdim.values()
+                for t in ts
+            )
+        )
+        api = pool.render("test")
+        self.assertIn("t.has_sink == false", api)
+        self.assertNotIn("sink_size", api)
+        self.assertNotIn("a.sink_ptr == nullptr", api)
+
+    def test_alias_slots_call_an_emitted_sink_twin_and_own_no_blob(self):
+        for tag in SINK_ALIAS_PIPELINES:
+            with self.subTest(pipeline=tag):
+                flt = f"*d128_*_{tag}_vr_*"
+                pool, kernels = get_fwd_blobs(["gfx1250"], flt, 0, [128], "simplified")
+                traits = [
+                    t
+                    for by_dtype in pool.pool.values()
+                    for by_hdim in by_dtype.values()
+                    for ts in by_hdim.values()
+                    for t in ts
+                    if t.pipeline_tag == tag
+                ]
+                aliases = [t for t in traits if t.sink_alias]
+                self.assertTrue(aliases)
+                sink_traits = [
+                    k.api_trait()
+                    for k in kernels
+                    if k.F_pipeline.tag == tag and k.F_pipeline.F_sink == "t"
+                ]
+                for t in aliases:
+                    self.assertEqual(t.sink, "f")
+                    self.assertIn(
+                        replace(t, sink="t", sink_alias=False),
+                        sink_traits,
+                        t.dtype + t.mode,
+                    )
+                # Every emitted scheduled twin has its nsink slot: one alias per twin.
+                if tag == "qr_tdm_sched":
+                    self.assertTrue(aliases)
+                    self.assertEqual(
+                        sorted(
+                            repr(replace(t, sink="t", sink_alias=False))
+                            for t in aliases
+                        ),
+                        sorted(map(repr, sink_traits)),
+                    )
+                nsink_blobs = [
+                    k
+                    for k in kernels
+                    if k.F_pipeline.tag == tag
+                    and k.F_pipeline.F_sink == "f"
+                    and k.F_pipeline.F_mask in SINK_ALIAS_MASKS
+                    and k.F_dtype in SINK_ALIAS_DTYPES
+                ]
+                self.assertEqual(nsink_blobs, [])
+
+    def test_sched_sink_ptr_guard_only_on_masked_nsink_slots(self):
+        # A dense nsink slot calls the sink twin, which reads a finite sink_ptr: no guard. A masked
+        # nsink slot keeps its EnableVirtualSink=false blob, which rejects a sink_ptr: guarded.
+        guard = "a.sink_ptr == nullptr"
+        for hdim in (64, 128, 192):
+            with self.subTest(hdim=hdim):
+                pool, kernels = get_fwd_blobs(
+                    ["gfx1250"],
+                    f"*d{hdim}_*_qr_tdm_sched_*",
+                    600,
+                    [hdim],
+                    "simplified",
+                )
+                traits = [
+                    t
+                    for by_dtype in pool.pool.values()
+                    for by_hdim in by_dtype.values()
+                    for ts in by_hdim.values()
+                    for t in ts
+                    if t.pipeline_tag == "qr_tdm_sched"
+                ]
+                self.assertTrue(any(t.sink_alias for t in traits))
+                self.assertTrue(any(t.sink == "f" and not t.sink_alias for t in traits))
+                for t in traits:
+                    self.assertEqual(
+                        guard in t.constraint.bool_expr,
+                        t.sink == "f" and not t.sink_alias,
+                        (t.mask, t.sink, t.sink_alias),
+                    )
+                    if t.sink_alias:
+                        self.assertIn(t.mask, SINK_ALIAS_MASKS)
+                for k in kernels:
+                    self.assertEqual(
+                        guard in str(k.F_pipeline.F_constraint),
+                        k.F_pipeline.F_sink == "f",
+                        k.name,
+                    )
+
+    def test_kernel_body_rejects_unsupported_sink_pack_before_kargs(self):
+        check = "fmha_fwd_packed_gqa_sink_supported<k_>(a)"
+        picks = [
+            (
+                "gfx1250",
+                "*_fp16_batch_*_qr_tdm_vr_*_nmask_*_sink",
+                "ck_tile::FmhaFwdKernel",
+            ),
+            (
+                "gfx1250",
+                "*_fp16_group_*_qr_tdm_vr_*_nmask_*_nsink",
+                "ck_tile::FmhaFwdKernel",
+            ),
+            ("gfx950", "*v3*", "ck_tile::FmhaFwdV3Kernel"),
+        ]
+        for target, flt, kernel_name in picks:
+            with self.subTest(target=target, filter=flt):
+                _, kernels = get_fwd_blobs([target], flt, 0, [-1], "simplified")
+                self.assertTrue(kernels)
+                body = kernels[0].render()
+                self.assertIn(kernel_name, body)
+                self.assertIn("a.sink_pack_seqlen_q != 0 && !" + check, body)
+                self.assertIn("sink_pack_seqlen_q is not supported", body)
+                for later in (
+                    "*a.selected_kernel_name",
+                    "create_kargs_and_grids",
+                    "IsSupportedArgument",
+                    "launch_kernel",
+                ):
+                    self.assertLess(body.index(check), body.index(later), later)
+
     def test_d64_generic_wide_emission_keeps_local_windows_on_n64(self):
         for dtype in ("fp16", "bf16"):
             _, kernels = get_fwd_blobs(
                 ["gfx1250"], f"*d64_{dtype}*_qr_tdm_sched_*", 600, [64], "generic"
             )
+            _split_sched_sink(self, kernels)
             m64 = _check_sched_m64_twins(self, kernels)
+            kernels = _with_alias_slots(kernels)
             self.assertEqual({k.F_pipeline.F_mask for k in m64}, {"no", "causal"})
             kernels = [k for k in kernels if k.F_tile.F_bm0 == 128]
             n64 = [k for k in kernels if k.F_tile.F_bn0 == 64]
             n128 = [k for k in kernels if k.F_tile.F_bn0 == 128]
-            self.assertEqual(len(n64), 18)
-            self.assertEqual(len(n128), 12)
+            self.assertEqual(len([k for k in n64 if k.F_pipeline.F_sink == "f"]), 18)
+            self.assertEqual(len([k for k in n128 if k.F_pipeline.F_sink == "f"]), 12)
             self.assertEqual({k.F_pipeline.F_mask for k in n128}, {"no", "causal"})
             self.assertTrue(any(k.F_pipeline.F_mask == "generic" for k in n64))
             self.assertEqual({k.F_mode for k in n128}, {"batch", "group"})
@@ -2576,8 +2853,11 @@ class TestGfx125V128Codegen(unittest.TestCase):
             ["gfx1250"], f"*d128_{dtype}*_qr_tdm_sched_*", receipt, [128], "simplified"
         )
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
+        nsink, _ = _split_sched_sink(self, family)
         m64 = _check_sched_m64_twins(self, family)
-        self.assertEqual(len(family) - len(m64), count)
+        self.assertEqual(
+            len(nsink) - len([k for k in m64 if k.F_pipeline.F_sink == "f"]), count
+        )
         self.assertEqual(len(family), len(kernels))
         self.assertEqual(len({k.filename for k in kernels}), len(kernels))
         for kernel in family:
@@ -2600,9 +2880,12 @@ class TestGfx125V128Codegen(unittest.TestCase):
             )
             kernels.extend(selected)
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
+        nsink, _ = _split_sched_sink(self, family)
         m64 = _check_sched_m64_twins(self, family)
         self.assertTrue(m64)
-        self.assertEqual(len(family) - len(m64), 48)
+        self.assertEqual(
+            len(nsink) - len([k for k in m64 if k.F_pipeline.F_sink == "f"]), 48
+        )
         rule = KernelComponentFactoryGfx125.get_rules()[-1]
         for kernel in family:
             with self.subTest(shape=kernel.F_hdim, name=kernel.filename):
@@ -3142,9 +3425,14 @@ int main() {
                         )
                         args = dict(hdim_q=dim, group=group, mask=mask, lse=lse)
                         self.assertEqual(dispatch.run(**args), [candidate])
-                        sink_fallback = dispatch.run(**args, has_sink_ptr=1)[0]
-                        self.assertGreater(sink_fallback, 0)
-                        self.assertIn(sink_fallback, fallback_ids)
+                        sink_ptr_id = dispatch.run(**args, has_sink_ptr=1)[0]
+                        if mask:
+                            # The masked sched nsink blob rejects a sink_ptr: qr_tdm runs it.
+                            self.assertGreater(sink_ptr_id, 0)
+                            self.assertIn(sink_ptr_id, fallback_ids)
+                        else:
+                            # The dense nsink slot calls the sched sink twin, which reads it.
+                            self.assertEqual(sink_ptr_id, candidate)
                         for changes in (
                             dict(seqlen_q=127),
                             dict(arg_q=160),
@@ -3465,6 +3753,7 @@ int main() {
             pingpong_ids,
         )
 
+
 class TestGfx125PaddingPruning(unittest.TestCase):
     @staticmethod
     def generate(receipt=0, pattern="fmha_fwd_d*_fp8*", mask="simplified", dims=None):
@@ -3760,7 +4049,7 @@ class TestGfx125QrReplacement(unittest.TestCase):
             ("generic", 16228),
         ):
             with self.subTest(mask=mask):
-                _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
+                pool, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
                 self.assertTrue(kernels)
                 self.assertLessEqual(len(kernels), total)
                 for kernel in kernels:
@@ -3783,9 +4072,9 @@ class TestGfx125QrReplacement(unittest.TestCase):
                         self.assertEqual(
                             (p.F_logits, p.F_dropout, p.F_skip), ("f",) * 3
                         )
-                self.check_feature_coverage(kernels, mask)
+                self.check_feature_coverage(kernels, pool, mask)
 
-    def check_feature_coverage(self, kernels, mask_impl):
+    def check_feature_coverage(self, kernels, pool, mask_impl):
         features = ("mask", "logits", "bias", "lse", "dropout", "skip", "sink")
         full_pad = {
             (k.F_dtype, k.F_mode, k.F_hdim)
@@ -3796,6 +4085,28 @@ class TestGfx125QrReplacement(unittest.TestCase):
                 getattr(k.F_pipeline, "F_" + f) == "t"
                 for f in ("spad", "skpad", "dpad", "dvpad")
             )
+        }
+        # An nsink slot that aliases its sink twin has no blob of its own: its registered trait covers the nsink key.
+        full_pad |= {
+            (
+                t.dtype,
+                t.mode,
+                int(t.hdim),
+                t.mask,
+                t.logits,
+                t.bias,
+                t.lse,
+                t.dropout,
+                t.skip,
+                t.sink,
+            )
+            for by_dtype in pool.pool.values()
+            for by_hdim in by_dtype.values()
+            for traits in by_hdim.values()
+            for t in traits
+            if t.sink_alias
+            and t.pipeline_tag == "qr_tdm"
+            and all(getattr(t, f) == "t" for f in ("spad", "skpad", "dpad", "dvpad"))
         }
         masks = (
             ("s_no", "s_mask")

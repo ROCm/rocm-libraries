@@ -479,14 +479,17 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8Policy : BlockFmhaPipelineQRKSVSTdmDefa
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseCountdownLoop()
     {
-        return !Problem::FmhaMask::IsMasking && !Problem::kHasSink &&
+        // A dense sink has no sink prefix: the KV walk is the nsink one, only the merge differs.
+        return !Problem::FmhaMask::IsMasking &&
                Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS;
     }
 
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool DeferTensorReady()
     {
-        return !Problem::kHasSink && Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+        // A dense sink walks the KV tiles like no sink; only a sink prefix reorders them.
+        return !(Problem::kHasSink && Problem::FmhaMask::IsMasking) &&
+               Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
                Problem::BlockFmhaShape::Gemm0BlockWarps::at(number<1>{}) == 1;
     }
 

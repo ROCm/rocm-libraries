@@ -44,6 +44,8 @@ struct FmhaFwdV3Kernel
     using AttentionVariant = ck_tile::remove_cvref_t<typename FmhaPipeline::AttentionVariant>;
     using FmhaMask         = ck_tile::remove_cvref_t<typename FmhaPipeline::FmhaMask>;
     static constexpr bool kHasMask = FmhaMask::IsMasking;
+    // No host-packed GQA sink (see FmhaFwdKernel::kPackedGqaSink).
+    static constexpr bool kPackedGqaSink = false;
 
     template <ck_tile::index_t I> // to avoid duplicated base class prblem, introduce an template
                                   // arg

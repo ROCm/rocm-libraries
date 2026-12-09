@@ -62,6 +62,14 @@ K0_MAX_SUBMAX_MAP = {
 # this; the generic qr fallback keeps the shared rounded map above (160 -> 256).
 TDM_K0_MAX_SUBMAX_MAP = {**K0_MAX_SUBMAX_MAP, 96: 96, 160: 160}
 
+
+def tdm_dv_submax(dtype: str, bk0max: int, bn1: int) -> int:
+    # fp8 qr_tdm checks hdim_v against V's own width (bn1); bk0max is the Q/K head dim and
+    # differs at d192/128. Other dtypes keep the bk0max divisor.
+    width = bn1 if dtype in ("fp8", "fp8bf16", "mxfp8", "mxfp8bf16") else bk0max
+    return TDM_K0_MAX_SUBMAX_MAP[width]
+
+
 # Same RDNA float->bf16 rounding as the CMake targets, for builds that only run generate.py.
 FMHA_FWD_BF16_ROUNDING = """#if !defined(CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT) && (defined(__GFX11__) || defined(__GFX12__))
 #define CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT 5 // CK_TILE_FLOAT_TO_BFLOAT16_STANDARD_CNAN
@@ -172,6 +180,11 @@ template<>
 float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_args a)
 {{
     using k_ = fmha_kernel;
+    if(a.sink_pack_seqlen_q != 0 && !fmha_fwd_packed_gqa_sink_supported<k_>(a))
+    {{
+        ck_tile::CK_TILE_ERROR("sink_pack_seqlen_q is not supported by this kernel!");
+        return -1;
+    }}
 {F_occupancy_contract}    if(a.selected_kernel_name != nullptr)
         *a.selected_kernel_name = "{F_kname}";
     if(s.log_level_ > 0)
@@ -296,7 +309,7 @@ FMHA_FWD_API_PER_HDIM_CASE = """{F_if}(t.hdim_q <= {F_hdim} && t.hdim_v <= {F_hd
 
 FMHA_FWD_TRAIT_TYPE = """fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout}, {F_pipeline_enum}, {F_logits}, {F_mask}, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}, {F_max_logits}{F_packgqa}>"""
 
-FMHA_FWD_API_INNER_DISPATCH = """{F_if}((t.is_group_mode == {F_mode}) && (t.is_v_rowmajor == {F_vlayout}) && (t.has_logits_soft_cap == {F_logits}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_lse == {F_lse})  && (t.has_dropout == {F_dropout}) && (t.qscale_type == {F_qscale_check}) && ({F_skip_check}) &&(t.has_sink == {F_sink}) && ((a.max_logits_ptr != nullptr) == {F_max_logits}) &&
+FMHA_FWD_API_INNER_DISPATCH = """{F_if}((t.is_group_mode == {F_mode}) && (t.is_v_rowmajor == {F_vlayout}) && (t.has_logits_soft_cap == {F_logits}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_lse == {F_lse})  && (t.has_dropout == {F_dropout}) && (t.qscale_type == {F_qscale_check}) && ({F_skip_check}) &&({F_sink_check}) && ((a.max_logits_ptr != nullptr) == {F_max_logits}) &&
         ({F_scheck}) && ({F_seqtune}) && ({F_skcheck}) && ({F_dcheck}) && ({F_dvcheck}) && ({F_constraint})) {{
     using trait_ = {F_trait_type};
     return fmha_fwd_<trait_, {F_arch.tag}>(s, a);
@@ -377,6 +390,9 @@ class FmhaFwdApiTrait:
     occupancy: int = -1
     constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     packgqa: str = "f"
+    # An nsink slot whose instance is the sink twin: it keeps its own `t.has_sink == false` check. The twin
+    # handles a null and a finite virtual sink, and a mask-free kernel never reads sink_size.
+    sink_alias: bool = False
     max_logits: str = "f"  # also store the max logits
 
     @property
@@ -515,7 +531,7 @@ class FmhaFwdApiTrait:
                     if self.pipeline_tag == "qr_tdm" and self.dtype in ("fp16", "bf16")
                     else "a.hdim_v % 8 == 0"
                 )
-            return f"a.hdim_v % {TDM_K0_MAX_SUBMAX_MAP[self.bk0max]} == 0"
+            return f"a.hdim_v % {tdm_dv_submax(self.dtype, self.bk0max, self.bn1)} == 0"
         elif self.pipeline_tag in [
             "qr",
             "qs",
@@ -677,7 +693,8 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
         F_trload=BOOL_MAP[trait.tr_load],
         F_qscale_check=QSCALE_CHECK_MAP[trait.qscale],
         F_qscale=QSCALE_MAP[trait.qscale],
-        F_sink=BOOL_MAP[trait.sink],
+        F_sink=BOOL_MAP["t" if trait.sink_alias else trait.sink],
+        F_sink_check=f"t.has_sink == {BOOL_MAP[trait.sink]}",
         F_max_logits=BOOL_MAP[trait.max_logits],
         F_scheck=trait.scheck,
         F_seqtune=trait.seqtune(max_bm0),
@@ -699,6 +716,21 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
         F_packgqa=", true" if trait.packgqa == "t" else "",
         F_hdim=hdim,
         F_dtype=FWD_DTYPE_MAP[dtype],
+    )
+
+
+SINK_ALIAS_DTYPES = ("fp16", "bf16")
+SINK_ALIAS_PIPELINES = ("qr_tdm", "qr_tdm_sched", "qr_tdm_pingpong")
+SINK_ALIAS_MASKS = ("no", "s_no")
+
+
+def shares_sink_twin(arch, dtype, pipeline: FmhaFwdPipeline) -> bool:
+    return (
+        arch.name == "gfx125"
+        and dtype in SINK_ALIAS_DTYPES
+        and pipeline.tag in SINK_ALIAS_PIPELINES
+        and pipeline.F_mask in SINK_ALIAS_MASKS
+        and pipeline.F_sink == "f"
     )
 
 
@@ -1008,9 +1040,11 @@ class FmhaFwdKernel:
             ],
             F_progressive_ds_load_k=BOOL_MAP[self.F_pipeline.F_progressive_ds_load_k],
             F_pipeline=PIPELINE_MAP[self.F_pipeline.tag],
-            # Virtual sink: none in qr_tdm_sched, F_sink in qr_tdm_fp8_sched; API checks sink_ptr.
+            # Virtual sink: F_sink in qr_tdm_sched and qr_tdm_fp8_sched; the API checks sink_ptr for nsink
+            # (not for the dense qr_tdm_sched nsink slots, which call the sink twin).
             F_pipeline_extra_args=(
-                ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
+                ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, "
+                + BOOL_MAP[self.F_pipeline.F_sink]
                 if self.F_pipeline.tag == "qr_tdm_sched"
                 else (
                     ", ck_tile::FmhaTdmSchedFp8PolicyFor<fmha_pipeline_problem>, "
@@ -2651,32 +2685,49 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                         pipelines.append(FmhaFwdPipeline("qr_tdm_pingpong", "row", "t", "t", "t", "t", logits, bias, lse, "f", qscale, mask, "f", "f", sink, F_constraint=mask_constraint))  # fmt: skip
 
             if (hdim, hdim_v) in cls._QR_TDM_SCHED_TILES:
-                # Finite virtual-sink logits retain the existing qr_tdm fallback.
+                # Sink instances exist for the dense (no-mask) key only: the masked sched sink path spills
+                # its in-loop scores (to be revisited), so masked sink stays on qr_tdm. The dense nsink
+                # slots call the sink twin (shares_sink_twin), which reads a finite sink_ptr, so they take
+                # any call. Masked nsink slots keep their blobs, which reject a sink_ptr
+                # (IsSupportedArgument), so they keep the a.sink_ptr == nullptr guard and a finite
+                # virtual-sink logit falls back to qr_tdm.
                 sched_seqlen_q = "a.max_seqlen_q >= 128"
                 if (hdim, hdim_v) == (128, 128):
                     sched_seqlen_q += (
                         f" && (t.is_group_mode || !({GFX125_QR_TDM_PINGPONG_RANGE}))"
                     )
-                sched_constraint = CppConstraint(
-                    f"a.hdim_q == {hdim} && "
-                    f"a.hdim_v == {hdim_v} && a.sink_ptr == nullptr && "
-                    f"{sched_seqlen_q} && "
-                    f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v}"
-                )
-                if hdim == 128:
-                    # O layouts the async O store (kUseAsyncLdsOStore) cannot address use qr_tdm.
-                    sched_constraint &= CppConstraint(
-                        "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
-                        "a.stride_o % 8 == 0 && a.nhead_stride_o % 8 == 0 && "
-                        "(t.is_group_mode || a.batch_stride_o % 8 == 0) && "
-                        "127 * static_cast<uint64_t>(a.stride_o) * 2 + 256 <= (uint64_t{1} << 32)"
+                sched_constraints = {}
+                for guarded in (False, True):
+                    guard_expr = "a.sink_ptr == nullptr && " if guarded else ""
+                    sched_constraints[guarded] = CppConstraint(
+                        f"a.hdim_q == {hdim} && "
+                        f"a.hdim_v == {hdim_v} && {guard_expr}"
+                        f"{sched_seqlen_q} && "
+                        f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v}"
                     )
-                for mask, lse in itertools.product(
-                    get_mask_map(mask_impl).keys(), ["t", "f"]
+                    if hdim == 128:
+                        # O layouts the async O store (kUseAsyncLdsOStore) cannot address use qr_tdm.
+                        sched_constraints[guarded] &= CppConstraint(
+                            "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
+                            "a.stride_o % 8 == 0 && a.nhead_stride_o % 8 == 0 && "
+                            "(t.is_group_mode || a.batch_stride_o % 8 == 0) && "
+                            "127 * static_cast<uint64_t>(a.stride_o) * 2 + 256 <= (uint64_t{1} << 32)"
+                        )
+                for mask, lse, sink in itertools.product(
+                    get_mask_map(mask_impl).keys(), ["t", "f"], ["f", "t"]
                 ):
+                    if sink == "t" and mask not in ("no", "s_no"):
+                        continue
                     head_pad = "f" if hdim == 64 else "t"
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "f", "f", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=sched_constraint))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=sched_constraint))  # fmt: skip
+                    for pad in ("f", "t"):
+                        pipeline = FmhaFwdPipeline("qr_tdm_sched", "row", pad, pad, head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", sink)  # fmt: skip
+                        # An nsink slot that does not alias the twin rejects a sink_ptr: guard it.
+                        guarded = sink == "f" and not shares_sink_twin(
+                            cls.arch, dtype, pipeline
+                        )
+                        pipelines.append(
+                            replace(pipeline, F_constraint=sched_constraints[guarded])
+                        )
 
         elif dtype in cls._DT_FP8_FP8BF16:
             # Neither LSE nor dropout is supported. Alibi is held back: its near-one-hot P leaves a
@@ -3226,7 +3277,7 @@ def get_fwd_blobs(
     targets: List[str], kernel_filter: Optional[str], receipt, optdim_list, mask_impl
 ) -> Tuple[FmhaFwdApiPool, List[FmhaFwdKernel]]:
     filters = kernel_filter.split("|") if kernel_filter else ["*"]
-    gen = list()
+    entries = []  # (kernel, sink twin filename or None), in dispatch order
     generated_names = set()
     padding_replacements = {}
     api_pool = FmhaFwdApiPool()
@@ -3339,18 +3390,38 @@ def get_fwd_blobs(
                         padded = replace(kernel, F_pipeline=replace(pipeline, **pads))
                         if padded.filename != kernel.filename:
                             padding_replacements[kernel.filename] = padded.filename
-                gen.append(kernel)
+                twin = None
+                if shares_sink_twin(factory.arch, dtype, pipeline):
+                    twin_ctx = replace(
+                        kernel_ctx, pipeline=replace(pipeline, F_sink="t")
+                    )
+                    sink_kernel = create_kernel(factory.arch, problem_ctx, twin_ctx)
+                    if is_compatible(problem_ctx, twin_ctx, [*rules, product]) and any(
+                        fnmatch.fnmatch(sink_kernel.name, pattern)
+                        for pattern in filters
+                    ):
+                        # No nsink blob: the slot keeps its place and calls the sink twin.
+                        twin = sink_kernel.filename
+                entries.append((kernel, twin))
                 generated_names.add(kernel.filename)
 
     # Resolve after generation: padded twins may occur later in the inventory.
     # A receipt or explicit filter that excludes the twin retains the original.
-    gen = [
-        kernel
-        for kernel in gen
+    entries = [
+        (kernel, twin)
+        for kernel, twin in entries
         if padding_replacements.get(kernel.filename) not in generated_names
     ]
-    for kernel in gen:
-        api_pool.register_traits(kernel.api_trait())
+    # A sink twin pruned by its padded replacement leaves the nsink slot a blob of its own.
+    sink_blobs = {kernel.filename for kernel, twin in entries if twin is None}
+    entries = [
+        (kernel, twin if twin in sink_blobs else None) for kernel, twin in entries
+    ]
+    gen = [kernel for kernel, twin in entries if twin is None]
+    for kernel, twin in entries:
+        trait = kernel.api_trait()
+        trait.sink_alias = twin is not None
+        api_pool.register_traits(trait)
 
     return (api_pool, gen)
 
