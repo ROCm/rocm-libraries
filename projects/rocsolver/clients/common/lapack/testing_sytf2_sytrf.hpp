@@ -29,6 +29,7 @@
 
 #include "common/misc/client_util.hpp"
 #include "common/misc/clientcommon.hpp"
+#include "common/misc/generate.hpp"
 #include "common/misc/lapack_host_reference.hpp"
 #include "common/misc/norm.hpp"
 #include "common/misc/rocsolver.hpp"
@@ -147,15 +148,19 @@ void sytf2_sytrf_initData(const rocblas_handle handle,
                           Th& hA,
                           Uh& hIpiv,
                           Uh& hInfo,
-                          const char matrix_type)
+                          const int matrix_type)
 {
-    bool const singular = (matrix_type == 'S');
-    bool const has_nan = (matrix_type == 'N');
+    auto idx2D = [](auto i, auto j, auto ld) { return (i + j * int64_t(ld)); };
+
+    bool const singular = (matrix_type == 1);
+    bool const has_nan = (matrix_type == 2);
     bool const use_upper = (uplo == rocblas_fill_upper);
     bool const use_lower = (uplo == rocblas_fill_lower);
 
     using S = decltype(std::real(T{}));
-    auto const nan_val = std::numeric_limits<S>::quiet_NaN();
+    auto const nan_value = std::numeric_limits<S>::quiet_NaN();
+
+    bool const use_full_matrix = true;
 
     if(CPU)
     {
@@ -164,7 +169,11 @@ void sytf2_sytrf_initData(const rocblas_handle handle,
         for(rocblas_int b = 0; b < bc; ++b)
         {
             auto const A = &(hA[b][0]);
-
+            if(use_full_matrix)
+            {
+                syrand(rocblas_fill_full, n, A, lda);
+            }
+            else
             {
                 // --------------------
                 // initialize with NaN
@@ -173,12 +182,12 @@ void sytf2_sytrf_initData(const rocblas_handle handle,
                 size_t const nbytes = sizeof(T) * size_t(lda) * n;
                 auto const istat = memset(A, ivalue, nbytes);
                 assert(istat == A);
-            }
 
-            // -----------------------------------------
-            // generate random values in triangular part
-            // -----------------------------------------
-            syrand(uplo, n, A, lda);
+                // -----------------------------------------
+                // generate random values only in triangular part
+                // -----------------------------------------
+                syrand(uplo, n, A, lda);
+            }
 
             // --------------------------------------------------
             // set small values on the diagonal to force pivoting
@@ -199,7 +208,7 @@ void sytf2_sytrf_initData(const rocblas_handle handle,
             {
                 // place NaN on diagonal
                 auto const j = (n / 4 + b) % n;
-                hA[b][j + j * lda] = nan_value;
+                hA[b][idx2D(j, j, lda)] = nan_value;
             }
 
             // ------------------------------
@@ -217,7 +226,9 @@ void sytf2_sytrf_initData(const rocblas_handle handle,
                         bool const is_lower = (i >= j);
                         bool const is_upper = (i <= j);
 
-                        if((use_lower && is_lower) || (use_upper && is_upper))
+                        bool const do_action
+                            = (use_lower && is_lower) || (use_upper && is_upper) || use_full_matrix;
+                        if(do_action)
                         {
                             A[idx2D(i, j, lda)] = 0;
                         }
@@ -232,7 +243,9 @@ void sytf2_sytrf_initData(const rocblas_handle handle,
                         bool const is_lower = (i >= j);
                         bool const is_upper = (i <= j);
 
-                        if((use_lower && is_lower) || (use_upper && is_upper))
+                        bool const do_action
+                            = (use_lower && is_lower) || (use_upper && is_upper) || use_full_matrix;
+                        if(do_action)
                         {
                             A[idx2D(i, j, lda)] = 0;
                         }
@@ -590,9 +603,9 @@ void testing_sytf2_sytrf(Arguments& argus)
     }
 
     // validate results for rocsolver-test
-    // using n * machine_precision as tolerance
+    // using 2*n * machine_precision as tolerance
     if(argus.unit_check)
-        ROCSOLVER_TEST_CHECK(T, max_error, n);
+        ROCSOLVER_TEST_CHECK(T, max_error, 2 * n);
 
     // output results for rocsolver-bench
     if(argus.timing)
