@@ -24,6 +24,11 @@ public:
     // Draws until a valid case comes out.
     void sample(SplitMix64& rng, Case& out) const;
 
+    // Draws until a valid case that costs at most `limit` comes out. Returns false when none
+    // does in `maxDraws` draws. The model must have a cost.
+    bool
+        sampleWithin(SplitMix64& rng, Case& out, std::uint64_t limit, std::uint64_t maxDraws) const;
+
 private:
     bool draw(SplitMix64& rng, Case& out) const;
 

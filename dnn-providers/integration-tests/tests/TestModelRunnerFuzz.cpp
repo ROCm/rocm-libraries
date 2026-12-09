@@ -70,7 +70,7 @@ int nonFiniteCount(const std::vector<float>& values)
 
 } // namespace
 
-TEST(TestModelRunnerFuzz, CaseIDependsOnlyOnSeedAndIAndEqualsRandomGenerator)
+TEST(TestModelRunnerFuzz, CaseIDependsOnlyOnSeedAndI)
 {
     for(const char* op : {"sdpa_fwd", "pointwise", "conv_fwd", "sdpa_bwd"})
     {
@@ -79,11 +79,10 @@ TEST(TestModelRunnerFuzz, CaseIDependsOnlyOnSeedAndIAndEqualsRandomGenerator)
         const mr::FuzzSampler sampler(model);
         constexpr std::uint64_t SEED = 12345;
         constexpr std::uint64_t COUNT = 200;
-        auto generator = mr::makeRandomGenerator(model, SEED);
         std::vector<mr::Case> forward(COUNT);
         for(std::uint64_t i = 0; i < COUNT; ++i)
         {
-            ASSERT_TRUE(generator->next(forward[i]));
+            sampler.caseAt(SEED, i, forward[i]);
             ASSERT_LT(mr::firstViolatedRule(model, forward[i]), 0);
         }
         mr::Case c;

@@ -17,7 +17,7 @@ namespace hipdnn_integration_tests::model_runner
 {
 
 // Bump this value whenever generator output for an unchanged model changes.
-inline constexpr std::uint64_t GENERATOR_VERSION = 5;
+inline constexpr std::uint64_t GENERATOR_VERSION = 6;
 
 // An engine that must accept a pin, optionally restricted to specific GPUs and/or platforms. An
 // empty gpus list means every GPU; an empty platforms list means every platform.

@@ -57,4 +57,10 @@ private:
 // the cost cannot be evaluated.
 std::int64_t caseCost(const Model& model, const Case& c);
 
+// True when a case of this cost is within the limit. A negative cost counts as within it.
+inline bool costFits(std::int64_t cost, std::uint64_t limit)
+{
+    return cost < 0 || static_cast<std::uint64_t>(cost) <= limit;
+}
+
 } // namespace hipdnn_integration_tests::model_runner

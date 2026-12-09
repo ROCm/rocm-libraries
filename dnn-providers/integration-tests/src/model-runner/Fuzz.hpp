@@ -23,8 +23,17 @@ class FuzzSampler
 public:
     explicit FuzzSampler(const Model& model);
 
-    // Writes case i of the seed to `out`. Equal to position i of the random generator.
+    // Writes case i of the seed to `out`.
     void caseAt(std::uint64_t seed, std::uint64_t i, Case& out) const;
+
+    // Writes the case at position i of the seed, drawn again from the same seeded stream until
+    // it costs at most `limit`. Returns false when no draw in the first `maxDraws` does. The model
+    // must have a cost.
+    bool caseAtWithin(std::uint64_t seed,
+                      std::uint64_t i,
+                      std::uint64_t limit,
+                      std::uint64_t maxDraws,
+                      Case& out) const;
 
 private:
     detail::Sampler _sampler;

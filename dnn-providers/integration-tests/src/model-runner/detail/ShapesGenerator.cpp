@@ -36,11 +36,6 @@ std::size_t idx(int i)
     return static_cast<std::size_t>(i);
 }
 
-bool fits(std::int64_t cost, std::uint64_t limit)
-{
-    return cost < 0 || static_cast<std::uint64_t>(cost) <= limit;
-}
-
 bool holds(const Case& c, const Value& value)
 {
     return std::all_of(value.begin(), value.end(), [&](const Assignment& a) {
@@ -262,10 +257,10 @@ struct Span
     std::int64_t shrink(Case& c, const std::vector<bool>& locked, std::uint64_t limit) const
     {
         std::int64_t cost = caseCost(view, c);
-        for(bool changed = true; changed && !fits(cost, limit);)
+        for(bool changed = true; changed && !costFits(cost, limit);)
         {
             changed = false;
-            for(std::size_t k = 0; k < settings.size() && !fits(cost, limit); ++k)
+            for(std::size_t k = 0; k < settings.size() && !costFits(cost, limit); ++k)
             {
                 if(settingLocked(k, locked))
                 {
@@ -284,14 +279,14 @@ struct Span
                         c = std::move(next);
                         cost = nextCost;
                         changed = true;
-                        if(fits(cost, limit))
+                        if(costFits(cost, limit))
                         {
                             break;
                         }
                     }
                 }
             }
-            if(!changed && !fits(cost, limit))
+            if(!changed && !costFits(cost, limit))
             {
                 changed = shrinkTwo(c, locked, cost);
             }
@@ -385,7 +380,7 @@ struct Span
                     continue;
                 }
                 Case next = c;
-                if(apply(view, next, values[k][w]) && fits(caseCost(view, next), limit))
+                if(apply(view, next, values[k][w]) && costFits(caseCost(view, next), limit))
                 {
                     bestGain = gain;
                     best = value;
@@ -773,7 +768,7 @@ public:
             SplitMix64 rng(splitMix64(stream + a));
             Case c;
             if(s.builder.buildWithRetries(s.walkDraw(rng), BuildLimits{}, 4, c)
-               && fits(caseCost(s.view, c), limit) && _seen.count(caseKeyOf(_model, c)) == 0)
+               && costFits(caseCost(s.view, c), limit) && _seen.count(caseKeyOf(_model, c)) == 0)
             {
                 _phase = "walk";
                 out = std::move(c);
@@ -806,7 +801,7 @@ private:
     {
         const std::uint64_t limit = _model.costLimits[t];
         grow = item.done && item.ceiling > 0 && item.ceiling < limit
-               && !fits(item.rawCost, item.ceiling);
+               && !costFits(item.rawCost, item.ceiling);
         if((item.done && !grow) || item.minCost > limit)
         {
             return Placed::No;
@@ -818,17 +813,17 @@ private:
         }
         item.rawCost = caseCost(s.view, c);
         cost = s.shrink(c, s.lockedAxes(fixed), limit);
-        if(!fits(cost, limit))
+        if(!costFits(cost, limit))
         {
             item.minCost = static_cast<std::uint64_t>(cost);
-            if(!fits(cost, _model.costLimits[LAST_TIER]))
+            if(!costFits(cost, _model.costLimits[LAST_TIER]))
             {
                 item.done = true;
                 return Placed::NeverFits;
             }
             return Placed::No;
         }
-        if(grow && fits(cost, item.ceiling))
+        if(grow && costFits(cost, item.ceiling))
         {
             return Placed::No;
         }
@@ -960,7 +955,7 @@ private:
         }
         return s.sweep == 0
                    ? !s.covered[i]
-                   : s.covered[i] && s.ceiling[i] < limit && !fits(s.rawCost[i], s.ceiling[i]);
+                   : s.covered[i] && s.ceiling[i] < limit && !costFits(s.rawCost[i], s.ceiling[i]);
     }
 
     bool nextPairCase(Span& s, std::size_t t, Case& out)
@@ -990,12 +985,12 @@ private:
                     }
                     const std::vector<bool> locked = s.lockedAxes(fixed);
                     const std::int64_t cost = s.shrink(c, locked, limit);
-                    if(!fits(cost, limit))
+                    if(!costFits(cost, limit))
                     {
                         s.minCost[i] = static_cast<std::uint64_t>(cost);
                         continue;
                     }
-                    if(s.sweep == 1 && fits(cost, s.ceiling[i]))
+                    if(s.sweep == 1 && costFits(cost, s.ceiling[i]))
                     {
                         continue;
                     }

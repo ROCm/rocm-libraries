@@ -107,7 +107,7 @@ bindings:
   rows: "S * H"
 tiers: )MODEL"
            + tiers + R"MODEL(
-generation: {seed: 7, generator_version: 5}
+generation: {seed: 7, generator_version: 6}
 )MODEL";
 }
 
@@ -890,7 +890,7 @@ axes:
     base: b1
     values: [{id: b1, usage: common}, {id: b2, usage: common}, {id: b3, usage: common}]
 tiers: {quick: 9, standard: 9, comprehensive: 9, full: 9}
-generation: {seed: 0, generator_version: 5}
+generation: {seed: 0, generator_version: 6}
 )MODEL";
 }
 
@@ -3557,5 +3557,307 @@ TEST(TestModelRunnerGeneratedRun, RunsFollowTheTierEndsOfTheGenerator)
         TierEndingGenerator noLines(counts, {}, 100);
         runPositions(noLines, counts, 0, false, 0, 0, scratch.path() / "none");
         EXPECT_FALSE(std::filesystem::exists(scratch.path() / "none" / "shapes-never-fit.txt"));
+    }
+}
+
+namespace
+{
+
+const char* const COST_TIERS = "{quick: 10, standard: 20, comprehensive: 30, full: 400}";
+const char* const FLAT_LIMITS = "{quick: 32, standard: 32, comprehensive: 32, full: 128}";
+
+// The unit model with the cost S * H: size class small and one head cost 8, small and many heads
+// 32, large and one head 64, large and many heads 256.
+std::string costModelText(const std::string& tiers,
+                          const std::string& limits,
+                          const std::string& shapes = "")
+{
+    return modelText(tiers, shapes + "cost: {expression: \"S * H\", limits: " + limits + "}\n");
+}
+
+std::uint64_t costOf(const mr::Model& model, const mr::Case& c)
+{
+    return static_cast<std::uint64_t>(mr::caseCost(model, c));
+}
+
+bool hasValue(const mr::Model& model, const mr::Case& c, const std::string& axis, const char* value)
+{
+    return c[static_cast<std::size_t>(model.axisIndex(axis))] == valueOf(model, axis, value);
+}
+
+bool hasSizeClass(const mr::Model& model, const mr::Case& c, const char* value)
+{
+    return hasValue(model, c, model.axes[static_cast<std::size_t>(model.sizeClassAxis)].id, value);
+}
+
+void expectEachCaseFitsItsPosition(const mr::Model& model, const std::vector<PocItem>& items)
+{
+    mr::TierCursor cursor(model.tierCounts);
+    for(const PocItem& item : items)
+    {
+        EXPECT_LE(costOf(model, item.values), model.costLimits[cursor.tier()])
+            << item.phase << " " << mr::caseValues(model, item.values);
+        cursor.advance();
+    }
+}
+
+struct CostRun
+{
+    std::vector<mr::Case> cases;
+    // The tier of each case's position.
+    std::vector<std::size_t> tiers;
+    // The case count at each early tier end.
+    std::vector<std::size_t> tierEnds;
+};
+
+CostRun runWithTiers(const mr::Model& model, mr::CaseGenerator& generator, std::size_t maxCases)
+{
+    CostRun run;
+    mr::TierCursor cursor(model.tierCounts);
+    mr::Case c;
+    while(run.cases.size() < maxCases)
+    {
+        if(generator.next(c))
+        {
+            run.cases.push_back(c);
+            run.tiers.push_back(cursor.tier());
+            cursor.advance();
+            continue;
+        }
+        if(!generator.tierEnded() || !cursor.endTier())
+        {
+            break;
+        }
+        run.tierEnds.push_back(run.cases.size());
+    }
+    return run;
+}
+
+void expectEachRunCaseFitsItsTier(const mr::Model& model, const CostRun& run)
+{
+    for(std::size_t p = 0; p < run.cases.size(); ++p)
+    {
+        EXPECT_LE(costOf(model, run.cases[p]), model.costLimits[run.tiers[p]])
+            << "position " << p << " " << mr::caseValues(model, run.cases[p]);
+    }
+}
+
+// The pairs of axis values, not involving the size class, that the cases of the earlier steps
+// than the listing hold together.
+std::set<std::vector<int>> systematicPairs(const mr::Model& model,
+                                           const std::vector<PocItem>& items)
+{
+    std::set<std::vector<int>> pairs;
+    const auto sizeClass = static_cast<std::size_t>(model.sizeClassAxis);
+    for(const PocItem& item : items)
+    {
+        if(item.phase == "listing")
+        {
+            continue;
+        }
+        for(std::size_t a = 0; a < model.axes.size(); ++a)
+        {
+            for(std::size_t b = a + 1; b < model.axes.size(); ++b)
+            {
+                if(a != sizeClass && b != sizeClass)
+                {
+                    pairs.insert(
+                        {static_cast<int>(a), item.values[a], static_cast<int>(b), item.values[b]});
+                }
+            }
+        }
+    }
+    return pairs;
+}
+
+} // namespace
+
+TEST(TestModelRunnerCostLimit, SettingsCasesFitTheTierOfTheirPosition)
+{
+    std::string tiered = costModelText(COST_TIERS, FLAT_LIMITS);
+    replaceOnce(tiered,
+                "{id: dtypes, axes: [dtype, dtype_out]}",
+                "{id: dtypes, tiers: [quick], axes: [dtype, dtype_out]}");
+    for(const std::string& text : {costModelText(COST_TIERS, FLAT_LIMITS), tiered})
+    {
+        SCOPED_TRACE(text == tiered ? "tiered group" : "one part");
+        const mr::Model model = mr::parseModel(text, "unit");
+        const std::vector<PocItem> items = pocStream(model, 3);
+        ASSERT_GT(items.size(), 40u);
+        expectEachCaseFitsItsPosition(model, items);
+    }
+    const mr::Model plain = mr::parseModel(modelText(COST_TIERS), "unit");
+    const std::vector<PocItem> items = pocStream(plain, 3);
+    EXPECT_TRUE(std::any_of(items.begin(), items.end(), [&](const PocItem& item) {
+        return hasSizeClass(plain, item.values, "large")
+               && hasValue(plain, item.values, "heads", "many");
+    })) << "without a cost the list holds a case that costs 256";
+}
+
+TEST(TestModelRunnerCostLimit, APairLeftOutInOneTierIsCoveredWhenTheRunnerMovesToTheNext)
+{
+    const mr::Model model
+        = mr::parseModel(costModelText("{quick: 3, standard: 400, comprehensive: 800, full: 4000}",
+                                       "{quick: 8, standard: 32, comprehensive: 32, full: 128}"),
+                         "unit");
+    const std::vector<PocItem> items = pocStream(model, 3);
+    ASSERT_GT(items.size(), 3u);
+    const auto holdsPair = [&](const PocItem& item) {
+        return hasValue(model, item.values, "dtype", "fp16")
+               && hasValue(model, item.values, "heads", "many");
+    };
+    for(std::size_t p = 0; p < 3; ++p)
+    {
+        EXPECT_FALSE(holdsPair(items[p])) << "position " << p;
+        EXPECT_LE(costOf(model, items[p].values), 8u) << "position " << p;
+    }
+    bool coveredByTheQuickPart = false;
+    for(std::size_t p = 3; p < items.size(); ++p)
+    {
+        coveredByTheQuickPart
+            = coveredByTheQuickPart || (tierOfPhase(items[p].phase) == 0 && holdsPair(items[p]));
+    }
+    EXPECT_TRUE(coveredByTheQuickPart);
+}
+
+TEST(TestModelRunnerCostLimit, ARowOverTheCapIsKeptWithoutItsExtras)
+{
+    const char* const everyTier32 = "{quick: 32, standard: 32, comprehensive: 32, full: 32}";
+    const mr::Model capped = mr::parseModel(costModelText(COST_TIERS, everyTier32), "unit");
+    const mr::Model plain = mr::parseModel(modelText(COST_TIERS), "unit");
+    const std::vector<PocItem> cappedItems = pocStream(capped, 3);
+    for(const PocItem& item : cappedItems)
+    {
+        EXPECT_FALSE(hasSizeClass(capped, item.values, "large")) << item.phase;
+    }
+    const std::set<std::vector<int>> cappedPairs = systematicPairs(capped, cappedItems);
+    for(const std::vector<int>& pair : systematicPairs(plain, pocStream(plain, 3)))
+    {
+        EXPECT_EQ(cappedPairs.count(pair), 1u)
+            << capped.axes[static_cast<std::size_t>(pair[0])].id << "=" << pair[1] << " "
+            << capped.axes[static_cast<std::size_t>(pair[2])].id << "=" << pair[3];
+    }
+}
+
+TEST(TestModelRunnerCostLimit, APairThatNeverFitsStaysOpen)
+{
+    const mr::Model model = mr::parseModel(costModelText(COST_TIERS, FLAT_LIMITS), "unit");
+    const std::vector<PocItem> items = pocStream(model, 3);
+    ASSERT_GT(items.size(), 40u);
+    for(const PocItem& item : items)
+    {
+        EXPECT_FALSE(hasSizeClass(model, item.values, "large")
+                     && hasValue(model, item.values, "heads", "many"))
+            << item.phase;
+    }
+}
+
+TEST(TestModelRunnerCostLimit, ShapeTierCaseWaitsForATierThatAdmitsIt)
+{
+    const mr::Model model
+        = mr::parseModel(costModelText("{quick: 20, standard: 40, comprehensive: 60, full: 4000}",
+                                       "{quick: 32, standard: 40, comprehensive: 70, full: 130}",
+                                       SHAPE_TIERS),
+                         "unit");
+    const std::vector<PocItem> items = pocStream(model, 3);
+    ASSERT_GT(items.size(), 60u);
+    expectEachCaseFitsItsPosition(model, items);
+    const auto contains = [&](const mr::Case& wanted) {
+        return std::any_of(
+            items.begin(), items.end(), [&](const PocItem& item) { return item.values == wanted; });
+    };
+    for(const std::size_t shape : {std::size_t{2}, std::size_t{3}})
+    {
+        mr::Case first = items[0].values;
+        first[static_cast<std::size_t>(model.sizeClassAxis)] = model.shapeTiers[shape];
+        EXPECT_TRUE(contains(first)) << "shape " << "SHML"[shape] << " of the first row";
+    }
+    mr::TierCursor cursor(model.tierCounts);
+    const auto sizeClass = static_cast<std::size_t>(model.sizeClassAxis);
+    for(const PocItem& item : items)
+    {
+        const bool many = hasValue(model, item.values, "heads", "many");
+        if(many && item.values[sizeClass] == model.shapeTiers[2])
+        {
+            EXPECT_GE(cursor.tier(), 2u) << "shape M costs 64, above the earlier tiers' limits";
+        }
+        if(many && item.values[sizeClass] == model.shapeTiers[3])
+        {
+            EXPECT_EQ(cursor.tier(), 3u) << "shape L costs 128, above the earlier tiers' limits";
+        }
+        cursor.advance();
+    }
+}
+
+TEST(TestModelRunnerCostLimit, TheListDoesNotDependOnTheRequestedTier)
+{
+    const mr::Model model = mr::parseModel(costModelText(COST_TIERS, FLAT_LIMITS), "unit");
+    for(const char* name : GENERATORS)
+    {
+        SCOPED_TRACE(name);
+        auto quickGenerator = mr::makeGenerator(name, model, model.baseCase());
+        auto fullGenerator = mr::makeGenerator(name, model, model.baseCase());
+        const ListedRun quick = listTier(*quickGenerator, model, 0, false, 0);
+        const ListedRun full = listTier(*fullGenerator, model, 3, false, 0);
+        ASSERT_EQ(quick.cases.size(), 10u);
+        ASSERT_GE(full.cases.size(), quick.cases.size());
+        EXPECT_TRUE(std::equal(quick.cases.begin(), quick.cases.end(), full.cases.begin()));
+    }
+}
+
+TEST(TestModelRunnerCostLimit, RandomCasesFitTheTierOfTheirPositionAndRepeat)
+{
+    const mr::Model model = mr::parseModel(
+        costModelText(COST_TIERS, "{quick: 8, standard: 32, comprehensive: 64, full: 128}"),
+        "unit");
+    auto first = mr::makeRandomGenerator(model, model.seed);
+    auto second = mr::makeRandomGenerator(model, model.seed);
+    const CostRun a = runWithTiers(model, *first, 400);
+    const CostRun b = runWithTiers(model, *second, 400);
+    ASSERT_EQ(a.cases.size(), 400u);
+    EXPECT_TRUE(a.tierEnds.empty());
+    expectEachRunCaseFitsItsTier(model, a);
+    EXPECT_EQ(a.cases, b.cases);
+}
+
+TEST(TestModelRunnerCostLimit, RandomEndsATierEarlyWhenNoDrawFits)
+{
+    mr::Case c;
+    {
+        const mr::Model model = mr::parseModel(
+            costModelText(COST_TIERS, "{quick: 1, standard: 32, comprehensive: 32, full: 128}"),
+            "unit");
+        auto generator = mr::makeRandomGenerator(model, model.seed);
+        EXPECT_FALSE(generator->next(c));
+        EXPECT_TRUE(generator->tierEnded());
+        ASSERT_TRUE(generator->next(c));
+        EXPECT_FALSE(generator->tierEnded());
+        EXPECT_LE(costOf(model, c), 32u);
+    }
+    {
+        const mr::Model model = mr::parseModel(
+            costModelText(COST_TIERS, "{quick: 1, standard: 1, comprehensive: 1, full: 1}"),
+            "unit");
+        auto generator = mr::makeRandomGenerator(model, model.seed);
+        for(std::size_t t = 0; t < 3; ++t)
+        {
+            EXPECT_FALSE(generator->next(c)) << "tier " << t;
+            EXPECT_TRUE(generator->tierEnded()) << "tier " << t;
+        }
+        EXPECT_FALSE(generator->next(c));
+        EXPECT_FALSE(generator->tierEnded());
+    }
+}
+
+TEST(TestModelRunnerCostLimit, InstalledSdpaBwdGeneratorsFitTheTierOfTheirPosition)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    for(const char* name : GENERATORS)
+    {
+        SCOPED_TRACE(name);
+        auto generator = mr::makeGenerator(name, model, model.baseCase());
+        const CostRun run = runWithTiers(model, *generator, model.tierCounts.back());
+        EXPECT_GT(run.cases.size(), model.tierCounts[0]);
+        expectEachRunCaseFitsItsTier(model, run);
     }
 }

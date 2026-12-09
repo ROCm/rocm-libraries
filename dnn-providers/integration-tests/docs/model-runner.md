@@ -34,7 +34,9 @@ These optional `model.yaml` keys are for the shapes generator:
   time as a context. An axis of a group stands for the whole group.
 - `cost: {expression: "<expression>", limits: {quick: N, standard: N, comprehensive: N, full: N}}`:
   the cost of one case, from the variables, and the largest cost per tier. Each limit is at least
-  1 and is not smaller than the limit of the tier below it.
+  1 and is not smaller than the limit of the tier below it. The generators with tiers keep each
+  case within the limit of the tier its position falls in by the tier counts. Fuzzing has no
+  tier and no limit.
 - `shape_groups: {file: <file>, pair_with: {<axis id>: [<value id>, ...], ...}}`: groups of fixed
   shape axis values in `<file>`, one `- {id: <id>, values: {<axis id>: <value id>, ...}}` per line.
   The shapes generator gives each group with each `pair_with` value, and with no other shape value.
@@ -61,16 +63,23 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   `--start` and `--count` stops the generator at its last position, so it reports only the values
   found up to there.
 - A tier holds at most its count of cases, and that count includes the cases of the tiers below
-  it. `shapes_at_base` ends a tier sooner when no other case fits the tier's cost limit. The next
-  tier then starts at the next position and continues to its own count. The runner prints a
-  `shortfall:` line for the tier. The end comes from the generator at run time, so every run of
-  the same model and base ends the tier at the same position. `--increment` starts at that
-  position. In an `--increment` run, position 0 is that first case, and the pins come after the
-  tier's count.
+  it. `shapes_at_base` and `random` end a tier sooner when no other case fits the tier's cost
+  limit. The next tier then starts at the next position and continues to its own count. The
+  runner prints a `shortfall:` line for the tier. The end comes from the generator at run time,
+  so every run of the same model and base ends the tier at the same position. `--increment`
+  starts at that position. In an `--increment` run, position 0 is that first case, and the pins
+  come after the tier's count.
 - `shapes_at_base` has a seeded walk after its list. No tier holds walk cases. Walk positions
   start at the full tier's count. Run them with `--tier full --start S --count N`. The seed
   selects the walk and breaks ties in the pair step. The walk is robustness fuzzing over the
   model's values, not production coverage.
+- With a `cost`, the settings generator leaves a case out of a position whose tier limit it
+  exceeds, and its pair stays open. It tries the smallest case for the pair first: the base with
+  the pair's two changes and no optional extra change. It takes a pair that it left out again
+  whenever the position moves into the next tier. `random` draws a case over the limit again
+  from the same seeded stream, and ends the tier early when no draw fits. `shapes_at_base`
+  repairs a too-large case and grows it in a larger tier. The list does not depend on the tier
+  you run: the same positions hold the same cases in every run.
 - With `--generator settings_stepwise_near_base` (the default) or `shapes_at_base`, `--seed N`
   replaces the model's seed. In `settings_stepwise_near_base` the seed breaks ties in the pair
   step, so another seed gives another list that covers the same pairs. The runner prints the
@@ -120,8 +129,8 @@ hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
     --report-dir <dir>
 ```
 
-- Fuzz case i comes from the random generator with the seed: the same model, seed and i give
-  the same case. The runner computes case i directly, so `--start` costs nothing.
+- Fuzz case i is computed from the model, the seed and i: the same three give the same case.
+  The runner computes case i directly, so `--start` costs nothing.
 - `--start S --count N` runs N positions from position S. Without `--count` the run does not
   end; stop it when you want.
 - To reproduce a case, run its seed with `--start i --count 1`. Give the same data mode,

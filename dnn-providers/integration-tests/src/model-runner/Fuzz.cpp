@@ -91,6 +91,16 @@ void FuzzSampler::caseAt(std::uint64_t seed, std::uint64_t i, Case& out) const
     _sampler.sample(rng, out);
 }
 
+bool FuzzSampler::caseAtWithin(std::uint64_t seed,
+                               std::uint64_t i,
+                               std::uint64_t limit,
+                               std::uint64_t maxDraws,
+                               Case& out) const
+{
+    SplitMix64 rng(splitMix64(seed + splitMix64(i)));
+    return _sampler.sampleWithin(rng, out, limit, maxDraws);
+}
+
 std::optional<DataMode> parseDataMode(std::string_view text)
 {
     if(text == "normal")

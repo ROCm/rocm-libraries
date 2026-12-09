@@ -90,13 +90,21 @@ inline constexpr const char* SHAPES_AT_BASE = "shapes_at_base";
 // out at every shape tier. The list skips the rows of the earlier steps. A shape tier case that
 // breaks a rule is left out. A group that applies only in some tiers makes its axes one setting in
 // those tiers and separate settings in the other tiers. The seed breaks ties between setting values
-// with equal numbers of open pairs, and between the open partners of the chosen value.
+// with equal numbers of open pairs, and between the open partners of the chosen value. With a cost,
+// each case stays within the cost limit of the tier of its position, found from the tier counts.
+// A pair counts as covered only by a case that comes out. A row over the limit gives way to the
+// smallest row for its pair, the base with the two changes of the pair and no optional extra
+// change. A pair that no row within the limit covers stays open. Whenever the tier of the
+// position changes, the pairs and cases left out for cost are tried again under the larger limit.
 std::unique_ptr<CaseGenerator> makeSettingsStepwiseNearBaseGenerator(const Model& model,
                                                                      const Case& base,
                                                                      int maxChanges,
                                                                      std::uint64_t seed);
 
-// Random sampling with rule rejection. Case i depends only on (seed, i).
+// Random sampling with rule rejection. Case i depends only on (seed, i) and, with a cost, on the
+// cost limit of the tier of position i. A case over that limit is drawn again from the same seeded
+// stream. When no draw within a bounded number fits, the tier ends early, and the list ends in
+// the full tier.
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed);
 
 // The generator named settings_stepwise_near_base, shapes_at_base or random. `maxChanges`

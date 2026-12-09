@@ -46,22 +46,29 @@ repeating it.
   `tiers:` map with each tier's fixed case-count cap, and, for a model with cost-limited axes
   (shapes), an optional `cost:` block with a per-tier cost cap. A tier's count cap includes the
   cases of the tiers below it. A tier normally runs up to its count cap, but the `shapes_at_base`
-  generator can end a tier early at run time, before the cap, when no further case fits the
-  tier's cost limit — the next tier then starts at the next position and continues to its own
-  cap, and the run reports a shortfall. `--increment` runs only the cases a tier adds over the
-  tier below it.
+  and `random` generators can end a tier early at run time, before the cap, when no further case
+  fits the tier's cost limit — the next tier then starts at the next position and continues to
+  its own cap, and the run reports a shortfall. `--increment` runs only the cases a tier adds
+  over the tier below it. With a `cost:` block, every case of a tier-based generator stays
+  within the cost limit of the tier its position falls in by the count caps, so the list does
+  not depend on the tier you run. Fuzzing has no tier and no cost limit.
 - **Generator** — the algorithm that turns a position `i` into a case, chosen with
   `--generator <name>`. Four are available:
   - `settings_stepwise_near_base` (the default) — grows outward from the base, one tier at a time,
     changing a bounded number of settings per case (`--max-changes 3|4`, default 3). A seed
-    breaks ties in its pair step: the model's seed, or `--seed N` on a tier run.
+    breaks ties in its pair step: the model's seed, or `--seed N` on a tier run. With a cost, a
+    case over the limit of its position is left out and its pair stays open; the generator tries
+    the smallest case for the pair first (the base with the pair's two changes), and takes the
+    pair up again when the position moves into the next tier.
   - `shapes_at_base` — keeps every non-shape axis at the base and varies only the shape axes,
     under the tier's cost cap. The model needs `shape_axes` and a `cost:` block in `model.yaml`;
     of the shipped models, only `sdpa_bwd` has one. No tier holds its seeded walk: walk positions
     start at the full tier's count and run with `--tier full --start`/`--count`. The seed selects
     the walk and breaks ties in the pair step. It is the model's seed, or `--seed N` on a tier run.
     The walk is robustness fuzzing, not production coverage.
-  - `random` — rejection-sampled random cases; case `i` depends only on `(seed, i)`.
+  - `random` — rejection-sampled random cases; case `i` depends only on `(seed, i)`. With a
+    cost, a case over the limit of its position is drawn again from the same seeded stream; when
+    no draw fits, the tier ends early.
 - **Seeds** — two kinds. `model.yaml` sets a fixed generation seed that drives the
   generators (`settings_stepwise_near_base`, `shapes_at_base` and `random` all use it),
   so a tier run of the same model with the same generator always produces the same cases.
@@ -186,11 +193,10 @@ build/bin/hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
     --report-dir <report dir>
 ```
 
-Fuzzing is the `random`-style generator's open-ended sibling: instead of a tiered, bounded
-sequence, case `i` comes directly from `(model, --seed, i)` with no upper end, so `--start` is
-free (the runner never has to generate the cases before it) and a run can simply be left going
-until you decide to stop it. `--fuzz` requires `--seed` and rejects `GTEST_TOTAL_SHARDS` sharding
-(use `--split` instead, below).
+Fuzzing is open-ended: instead of a tiered, bounded sequence, case `i` comes directly from
+`(model, --seed, i)` with no upper end, so `--start` is free (the runner never has to generate
+the cases before it) and a run can simply be left going until you decide to stop it. `--fuzz`
+requires `--seed` and rejects `GTEST_TOTAL_SHARDS` sharding (use `--split` instead, below).
 
 What it can do:
 

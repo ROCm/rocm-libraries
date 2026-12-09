@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "model-runner/CaseScope.hpp"
+
 namespace hipdnn_integration_tests::model_runner::detail
 {
 
@@ -95,6 +97,22 @@ void Sampler::sample(SplitMix64& rng, Case& out) const
         }
     }
     throw std::runtime_error("random sampling found no valid case in 100000000 draws");
+}
+
+bool Sampler::sampleWithin(SplitMix64& rng,
+                           Case& out,
+                           std::uint64_t limit,
+                           std::uint64_t maxDraws) const
+{
+    out.assign(_model.axes.size(), INACTIVE);
+    for(std::uint64_t i = 0; i < maxDraws; ++i)
+    {
+        if(draw(rng, out) && costFits(caseCost(_model, out), limit))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace hipdnn_integration_tests::model_runner::detail

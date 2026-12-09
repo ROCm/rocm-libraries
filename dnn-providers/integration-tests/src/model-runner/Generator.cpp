@@ -17,6 +17,7 @@
 
 #include "model-runner/Fuzz.hpp"
 #include "model-runner/SplitMix64.hpp"
+#include "model-runner/TierCap.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
 #include "model-runner/detail/CoverageSpace.hpp"
 #include "model-runner/detail/PocListing.hpp"
@@ -113,6 +114,8 @@ public:
         , _noLocks(model.axes.size(), false)
         , _lastTier(lastTier)
         , _seed(seed)
+        , _tierCap(model)
+        , _runnerTier(_tierCap.tier())
     {
         if(maxChanges < 1)
         {
@@ -167,10 +170,36 @@ public:
             record(r.values);
         }
         _rows = earlier._rows;
+        _tierCap = earlier._tierCap;
+        _runnerTier = earlier._runnerTier;
         startTier(earlier._tier + 1);
     }
 
     bool next(Case& out) override
+    {
+        if(!produce(out))
+        {
+            return false;
+        }
+        if(_tierCap.active())
+        {
+            _tierCap.advance();
+            if(_tierCap.tier() != _runnerTier)
+            {
+                _runnerTier = _tierCap.tier();
+                reopenLeftOut();
+            }
+        }
+        return true;
+    }
+
+    const char* phase() const override
+    {
+        return _phaseNames[_phase].c_str();
+    }
+
+private:
+    bool produce(Case& out)
     {
         for(;;)
         {
@@ -243,12 +272,6 @@ public:
         }
     }
 
-    const char* phase() const override
-    {
-        return _phaseNames[_phase].c_str();
-    }
-
-private:
     enum class Step
     {
         LowChange,
@@ -394,6 +417,8 @@ private:
         _tier = tier;
         _step = Step::LowChange;
         _cap = START_CAP;
+        _costLeftOut.clear();
+        _costSkippedCase = false;
         const Usage limit = TIER_USAGE[tier];
         for(const auto& block : _space->blocks())
         {
@@ -428,6 +453,44 @@ private:
             }
         }
         countPartners();
+    }
+
+    // True when the case that the row gives at shape tier `shape` is within the cost limit of
+    // the next position. Always true for a model without a cost.
+    bool shapeFits(const Case& row, std::size_t shape) const
+    {
+        if(!_tierCap.active())
+        {
+            return true;
+        }
+        return _shapeCount <= 1 ? _tierCap.fits(_m, row) : _tierCap.fits(_m, caseAt(row, shape));
+    }
+
+    // Keeps `row` when its shape tier S case is within the cost limit; else uses `minimal`, the
+    // row before its optional extra changes. Returns false when neither is within the limit.
+    bool keepWithinCap(Case& row, Case& minimal) const
+    {
+        if(shapeFits(row, 0))
+        {
+            return true;
+        }
+        row = std::move(minimal);
+        return shapeFits(row, 0);
+    }
+
+    // Called when the runner's tier has changed. Starts the passes of the current tier again when
+    // a pair, a value or a shape tier case was left out for cost and may fit the larger limit.
+    void reopenLeftOut()
+    {
+        bool open = _costSkippedCase;
+        for(std::size_t k = 0; !open && k < _costLeftOut.size(); ++k)
+        {
+            open = _covered[_costLeftOut[k]] == 0;
+        }
+        if(open)
+        {
+            startTier(_tier);
+        }
     }
 
     void countPartners()
@@ -627,7 +690,14 @@ private:
             const std::vector<Assignment> fixed = pairAssignments(_values[s][u], _values[t][w]);
             if(_builder.buildWithRetries(fixed, BuildLimits{limit, _cap}, 2, row))
             {
+                Case minimal = _tierCap.active() ? row : Case();
                 extend(row, lockedAxes(_m, fixed), limit, _cap);
+                if(_tierCap.active() && !keepWithinCap(row, minimal))
+                {
+                    _costLeftOut.push_back(i);
+                    movePair(i, s, u, t, w, 0);
+                    continue;
+                }
                 if(isNewRow(row))
                 {
                     return true;
@@ -688,8 +758,15 @@ private:
                     = pairAssignments(_values[block.dims[0]][v[0]], _values[block.dims[1]][v[1]]);
                 if(_builder.buildWithRetries(fixed, BuildLimits{limit, -1}, 4, row))
                 {
+                    Case minimal = _tierCap.active() ? row : Case();
                     extend(
                         row, lockedAxes(_m, fixed), limit, toInt(settingChanges(_m, row, _base)));
+                    if(_tierCap.active() && !keepWithinCap(row, minimal))
+                    {
+                        _costLeftOut.push_back(i);
+                        _round[i] = 0;
+                        continue;
+                    }
                     if(isNewRow(row))
                     {
                         return true;
@@ -717,11 +794,16 @@ private:
                 }
                 std::vector<Assignment> fixed = value.assigns;
                 fixed.insert(fixed.end(), _pin.begin(), _pin.end());
-                if(_builder.buildWithRetries(fixed, BuildLimits{limit, -1}, 4, row)
-                   && isNewRow(row))
+                if(!_builder.buildWithRetries(fixed, BuildLimits{limit, -1}, 4, row)
+                   || !isNewRow(row))
+                {
+                    continue;
+                }
+                if(shapeFits(row, 0))
                 {
                     return true;
                 }
+                _costSkippedCase = true;
             }
         }
         return false;
@@ -774,8 +856,14 @@ private:
                 PocRow& r = _rows[static_cast<std::size_t>(_local)];
                 if((r.shapes & bit) != 0 && (r.emitted & bit) == 0)
                 {
+                    const bool allowed = shapeAllowed(r.values, _block);
+                    if(allowed && !shapeFits(r.values, _block))
+                    {
+                        _costSkippedCase = true;
+                        continue;
+                    }
                     r.emitted = static_cast<std::uint8_t>(r.emitted | bit);
-                    if(!shapeAllowed(r.values, _block))
+                    if(!allowed)
                     {
                         continue;
                     }
@@ -814,7 +902,7 @@ private:
             while(_listShape < _shapeCount)
             {
                 const std::size_t shape = _listShape++;
-                if(shapeAllowed(_listRow, shape))
+                if(shapeAllowed(_listRow, shape) && shapeFits(_listRow, shape))
                 {
                     out = caseAt(_listRow, shape);
                     return true;
@@ -943,6 +1031,13 @@ private:
     std::size_t _tier = 0;
     std::size_t _lastTier;
     std::uint64_t _seed;
+    TierCap _tierCap;
+    // The tier of the next position when the last case came out.
+    std::size_t _runnerTier;
+    // The pairs left out for cost since the passes last started, and whether a value or a shape
+    // tier case was left out.
+    std::vector<std::uint64_t> _costLeftOut;
+    bool _costSkippedCase = false;
     Step _step = Step::LowChange;
     std::size_t _block = 0;
     std::uint64_t _local = 0;
@@ -1011,19 +1106,41 @@ public:
     RandomGenerator(const Model& model, std::uint64_t seed)
         : _sampler(model)
         , _seed(seed)
+        , _cap(model)
     {
     }
 
     bool next(Case& out) override
     {
-        _sampler.caseAt(_seed, _index++, out);
-        return true;
+        _tierEnded = false;
+        if(!_cap.active())
+        {
+            _sampler.caseAt(_seed, _index++, out);
+            return true;
+        }
+        if(_sampler.caseAtWithin(_seed, _index, _cap.limit(), MAX_DRAWS, out))
+        {
+            ++_index;
+            _cap.advance();
+            return true;
+        }
+        _tierEnded = _cap.endTier();
+        return false;
+    }
+
+    bool tierEnded() const override
+    {
+        return _tierEnded;
     }
 
 private:
+    static constexpr std::uint64_t MAX_DRAWS = 100000;
+
     FuzzSampler _sampler;
     std::uint64_t _seed;
+    TierCap _cap;
     std::uint64_t _index = 0;
+    bool _tierEnded = false;
 };
 
 } // namespace
