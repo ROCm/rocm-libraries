@@ -311,6 +311,13 @@ public:
             name_list << delim << "kernel_name";
             value_list << delim << kernel_name;
 
+            // Replay tries the UID before the index, so a rebuild that moves
+            // the index keeps the row. Empty when the library has no UID.
+            name_list << delim << "solution_uid";
+            value_list << delim
+                       << (solution_uid ? ArgumentLogging::format_solution_uid(solution_uid)
+                                        : std::string{});
+
             const char*   tuningEnv  = getenv("HIPBLASLT_TUNING_FILE");
             std::string   tuningPath = tuningEnv;
             std::ofstream file(tuningPath, std::ios::app);

@@ -37,7 +37,11 @@ To find and use the best GEMM kernel for a problem, follow these steps:
 
    .. code-block:: bash
 
-      hipblaslt-bench --api_method c -m 1024 -n 512 -k 1024 --lda 1024 --ldb 1024 --ldc 1024 --ldd 1024  --stride_a 0 --stride_b 0 --stride_c 0 --stride_d 0  --alpha 1.000000 --beta 1.000000 --transA N --transB N --batch_count 1  --a_type f16_r --b_type f16_r --c_type f16_r --d_type f16_r --scale_type f32_r --bias_type f32_r   --compute_type f32_r --algo_method index --solution_index 56073
+      hipblaslt-bench --api_method c -m 1024 -n 512 -k 1024 --lda 1024 --ldb 1024 --ldc 1024 --ldd 1024  --stride_a 0 --stride_b 0 --stride_c 0 --stride_d 0  --alpha 1.000000 --beta 1.000000 --transA N --transB N --batch_count 1  --a_type f16_r --b_type f16_r --c_type f16_r --d_type f16_r --scale_type f32_r --bias_type f32_r   --compute_type f32_r --algo_method uid --solution_uid 0uR2gHnO8VzV
+
+   The logged command names the solution by its SolutionUID. A solution without one, such as a JIT
+   kernel or a kernel registered with ``hipblasLtLocalKernelRegister``, is logged as
+   ``--algo_method index --solution_index <index>`` instead.
 
 #. Set the environment variable ``HIPBLASLT_TUNING_FILE=<file_name>`` to tune and store the tuning result, which indicates the best solution
    indices for the GEMM problems. The ``<file_name>`` points to the tuning file.
@@ -97,10 +101,17 @@ To find and use the best GEMM kernel for a problem, follow these steps:
 How tuned entries are validated
 ===============================
 
-A tuning file records a ``kernel_name`` next to each ``solution_index``. When the file is replayed,
+A tuning file records a ``kernel_name`` and a ``solution_uid`` next to each ``solution_index``.
+When the file is replayed, hipBLASLt first looks the row's SolutionUID up in the current library. A
+UID names the same solution in every build that has it, so the row is used even when a rebuild moved
+the solution to another index. When the row has no UID, or the current library does not know it,
 the index is treated as a lookup hint: hipBLASLt resolves it in the current library and uses it only
 if it still names the same kernel. If it does not, that entry is rejected and the problem falls back
 to normal heuristic selection.
+
+The ``solution_uid`` column is optional. A row without it, or with it empty, has no UID and is
+validated by index and name as before, and a reader that predates the column ignores it. A
+``solution_uid`` cell that is not a ``0u`` base62 UID makes the row invalid.
 
 Validation is per entry, so upgrading hipBLASLt thins a tuning file rather than discarding it, and
 only the shapes that failed need re-tuning. A row that carries a ``solution_name`` instead is

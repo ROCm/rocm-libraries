@@ -1050,6 +1050,7 @@ if(HIPBLASLT_ENABLE_CLIENT AND HIPBLASLT_ENABLE_SAMPLES)
             sample_hipblaslt_gemm_get_all_algos
             sample_hipblaslt_gemm_get_all_algos_ext
             sample_hipblaslt_gemm_get_algo_by_index_ext
+            sample_hipblaslt_gemm_get_algo_by_uid_ext
             sample_hipblaslt_gemm_alphavec_ext
             sample_hipblaslt_gemm_gelu_aux_bias
             sample_hipblaslt_gemm_gelu_aux_bias_ext

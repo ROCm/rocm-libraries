@@ -180,8 +180,8 @@ namespace TensileLite
 
             // Match TunedEntry::sameIdentity: rows can share an index while
             // naming different kernels, and each is a separate rejected entry.
-            using EntryIdentity
-                = std::tuple<int32_t, std::optional<std::string>, std::optional<std::string>>;
+            using EntryIdentity = std::
+                tuple<int32_t, uint64_t, std::optional<std::string>, std::optional<std::string>>;
             std::unordered_map<ProblemOverride, std::set<EntryIdentity>> invalidEntries;
         };
 
@@ -352,7 +352,7 @@ namespace TensileLite
         DiagnosticsState&           state = DiagnosticsState::instance();
         std::lock_guard<std::mutex> lock(state.mutex);
         return state.invalidEntries[key]
-            .emplace(entry.solutionIndex, entry.kernelName, entry.solutionName)
+            .emplace(entry.solutionIndex, entry.solutionUid, entry.kernelName, entry.solutionName)
             .second;
     }
 
