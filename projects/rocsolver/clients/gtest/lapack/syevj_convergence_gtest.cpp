@@ -312,8 +312,8 @@ TEST(checkin_lapack, SYEVJ_overflowing_norm_is_scaled_per_matrix)
     }
 }
 
-/* GESVDJ runs SYEVJ on A^H A, whose squared Frobenius norm overflows in fp32 once
-   sigma_max exceeds about 4e9, while A^H A itself is still representable. */
+namespace
+{
 /* Graded diagonal input whose norm overflows, diag(big, big, tiny, 1) and zeros, is already
    diagonal, so W must be exact: the scaling must not flush tiny to zero. */
 template <typename T>
@@ -333,6 +333,7 @@ void check_graded(rocblas_int n, double big, double tiny)
     for(rocblas_int i = 0; i < n; i++)
         EXPECT_EQ(r.W[i], T(exact[i])) << "eigenvalue " << i << ", n = " << n << ", big = " << big;
 }
+} // namespace
 
 TEST(checkin_lapack, SYEVJ_overflow_scaling_keeps_small_eigenvalues)
 {
@@ -343,6 +344,8 @@ TEST(checkin_lapack, SYEVJ_overflow_scaling_keeps_small_eigenvalues)
     }
 }
 
+/* GESVDJ runs SYEVJ on A^H A, whose squared Frobenius norm overflows in fp32 once
+   sigma_max exceeds about 4e9, while A^H A itself is still representable. */
 TEST(checkin_lapack, GESVDJ_overflowing_gram_norm_is_scaled)
 {
     const rocblas_int n = 4;
