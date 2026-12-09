@@ -152,8 +152,10 @@ extern "C" __global__ void Op2dTensorGeneric(const MIOPEN_TYPE* a,
     const MIOPEN_TYPE* b_off = b + Boffset;
     MIOPEN_TYPE* c_off       = c + Coffset;
 
-    const DIM_TYPE step = gridDim.x * blockDim.x;
-    for(DIM_TYPE gid = blockIdx.x * blockDim.x + threadIdx.x; gid < total_work * c_c; gid += step)
+    // Kernel arguments can fit in DIM_TYPE even when their products or grid-stride indices do not.
+    const uint64_t step = uint64_t{gridDim.x} * blockDim.x;
+    const uint64_t end  = uint64_t{total_work} * c_c;
+    for(uint64_t gid = uint64_t{blockIdx.x} * blockDim.x + threadIdx.x; gid < end; gid += step)
     {
         const auto n      = gid / c_c;
         const auto ch     = gid % c_c;
@@ -390,16 +392,19 @@ extern "C" __global__ void Op3dTensorGeneric(const MIOPEN_TYPE* a,
     const MIOPEN_TYPE* b_off = b + Boffset;
     MIOPEN_TYPE* c_off       = c + Coffset;
 
-    const DIM_TYPE step = gridDim.x * blockDim.x;
-    for(DIM_TYPE gid = blockIdx.x * blockDim.x + threadIdx.x; gid < total_work * c_c * c_h;
-        gid += step)
+    // Widen before forming the plane sizes, even for the narrow kernel argument ABI.
+    const uint64_t c_plane = uint64_t{c_c} * c_h;
+    const uint64_t b_plane = uint64_t{b_c} * b_h;
+    const uint64_t step    = uint64_t{gridDim.x} * blockDim.x;
+    const uint64_t end     = total_work * c_plane;
+    for(uint64_t gid = uint64_t{blockIdx.x} * blockDim.x + threadIdx.x; gid < end; gid += step)
     {
-        const auto n      = gid / (c_c * c_h);
+        const auto n      = gid / c_plane;
         const auto ch     = (gid / c_h) % c_c;
         const auto h      = gid % c_h;
         const auto* a_ptr = a_off + n * a_nstride + ch * a_cstride + h * a_hstride;
-        const auto* b_ptr = b_off + (gid / (b_c * b_h)) * b_nstride +
-                            ((gid / b_h) % b_c) * b_cstride + (gid % b_h) * b_hstride;
+        const auto* b_ptr = b_off + (gid / b_plane) * b_nstride + ((gid / b_h) % b_c) * b_cstride +
+                            (gid % b_h) * b_hstride;
         auto* c_ptr = c_off + n * c_nstride + ch * c_cstride + h * c_hstride;
         *c_ptr      = ApplyTensorOp(*b_ptr, *a_ptr, c_ptr, alpha1, alpha0, beta, use_beta);
     }

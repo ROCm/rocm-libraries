@@ -55,11 +55,12 @@ struct Result
 
 // Logical order: x, hx, cx, input weights, recurrent weights, input biases,
 // recurrent biases. Each group uses the public gate order, not a kernel layout.
-Result Reference(miopenRNNMode_t mode, int gates, const Inputs& p)
+// Keep Steps input slots for every sample; evaluate only the active timesteps.
+Result Reference(miopenRNNMode_t mode, int gates, const Inputs& p, int length = Steps)
 {
     Result out{{}, p[Steps], p[Steps + 1]};
     const auto sigmoid = [](double x) { return 1 / (1 + std::exp(-x)); };
-    for(int t = 0; t < Steps; ++t)
+    for(int t = 0; t < length; ++t)
     {
         const auto input = [&](int g) {
             return p[t] * p[Variables + g] + p[Variables + 2 * gates + g];
@@ -92,13 +93,20 @@ constexpr std::array<float, Steps> Dy{0.3125f, -0.1875f, 0.4375f};
 constexpr float Dhy = -0.125f;
 constexpr float Dcy = 0.25f;
 
-Inputs ReferenceGradients(miopenRNNMode_t mode, int gates, Inputs p, double scale)
+Inputs ReferenceGradients(miopenRNNMode_t mode,
+                          int gates,
+                          Inputs p,
+                          double scale,
+                          int length                         = Steps,
+                          const std::array<float, Steps>& dy = Dy,
+                          double dhy                         = Dhy,
+                          double dcy                         = Dcy)
 {
     const auto loss = [&](const Inputs& values) {
-        const auto out = Reference(mode, gates, values);
-        double value   = out.h * Dhy + (mode == miopenLSTM ? out.c * Dcy : 0);
-        for(int t = 0; t < Steps; ++t)
-            value += out.y[t] * Dy[t];
+        const auto out = Reference(mode, gates, values, length);
+        double value   = out.h * dhy + (mode == miopenLSTM ? out.c * dcy : 0);
+        for(int t = 0; t < length; ++t)
+            value += out.y[t] * dy[t];
         return value;
     };
     // Differentiate the independent smooth reference at the quantized inputs,
@@ -146,6 +154,15 @@ void Check(Buffer& buffer, const Inputs& expected, double tolerance, const char*
             << "element " << i;
 }
 
+// The oracle differentiates in double, whereas the GPU rounds stored gate,
+// recurrent, and gradient intermediates to the tensor dtype. Allow for that
+// accumulated rounding (BF16 more than FP16), with an absolute floor for
+// near-zero results; FP32 needs only a small numerical margin.
+double ReferenceTolerance(miopenDataType_t type)
+{
+    return type == miopenBFloat16 ? 0.035 : type == miopenHalf ? 0.006 : 0.0001;
+}
+
 template <class T>
 void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataType_t type)
 {
@@ -153,7 +170,7 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
                  << "mode=" << mode << " sequence=" << sequence << " type=" << type);
     const bool lstm        = mode == miopenLSTM;
     const int gates        = lstm ? 4 : mode == miopenGRU ? 3 : 1;
-    const double tolerance = type == miopenBFloat16 ? 0.035 : type == miopenHalf ? 0.006 : 0.0001;
+    const double tolerance = ReferenceTolerance(type);
     Dropout dropout;
     Rnn rnn;
     Tensor xy, state, weights, gateDesc;
@@ -542,6 +559,8 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
     }
     HIP_OK(hipStreamSynchronize(stream));
     const auto grad = ReferenceGradients(mode, gates, p, scale);
+    // Normalize the reciprocal input/weight scaling before measuring errors
+    // so the absolute floor does not hide a missing small input gradient.
     Check<T>(dx, Inputs(grad.begin(), grad.begin() + Steps), tolerance / scale, "dx");
     Check<T>(dhx, {grad[Steps]}, tolerance, "dhx");
     if(lstm)
@@ -590,14 +609,330 @@ INSTANTIATE_TEST_SUITE_P(
 
 namespace {
 
+struct GuardedScratch
+{
+    // Preserve the alignment of the HIP allocation while checking both ends
+    // of the exact byte range advertised to the API.
+    static constexpr std::size_t GuardBytes = 256;
+    static constexpr unsigned char Canary   = 0xa5;
+
+    Buffer buffer;
+    std::size_t bytes = 0;
+
+    unsigned char* Data() const { return static_cast<unsigned char*>(buffer.value) + GuardBytes; }
+
+    void Allocate(std::size_t size, miopenAcceleratorQueue_t stream)
+    {
+        bytes            = size;
+        const auto total = bytes + 2 * GuardBytes;
+        ASSERT_NO_FATAL_FAILURE(Scratch(buffer, total));
+        HIP_OK(hipMemsetAsync(buffer, Canary, total, stream));
+    }
+
+    void CheckGuards(const char* name) const
+    {
+        SCOPED_TRACE(name);
+        std::array<unsigned char, GuardBytes> prefix{}, suffix{}, expected{};
+        expected.fill(Canary);
+        HIP_OK(hipMemcpy(prefix.data(), Data() - GuardBytes, GuardBytes, hipMemcpyDeviceToHost));
+        HIP_OK(hipMemcpy(suffix.data(), Data() + bytes, GuardBytes, hipMemcpyDeviceToHost));
+        EXPECT_EQ(prefix, expected) << "prefix canary changed";
+        EXPECT_EQ(suffix, expected) << "suffix canary changed";
+    }
+};
+
+void RunPaddedSequence(miopenRNNMode_t mode, miopenRNNBaseLayout_t layout)
+{
+    SCOPED_TRACE(::testing::Message() << "mode=" << mode << " layout=" << layout);
+    constexpr auto type = miopenBFloat16;
+    constexpr int batch = 3;
+    // Descending order is a three-cycle, so restoring the input order needs
+    // the inverse permutation, not just the same permutation again.
+    constexpr std::array<int, batch> lengths{1, 3, 2};
+    const bool lstm = mode == miopenLSTM;
+    // Supply non-null cell outputs even though these modes have no cell state.
+    const bool checkIgnored = mode == miopenRNNRELU || mode == miopenRNNTANH;
+    const int gates         = lstm ? 4 : mode == miopenGRU ? 3 : 1;
+    const double tolerance  = ReferenceTolerance(type);
+    const auto index        = [layout](int t, int b) {
+        return layout == miopenRNNDataSeqMajorPadded ? t * batch + b : b * Steps + t;
+    };
+
+    Handle handle;
+    Dropout dropout;
+    Rnn rnn;
+    Tensor xy, state, gateDesc;
+    Sequence seq;
+    RNN_OK(miopenCreate(&handle.value));
+    miopenAcceleratorQueue_t stream = nullptr;
+    RNN_OK(miopenGetStream(handle, &stream));
+    RNN_OK(miopenCreateRNNDescriptor(&rnn.value));
+    RNN_OK(miopenCreateDropoutDescriptor(&dropout.value));
+    RNN_OK(miopenSetRNNDescriptor_V2(rnn,
+                                     1,
+                                     1,
+                                     dropout,
+                                     miopenRNNlinear,
+                                     miopenRNNunidirection,
+                                     mode,
+                                     miopenRNNwithBias,
+                                     miopenRNNdefault,
+                                     type));
+    RNN_OK(miopenCreateSeqTensorDescriptor(&seq.value));
+    RNN_OK(miopenSetRNNDataSeqTensorDescriptor(
+        seq, type, layout, Steps, batch, 1, lengths.data(), nullptr));
+    RNN_OK(miopenCreateTensorDescriptor(&xy.value));
+    RNN_OK(miopenCreateTensorDescriptor(&state.value));
+    RNN_OK(miopenCreateTensorDescriptor(&gateDesc.value));
+    const int xyLengths[]    = {batch, 1};
+    const int xyStrides[]    = {1, 1};
+    const int stateLengths[] = {1, batch, 1};
+    const int stateStrides[] = {batch, 1, 1};
+    RNN_OK(miopenSetTensorDescriptor(xy, type, 2, xyLengths, xyStrides));
+    RNN_OK(miopenSetTensorDescriptor(state, type, 3, stateLengths, stateStrides));
+
+    std::size_t weightBytes = 0;
+    RNN_OK(miopenGetRNNParamsSize(handle, rnn, xy, &weightBytes, type));
+    ASSERT_EQ(weightBytes, 4 * gates * sizeof(bfloat16));
+    std::vector<std::size_t> offsets(4 * gates);
+    for(int id = 0; id < 2 * gates; ++id)
+    {
+        RNN_OK(miopenGetRNNLayerParamOffset(rnn, 0, xy, id, gateDesc, &offsets[id]));
+        RNN_OK(miopenGetRNNLayerBiasOffset(rnn, 0, xy, id, gateDesc, &offsets[2 * gates + id]));
+    }
+    Inputs p(Variables + offsets.size());
+    std::vector<bfloat16> packed(offsets.size());
+    for(std::size_t i = 0; i < offsets.size(); ++i)
+    {
+        ASSERT_LT(offsets[i], packed.size());
+        const bfloat16 value(0.1875f + 0.03125f * (i % 7));
+        packed[offsets[i]] = value;
+        p[Variables + i]   = static_cast<float>(value);
+    }
+
+    const bfloat16 poison(std::numeric_limits<float>::quiet_NaN());
+    constexpr float cellSentinel = -29;
+    std::array<bfloat16, batch * Steps> xHost{}, dyHost{}, seqPoison{};
+    std::array<bfloat16, batch> hxHost{}, dhyHost{}, cxHost{}, dcyHost{}, statePoison{}, cellInit{};
+    seqPoison.fill(poison);
+    xHost = dyHost = seqPoison; // Padded input and gradient rows must not enter the recurrence.
+    statePoison.fill(poison);
+    cellInit.fill(lstm ? poison : bfloat16(cellSentinel));
+    Inputs expectedY(batch * Steps), expectedDx(batch * Steps);
+    Inputs expectedHy(batch), expectedCy(batch), expectedDhx(batch), expectedDcx(batch);
+    Inputs expectedDw(offsets.size());
+    // Run the scalar oracle separately for each sample, in the user's order.
+    // The only layout-dependent operation is indexing the padded host buffer.
+    for(int b = 0; b < batch; ++b)
+    {
+        std::array<float, Steps> upstream{};
+        for(int t = 0; t < lengths[b]; ++t)
+        {
+            const auto i = index(t, b);
+            xHost[i]     = bfloat16(0.375f * (3 * b - 7 * t - 1));
+            dyHost[i]    = bfloat16(0.0625f * (3 + b - 3 * t));
+            p[t]         = static_cast<float>(xHost[i]);
+            upstream[t]  = static_cast<float>(dyHost[i]);
+        }
+        hxHost[b]       = bfloat16(0.125f * (2 * b - 1));
+        cxHost[b]       = bfloat16(0.1875f * (1 - b));
+        dhyHost[b]      = bfloat16(0.125f * (b - 2));
+        dcyHost[b]      = bfloat16(0.125f * (b + 1));
+        p[Steps]        = static_cast<float>(hxHost[b]);
+        p[Steps + 1]    = static_cast<float>(cxHost[b]);
+        const auto ref  = Reference(mode, gates, p, lengths[b]);
+        const auto grad = ReferenceGradients(mode,
+                                             gates,
+                                             p,
+                                             1,
+                                             lengths[b],
+                                             upstream,
+                                             static_cast<float>(dhyHost[b]),
+                                             static_cast<float>(dcyHost[b]));
+        for(int t = 0; t < lengths[b]; ++t)
+        {
+            expectedY[index(t, b)]  = ref.y[t];
+            expectedDx[index(t, b)] = grad[t];
+        }
+        expectedHy[b]  = ref.h;
+        expectedCy[b]  = lstm ? ref.c : cellSentinel;
+        expectedDhx[b] = grad[Steps];
+        expectedDcx[b] = lstm ? grad[Steps + 1] : cellSentinel;
+        for(std::size_t i = 0; i < expectedDw.size(); ++i)
+            expectedDw[offsets[i]] += grad[Variables + i];
+    }
+
+    Buffer x, hx, cx, w, y, hy, cy, dx, dhx, dcx, dw, dy, dhy, dcy;
+    ASSERT_NO_FATAL_FAILURE(Upload(x, xHost.data(), xHost.size()));
+    ASSERT_NO_FATAL_FAILURE(Upload(dy, dyHost.data(), dyHost.size()));
+    ASSERT_NO_FATAL_FAILURE(Upload(hx, hxHost.data(), hxHost.size()));
+    ASSERT_NO_FATAL_FAILURE(Upload(dhy, dhyHost.data(), dhyHost.size()));
+    ASSERT_NO_FATAL_FAILURE(Upload(w, packed.data(), packed.size()));
+    ASSERT_NO_FATAL_FAILURE(Upload(y, seqPoison.data(), seqPoison.size()));
+    ASSERT_NO_FATAL_FAILURE(Upload(hy, statePoison.data(), statePoison.size()));
+    ASSERT_NO_FATAL_FAILURE(Upload(dx, seqPoison.data(), seqPoison.size()));
+    ASSERT_NO_FATAL_FAILURE(Upload(dhx, statePoison.data(), statePoison.size()));
+    const std::vector<bfloat16> dwPoison(packed.size(), poison);
+    ASSERT_NO_FATAL_FAILURE(Upload(dw, dwPoison.data(), dwPoison.size()));
+    if(lstm)
+    {
+        ASSERT_NO_FATAL_FAILURE(Upload(cx, cxHost.data(), cxHost.size()));
+        ASSERT_NO_FATAL_FAILURE(Upload(dcy, dcyHost.data(), dcyHost.size()));
+    }
+    if(lstm || checkIgnored)
+    {
+        ASSERT_NO_FATAL_FAILURE(Upload(cy, cellInit.data(), cellInit.size()));
+        ASSERT_NO_FATAL_FAILURE(Upload(dcx, cellInit.data(), cellInit.size()));
+    }
+    const auto checkActive = [&](const Buffer& buffer, const Inputs& expected, const char* name) {
+        SCOPED_TRACE(name);
+        std::array<bfloat16, batch * Steps> output{};
+        HIP_OK(hipMemcpy(output.data(), buffer, sizeof(output), hipMemcpyDeviceToHost));
+        // No padding marker was specified, so only active rows are defined.
+        for(int b = 0; b < batch; ++b)
+            for(int t = 0; t < lengths[b]; ++t)
+            {
+                const auto i = index(t, b);
+                EXPECT_NEAR(static_cast<float>(output[i]),
+                            expected[i],
+                            tolerance * (0.25 + std::abs(expected[i])))
+                    << "sample " << b << ", step " << t;
+            }
+    };
+
+    std::size_t inferBytes = 0, trainBytes = 0, reserveBytes = 0;
+    RNN_OK(miopenGetRNNTempSpaceSizes(handle, rnn, seq, miopenRNNInference, &inferBytes, nullptr));
+    RNN_OK(miopenGetRNNTempSpaceSizes(
+        handle, rnn, seq, miopenRNNTraining, &trainBytes, &reserveBytes));
+    ASSERT_GT(inferBytes, 0);
+    ASSERT_GT(trainBytes, 0);
+    ASSERT_GT(reserveBytes, 0);
+    GuardedScratch infer, workspace, reserve;
+    ASSERT_NO_FATAL_FAILURE(infer.Allocate(inferBytes, stream));
+    ASSERT_NO_FATAL_FAILURE(workspace.Allocate(trainBytes, stream));
+    ASSERT_NO_FATAL_FAILURE(reserve.Allocate(reserveBytes, stream));
+    for(const auto pass : {miopenRNNInference, miopenRNNTraining})
+    {
+        SCOPED_TRACE(pass == miopenRNNInference ? "inference" : "training");
+        const bool training = pass == miopenRNNTraining;
+        const auto& scratch = training ? workspace : infer;
+        if(training)
+        {
+            HIP_OK(hipMemcpy(y, seqPoison.data(), sizeof(seqPoison), hipMemcpyHostToDevice));
+            HIP_OK(hipMemcpy(hy, statePoison.data(), sizeof(statePoison), hipMemcpyHostToDevice));
+            if(lstm || checkIgnored)
+                HIP_OK(hipMemcpy(cy, cellInit.data(), sizeof(cellInit), hipMemcpyHostToDevice));
+        }
+        RNN_OK(miopenRNNForward(handle,
+                                rnn,
+                                pass,
+                                seq,
+                                x,
+                                state,
+                                hx,
+                                hy,
+                                state,
+                                cx,
+                                cy,
+                                seq,
+                                y,
+                                w,
+                                weightBytes,
+                                scratch.Data(),
+                                scratch.bytes,
+                                training ? reserve.Data() : nullptr,
+                                training ? reserveBytes : 0));
+        HIP_OK(hipStreamSynchronize(stream));
+        ASSERT_NO_FATAL_FAILURE(scratch.CheckGuards("forward workspace"));
+        if(training)
+            ASSERT_NO_FATAL_FAILURE(reserve.CheckGuards("forward reserve"));
+        ASSERT_NO_FATAL_FAILURE(checkActive(y, expectedY, "y"));
+        ASSERT_NO_FATAL_FAILURE(Check<bfloat16>(hy, expectedHy, tolerance, "hy"));
+        if(lstm || checkIgnored)
+            ASSERT_NO_FATAL_FAILURE(Check<bfloat16>(cy, expectedCy, lstm ? tolerance : 0, "cy"));
+    }
+
+    RNN_OK(miopenRNNBackwardSeqData(handle,
+                                    rnn,
+                                    seq,
+                                    y,
+                                    dy,
+                                    state,
+                                    hx,
+                                    dhy,
+                                    dhx,
+                                    state,
+                                    cx,
+                                    dcy,
+                                    dcx,
+                                    seq,
+                                    dx,
+                                    w,
+                                    weightBytes,
+                                    workspace.Data(),
+                                    trainBytes,
+                                    reserve.Data(),
+                                    reserveBytes));
+    HIP_OK(hipStreamSynchronize(stream));
+    ASSERT_NO_FATAL_FAILURE(workspace.CheckGuards("backward data workspace"));
+    ASSERT_NO_FATAL_FAILURE(reserve.CheckGuards("backward data reserve"));
+    ASSERT_NO_FATAL_FAILURE(checkActive(dx, expectedDx, "dx"));
+    ASSERT_NO_FATAL_FAILURE(Check<bfloat16>(dhx, expectedDhx, tolerance, "dhx"));
+    if(lstm || checkIgnored)
+        ASSERT_NO_FATAL_FAILURE(Check<bfloat16>(dcx, expectedDcx, lstm ? tolerance : 0, "dcx"));
+
+    // The weight pass consumes the workspace populated by backward data.
+    RNN_OK(miopenRNNBackwardWeightsSeqTensor(handle,
+                                             rnn,
+                                             seq,
+                                             x,
+                                             state,
+                                             hx,
+                                             seq,
+                                             y,
+                                             dw,
+                                             weightBytes,
+                                             workspace.Data(),
+                                             trainBytes,
+                                             reserve.Data(),
+                                             reserveBytes));
+    HIP_OK(hipStreamSynchronize(stream));
+    ASSERT_NO_FATAL_FAILURE(workspace.CheckGuards("backward weights workspace"));
+    ASSERT_NO_FATAL_FAILURE(reserve.CheckGuards("backward weights reserve"));
+    ASSERT_NO_FATAL_FAILURE(Check<bfloat16>(dw, expectedDw, tolerance, "weights and biases"));
+}
+
+} // namespace
+
+using GPU_RNNPaddedSequence_BFP16 =
+    ::testing::TestWithParam<std::tuple<miopenRNNMode_t, miopenRNNBaseLayout_t>>;
+
+TEST_P(GPU_RNNPaddedSequence_BFP16, AllPasses)
+{
+#if !MIOPEN_USE_ROCBLAS
+    GTEST_SKIP() << "BF16 RNN requires rocBLAS";
+#endif
+    const auto [mode, layout] = GetParam();
+    RunPaddedSequence(mode, layout);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Quick,
+    GPU_RNNPaddedSequence_BFP16,
+    ::testing::Combine(::testing::Values(miopenRNNRELU, miopenRNNTANH, miopenLSTM, miopenGRU),
+                       ::testing::Values(miopenRNNDataSeqMajorPadded,
+                                         miopenRNNDataBatchMajorPadded)));
+
+namespace {
+
 void RunNullHxBias(miopenRNNMode_t mode,
                    int hidden,
                    const std::vector<int>& batches,
                    miopenStatus_t expectedStatus = miopenStatusSuccess)
 {
-    constexpr auto type  = miopenBFloat16;
-    const bool lstm      = mode == miopenLSTM;
-    const bool gru       = mode == miopenGRU;
+    constexpr auto type = miopenBFloat16;
+    const bool lstm     = mode == miopenLSTM;
+    const bool gru      = mode == miopenGRU;
     const bool rounding =
         mode == miopenRNNRELU && batches.size() == 2 && batches[0] == 2 && batches[1] == 2;
     const int directions = gru || rounding ? 1 : 2;
@@ -807,6 +1142,9 @@ void RunNullHxBias(miopenRNNMode_t mode,
         {
             const auto expected = expectedBias[id * hidden + h];
             const auto actual   = static_cast<float>(dwHost[offsets[id] + h]);
+            // Nonzero LSTM terms accumulate BF16 rounding through the gates
+            // and cell-gradient carry before the FP32 reduction and final cast.
+            // Allow 2% for those terms; a zero reference still requires exact zero.
             if(lstm)
                 EXPECT_NEAR(actual, expected, 0.02 * std::abs(expected))
                     << "bias " << id << ", lane " << h;

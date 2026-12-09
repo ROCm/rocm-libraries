@@ -652,6 +652,32 @@ void ReduceTensorDescriptor::ReduceTensor(const Handle& handle,
     ValidateReduceTensorFitsIntoInt(aDesc, "input");
     ValidateReduceTensorFitsIntoInt(cDesc, "output");
 
+    // invariantLength and toReduceLength are used to determine the kernel configuration
+    const auto invariantLength = cDesc.GetElementSize();
+    const auto toReduceLength  = aDesc.GetElementSize() / invariantLength;
+
+    const ReductionMethod_t reduceImpl =
+        configurator.getReductionMethod(invariantLength, toReduceLength);
+    // element counts are only bounded by the byte span checks above for non-overlapping tensors
+    ToIntOrThrow(invariantLength, "output element count");
+    const int origReduceLen = ToIntOrThrow(toReduceLength, "reduced element count");
+    const int gridSize =
+        ToIntOrThrow(configurator.getGridSize(invariantLength, toReduceLength), "grid size");
+    const int blkGroupSize =
+        (reduceImpl == Reduce_MultiBlock) ? static_cast<int>(gridSize / invariantLength) : 0;
+
+    const bool useTwoCalls = (reduceImpl == Reduce_MultiBlock);
+
+    // Validate kernel geometry before inspecting the caller's workspace.
+    const auto use_padding = detailDynamic::get_padding_need(reduceImpl,
+                                                             invariantLength,
+                                                             toReduceLength,
+                                                             gridSize,
+                                                             blockSize,
+                                                             handle.GetWavefrontWidth(),
+                                                             blkGroupSize,
+                                                             tunable);
+
     std::size_t ws_sizeInBytes      = this->GetWorkspaceSize(handle, aDesc, cDesc);
     std::size_t indices_sizeInBytes = this->GetIndicesSize(aDesc, cDesc);
 
@@ -665,10 +691,6 @@ void ReduceTensorDescriptor::ReduceTensor(const Handle& handle,
     if(indices_sizeInBytes > indicesSizeInBytes)
         MIOPEN_THROW(miopenStatusBadParm, "The indices size allocated is not enough!");
 
-    // invariantLength and toReduceLength are used to determine the kernel configuration
-    const auto invariantLength = cDesc.GetElementSize();
-    const auto toReduceLength  = aDesc.GetElementSize() / invariantLength;
-
     int64_t ws_buf2_bytes_offset = 0;
 
     if(need_indices)
@@ -680,18 +702,6 @@ void ReduceTensorDescriptor::ReduceTensor(const Handle& handle,
 
         ws_buf2_bytes_offset = GetPartialIndicesOffset(workspace_size * partialSize);
     }
-
-    const ReductionMethod_t reduceImpl =
-        configurator.getReductionMethod(invariantLength, toReduceLength);
-    // element counts are only bounded by the byte span checks above for non-overlapping tensors
-    ToIntOrThrow(invariantLength, "output element count");
-    const int origReduceLen = ToIntOrThrow(toReduceLength, "reduced element count");
-    const int gridSize =
-        ToIntOrThrow(configurator.getGridSize(invariantLength, toReduceLength), "grid size");
-    const int blkGroupSize =
-        (reduceImpl == Reduce_MultiBlock) ? static_cast<int>(gridSize / invariantLength) : 0;
-
-    const bool useTwoCalls = (reduceImpl == Reduce_MultiBlock);
 
     std::vector<int> toReduceDims;
     std::vector<int> invariantDims;
@@ -809,15 +819,6 @@ void ReduceTensorDescriptor::ReduceTensor(const Handle& handle,
         network_config += "RED";
         network_config += std::to_string(toReduceDims.size()) + "_";
         network_config += "BSIZE_" + std::to_string(tunable->BlockSize);
-
-        auto use_padding = detailDynamic::get_padding_need(reduceImpl,
-                                                           invariantLength,
-                                                           toReduceLength,
-                                                           gridSize,
-                                                           tunable->BlockSize,
-                                                           handle.GetWavefrontWidth(),
-                                                           blkGroupSize,
-                                                           tunable);
 
         std::string param1 =
             param +
