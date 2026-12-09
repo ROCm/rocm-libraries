@@ -1596,6 +1596,24 @@ struct UnMerge
 // This is a limit on index values, not on bytes, so it does not depend on the data type (unlike
 // the 2GB limit, which is in bytes and is therefore not enough for 8-bit types).
 
+// The poison of the padding rows / columns: the smallest value that moves the smallest lower
+// coordinate of a legitimate row to length: length + max(0, below - begin), where the smallest
+// coordinate is begin - below, so that below - begin is its distance under 0. For a forward /
+// backward weight problem begin is 0 and below is the left pad, for backward data begin is the
+// first Ho of the slice and below the largest ydot times the ydot step. The device transforms
+// (their Poison()) and the host checks all use this function, so that the range limits cannot
+// drift from the value the transforms add. A host check may pass an upper bound of below (a lower
+// bound of the smallest coordinate), which gives a bigger poison and is conservative. The result
+// has the type of length: the device uses 32-bit unsigned arithmetic (a poisoned coordinate
+// wraps), the host 64-bit signed arithmetic.
+template <typename Length, typename Below, typename Begin = Below>
+__host__ __device__ constexpr Length
+ConvPaddingPoison(Length length, Below below, Begin begin = Begin{0})
+{
+    return length +
+           (below > begin ? static_cast<Length>(below) - static_cast<Length>(begin) : Length{0});
+}
+
 // Host check of the upper side, see above. min_lower_index is the smallest lower coordinate of a
 // legitimate row, max_lower_index the largest one. The coordinates of a descriptor are moved by
 // adding the difference of the new and of the old lower index (UpdateLowerIndex), and a kernel can
@@ -1605,8 +1623,9 @@ __host__ constexpr bool IsConvPaddingPoisonRangeSupported(long_index_t first_spa
                                                           long_index_t min_lower_index,
                                                           long_index_t max_lower_index)
 {
-    const long_index_t below  = min_lower_index < 0 ? -min_lower_index : 0;
-    const long_index_t poison = first_spatial_length + below;
+    const long_index_t below = min_lower_index < 0 ? -min_lower_index : 0;
+    const long_index_t poison =
+        ConvPaddingPoison<long_index_t>(first_spatial_length, -min_lower_index);
     // the poisoned coordinate must stay below 2^31, and so must its distance to the smallest
     // coordinate (the kernels move a coordinate by the difference of the two)
     return max_lower_index + 2 * poison + below <= (long_index_t{1} << 31) - 1;
@@ -1685,8 +1704,9 @@ __host__ bool IsConvInputTransformRangeSupported(long_index_t N,
     {
         return false;
     }
-    // same poison as ConvFwdDataImplicitGemmInTransform::Poison
-    const long_index_t poison = in_length[0] + (left_pad[0] > 0 ? left_pad[0] : 0);
+    // the poison of ConvFwdDataImplicitGemmInTransform::Poison (the smallest coordinate is
+    // -left_pad)
+    const long_index_t poison = ConvPaddingPoison<long_index_t>(in_length[0], left_pad[0]);
 
     // Condition 2. The terms of the offset that are the same in both cases below: the largest
     // channel (the channel is the fastest index of k and is never poisoned) and the other spatial
@@ -1794,7 +1814,7 @@ struct ConvBwdDataImplicitGemmOutTransform
                                            low_lengths_magic_divisor_shift_[I0]);
         const uint32_t below = ydot_max * static_cast<uint32_t>(-HRatio_);
         const uint32_t begin = static_cast<uint32_t>(IHTildeSliceBegin_);
-        return static_cast<uint32_t>(Ho_) + (below > begin ? below - begin : 0u);
+        return ConvPaddingPoison(static_cast<uint32_t>(Ho_), below, begin);
     }
 
     Tuple<index_t, index_t, index_t, index_t>
@@ -2100,9 +2120,8 @@ struct ConvFwdDataImplicitGemmInTransform
     // length + max(0, left_pad).
     __host__ __device__ constexpr uint32_t Poison() const
     {
-        const index_t left_pad = left_pads_[Number<0>{}];
-        return static_cast<uint32_t>(in_lengths_[Number<0>{}]) +
-               (left_pad > 0 ? static_cast<uint32_t>(left_pad) : 0u);
+        return ConvPaddingPoison(static_cast<uint32_t>(in_lengths_[Number<0>{}]),
+                                 left_pads_[Number<0>{}]);
     }
 
     __host__ __device__ constexpr ConvFwdDataImplicitGemmInTransform() = default;

@@ -182,7 +182,10 @@ struct TransformConvBwdDataToGemm_v1
             {
                 return false;
             }
-            const long_index_t poison = Ho_ - min_ho;
+            // the poison of ConvBwdDataImplicitGemmOutTransform::Poison, for the lower bound min_ho
+            // of the smallest Ho coordinate (it ignores IHTildeSliceBegin_ >= 0, which only makes
+            // the smallest coordinate larger and the poison smaller)
+            const long_index_t poison = ConvPaddingPoison<long_index_t>(Ho_, -min_ho);
 
             // M = N * TildeSlice is at most GemmMPerBlock - 1 below m_padded
             const long_index_t tilde_slice_min =
