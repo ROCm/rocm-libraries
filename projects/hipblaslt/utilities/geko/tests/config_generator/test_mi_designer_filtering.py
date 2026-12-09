@@ -7,7 +7,7 @@ Tests focus on:
 - reject0: MX+subtile requires even MIWaveTile unless A and B are 8-bit float
 - reject1/reject2: MX scale loading bytesLoaded checks
 - reject3: Subtile DepthU divisibility checks
-- reject4, DepthU 1024 and dual-period DepthU 128 rules for mxfp8 subtile
+- reject4, DepthU 1024 (any LSU) and dual-period DepthU 128 rules for mxfp8 subtile
 """
 
 from __future__ import annotations
@@ -538,10 +538,10 @@ def test_reject5_subtile_accumulator_budget(mxfp8_groups: list) -> None:
 
 
 @pytest.mark.cg_components
-def test_depthu_1024_only_with_lsu(mxfp8_groups: list) -> None:
-    """DepthU 1024 is searched only with LSU>1."""
+def test_depthu_1024_with_every_lsu(mxfp8_groups: list) -> None:
+    """DepthU 1024 is searched with LSU 1, 2 and 4."""
     lsus_1024 = {g["MatrixInstruction"].metadata["LSU"] for g in mxfp8_groups if g["DepthU"].values == [1024]}
-    assert lsus_1024 and 1 not in lsus_1024
+    assert lsus_1024 == {1, 2, 4}
 
 
 @pytest.mark.cg_components

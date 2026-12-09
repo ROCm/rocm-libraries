@@ -571,11 +571,6 @@ class MIDesign:
       dual_period = self._is_dual_period(mfma_cand, depthu)
 
       if self._subtile_enabled:
-        # Keeps the LSU=1 space unchanged: DepthU 1024 is only searched with LSU>1.
-        if depthu == 1024 and mfma_cand.LSU == 1:
-          logger.debug("DepthU=1024 skipped for LSU=1, mfma=%s", mfma)
-          continue
-
         # reject3: DepthU must be a multiple of numSubIterK * MatrixInstK * LSU.
         if self._mx_enabled:
           num_sub_iter_k = 1 if dual_period else 2

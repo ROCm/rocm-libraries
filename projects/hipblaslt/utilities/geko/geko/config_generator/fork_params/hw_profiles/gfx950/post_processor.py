@@ -292,6 +292,8 @@ SUBTILE_ACTIVE_PARAMS = frozenset({
     "DepthU",
     "WorkGroupMapping",
     "WorkGroupMappingXCC",
+    "StaggerU",
+    "PrefetchLocalRead",
     "TileProcessingStrategy",
     "WorkAssignment",
     "NonTemporalA",
@@ -361,8 +363,6 @@ class GFX950SubtilePostProcessor(BasePostProcessor):
 
         overrides = {
             "DepthU": [fixed_DU],
-            "WorkGroupMapping": [0],
-            "WorkGroupMappingXCC": [-1],
             "PersistentXCCMapping": [0],
             "TileProcessingStrategy": ["StreamK"],
             "WorkAssignment": ["StaticGrid"],
