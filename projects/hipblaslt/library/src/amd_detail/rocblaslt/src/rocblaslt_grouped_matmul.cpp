@@ -224,6 +224,13 @@ namespace
                 log_error(__func__, "grouped layouts must be column major");
                 return rocblaslt_status_invalid_value;
             }
+            // A per-group ld array is in device memory, so only the uniform ld is checked.
+            if(!l->ld_array && l->ld < 0)
+            {
+                log_error(
+                    __func__, "a grouped leading dimension must be zero or positive", "ld", l->ld);
+                return rocblaslt_status_invalid_size;
+            }
         }
         if(matC->type != matD->type)
         {

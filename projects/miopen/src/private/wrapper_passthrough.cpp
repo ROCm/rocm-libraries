@@ -51,19 +51,6 @@ extern "C" miopenStatus_t miopenGetVersion(size_t* major, size_t* minor, size_t*
     return miopenGetVersion_impl(major, minor, patch);
 }
 
-extern "C" miopenStatus_t miopenCreate(miopenHandle_t* handle)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenCreate);
-    return miopenCreate_impl(handle);
-}
-
-extern "C" miopenStatus_t miopenCreateWithStream(miopenHandle_t* handle,
-                                                 miopenAcceleratorQueue_t stream)
-{
-    MIOPEN_WRAPPER_DISPATCH(miopenCreateWithStream);
-    return miopenCreateWithStream_impl(handle, stream);
-}
-
 extern "C" miopenStatus_t miopenSetStream(miopenHandle_t handle, miopenAcceleratorQueue_t streamID)
 {
     MIOPEN_WRAPPER_DISPATCH(miopenSetStream);

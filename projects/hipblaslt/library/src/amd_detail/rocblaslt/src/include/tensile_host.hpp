@@ -72,6 +72,13 @@ void initTensileGemmData(rocblaslt_handle       handle,
                          size_t                 maxWorkspaceBytes,
                          std::shared_ptr<void>& gemmData);
 
+// Acquire fresh or reset descriptor problem data. Returns the key for release, or -1
+// when the thread cache has already been destroyed.
+int  acquireTensileGemmData(hipDataType            dataType,
+                            rocblaslt_compute_type typeCompute,
+                            std::shared_ptr<void>& gemmData);
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData);
+
 /*******************************************************************************
  * runContractionProblem() solves a RocblasltContractionProblem *
  *******************************************************************************/
