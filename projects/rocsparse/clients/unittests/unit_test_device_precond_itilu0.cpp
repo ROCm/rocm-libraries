@@ -1409,36 +1409,44 @@ TEST_F(PrecondItilu0, temporary_storage_when_the_handle_buffer_is_small)
 // 65, with a free sweep, the COO option and the verbose table.
 TEST_F(PrecondItilu0, public_interface_sweep_kernels)
 {
-    const auto check = [&](rocsparse_itilu0_alg alg, int32_t m, int32_t w, rocsparse_int extra) {
-        SCOPED_TRACE("alg " + std::to_string(alg) + " m " + std::to_string(m) + " w "
-                     + std::to_string(w));
-        const auto         a = make_band_matrix<double>(m, w);
-        itilu0_run<double> r;
-        r.prepare(
-            handle, alg, a, stopping | nrm_residual | nrm_correction | history_opt | extra, 80);
-        const auto out = r.compute(handle, default_tol<double>(), 1);
-        ASSERT_EQ(out.compute_status, rocsparse_status_success);
-        // The log holds the correction norms, then the residual norms, of every sweep.
-        rocsparse_int       niter = -1;
-        std::vector<double> log(2 * 80, -1.0);
-        ASSERT_EQ(history<double>(handle, alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_EQ(niter, out.nmaxiter);
-        expect_close(
-            to_host(r.dilu), host_ilu0(a), iterative_tolerance<double>(true, max_row_length(a)));
-        ASSERT_GE(niter, 1);
-        ASSERT_LE(niter, 80);
-        for(rocsparse_int i = 0; i < 2 * niter; ++i)
-        {
-            EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
-            EXPECT_GE(log[i], 0.0) << "entry " << i;
-        }
-        if(niter > 1)
-            EXPECT_LT(log[2 * niter - 1], log[niter]);
-        if(niter < 80)
-            EXPECT_LE(log[2 * niter - 1], default_tol<double>());
-    };
+    const auto check =
+        [&](rocsparse_itilu0_alg alg, int32_t m, int32_t w, rocsparse_int extra, int fill = 0) {
+            SCOPED_TRACE("alg " + std::to_string(alg) + " m " + std::to_string(m) + " w "
+                         + std::to_string(w));
+            const auto         a = make_band_matrix<double>(m, w);
+            itilu0_run<double> r;
+            r.prepare(handle,
+                      alg,
+                      a,
+                      stopping | nrm_residual | nrm_correction | history_opt | extra,
+                      80,
+                      fill);
+            const auto out = r.compute(handle, default_tol<double>(), 1);
+            ASSERT_EQ(out.compute_status, rocsparse_status_success);
+            // The log holds the correction norms, then the residual norms, of every sweep.
+            rocsparse_int       niter = -1;
+            std::vector<double> log(2 * 80, -1.0);
+            ASSERT_EQ(history<double>(handle, alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+                      rocsparse_status_success);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_EQ(niter, out.nmaxiter);
+            expect_close(to_host(r.dilu),
+                         host_ilu0(a),
+                         iterative_tolerance<double>(true, max_row_length(a)));
+            ASSERT_GE(niter, 1);
+            ASSERT_LE(niter, 80);
+            for(rocsparse_int i = 0; i < 2 * niter; ++i)
+            {
+                EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
+                EXPECT_GE(log[i], 0.0) << "entry " << i;
+            }
+            if(niter > 1)
+                EXPECT_LT(log[2 * niter - 1], log[niter]);
+            if(niter < 80)
+                EXPECT_LE(log[2 * niter - 1], default_tol<double>());
+        };
+    // TODO: poison the async_inplace workspace too once its correction history is
+    // written (follow-up of #15953); with 0xa7 it reads back as -4.65e-15.
     const auto inplace = rocsparse_itilu0_alg_async_inplace;
     check(inplace, 4, 1, 0);
     for(const int32_t m : {4, 8, 16, 32, 64, 65})
@@ -1447,6 +1455,11 @@ TEST_F(PrecondItilu0, public_interface_sweep_kernels)
     check(inplace, 8, 8, rocsparse_itilu0_option_coo_format);
     check(rocsparse_itilu0_alg_sync_split, 4, 4, verbose_opt);
     check(rocsparse_itilu0_alg_sync_split, 65, 65, 0);
+    // An unwritten correction history slot must not pass for a norm.
+    const auto split = rocsparse_itilu0_alg_async_split;
+    check(split, 4, 1, 0, 0xa7);
+    for(const int32_t m : {4, 8, 16, 32, 64, 65})
+        check(split, m, m, 0, 0xa7);
 }
 
 // The extended interface only implements the split algorithms; the others are refused
