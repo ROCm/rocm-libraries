@@ -243,6 +243,10 @@ globalParameters["UniformSummationOrder"] = -1
 # This is intentionally independent of ProblemType.StridedBatched so universal
 # strided kernels can exercise their ArgType==3 general-batched path.
 globalParameters["BatchMode"] = 0
+# Language of the MultipleBuffer PostGSU (output conversion) helper kernels:
+# "Source" builds them from HIP; "Assembly" generates the ones
+# KernelWriterConversionAsm supports in assembly and keeps HIP for the rest.
+globalParameters["PostGSUKernelLanguage"] = "Source"
 # Check the shared Synchronizer buffer (OR-reduced on the GPU) after each run
 # iteration's launches and fail the run if a kernel left it nonzero; residue
 # is otherwise silent, corrupting a later launch rather than the one that left
