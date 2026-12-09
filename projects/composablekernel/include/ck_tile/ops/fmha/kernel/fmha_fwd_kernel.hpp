@@ -693,11 +693,12 @@ struct FmhaFwdKernel
         // P = act(scale_s S) * out_scale
         float out_scale = 1.f;
         // a mask: query i of a batch takes its keys j with
-        // i + shift - window_left <= j <= i + shift + window_right, a bound below 0 being none;
-        // shift 0, or with window_bottom_right the batch's seqlen_k - seqlen_q
-        int32_t window_left      = -1;
-        int32_t window_right     = -1;
-        bool window_bottom_right = false;
+        // i + shift - window_size_left <= j <= i + shift + window_size_right, a bound below 0
+        // being none; shift 0, or with mask_type MASK_FROM_BOTTOM_RIGHT the batch's
+        // seqlen_k - seqlen_q (FMHA's names; its masks are compiled in, this one is not)
+        int32_t window_size_left  = -1;
+        int32_t window_size_right = -1;
+        int32_t mask_type         = 0;
     };
     static constexpr bool kHasActivationKargs = detail::selectable_activation_v<FmhaPipeline>;
 
@@ -2122,13 +2123,17 @@ struct FmhaFwdKernel
         {
             if(general)
             {
-                norm.out_scale    = kargs.out_scale;
-                norm.window_left  = kargs.window_left;
-                norm.window_right = kargs.window_right;
-                norm.window_shift = kargs.window_bottom_right ? kargs.seqlen_k - kargs.seqlen_q : 0;
-                norm.activation   = kargs.head_activation_ptr != nullptr
-                                        ? kargs.head_activation_ptr[i_nhead]
-                                        : kargs.activation;
+                norm.out_scale         = kargs.out_scale;
+                norm.window_size_left  = kargs.window_size_left;
+                norm.window_size_right = kargs.window_size_right;
+                norm.window_shift =
+                    kargs.mask_type ==
+                            static_cast<int32_t>(GenericAttentionMaskEnum::MASK_FROM_BOTTOM_RIGHT)
+                        ? kargs.seqlen_k - kargs.seqlen_q
+                        : 0;
+                norm.activation = kargs.head_activation_ptr != nullptr
+                                      ? kargs.head_activation_ptr[i_nhead]
+                                      : kargs.activation;
             }
         }
         if constexpr(kHasRowNormKargs)
@@ -2593,8 +2598,10 @@ struct FmhaFwdKernel
             return kargs.head_activation_ptr == nullptr && kargs.kv_batch_ptr == nullptr &&
                    kargs.seqstart_o_ptr == nullptr && !kargs.seqstart_pairs && !kargs.broadcast_q &&
                    DefaultHeads(kargs.num_head_q) &&
-                   FmhaPipeline::DefaultCall(
-                       kargs.activation, kargs.out_scale, kargs.window_left, kargs.window_right);
+                   FmhaPipeline::DefaultCall(kargs.activation,
+                                             kargs.out_scale,
+                                             kargs.window_size_left,
+                                             kargs.window_size_right);
         else
             return true;
     }

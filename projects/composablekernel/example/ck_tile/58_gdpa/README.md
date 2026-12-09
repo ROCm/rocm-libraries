@@ -29,8 +29,9 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
 
 - gfx1250 (gfx125x targets only; on other targets the directory builds nothing);
 - fp16 and bf16, head dim 128 for Q, K and V;
-- a mask given by window bounds (`gdpa_fwd_args::window_left` / `window_right` /
-  `window_bottom_right`: causal, sliding windows) and a scale past the activation
+- a mask as FMHA's (`gdpa_fwd_args::mask_type`, `window_size_left`, `window_size_right`; the
+  runner's `-mask`: causal, sliding windows from the top-left or the bottom-right; the key
+  tiles out of a query tile's windows are not computed) and a scale past the activation
   (`out_scale`); no bias, dropout or LSE;
 - group mode: several batches on one set of keys (`kv_batch_ptr`), one batch of queries for
   every batch of keys (`broadcast_q`), the output's batches where `seqstart_o_ptr` says,

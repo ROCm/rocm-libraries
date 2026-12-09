@@ -50,8 +50,8 @@ at::Tensor varlen_fwd(const at::Tensor& q,            // total_q x num_heads x h
                       // P = act(scale * S) * out_scale
                       float out_scale = 1.f,
                       // the mask (gdpa_fwd_args): bounds below 0 are none
-                      int window_left          = -1,
-                      int window_right         = -1,
-                      bool window_bottom_right = false);
+                      int window_size_left  = -1,
+                      int window_size_right = -1,
+                      int mask_type         = 0);
 
 } // namespace ck_tile::gdpa::torch_api

@@ -5,6 +5,7 @@
 
 #include "ck_tile/host.hpp"
 #include "gdpa_fwd.hpp"
+#include "mask.hpp"
 #include "utils.hpp"
 
 #include <cmath>
@@ -35,10 +36,8 @@ struct gdpa_fwd_problem
     // an activation a query head (names; empty: `activation` for every head)
     std::vector<std::string> head_activations;
     // P = act(scale S) * out_scale, and the mask (gdpa_fwd_args)
-    float out_scale          = 1.f;
-    int window_left          = -1;
-    int window_right         = -1;
-    bool window_bottom_right = false;
+    float out_scale = 1.f;
+    mask_info mask;
     // the fused norms (gdpa_fwd_traits), with weights (and a bias) or not, and a residual
     // past the RMS norm
     bool rms_norm     = false;
@@ -251,13 +250,13 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                                 : p.norm_residual == 1 ? residual_buf.GetDeviceBuffer()
                                                        : nullptr;
     // (the layer norm's eps twice the RMS norm's: one taken for the other shows)
-    args.rms_norm_eps        = p.norm_eps;
-    args.layernorm_eps       = 2 * p.norm_eps;
-    args.out_scale           = p.out_scale;
-    args.window_left         = p.window_left;
-    args.window_right        = p.window_right;
-    args.window_bottom_right = p.window_bottom_right;
-    args.activation_id       = act_id;
+    args.rms_norm_eps      = p.norm_eps;
+    args.layernorm_eps     = 2 * p.norm_eps;
+    args.out_scale         = p.out_scale;
+    args.mask_type         = static_cast<ck_tile::index_t>(p.mask.type);
+    args.window_size_left  = p.mask.left;
+    args.window_size_right = p.mask.right;
+    args.activation_id     = act_id;
     args.head_activation_ptr =
         head_acts.empty() ? nullptr : static_cast<const int32_t*>(head_acts_buf.GetDeviceBuffer());
     // (the fused norms on more than three heads: the kernel's scratch)
@@ -273,10 +272,10 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     // the result line, in tile_example_fmha_fwd's style
     std::cout << "[" << prec << "|" << p.mode << "] b:" << p.batch << ", h:" << p.nhead_q << "/"
               << nhead_k << ", s:" << max_seqlen_q << "/" << max_seqlen_k << ", d:" << d << "/" << d
-              << ", scale_s:" << p.scale << ", act:" << p.activation << ", rms_norm:" << p.rms_norm
-              << ", q_residual:" << p.q_residual << ", layernorm:" << p.layernorm
-              << ", norm_weights:" << p.norm_weights << ", norm_residual:" << p.norm_residual
-              << std::flush;
+              << ", scale_s:" << p.scale << ", mask:" << p.mask << ", act:" << p.activation
+              << ", rms_norm:" << p.rms_norm << ", q_residual:" << p.q_residual
+              << ", layernorm:" << p.layernorm << ", norm_weights:" << p.norm_weights
+              << ", norm_residual:" << p.norm_residual << std::flush;
 
     // one untimed run for the check (it prints the instance's name at log level 1), then the
     // timed ones
@@ -334,9 +333,9 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                             act_id,
                             head_acts,
                             p.out_scale,
-                            p.window_left,
-                            p.window_right,
-                            p.window_bottom_right);
+                            p.mask.type != mask_enum::no_mask ? p.mask.left : -1,
+                            p.mask.type != mask_enum::no_mask ? p.mask.right : -1,
+                            p.mask.type == mask_enum::mask_bottom_right);
     if(p.rms_norm)
         ck_tile::reference_gdpa_rms_norm(ref.data(),
                                          p.q_residual ? q.data() : nullptr,

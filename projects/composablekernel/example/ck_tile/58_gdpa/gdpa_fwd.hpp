@@ -135,14 +135,15 @@ struct gdpa_fwd_args
     const int32_t* head_activation_ptr = nullptr;
     // P = act(scale_s * S) * out_scale: a scale past the activation
     float out_scale = 1.f;
-    // A mask: query i of a batch takes its keys j with
-    //   i + shift - window_left <= j <= i + shift + window_right,
-    // a bound below 0 being none (both: every key); shift 0, or with window_bottom_right the
-    // batch's seqlen_k - seqlen_q (the windows aligned at the batch's last query and key).
-    // Causal attention is window_right 0 with no left bound.
-    int32_t window_left      = -1;
-    int32_t window_right     = -1;
-    bool window_bottom_right = false;
+    // A mask, as fmha_fwd_args has it: with mask_type 1 (top-left) or 2 (bottom-right; mask_enum,
+    // ck_tile::GenericAttentionMaskEnum), query i of a batch takes its keys j with
+    //   i + shift - window_size_left <= j <= i + shift + window_size_right,
+    // a bound below 0 being none; shift 0 from the top-left, the batch's seqlen_k - seqlen_q
+    // from the bottom-right (the windows aligned at the batch's last query and key). Causal
+    // attention is window_size_right 0 with no left bound. mask_type 0: every key.
+    ck_tile::index_t mask_type         = 0;
+    ck_tile::index_t window_size_left  = -1;
+    ck_tile::index_t window_size_right = -1;
 
     // Group mode, which rows a batch's queries, keys and output are (device arrays of int32):
     // - seqstart_pairs: seqstart_q_ptr / seqstart_k_ptr hold a (start, end) pair a batch
@@ -311,9 +312,9 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
         kargs.activation          = args.activation_id;
         kargs.head_activation_ptr = args.head_activation_ptr;
         kargs.out_scale           = args.out_scale;
-        kargs.window_left         = args.window_left;
-        kargs.window_right        = args.window_right;
-        kargs.window_bottom_right = args.window_bottom_right;
+        kargs.mask_type           = args.mask_type;
+        kargs.window_size_left    = args.mask_type != 0 ? args.window_size_left : -1;
+        kargs.window_size_right   = args.mask_type != 0 ? args.window_size_right : -1;
         if constexpr(Kernel::kIsGroupMode)
         {
             kargs.kv_batch_ptr   = args.kv_batch_ptr;

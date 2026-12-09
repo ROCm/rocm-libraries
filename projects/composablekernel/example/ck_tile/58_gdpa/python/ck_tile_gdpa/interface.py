@@ -242,7 +242,8 @@ def _gdpa_activation(activation, ensemble_activation_list, nheads):
 
 
 def _gdpa_window(window_size, causal):
-    """(window_left, window_right, window_bottom_right) of the binding: bounds below 0 are none."""
+    """(window_size_left, window_size_right, mask_type) of the binding, as FMHA's: bounds below
+    0 are none; mask_type 0 none, 1 from the top-left, 2 from the bottom-right."""
     if causal:
         if window_size is None:
             window_size = (None, 0)
@@ -251,11 +252,11 @@ def _gdpa_window(window_size, causal):
         else:
             window_size = (window_size[0], 0)
     if window_size is None:
-        return (-1, -1, False)
+        return (-1, -1, 0)
     if isinstance(window_size, int):
-        return (window_size, window_size, False)
+        return (window_size, window_size, 1)
     left, right = window_size
-    return (-1 if left is None else int(left), -1 if right is None else int(right), True)
+    return (-1 if left is None else int(left), -1 if right is None else int(right), 2)
 
 
 def _gdpa_check(name, q, k, v, activation, norm_tensors=()):

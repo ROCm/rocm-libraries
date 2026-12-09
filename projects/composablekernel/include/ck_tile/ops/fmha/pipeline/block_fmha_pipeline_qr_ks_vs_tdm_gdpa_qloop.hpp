@@ -246,11 +246,11 @@ struct QrTdmGdpaRowNormArgs
     // P = act(scale_s S) * out_scale
     float out_scale = 1.f;
     // A mask: query i of a batch takes its keys j with
-    //   i + window_shift - window_left <= j <= i + window_shift + window_right,
+    //   i + window_shift - window_size_left <= j <= i + window_shift + window_size_right,
     // a bound below 0 being none (both: every key). window_shift 0 aligns the windows at the
     // batch's first query and key, seqlen_k - seqlen_q at its last (causal: right 0, no left).
-    int32_t window_left           = -1;
-    int32_t window_right          = -1;
+    int32_t window_size_left      = -1;
+    int32_t window_size_right     = -1;
     int32_t window_shift          = 0;
     bool clustered                = false;
     float* exchange               = nullptr;
@@ -1708,10 +1708,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // written for it alone, kDefaultCall, whose trips know none of the run-time arguments; any
     // other call runs the general copy, whose trips read them from LDS (ParkNormArgs). One kernel
     // takes every call, and the default call pays nothing for the others.
-    CK_TILE_HOST_DEVICE static bool
-    DefaultCall(int32_t activation, float out_scale, int32_t window_left, int32_t window_right)
+    CK_TILE_HOST_DEVICE static bool DefaultCall(int32_t activation,
+                                                float out_scale,
+                                                int32_t window_size_left,
+                                                int32_t window_size_right)
     {
-        return TanhGelu(activation) && out_scale == 1.f && window_left < 0 && window_right < 0;
+        return TanhGelu(activation) && out_scale == 1.f && window_size_left < 0 &&
+               window_size_right < 0;
     }
     template <bool kDefaultCall,
               typename QDramBlockWindowTmp,
@@ -1862,7 +1865,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         }();
         const auto q_origin        = q_dram_block_window_tmp.get_window_origin();
         const index_t q_issue_trip = nk > kQIssueAhead ? nk - kQIssueAhead : 0;
-        const index_t num_total    = nk * num_q_tiles;
         constexpr index_t k0_loops = kQKHeaddim / kK0;
         constexpr index_t k1_loops = kN0 / kK1;
         char* const o_stage        = q_region;
@@ -1938,25 +1940,127 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             return;
         }
 
+        // The key tiles [lo, hi) a query tile takes: every one, or under the general copy's
+        // window of keys a query the tiles any of its rows takes, as qr_tdm_pingpong takes a
+        // mask's tile range (GetTileRangeAlongX): the others are neither transferred nor
+        // computed. At least one, so that a query tile whose windows hold no key still runs a
+        // trip (its scores all masked).
+        struct KRange
+        {
+            index_t lo;
+            index_t hi;
+        };
+        const auto k_range = [&]([[maybe_unused]] index_t i_q) -> KRange {
+            if constexpr(default_call)
+                return {0, nk};
+            else
+            {
+                const index_t left =
+                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_size_left);
+                const index_t right =
+                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_size_right);
+                if((left < 0 && right < 0) || nk <= 0)
+                    return {0, nk};
+                // (the tile's rows take the keys from its first row's first to its last row's
+                // last)
+                const index_t row = q_origin.at(I0) + (first_q_tile + i_q) * kM0 +
+                                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_shift);
+                index_t lo = 0;
+                index_t hi = nk;
+                if(left >= 0)
+                    lo = row > left ? (row - left) / kN0 : 0;
+                if(right >= 0)
+                    hi = row + kM0 - 1 + right >= 0 ? (row + kM0 - 1 + right) / kN0 + 1 : 0;
+                lo = min(lo, nk - 1);
+                hi = max(min(hi, nk), lo + 1);
+                return {lo, hi};
+            }
+        };
+        // (the trip of a query tile that issues the next tile's Q)
+        const auto q_issue_of = [&]([[maybe_unused]] const KRange& r) {
+            if constexpr(default_call)
+                return q_issue_trip;
+            else
+                return r.hi - r.lo > kQIssueAhead ? r.hi - kQIssueAhead : r.lo;
+        };
+        const index_t num_total = [&]() {
+            if constexpr(default_call)
+                return nk * num_q_tiles;
+            else
+            {
+                index_t trips = 0;
+                for(index_t i = 0; i < num_q_tiles; ++i)
+                {
+                    const KRange r = k_range(i);
+                    trips += r.hi - r.lo;
+                }
+                return trips;
+            }
+        }();
+        // (the key tiles stream in the order of the trips: a query tile's, then the next one's)
+        constexpr bool ranged_issue = !default_call && (!kResident || stream);
         // K / V of the next key tile into a buffer: the key tiles in order, round and round (the
         // windows walk them and go back to the first after the last). Past the last trip they go
         // on into free buffers, unread: a branch at every trip head cost more than these few
         // tiles. Each is one TDM instruction per wave (a window has one coordinate).
         index_t k_tile_next = 0;
         index_t v_tile_next = 0;
-        const auto issue_k  = [&](KDataType* buf) {
+        // (ranged_issue: the query tile whose key tiles are being issued, and their end)
+        [[maybe_unused]] index_t k_issue_q  = 0;
+        [[maybe_unused]] index_t v_issue_q  = 0;
+        [[maybe_unused]] index_t k_issue_hi = nk;
+        [[maybe_unused]] index_t v_issue_hi = nk;
+        if constexpr(ranged_issue)
+        {
+            const KRange r = k_range(0);
+            k_tile_next    = r.lo;
+            v_tile_next    = r.lo;
+            k_issue_hi     = r.hi;
+            v_issue_hi     = r.hi;
+            move_tile_window(k_dram_window, {r.lo * kN0, 0});
+            move_tile_window(v_dram_window, PingPong::VSeqOffset(r.lo * kN0));
+        }
+        // (the tiles from the one issued to the next: 1, or to the first of the next query
+        // tile's, the first query tile's after the last)
+        [[maybe_unused]] const auto issue_step =
+            [&](index_t& tile_next, index_t& issue_q, index_t& issue_hi) {
+                index_t step = 1;
+                if(++tile_next == issue_hi)
+                {
+                    issue_q        = issue_q + 1 < num_q_tiles ? issue_q + 1 : 0;
+                    const KRange r = k_range(issue_q);
+                    step           = r.lo - (tile_next - 1);
+                    tile_next      = r.lo;
+                    issue_hi       = r.hi;
+                }
+                return step;
+            };
+        const auto issue_k = [&](KDataType* buf) {
             k_lds_write_window.set_bottom_tensor_view_data_ptr(buf);
             load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
-            const bool wrap = ++k_tile_next == nk;
-            move_tile_window(k_dram_window, {wrap ? -(nk - 1) * kN0 : kN0, 0});
-            k_tile_next = wrap ? 0 : k_tile_next;
+            if constexpr(ranged_issue)
+                move_tile_window(k_dram_window,
+                                 {issue_step(k_tile_next, k_issue_q, k_issue_hi) * kN0, 0});
+            else
+            {
+                const bool wrap = ++k_tile_next == nk;
+                move_tile_window(k_dram_window, {wrap ? -(nk - 1) * kN0 : kN0, 0});
+                k_tile_next = wrap ? 0 : k_tile_next;
+            }
         };
         const auto issue_v = [&](VDataType* buf) {
             v_lds_write_window.set_bottom_tensor_view_data_ptr(buf);
             load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
-            const bool wrap = ++v_tile_next == nk;
-            move_tile_window(v_dram_window, PingPong::VSeqOffset(wrap ? -(nk - 1) * kN0 : kN0));
-            v_tile_next = wrap ? 0 : v_tile_next;
+            if constexpr(ranged_issue)
+                move_tile_window(
+                    v_dram_window,
+                    PingPong::VSeqOffset(issue_step(v_tile_next, v_issue_q, v_issue_hi) * kN0));
+            else
+            {
+                const bool wrap = ++v_tile_next == nk;
+                move_tile_window(v_dram_window, PingPong::VSeqOffset(wrap ? -(nk - 1) * kN0 : kN0));
+                v_tile_next = wrap ? 0 : v_tile_next;
+            }
         };
         // a trip's first kK0 slice of K, read ahead of its QK
         using KTile           = decltype(load_tile(k_lds_read_window));
@@ -2028,8 +2132,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             [[maybe_unused]] index_t window_hi  = 0;
             if constexpr(!default_call)
             {
-                const index_t left  = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_left);
-                const index_t right = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_right);
+                const index_t left =
+                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_size_left);
+                const index_t right =
+                    NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_size_right);
                 if(left >= 0 || right >= 0)
                 {
                     window_row = q_origin.at(I0) + (first_q_tile + ParkedTile(arena, team)) * kM0 +
@@ -2243,6 +2349,14 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             else
                 ignore = tiles;
         };
+        // (the general copy: the walk goes on from staged tile t, the first of a query tile's)
+        [[maybe_unused]] const auto seek_tile = [&](index_t t) {
+            char* const k_at    = k_res + t * kResStrides[0];
+            char* const k_after = k_at + kResStrides[0];
+            k_buf0              = reinterpret_cast<KDataType*>(k_at);
+            k_buf1 = reinterpret_cast<KDataType*>(k_after == k_res_end ? k_res : k_after);
+            v_buf0 = reinterpret_cast<VDataType*>(v_res + t * kResStrides[1]);
+        };
         // the staged tiles the trips walk
         const auto walk_tiles = [&](index_t tiles) {
             k_res_end = k_res + tiles * kResStrides[0];
@@ -2315,22 +2429,25 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     if constexpr(!default_call)
                         ParkTile(arena, team, i_q);
                     const bool next = i_q + 1 < num_q_tiles;
+                    const KRange kr = k_range(i_q);
+                    if constexpr(!default_call)
+                        seek_tile(kr.lo);
                     // (the tile's first K slice)
                     if(nk > 0)
                         prefetch_k(k_buf0);
                     // (a pass even without keys: the next Q's issue)
-                    i_k = 0;
+                    i_k = kr.lo;
                     do
                     {
-                        if(i_k == q_issue_trip && next)
+                        if(i_k == q_issue_of(kr) && next)
                         {
                             // Q's region takes the next Q: the last O copy out of it done
                             s_wait_asynccnt<0>();
                             issue_q();
                         }
-                        if(i_k < nk)
-                            trip(i_k + 1 < nk);
-                    } while(++i_k < nk);
+                        if(i_k < kr.hi)
+                            trip(i_k + 1 < kr.hi);
+                    } while(++i_k < kr.hi);
                     end_tile(i_q);
                     if(next)
                     {
@@ -2385,11 +2502,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                         if constexpr(!default_call)
                             ParkTile(arena, team, i_q);
                         const bool next = i_q + 1 < num_q_tiles;
+                        const KRange kr = k_range(i_q);
                         // (a pass even without keys: the next Q's issue)
-                        i_k = 0;
+                        i_k = kr.lo;
                         do
                         {
-                            const bool run = i_k < nk;
+                            const bool run = i_k < kr.hi;
                             if(run)
                             {
                                 s_wait_tensorcnt<0>();
@@ -2398,7 +2516,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                 issue_k(k_slot(1));
                                 prefetch_k(k_slot(0));
                             }
-                            if(i_k == q_issue_trip && next)
+                            if(i_k == q_issue_of(kr) && next)
                             {
                                 // the region of the tile before this: its O copy done
                                 s_wait_asynccnt<0>();
@@ -2412,7 +2530,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                 trip(false);
                                 kv_first ^= 1;
                             }
-                        } while(++i_k < nk);
+                        } while(++i_k < kr.hi);
                         end_tile(i_q);
                         MegaStoreOverQ(o_acc, x_region(i_q), arena, team);
                         store_o(o_acc, i_q + first_q_tile, static_cast<void*>(x_region(i_q)), true);
@@ -2466,14 +2584,15 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     if constexpr(!default_call)
                         ParkTile(arena, team, i_q);
                     const bool next = i_q + 1 < num_q_tiles;
+                    const KRange kr = k_range(i_q);
                     // (the tile's first K slice: its tile landed by the last head)
                     if(nk > 0)
                         prefetch_k(k_slot(0));
                     // (a pass even without keys: the next Q's issue)
-                    i_k = 0;
+                    i_k = kr.lo;
                     do
                     {
-                        const bool run = i_k < nk;
+                        const bool run = i_k < kr.hi;
                         if(run)
                         {
                             // this trip's V and K and the next trip's K landed (the transfers
@@ -2484,7 +2603,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             issue_v(v_slot(2));
                             issue_k(k_slot(3));
                         }
-                        if(i_k == q_issue_trip && next)
+                        if(i_k == q_issue_of(kr) && next)
                         {
                             s_wait_asynccnt<0>();
                             issue_q();
@@ -2494,11 +2613,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             k_buf0 = k_slot(0);
                             k_buf1 = k_slot(1);
                             v_buf0 = v_slot(0);
-                            trip(i_k + 1 < nk);
+                            trip(i_k + 1 < kr.hi);
                             k_first = (k_first + 1) & 3;
                             v_first = v_first == 2 ? 0 : v_first + 1;
                         }
-                    } while(++i_k < nk);
+                    } while(++i_k < kr.hi);
                     end_tile(i_q);
                     if(next)
                     {
@@ -2549,22 +2668,30 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                         {
                             if(t0 == 0)
                                 q_tile = load_tile(q_lds_read_window);
-                            walk_tiles(tiles);
-                            // (the last trip read the first slice of a tile since restaged, and
-                            // left the read window a slice on)
-                            if constexpr(k0_loops > 1)
+                            // (the chunk's tiles this query tile takes)
+                            const KRange kr     = k_range(i_q);
+                            const index_t first = max(t0, kr.lo);
+                            const index_t last  = min(t0 + tiles, kr.hi);
+                            if(first < last)
                             {
-                                if(k_slice_read)
-                                    move_tile_window(k_lds_read_window, {0, -kK0});
-                            }
-                            k_slice_read = true;
-                            prefetch_k(k_buf0);
-                            for(index_t t = 0; t < tiles; ++t)
-                            {
-                                i_k = t0 + t;
+                                walk_tiles(tiles);
                                 if constexpr(!default_call)
-                                    ParkTile(arena, team, i_q);
-                                trip();
+                                    seek_tile(first - t0);
+                                // (the last trip read the first slice of a tile since restaged,
+                                // and left the read window a slice on)
+                                if constexpr(k0_loops > 1)
+                                {
+                                    if(k_slice_read)
+                                        move_tile_window(k_lds_read_window, {0, -kK0});
+                                }
+                                k_slice_read = true;
+                                prefetch_k(k_buf0);
+                                for(i_k = first; i_k < last; ++i_k)
+                                {
+                                    if constexpr(!default_call)
+                                        ParkTile(arena, team, i_q);
+                                    trip();
+                                }
                             }
                         }
                     }
@@ -2620,6 +2747,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // (resident: read, before a trip issues the next Q over these rows)
         if constexpr(kResident)
             s_wait_dscnt<0>();
+        KRange kr = k_range(0); // this query tile's key tiles
+        i_k       = kr.lo;
+        if constexpr(kResident && !default_call)
+            seek_tile(kr.lo);
         prefetch_k(k_buf0);
 
         clear_tile(o_acc);
@@ -2637,13 +2768,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 // (the trip that issues the next Q: every wave's O copy out of Q's region is
                 // done by the barrier, not this wave's alone, since the rows a wave stages O
                 // in are not the rows its Q transfer writes)
-                if(i_k == q_issue_trip)
+                if(i_k == q_issue_of(kr))
                     s_wait_asynccnt<0>();
                 block_sync_lds<0>();
                 issue_v(v_buf2);
                 issue_k(k_buf3);
             }
-            if(i_k == q_issue_trip)
+            if(i_k == q_issue_of(kr))
             {
                 // Q's region takes the next Q: the last O copy out of it done
                 s_wait_asynccnt<0>();
@@ -2653,9 +2784,15 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
 
             if constexpr(!default_call)
                 ParkTile(arena, team, i_q);
-            trip();
+            // (the general copy's resident tiles: a query tile's last trip reads no K slice
+            // ahead, the next query tile's first key tile being another)
+            if constexpr(kResident && !default_call)
+                trip(i_k + 1 < kr.hi);
+            else
+                trip();
 
-            if(i_k + 1 == nk)
+            const bool tile_done = i_k + 1 == kr.hi;
+            if(tile_done)
             {
                 if(i_q + 1 < num_q_tiles)
                 {
@@ -2670,7 +2807,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     {
                         // the next Q into registers: a head has waited for it two heads after
                         // its issue, else it is waited for here
-                        if(i_k < q_issue_trip + 2)
+                        if(i_k < q_issue_of(kr) + 2)
                             s_wait_tensorcnt_barrier<0>();
                         q_tile = load_tile(q_lds_read_window);
                         block_sync_lds<0>(); // every wave read Q: its region takes the O shuffle
@@ -2686,7 +2823,22 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 clear_tile(o_acc);
                 ++i_q;
             }
-            i_k = i_k + 1 == nk ? 0 : i_k + 1;
+            if constexpr(default_call)
+                i_k = i_k + 1 == nk ? 0 : i_k + 1;
+            else if(tile_done)
+            {
+                // the next query tile's key tiles (the first one's past the last)
+                kr  = k_range(i_q < num_q_tiles ? i_q : 0);
+                i_k = kr.lo;
+                if constexpr(kResident)
+                {
+                    seek_tile(kr.lo);
+                    if(i_q < num_q_tiles)
+                        prefetch_k(k_buf0);
+                }
+            }
+            else
+                ++i_k;
             if constexpr(!kResident)
             {
                 // the buffers move down a trip, this trip's becoming the free ones

@@ -47,9 +47,9 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                       bool use_start_end_offsets,
                       int total_num_objects,
                       float out_scale,
-                      int window_left,
-                      int window_right,
-                      bool window_bottom_right)
+                      int window_size_left,
+                      int window_size_right,
+                      int mask_type)
 {
     // a name, or one a query head, comma-separated (ck_tile::AttentionActivationId's)
     std::vector<int32_t> activation_ids;
@@ -275,12 +275,12 @@ at::Tensor varlen_fwd(const at::Tensor& q,
         args.kv_batch_ptr = static_cast<const int32_t*>(ad_to_request_offset->data_ptr());
     if(output_offset.has_value())
         args.seqstart_o_ptr = static_cast<const int32_t*>(output_offset->data_ptr());
-    args.out_scale           = out_scale;
-    args.window_left         = window_left;
-    args.window_right        = window_right;
-    args.window_bottom_right = window_bottom_right;
-    args.seqstart_pairs      = use_start_end_offsets;
-    args.broadcast_q         = broadcast_q;
+    args.out_scale         = out_scale;
+    args.mask_type         = mask_type;
+    args.window_size_left  = window_size_left;
+    args.window_size_right = window_size_right;
+    args.seqstart_pairs    = use_start_end_offsets;
+    args.broadcast_q       = broadcast_q;
     // (an activation a head: the kernel reads them from the device)
     at::Tensor head_activations;
     args.activation_id = activation_ids[0];

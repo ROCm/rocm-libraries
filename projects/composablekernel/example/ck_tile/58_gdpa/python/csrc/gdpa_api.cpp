@@ -34,7 +34,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
           pybind11::arg("use_start_end_offsets") = false,
           pybind11::arg("total_num_objects")     = -1,
           pybind11::arg("out_scale")             = 1.f,
-          pybind11::arg("window_left")           = -1,
-          pybind11::arg("window_right")          = -1,
-          pybind11::arg("window_bottom_right")   = false);
+          pybind11::arg("window_size_left")      = -1,
+          pybind11::arg("window_size_right")     = -1,
+          pybind11::arg("mask_type")             = 0);
 }
