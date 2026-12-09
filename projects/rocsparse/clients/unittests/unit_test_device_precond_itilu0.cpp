@@ -1570,12 +1570,12 @@ TEST_F(PrecondItilu0, sync_split_returns_the_last_sweep)
         const auto a = make_band_matrix<T>(24, 2);
 
         itilu0_run<T> one_call;
-        one_call.prepare(handle, alg, a, 0, nmaxiter);
+        ASSERT_NO_FATAL_FAILURE(one_call.prepare(handle, alg, a, 0, nmaxiter));
         ASSERT_EQ(one_call.compute(handle, default_tol<T>(), nfreeiter).compute_status,
                   rocsparse_status_success);
 
         itilu0_run<T> stepwise;
-        stepwise.prepare(handle, alg, a, 0, 1);
+        ASSERT_NO_FATAL_FAILURE(stepwise.prepare(handle, alg, a, 0, 1));
         for(rocsparse_int k = 0; k < nsweeps; ++k)
         {
             ASSERT_EQ(stepwise.compute(handle, default_tol<T>()).compute_status,
