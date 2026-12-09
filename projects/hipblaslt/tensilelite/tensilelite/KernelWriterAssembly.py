@@ -14600,6 +14600,18 @@ class KernelWriterAssembly(KernelWriter):
         module.add(wmmas[part])
     return module
 
+  def _wmmaFillerOf(self, kernel,
+                    wmma: Union[MFMAInstruction, SMFMAInstruction, MXMFMAInstruction]
+                    ) -> Union[MFMAInstruction, SMFMAInstruction, MXMFMAInstruction]:
+    """Filler WMMA: repeats wmma into the second accumulator; nothing reads the result."""
+    filler = deepcopy(wmma)
+    numVgprs = self.wmmaAccNumVgprs(kernel)
+    filler.acc = vgpr(self.states.startVgprWmmaSecondAcc, numVgprs)
+    if not isinstance(filler, SMFMAInstruction):
+      filler.acc2 = vgpr(self.states.startVgprWmmaSecondAcc, numVgprs)
+    filler.comment = "filler: keep consecutive WMMAs on different accumulators"
+    return filler
+
   def _wmmaTailEntryFillerOf(self, kernel, wmma: MFMAInstruction) -> MFMAInstruction:
     """Tail-entry filler WMMA: wmma's instruction on the zero registers into the second accumulator.
 
@@ -14619,7 +14631,7 @@ class KernelWriterAssembly(KernelWriter):
     return filler
 
   def _singleAccWmmas(self, kernel,
-                      wmma: Union[MFMAInstruction, MXMFMAInstruction],
+                      wmma: Union[MFMAInstruction, SMFMAInstruction, MXMFMAInstruction],
                       stepIdx: int) -> Module:
     """Emit a single-tile WMMA on the accumulator its loop kind needs.
 
@@ -14640,6 +14652,8 @@ class KernelWriterAssembly(KernelWriter):
       else:
         wmma.acc2 = second
       wmma.comment += ", accumulator ring step %u" % (stepIdx % 2)
+    elif stepIdx > 0:
+      module.add(self._wmmaFillerOf(kernel, wmma))
     module.add(wmma)
     return module
 
@@ -15681,15 +15695,15 @@ class KernelWriterAssembly(KernelWriter):
                 miWaveTile = kernel["MIWaveTileB"] if kernel["ProblemType"]["Sparse"] == 2 else kernel["MIWaveTileA"]
                 idx = idx1 if kernel["ProblemType"]["Sparse"] == 2 else idx0
                 accInStart = miWaveTile * kernel["LoopIters"] * unrollLoopIdx + idx * kernel["LoopIters"] + unrollIdx
-                imod.add(SMFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                wmmaInst = SMFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                                         acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                                         a=src0, b=src1, metadata=vgpr("ValuMetadata+%u"%(accInStart)), neg=neg_flag, \
-                                        comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                                        comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx))
               else:
-                imod.add(SMFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
+                wmmaInst = SMFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=mfma_1k, \
                            acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
                            a=src0, b=src1, metadata=mStr, neg=neg_flag, \
-                           comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                           comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx))
             else:
               acc2_args = {"acc2": self.accVgprReadWriteIndex(kernel, accStart, (accEnd-accStart+1))}
 
