@@ -178,7 +178,8 @@ protected:
                   miopenActivationMode_t mode,
                   CallResult& result,
                   miopenConvolutionDescriptor_t conv_desc = nullptr,
-                  const FusedTensors* problem             = nullptr)
+                  const FusedTensors* problem             = nullptr,
+                  bool read_back                          = false)
     {
         const FusedTensors tensors = problem != nullptr ? *problem : FusedTensors{x, w, y};
         tensor<float> bias{std::vector<std::size_t>{1, tensors.out.desc.GetLengths()[1], 1, 1}};
@@ -215,6 +216,8 @@ protected:
                                                           &tensors.out.desc,
                                                           out_dev.get());
         });
+        if(read_back && result.status == miopenStatusSuccess)
+            tensors.out.data = handle_deref.Read<float>(out_dev, tensors.out.data.size());
     }
 };
 
@@ -1463,20 +1466,6 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
-        // MIOpen's fused direct kernel ignores the group count, so a valid grouped call is
-        // declined, not run on it.
-        OwnedConvDescriptor grouped;
-        ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(
-            grouped, miopenConvolution, ConvGeometry{{1, 1}, {1, 1}, {1, 1}, 2}));
-        tensor<float> grouped_w{std::vector<std::size_t>{4, 2, 3, 3}};
-        const FusedTensors problem{x, grouped_w, y};
-        CallResult grouped_fused;
-        ASSERT_NO_FATAL_FAILURE(
-            RunFused(&kZero, miopenActivationRELU, grouped_fused, grouped.handle, &problem));
-        expect_declined_because(grouped_fused, "grouped fused convolution");
-    }
-
-    {
         // The weights have 3 channels, so an ungrouped call does not fit the 4 input channels.
         tensor<float> narrow_w{std::vector<std::size_t>{4, 3, 3, 3}};
         const FusedTensors problem{x, narrow_w, y};
@@ -1516,6 +1505,46 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     CallResult fused;
     ASSERT_NO_FATAL_FAILURE(RunFused(nullptr, miopenActivationRELU, fused));
     expect_declined_because(fused, "alpha2 is null");
+}
+
+// A grouped fused call is served where a MIOpen fused solver handles groups (the CK ones), and
+// declined where none does, as on gfx1030, where only ConvHipDirectFwdFused applies. It must
+// never run on a solver that ignores the group count and return wrong values.
+TEST_F(GPU_HipdnnShimConvDeclined_FP32, GroupedFusedIsServedCorrectlyOrDeclined)
+{
+    if(!ForwardingEnabled())
+        return;
+
+    const ConvGeometry geometry{{1, 1}, {1, 1}, {1, 1}, 2};
+    OwnedConvDescriptor grouped;
+    ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(grouped, miopenConvolution, geometry));
+    tensor<float> grouped_w{std::vector<std::size_t>{4, 2, 3, 3}};
+    grouped_w.generate(tensor_elem_gen_integer{17});
+    tensor<float> grouped_y{y.desc.GetLengths()};
+    const FusedTensors problem{x, grouped_w, grouped_y};
+
+    CallResult result;
+    ASSERT_NO_FATAL_FAILURE(RunFused(
+        &kZero, miopenActivationRELU, result, grouped.handle, &problem, /*read_back=*/true));
+    if(result.status != miopenStatusSuccess)
+    {
+        EXPECT_EQ(result.status, miopenStatusUnsupportedOp) << result.message;
+        ExpectForwardedDecline(result, "");
+        return;
+    }
+
+    tensor<float> reference{grouped_y.desc};
+    cpu_convolution_forward(geometry.pads.size(),
+                            x,
+                            grouped_w,
+                            reference,
+                            geometry.pads,
+                            geometry.strides,
+                            geometry.dilations,
+                            geometry.groups);
+    for(auto& value : reference.data)
+        value = std::max(value, 0.0f);
+    CheckWithinTolerance(reference, grouped_y, "grouped fused result");
 }
 
 // Runs in both modes: for an activation other than ReLU, the forwarded path must return the

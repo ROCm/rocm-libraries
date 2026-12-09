@@ -774,17 +774,6 @@ void checkConvFwdBiasActivLayouts(
     const auto& input = miopen_utils::findTensorAttributes(tensorMap, convAttr.x_tensor_uid());
     const auto& convOutput = miopen_utils::findTensorAttributes(tensorMap, convAttr.y_tensor_uid());
 
-    // The fused direct kernel (ConvHipDirectFwdFused) has no group handling, and the other fused
-    // solvers decline groups, so no MIOpen fused solver computes a grouped convolution correctly.
-    const auto inputDims = toVector(input.dims());
-    const auto weightDims
-        = toVector(miopen_utils::findTensorAttributes(tensorMap, convAttr.w_tensor_uid()).dims());
-    if(inputDims.size() > 1 && weightDims.size() > 1 && inputDims[1] != weightDims[1])
-    {
-        decline("Convolution forward with bias and activation: a grouped convolution is not "
-                "supported");
-    }
-
     if(biasAttr != nullptr)
     {
         const auto biasUid = biasAttr->in_0_tensor_uid() == convAttr.y_tensor_uid()

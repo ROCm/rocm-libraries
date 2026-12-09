@@ -679,20 +679,14 @@ TEST(TestMiopenConvApplicabilityChecks, AcceptsSingleBatchOutputWithCanonicalStr
         {1, 4, 4, 4}, {64, 1, 16, 4}, {4, 4, 1, 1}, {4, 1, 4, 4}, {1, 4, 4, 4}, {64, 1, 16, 4})));
 }
 
-TEST(TestMiopenConvApplicabilityChecks, DeclinesGroupedConvolution)
+TEST(TestMiopenConvApplicabilityChecks, AcceptsGroupedAndDepthwiseConvolution)
 {
-    // 2 groups: x has 4 channels and the weights 2 per filter. No MIOpen fused solver computes a
-    // grouped convolution correctly.
-    const auto grouped = createValidConvFwdBiasActivGraph(
-        {2, 4, 6, 6}, {144, 36, 6, 1}, {4, 2, 1, 1}, {2, 1, 1, 1}, {2, 4, 6, 6}, {144, 36, 6, 1});
-    EXPECT_THAT(layoutDeclineReason(grouped), ::testing::HasSubstr("a grouped convolution"));
-
-    const auto depthwise = createValidConvFwdBiasActivGraph(
-        {2, 4, 6, 6}, {144, 36, 6, 1}, {4, 1, 1, 1}, {1, 1, 1, 1}, {2, 4, 6, 6}, {144, 36, 6, 1});
-    EXPECT_THAT(layoutDeclineReason(depthwise), ::testing::HasSubstr("a grouped convolution"));
-
+    // MIOpen's grouped CK fused solvers serve these graphs, so the provider must not decline them
+    // (the support matrix lists them), and leaves a solver that cannot to MIOpen's own checks.
     EXPECT_TRUE(layoutsSupported(createValidConvFwdBiasActivGraph(
-        {2, 4, 6, 6}, {144, 36, 6, 1}, {4, 4, 1, 1}, {4, 1, 1, 1}, {2, 4, 6, 6}, {144, 36, 6, 1})));
+        {2, 4, 6, 6}, {144, 36, 6, 1}, {4, 2, 1, 1}, {2, 1, 1, 1}, {2, 4, 6, 6}, {144, 36, 6, 1})));
+    EXPECT_TRUE(layoutsSupported(createValidConvFwdBiasActivGraph(
+        {2, 4, 6, 6}, {144, 36, 6, 1}, {4, 1, 1, 1}, {1, 1, 1, 1}, {2, 4, 6, 6}, {144, 36, 6, 1})));
 }
 
 TEST(TestMiopenConvApplicabilityChecks,

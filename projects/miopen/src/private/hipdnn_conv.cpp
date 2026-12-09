@@ -528,12 +528,6 @@ miopenStatus_t ConvolutionBiasActivationForward(miopenHandle_t handle,
         return RecordFailure(miopenStatusUnsupportedOp,
                              "a transposed fused convolution is not forwarded to hipDNN");
 
-    // MIOpen's fused direct kernel ignores the group count, and the other fused solvers decline
-    // groups, so no fused solver computes a grouped convolution correctly.
-    if(problem.conv.groupCount != 1)
-        return RecordFailure(miopenStatusUnsupportedOp,
-                             "a grouped fused convolution is not forwarded to hipDNN");
-
     if(const char* reason = CheckSupported(problem))
         return RecordFailure(miopenStatusUnsupportedOp, reason);
 
