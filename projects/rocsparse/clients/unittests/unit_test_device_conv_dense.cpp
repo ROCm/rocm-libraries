@@ -277,13 +277,17 @@ namespace
             {format, 3, 3, 2, 3}, {format, 2, 4, 2, 3}, {format, 1, 3, 2, 3}, {format, 2, 2, 2, 3}};
     }
 
-    // Sentinel-filled arrays, large enough for every case. A rejected call must leave them
-    // unchanged.
+    // Sentinel-filled arrays. A rejected call must leave them unchanged. Each sparse array
+    // has as many entries as the largest dense matrix (6x4), and every sparse index is 1, a
+    // valid row and column of every sparse matrix here, so a call that slips past the
+    // dimension check writes inside these arrays and fails the comparisons instead of
+    // faulting.
     struct DimArrays
     {
-        const std::vector<int32_t> idx   = std::vector<int32_t>(8, 0x5a5a5a5a);
-        const std::vector<float>   val   = std::vector<float>(8, 42.0f);
-        const std::vector<float>   dense = std::vector<float>(24, 1.0f);
+        static constexpr size_t    size  = 24;
+        const std::vector<int32_t> idx   = std::vector<int32_t>(size, 1);
+        const std::vector<float>   val   = std::vector<float>(size, 42.0f);
+        const std::vector<float>   dense = std::vector<float>(size, 1.0f);
         DevBuf<int32_t>            d_idx{idx}, d_col{idx};
         DevBuf<float>              d_val{val}, d_dense{dense};
 
@@ -478,6 +482,8 @@ namespace
     TEST_F(ConvDense, DenseToSparseDimMismatchBell)
     {
         expect_dim_mismatches(handle, rocsparse_format_bell, false);
+        if(HasFatalFailure())
+            return;
         expect_dense_to_sparse(handle, {rocsparse_format_bell, 3, 3, 4, 4}, st_size);
     }
 
@@ -504,6 +510,8 @@ namespace
     TEST_F(ConvDense, SparseToDenseDimMismatchBell)
     {
         expect_dim_mismatches(handle, rocsparse_format_bell, true);
+        if(HasFatalFailure())
+            return;
         expect_sparse_to_dense(handle, {rocsparse_format_bell, 3, 3, 4, 4}, st_size, st_size);
     }
 
@@ -520,7 +528,11 @@ namespace
     {
         expect_dense_to_sparse(handle, {rocsparse_format_bsr, 4, 4, 2, 2}, st_ni);
         for(const DimCase& c : bsr_mismatches())
+        {
+            if(HasFatalFailure())
+                return;
             expect_dense_to_sparse(handle, c, st_size);
+        }
     }
 
     // The buffer-size query of rocsparse_sparse_to_dense succeeds for every format.
@@ -528,51 +540,16 @@ namespace
     {
         expect_sparse_to_dense(handle, {rocsparse_format_bsr, 4, 4, 2, 2}, st_ok, st_ni);
         for(const DimCase& c : bsr_mismatches())
+        {
+            if(HasFatalFailure())
+                return;
             expect_sparse_to_dense(handle, c, st_size, st_size);
+        }
     }
 
     // The ELL descriptor matches the dense dimensions, so only the format is unsupported.
-    // Every stage must fail and leave buffer_size, the descriptor and its arrays unchanged.
     TEST_F(ConvDense, DenseToSparseEllNotImplemented)
     {
-        constexpr auto             alg        = rocsparse_dense_to_sparse_alg_default;
-        const size_t               sentinel_b = 0xA5A5A5A5u;
-        const std::vector<int32_t> idx(6, 0x5a5a5a5a);
-        const std::vector<float>   val(6, 42.0f);
-        DevBuf<int32_t>            d_col(idx);
-        DevBuf<float>              d_val(val);
-        DevBuf<float>              d_dense(std::vector<float>(6, 1.0f));
-
-        Dnmat mat_A;
-        ASSERT_EQ(rocsparse_create_dnmat_descr(
-                      &mat_A, 3, 2, 3, d_dense.get(), f32, rocsparse_order_column),
-                  st_ok);
-        Spmat mat_B;
-        ASSERT_EQ(
-            rocsparse_create_ell_descr(&mat_B, 3, 2, d_col.get(), d_val.get(), 2, i32, base0, f32),
-            st_ok);
-
-        size_t buffer_size = sentinel_b;
-        EXPECT_EQ(rocsparse_dense_to_sparse(handle, mat_A, mat_B, alg, &buffer_size, nullptr),
-                  st_ni)
-            << "buffer-size query";
-        EXPECT_EQ(buffer_size, sentinel_b);
-
-        DevBuf<char> temp(64);
-        EXPECT_EQ(rocsparse_dense_to_sparse(handle, mat_A, mat_B, alg, nullptr, temp.get()), st_ni)
-            << "analysis";
-
-        size_t compute_buffer_size = sentinel_b;
-        EXPECT_EQ(
-            rocsparse_dense_to_sparse(handle, mat_A, mat_B, alg, &compute_buffer_size, temp.get()),
-            st_ni)
-            << "compute";
-        EXPECT_EQ(compute_buffer_size, sentinel_b);
-
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_EQ(mat_B.get()->nnz, 6);
-        EXPECT_EQ(mat_B.get()->ell_width, 2);
-        EXPECT_EQ(d_col.read(), idx);
-        EXPECT_EQ(d_val.read(), val);
+        expect_dense_to_sparse(handle, {rocsparse_format_ell, 3, 2, 3, 2}, st_ni);
     }
 } // namespace
