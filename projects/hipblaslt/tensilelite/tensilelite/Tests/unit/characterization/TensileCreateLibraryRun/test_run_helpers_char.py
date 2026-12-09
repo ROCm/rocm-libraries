@@ -157,7 +157,10 @@ def test_check_invalid_solutions(monkeypatch):
 # ---------------------------------------------------------------------------
 def test_remove_invalid_solutions_and_kernels(monkeypatch):
     monkeypatch.setattr(M, "getKernelCompileKey", lambda k, split: k["name"])
-    results = [SimpleNamespace(err=0), SimpleNamespace(err=1)]
+    # name and errReason mirror KernelCodeGenResult: a real result always has them, and the
+    # dropped-kernel report reads both.
+    results = [SimpleNamespace(err=0, name="k0", errReason=None),
+               SimpleNamespace(err=1, name="k1", errReason=None)]
     kernels = [{"name": "k0", "SolutionIndex": 0, "SolutionNameMin": "s0"},
                {"name": "k1", "SolutionIndex": 1, "SolutionNameMin": "s1"}]
     sols = [_Sol([{"name": "k0"}]), _Sol([{"name": "k1"}])]
