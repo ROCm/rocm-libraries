@@ -24731,8 +24731,10 @@ class KernelWriterAssembly(KernelWriter):
   # tile until tail entry rebuilds them (papResetTDMDescriptorForTailWaveSeparated)
   # or, without a separate tail loop, the next tile's full initialization does.
   ##############################################################################
-  def prefetchAcrossPersistent(self, kernel, tensorParametersA, tensorParametersB, skipBarrier=False):
-    return Component.PersistentLoop.find(self).prefetch(self, kernel, tensorParametersA, tensorParametersB, skipBarrier=skipBarrier)
+  def prefetchAcrossPersistent(self, kernel, tensorParametersA, tensorParametersB, skipBarrier=False,
+                               issueAfterSync=None):
+    return Component.PersistentLoop.find(self).prefetch(self, kernel, tensorParametersA, tensorParametersB,
+                                                        skipBarrier=skipBarrier, issueAfterSync=issueAfterSync)
 
   ##############################################################################
   # Function End

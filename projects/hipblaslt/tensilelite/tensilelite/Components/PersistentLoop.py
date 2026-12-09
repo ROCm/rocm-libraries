@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import SOrB32, SXorB32, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
+from rocisa.instruction import SAndB32, SOrB32, SXorB32, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
 from ..ExecutionPolicy import isPersistent
 from math import ceil, log2
 from ..Component import Component
@@ -21,6 +21,12 @@ import abc
 # bit 2 the record holds the next tile (set by the NGLL decode leaf), bit 31 reserved.
 PAP_RECORD_READY_BIT = 2
 PAP_RECORD_READY = 1 << PAP_RECORD_READY_BIT
+# Bit 30: the PAP group held back to issue after the NLL's barrier
+# (KernelWriter._papIssueAfterNllSyncTokens) is for a StreamK range with no full
+# DepthU iteration and must not issue. Latched by setupPrefetchAcrossPersistentLoads
+# and cleared at the deferred issue, so nothing else ever sees it.
+PAP_ZERO_ITER_SKIP_BIT = 30
+PAP_ZERO_ITER_SKIP_MASK = 1 << PAP_ZERO_ITER_SKIP_BIT
 
 
 class PersistentKernelState:
@@ -786,7 +792,11 @@ class PersistentLoop(Component):
 
         return pack
 
-    def prefetch(self, writer, kernel, tPA, tPB, *, subtile=False, preloopGrModule=None, skipBarrier=False):
+    def prefetch(self, writer, kernel, tPA, tPB, *, subtile=False, preloopGrModule=None, skipBarrier=False,
+                 issueAfterSync=None):
+        """The PAP block. issueAfterSync, (bank PAP writes, bank the NLL reads) from
+        KernelWriter._papIssueAfterNllSyncTokens, holds the group back until one barrier
+        naming both banks (deferredIssue); None issues in place."""
         module = Module("prefetchAcrossPersistentSubtile" if subtile else "prefetchAcrossPersistent")
         if not writer.isPrefetchAcrossPersistentEnabled(kernel):
             return module
@@ -806,10 +816,29 @@ class PersistentLoop(Component):
             module.add(assignment.persistentClusterPrefetchHandoff(writer, kernel))
         elif not skipBarrier:
             module.add(SBarrier(comment="Subtile PAP: sync before next-tile prefetch" if subtile else "PAP: sync before next-tile prefetch"))
-        if fromRecord:
-            module.add(self.prefetchFromRecord(writer, kernel, tPA, tPB))
+        assert issueAfterSync is None or not subtile, "subtile PAP has no TDM group to hold back"
+        if issueAfterSync is None:
+            module.add(self.prefetchBody(writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule))
             module.add(skip)
             return module
+        # Set up here, issue after the NLL's barrier (_papIssueAfterNllSyncTokens).
+        assert writer.states.papDeferredIssue is None, "nested PAP hold-back"
+        writer.states.papDeferredIssue = Module("PAP issue after NLL sync")
+        try:
+            module.add(self.prefetchBody(writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule, saveBank=False))
+            issue = writer.states.papDeferredIssue
+        finally:
+            writer.states.papDeferredIssue = None
+        # setupPrefetchAcrossPersistentLoads latched the zero-iteration skip exactly when this holds.
+        module.add(self.deferredIssue(writer, kernel, issueAfterSync, issue, writer.papZeroIterGuard(kernel), skip))
+        return module
+
+    def prefetchBody(self, writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule, saveBank=True):
+        """Next-tile setup and first PGR group issue (or hold-back), without the skip label."""
+        if fromRecord:
+            return self.prefetchFromRecord(writer, kernel, tPA, tPB, saveBank=saveBank)
+        module = Module("PAP next-tile setup and issue")
+        processing = Component.TileProcessingStrategy.find(writer)
         with writer.allocPapTileIdentity(kernel, subtile=subtile) as previous:
             module.add(writer.papCheckpointCurrentTileIdentity(kernel, previous, subtile=subtile))
             module.add(processing.prefetchAcrossPersistentSetupNextTile(writer, kernel, tPA, tPB, skipLroReset=True))
@@ -819,14 +848,50 @@ class PersistentLoop(Component):
                 if subtile:
                     module.add(writer.setupPrefetchAcrossPersistentSubtileLoads(kernel, tPA, tPB, preloopGrModule))
                 else:
-                    module.add(self.prefetchClassicLoads(writer, kernel, tPA, tPB))
+                    module.add(self.prefetchClassicLoads(writer, kernel, tPA, tPB, saveBank=saveBank))
             finally:
                 writer.states.rapInPapNextTilePrefetch = rapOuter
             module.add(writer.papRestoreCurrentTileIdentity(kernel, previous, subtile=subtile))
-        module.add(skip)
         return module
 
-    def prefetchFromRecord(self, writer, kernel, tPA, tPB):
+    def deferredIssue(self, writer, kernel, tokens, issue, zeroIterGuard, skip):
+        """The held-back PAP group behind its barrier, then the skip path's own barrier."""
+        module = Module("PAP issue after NLL sync")
+        assert writer._countTensorLoads(issue) > 0, "PAP issue after NLL sync: no tensor load held back"
+        module.add(writer.papIssueSync(kernel, tokens, "PAP issue"))
+        if zeroIterGuard:
+            # The StreamK zero-iteration skip latched by setupPrefetchAcrossPersistentLoads:
+            # the next range runs no full DepthU iteration, so its full-DepthU TDM
+            # read could run past the end of A/B.
+            skipIssue = Label(writer.labels.getNameInc("PapSkipZeroIterIssue"), "")
+            module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=PAP_ZERO_ITER_SKIP_BIT,
+                                   comment="PAP: next K range has no full DepthU iteration?"))
+            module.add(SCBranchSCC1(labelName=skipIssue.getLabelName(),
+                                    comment="PAP: skip loads past the next range's K extent"))
+            module.add(issue)
+            module.add(skipIssue)
+            module.add(SAndB32(dst=sgpr("PersistentPrefetchState"), src0=sgpr("PersistentPrefetchState"),
+                               src1=hex(~PAP_ZERO_ITER_SKIP_MASK & 0xffffffff),
+                               comment="PAP: clear the zero-iteration skip bit"))
+        else:
+            module.add(issue)
+        module.add(writer.papTdmSaveLdsBank(kernel))
+        # A skipped prefetch still needs the NLL's barrier.
+        # The token planner walks this block in layout order, so past afterSync it
+        # carries the skip path's state (both banks standby after its barrier), not
+        # the issue path's (the PAP bank being written). Sound because the rest of
+        # the NLL reads only the other bank, and the next tile's loop entry plans
+        # its own waits on the PAP bank; emitting the skip block first would carry
+        # the issue path's state but change the layout of every deferred kernel.
+        # test_PapIssuePlacement pins it.
+        afterSync = Label(writer.labels.getNameInc("PapAfterIssueSync"), "")
+        module.add(SBranch(labelName=afterSync.getLabelName(), comment="PAP issued after its sync"))
+        module.add(skip)
+        module.add(writer.papIssueSync(kernel, tokens, "PAP skipped"))
+        module.add(afterSync)
+        return module
+
+    def prefetchFromRecord(self, writer, kernel, tPA, tPB, saveBank=True):
         """Issue the next tile's first PGR group from the record.
 
         The NGLL leaf normally decoded the tile already (bit 2); on the path that
@@ -859,10 +924,11 @@ class PersistentLoop(Component):
                     module.add(processing.calculateLoopNumIter(writer, kernel, count.idx, writer.states.unrollIdx, scratch))
                     module.add(writer.setupPrefetchAcrossPersistentLoads(kernel, tPA, tPB, isOptNLL=True,
                                                                          nextLoopCounter=count.idx))
-        module.add(writer.papTdmSaveLdsBank(kernel))
+        if saveBank:
+            module.add(writer.papTdmSaveLdsBank(kernel))
         return module
 
-    def prefetchClassicLoads(self, writer, kernel, tPA, tPB):
+    def prefetchClassicLoads(self, writer, kernel, tPA, tPB, saveBank=True):
         module = Module("Persistent classic PAP load handoff")
         if kernel["enableTDMA"] and kernel["enableTDMB"]:
             module.add(writer.papTdmUpdateDescriptor(kernel, tPA, tPB))
@@ -880,7 +946,7 @@ class PersistentLoop(Component):
             module.add(VReadfirstlaneB32(dst=sgpr(loopCounterName), src=vgpr(previous), comment="restore LoopCounter after PAP"))
             module.add(VReadfirstlaneB32(dst=sgpr("OrigLoopCounter"), src=vgpr(previous + 1), comment="restore OrigLoopCounter after PAP"))
             writer.vgprPool.checkIn(previous)
-        if kernel["enableTDMA"] and kernel["enableTDMB"]:
+        if saveBank and kernel["enableTDMA"] and kernel["enableTDMB"]:
             module.add(writer.papTdmSaveLdsBank(kernel))
         return module
 
