@@ -520,7 +520,8 @@ namespace
                      rocsparse_itilu0_alg alg_,
                      const csr_matrix<T>& a_,
                      rocsparse_int        options_,
-                     rocsparse_int        nmaxiter_)
+                     rocsparse_int        nmaxiter_,
+                     int                  fill = 0)
         {
             a           = a_;
             alg         = alg_;
@@ -543,7 +544,9 @@ namespace
                                                       dt_of<T>(),
                                                       &buffer_size),
                       rocsparse_status_success);
-            upload(buffer, std::vector<char>(buffer_size ? buffer_size : size_t{1}));
+            upload(
+                buffer,
+                std::vector<char>(buffer_size ? buffer_size : size_t{1}, static_cast<char>(fill)));
             ASSERT_TRUE(buffer.ptr);
             ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
                                                      alg,
@@ -1557,82 +1560,66 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
 }
 
+namespace
+{
+    // nsweeps async_split sweeps of `a` from the factor `start` (in the CSR layout of
+    // `a`), the workspace filled with `fill`; `log` receives the history behind a -1
+    // sentinel.
+    void async_split_history(rocsparse_handle          handle,
+                             const csr_matrix<float>&  a,
+                             const std::vector<float>& start,
+                             rocsparse_int             options,
+                             rocsparse_int             nsweeps,
+                             int                       fill,
+                             std::vector<float>&       log)
+    {
+        itilu0_run<float> r;
+        r.prepare(handle, rocsparse_itilu0_alg_async_split, a, options, nsweeps, fill);
+        if(::testing::Test::HasFatalFailure())
+            return;
+        upload(r.dilu, start);
+        ASSERT_TRUE(r.dilu.ptr);
+        const auto out = r.compute(handle, 1.0e-7f);
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+        EXPECT_EQ(out.nmaxiter, nsweeps);
+
+        rocsparse_int niter = -1;
+        log.assign(2 * nsweeps + 2, -1.0f);
+        ASSERT_EQ(history<float>(handle, r.alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        ASSERT_EQ(niter, nsweeps);
+    }
+
+    csr_matrix<float> make_2x2(float a01, float a10)
+    {
+        csr_matrix<float> a;
+        a.n   = 2;
+        a.ptr = {0, 2, 4};
+        a.ind = {0, 1, 0, 1};
+        a.val = {4.0f, a01, a10, 3.0f};
+        return a;
+    }
+}
+
 // Issue #15953: the async_split correction history must describe the sweep, not the
 // workspace content. One sweep on [[4,2],[1,3]] from A changes L(1,0) from 1 to 0.25 and
-// D(1) from 3 to 2.5, so the correction is 0.75 / max|A| = 0.1875.
+// D(1) from 3 to 2.5, so the correction is 0.75 / max|A| = 0.1875 (one lane per row).
 TEST_F(PrecondItilu0, async_split_correction_history)
 {
-    const auto                   alg  = rocsparse_itilu0_alg_async_split;
-    const rocsparse_int          opts = stopping | nrm_correction | nrm_residual | history_opt;
-    const rocsparse_int          m    = 2;
-    const rocsparse_int          nnz  = 4;
-    const std::vector<float>     val{4.0f, 2.0f, 1.0f, 3.0f};
-    device_vector<rocsparse_int> drow{std::vector<rocsparse_int>{0, 2, 4}};
-    device_vector<rocsparse_int> dcol{std::vector<rocsparse_int>{0, 1, 0, 1}};
-    device_vector<float>         dval{val};
-    ASSERT_TRUE(drow.ptr && dcol.ptr && dval.ptr);
-
+    const auto a = make_2x2(2.0f, 1.0f);
     for(const int fill : {0xa7, 0x5a})
     {
         SCOPED_TRACE("fill " + std::to_string(fill));
-        device_vector<float> dilu{val};
-        size_t               buffer_size = 0;
-        ASSERT_EQ(rocsparse_csritilu0_buffer_size(handle,
-                                                  alg,
-                                                  opts,
-                                                  1,
-                                                  m,
-                                                  nnz,
-                                                  drow,
-                                                  dcol,
-                                                  rocsparse_index_base_zero,
-                                                  rocsparse_datatype_f32_r,
-                                                  &buffer_size),
-                  rocsparse_status_success);
-        device_vector<char> buffer{buffer_size};
-        ASSERT_EQ(hipMemset(buffer.ptr, fill, buffer_size), hipSuccess);
-        ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
-                                                 alg,
-                                                 opts,
-                                                 1,
-                                                 m,
-                                                 nnz,
-                                                 drow,
-                                                 dcol,
-                                                 rocsparse_index_base_zero,
-                                                 rocsparse_datatype_f32_r,
-                                                 buffer_size,
-                                                 buffer.ptr),
-                  rocsparse_status_success);
-        rocsparse_int count = 1;
-        ASSERT_EQ(compute_ex<float>(handle,
-                                    alg,
-                                    opts,
-                                    &count,
-                                    0,
-                                    1.0e-7f,
-                                    m,
-                                    nnz,
-                                    drow,
-                                    dcol,
-                                    dval,
-                                    dilu,
-                                    rocsparse_index_base_zero,
-                                    buffer_size,
-                                    buffer.ptr),
-                  rocsparse_status_success);
-        EXPECT_EQ(count, 1);
-
-        rocsparse_int      niter = -1;
-        std::vector<float> log{77.0f, 77.0f, 77.0f, 77.0f};
-        ASSERT_EQ(history<float>(handle, alg, &niter, log.data(), buffer_size, buffer.ptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        ASSERT_EQ(niter, 1);
+        std::vector<float> log;
+        async_split_history(
+            handle, a, a.val, stopping | nrm_correction | nrm_residual | history_opt, 1, fill, log);
+        if(HasFatalFailure())
+            return;
         EXPECT_NEAR(log[0], 0.1875f, 1.0e-6f) << "correction";
         EXPECT_NEAR(log[1], 0.75f, 1.0e-6f) << "residual";
-        EXPECT_EQ(log[2], 77.0f);
-        EXPECT_EQ(log[3], 77.0f);
+        EXPECT_EQ(log[2], -1.0f);
+        EXPECT_EQ(log[3], -1.0f);
     }
 }
 
@@ -1640,79 +1627,22 @@ TEST_F(PrecondItilu0, async_split_correction_history)
 // the first sweep changes the factor by 0.75 / max|A|, the next ones leave it unchanged.
 TEST_F(PrecondItilu0, async_split_correction_history_without_residual)
 {
-    const auto                   alg     = rocsparse_itilu0_alg_async_split;
-    const rocsparse_int          opts    = nrm_correction | history_opt;
-    const rocsparse_int          nsweeps = 3;
-    const std::vector<float>     val{4.0f, 2.0f, 1.0f, 3.0f};
-    device_vector<rocsparse_int> drow{std::vector<rocsparse_int>{0, 2, 4}};
-    device_vector<rocsparse_int> dcol{std::vector<rocsparse_int>{0, 1, 0, 1}};
-    device_vector<float>         dval{val};
-    ASSERT_TRUE(drow.ptr && dcol.ptr && dval.ptr);
-
+    const rocsparse_int nsweeps = 3;
+    const auto          a       = make_2x2(2.0f, 1.0f);
     for(const int fill : {0xa7, 0x5a})
     {
         SCOPED_TRACE("fill " + std::to_string(fill));
-        device_vector<float> dilu{val};
-        size_t               buffer_size = 0;
-        ASSERT_EQ(rocsparse_csritilu0_buffer_size(handle,
-                                                  alg,
-                                                  opts,
-                                                  nsweeps,
-                                                  2,
-                                                  4,
-                                                  drow,
-                                                  dcol,
-                                                  rocsparse_index_base_zero,
-                                                  rocsparse_datatype_f32_r,
-                                                  &buffer_size),
-                  rocsparse_status_success);
-        device_vector<char> buffer{buffer_size};
-        ASSERT_EQ(hipMemset(buffer.ptr, fill, buffer_size), hipSuccess);
-        ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
-                                                 alg,
-                                                 opts,
-                                                 nsweeps,
-                                                 2,
-                                                 4,
-                                                 drow,
-                                                 dcol,
-                                                 rocsparse_index_base_zero,
-                                                 rocsparse_datatype_f32_r,
-                                                 buffer_size,
-                                                 buffer.ptr),
-                  rocsparse_status_success);
-        rocsparse_int count = nsweeps;
-        ASSERT_EQ(compute_ex<float>(handle,
-                                    alg,
-                                    opts,
-                                    &count,
-                                    0,
-                                    1.0e-7f,
-                                    2,
-                                    4,
-                                    drow,
-                                    dcol,
-                                    dval,
-                                    dilu,
-                                    rocsparse_index_base_zero,
-                                    buffer_size,
-                                    buffer.ptr),
-                  rocsparse_status_success);
-        EXPECT_EQ(count, nsweeps);
-
-        rocsparse_int      niter = -1;
-        std::vector<float> log(2 * nsweeps + 2, 77.0f);
-        ASSERT_EQ(history<float>(handle, alg, &niter, log.data(), buffer_size, buffer.ptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        ASSERT_EQ(niter, nsweeps);
+        std::vector<float> log;
+        async_split_history(handle, a, a.val, nrm_correction | history_opt, nsweeps, fill, log);
+        if(HasFatalFailure())
+            return;
         EXPECT_NEAR(log[0], 0.1875f, 1.0e-6f) << "correction 0";
         EXPECT_EQ(log[1], 0.0f) << "correction 1";
         EXPECT_EQ(log[2], 0.0f) << "correction 2";
         // The residual slots and what follows are not written.
         for(size_t i = nsweeps; i < log.size(); ++i)
         {
-            EXPECT_EQ(log[i], 77.0f) << "history[" << i << "]";
+            EXPECT_EQ(log[i], -1.0f) << "history[" << i << "]";
         }
     }
 }
