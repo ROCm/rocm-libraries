@@ -46,6 +46,7 @@
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <list>
 #include <map>
 #include <numeric>
@@ -730,64 +731,54 @@ namespace TensileLite
                 pointers[idx] = key.base;
                 for(size_t i = 0; i < key.batchSizes.size(); i++)
                 {
-                    pointers[idx] += coord[i] * key.batchStrides[i] * key.elementBytes;
+                    pointers[idx] += coord[i] * key.batchStridesBytes[i];
                 }
             }
             return pointers;
         }
 
-        void* copyBadInputBuffers(const TensorDescriptor& descriptor,
-                                  void*                   dst,
-                                  void*                   src,
-                                  void*                   bad,
-                                  size_t                  totalElements,
-                                  hipMemcpyKind           kind)
+        static size_t inputBytes(size_t elements, float elementBytes)
         {
-            // First, fill entire buffer with NaN/Inf sentinels from "bad" buffer
-            HIP_CHECK_EXC(
-                hipMemcpy(dst,
-                          bad,
-                          multiplyElementSize(totalElements,
-                                              DataTypeInfo::Get(descriptor.dataType()).elementSize),
-                          kind));
-            // Then, copy valid data to middle section, overwriting sentinel padding
-            ptrdiff_t dPadding = totalElements - descriptor.totalAllocatedElements();
-            dPadding           = multiplyElementSize(dPadding, descriptor.elementBytes());
-
-            // Ensure dPadding/2 is properly aligned for the element type
-            // Round dPadding to multiple of (2 * ceil(elementBytes)) to ensure:
-            // 1. dPadding is even (so dPadding/2 is a whole number)
-            // 2. dPadding/2 is aligned to element boundaries
-            float elementBytes = descriptor.elementBytes();
-            size_t alignmentBytes = 2 * static_cast<size_t>(std::ceil(std::max(1.0f, elementBytes)));
-            dPadding = (dPadding / alignmentBytes) * alignmentBytes;
-
-            void* dstOffset    = (void*)((uint8_t*)dst + dPadding / 2);
-            TensileLite::hip::CopyTensorVoid(dstOffset, src, descriptor, kind);
-            return dstOffset;
+            // Four FP6 elements occupy three bytes. Divide first to avoid overflow.
+            if(elementBytes == 0.75f)
+                return (elements / 4) * 3 + ((elements % 4) * 3) / 4;
+            if(elementBytes >= 1.0f
+               && elements > std::numeric_limits<size_t>::max() / size_t(elementBytes))
+                throw std::overflow_error("Input byte count exceeds size_t");
+            return multiplyElementSize(elements, elementBytes);
         }
 
-        void* copyNaNInputBuffers(const TensorDescriptor& descriptor,
-                                  void*                   dst,
-                                  void*                   src,
-                                  size_t                  totalElements,
-                                  hipMemcpyKind           kind,
-                                  ptrdiff_t               customPadding = -1)
+        static size_t remainingInputBytes(size_t capacityBytes, size_t payloadBytes)
         {
-            const ptrdiff_t dPadding = (customPadding == -1)
-                                           ? totalElements - descriptor.totalAllocatedElements()
-                                           : customPadding;
-            const size_t    numElementsToCopy
-                = (customPadding == -1) ? descriptor.totalAllocatedElements()
-                                        : (descriptor.totalAllocatedElements() + customPadding);
-            uint8_t* dstOffset
-                = (uint8_t*)dst + multiplyElementSize(dPadding, descriptor.elementBytes());
-            HIP_CHECK_EXC(
-                hipMemcpy(dstOffset,
-                          src,
-                          multiplyElementSize(numElementsToCopy, descriptor.elementBytes()),
-                          kind));
-            return dstOffset;
+            if(payloadBytes > capacityBytes)
+                throw std::runtime_error("Input payload exceeds buffer capacity");
+            return capacityBytes - payloadBytes;
+        }
+
+        static void copyInputBytes(void* dst, void const* src, size_t bytes, hipMemcpyKind kind)
+        {
+            if(bytes == 0)
+                return;
+            if(dst == nullptr || src == nullptr)
+                throw std::runtime_error("Missing source or destination for input copy");
+            if(kind == hipMemcpyHostToHost)
+                std::memcpy(dst, src, bytes);
+            else
+                HIP_CHECK_EXC(hipMemcpy(dst, src, bytes, kind));
+        }
+
+        void* detail::copyToBackGuard(void*         dst,
+                                      void const*   src,
+                                      size_t        capacityBytes,
+                                      size_t        payloadBytes,
+                                      hipMemcpyKind kind)
+        {
+            auto const offset = remainingInputBytes(capacityBytes, payloadBytes);
+            if(dst == nullptr && offset != 0)
+                throw std::runtime_error("Missing destination for back guard copy");
+            auto* ptr = offset == 0 ? dst : static_cast<uint8_t*>(dst) + offset;
+            copyInputBytes(ptr, src, payloadBytes, kind);
+            return ptr;
         }
 
         void* copyInputBuffers(const TensorDescriptor& descriptor,
@@ -813,6 +804,50 @@ namespace TensileLite
                     dst, src, multiplyElementSize(totalElements, descriptor.elementBytes()), kind));
             }
             return dst;
+        }
+
+        void* DataInitialization::copyPristineInput(TensorDescriptor const& desc,
+                                                    PristineUnit&           p,
+                                                    size_t                  elements,
+                                                    hipMemcpyKind           kind)
+        {
+            auto& destination = p.getInputByKind(kind);
+            auto& source      = kind == hipMemcpyDeviceToDevice ? p.gpuInput : p.cpuInput;
+            auto* dst         = destination.current.get();
+            auto* src         = source.valid.get();
+            if(m_curBoundsCheck == BoundsCheckMode::Disable)
+                return copyInputBuffers(desc, dst, src, elements, kind);
+
+            auto const packedBytes
+                = kind == hipMemcpyDeviceToDevice ? p.gpuPackedBytes : std::nullopt;
+            size_t const capacity = inputBytes(p.maxElements, desc.elementBytes());
+            if(m_curBoundsCheck == BoundsCheckMode::GuardPageFront && !packedBytes)
+                return copyInputBuffers(desc, dst, src, elements, kind);
+
+            size_t const payload
+                = packedBytes ? *packedBytes
+                              : inputBytes(desc.totalAllocatedElements(), desc.elementBytes());
+            if(m_curBoundsCheck == BoundsCheckMode::GuardPageBack)
+                return detail::copyToBackGuard(dst, src, capacity, payload, kind);
+
+            auto const remaining = remainingInputBytes(capacity, payload);
+            if(m_curBoundsCheck == BoundsCheckMode::GuardPageFront)
+            {
+                copyInputBytes(dst, src, payload, kind);
+                return dst;
+            }
+
+            // Keep canonical tensor holes filled with sentinels. A packed image has its
+            // own layout and must be copied in full, including padding within the image.
+            copyInputBytes(dst, source.bad.get(), capacity, kind);
+            size_t const alignment
+                = static_cast<size_t>(std::ceil(std::max(1.0f, desc.elementBytes())));
+            auto* ptr = static_cast<uint8_t*>(dst) + (remaining / (2 * alignment)) * alignment;
+            if(packedBytes)
+                copyInputBytes(ptr, src, payload, kind);
+            else
+                TensileLite::hip::CopyTensorVoid(ptr, src, desc, kind);
+            return ptr;
         }
 
         std::ostream& operator<<(std::ostream& stream, PruneSparseMode const& mode)
@@ -1269,7 +1304,12 @@ namespace TensileLite
                             || m_curBoundsCheck == BoundsCheckMode::GuardPageBack)
                     {
                         float  dataTypeSize = DataTypeInfo::Get(p->first).elementSize;
-                        size_t roundUpSize  = divideElementSize(pageSize, dataTypeSize);
+                        size_t roundUpSize  = dataTypeSize == 0.75f
+                                                  ? 4 * size_t(pageSize)
+                                                  : divideElementSize(pageSize, dataTypeSize);
+                        if(p->second.maxElements
+                           > std::numeric_limits<size_t>::max() - (roundUpSize - 1))
+                            throw std::overflow_error("Guarded input extent exceeds size_t");
                         p->second.maxElements
                             = RoundUpToMultiple<size_t>(p->second.maxElements, roundUpSize);
                         // No bias page guard
@@ -1507,8 +1547,8 @@ namespace TensileLite
                 for(auto& p : it.pristine)
                 {
                     auto&  pUnit = p.second;
-                    size_t size  = multiplyElementSize(pUnit.maxElements,
-                                                      DataTypeInfo::Get(p.first).elementSize);
+                    size_t size
+                        = inputBytes(pUnit.maxElements, DataTypeInfo::Get(p.first).elementSize);
                     if(size <= 0)
                     {
                         throw std::runtime_error("Size not exists.");
@@ -1579,8 +1619,8 @@ namespace TensileLite
                 for(auto& p : it.pristine)
                 {
                     auto&  pUnit = p.second;
-                    size_t size  = multiplyElementSize(pUnit.maxElements,
-                                                      DataTypeInfo::Get(p.first).elementSize);
+                    size_t size
+                        = inputBytes(pUnit.maxElements, DataTypeInfo::Get(p.first).elementSize);
 
                     std::stringstream ss;
                     ss << "[" << tensorIdx << "]" << "Failed to allocate gpu input " << it.name
@@ -1681,9 +1721,8 @@ namespace TensileLite
                 auto it = m_vdata[i].pristine.find(problem.tensors()[i].dataType());
                 if(it == m_vdata[i].pristine.end())
                     continue;
-                auto&               pUnit = m_vdata[i].pristine[problem.tensors()[i].dataType()];
+                auto&               pUnit = it->second;
                 std::vector<size_t> batchIdx(batchIdxs.size(), 0);
-                ptrdiff_t           padding = 0;
                 for(size_t j = 0; j < batchIdxs.size(); j++)
                 {
                     switch(i)
@@ -1702,105 +1741,31 @@ namespace TensileLite
                         break;
                     }
                 }
-                if(m_curBoundsCheck == BoundsCheckMode::NaN)
-                {
-                    padding
-                        = (pUnit.maxElements - problem.tensors()[i].totalAllocatedElements()) / 2;
-                }
-                else if(m_curBoundsCheck == BoundsCheckMode::GuardPageBack)
-                {
-                    padding = pUnit.maxElements - problem.tensors()[i].totalAllocatedElements();
-
-                    if((problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A)
-                       || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
-                    {
-                        //TODO: support more swizzle types,
-                        //      currently, if A then it means MiM = 16, if B then it means MiN = 16
-                        size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
-                        detail::calculateKforSwizzling(problem.tensors()[i].dataType(), MiK, MiKv, PackK);
-                        padding = pUnit.maxElements
-                                  - detail::getSwizzledTensorNumAllocatedElements(
-                                      problem.tensors()[i], MiM_N, MiK, PackK, /*padTo64Bytes=*/true);
-                    }
-                }
-                padding = multiplyElementSize(
-                    padding, DataTypeInfo::Get(problem.tensors()[i].dataType()).elementSize);
-                uint8_t* offset = (uint8_t*)pUnit.gpuInput.current.get();
-                uploadBatchedPointers(pUnit, offset + padding, problem.tensors()[i], batchIdx);
+                uploadBatchedPointers(
+                    pUnit, static_cast<uint8_t*>(m_gpuPtrs[i]), problem.tensors()[i], batchIdx);
 
                 if(problem.useBias() && problem.biasSrc() == i)
                 {
                     auto& pUnitBias = m_vdata[ContractionProblemGemm::TENSOR::BIAS]
                                           .pristine[problem.bias().dataType()];
-                    if(m_curBoundsCheck == BoundsCheckMode::NaN)
-                    {
-                        padding = (pUnitBias.maxElements
-                                   - problem.tensors()[ContractionProblemGemm::TENSOR::BIAS]
-                                         .totalAllocatedElements())
-                                  / 2;
-                    }
-                    else if(m_curBoundsCheck == BoundsCheckMode::GuardPageBack)
-                    {
-                        padding = pUnitBias.maxElements
-                                  - problem.tensors()[ContractionProblemGemm::TENSOR::BIAS]
-                                        .totalAllocatedElements();
-                    }
-                    padding = multiplyElementSize(
-                        padding,
-                        DataTypeInfo::Get(
-                            problem.tensors()[ContractionProblemGemm::TENSOR::BIAS].dataType())
-                            .elementSize);
-                    uint8_t* offset = (uint8_t*)pUnitBias.gpuInput.current.get();
-                    uploadBatchedPointers(pUnitBias,
-                                          offset + padding,
-                                          problem.tensors()[ContractionProblemGemm::TENSOR::BIAS],
-                                          batchIdx);
+                    uploadBatchedPointers(
+                        pUnitBias,
+                        static_cast<uint8_t*>(m_gpuPtrs[ContractionProblemGemm::TENSOR::BIAS]),
+                        problem.bias(),
+                        batchIdx);
                 }
 
                 if((problem.sparse() == 1 && i == ContractionProblemGemm::TENSOR::A)
                    || (problem.sparse() == 2 && i == ContractionProblemGemm::TENSOR::B))
                 {
-                    auto caculate_padding = [](BoundsCheckMode mode, auto& p, auto& t) {
-                        ptrdiff_t padding = 0;
-                        if(mode == BoundsCheckMode::NaN)
-                        {
-                            padding = (p.maxElements - t.totalAllocatedElements()) / 2;
-                        }
-                        else if(mode == BoundsCheckMode::GuardPageBack)
-                        {
-                            padding = p.maxElements - t.totalAllocatedElements();
-                        }
-                        padding = multiplyElementSize(padding,
-                                                      DataTypeInfo::Get(t.dataType()).elementSize);
-                        return padding;
-                    };
-
-                    auto& pUnitM = m_vdata[ContractionProblemGemm::TENSOR::METADATA]
-                                       .pristine[problem.metadata().dataType()];
-
-                    padding = caculate_padding(
-                        m_curBoundsCheck,
-                        pUnitM,
-                        problem.tensors()[ContractionProblemGemm::TENSOR::METADATA]);
-                    offset = (uint8_t*)pUnitM.gpuInput.current.get();
-                    uploadBatchedPointers(
-                        pUnitM,
-                        offset + padding,
-                        problem.tensors()[ContractionProblemGemm::TENSOR::METADATA],
-                        batchIdx);
-
-                    auto& pUnitCp = m_vdata[ContractionProblemGemm::TENSOR::COMPRESSED]
-                                        .pristine[problem.compressed().dataType()];
-                    padding = caculate_padding(
-                        m_curBoundsCheck,
-                        pUnitCp,
-                        problem.tensors()[ContractionProblemGemm::TENSOR::COMPRESSED]);
-                    offset = (uint8_t*)pUnitCp.gpuInput.current.get();
-                    uploadBatchedPointers(
-                        pUnitCp,
-                        offset + padding,
-                        problem.tensors()[ContractionProblemGemm::TENSOR::COMPRESSED],
-                        batchIdx);
+                    for(auto tensor : {ContractionProblemGemm::TENSOR::METADATA,
+                                       ContractionProblemGemm::TENSOR::COMPRESSED})
+                    {
+                        auto const& desc = problem.tensors()[tensor];
+                        auto&       p    = m_vdata[tensor].pristine[desc.dataType()];
+                        uploadBatchedPointers(
+                            p, static_cast<uint8_t*>(m_gpuPtrs[tensor]), desc, batchIdx);
+                    }
                 }
             }
         }
@@ -1815,10 +1780,9 @@ namespace TensileLite
             for(auto& idx : batchIdx)
             {
                 key.batchSizes.push_back(tensor.sizes().at(idx));
-                key.batchStrides.push_back(tensor.strides().at(idx));
+                key.batchStridesBytes.push_back(
+                    inputBytes(tensor.strides().at(idx), tensor.elementBytes()));
             }
-            key.elementBytes
-                = static_cast<size_t>(std::ceil(std::max(1.0f, tensor.elementBytes())));
 
             if(p.gpuBatchKey == key)
             {
@@ -2699,7 +2663,9 @@ namespace TensileLite
                           if(totalPaddedElems > swizzledScaleElems)
                               swizzledScaleElems = totalPaddedElems;
                       }
-                      size_t const gpuScaleBytes = swizzledScaleElems * eltSize;
+                      size_t const gpuScaleBytes = inputBytes(swizzledScaleElems, eltSize);
+                      remainingInputBytes(inputBytes(pristineScale.maxElements, eltSize),
+                                          gpuScaleBytes);
                       std::vector<uint8_t> gpuScaleBuf(gpuScaleBytes, 0);
                       if(mxBlockFree > 1)
                       {
@@ -2790,11 +2756,8 @@ namespace TensileLite
                           if(swizzleError)
                               std::rethrow_exception(swizzleError);
                       }
-                      invalidateGPUValid(pristineScale);
-                      HIP_CHECK_EXC(hipMemcpy(pristineScale.gpuInput.valid.get(),
-                                              gpuScaleBuf.data(),
-                                              gpuScaleBytes,
-                                              hipMemcpyHostToDevice));
+                      uploadPackedToGPU(
+                          scaleDesc, pristineScale, gpuScaleBuf.data(), gpuScaleBytes);
                       // Record that gpuInput.valid now contains a verified swizzled
                       // scale for this exact descriptor, so later solution passes can
                       // reuse it without re-permuting host data.
@@ -3107,159 +3070,27 @@ namespace TensileLite
             ptrs.clear();
             batchPtrs.clear();
             maxElements.clear();
-            if(m_curBoundsCheck == BoundsCheckMode::NaN)
+            offsets.clear();
+            for(size_t i = 0; i < m_vdata.size(); i++)
             {
-                for(size_t i = 0; i < m_vdata.size(); i++)
+                auto const& desc = problem.tensors()[i];
+                auto        it   = m_vdata[i].pristine.find(desc.dataType());
+                if(it == m_vdata[i].pristine.end())
                 {
-                    void* ptr  = nullptr;
-                    auto& desc = problem.tensors()[i];
-                    auto  it   = m_vdata[i].pristine.find(desc.dataType());
-                    if(it != m_vdata[i].pristine.end())
-                    {
-                        auto& p = it->second;
-                        if(kind == hipMemcpyHostToHost)
-                            ptr = copyBadInputBuffers(desc,
-                                                      p.cpuInput.current.get(),
-                                                      p.cpuInput.valid.get(),
-                                                      p.cpuInput.bad.get(),
-                                                      p.maxElements,
-                                                      kind);
-                        else if(kind == hipMemcpyHostToDevice)
-                            ptr = copyBadInputBuffers(desc,
-                                                      p.gpuInput.current.get(),
-                                                      p.cpuInput.valid.get(),
-                                                      p.cpuInput.bad.get(),
-                                                      p.maxElements,
-                                                      kind);
-                        else if(kind == hipMemcpyDeviceToDevice)
-                            ptr = copyBadInputBuffers(desc,
-                                                      p.gpuInput.current.get(),
-                                                      p.gpuInput.valid.get(),
-                                                      p.gpuInput.bad.get(),
-                                                      p.maxElements,
-                                                      kind);
-                        ptrs.push_back(ptr);
-                        batchPtrs.push_back(p.getInputByKind(kind).batch.get());
-                        maxElements.push_back(p.maxElements);
-                        offsets.push_back(p.groupedGemmOffsets);
-                    }
-                    else
-                    {
-                        ptrs.push_back(nullptr);
-                        batchPtrs.push_back(nullptr);
-                        maxElements.push_back(0);
-                        offsets.push_back(std::vector<size_t>());
-                    }
+                    ptrs.push_back(nullptr);
+                    batchPtrs.push_back(nullptr);
+                    maxElements.push_back(0);
+                    offsets.emplace_back();
+                    continue;
                 }
-            }
-            else if(m_curBoundsCheck == BoundsCheckMode::GuardPageBack)
-            {
-                for(size_t i = 0; i < m_vdata.size(); i++)
-                {
-                    void* ptr  = nullptr;
-                    auto& desc = problem.tensors()[i];
-                    auto  it   = m_vdata[i].pristine.find(desc.dataType());
-                    if(it != m_vdata[i].pristine.end())
-                    {
-                        auto&     p = it->second;
-                        ptrdiff_t swizzlePadding{-1};
 
-                        if(problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A
-                           || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
-                        {
-                            //TODO: support more swizzle types,
-                            //      currently, if A then it means MiM = 16, if B then it means MiN = 16
-                            size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
-                            detail::calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
-                            swizzlePadding
-                                = detail::getSwizzledTensorNumAllocatedElements(
-                                      desc, MiM_N, MiK, PackK, /*padTo64Bytes=*/true)
-                                  - desc.totalAllocatedElements();
-                        }
-
-                        if(kind == hipMemcpyHostToHost)
-                            ptr = copyNaNInputBuffers(desc,
-                                                      p.cpuInput.current.get(),
-                                                      p.cpuInput.valid.get(),
-                                                      p.maxElements,
-                                                      kind,
-                                                      swizzlePadding);
-                        else if(kind == hipMemcpyHostToDevice)
-                            ptr = copyNaNInputBuffers(desc,
-                                                      p.gpuInput.current.get(),
-                                                      p.cpuInput.valid.get(),
-                                                      p.maxElements,
-                                                      kind,
-                                                      swizzlePadding);
-                        else if(kind == hipMemcpyDeviceToDevice)
-                            ptr = copyNaNInputBuffers(desc,
-                                                      p.gpuInput.current.get(),
-                                                      p.gpuInput.valid.get(),
-                                                      p.maxElements,
-                                                      kind,
-                                                      swizzlePadding);
-                        ptrs.push_back(ptr);
-                        batchPtrs.push_back(p.getInputByKind(kind).batch.get());
-                        maxElements.push_back(p.maxElements);
-                        offsets.push_back(p.groupedGemmOffsets);
-                    }
-                    else
-                    {
-                        ptrs.push_back(nullptr);
-                        batchPtrs.push_back(nullptr);
-                        maxElements.push_back(0);
-                        offsets.push_back(std::vector<size_t>());
-                    }
-                }
-            }
-            else
-            {
-                for(size_t i = 0; i < m_vdata.size(); i++)
-                {
-                    void* ptr  = nullptr;
-                    auto& desc = problem.tensors()[i];
-                    auto  it   = m_vdata[i].pristine.find(desc.dataType());
-                    if(it != m_vdata[i].pristine.end())
-                    {
-                        auto&        p        = it->second;
-                        size_t const elements = copyWholeBuffers
-                                                    ? p.maxElements
-                                                    : problemExtentElements(problem, i, p);
-                        if(kind == hipMemcpyHostToHost)
-                            ptr = copyInputBuffers(desc,
-                                                   p.cpuInput.current.get(),
-                                                   p.cpuInput.valid.get(),
-                                                   elements,
-                                                   kind);
-                        else if(kind == hipMemcpyHostToDevice)
-                            ptr = copyInputBuffers(desc,
-                                                   p.gpuInput.current.get(),
-                                                   p.cpuInput.valid.get(),
-                                                   elements,
-                                                   kind);
-                        else if(kind == hipMemcpyDeviceToDevice)
-                            ptr = copyInputBuffers(desc,
-                                                   p.gpuInput.current.get(),
-                                                   p.gpuInput.valid.get(),
-                                                   elements,
-                                                   kind);
-                        if(ptr == nullptr)
-                        {
-                            std::runtime_error("output ptr is null when copy input");
-                        }
-                        ptrs.push_back(ptr);
-                        batchPtrs.push_back(p.getInputByKind(kind).batch.get());
-                        maxElements.push_back(p.maxElements);
-                        offsets.push_back(p.groupedGemmOffsets);
-                    }
-                    else
-                    {
-                        ptrs.push_back(nullptr);
-                        batchPtrs.push_back(nullptr);
-                        maxElements.push_back(0);
-                        offsets.push_back(std::vector<size_t>());
-                    }
-                }
+                auto&        p = it->second;
+                size_t const elements
+                    = copyWholeBuffers ? p.maxElements : problemExtentElements(problem, i, p);
+                ptrs.push_back(copyPristineInput(desc, p, elements, kind));
+                batchPtrs.push_back(p.getInputByKind(kind).batch.get());
+                maxElements.push_back(p.maxElements);
+                offsets.push_back(p.groupedGemmOffsets);
             }
         }
 
@@ -3280,73 +3111,7 @@ namespace TensileLite
                 if(it != m_vdata[i].pristine.end())
                 {
                     auto& p = it->second;
-                    if(m_curBoundsCheck == BoundsCheckMode::NaN)
-                    {
-                        if(kind == hipMemcpyHostToHost)
-                            ptr = copyBadInputBuffers(desc,
-                                                      p.cpuInput.current.get(),
-                                                      p.cpuInput.valid.get(),
-                                                      p.cpuInput.bad.get(),
-                                                      p.maxElements,
-                                                      kind);
-                        else if(kind == hipMemcpyHostToDevice)
-                            ptr = copyBadInputBuffers(desc,
-                                                      p.gpuInput.current.get(),
-                                                      p.cpuInput.valid.get(),
-                                                      p.cpuInput.bad.get(),
-                                                      p.maxElements,
-                                                      kind);
-                        else if(kind == hipMemcpyDeviceToDevice)
-                            ptr = copyBadInputBuffers(desc,
-                                                      p.gpuInput.current.get(),
-                                                      p.gpuInput.valid.get(),
-                                                      p.gpuInput.bad.get(),
-                                                      p.maxElements,
-                                                      kind);
-                    }
-                    else if(m_curBoundsCheck == BoundsCheckMode::GuardPageBack)
-                    {
-                        if(kind == hipMemcpyHostToHost)
-                            ptr = copyNaNInputBuffers(desc,
-                                                      p.cpuInput.current.get(),
-                                                      p.cpuInput.valid.get(),
-                                                      p.maxElements,
-                                                      kind);
-                        else if(kind == hipMemcpyHostToDevice)
-                            ptr = copyNaNInputBuffers(desc,
-                                                      p.gpuInput.current.get(),
-                                                      p.cpuInput.valid.get(),
-                                                      p.maxElements,
-                                                      kind);
-                        else if(kind == hipMemcpyDeviceToDevice)
-                            ptr = copyNaNInputBuffers(desc,
-                                                      p.gpuInput.current.get(),
-                                                      p.gpuInput.valid.get(),
-                                                      p.maxElements,
-                                                      kind);
-                    }
-                    else
-                    {
-                        size_t const elements = problemExtentElements(problem, i, p);
-                        if(kind == hipMemcpyHostToHost)
-                            ptr = copyInputBuffers(desc,
-                                                   p.cpuInput.current.get(),
-                                                   p.cpuInput.valid.get(),
-                                                   elements,
-                                                   kind);
-                        else if(kind == hipMemcpyHostToDevice)
-                            ptr = copyInputBuffers(desc,
-                                                   p.gpuInput.current.get(),
-                                                   p.cpuInput.valid.get(),
-                                                   elements,
-                                                   kind);
-                        else if(kind == hipMemcpyDeviceToDevice)
-                            ptr = copyInputBuffers(desc,
-                                                   p.gpuInput.current.get(),
-                                                   p.gpuInput.valid.get(),
-                                                   elements,
-                                                   kind);
-                    }
+                    ptr = copyPristineInput(desc, p, problemExtentElements(problem, i, p), kind);
                     if(ptr == nullptr)
                     {
                         throw std::runtime_error("output ptr is null when copy input");
@@ -3386,15 +3151,30 @@ namespace TensileLite
                 auto& p = m_vdata[i].pristine[desc.dataType()];
                 if(p.gpuInput.valid.get() == nullptr || p.cpuInput.valid.get() == nullptr)
                     continue;
-                uploadValidToGPU(desc, p, problemExtentElements(problem, i, p));
+                if(m_problemDependentData || p.gpuPackedBytes)
+                    uploadValidToGPU(desc, p, problemExtentElements(problem, i, p));
             }
+        }
+
+        void* DataInitialization::uploadPackedToGPU(TensorDescriptor const& desc,
+                                                    PristineUnit&           p,
+                                                    void const*             src,
+                                                    size_t                  bytes)
+        {
+            remainingInputBytes(inputBytes(p.maxElements, desc.elementBytes()), bytes);
+            invalidateGPUValid(p);
+            auto* dst = p.gpuInput.valid.get();
+            copyInputBytes(dst, src, bytes, hipMemcpyHostToDevice);
+            p.gpuPackedBytes = bytes;
+            return dst;
         }
 
         void* DataInitialization::uploadValidToGPU(TensorDescriptor const& desc,
                                                    PristineUnit&           p,
                                                    size_t                  elements)
         {
-            if(p.gpuValidEpoch == m_inputEpoch && p.gpuValidElements >= elements)
+            if(!p.gpuPackedBytes && p.gpuValidEpoch == m_inputEpoch
+               && p.gpuValidElements >= elements)
             {
                 if(m_verifyUploadSkip)
                 {
@@ -3482,17 +3262,20 @@ namespace TensileLite
                                                       Size(geom.srcLd),
                                                       Size(geom.padUnitK));
 
-                    if(g_swizzleCache.count(swizzleKey))
+                    if(m_curBoundsCheck != BoundsCheckMode::Disable)
+                    {
+                        // Guarded copies must use an image from this client's current host input.
+                        Tensor staged
+                            = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
+                        ptr = uploadPackedToGPU(desc, p, staged.as<void>(), staged.getNumBytes());
+                    }
+                    else if(g_swizzleCache.count(swizzleKey))
                     {
                         if(swizzleKey != g_swizzleCache.back())
                         {
                             Tensor& staged = g_swizzleCache.at(swizzleKey);
-                            invalidateGPUValid(p);
-                            ptr            = copyInputBuffers(desc,
-                                                   p.gpuInput.valid.get(),
-                                                   staged.as<void>(),
-                                                   geom.totalNative,
-                                                   hipMemcpyHostToDevice);
+                            ptr            = uploadPackedToGPU(
+                                desc, p, staged.as<void>(), staged.getNumBytes());
                         }
                         else
                         {
@@ -3503,12 +3286,7 @@ namespace TensileLite
                     {
                         Tensor staged
                             = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
-                        invalidateGPUValid(p);
-                        ptr = copyInputBuffers(desc,
-                                               p.gpuInput.valid.get(),
-                                               staged.as<void>(),
-                                               geom.totalNative,
-                                               hipMemcpyHostToDevice);
+                        ptr = uploadPackedToGPU(desc, p, staged.as<void>(), staged.getNumBytes());
                         g_swizzleCache.emplace(swizzleKey, std::move(staged));
                     }
                 }
@@ -3562,7 +3340,6 @@ namespace TensileLite
                         // data, so any previous descriptor tag is stale until the new
                         // transform completes and is written back to gpuInput.valid.
                         m_mxSwizzledDescriptor.erase(i);
-                        invalidateGPUValid(p);
 
                         // Fallback K-dimension swizzle for the case where
                         // initializeMXData did NOT pre-produce a swizzled
@@ -3594,11 +3371,8 @@ namespace TensileLite
                                                   paddedShape[2] / dimk,
                                                   dimk});
                             Tensor permuted = permute(paddedTensor, {0, 2, 1, 3});
-                            ptr             = copyInputBuffers(desc,
-                                                   p.gpuInput.valid.get(),
-                                                   permuted.as<void>(),
-                                                   permuted.getDesc().flattenSize(),
-                                                   hipMemcpyHostToDevice);
+                            ptr             = uploadPackedToGPU(
+                                desc, p, permuted.as<void>(), permuted.getNumBytes());
                         }
                         else
                         {
@@ -3619,11 +3393,8 @@ namespace TensileLite
                                                   dimk,
                                                   paddedShape[2]});
                             Tensor permuted = permute(paddedTensor, {0, 1, 3, 2});
-                            ptr             = copyInputBuffers(desc,
-                                                   p.gpuInput.valid.get(),
-                                                   permuted.as<void>(),
-                                                   permuted.getDesc().flattenSize(),
-                                                   hipMemcpyHostToDevice);
+                            ptr             = uploadPackedToGPU(
+                                desc, p, permuted.as<void>(), permuted.getNumBytes());
                         }
                     }
                 }

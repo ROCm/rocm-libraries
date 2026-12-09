@@ -503,6 +503,39 @@ namespace
     }
 }
 
+TEST(DataInitializationBackGuardCopy, PositionsTheEntirePayloadAtTheEnd)
+{
+    constexpr size_t capacity = 2 * 1024 * 1024;
+    // Float8, K=100 and free dimension=20. Swizzling pads these to 128 and 32.
+    constexpr size_t canonicalBytes = 100 * 20;
+    constexpr size_t packedBytes    = 128 * 32;
+    for(size_t bytes : {canonicalBytes, packedBytes})
+    {
+        SCOPED_TRACE(bytes);
+        std::vector<uint8_t> buffer(capacity + 1, 0xa5);
+        std::vector<uint8_t> payload(bytes);
+        std::iota(payload.begin(), payload.end(), 0);
+
+        auto* result = TensileLite::Client::detail::copyToBackGuard(
+            buffer.data(), payload.data(), capacity, bytes, hipMemcpyHostToHost);
+        auto const offset = capacity - bytes;
+        EXPECT_EQ(result, buffer.data() + offset);
+        EXPECT_TRUE(std::equal(payload.begin(), payload.end(), buffer.begin() + offset));
+        EXPECT_EQ(buffer[offset - 1], 0xa5);
+        EXPECT_EQ(buffer[capacity], 0xa5);
+    }
+}
+
+TEST(DataInitializationBackGuardCopy, RejectsOversizedPayloadBeforeCopying)
+{
+    std::array<uint8_t, 2> buffer{42, 43};
+    std::array<uint8_t, 2> payload{1, 2};
+    EXPECT_THROW(TensileLite::Client::detail::copyToBackGuard(
+                     buffer.data(), payload.data(), 1, payload.size(), hipMemcpyHostToHost),
+                 std::runtime_error);
+    EXPECT_EQ(buffer, (std::array<uint8_t, 2>{42, 43}));
+}
+
 // =============================================================================
 //   Section 3b - prepareCPUInputs / prepareGPUInputs copy the current problem's extent
 //
@@ -1250,6 +1283,64 @@ TEST_P(DataInitializationMXUploadTest, CanonicalAndSwizzledTransitionsReplaceWho
 }
 
 INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationMXUploadTest, ::testing::Values(0, 1));
+
+TEST(DataInitializationMXReuse, BackGuardUsesTheCurrentScaleImage)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    using Tensor = ContractionProblemGemm::TENSOR;
+    auto args    = makeMXLaunchArgs({{128, 96, 1, 512}, {256, 256, 1, 512}});
+    setOption(args, "bounds-check", TensileLite::Client::BoundsCheckMode::GuardPageBack);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    init.useGfx950ScaleLayout(); // Only the host transform is used.
+
+    auto*       problem  = factory.problems().front().get();
+    auto const& gemm     = dynamic_cast<ContractionProblemGemm const&>(*problem);
+    auto const& desc     = gemm.mxsa();
+    auto&       p        = init.pristine(Tensor::MXSA, desc);
+    auto const  capacity = TensileLite::multiplyElementSize(p.maxElements, desc.elementBytes());
+    auto const  bytes    = desc.totalAllocatedBytes();
+    ASSERT_GT(capacity, bytes);
+
+    init.preProblem(problem);
+    init.prepareCPUInputs(problem);
+    init.prepareGPUInputs(problem); // The client stages inputs before selecting a solution.
+    ContractionSolution swizzle, canonical;
+    setMXSolution(swizzle, 1, 128);
+    setMXSolution(canonical, 0, 128);
+
+    std::vector<uint8_t> packed;
+    for(auto* solution : {&swizzle, &canonical, &swizzle})
+    {
+        init.preSolution(solution);
+        auto inputs = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+            init.prepareGPUInputs(problem));
+        ASSERT_TRUE(inputs);
+        EXPECT_EQ(inputs->mxsa, static_cast<uint8_t*>(p.gpuInput.current.get()) + capacity - bytes);
+
+        std::vector<uint8_t> actual(bytes);
+        HIP_CHECK_EXC(hipMemcpy(actual.data(), inputs->mxsa, bytes, hipMemcpyDeviceToHost));
+        auto const* canonicalBytes = static_cast<uint8_t const*>(p.cpuInput.valid.get());
+        if(solution == &canonical)
+        {
+            EXPECT_EQ(p.gpuPackedBytes, std::nullopt);
+            EXPECT_TRUE(std::equal(actual.begin(), actual.end(), canonicalBytes));
+        }
+        else
+        {
+            EXPECT_EQ(p.gpuPackedBytes, bytes);
+            EXPECT_FALSE(std::equal(actual.begin(), actual.end(), canonicalBytes));
+            if(packed.empty())
+                packed = actual;
+            else
+                EXPECT_EQ(actual, packed);
+        }
+        init.postSolution();
+    }
+}
 
 // From the second problem on, preSolution re-initializes the MX inputs before
 // prepareGPUInputs runs. With validation off, the non-MX tensors must still be
@@ -2320,6 +2411,152 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
     }
     dataInit.postSolution();
     dataInit.postProblem();
+}
+
+TEST(DataInitializationSwizzle, BoundsChecksFollowTheUploadedLayout)
+{
+    using TensileLite::Client::BoundsCheckMode;
+    using TensileLite::Client::TimingEvents;
+    using TensileLite::Client::detail::stageSwizzledTensor;
+    using TensileLite::Client::detail::swizzleStageGeometry;
+
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount <= 0)
+        GTEST_SKIP() << "No HIP device";
+
+    for(auto type : {rocisa::DataType::Float8, rocisa::DataType::Float4})
+    {
+        for(auto mode : {BoundsCheckMode::GuardPageAll, BoundsCheckMode::NaN})
+        {
+            if(type == rocisa::DataType::Float4 && mode == BoundsCheckMode::NaN)
+                continue; // The client has no Float4 sentinel value.
+            auto args = makeMinimalClientArgs(0);
+            for(auto const* name :
+                {"type", "a-type", "b-type", "compute-input-type-A", "compute-input-type-B"})
+                setOption(args, name, type);
+            setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+            size_t const k = type == rocisa::DataType::Float4 ? 40 : 100;
+            size_t const batches
+                = type == rocisa::DataType::Float4 && mode == BoundsCheckMode::GuardPageAll ? 2 : 1;
+            setOption(args, "problem-size", std::vector<std::vector<size_t>>{{20, 24, batches, k}});
+            if(batches > 1)
+                for(auto const* name : {"a-strides", "b-strides"})
+                    setOption(args, name, std::vector<std::vector<size_t>>{{1, k, 4096}});
+            setOption(args, "swizzle-tensor-a", true);
+            setOption(args, "swizzle-tensor-b", true);
+            setOption(args, "bounds-check", mode);
+            for(auto const* name : {"init-a", "init-b"})
+                setOption(args, name, TensileLite::Client::InitMode::RandomNarrow);
+
+            TensileLite::Client::ClientProblemFactory factory(args);
+            UploadCacheProbe                          dataInit(args, factory);
+            auto& problem = dynamic_cast<ContractionProblemGemm&>(*factory.problems().front());
+            dataInit.preProblem(&problem);
+
+            auto check = [&](bool packed, bool subtile, bool back) {
+                for(auto tensor :
+                    {ContractionProblemGemm::TENSOR::A, ContractionProblemGemm::TENSOR::B})
+                {
+                    auto const& desc = problem.tensors()[tensor];
+                    auto&       p    = dataInit.pristine(tensor, desc);
+                    auto const  bytes
+                        = TensileLite::multiplyElementSize(p.maxElements, desc.elementBytes());
+                    ASSERT_EQ(hipMemset(p.gpuInput.current.get(), 0xa5, bytes), hipSuccess);
+                }
+
+                auto gpu = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+                    dataInit.prepareGPUInputs(&problem));
+                auto cpu = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(
+                    dataInit.prepareCPUInputs(&problem));
+                ASSERT_TRUE(gpu);
+                ASSERT_TRUE(cpu);
+                for(auto tensor :
+                    {ContractionProblemGemm::TENSOR::A, ContractionProblemGemm::TENSOR::B})
+                {
+                    SCOPED_TRACE(::testing::Message()
+                                 << "type=" << int(type) << " mode=" << int(mode)
+                                 << " tensor=" << int(tensor) << " packed=" << packed
+                                 << " subtile=" << subtile << " back=" << back);
+                    bool const  isA       = tensor == ContractionProblemGemm::TENSOR::A;
+                    auto const& desc      = problem.tensors()[tensor];
+                    auto&       p         = dataInit.pristine(tensor, desc);
+                    auto const* canonical = static_cast<uint8_t const*>(p.cpuInput.valid.get());
+                    auto const  canonicalBytes = desc.totalAllocatedBytes();
+                    std::vector<uint8_t> expected(canonical, canonical + canonicalBytes);
+                    if(packed)
+                    {
+                        bool const padTo64Bytes = !(subtile && type == rocisa::DataType::Float4);
+                        auto       staged       = stageSwizzledTensor(
+                            desc, canonical, swizzleStageGeometry(desc, padTo64Bytes));
+                        auto const* stagedBytes = staged.as<uint8_t>();
+                        expected.assign(stagedBytes, stagedBytes + staged.getNumBytes());
+                        ASSERT_GT(expected.size(), canonicalBytes);
+                    }
+
+                    auto const* base = static_cast<uint8_t const*>(p.gpuInput.current.get());
+                    auto const  capacity
+                        = TensileLite::multiplyElementSize(p.maxElements, desc.elementBytes());
+                    ASSERT_GT(capacity, expected.size());
+                    size_t const offset = back ? capacity - expected.size()
+                                          : mode == BoundsCheckMode::NaN
+                                              ? (capacity - expected.size()) / 2
+                                              : 0;
+                    auto const*  gpuPtr = isA ? gpu->a : gpu->b;
+                    EXPECT_EQ(gpuPtr, base + offset);
+                    EXPECT_EQ(readDevice(gpuPtr, expected.size()), expected);
+                    auto checkUntouched = [&](size_t byte) {
+                        auto const expectedByte
+                            = mode == BoundsCheckMode::NaN
+                                  ? readDevice(static_cast<uint8_t const*>(p.gpuInput.bad.get())
+                                                   + byte,
+                                               1)[0]
+                                  : uint8_t{0xa5};
+                        EXPECT_EQ(readDevice(base + byte, 1)[0], expectedByte);
+                    };
+                    if(offset > 0)
+                        checkUntouched(offset - 1);
+                    if(offset + expected.size() < capacity)
+                        checkUntouched(offset + expected.size());
+
+                    auto const* cpuPtr = static_cast<uint8_t const*>(isA ? cpu->a : cpu->b);
+                    EXPECT_TRUE(std::equal(canonical, canonical + canonicalBytes, cpuPtr));
+
+                    std::vector<void*> batchPtrs(batches);
+                    ASSERT_EQ(hipMemcpy(batchPtrs.data(),
+                                        isA ? gpu->batchA : gpu->batchB,
+                                        batches * sizeof(void*),
+                                        hipMemcpyDeviceToHost),
+                              hipSuccess);
+                    auto const*  batch0 = static_cast<uint8_t const*>(gpuPtr);
+                    size_t const batchStrideBytes
+                        = TensileLite::multiplyElementSize(desc.strides()[2], desc.elementBytes());
+                    for(size_t b = 0; b < batches; b++)
+                        EXPECT_EQ(batchPtrs[b], batch0 + b * batchStrideBytes);
+                }
+            };
+
+            TimingEvents const noEvents({}, 0, 0);
+            // Vary the solution's F4 padding, restore canonical data, then pack again.
+            for(auto [packed, subtile] : {std::pair{true, false},
+                                          std::pair{true, true},
+                                          std::pair{false, false},
+                                          std::pair{true, false}})
+            {
+                ContractionSolution solution;
+                solution.sizeMapping.useSubtileImpl = subtile;
+                problem.setSwizzleTensorA(packed);
+                problem.setSwizzleTensorB(packed);
+                dataInit.preSolution(&solution);
+                check(packed, solution.sizeMapping.useSubtileImpl, false);
+                if(mode == BoundsCheckMode::GuardPageAll)
+                {
+                    dataInit.validateWarmups({0}, noEvents, noEvents);
+                    check(packed, solution.sizeMapping.useSubtileImpl, true);
+                }
+                dataInit.postSolution();
+            }
+        }
+    }
 }
 #endif
 
