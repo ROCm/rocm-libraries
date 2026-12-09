@@ -136,9 +136,14 @@ def test_contiguous_a_retries_depth_u_when_paired_lds_exceeds_capacity(
 
 @pytest.mark.parametrize("pap", [0, 1], ids=["streamk", "pap"])
 def test_contiguous_a_auto_depth_u_does_not_retry_unsupported_pairing(
-    _gp_gfx1250, gfx1250_iim, assembler, capsys, pap
+    _gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, pap
 ):
-    # Persistent MX kernels with shadow init skip pairing, which no smaller DepthU changes.
+    # A persistent kernel that skips pairing (persistent_keeps_unpaired) cannot get it from a
+    # smaller DepthU. PAP MX kernels with shadow init skip it; the StreamK one is made to.
+    if not pap:
+        import importlib
+        monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"),
+                            "segPersistentKeepsUnpaired", lambda state: "kept unpaired")
     params = H.swizzled_params(gfx1250_iim, "A", "mxf8", wt=(4, 2),
                                VectorWidthA=2, DepthU=-1, LDSSegmentInterleave=1,
                                StreamK=3, GlobalSplitU=0, PrefetchAcrossPersistent=pap,

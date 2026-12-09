@@ -9319,10 +9319,11 @@ class Solution(collections.abc.Mapping):
     _tdmSplit = bool(state.get("TDMSplit")) or TDMSplit.any_split(state)
     # Tight layouts pair each component's ping/pong buffers when supported. Persistent
     # kernels retain their existing unpaired interleave if pairing is unavailable;
-    # those that cannot afford the swap-mask SGPRs skip the attempt entirely.
+    # those that cannot afford the swap registers skip the attempt entirely.
     _pairedCapacityExceeded = False
+    _keepsUnpaired = segPersistentKeepsUnpaired(state)
     if state["LDSSegmentInterleave"] in (1, 2) and not _tdmSplit and (not _segAligned or state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) \
-        and not (isPersistent(state) and segPersistentKeepsUnpaired(state)):
+        and _keepsUnpaired is None:
       if state["LDSSegInterleaveOffsets"].get("rotateAB"):
         _pairedReason = "the LDSSegmentARotate layout is aligned only"
       else:
@@ -9355,14 +9356,16 @@ class Solution(collections.abc.Mapping):
         state["ValidDepthU"] = False
       reject(state, printRejectionReason,
              "_WaveTileContiguous%s with LDSSegmentInterleave requires paired LDS buffers; "
-             "unpaired fallback is not supported" % ("B" if state.get("_WaveTileContiguousB") else "A"))
+             "unpaired fallback is not supported%s"
+             % ("B" if state.get("_WaveTileContiguousB") else "A",
+                ": " + _keepsUnpaired if _keepsUnpaired else ""))
       return
-    # Likewise tight B rotation, which persistent MX kernels with shadow init reach unpaired.
+    # Likewise tight B rotation, which a persistent kernel that skips pairing reaches unpaired.
     if state["LDSSegmentBRotate"] and not _segAligned \
         and not state["LDSSegInterleaveOffsets"].get("pairedBuffers"):
       reject(state, printRejectionReason,
-             "LDSSegmentBRotate on a tight layout requires paired LDS buffers; "
-             "persistent MX kernels need ForceDisableShadowInit")
+             "LDSSegmentBRotate on a tight layout requires paired LDS buffers%s"
+             % (": " + _keepsUnpaired if _keepsUnpaired else ""))
       return
     if state["LDSSegmentInterleave"] == 0 and not _tdmSplit:
       state["LDSSegInterleaveOffsets"] = {}

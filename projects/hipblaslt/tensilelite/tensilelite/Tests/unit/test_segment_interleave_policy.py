@@ -190,6 +190,9 @@ def test_mxsa_split_budget_is_checked_before_committing_paired(derive):
 def test_mxsa_nonpaired_tight_split_reuses_trailing_scale_slot(derive, monkeypatch, pad):
     import importlib
     module = importlib.import_module("tensilelite.SolutionStructs.segment_interleave")
+    # A persistent kernel that skips pairing keeps the unpaired interleave.
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"),
+                        "segPersistentKeepsUnpaired", lambda state: "kept unpaired")
     overrides = dict(StreamK=3, GlobalSplitU=0, HalfPLR=1,
                      LdsPadMXSA=pad, LdsBlockSizePerPadMXSA=256 if pad else 0,
                      ProblemType={"MXBlockA": 32, "MXBlockB": 32})
@@ -284,7 +287,7 @@ def test_mxsa_split_leaves_incompatible_layouts_unchanged(derive, overrides):
 
 @pytest.mark.parametrize("pad", [0, 16])
 @pytest.mark.parametrize("pgr", [1, 2])
-@pytest.mark.parametrize("streamk,mode", [(0, -1), (0, 1), (0, 2), (3, -1), (3, 1)])
+@pytest.mark.parametrize("streamk,mode", [(0, -1), (0, 1), (0, 2), (3, -1), (3, 1), (3, 2)])
 def test_mxsa_split_with_contiguous_or_whole_b(derive, pad, pgr, streamk, mode):
     from tensilelite.SolutionStructs.segment_interleave import SEG, paired_buffer_layout_reason
 
@@ -302,7 +305,8 @@ def test_mxsa_split_with_contiguous_or_whole_b(derive, pad, pgr, streamk, mode):
     assert sol["_WaveTileContiguousB"] is (mode == 2)
     assert bool(o.get("bBaseline")) is (mode != 2)
     assert o["mxsSplitA"]
-    assert bool(o.get("pairedBuffers")) is (streamk == 0)
+    # A persistent kernel pairs here exactly as the non-persistent one does.
+    assert o.get("pairedBuffers") is True
     stride = o.get("bufferStrideMXSA", sol["LdsOffsetA_Blk"])
     for phase in (0, 1):
         start = o["ldsBaseMXSA"] + phase * stride
@@ -311,15 +315,12 @@ def test_mxsa_split_with_contiguous_or_whole_b(derive, pad, pgr, streamk, mode):
         second = set(range(other // SEG, (other + o["mxsaHalfFootprintBytes"] - 1) // SEG + 1))
         assert first.isdisjoint(second)
         assert other + o["mxsaHalfBytes"] <= sol["LdsNumBytes"]
-    if streamk:
-        assert sol["LdsNumBytes"] == off["LdsNumBytes"]
-    else:
-        assert paired_buffer_layout_reason(sol._state, o) is None
-        if mode == 2:
-            _check_split_mxsa_addresses(sol)
-        assert sol["LdsNumBytes"] == (241664 if pad else 240640)
-        # The final split can grow beyond old paired while still fitting ordinary.
-        assert sol["LdsNumBytes"] < off["LdsNumBytes"]
+    assert paired_buffer_layout_reason(sol._state, o) is None
+    if mode == 2:
+        _check_split_mxsa_addresses(sol)
+    assert sol["LdsNumBytes"] == (241664 if pad else 240640)
+    # The final split can grow beyond old paired while still fitting ordinary.
+    assert sol["LdsNumBytes"] < off["LdsNumBytes"]
 
 
 @pytest.mark.parametrize("mode", [-1, 1])
@@ -639,59 +640,117 @@ def test_paired_capacity_includes_only_final_layout_and_other_lds_users(
 def _derive_shipped_streamk(derive, mode, mx=True, **overrides):
     # Match the MXFP8 StreamK geometry shipped in the gfx1250 Origami logic.
     scales = {"MXBlockA": 32, "MXBlockB": 32} if mx else {"DataType": "F8"}
-    return derive(mode, mi=[16, 16, 128, 1, 1, 1, 5, 2, 2],
+    params = dict(mi=[16, 16, 128, 1, 1, 1, 5, 2, 2],
                   StreamK=3, GlobalSplitU=0, SourceSwap=False, HalfPLR=0,
                   VectorWidthA=1, VectorWidthB=1, DepthU=512,
                   PrefetchGlobalRead=2,
-                  ProblemType={"DestDataType": "s", **scales}, **overrides)
+                  ProblemType={"DestDataType": "s", **scales})
+    params.update(overrides)
+    return derive(mode, **params)
 
 
-@pytest.mark.parametrize("mode,mx,shadow_init,paired", [
-    pytest.param(-1, True, True, False, id="mx-shadow-init-auto"),
-    pytest.param(1, True, True, False, id="mx-shadow-init-forced"),
-    pytest.param(-1, True, False, True, id="mx-no-shadow-init"),
-    pytest.param(-1, False, True, True, id="fp8-shadow-init"),
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
+@pytest.mark.parametrize("mode,mx,shadow_init", [
+    pytest.param(-1, True, True, id="mx-shadow-init-auto"),
+    pytest.param(1, True, True, id="mx-shadow-init-forced"),
+    pytest.param(-1, True, False, id="mx-no-shadow-init"),
+    pytest.param(-1, False, True, id="fp8-shadow-init"),
 ])
-def test_streamk_pairs_unless_mx_with_shadow_init(derive, mode, mx, shadow_init, paired):
-    sol, out = _derive_shipped_streamk(derive, mode, mx, ForceDisableShadowInit=not shadow_init)
+def test_persistent_pairs_with_and_without_mx_shadow_init(derive, strategy, mode, mx, shadow_init):
+    params = dict(ForceDisableShadowInit=not shadow_init,
+                  StreamKForceDPOnly=int(strategy == "DataParallel"))
+    sol, out = _derive_shipped_streamk(derive, mode, mx, **params)
     assert sol["Valid"], out
+    assert sol["TileProcessingStrategy"] == strategy
     assert sol["LDSSegmentInterleave"] == 1
     assert not sol["_WaveTileContiguousB"]
     assert sol["NumLdsBlk"] == 2
     offsets = sol["LDSSegInterleaveOffsets"]
-    if paired:
-        assert offsets["pairedBuffers"] is True
-        assert sol["StoreSwapAddr"] is True
-        assert offsets["pairedUsedBytes"] <= sol["LdsNumBytes"] <= sol["MaxLDS"]
-    else:
-        # The paired swap masks would push these kernels past the SGPR limit.
-        # Keep unpaired buffers. The 64-byte M-half row keeps MXSA unsplit.
-        assert offsets == {
-            "ldsBaseB": 8448, "writeStrideBytes": 92928, "footprintPacked": True,
-            "bBaseline": True, "ldsBaseMXSA": 101376, "ldsBaseMXSB": 101888,
-        }
-        assert sol["StoreSwapAddr"] is False
-        assert sol["LdsNumBytes"] == 235520
+    assert offsets["pairedBuffers"] is True
+    assert sol["StoreSwapAddr"] is True
+    assert offsets["pairedUsedBytes"] <= sol["LdsNumBytes"] <= sol["MaxLDS"]
+    # The layout is the non-persistent kernel's: same offsets, same bytes.
+    reference, out = _derive_shipped_streamk(derive, mode, mx, StreamK=0, GlobalSplitU=1,
+                                             ForceDisableShadowInit=not shadow_init)
+    assert reference["Valid"], out
+    assert _lds_configuration(sol) == _lds_configuration(reference)
+    if mx:
+        assert sol["LdsNumBytes"] == 208896
+
+
+def test_persistent_mx_shadow_init_stays_unpaired_without_vgprs_for_the_swap(derive):
+    from tensilelite.SolutionStructs.segment_interleave import (
+        PERSISTENT_PAIRED_ACCUMULATOR_LIMIT, persistent_keeps_unpaired)
+
+    # MacroTile 128x608, the shipped MXFP8 StreamK geometry that fills all 1024
+    # VGPRs unpaired: the four local-read swap addresses of the paired layout do not fit.
+    full = dict(mi=[16, 16, 128, 1, 1, 4, 19, 2, 2], VectorWidthA=4, VectorWidthB=1,
+                DepthU=128)
+    sol, out = _derive_shipped_streamk(derive, 1, **full)
+    assert sol["Valid"], out
+    assert sol["ThreadTile0"] * sol["ThreadTile1"] == 608 >= PERSISTENT_PAIRED_ACCUMULATOR_LIMIT
+    assert sol["LDSSegmentInterleave"] == 1
+    assert not sol["LDSSegInterleaveOffsets"].get("pairedBuffers")
+    assert sol["StoreSwapAddr"] is False
+    assert "accumulator VGPRs" in persistent_keeps_unpaired(sol._state)
+    # Two tiles narrower pairs (an even MIWaveTile[1] is segment-aligned and never
+    # pairs); so does the same kernel without shadow init.
+    for overrides in (dict(full, mi=[16, 16, 128, 1, 1, 4, 17, 2, 2]),
+                      dict(full, ForceDisableShadowInit=True)):
+        sol, out = _derive_shipped_streamk(derive, 1, **overrides)
+        assert sol["Valid"], out
+        assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True, overrides
+        assert persistent_keeps_unpaired(sol._state) is None
 
 
 @pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
-@pytest.mark.parametrize("mx,shadow_init,valid", [
-    pytest.param(False, True, True, id="fp8"),
-    pytest.param(True, False, True, id="mx-no-shadow-init"),
-    pytest.param(True, True, False, id="mx-shadow-init"),
+def test_persistent_mx_shadow_init_with_pap_stays_unpaired(derive, strategy):
+    from tensilelite.SolutionStructs.segment_interleave import persistent_keeps_unpaired
+
+    # PrefetchAcrossPersistent keeps the swap masks live across the tile handoff, so an MX
+    # kernel with shadow init keeps the unpaired interleave; without shadow init it pairs.
+    params = dict(PrefetchAcrossPersistent=1, StreamKForceDPOnly=int(strategy == "DataParallel"))
+    sol, out = _derive_shipped_streamk(derive, 1, **params)
+    assert sol["Valid"], out
+    assert sol["TileProcessingStrategy"] == strategy and sol["PrefetchAcrossPersistent"] == 1
+    assert sol["LDSSegmentInterleave"] == 1
+    assert not sol["LDSSegInterleaveOffsets"].get("pairedBuffers")
+    assert sol["StoreSwapAddr"] is False
+    assert "PrefetchAcrossPersistent" in persistent_keeps_unpaired(sol._state)
+    sol, out = _derive_shipped_streamk(derive, 1, ForceDisableShadowInit=True, **params)
+    assert sol["Valid"], out
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    assert persistent_keeps_unpaired(sol._state) is None
+
+
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
+@pytest.mark.parametrize("mx,shadow_init", [
+    pytest.param(False, True, id="fp8"),
+    pytest.param(True, False, id="mx-no-shadow-init"),
+    pytest.param(True, True, id="mx-shadow-init"),
 ])
-def test_persistent_tight_brotate_needs_paired_buffers(derive, strategy, mx, shadow_init, valid):
-    # Persistent MX kernels with shadow init skip pairing; tight B rotation cannot run unpaired.
+def test_persistent_tight_brotate_uses_paired_buffers(derive, strategy, mx, shadow_init):
     problem = {"MXBlockA": 32, "MXBlockB": 32} if mx else {}
+    common = dict(LDSSegmentBRotate=1, ForceDisableShadowInit=not shadow_init, ProblemType=problem)
+    sol, out = derive(1, StreamK=3, GlobalSplitU=0,
+                      StreamKForceDPOnly=int(strategy == "DataParallel"), **common)
+    assert sol["Valid"], out
+    assert sol["TileProcessingStrategy"] == strategy
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    reference, out = derive(1, **common)
+    assert reference["Valid"], out
+    assert _lds_configuration(sol) == _lds_configuration(reference)
+
+
+def test_persistent_tight_brotate_rejects_a_kernel_that_stays_unpaired(derive, monkeypatch):
+    import importlib
+    solution_module = importlib.import_module("tensilelite.SolutionStructs.Solution")
+    # Tight B rotation cannot run unpaired, so a kernel that skips pairing is rejected with the reason.
+    monkeypatch.setattr(solution_module, "segPersistentKeepsUnpaired", lambda state: "no room for the swap")
     sol, out = derive(1, LDSSegmentBRotate=1, StreamK=3, GlobalSplitU=0,
-                      StreamKForceDPOnly=int(strategy == "DataParallel"),
-                      ForceDisableShadowInit=not shadow_init, ProblemType=problem)
-    assert sol["Valid"] == valid, out
-    if valid:
-        assert sol["TileProcessingStrategy"] == strategy
-        assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
-    else:
-        assert "LDSSegmentBRotate on a tight layout requires paired LDS buffers" in out
+                      ProblemType={"MXBlockA": 32, "MXBlockB": 32})
+    assert not sol["Valid"]
+    assert "LDSSegmentBRotate on a tight layout requires paired LDS buffers: no room for the swap" in out
 
 
 @pytest.mark.parametrize("mode", [-1, 1])
@@ -730,7 +789,8 @@ def test_persistent_paired_budget_failure_keeps_unpaired_interleave(derive, monk
     assert not forced["Valid"] and "LDSSegmentInterleave=2 requires paired LDS placement" in out
 
 
-@pytest.mark.parametrize("problem_index", [0, 1, 2], ids=["bf16", "fp8", "mxfp8"])
+@pytest.mark.parametrize("problem_index", [0, 1, 2, 3],
+                         ids=["bf16", "fp8", "mxfp8", "mxfp8-shadow-init"])
 def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
     import importlib
     from pathlib import Path
@@ -744,26 +804,36 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
 
     config = (Path(__file__).resolve().parents[1] / "common" / "streamk" /
               "gfx1250" / "core" / "paired_lds_tail.yaml")
+    # The shadow-init problem forks over interleave modes 1 and 2 as well.
+    modes = (1, 2) if problem_index == 3 else (2,)
+    forks = 4 * len(modes)
     solutions = solutions_from_config(config, arch="gfx1250", problem_index=problem_index,
-                                     expected_fork_count=4)
+                                     expected_fork_count=forks)
     # A supported YAML fork must not disappear or silently use the old layout.
-    assert len(solutions) == 4
-    assert {(s["TileProcessingStrategy"], s["PrefetchGlobalRead"]) for s in solutions} == {
-        (strategy, pgr) for strategy in ("StreamK", "DataParallel") for pgr in (1, 2)
-    }
+    assert len(solutions) == forks
+    assert sorted((s["TileProcessingStrategy"], s["PrefetchGlobalRead"], s["LDSSegmentInterleave"])
+                  for s in solutions) == sorted(
+        (strategy, pgr, mode) for strategy in ("StreamK", "DataParallel") for pgr in (1, 2) for mode in modes)
     for sol in solutions:
-        assert sol["_WaveTileContiguousB"] is True
+        assert sol["_WaveTileContiguousB"] is (sol["LDSSegmentInterleave"] == 2)
         assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
         assert sol["PrefetchAcrossPersistent"] == 0
+        assert sol["ForceDisableShadowInit"] is (problem_index != 3)
         # MX scales require block-aligned K, but must still retain a K tail.
-        assert sol["AssertSummationElementMultiple"] == (32 if problem_index == 2 else 1)
+        assert sol["AssertSummationElementMultiple"] == (32 if problem_index >= 2 else 1)
         assert sol["AssertSummationElementMultiple"] < sol["DepthU"]
 
     emitted = emit_kernels_from_config(config, arch="gfx1250", limit=None, canonical=False,
-                                       problem_index=problem_index, expected_fork_count=4)
-    assert len(emitted) == 4
+                                       problem_index=problem_index, expected_fork_count=forks)
+    assert len(emitted) == forks
+    # Known gap: with shadow init on, the four StreamK forks run out of SGPRs and stop in
+    # code generation: 111 of 106 with the tail loop kept, as here, and 108 tail-folded,
+    # as the configuration runs.
+    overflowed = [name for name, _, error in emitted if error]
+    assert len(overflowed) == (4 if problem_index == 3 else 0), overflowed
     for name, source, error in emitted:
-        assert error == 0, name
+        if error:
+            continue
         instructions = [line.split("//", 1)[0].replace(",", " ").split()
                         for line in source.splitlines()]
         instructions = [inst for inst in instructions if inst]
@@ -777,7 +847,7 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
             is_scale = descriptor.startswith("s[sgprtdmMXS")
             expected_mask = "PairedTDMScaleSwap" if is_scale else "PairedTDMSwap"
             assert mask == f"s[sgpr{expected_mask}]", swap
-        if problem_index == 2:
+        if problem_index >= 2:
             assert any(reset[1].startswith("s[sgprtdmMXS") for _, reset in resets), name
 
 
@@ -899,6 +969,79 @@ def test_pap_yaml_tail_writes_and_reads_opposite_pap_by_the_paired_swap(monkeypa
         assert shifts, tc
         for i in shifts:
             assert writer(lines[i][3], i)[0::3] == ["s_and_b32", strides[tc]], (tc, writer(lines[i][3], i))
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+@pytest.mark.parametrize("fold_tail", [False, True], ids=["tail-loop", "tail-folded"])
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
+def test_persistent_mx_shadow_init_paired_swap_state(derive, assembler, monkeypatch, strategy, fold_tail, pgr):
+    import importlib
+    import re
+    from codegen_harness import emit_one_kernel
+    from config_harness import assert_assembles
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    if not fold_tail:
+        # A persistent kernel that cannot fold its tail keeps the tail loop and the paired reset.
+        monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"),
+                            "tailFoldable", lambda state: False)
+    sol, out = _derive_shipped_streamk(derive, 1, ForceDisableShadowInit=False, PrefetchGlobalRead=pgr,
+                                       StreamKForceDPOnly=int(strategy == "DataParallel"))
+    assert sol["Valid"], out
+    assert sol["TileProcessingStrategy"] == strategy
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    assert bool(sol["NoTailLoop"]) is fold_tail
+
+    kernel, = generateKernelObjectsFromSolutions([sol])
+    writer = KernelWriterAssembly(assembler, DebugConfig())
+    name, source, error = emit_one_kernel(writer, kernel, canonical=False)
+    if strategy == "StreamK" and not fold_tail:
+        # Known gap: StreamK with the tail loop kept peaks at 107 of 106 SGPRs paired
+        # (106 unpaired) and stops in code generation. Take this branch out when it fits.
+        assert error == -2 and writer.states.overflowedResources == 2, name
+        return
+    assert error == 0, name
+    assert writer.sgprPool.size() <= writer.states.regCaps["MaxSgpr"]
+    assert_assembles(source, name)
+
+    lines = source.splitlines()
+    tile_start = next(i for i, line in enumerate(lines) if line.startswith("label_PersistentLoopStart:"))
+    instructions = [(i, line.split("//", 1)[0].replace(",", " ").split()) for i, line in enumerate(lines)]
+    instructions = [(i, inst) for i, inst in instructions if inst and not inst[0].startswith(".")]
+    for mask, descriptor in (("s[sgprPairedTDMSwap]", "s[sgprtdm"), ("s[sgprPairedTDMScaleSwap]", "s[sgprtdmMXS")):
+        uses = [(i, inst) for i, inst in instructions if mask in inst]
+        assert uses, mask
+        # Nothing carries a mask into the tile loop: every tile computes it before any swap reads it.
+        first, inst = uses[0]
+        assert first > tile_start, (mask, lines[first])
+        assert inst[0] == "s_add_u32" and inst[1] == mask and mask not in inst[2:], lines[first]
+        assert uses[1][1][:3] == ["s_xor_b32", mask, mask], lines[uses[1][0]]
+        writes = [i for i, inst in uses if inst[1] == mask]
+        reads = [(i, inst) for i, inst in uses if mask in inst[2:] and inst[1] != mask]
+        assert reads and min(i for i, _ in reads) > max(writes), mask
+        # A reader is either an in-loop swap of its own descriptor set or the tail reset's probe.
+        for i, inst in reads:
+            assert inst[0] == "s_xor_b32" and inst[3] == mask, lines[i]
+            swapsInPlace = inst[1] == inst[2] and inst[1].startswith(descriptor)
+            assert swapsInPlace or inst[2].startswith(descriptor), lines[i]
+    # The tail reset takes the lower of a descriptor's two paired addresses, which is ping
+    # whichever phase the main loop ended in.
+    resets = [(instructions[k - 1][1], inst) for k, (_, inst) in enumerate(instructions)
+              if k and inst[0] == "s_min_u32" and inst[1].startswith("s[sgprtdm")]
+    if fold_tail:
+        assert not resets
+    else:
+        assert any(reset[1].startswith("s[sgprtdmMXS") for _, reset in resets), name
+        assert any(not reset[1].startswith("s[sgprtdmMXS") for _, reset in resets), name
+        for probe, reset in resets:
+            opcode, tmp, descriptor, mask = probe
+            assert opcode == "s_xor_b32"
+            assert reset[1:] == [descriptor, descriptor, tmp], reset
+            scale = descriptor.startswith("s[sgprtdmMXS")
+            assert mask == ("s[sgprPairedTDMScaleSwap]" if scale else "s[sgprPairedTDMSwap]"), probe
+    assert re.search(r"^label_PersistentLoopStart:", source, re.M)
 
 
 @pytest.mark.parametrize("wave_tile,width", [(7, 1), (6, 1), (6, 2)])

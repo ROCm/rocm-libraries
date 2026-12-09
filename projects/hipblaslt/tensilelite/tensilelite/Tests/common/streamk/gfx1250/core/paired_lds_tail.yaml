@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MIT
 #
 # Paired LDS tails for StreamK and Persistent DataParallel, PGR1/PGR2.
-# BF16, FP8, and MXFP8 use contiguous B with both operands split. Every fork
-# must resolve pairedBuffers=True (checked by test_segment_interleave_policy.py).
+# BF16, FP8, and MXFP8 use contiguous B with both operands split. The last
+# problem is the MXFP8 one with shadow init left on, with B interleaved (mode 1)
+# and contiguous (mode 2). Every fork must resolve pairedBuffers=True (checked
+# by test_segment_interleave_policy.py).
 # K includes tail-only, complete unrolls, odd/even unroll counts plus a tail,
 # M/N edges, and a larger tile grid under normal runtime grid selection.
 # Random MX scales expose misplaced scale-buffer writes. Uniform summation order
@@ -177,6 +179,60 @@ BenchmarkProblems:
     - WavefrontSize: [32]
     - UseSgprForGRO: [0]
     - ForceDisableShadowInit: [true]
+    - AssertSummationElementMultiple: [1]
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [512, 640, 1, 32]
+      - Exact: [512, 640, 1, 512]
+      - Exact: [512, 640, 1, 544]
+      - Exact: [512, 640, 1, 1024]
+      - Exact: [512, 640, 1, 1056]
+      - Exact: [512, 640, 1, 1568]
+      - Exact: [260, 193, 1, 544]
+      - Exact: [2048, 2048, 1, 544]
+- - OperationType: GEMM
+    DataType: F8
+    DestDataType: s
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    SupportUserArgs: true
+    MXBlockA: 32
+    MXBlockB: 32
+    DataTypeMXSA: e8
+    DataTypeMXSB: e8
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - MatrixInstruction:
+      - [16, 16, 128, 1, 1, 4, 4, 2, 2]
+    - DepthU: [512]
+    - TDMInst: [3]
+    - TDMIterateMode: [-1]
+    - TileProcessingStrategy: [StreamK, DataParallel]
+    - WorkAssignment: [StaticGrid]
+    - PrefetchAcrossPersistent: [0]
+    - PrefetchGlobalRead: [1, 2]
+    - PrefetchLocalRead: [1]
+    - LDSSegmentInterleave: [1, 2]
+    - LDSSegmentBRotate: [0]
+    - HalfPLR: [0]
+    - ScheduleIterAlg: [4]
+    - SourceSwap: [true]
+    - ExpandPointerSwap: [false]
+    - 1LDSBuffer: [0]
+    - GlobalSplitU: [0]
+    - StaggerU: [0]
+    - VectorWidthA: [4]
+    - VectorWidthB: [2]
+    - LocalReadVectorWidth: [-1]
+    - StoreRemapVectorWidth: [0]
+    - WavefrontSize: [32]
+    - UseSgprForGRO: [0]
+    - ForceDisableShadowInit: [false]
     - AssertSummationElementMultiple: [1]
     BenchmarkFinalParameters:
     - ProblemSizes:

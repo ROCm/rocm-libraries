@@ -53,8 +53,8 @@ Pairing can still add gaps; "tight" describes the one-buffer order, not the fina
 ping/pong allocation. See paired_buffer_reason() for supported buffering settings.
 StreamK and Persistent DataParallel, with or without prefetching across persistent
 tiles, use paired placement when supported and keep separate ping/pong blocks
-otherwise. Persistent MX kernels with shadow init keep separate blocks to avoid extra
-SGPRs (see persistent_keeps_unpaired()).
+otherwise. On a static grid that includes MX kernels with shadow init; see
+persistent_keeps_unpaired() for the persistent kernels that skip pairing.
 WTCA and WTCB require paired buffers. Auto falls back to mode 0 if WTCA cannot pair.
 
 Without MXSA M splitting, buffer placement for both MX scales is:
@@ -134,7 +134,7 @@ are not supported with LocalSplitU>1.
 
 from ..Components.TDMFuse import tdmWaveComponents
 from ..Components import TDMSplit
-from ..ExecutionPolicy import isPersistent
+from ..ExecutionPolicy import hasStaticAssignment, isPersistent
 
 # gfx1250 LDS segment size (5 x 64 KiB segments).
 SEG = 65536
@@ -962,15 +962,42 @@ def paired_buffer_reason(state):
     return None
 
 
-def persistent_keeps_unpaired(state):
-    """Whether a persistent kernel keeps the interleave's separate ping/pong blocks.
+# Accumulator VGPRs from which a persistent MX kernel with shadow init stays unpaired.
+# The paired swap keeps a local-read swap address per operand and per scale, four
+# VGPRs here. The shipped MXFP8 StreamK MacroTile 128x608 kernel (608 accumulators)
+# fills all 1024 VGPRs unpaired and needs 1025 paired; 576 accumulators fit paired.
+PERSISTENT_PAIRED_ACCUMULATOR_LIMIT = 600
 
-    Pairing reserves a per-wave swap-mask SGPR for each descriptor set (A/B, and
-    the MX scales). Persistent MX kernels with shadow init can already sit at the
-    SGPR limit, so they keep the unpaired layout instead of failing code generation.
+
+def persistent_keeps_unpaired(state):
+    """Why a persistent kernel skips pairing and keeps separate ping/pong blocks, or None.
+
+    Only MX kernels with shadow init can skip it:
+      - on DynamicWorkQueue or Hybrid, which keep the layout they had before
+        static-grid kernels started pairing;
+      - with PrefetchAcrossPersistent, whose tile handoff, the kernel's scalar
+        register peak, keeps the swap masks live: the StreamK kernel of the SGPR
+        budget test would need 107 of 106 paired;
+      - on a static grid when the accumulators leave no room for the swap addresses
+        (see PERSISTENT_PAIRED_ACCUMULATOR_LIMIT).
+    Every other persistent kernel attempts pairing like a non-persistent one.
     """
+    if not isPersistent(state):
+        return None
     pt = state["ProblemType"]
-    return bool(pt["MXBlockA"] or pt["MXBlockB"]) and not state["ForceDisableShadowInit"]
+    mxShadowInit = bool(pt["MXBlockA"] or pt["MXBlockB"]) and not state["ForceDisableShadowInit"]
+    if not mxShadowInit:
+        return None
+    if not hasStaticAssignment(state):
+        return "DynamicWorkQueue and Hybrid MX kernels with shadow init stay unpaired"
+    if state.get("PrefetchAcrossPersistent"):
+        return ("PrefetchAcrossPersistent MX kernels with shadow init stay unpaired: the swap "
+                "masks stay live across the tile handoff")
+    accumulators = state["ThreadTile0"] * state["ThreadTile1"] * pt["ComputeDataType"].numRegisters()
+    if accumulators >= PERSISTENT_PAIRED_ACCUMULATOR_LIMIT:
+        return ("%u accumulator VGPRs leave no room for the paired swap addresses "
+                "(limit %u)" % (accumulators, PERSISTENT_PAIRED_ACCUMULATOR_LIMIT))
+    return None
 
 
 def paired_buffer_offsets(state, isolate_operands=False):
