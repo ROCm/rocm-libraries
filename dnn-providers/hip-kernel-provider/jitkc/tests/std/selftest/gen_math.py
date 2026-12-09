@@ -96,4 +96,4 @@ L += [
     "  U:put(21, p2:extract(1), xin * (xin + 1.0) + 2.0)",
     "",
 ]
-open("math.jitkc", "w").write("\n".join(L))
+open("math.jitkc", "w", newline="\n").write("\n".join(L))

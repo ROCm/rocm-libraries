@@ -152,7 +152,7 @@ def main():
             },
         }
         d["catalog"] = "vadd.catalog.json"
-        json.dump(d, open(os.path.join(cat, "vadd.jitkcd.json"), "w"))
+        json.dump(d, open(os.path.join(cat, "vadd.jitkcd.json"), "w", newline="\n"))
         json.dump(
             {
                 "archs": {
@@ -165,7 +165,7 @@ def main():
                     ]
                 }
             },
-            open(os.path.join(cat, "vadd.catalog.json"), "w"),
+            open(os.path.join(cat, "vadd.catalog.json"), "w", newline="\n"),
         )
         refused(
             "hipdnn catalog file over its limit",

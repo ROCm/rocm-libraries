@@ -151,7 +151,8 @@ typedef struct JitkcContextOptions
 
 JITKC_API jitkcStatus_t jitkcContextCreate(const jitkcContextOptions_t* opts, jitkcContext_t** out);
 JITKC_API void jitkcContextDestroy(jitkcContext_t* ctx);
-/* Worker pool counters as JSON ({"spawns","spawn_failures","requests","failures",
+/* Worker pool size and counters as JSON ({"pool_size" (concurrent workers, the environment applied),
+ * "spawns","spawn_failures","requests","failures",
  * "negative_hits","cache_hits","round_trip_us","worker_us","last_startup_us","retired","pids":[...]}).
  * "retired": workers that exited by design after a compile that set LLVM options (jitkc.llvm_option);
  * the next compile starts a fresh worker.

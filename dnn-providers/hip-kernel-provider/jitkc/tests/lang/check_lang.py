@@ -152,6 +152,88 @@ j, f = case("hooks")
 check("hooks: unfused (requested false)", j.get("ok") is True, j)
 j, f = case("hooks", extra=("--fusion", os.path.join(HERE, "relu.fusion.json")))
 check("hooks: fused request compiles", j.get("ok") is True, j)
+# The epilogue chain contracts (as the HIP kernels it replaces are compiled): scale * x + bias is one
+# fused multiply-add; the kernel's own float operations outside the chain keep the kernel's flags.
+j, f = case(
+    "hooks",
+    "gfx942",
+    emit="llvm,isa",
+    extra=("--fusion", os.path.join(HERE, "scale_bias.fusion.json")),
+)
+isa_ops = [l.split()[0] for l in f["s"].splitlines() if l.strip().startswith("v_")]
+check(
+    "hooks: the chain's scale and bias are one fma",
+    j.get("ok") is True
+    and "fmul contract" in f["ll"]
+    and "fadd contract" in f["ll"]
+    and "v_fma_f32" in isa_ops
+    and "v_mul_f32_e32" not in isa_ops,
+    isa_ops,
+)
+check(
+    "hooks: the kernel's own add carries the default contract flag",
+    re.search(r"fadd contract float [^\n]*1\.000000e\+00", f["ll"]) is not None,
+    [l for l in f["ll"].splitlines() if "fadd" in l],
+)
+# Contraction is the default; a nocontract scope keeps its multiplies and adds separate.
+j, f = case("nocontract", "gfx942", emit="llvm,isa")
+check(
+    "nocontract: the scope's multiply and add round on their own",
+    j.get("ok") is True
+    and any(
+        "fadd" in l and "1.000000e+00" in l and "contract" not in l
+        for l in f["ll"].splitlines()
+    )
+    and any(
+        "fadd" in l and "2.000000e+00" in l and "contract" in l
+        for l in f["ll"].splitlines()
+    ),
+    [l for l in f["ll"].splitlines() if "fadd" in l or "fmul" in l] or j,
+)
+isa_ops = [l.split()[0] for l in f["s"].splitlines() if l.strip().startswith("v_")]
+check(
+    "nocontract: one fused multiply-add outside the scope, a multiply and an add inside it",
+    any(o.startswith(("v_fma", "v_fmac", "v_fmaak", "v_fmamk")) for o in isa_ops)
+    and any(o.startswith("v_add_f32") for o in isa_ops)
+    and any(o.startswith("v_mul_f32") for o in isa_ops),
+    isa_ops,
+)
+j, _ = case("nocontract", extra=())
+check("nocontract: compiles for gfx1151", j.get("ok") is True, j)
+# The activations are built from the hardware exp2 / log2 / reciprocal with correction terms: no IEEE
+# division sequence and no denormal scaling of exp2 (llvm.exp, fdiv), on CDNA and RDNA.
+for act in (
+    "erf",
+    "sigmoid",
+    "tanh",
+    "silu",
+    "swish",
+    "gelu_tanh",
+    "gelu_erf",
+    "elu",
+    "softplus",
+):
+    req = os.path.join(tmp, act + ".fusion.json")
+    with open(req, "w", newline="\n") as out:
+        json.dump(
+            {"schema": "jitkc.fusion/v0", "params": [], "hooks": {"o": [{"op": act}]}},
+            out,
+        )
+    for target in ("gfx942", "gfx1151"):
+        j, f = case("hooks", target, emit="isa", extra=("--fusion", req))
+        isa_ops = [
+            l.split()[0] for l in f["s"].splitlines() if l.strip().startswith("v_")
+        ]
+        check(
+            "hooks: %s on %s uses the hardware exp2 and reciprocal" % (act, target),
+            j.get("ok") is True
+            # elu's exponential is for v <= -0.5: this kernel's value (a thread id) never is
+            and (act == "elu" or any(o.startswith("v_exp_f32") for o in isa_ops))
+            and not any(
+                o.startswith(("v_div_scale", "v_div_fixup", "v_ldexp")) for o in isa_ops
+            ),
+            j if j.get("ok") is not True else sorted(set(isa_ops)),
+        )
 j, f = case("std_import")
 md = json.loads(f["json"]) if f["json"] else {}
 check(
@@ -173,8 +255,8 @@ bad = os.path.join(tmp, "badpin")
 os.makedirs(bad)
 dj = json.load(open(DESC))
 dj["std"] = "v1"
-json.dump(dj, open(os.path.join(bad, "lang.jitkcd.json"), "w"))
-open(os.path.join(bad, "lang.jitkc"), "w").write(
+json.dump(dj, open(os.path.join(bad, "lang.jitkcd.json"), "w", newline="\n"))
+open(os.path.join(bad, "lang.jitkc"), "w", newline="\n").write(
     open(os.path.join(HERE, "lang.jitkc")).read()
 )
 j, _ = jitkc(
@@ -267,6 +349,201 @@ for c, want in (
         j.get("ok") is True and got == want and ops.count("v_alignbyte_b32") == 2,
         (ops, j if j.get("ok") is not True else ""),
     )
+
+
+# --- kernarg loads: every argument is fetched in the entry block, ahead of a single wait (codegen
+# fetchKernargsAtEntry), even when the first use of some is behind a branch
+def scalar_mem(isa):
+    ops = []
+    for line in isa.splitlines():
+        w = line.split()
+        if w and (
+            w[0].startswith("s_load") or (w[0] == "s_waitcnt" and "lgkmcnt" in line)
+        ):
+            ops.append(w[0])
+    return ops
+
+
+_, f = case("kernarg_late", "gfx942", emit="isa")
+ops = scalar_mem(f["s"])
+check(
+    "kernarg: loads issue together, one wait",
+    ops.count("s_waitcnt") == 1 and ops[-1] == "s_waitcnt" and len(ops) > 1,
+    ops,
+)
+
+
+# --- std.view:window: in-window offsets are i32 nsw, so each of the 8 column stores adds one 64-bit offset to a
+# base formed once; through the whole view each store rebuilds a 64-bit sum (two 64-bit adds a store on gfx942).
+# (i32 arithmetic is nsw by default, so the IR of both forms carries nsw; the address count tells them apart.)
+addr = {}
+for c in ("view_full", "view_window"):
+    j, f = case(c, "gfx942", emit="isa")
+    ops = [
+        l.split()[0] for l in f.get("s", "").splitlines() if l.strip().startswith("v_")
+    ]
+    addr[c] = (j.get("ok") is True, ops.count("v_lshl_add_u64"))
+check(
+    "std.view:window: one 64-bit address add per store",
+    addr["view_full"][0]
+    and addr["view_window"][0]
+    and addr["view_window"][1] <= 8 + 2
+    and addr["view_window"][1] < addr["view_full"][1],
+    addr,
+)
+
+
+# --- the default nsw (C's signed int): i32 add / mul / neg and the for_ step carry it, shl does not, a wrap
+# scope removes it and a nuw scope replaces it; "wrap" with "nsw" is an error
+j, f = case("nsw_flags", "gfx942", emit="llvm")
+ll = f["ll"]
+check(
+    "nsw: i32 add, mul and neg carry nsw by default",
+    j.get("ok") is True
+    and re.search(r"= add nsw i32 %\w+, 7\b", ll)
+    and re.search(r"= mul nsw i32 %\w+, 5\b", ll)
+    and re.search(r"= sub nsw i32 0, %", ll),
+    [l for l in ll.splitlines() if re.search(r"= (add|sub|mul|shl) ", l)] or j,
+)
+check(
+    "nsw: the for_ induction step carries nsw",
+    re.search(r"%iv\.next = add (?:nuw )?nsw i32", ll) is not None,
+    [l for l in ll.splitlines() if "iv.next" in l],
+)
+check(
+    "nsw: shl, a wrap scope and a nuw scope carry no nsw",
+    re.search(r"= shl i32 %\w+, 3\b", ll)
+    and re.search(r"= mul i32 %\w+, 1103515245\b", ll)
+    and re.search(r"= add nuw i32 %\w+, 9\b", ll),
+    [l for l in ll.splitlines() if re.search(r"= (add|sub|mul|shl) ", l)],
+)
+fails_with(
+    "nsw: 'wrap' with 'nsw' is an error", "wrap_nsw", "'wrap' and 'nsw' contradict"
+)
+# p[base + lane + const] with a runtime i32 base (pitfalls row 39): under the default nsw the four stores share
+# one address and the constants become immediate offsets; in a wrap scope each store rebuilds a 64-bit address
+probe = {}
+for c in ("nsw_offset", "nsw_offset_wrap"):
+    j, f = case(c, "gfx942", emit="isa")
+    ops = [
+        l.split()[0]
+        for l in f["s"].splitlines()
+        if l.strip().startswith(("v_", "global_"))
+    ]
+    offs = len(re.findall(r"global_store_dword [^\n]*offset:(?:256|512|768)", f["s"]))
+    probe[c] = (
+        j.get("ok") is True,
+        ops.count("v_ashrrev_i32_e32"),
+        ops.count("v_lshl_add_u64"),
+        offs,
+    )
+check(
+    "nsw: constant index terms fold into the store offsets",
+    probe["nsw_offset"] == (True, 1, 1, 3)
+    and probe["nsw_offset_wrap"][0]
+    and probe["nsw_offset_wrap"][1:] == (4, 4, 0),
+    probe,
+)
+
+
+# --- jitkc.for_'s unroll option (clang's #pragma unroll n / nounroll / unroll): BIR prints it, the back edge carries
+# llvm.loop metadata, and the ISA has one store per kept iteration: a 16-trip loop is unrolled in full by default,
+# kept rolled with unroll = 1, four stores a trip with unroll = 4; "full" also unrolls a 96-trip loop LLVM keeps
+# partly rolled (12 copies a trip by default)
+unr = {}
+for c in ("unroll_default", "unroll_never", "unroll_4", "unroll_full"):
+    j, f = case(c, "gfx942", emit="bir,llvm,isa")
+    unr[c] = (
+        j.get("ok") is True,
+        len(re.findall(r"^\s*global_store_dword\b", f["s"], re.M)),
+        len(re.findall(r"^\s*s_cbranch", f["s"], re.M)),
+    )
+    unr[c + ".bir"] = re.findall(r"for [^\n]*?(unroll\(\w+\))", f["bir"])
+    unr[c + ".ll"] = sorted(set(re.findall(r'"(llvm\.loop\.unroll\.\w+)"', f["ll"])))
+check(
+    "unroll: BIR prints the option",
+    unr["unroll_default.bir"] == []
+    and unr["unroll_never.bir"] == ["unroll(1)"]
+    and unr["unroll_4.bir"] == ["unroll(4)"]
+    and unr["unroll_full.bir"] == ["unroll(full)", "unroll(full)"],
+    unr,
+)
+check(
+    "unroll: unroll = 1 keeps llvm.loop.unroll.disable",
+    unr["unroll_never.ll"] == ["llvm.loop.unroll.disable"]
+    and unr["unroll_default.ll"] == [],
+    unr,
+)
+check(
+    "unroll: stores and loops in the ISA",
+    unr["unroll_default"] == (True, 16 + 12, 1)
+    and unr["unroll_never"] == (True, 1 + 12, 2)
+    and unr["unroll_4"] == (True, 4 + 12, 2)
+    and unr["unroll_full"] == (True, 16 + 96, 0),
+    unr,
+)
+j, f = case("unroll_carried", "gfx942", emit="bir,isa")
+check(
+    "unroll: after iter_args, false, a runtime trip count",
+    j.get("ok") is True
+    and re.findall(r"for [^\n]*?(unroll\(\w+\))", f["bir"])
+    == ["unroll(1)", "unroll(2)"]
+    and len(re.findall(r"^\s*global_load_dword\b", f["s"], re.M)) == 1,
+    j if j.get("ok") is not True else f["bir"][:400],
+)
+fails_with(
+    "unroll: a count of 0 is an error", "unroll_zero", "unroll must be a count 1..1024"
+)
+fails_with("unroll: an unknown option is an error", "unroll_bad_key", "unknown option")
+fails_with(
+    "unroll: an unknown value is an error", "unroll_bad_value", "unroll must be a count"
+)
+
+
+# --- kernarg preloading (JITKC_KERNARG_PRELOAD=1): gfx942 / gfx950 only, and part of the content key
+def with_env(var, val, fn):
+    old = os.environ.get(var)
+    os.environ[var] = val
+    try:
+        return fn()
+    finally:
+        if old is None:
+            del os.environ[var]
+        else:
+            os.environ[var] = old
+
+
+def key_of(target):
+    return jitkc("key", DESC, "--target", target, "--knob", "case=kernarg_late")[0].get(
+        "key"
+    )
+
+
+k942, k1151 = key_of("gfx942"), key_of("gfx1151")
+p942, p1151 = with_env(
+    "JITKC_KERNARG_PRELOAD", "1", lambda: (key_of("gfx942"), key_of("gfx1151"))
+)
+check(
+    "kernarg preload: in the key on gfx942 only",
+    k942 and p942 and k942 != p942 and k1151 == p1151,
+    (k942, p942, k1151, p1151),
+)
+_, f = with_env(
+    "JITKC_KERNARG_PRELOAD", "1", lambda: case("kernarg_late", "gfx942", emit="isa")
+)
+m = re.search(r"\.amdhsa_user_sgpr_kernarg_preload_length\s+(\d+)", f["s"])
+check(
+    "kernarg preload: arguments preloaded on gfx942",
+    m is not None and int(m.group(1)) == 5,
+    m and m.group(0),
+)
+_, f = case("kernarg_late", "gfx942", emit="isa")
+m = re.search(r"\.amdhsa_user_sgpr_kernarg_preload_length\s+(\d+)", f["s"])
+check(
+    "kernarg preload: off by default",
+    m is None or int(m.group(1)) == 0,
+    m and m.group(0),
+)
 
 r = subprocess.run(
     [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],

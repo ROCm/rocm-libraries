@@ -89,6 +89,7 @@ with the knowledge-base tools and policy files they read) and take a build direc
 | `jitkc-tools`, `jitkc_run/` | `jitkc-tools run`: launches, checks and times one variant with no test harness. The descriptor names the operation the kernel computes; the operation's references, tolerance classes and smoke problems come from the operation library (`ops/`). Also `jitkc-tools golden` and `jitkc-tools lds`. A developer tool, not part of the compile path |
 | `golden.py` | Resource budgets (a gate) and the codegen change report for every kernel under the given directories; statistics are recorded in `<kernel>.golden.json` beside each descriptor |
 | `check_determinism.py` | Every kernel under the given directories compiles to the same bytes, key and metadata in four processes; also reports compile latency |
+| `check_isa_listing.py` | Every kernel under the given directories: the ISA text (`--emit isa`) leaves the code object, key and metadata unchanged and is LLVM's listing checked against the code object, and the disassembly fallback reports the listing's occupancy |
 | `run_cases.py` | `jitkc-tools run` over a kernel tree: GPU runs against their references (cases files, or every per-kernel `<kernel>.cases.json` under a directory), or a dry run of every kernel that names an operation |
 | `check_kernel_tree.py` | A kernel tree's layout: per-kernel files beside their descriptor, every kernel file used, test files valid, `NOTES.md` sections and paths, and each operation stated once (no run file beside a descriptor whose operation is in the library) |
 | `check_boundaries.py` | The [boundary rules](design.md#3-separate-parts-and-kernels-outside-them), with no allowed violations (the `jitkc_check_boundaries` test) |
@@ -216,8 +217,8 @@ with the reason). Labels select what runs:
 | `cmake_aot/` | The `jitkc_add_aot_catalog` helper: rebuilds only what changed, and gives identical bytes on a clean rebuild |
 | `run/` | `jitkc-tools run`, without and with a GPU, on the test kernels |
 
-`jitkc_resource_budgets` and `jitkc_determinism` run on the test kernels; each kernel tree runs the same tools on its
-own kernels. `jitkc_check_boundaries` checks the boundary rules.
+`jitkc_resource_budgets`, `jitkc_determinism` and `jitkc_isa_listing` run on the test kernels; each kernel tree runs the
+same tools on its own kernels. `jitkc_check_boundaries` checks the boundary rules.
 
 ## `examples/`
 

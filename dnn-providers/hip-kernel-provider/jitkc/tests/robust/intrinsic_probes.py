@@ -582,7 +582,7 @@ def main():
     snippets = {k: snippet(k, *v) for k, v in forms.items()}
     snippets.update(RAW)
     probes = [{"name": k, "snippet": v} for k, v in sorted(snippets.items())]
-    json.dump(probes, open(OUT, "w"), indent=1)
+    json.dump(probes, open(OUT, "w", newline="\n"), indent=1)
     print("%d probes -> %s" % (len(probes), OUT))
     return 0
 

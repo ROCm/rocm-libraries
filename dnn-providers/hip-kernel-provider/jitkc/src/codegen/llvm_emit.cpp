@@ -50,6 +50,28 @@ double msSince(std::chrono::steady_clock::time_point t0)
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// The no-wrap flags of an integer add / sub / mul / shl / neg x of type t (a jitkc.for_ step passes ADD),
+// from the op's jitkc.ir_flags bits: an explicit nsw (1) or nuw (2) applies to every integer width; the
+// default nsw (IRF_NSW_DEFAULT) to i32 and i64 add, sub, mul and neg only, as clang gives C's int and long
+// (never shl; i8 / i16 arithmetic wraps). neg is sub 0, x: never nuw. Constant-folded results are not
+// instructions and carry no flags.
+void setWrapFlags(LLVMValueRef x, uint8_t f, const Type& t, OpKind k)
+{
+    if((x == nullptr) || (LLVMIsAInstruction(x) == nullptr) || t.isFloatElem())
+    {
+        return;
+    }
+    const bool wide = (t.scalar == Scalar::I32) || (t.scalar == Scalar::I64);
+    if(((f & 1) != 0) || (((f & IRF_NSW_DEFAULT) != 0) && wide && (k != OpKind::SHL)))
+    {
+        LLVMSetNSW(x, 1);
+    }
+    if(((f & 2) != 0) && (k != OpKind::NEG))
+    {
+        LLVMSetNUW(x, 1);
+    }
+}
+
 // LLVM fatal errors (report_fatal_error, e.g. "Cannot select") are not caught here. jitkc's BIR
 // checks reject every such input found so far; the ones they miss end the process that runs LLVM.
 // That is the compile worker (tools/jitkc_worker.cpp), whose fatal-error handler (LLVMInstallFatalErrorHandler)
@@ -108,7 +130,7 @@ T byOperandKind(bool isFloat, bool isUnsigned, T f, T u, T s)
 class Emitter
 {
 public:
-    Emitter(const Kernel& k, LLVMContextRef ctx, LLVMModuleRef mod)
+    Emitter(const Kernel& k, LLVMContextRef ctx, LLVMModuleRef mod, bool kernargPreload = false)
         : _k(k)
         , _ctx(ctx)
         , _mod(mod)
@@ -119,6 +141,7 @@ public:
 #endif
     {
         _vals.resize(k.values.size(), nullptr);
+        _kernargPreload = kernargPreload;
     }
     ~Emitter()
     {
@@ -191,6 +214,10 @@ public:
                 }
             }
         }
+        if(_kernargPreload)
+        {
+            preloadLeadingKernargs();
+        }
         _entry = LLVMAppendBasicBlockInContext(_ctx, _fn, "entry");
         LLVMPositionBuilderAtEnd(_b, _entry);
         if(_k.assumeParamFacts)
@@ -211,6 +238,7 @@ public:
                                             p.fields[f].name.c_str());
             }
         }
+        fetchKernargsAtEntry();
         declareFuncs();
         // Interned constants first: LLVM constants (a vector one folds to a constant vector), no
         // instructions, usable from every block and device function.
@@ -380,6 +408,143 @@ private:
             }
         }
     }
+
+    // Every kernel argument is read in the entry block, before anything uses one: an empty inline-asm
+    // statement takes them all as SGPR operands. The backend lowers the arguments to scalar loads from
+    // the kernarg segment at the start of the entry block; left alone, machine sinking moves each load
+    // to the block of its first use, so a kernel whose early blocks read few arguments pays one load
+    // round trip (s_load, s_waitcnt lgkmcnt) per block that first needs another. With every argument
+    // used here, the loads stay together and the load/store optimizer merges adjacent ones into
+    // s_load_dwordx2 .. x16, behind one wait. Arguments keep their attributes (noalias, align, range).
+    // Not used for the arguments kernarg preloading puts in SGPRs (they are there at wave start).
+    // Only for a kernel whose arguments take at most MAX_ENTRY_FETCH_DWORDS SGPRs: the statement keeps
+    // them all live from the entry, and a kernel with many arguments then runs short of SGPRs. The
+    // attention prefill kernel (over 100 argument dwords) failed register allocation on the statement;
+    // a 3-D direct conv tile at about 30 dwords spilled 29 SGPRs instead of 19. The depthwise row-tile
+    // kernels this is for take 27. Above the cap the backend's placement stays.
+    static constexpr unsigned MAX_ENTRY_FETCH_DWORDS = 28;
+
+    void fetchKernargsAtEntry()
+    {
+        std::vector<LLVMValueRef> args;
+        std::string constraints;
+        unsigned dwords = 0;
+        const auto take = [&](LLVMValueRef v) {
+            LLVMTypeRef t = LLVMTypeOf(v);
+            const LLVMTypeKind kind = LLVMGetTypeKind(t);
+            if(kind == LLVMVectorTypeKind || kind == LLVMStructTypeKind
+               || (kind == LLVMIntegerTypeKind && LLVMGetIntTypeWidth(t) < 16))
+            {
+                return; // an i1/i8 or a vector param: left to its own load
+            }
+            if(kind == LLVMPointerTypeKind || kind == LLVMDoubleTypeKind)
+            {
+                dwords += 2;
+            }
+            else if(kind == LLVMIntegerTypeKind)
+            {
+                dwords += (LLVMGetIntTypeWidth(t) + 31) / 32;
+            }
+            else
+            {
+                dwords += 1;
+            }
+            args.push_back(v);
+            constraints += constraints.empty() ? "s" : ",s";
+        };
+        for(size_t i = 0; i < _k.params.size(); ++i)
+        {
+            const Param& p = _k.params[i];
+            if(i < _preloadedArgs)
+            {
+                continue;
+            }
+            if(p.isStruct())
+            {
+                for(const auto& f : p.fields)
+                {
+                    take(_vals[f.value->id]);
+                }
+                continue;
+            }
+            take(_vals[p.value->id]);
+        }
+        if(args.empty() || dwords > MAX_ENTRY_FETCH_DWORDS)
+        {
+            return;
+        }
+        std::vector<LLVMTypeRef> tys;
+        tys.reserve(args.size());
+        for(LLVMValueRef a : args)
+        {
+            tys.push_back(LLVMTypeOf(a));
+        }
+        LLVMTypeRef fty = LLVMFunctionType(
+            LLVMVoidTypeInContext(_ctx), tys.data(), static_cast<unsigned>(tys.size()), 0);
+        LLVMValueRef asmv = LLVMGetInlineAsm(fty,
+                                             const_cast<char*>(""),
+                                             0,
+                                             constraints.data(),
+                                             constraints.size(),
+                                             1,
+                                             0,
+                                             LLVMInlineAsmDialectATT,
+                                             0);
+        LLVMValueRef call
+            = LLVMBuildCall2(_b, fty, asmv, args.data(), static_cast<unsigned>(args.size()), "");
+        // The statement only reads its operands into SGPRs: memory(none) on the call and captures(none) on
+        // its pointer operands. Without them LLVM assumes the asm may write through every pointer argument,
+        // so no later load is known unclobbered: wave-uniform loads stay global_load instead of s_load, and
+        // neighbouring loads do not merge.
+        const auto callAttr = [&](unsigned idx, const char* name) {
+            const unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
+            if(kind != 0)
+            {
+                LLVMAddCallSiteAttribute(call, idx, LLVMCreateEnumAttribute(_ctx, kind, 0));
+            }
+        };
+        callAttr(LLVMAttributeFunctionIndex, "memory");
+        for(size_t i = 0; i < args.size(); ++i)
+        {
+            if(LLVMGetTypeKind(tys[i]) == LLVMPointerTypeKind)
+            {
+                callAttr(static_cast<unsigned>(i + 1), "captures");
+            }
+        }
+    }
+
+    // Kernarg preloading (gfx942 / gfx950): the backend puts the leading arguments marked inreg in user
+    // SGPRs at wave start. Marks the longest prefix of scalar and pointer params that fits 14 dwords (the
+    // 16 user SGPRs less the kernarg segment pointer); the backend preloads what fits and loads the rest.
+    void preloadLeadingKernargs()
+    {
+        constexpr unsigned MAX_DWORDS = 14;
+        unsigned dwords = 0;
+        for(size_t i = 0; i < _k.params.size(); ++i)
+        {
+            const Param& p = _k.params[i];
+            if(p.isStruct() || !(p.type.isScalar() || p.type.isPointer()))
+            {
+                break;
+            }
+            const unsigned bits = p.type.isPointer() ? 64 : scalarBits(p.type.scalar);
+            if(bits != 32 && bits != 64)
+            {
+                break; // sub-dword arguments share a dword with their neighbours: not preloaded
+            }
+            const unsigned need = bits / 32;
+            // An argument starts at its natural alignment (8 bytes: an even SGPR).
+            const unsigned at = bits > 32 ? (dwords + 1) / 2 * 2 : dwords;
+            if(at + need > MAX_DWORDS)
+            {
+                break;
+            }
+            dwords = at + need;
+            enumAttr(static_cast<unsigned>(i + 1), "inreg", 0);
+            _preloadedArgs = i + 1;
+        }
+    }
+
     void enumAttr(unsigned idx, const char* name, uint64_t v)
     {
         const unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
@@ -560,6 +725,37 @@ private:
         LLVMMetadataRef n = LLVMMDNodeInContext2(_ctx, rest.data(), rest.size());
         LLVMMetadataReplaceAllUsesWith(tmp, n); // deletes tmp; n is now distinct
         return n;
+    }
+    // jitkc.for_'s unroll option on the loop's back edge, as clang's loop pragmas: a distinct self-referential
+    // loop ID `!llvm.loop !{!self, !{"llvm.loop.unroll.disable"}}` (count 1), `!{"llvm.loop.unroll.count", n}`
+    // or `!{"llvm.loop.unroll.full"}`. LLVM's unroller marks what it unrolled with unroll.disable, so the
+    // second O3 leaves it alone.
+    void loopUnrollMd(LLVMValueRef backEdge, int32_t unroll)
+    {
+        if(unroll == UNROLL_DEFAULT)
+        {
+            return;
+        }
+        const auto str = [&](const char* t) { return LLVMMDStringInContext2(_ctx, t, strlen(t)); };
+        std::vector<LLVMMetadataRef> hint;
+        if(unroll == UNROLL_FULL)
+        {
+            hint = {str("llvm.loop.unroll.full")};
+        }
+        else if(unroll == 1)
+        {
+            hint = {str("llvm.loop.unroll.disable")};
+        }
+        else
+        {
+            hint = {str("llvm.loop.unroll.count"),
+                    LLVMValueAsMetadata(LLVMConstInt(
+                        LLVMInt32TypeInContext(_ctx), static_cast<unsigned long long>(unroll), 0))};
+        }
+        LLVMMetadataRef node = LLVMMDNodeInContext2(_ctx, hint.data(), hint.size());
+        LLVMSetMetadata(backEdge,
+                        LLVMGetMDKindIDInContext(_ctx, "llvm.loop", 9),
+                        LLVMMetadataAsValue(_ctx, selfRefNode({node})));
     }
     LLVMMetadataRef aliasScopeNode(uint32_t i)
     {
@@ -855,15 +1051,8 @@ private:
         {
             next = LLVMBuildAdd(_b, iv, a(2), "iv.next");
             // jitkc.ir_flags around the jitkc.for_ call: the induction step gets the wrap flags.
-            if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 1) != 0))
-            {
-                LLVMSetNSW(next, 1);
-            }
-            if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 2) != 0))
-            {
-                LLVMSetNUW(next, 1);
-            }
-            LLVMBuildBr(_b, head);
+            setWrapFlags(next, op.irFlags, op.operands[0]->type, OpKind::ADD);
+            loopUnrollMd(LLVMBuildBr(_b, head), op.unroll);
         }
         std::array<LLVMValueRef, 2> inV = {a(0), next};
         std::array<LLVMBasicBlockRef, 2> inB = {pre, stepFrom};
@@ -969,16 +1158,10 @@ private:
             // jitkc.ir_flags (constant-folded results are not instructions and carry no flags).
             if(op.irFlags && LLVMIsAInstruction(x))
             {
-                const bool intArith = (op.kind == OpKind::ADD || op.kind == OpKind::SUB
-                                       || op.kind == OpKind::MUL || op.kind == OpKind::SHL)
-                                      && !rt.isFloatElem();
-                if(intArith && (op.irFlags & 1))
+                if(op.kind == OpKind::ADD || op.kind == OpKind::SUB || op.kind == OpKind::MUL
+                   || op.kind == OpKind::SHL || op.kind == OpKind::NEG)
                 {
-                    LLVMSetNSW(x, 1);
-                }
-                if(intArith && (op.irFlags & 2))
-                {
-                    LLVMSetNUW(x, 1);
+                    setWrapFlags(x, op.irFlags, rt, op.kind);
                 }
                 if(op.kind == OpKind::PTR_ADD && (op.irFlags & 4))
                 {
@@ -1615,15 +1798,8 @@ private:
             {
                 next = LLVMBuildAdd(_b, iv, a(2), "iv.next");
                 // jitkc.ir_flags around the jitkc.for_ call: the induction step gets the wrap flags.
-                if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 1) != 0))
-                {
-                    LLVMSetNSW(next, 1);
-                }
-                if((LLVMIsAInstruction(next) != nullptr) && ((op.irFlags & 2) != 0))
-                {
-                    LLVMSetNUW(next, 1);
-                }
-                LLVMBuildBr(_b, head);
+                setWrapFlags(next, op.irFlags, op.operands[0]->type, OpKind::ADD);
+                loopUnrollMd(LLVMBuildBr(_b, head), op.unroll);
             }
             std::array<LLVMValueRef, 2> inV = {a(0), next};
             std::array<LLVMBasicBlockRef, 2> inB = {pre, latch};
@@ -1821,6 +1997,9 @@ private:
     LLVMValueRef _fn = nullptr;
     LLVMBasicBlockRef _entry = nullptr;
     std::vector<LLVMValueRef> _vals;
+    bool _kernargPreload = false;
+    /// The leading arguments kernarg preloading puts in SGPRs (0: none).
+    size_t _preloadedArgs = 0;
     std::vector<LLVMMetadataRef> _scopeNodes; // per Kernel::aliasScopes, built on first use
     bool _tagAlias
         = false; // emitting an alwaysinline device function: alias metadata goes in as tags
@@ -1838,6 +2017,154 @@ std::string takeError(LLVMErrorRef err)
     LLVMDisposeErrorMessage(m);
     return s;
 }
+
+// The kernel's amdgpu-flat-work-group-size minimum and amdgpu-waves-per-eu maximum, as Emitter sets them
+// (a jitkc.fn_attr of the same name last): occupancy facts the code object does not record.
+isa::LaunchBounds launchBounds(const Kernel& k)
+{
+    isa::LaunchBounds b;
+    const uint32_t wg = k.workgroupSize[0] * k.workgroupSize[1] * k.workgroupSize[2];
+    b.flatWorkgroupMin = (k.flatWorkgroupMin != 0u) ? std::min(k.flatWorkgroupMin, wg) : wg;
+    b.wavesPerEu = k.wavesPerEu;
+    const auto first = [](const std::string& v) -> uint32_t {
+        return static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+    };
+    for(const auto& [key, val] : k.fnAttrs)
+    {
+        const size_t comma = val.find(',');
+        if(key == "amdgpu-flat-work-group-size")
+        {
+            b.flatWorkgroupMin = first(val);
+        }
+        else if(key == "amdgpu-waves-per-eu")
+        {
+            b.wavesPerEu = (comma == std::string::npos) ? 0 : first(val.substr(comma + 1));
+        }
+    }
+    return b;
+}
+
+LLVMTargetMachineRef createTargetMachine(LLVMTargetRef target,
+                                         const std::string& triple,
+                                         const std::string& cpu,
+                                         const std::string& features)
+{
+    return LLVMCreateTargetMachine(target,
+                                   triple.c_str(),
+                                   cpu.c_str(),
+                                   backend::machineFeatures(features).c_str(),
+                                   LLVMCodeGenLevelAggressive,
+                                   LLVMRelocPIC,
+                                   LLVMCodeModelDefault);
+}
+
+// The front half's O3 on the module read back from the emitted bitcode, in place. llvmErrors is the
+// string the module's context diagnostic handler appends to.
+std::string frontOptimize(const Kernel& k,
+                          LLVMModuleRef mod,
+                          LLVMTargetMachineRef tm,
+                          const std::string& llvmErrors)
+{
+    std::string diag;
+    LLVMPassBuilderOptionsRef po = LLVMCreatePassBuilderOptions();
+    LLVMPassBuilderOptionsSetSLPVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
+    LLVMPassBuilderOptionsSetLoopVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
+    setPhase("LLVM optimization (O3)");
+    if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
+    {
+        diag = "codegen: optimization failed: " + takeError(e);
+    }
+    else if(!llvmErrors.empty())
+    {
+        diag = "codegen: " + llvmErrors;
+    }
+    LLVMDisposePassBuilderOptions(po);
+    if(!k.autoVectorize)
+    {
+        if(LLVMValueRef f = LLVMGetNamedFunction(mod, k.name.c_str()))
+        {
+            LLVMRemoveEnumAttributeAtIndex(f,
+                                           LLVMAttributeFunctionIndex,
+                                           LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
+        }
+        for(const auto& fn : k.funcs)
+        {
+            if(LLVMValueRef f = LLVMGetNamedFunction(mod, ("__jitkc_fn_" + fn->name).c_str()))
+            {
+                LLVMRemoveEnumAttributeAtIndex(
+                    f,
+                    LLVMAttributeFunctionIndex,
+                    LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
+            }
+        }
+    }
+    return diag;
+}
+
+// The module of the ISA text (--emit isa): LLVM's listing comes from a second codegen run, after the
+// code object is final, on a module made the way the object's was: the emitted bitcode read again,
+// then the same front O3. A copy of the optimized module would not do: LLVM-C's bitcode writer does
+// not reliably record use-list order (backend::writeBitcode) and LLVMCloneModule does not keep it, so
+// a copy walks predecessors and users in another order and can allocate and schedule differently
+// from the code object. Reading the same bytes gives the same use lists every
+// time. The front O3 runs before the back half applies the kernel's LLVM options, as the object
+// module's does. Never feeds the code object, its key or a cache entry.
+class IsaModule
+{
+public:
+    IsaModule() = default;
+    IsaModule(const IsaModule&) = delete;
+    IsaModule& operator=(const IsaModule&) = delete;
+    ~IsaModule()
+    {
+        if(_mod != nullptr)
+        {
+            LLVMDisposeModule(_mod);
+        }
+        if(_ctx != nullptr)
+        {
+            LLVMContextDispose(_ctx);
+        }
+    }
+
+    std::string build(const Kernel& k,
+                      const std::vector<uint8_t>& emitted,
+                      LLVMTargetRef target,
+                      const std::string& triple,
+                      const std::string& cpu,
+                      const std::string& features)
+    {
+        _ctx = LLVMContextCreate();
+        LLVMContextSetDiagnosticHandler(_ctx, diagHandler, &_llvmErrors);
+        LLVMMemoryBufferRef buf = LLVMCreateMemoryBufferWithMemoryRange(
+            reinterpret_cast<const char*>(emitted.data()), emitted.size(), "emitted.bc", 0);
+        std::string diag;
+        if(LLVMParseBitcodeInContext2(_ctx, buf, &_mod) != 0)
+        {
+            _mod = nullptr;
+            diag = "codegen: cannot read the emitted module again for the ISA";
+        }
+        LLVMDisposeMemoryBuffer(buf);
+        if(diag.empty())
+        {
+            LLVMTargetMachineRef tm = createTargetMachine(target, triple, cpu, features);
+            diag = frontOptimize(k, _mod, tm, _llvmErrors);
+            LLVMDisposeTargetMachine(tm);
+        }
+        return diag;
+    }
+
+    // The listing into out.isa; call after the code object's back half (same options in effect).
+    std::string codegen(const std::string& targetName, Output& out)
+    {
+        return backend::codegenIsa(_mod, _llvmErrors, targetName, out);
+    }
+
+private:
+    LLVMContextRef _ctx = nullptr;
+    LLVMModuleRef _mod = nullptr;
+    std::string _llvmErrors;
+};
 
 } // namespace
 
@@ -1890,8 +2217,12 @@ std::string compile(const ir::Kernel& k, const Options& opts, Output& out)
         if(e = desc::parseTargetFeatures(opts.target, &cpu, nullptr); e.empty())
         {
             setPhase("ISA text");
-            e = isa::sideOutput(
-                out.codeObject, backend::targetTriple(cpu), cpu, out.metadataJson, out.isa);
+            e = isa::sideOutput(out.codeObject,
+                                backend::targetTriple(cpu),
+                                cpu,
+                                out.metadataJson,
+                                launchBounds(k),
+                                out.isa);
         }
     }
     return e;
@@ -1931,13 +2262,7 @@ static std::string compileGuarded(const ir::Kernel& k,
         LLVMDisposeMessage(err);
         return "codegen: " + s;
     }
-    LLVMTargetMachineRef tm = LLVMCreateTargetMachine(target,
-                                                      triple.c_str(),
-                                                      cpu.c_str(),
-                                                      backend::machineFeatures(features).c_str(),
-                                                      LLVMCodeGenLevelAggressive,
-                                                      LLVMRelocPIC,
-                                                      LLVMCodeModelDefault);
+    LLVMTargetMachineRef tm = createTargetMachine(target, triple, cpu, features);
     LLVMContextRef ctx = LLVMContextCreate();
     std::string llvmErrors;
     LLVMContextSetDiagnosticHandler(ctx, diagHandler, &llvmErrors);
@@ -1952,7 +2277,7 @@ static std::string compileGuarded(const ir::Kernel& k,
     auto tPhase = std::chrono::steady_clock::now();
     setPhase("LLVM IR emission");
     {
-        Emitter em(k, ctx, mod);
+        Emitter em(k, ctx, mod, opts.kernargPreload);
         diag = em.run();
         if(diag.empty() && em.hasAliasTags())
         {
@@ -1983,6 +2308,7 @@ static std::string compileGuarded(const ir::Kernel& k,
     // the intrinsic-signature errors the upgrade exists to repair are let through to the round trip;
     // the module is verified again after it.
     std::string preVerify;
+    std::vector<uint8_t> emitted;
     setPhase("LLVM verify and bitcode round trip");
     if(diag.empty())
     {
@@ -2010,8 +2336,9 @@ static std::string compileGuarded(const ir::Kernel& k,
     }
     if(diag.empty())
     {
-        // writeBitcode keeps use-list order, so the round trip keeps the order the emitter built.
-        std::vector<uint8_t> emitted = backend::writeBitcode(mod);
+        // The module read back can have the reader's use-list order rather than the emitter's
+        // (backend::writeBitcode); reading the same bytes again gives the same order (IsaModule).
+        emitted = backend::writeBitcode(mod);
         LLVMMemoryBufferRef buf = LLVMCreateMemoryBufferWithMemoryRange(
             reinterpret_cast<const char*>(emitted.data()), emitted.size(), "emitted.bc", 0);
         LLVMModuleRef canon = nullptr;
@@ -2059,39 +2386,7 @@ static std::string compileGuarded(const ir::Kernel& k,
     tPhase = std::chrono::steady_clock::now();
     if(diag.empty())
     {
-        LLVMPassBuilderOptionsRef po = LLVMCreatePassBuilderOptions();
-        LLVMPassBuilderOptionsSetSLPVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
-        LLVMPassBuilderOptionsSetLoopVectorization(po, static_cast<LLVMBool>(k.autoVectorize));
-        setPhase("LLVM optimization (O3)");
-        if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
-        {
-            diag = "codegen: optimization failed: " + takeError(e);
-        }
-        else if(!llvmErrors.empty())
-        {
-            diag = "codegen: " + llvmErrors;
-        }
-        LLVMDisposePassBuilderOptions(po);
-        if(!k.autoVectorize)
-        {
-            if(LLVMValueRef f = LLVMGetNamedFunction(mod, k.name.c_str()))
-            {
-                LLVMRemoveEnumAttributeAtIndex(
-                    f,
-                    LLVMAttributeFunctionIndex,
-                    LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
-            }
-            for(const auto& fn : k.funcs)
-            {
-                if(LLVMValueRef f = LLVMGetNamedFunction(mod, ("__jitkc_fn_" + fn->name).c_str()))
-                {
-                    LLVMRemoveEnumAttributeAtIndex(
-                        f,
-                        LLVMAttributeFunctionIndex,
-                        LLVMGetEnumAttributeKindForName("noimplicitfloat", 15));
-                }
-            }
-        }
+        diag = frontOptimize(k, mod, tm, llvmErrors);
     }
     out.frontO3Ms = msSince(tPhase);
     tPhase = std::chrono::steady_clock::now();
@@ -2106,13 +2401,21 @@ static std::string compileGuarded(const ir::Kernel& k,
     }
     LLVMDisposeTargetData(dl);
     LLVMDisposeTargetMachine(tm);
+    IsaModule isaModule;
+    if(diag.empty() && opts.keepIsa)
+    {
+        diag = isaModule.build(k, emitted, target, triple, cpu, features);
+    }
     // The optimized module goes to the back half in memory, keeping its use-list order as clang's
     // -emit-llvm-uselists bitcode does between comgr's two jobs (a bitcode hand-off without use-list
     // order changes the code of 56 of 451 jitkc objects).
     if(diag.empty())
     {
-        diag = backend::codegenModule(
-            mod, llvmErrors, opts.target, opts.keepIsa, k.llvmOptions, options, out);
+        diag = backend::codegenModule(mod, llvmErrors, opts.target, k.llvmOptions, options, out);
+    }
+    if(diag.empty() && opts.keepIsa)
+    {
+        diag = isaModule.codegen(opts.target, out);
     }
     LLVMDisposeModule(mod);
     LLVMContextDispose(ctx);

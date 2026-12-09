@@ -6,6 +6,7 @@
 
 #include "codegen/amdgpu_metadata.h"
 #include "core/env.h"
+#include "desc/descriptor.h"
 
 #include <llvm-c/Disassembler.h>
 
@@ -573,6 +574,112 @@ bool isGfx10Plus(const std::string& cpu)
     return cpu.starts_with("gfx1") && cpu.size() > 4 && cpu[4] != '-';
 }
 
+uint64_t alignUp(uint64_t v, uint64_t a)
+{
+    return (v + a - 1) / a * a;
+}
+
+uint64_t ceilDiv(uint64_t a, uint64_t b)
+{
+    return (a + b - 1) / b;
+}
+
+// The waves per SIMD LLVM's listing reports for a kernel ("; Occupancy: N"), from what the code object
+// records: the fewest of the target's maximum and what its VGPRs, SGPRs, and LDS and workgroup size allow.
+// The registers are the kernel descriptor's (COMPUTE_PGM_RSRC1 `rsrc1`): LLVM sizes them for occupancy
+// (NumVGPRsForWavesPerEU, NumSGPRsForWavesPerEU), which can exceed the metadata's .vgpr_count and
+// .sgpr_count. 0 when the target or the wave size is not one jitkc's target table describes.
+uint64_t occupancy(const std::string& cpu,
+                   const nlohmann::json& k,
+                   uint32_t rsrc1,
+                   const LaunchBounds& bounds)
+{
+    const desc::TargetInfo* t = desc::findTarget(cpu);
+    const auto num = [&](const char* key) -> uint64_t {
+        return k.contains(key) && k[key].is_number_unsigned() ? k[key].get<uint64_t>() : 0;
+    };
+    const uint64_t waveSize = num(".wavefront_size");
+    const uint64_t maxWg = num(".max_flat_workgroup_size");
+    if(t == nullptr || waveSize != static_cast<uint64_t>(t->waveSize) || maxWg == 0)
+    {
+        return 0;
+    }
+    const auto maxWaves = static_cast<uint64_t>(t->maxWaves);
+    const bool gfx10Plus = t->gfxMajor >= 10;
+    // gfx10+: COMPUTE_PGM_RSRC1 bit 29, WGP_MODE (CU mode when clear)
+    const bool wgpMode = gfx10Plus && ((rsrc1 >> 29) & 1) != 0;
+    // VGPRs: GRANULATED_WORKITEM_VGPR_COUNT (bits 0-5) in units of 8 registers on gfx90a and later and on
+    // gfx10+ in wave32, else 4 (AGPRs included where they share the file), over the register file in
+    // allocation granules.
+    const uint64_t vgprUnit
+        = (std::string_view(t->agpr) == "unified" || (gfx10Plus && waveSize == 32)) ? 8 : 4;
+    const uint64_t vgprs = ((rsrc1 & 0x3F) + 1) * vgprUnit;
+    const uint64_t vgprWaves = std::min(
+        maxWaves,
+        static_cast<uint64_t>(t->vgprFile) / alignUp(vgprs, static_cast<uint64_t>(t->vgprGranule)));
+    // SGPRs (gfx9 only; gfx10+ give every wave its SGPRs): GRANULATED_WAVEFRONT_SGPR_COUNT (bits 6-9) in
+    // units of 8; w waves fit when each has at most 800 / w SGPRs less the trap handler's 16, in granules
+    // of 16.
+    uint64_t sgprWaves = maxWaves;
+    if(!gfx10Plus)
+    {
+        const uint64_t s = (((rsrc1 >> 6) & 0xF) + 1) * 8;
+        sgprWaves = 1;
+        for(uint64_t w = maxWaves; w >= 1; --w)
+        {
+            const uint64_t per = 800 / w;
+            if(per >= 16 && s <= (per - 16) / 16 * 16)
+            {
+                sgprWaves = w;
+                break;
+            }
+        }
+    }
+    // LDS and workgroups (LLVM's getOccupancyWithWorkGroupSizes, its maximum): the workgroups a CU holds
+    // (a WGP of four SIMDs on gfx10+ in WGP mode, with twice the LDS and barriers), spread over its SIMDs.
+    const uint64_t eus = (gfx10Plus && !wgpMode) ? 2 : 4;
+    const uint64_t lds = static_cast<uint64_t>(t->ldsBytes) * (wgpMode ? 2 : 1);
+    // LDS per workgroup, in blocks of 1024 bytes on gfx10+ (as LLVM's reports in jitkc's trees round it:
+    // 8640 bytes take 9216 of a WGP's 128 KiB); unrounded on gfx9, where no kernel in the trees tells.
+    const uint64_t ldsBlock = gfx10Plus ? 1024 : 1;
+    const uint64_t maxWgsLds
+        = lds / alignUp(std::max<uint64_t>(num(".group_segment_fixed_size"), 1), ldsBlock);
+    if(maxWgsLds == 0)
+    {
+        return 1;
+    }
+    const uint64_t minWg = (bounds.flatWorkgroupMin != 0)
+                               ? std::min<uint64_t>(bounds.flatWorkgroupMin, maxWg)
+                               : maxWg;
+    const uint64_t slots = maxWaves * eus;
+    const uint64_t barriers = wgpMode ? 32 : 16;
+    const auto wgsPerCu = [&](uint64_t wgSize) {
+        const uint64_t n = ceilDiv(wgSize, waveSize);
+        return std::min(n == 1 ? slots : std::min(slots / n, barriers), maxWgsLds);
+    };
+    const uint64_t minWavesPerWg = ceilDiv(minWg, waveSize);
+    const uint64_t maxWgsPerCu = wgsPerCu(minWg);
+    uint64_t maxWavesPerCu = minWavesPerWg * maxWgsPerCu;
+    const uint64_t minWavesPerCu = ceilDiv(maxWg, waveSize) * wgsPerCu(maxWg);
+    if(minWavesPerCu >= maxWavesPerCu)
+    {
+        maxWavesPerCu = minWavesPerCu;
+    }
+    else if(const uint64_t leftover = (slots - maxWgsPerCu * minWavesPerWg) / maxWgsPerCu;
+            leftover != 0)
+    {
+        // A workgroup size between the bounds may fill the slots the smallest one leaves.
+        maxWavesPerCu
+            += maxWgsPerCu * std::min(leftover, (maxWg - 1) / waveSize + 1 - minWavesPerWg);
+    }
+    uint64_t ldsWaves = std::clamp<uint64_t>(ceilDiv(maxWavesPerCu, eus), 1, maxWaves);
+    if(bounds.wavesPerEu != 0)
+    {
+        ldsWaves = std::min<uint64_t>(ldsWaves, bounds.wavesPerEu);
+    }
+    return std::min({ldsWaves, vgprWaves, sgprWaves});
+}
+
 // A metadata value as YAML: a plain string unquoted (as LLVM prints names), other strings quoted,
 // numbers as they are, arrays and maps in flow form.
 std::string yamlScalar(const nlohmann::json& v)
@@ -595,6 +702,7 @@ std::string render(const std::vector<Function>& fns,
                    const std::map<std::string, std::vector<uint8_t>>& kds,
                    const std::string& cpu,
                    const std::string& metadataJson,
+                   const LaunchBounds& bounds,
                    const std::string& targetLine,
                    const std::string& why)
 {
@@ -670,7 +778,16 @@ std::string render(const std::vector<Function>& fns,
         s += "; NumSgprs: " + num(".sgpr_count") + "\n";
         s += "; ScratchSize: " + num(".private_segment_fixed_size") + "\n";
         s += "; LDSByteSize: " + num(".group_segment_fixed_size") + "\n";
-        if(const auto kd = kds.find(f.name); kd != kds.end())
+        const auto kd = kds.find(f.name);
+        if(const uint64_t occ
+           = (kd == kds.end())
+                 ? 0
+                 : occupancy(cpu, k, static_cast<uint32_t>(le(kd->second.data() + 48, 4)), bounds);
+           occ != 0)
+        {
+            s += "; Occupancy: " + std::to_string(occ) + "\n";
+        }
+        if(kd != kds.end())
         {
             const uint8_t* b = kd->second.data();
             const uint64_t rsrc1 = le(b + 48, 4);
@@ -814,6 +931,7 @@ std::string sideOutput(const std::vector<uint8_t>& codeObject,
                        const std::string& triple,
                        const std::string& cpu,
                        const std::string& metadataJson,
+                       const LaunchBounds& bounds,
                        std::string& text)
 {
     std::vector<std::pair<Function, std::vector<uint8_t>>> fns;
@@ -831,8 +949,8 @@ std::string sideOutput(const std::vector<uint8_t>& codeObject,
     const bool always = getEnv("JITKC_ISA_DISASSEMBLE").value_or("") == "1";
     const std::string diff
         = always ? std::string() : firstDifference(listingFunctions(text), object);
-    const std::string why = always ? std::string("JITKC_ISA_DISASSEMBLE=1")
-                                   : "LLVM's listing of the copy differed: " + diff;
+    const std::string why
+        = always ? std::string("JITKC_ISA_DISASSEMBLE=1") : "LLVM's listing differed: " + diff;
     if(!always && diff.empty())
     {
         size_t n = 0;
@@ -840,13 +958,12 @@ std::string sideOutput(const std::vector<uint8_t>& codeObject,
         {
             n += f.insts.size();
         }
-        text = "; jitkc: LLVM's listing of a copy of the module, checked against the shipped code "
-               "object's "
-               "disassembly: the same "
+        text = "; jitkc: LLVM's listing, checked against the shipped code object's disassembly: "
+               "the same "
                + std::to_string(n) + " instructions in " + std::to_string(object.size())
                + " function(s) (s_nop not compared: alignment padding). Not assembled; the code "
-                 "object was "
-                 "emitted directly.\n"
+                 "object "
+                 "was emitted directly.\n"
                + text;
         return {};
     }
@@ -859,7 +976,7 @@ std::string sideOutput(const std::vector<uint8_t>& codeObject,
             break;
         }
     }
-    text = render(object, kds, cpu, metadataJson, targetLine, why);
+    text = render(object, kds, cpu, metadataJson, bounds, targetLine, why);
     return {};
 }
 

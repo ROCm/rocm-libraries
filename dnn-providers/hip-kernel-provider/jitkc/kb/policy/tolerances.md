@@ -59,7 +59,7 @@ multiplied by `sqrt(n / n_ref)`: the random-walk growth of f32 accumulation erro
 
 | class | dtype | acc | tol | n_ref | why |
 |---|---|---|---|---|---|
-| elementwise | f32 | none | 1e-06 | – | output rounding (2^-24) plus a few ulp of transcendental fusion ops (gelu_erf: erf to 1.5e-7) |
+| elementwise | f32 | none | 1e-06 | – | output rounding (2^-24) plus a few ulp of transcendental fusion ops (erf 5, gelu_erf 7) |
 | elementwise | f16 | none | 0.001 | – | one f16 ulp at |ref| in [1, 2) (2^-10) |
 | elementwise | bf16 | none | 0.008 | – | one bf16 ulp at |ref| in [1, 2) (2^-7) |
 | softmax | f32 | f32 | 1e-06 | – | outputs in [0, 1]; exp2 of a pre-scaled argument carries ~|m log2 e| 2^-24 absolute error |

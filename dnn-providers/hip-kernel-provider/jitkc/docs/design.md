@@ -184,6 +184,29 @@ compile sees options another compile set.
 **Rule:** use only the LLVM C API, and comgr only for the final link. No LLVM C++ API, no LLD library.
 Kernels must not inject textual IR.
 
+### IR defaults follow clang's HIP compile
+
+Kernels ported from HIP were compiled by clang, whose defaults put facts into the IR that change the ISA. jitkc
+gives every op the same facts by default, each with a scoped opt-out, so a port compiles the way its original
+did. A change to a default changes most code objects and every content key.
+
+| Since | Default | As clang | Opt-out | Reference |
+|---|---|---|---|---|
+| 2026-12-04 | `contract` on float ops: a multiply feeding an add may fuse into an FMA | `-ffp-contract=fast-honor-pragmas` | `jitkc.fast_math("nocontract", fn)` | `kb/language/reference.md`, `jitkc.fast_math` |
+| 2026-12-04 | `nsw` on i32 / i64 add, sub, mul, negation and a `for_` step (not on `<<`, not on i8 / i16): a signed overflow is poison, so constant and uniform terms leave sign-extended indices (immediate offsets, `ds_read2` / `ds_write2` pairs) | signed `int` / `long` arithmetic | `jitkc.ir_flags("wrap", fn)` (`"nuw"` for unsigned sums) | `kb/language/reference.md`, `jitkc.ir_flags`; `kb/language/pitfalls.md` row 39 |
+
+Ports of originals compiled without these facts build in the opt-out scopes to keep the original's ISA (FlyDSL
+lowers through MLIR, whose arith ops carry neither).
+
+Facts that clang takes from what the source says, rather than from a language default, are opt-in in jitkc too,
+stated where they hold:
+- `inbounds` on address arithmetic (`jitkc.ir_flags("inbounds", fn)`). Clang puts it on every subscript, but jkl
+  code may form a pointer outside its object before a mask or a select guards the access, and that would be poison.
+  On LLVM 24 it has not changed the ISA of any probe or conv kernel measured: global offset folding needs `nsw`, LDS
+  offset folding needs neither, and buffer accesses have no GEP.
+- A loop's unroll request (`jitkc.for_`'s `{unroll = n | 1 | "full"}`, clang's `#pragma unroll n` / `nounroll` /
+  `unroll`), as `llvm.loop` metadata on the back edge.
+
 ## 5. Compiles run in a separate worker process
 
 Every compile, from the library or from the command-line compiler `jitkc`, runs in `jitkc-worker`, a

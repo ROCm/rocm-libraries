@@ -75,7 +75,7 @@ for fn, rows in (("tuning.json", TUNING), ("heldout.json", HELDOUT)):
         "shapes": [shape(r) for r in rows],
         "variants": {"aa": {"knobs": {}}},
     }
-    json.dump(spec, open(fn, "w"), indent=1)
+    json.dump(spec, open(fn, "w", newline="\n"), indent=1)
 
 # Step 0 winners (kernels/attention/NOTES.md, gfx950 Step 0): the baseline every later round is paired against.
 STEP0 = {
@@ -133,8 +133,8 @@ for fn, rows in (("tuning_step0.json", TUNING), ("heldout_step0.json", HELDOUT))
         "shapes": shapes,
         "variants": {"aa": {"knobs": {}}},
     }
-    json.dump(spec, open(fn, "w"), indent=1)
-    open(fn, "a").write("\n")
+    json.dump(spec, open(fn, "w", newline="\n"), indent=1)
+    open(fn, "a", newline="\n").write("\n")
 
 
 # Milestone specs: the shipped baseline (the base tree's catalog knobs) against the final configuration.
@@ -156,5 +156,5 @@ for fn, rows, tuned in (
         "shapes": shapes,
         "variants": {"final": {"knobs": {}}},
     }
-    json.dump(spec, open(fn, "w"), indent=1)
-    open(fn, "a").write("\n")
+    json.dump(spec, open(fn, "w", newline="\n"), indent=1)
+    open(fn, "a", newline="\n").write("\n")

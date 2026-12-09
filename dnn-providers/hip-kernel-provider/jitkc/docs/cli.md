@@ -129,11 +129,12 @@ build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx1151 --
 Adds `out/rmsnorm-gfx1151.bir` (jitkc's own IR, as the front end built it), `.ll` (the optimized LLVM IR)
 and `.s` (the code object's code). The `.s` is a side output, made after the code object is final: asking for it
 never changes the code object, its key or a cache entry, and it is never assembled. It is LLVM's annotated
-listing (block names, loop headers, `; Occupancy:`) from a codegen run on a copy of the module when that listing
-is the code object's code instruction for instruction (its first line says so); a copy can allocate or schedule
-differently, and then the `.s` is the code object disassembled, with its resource counts, kernel descriptor
-fields and metadata, and a first line naming the first difference. `JITKC_ISA_DISASSEMBLE=1` always gives the
-disassembly (every instruction with its address).
+listing (block names, loop headers, `; Occupancy:`) from a second codegen run that starts from the same input as
+the code object's (the emitted module read again from the same bitcode, then the same pipeline), checked against
+the code object instruction for instruction (its first line says so). Should they ever differ, the `.s` is the
+code object disassembled, with its resource counts, occupancy, kernel descriptor fields and metadata, and a first
+line naming the first difference. `JITKC_ISA_DISASSEMBLE=1` always gives the disassembly (every instruction with
+its address).
 
 ### `--fusion`: compile with a fusion request
 

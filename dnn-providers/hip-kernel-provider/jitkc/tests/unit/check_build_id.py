@@ -66,10 +66,10 @@ def main():
             "a source archive gets src-<hash> (%s)" % ida,
         )
         check(ida == idb, "two copies of one tree get one id")
-        with open(os.path.join(b, "docs", "building.md"), "a") as f:
+        with open(os.path.join(b, "docs", "building.md"), "a", newline="\n") as f:
             f.write("\nan edit outside the hashed sources\n")
         check(build_id(cmake, b)[1] == ida, "an edit to docs/ leaves the id")
-        with open(os.path.join(b, "std", "VERSION"), "a") as f:
+        with open(os.path.join(b, "std", "VERSION"), "a", newline="\n") as f:
             f.write("\n")
         idc = build_id(cmake, b)[1]
         check(idc not in (None, ida), "an edit to std/ changes the id (%s)" % idc)

@@ -12,6 +12,7 @@
 #   slots 20-21 grid.xcd_remap is a permutation; grid.grouped tile ids are a permutation
 #   slots 22-25 lds.read_shifted: a 16-bit window at an odd element (shift 2, both dwords), at an even one
 #               (shift 0), and with a per-lane device shift
+#   slots 26-27 view:window: a load through the window (i32 offsets), valid() against the parent's bounds
 kernel: std_test_layout
 language: jkl
 code:
@@ -61,6 +62,9 @@ code:
   local S = V:slice({1, 2, nil})                 -- 16 elements at 1*128 + 2*16
   local r = S:resource()
   U:put(15, r:load(tid * 4, "i32"), jitkc.select(tid:lt(16), x[160 + jitkc.select(tid:lt(16), tid, 0)], 0))
+  local Wv = V:window({1, 2, 0}, {1, 4, 16})       -- 4 rows of 16 at 1*128 + 2*16
+  U:put(26, Wv:load({0, tid % 4, tid % 16}, "i32"), x[160 + (tid % 4) * 16 + tid % 16])
+  U:put(27, Wv:valid({0, tid % 8, 0}), (tid % 8):lt(6))
 
   -- arena: phase "one" writes f32, phase "two" reuses the bytes as i32
   ra.ptr[tid] = tid:cast("f32") * 0.5

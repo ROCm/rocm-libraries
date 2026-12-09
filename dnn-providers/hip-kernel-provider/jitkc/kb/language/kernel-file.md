@@ -22,6 +22,7 @@ code:
 - `code:` must be alone on its line (`code: |` is accepted). Everything after it is code; the common
   indentation is removed, so indent the block under `code:`.
 - Diagnostics use the file's real line numbers (`vector_add.jitkc:6: ...`).
+- CRLF line endings read as LF (`src/core/line_endings.h`): a CRLF copy has the same key and code object.
 - The file never declares params, knobs, types of params or launch geometry. They come from the descriptor.
 
 ## Layout of a good kernel file

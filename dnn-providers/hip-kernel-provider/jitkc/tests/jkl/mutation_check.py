@@ -220,7 +220,7 @@ def main():
             )
             missed.append(name)
             continue
-        open(p, "w").write(text.replace(old, new))
+        open(p, "w", newline="\n").write(text.replace(old, new))
         mock, unit = build(src, tmp, a.cxx)
         sem = subprocess.run(
             [

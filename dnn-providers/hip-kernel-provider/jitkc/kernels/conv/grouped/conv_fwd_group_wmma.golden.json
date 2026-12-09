@@ -8,9 +8,9 @@
     {
      "branch": 1,
      "buffer.load.b128": 24,
-     "instructions": 193,
+     "instructions": 192,
      "matrix": 8,
-     "s_waitcnt": 5,
+     "s_waitcnt": 4,
      "salu": 85,
      "valu": 68
     }
@@ -31,14 +31,14 @@
     "branch": 5,
     "buffer.load.b128": 36,
     "buffer.store.b128": 4,
-    "instructions": 682,
+    "instructions": 676,
     "lds.load.b128": 4,
     "lds.store.b16": 16,
     "lds.store.b16_d16_hi": 16,
     "matrix": 12,
     "s_waitcnt": 15,
-    "salu": 161,
-    "scalar_load": 8,
+    "salu": 160,
+    "scalar_load": 5,
     "valu": 394,
     "vopd_pairs": 32
    }
@@ -48,9 +48,9 @@
     {
      "branch": 1,
      "buffer.load.b128": 24,
-     "instructions": 193,
+     "instructions": 192,
      "matrix": 8,
-     "s_waitcnt": 5,
+     "s_waitcnt": 4,
      "salu": 85,
      "valu": 68
     }
@@ -71,14 +71,14 @@
     "branch": 5,
     "buffer.load.b128": 36,
     "buffer.store.b128": 4,
-    "instructions": 683,
+    "instructions": 675,
     "lds.load.b128": 4,
     "lds.store.b16": 16,
     "lds.store.b16_d16_hi": 16,
     "matrix": 12,
     "s_waitcnt": 13,
     "salu": 178,
-    "scalar_load": 8,
+    "scalar_load": 5,
     "valu": 379,
     "vopd_pairs": 33
    }

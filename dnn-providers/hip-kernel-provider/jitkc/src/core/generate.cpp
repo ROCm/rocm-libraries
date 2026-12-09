@@ -450,8 +450,10 @@ Stage compilePrepared(const CompileRequest& req,
         }
     }
 
-    const codegen::Options co{
-        .target = req.target, .keepLlvmText = req.emitLlvm, .keepIsa = req.emitIsa};
+    const codegen::Options co{.target = req.target,
+                              .keepLlvmText = req.emitLlvm,
+                              .keepIsa = req.emitIsa,
+                              .kernargPreload = kernargPreloadFor(req.target)};
     codegen::Output cg;
     const std::string cgErr = codegen::compile(k, co, cg);
     // Measurement aid (JITKC_PHASE_TIMES=1): one stderr line per compile with the BIR op count and the
@@ -460,7 +462,7 @@ Stage compilePrepared(const CompileRequest& req,
     {
         std::fprintf(stderr,
                      "jitkc-phase-times kernel=%s target=%s ops=%zu gen_ms=%.1f emit_ms=%.1f "
-                     "front_o3_ms=%.1f back_ms=%.1f link_ms=%.1f\n",
+                     "front_o3_ms=%.1f back_ms=%.1f link_ms=%.1f back_o3_ms=%.1f codegen_ms=%.1f\n",
                      d.name.c_str(),
                      req.target.c_str(),
                      k.ops.size(),
@@ -468,7 +470,9 @@ Stage compilePrepared(const CompileRequest& req,
                      cg.emitMs,
                      cg.frontO3Ms,
                      cg.backMs,
-                     cg.linkMs);
+                     cg.linkMs,
+                     cg.backO3Ms,
+                     cg.codegenMs);
     }
     if(const auto& e = cgErr; !e.empty())
     {

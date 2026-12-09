@@ -178,6 +178,10 @@ std::string contentKey(const std::vector<std::string>& fields);
 
 const char* buildId();
 
+// Kernarg preloading into SGPRs (JITKC_KERNARG_PRELOAD=1, gfx942 and gfx950 only; off by default).
+// It changes the code object, so the content key carries it.
+bool kernargPreloadFor(const std::string& target);
+
 // jkl front end (front/jkl_front.cpp). Returns a generator that runs the kernel file's code.
 // Modules come from GenContext::modules.
 Generator jklGenerator(const desc::KernelFile& kf, const std::string& chunkName);

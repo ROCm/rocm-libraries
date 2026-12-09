@@ -106,7 +106,9 @@ def unit():
         desc, plain = os.path.join(td, "k.jitkcd.json"), os.path.join(
             td, "plain.jitkcd.json"
         )
-        open(desc, "w").write("{}")  # the test file must sit beside a descriptor
+        open(desc, "w", newline="\n").write(
+            "{}"
+        )  # the test file must sit beside a descriptor
         json.dump(
             {
                 "schema": "jitkc.kernel-test/v0",
@@ -128,7 +130,7 @@ def unit():
                     }
                 ],
             },
-            open(os.path.join(td, "k.test.json"), "w"),
+            open(os.path.join(td, "k.test.json"), "w", newline="\n"),
         )
         t, row = oracle.tolerance("dot", "f16", descriptor=desc)
         check(
@@ -165,7 +167,7 @@ def unit():
                     "schema": "jitkc.kernel-test/v0",
                     "budgets": [{"target": "*", "limits": limits, "why": "test"}],
                 },
-                open(os.path.join(td, "k.test.json"), "w"),
+                open(os.path.join(td, "k.test.json"), "w", newline="\n"),
             )
             oracle.kernel_policy._cache.clear()
             b = oracle.kernel_policy.budget_for(desc, "gfx942")
@@ -184,7 +186,7 @@ def unit():
                 "schema": "jitkc.kernel-test/v0",
                 "budgets": [{"target": "*", "limits": {"vgprs": {"max": 1}}}],
             },
-            open(os.path.join(td, "k.test.json"), "w"),
+            open(os.path.join(td, "k.test.json"), "w", newline="\n"),
         )
         errs = oracle.kernel_policy.check_test_file(os.path.join(td, "k.test.json"))
         check(
@@ -483,10 +485,14 @@ def unit():
         with tempfile.TemporaryDirectory(prefix="jitkc-tree-") as td:
             d = json.loads(json.dumps(base))
             mut(d)
-            json.dump(d, open(os.path.join(td, "rownorm.jitkcd.json"), "w"))
+            json.dump(
+                d, open(os.path.join(td, "rownorm.jitkcd.json"), "w", newline="\n")
+            )
             shutil.copy(os.path.join(rms, d["kernel"]), td)
             if run_file:
-                open(os.path.join(td, "rownorm.run.py"), "w").write("OP = 'norm'\n")
+                open(os.path.join(td, "rownorm.run.py"), "w", newline="\n").write(
+                    "OP = 'norm'\n"
+                )
             r = subprocess.run(
                 [sys.executable, os.path.join(B, "tools", "check_kernel_tree.py"), td],
                 capture_output=True,
@@ -504,7 +510,7 @@ def unit():
     )
     with tempfile.TemporaryDirectory(prefix="jitkc-lock-test-") as td:
         lk = os.path.join(td, "gpu.lock")
-        open(lk, "w").close()
+        open(lk, "w", newline="\n").close()
         if os.name != "nt":  # through /proc/locks: Linux only
             with lock.GpuLock(lk, verbose=False):
                 r = subprocess.run(
@@ -677,7 +683,7 @@ def cli(build):
     golden_failures(build)
     kernel_lets(build)
     lk = tempfile.mktemp(prefix="jitkc-lock-cli-")
-    open(lk, "w").close()
+    open(lk, "w", newline="\n").close()
     # flock (Windows: gpu_lock.py, the same lock jitkc-tools run takes there) holds the lock for its child; own process
     # group + no inherited pipes, so killing the group leaves nothing behind that keeps ctest's output pipe open
     if os.name == "nt":
@@ -713,8 +719,8 @@ def cli(build):
         p.pop("tensor", None)
     shutil.copy(os.path.join(KERNELS, "vadd", "vadd.jitkc"), specdir)
     d["kernel"] = "vadd.jitkc"
-    json.dump(d, open(os.path.join(specdir, "vadd.jitkcd.json"), "w"))
-    open(os.path.join(specdir, "vadd.run.py"), "w").write(
+    json.dump(d, open(os.path.join(specdir, "vadd.jitkcd.json"), "w", newline="\n"))
+    open(os.path.join(specdir, "vadd.run.py"), "w", newline="\n").write(
         'OP = "elementwise"\nPROBLEM = {"n": 64}\nTENSORS = {"a": "n", "b": "n"}\n'
         'def reference(t, p, k):\n    return {"c": t["a"] + t["b"]}\n'
     )
@@ -732,7 +738,7 @@ def cli(build):
     # Kernel files are LF (part of the content key); text mode would write CRLF on Windows.
     open(os.path.join(specdir, "nosuch.jitkc"), "w", newline="\n").write(src)
     d["kernel"] = "nosuch.jitkc"
-    json.dump(d, open(os.path.join(specdir, "nosuch.jitkcd.json"), "w"))
+    json.dump(d, open(os.path.join(specdir, "nosuch.jitkcd.json"), "w", newline="\n"))
     try:
         cases = [
             (

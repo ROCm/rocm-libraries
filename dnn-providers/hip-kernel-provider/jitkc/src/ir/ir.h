@@ -384,14 +384,24 @@ struct Op
     // Integer DIV/REM/SHR/CMP: unsigned semantics (udiv/urem/lshr/icmp u*). Default is signed.
     bool isUnsigned = false;
     // LLVM fast-math flags (LLVMFastMathFlags bits: 1 reassoc, 2 nnan, 4 ninf, 8 nsz, 16 arcp,
-    // 32 contract, 64 afn) on the float instruction this op emits; set by jitkc.fast_math.
+    // 32 contract, 64 afn) on the float instruction this op emits: the builder's (DEFAULT_FMF unless
+    // jitkc.fast_math sets them).
     uint8_t fmf = 0;
     // LLVM instruction flags, set by jitkc.ir_flags: 1 nsw, 2 nuw (integer add/sub/mul/shl), 4 inbounds
     // (the GEP of p:at / p[i] / loads and stores through it): optimizer facts, poison when violated;
-    // 8 volatile, 16 !nontemporal (loads and stores).
+    // 8 volatile, 16 !nontemporal (loads and stores); 32 the default nsw (IRF_NSW_DEFAULT: C's signed int
+    // semantics on i32 / i64 add, sub, mul, neg and a jitkc.for_ step; jitkc.ir_flags("wrap") clears it).
     uint8_t irFlags = 0;
+    // FOR: the loop's unroll request (jitkc.for_'s {unroll = ...}), lowered to llvm.loop metadata on the
+    // back edge: UNROLL_DEFAULT (LLVM decides), 1 llvm.loop.unroll.disable, n >= 2 llvm.loop.unroll.count n,
+    // UNROLL_FULL llvm.loop.unroll.full.
+    int32_t unroll = 0;
     std::string loc; // source location that built it ("kernel.jitkc:42"); empty if unknown
 };
+inline constexpr int32_t UNROLL_DEFAULT = 0;
+inline constexpr int32_t UNROLL_FULL = -1;
+// The largest count jitkc.for_'s unroll option takes (a larger factor is a jkl loop's job).
+inline constexpr int32_t UNROLL_MAX_COUNT = 1024;
 
 struct ParamAttrs
 {
@@ -496,6 +506,24 @@ struct Kernel
     std::vector<std::unique_ptr<Value>> values;
     std::vector<std::unique_ptr<Op>> ops;
 };
+
+// LLVMFastMathFlags' contract bit.
+inline constexpr uint8_t FMF_CONTRACT = 32;
+// The fast-math flags every float op gets unless a jitkc.fast_math scope says otherwise: contract, as
+// clang's HIP default (-ffp-contract=fast-honor-pragmas), so a multiply feeding an add may become one
+// fused multiply-add. jitkc.fast_math("nocontract", fn) keeps every rounding separate.
+inline constexpr uint8_t DEFAULT_FMF = FMF_CONTRACT;
+
+// Op::irFlags bit for the default no-signed-wrap promise. i32 and i64 (scalar or vector) add, sub, mul and
+// neg, and a jitkc.for_ induction step, get LLVM nsw, as clang gives C's signed int and long: an overflow is
+// poison, and LLVM may move constants and uniform terms out of a sign-extended index (immediate offsets,
+// ds_read2 / ds_write2 pairing). Not on shl (clang never puts nsw there: 1 << 31 is a mask) and not on i8 / i16
+// (C computes those in int and truncates, which wraps). jitkc.ir_flags("wrap", fn) clears it for fn's ops
+// (hashes, RNG, bit patterns of floats, magic-number division, biased constants); jitkc.ir_flags("nuw", fn)
+// also clears it (unsigned arithmetic: the sum may pass the signed maximum, never the unsigned one).
+inline constexpr uint8_t IRF_NSW_DEFAULT = 32;
+// The flags every op gets unless a jitkc.ir_flags scope says otherwise.
+inline constexpr uint8_t DEFAULT_IR_FLAGS = IRF_NSW_DEFAULT;
 
 // Records the first error and turns every later call into a no-op returning a poison value,
 // so a front end can check status once at the end.
@@ -609,12 +637,14 @@ public:
     // With inits (iter_args), *carried receives the body's block arguments (one per init, same
     // types), and endFor(yields) closes the body with the next iteration's values and returns the
     // loop's results (no values when the body ends in a break or continue). Arity and type mismatches are
-    // diagnostics naming the loop's source line.
+    // diagnostics naming the loop's source line. unroll: Op::unroll (UNROLL_DEFAULT, UNROLL_FULL, or a count
+    // 1..UNROLL_MAX_COUNT, 1 = never unroll).
     Value* beginFor(Value* lo,
                     Value* hi,
                     Value* step,
                     const std::vector<Value*>& inits = {},
-                    std::vector<Value*>* carried = nullptr);
+                    std::vector<Value*>* carried = nullptr,
+                    int32_t unroll = UNROLL_DEFAULT);
     void endFor();
     std::vector<Value*> endFor(const std::vector<Value*>& yields);
     // Device functions. beginFunc opens the body and returns its parameters; endFunc(results) closes it
@@ -684,7 +714,7 @@ public:
     {
         return _fmf;
     }
-    // jitkc.ir_flags: flags given to every op built from now on (0 = none).
+    // jitkc.ir_flags: flags given to every op built from now on (DEFAULT_IR_FLAGS outside any scope).
     void setIrFlags(uint8_t f)
     {
         _irFlags = f;
@@ -705,8 +735,8 @@ private:
     // Interned constants by (type, value bits): jitkc.const(T, v) twice gives one value.
     Value* internConst(OpKind k, Type t, int64_t bits, double fv);
     std::unordered_map<std::string, Value*> _consts;
-    uint8_t _fmf = 0;
-    uint8_t _irFlags = 0;
+    uint8_t _fmf = DEFAULT_FMF;
+    uint8_t _irFlags = DEFAULT_IR_FLAGS;
     std::vector<uint32_t> _aliasScopes, _noalias;
     bool check(Value* v, const char* what);
     bool alignOk(uint32_t align, const char* what);

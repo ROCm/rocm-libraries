@@ -22,8 +22,8 @@ checked against it, or its disassembly when they differ; the first line says whi
 
 1. **Resources** (stdout JSON or `.json`): `vgpr`, `sgpr`, `vgpr_spill`, `sgpr_spill`, `scratch_bytes` (any
    non-zero spill or scratch is the first problem), `lds_bytes`, `wavefront_size`. Then `; Occupancy:` in the
-   `.s` (waves per SIMD; the gfx1151 table is in `kb/gpu/gfx1151.md`). A disassembled `.s` has no occupancy
-   line: derive it from the register counts and the target's register-file facts (`target.vgpr_file`, ...).
+   `.s` (waves per SIMD; the gfx1151 table is in `kb/gpu/gfx1151.md`). A disassembled `.s` computes the same line
+   from the code object's register counts, LDS and workgroup size and the target's register-file facts.
 2. **Instruction summary**: `python3 B/kb/tools/isa_stats.py /tmp/jitkc-<you>-<k>.s --text`. Per inner loop:
    - matrix ops vs everything else (VALU per WMMA matters on gfx11: they share the SIMD);
    - global loads/stores by width (b128 for streamed operands; b16/b32 stores mean scattered epilogues);

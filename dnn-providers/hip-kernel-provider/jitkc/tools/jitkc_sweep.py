@@ -126,7 +126,7 @@ def main():
         os.path.dirname(os.path.abspath(a.out if a.out != "-" else a.spec)),
         "base_objects",
     )
-    out = sys.stdout if a.out == "-" else open(a.out, "a")
+    out = sys.stdout if a.out == "-" else open(a.out, "a", newline="\n")
     for sh in spec["shapes"]:
         if only and sh["name"] not in only:
             continue

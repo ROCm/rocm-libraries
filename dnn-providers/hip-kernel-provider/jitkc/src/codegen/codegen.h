@@ -18,6 +18,10 @@ struct Options
     std::string target; // "gfx1151", "gfx950", "gfx11-generic", ...
     bool keepLlvmText = false; // keep optimized .ll text for inspection
     bool keepIsa = false; // keep disassembly
+    // Preload the leading kernel arguments into SGPRs (gfx942 / gfx950 kernarg preloading): they are in
+    // registers at wave start instead of loaded from the kernarg segment. Off by default
+    // (JITKC_KERNARG_PRELOAD=1 turns it on for those targets; it is part of the content key).
+    bool kernargPreload = false;
 };
 
 struct Output
@@ -32,6 +36,8 @@ struct Output
     // AutoUpgrade round trip; front_o3; back: second O3 + object (+ ISA); link: comgr link + metadata).
     // Reported on stderr with JITKC_PHASE_TIMES=1 (core/compiler.cpp); never in the metadata.
     double emitMs = 0, frontO3Ms = 0, backMs = 0, linkMs = 0;
+    // The parts of backMs: the second O3 and code generation of the shipped object.
+    double backO3Ms = 0, codegenMs = 0;
 };
 
 // Version of the LLVM codegen links: {major, minor, patch}.

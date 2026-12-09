@@ -2088,12 +2088,67 @@ int bIf(jkl_State* l)
     return static_cast<int>(results.size());
 }
 
-// jitkc.for_(lo, hi, step, function(i) ... end): device loop, i from lo while i < hi.
-// jitkc.for_(lo, hi, step, {init1, init2, ...}, function(i, c1, c2, ...) ... return n1, n2, ... end)
+// The options table of jitkc.for_ at idx (absent or nil: none): {unroll = n | false | "full"}. Returns the
+// loop's Op::unroll: a count n (1..UNROLL_MAX_COUNT; 1 = never unroll, as false), UNROLL_FULL for "full", or
+// UNROLL_DEFAULT (LLVM decides) when absent.
+int32_t forOptions(jkl_State* l, int idx)
+{
+    if(jkl_isnoneornil(l, idx))
+    {
+        return UNROLL_DEFAULT;
+    }
+    if(!jkl_istable(l, idx))
+    {
+        jklL_error(l,
+                   "jitkc.for_: argument %d after the body must be an options table ({unroll = "
+                   "...}), got %s",
+                   idx,
+                   jklL_typename(l, idx));
+        return UNROLL_DEFAULT;
+    }
+    int32_t unroll = UNROLL_DEFAULT;
+    jkl_pushnil(l);
+    while(jkl_next(l, idx) != 0)
+    {
+        if(jkl_type(l, -2) != JKL_TSTRING || std::strcmp(jkl_tostring(l, -2), "unroll") != 0)
+        {
+            jklL_error(l, "jitkc.for_: unknown option (the only option is unroll)");
+            return UNROLL_DEFAULT;
+        }
+        if(jkl_isboolean(l, -1) && jkl_toboolean(l, -1) == 0)
+        {
+            unroll = 1;
+        }
+        else if(jkl_type(l, -1) == JKL_TSTRING && std::strcmp(jkl_tostring(l, -1), "full") == 0)
+        {
+            unroll = UNROLL_FULL;
+        }
+        else if(jkl_isinteger(l, -1) != 0 && jkl_tointeger(l, -1) >= 1
+                && jkl_tointeger(l, -1) <= UNROLL_MAX_COUNT)
+        {
+            unroll = static_cast<int32_t>(jkl_tointeger(l, -1));
+        }
+        else
+        {
+            jklL_error(
+                l,
+                "jitkc.for_: unroll must be a count 1..%d (1: never unroll), false (never) or "
+                "\"full\"",
+                static_cast<int>(UNROLL_MAX_COUNT));
+            return UNROLL_DEFAULT;
+        }
+        jkl_pop(l, 1);
+    }
+    return unroll;
+}
+
+// jitkc.for_(lo, hi, step, function(i) ... end [, opts]): device loop, i from lo while i < hi.
+// jitkc.for_(lo, hi, step, {init1, init2, ...}, function(i, c1, c2, ...) ... return n1, n2, ... end [, opts])
 //   -> f1, f2, ...: explicit loop-carried values (iter_args, as MLIR's scf.for). The body gets the
 //   current values and returns the next ones; the call returns the values after the last iteration
 //   (the inits when the loop runs zero times). Each carried value is one header phi, created in the
 //   order of the init table, right after the induction variable's.
+// opts: {unroll = n | false | "full"}, clang's #pragma unroll n / nounroll / unroll for this loop (forOptions).
 int bFor(jkl_State* l)
 {
     Value* lo = toValueOrNull(l, 1);
@@ -2105,7 +2160,8 @@ int bFor(jkl_State* l)
     if(!jkl_istable(l, 4))
     {
         jklL_checktype(l, 4, JKL_TFUNCTION);
-        Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst);
+        const int32_t unroll = forOptions(l, 5);
+        Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst, {}, nullptr, unroll);
         checkBuilder(l);
         jkl_pushvalue(l, 4);
         pushValue(l, iv);
@@ -2145,8 +2201,9 @@ int bFor(jkl_State* l)
         jkl_pop(l, 1);
         inits.push_back(x);
     }
+    const int32_t unroll = forOptions(l, 6);
     std::vector<Value*> carried;
-    Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst, inits, &carried);
+    Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst, inits, &carried, unroll);
     checkBuilder(l);
     const int top = jkl_gettop(l);
     jklL_checkstack(l, static_cast<int>(carried.size()) + 2, "jitkc.for_: too many carried values");
@@ -2683,14 +2740,18 @@ int bFnAttr(jkl_State* l)
 }
 
 // jitkc.fast_math(flags, fn): runs fn with LLVM fast-math flags on every float op it builds.
-// flags: "fast" (all), or a comma list of reassoc, nnan, ninf, nsz, arcp, contract, afn.
+// flags: "fast" (all), or a comma list of reassoc, nnan, ninf, nsz, arcp, contract, afn, nocontract.
+// contract is on by default (DEFAULT_FMF) and in every scope; "nocontract" removes it, so the
+// scope's multiplies and adds each round separately (error-free transforms, compensated sums).
 // For ports whose original sets them (FlyDSL's fastmath=fast reductions): the backend then
 // reassociates exactly as it does for the original.
 int bFastMath(jkl_State* l)
 {
     const std::string spec = jklL_checkstring(l, 1);
     jklL_checktype(l, 2, JKL_TFUNCTION);
-    uint8_t f = 0;
+    uint8_t f = DEFAULT_FMF;
+    bool fast = false;
+    bool noContract = false;
     size_t pos = 0;
     while(pos <= spec.size())
     {
@@ -2700,6 +2761,7 @@ int bFastMath(jkl_State* l)
         if(t == "fast")
         {
             f |= 127;
+            fast = true;
         }
         else if(t == "reassoc")
         {
@@ -2729,6 +2791,10 @@ int bFastMath(jkl_State* l)
         {
             f |= 64;
         }
+        else if(t == "nocontract")
+        {
+            noContract = true;
+        }
         else if(!t.empty())
         {
             return jklL_error(l, "fast_math: unknown flag '%s'", t.c_str());
@@ -2738,6 +2804,14 @@ int bFastMath(jkl_State* l)
             break;
         }
         pos = c + 1;
+    }
+    if(noContract)
+    {
+        if(fast)
+        {
+            return jklL_error(l, "fast_math: 'fast' and 'nocontract' contradict");
+        }
+        f = static_cast<uint8_t>(f & ~FMF_CONTRACT);
     }
     const uint8_t saved = currentBuilder(l).fastMath();
     currentBuilder(l).setFastMath(f);
@@ -2749,14 +2823,19 @@ int bFastMath(jkl_State* l)
 
 // jitkc.ir_flags(flags, fn): runs fn with LLVM poison-generating flags on the ops it builds, like
 // jitkc.fast_math for floats. flags: a comma list of nsw, nuw (integer add/sub/mul/shl) and inbounds
-// (address arithmetic of p:at / p[i] / p:load / p:store), or "" for none. Use them where the index
-// arithmetic cannot wrap and the addresses stay in bounds: wrap flags let LLVM widen and
-// strength-reduce loop indices, so they reach the ISA. Returns fn's results.
+// (address arithmetic of p:at / p[i] / p:load / p:store), volatile, nontemporal, wrap, or "" for the
+// default. Use them where the index arithmetic cannot wrap and the addresses stay in bounds: wrap flags
+// let LLVM widen and strength-reduce loop indices, so they reach the ISA. Returns fn's results.
+// The default nsw (DEFAULT_IR_FLAGS: i32 / i64 add, sub, mul, neg and a jitkc.for_ step, C's signed int) is
+// on outside any scope and inside every one, as contract is for jitkc.fast_math. "wrap" removes it, so
+// the scope's integer arithmetic wraps modulo 2^N (hashes, RNG, float bit patterns, magic-number division,
+// biased constants); "nuw" without "nsw" removes it too (unsigned arithmetic).
 int bIrFlags(jkl_State* l)
 {
     const std::string spec = jklL_checkstring(l, 1);
     jklL_checktype(l, 2, JKL_TFUNCTION);
-    uint8_t f = 0;
+    uint8_t f = DEFAULT_IR_FLAGS;
+    bool wrap = false;
     size_t pos = 0;
     while(pos <= spec.size())
     {
@@ -2783,11 +2862,15 @@ int bIrFlags(jkl_State* l)
         {
             f |= 16;
         }
+        else if(t == "wrap")
+        {
+            wrap = true;
+        }
         else if(!t.empty())
         {
             return jklL_error(
                 l,
-                "ir_flags: unknown flag '%s' (nsw, nuw, inbounds, volatile, nontemporal)",
+                "ir_flags: unknown flag '%s' (nsw, nuw, inbounds, volatile, nontemporal, wrap)",
                 t.c_str());
         }
         if(c == std::string::npos)
@@ -2795,6 +2878,14 @@ int bIrFlags(jkl_State* l)
             break;
         }
         pos = c + 1;
+    }
+    if(wrap && (f & 3) != 0)
+    {
+        return jklL_error(l, "ir_flags: 'wrap' and '%s' contradict", (f & 1) != 0 ? "nsw" : "nuw");
+    }
+    if(wrap || (f & 3) == 2)
+    {
+        f = static_cast<uint8_t>(f & ~IRF_NSW_DEFAULT);
     }
     const uint8_t saved = currentBuilder(l).irFlags();
     currentBuilder(l).setIrFlags(f);

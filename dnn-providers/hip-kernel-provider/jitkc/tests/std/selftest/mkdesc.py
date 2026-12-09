@@ -33,5 +33,5 @@ for spec in sys.argv[1:]:
         "constraints": cons,
         "launch": {"workgroup": [wg], "grid": ["1"]},
     }
-    json.dump(d, open(name + ".jitkcd.json", "w"), indent=1)
-    open(name + ".jitkcd.json", "a").write("\n")
+    json.dump(d, open(name + ".jitkcd.json", "w", newline="\n"), indent=1)
+    open(name + ".jitkcd.json", "a", newline="\n").write("\n")

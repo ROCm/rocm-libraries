@@ -189,10 +189,10 @@ def main():
             },
         }
         kernel = open(os.path.join(HERE, "knob_walk", "kw_big.jitkc")).read()
-        with open(os.path.join(huge, "kw_huge.jitkc"), "w") as f:
+        with open(os.path.join(huge, "kw_huge.jitkc"), "w", newline="\n") as f:
             f.write(kernel.replace("kernel: kw_big", "kernel: kw_huge"))
         hd = os.path.join(huge, "kw_huge.jitkcd.json")
-        with open(hd, "w") as f:
+        with open(hd, "w", newline="\n") as f:
             json.dump(desc, f)
         out = os.path.join(huge, "out")
         t0 = time.time()
@@ -225,7 +225,7 @@ def main():
             (rc, j, err),
         )
         del desc["hipdnn"]["catalog"]
-        with open(hd, "w") as f:
+        with open(hd, "w", newline="\n") as f:
             json.dump(desc, f)
         rc, j, err = run("hipdnn", hd, "-o", out, "--arch", "gfx942")
         check(

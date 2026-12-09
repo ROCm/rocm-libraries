@@ -53,6 +53,7 @@
 #include "api_internal.h"
 #include "core/env.h"
 #include "core/input_limits.h"
+#include "core/line_endings.h"
 #include "core/local_compiler.h"
 #include "core/modules.h"
 #include "core/phase.h"
@@ -212,6 +213,14 @@ std::string readText(const std::string& path)
 {
     std::ifstream f(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+// A text input `jitkc hipdnn` ships (descriptor, kernel file, module) with LF line endings, the form the
+// compiler reads it in (core/line_endings.h): the shipped copy has the source's content key and the bundled
+// modules the digests recorded for them, on every OS and checkout.
+std::string readTextLf(const std::string& path)
+{
+    return jitkc::withLfLineEndings(readText(path));
 }
 
 int report(bool ok, json j)
@@ -2130,7 +2139,7 @@ int runHipdnn(const Args& a,
             }
             else
             {
-                text = readText(mpath);
+                text = readTextLf(mpath);
             }
             writeIfChanged(dst, text);
             keep.insert(fs::path(dst).lexically_normal().string());
@@ -2192,8 +2201,8 @@ int runHipdnn(const Args& a,
             const fs::path kernelPath = aux.descriptor.parent_path() / aux.kernelFile;
             inputs.push_back(fs::absolute(aux.descriptor).string());
             inputs.push_back(fs::absolute(kernelPath).string());
-            putAux(dir / aux.descriptor.filename(), readText(aux.descriptor.string()));
-            putAux(dir / aux.kernelFile, readText(kernelPath.string()));
+            putAux(dir / aux.descriptor.filename(), readTextLf(aux.descriptor.string()));
+            putAux(dir / aux.kernelFile, readTextLf(kernelPath.string()));
             jitkcKernel_t* auxKernel = nullptr;
             jitkcDiag_t* d = nullptr;
             if(const jitkcStatus_t st
@@ -2236,7 +2245,7 @@ int runHipdnn(const Args& a,
                 else
                 {
                     inputs.push_back(fs::absolute(mpath).string());
-                    text = readText(mpath);
+                    text = readTextLf(mpath);
                 }
                 putAux(dir / "jitkc_modules" / bp, text);
                 digests[m["name"].get<std::string>()] = m["digest"];
@@ -2279,7 +2288,8 @@ int runHipdnn(const Args& a,
             }
         }
     }
-    // The descriptor and kernel file, byte-identical copies (same content key as the source).
+    // The descriptor and kernel file, copies with LF line endings (readTextLf: the same content key as the
+    // source).
     for(const std::string& f : {descFile, kfile})
     {
         const fs::path from = fs::path(a.desc).parent_path() / f;
@@ -2291,7 +2301,7 @@ int runHipdnn(const Args& a,
         }
         if(shipBundle)
         {
-            writeIfChanged(to, readText(from.string()));
+            writeIfChanged(to, readTextLf(from.string()));
             written.push_back(f);
         }
         else

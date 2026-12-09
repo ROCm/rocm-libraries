@@ -309,6 +309,15 @@ def barrier_waits(s_text):
     return out
 
 
+FMF = re.compile(r"\b(fcmp)((?: (?:fast|reassoc|nnan|ninf|nsz|arcp|contract|afn))+) ")
+
+
+def strip_fmf(ll):
+    """The IR with fast-math flags dropped from fcmp ("fcmp contract one" reads "fcmp one"): every float op
+    carries contract by default, and the cases check predicates, not flags."""
+    return FMF.sub(r"\1 ", ll)
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__)
@@ -339,7 +348,7 @@ def main():
             env=env,
         )
         j = json.loads(p.stdout)
-        ll = open(out + ".ll").read() if j.get("ok") else ""
+        ll = strip_fmf(open(out + ".ll").read()) if j.get("ok") else ""
         s = open(out + ".s").read() if j.get("ok") else ""
         s += (
             open(out + ".bir").read() if j.get("ok") else ""

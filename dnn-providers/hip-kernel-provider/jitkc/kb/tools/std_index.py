@@ -180,7 +180,7 @@ def main():
     _, post = rest.split(END, 1)
     new = pre + table + post
     if "--write" in sys.argv:
-        open(MD, "w").write(new)
+        open(MD, "w", newline="\n").write(new)
         print("modules.md: std index regenerated")
     elif new != md:
         print(

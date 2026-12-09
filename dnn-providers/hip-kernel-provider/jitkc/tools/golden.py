@@ -308,11 +308,11 @@ def cmd_update(a, tc):
                 "toolchain": tc,
                 "targets": targets,
             },
-            open(gp, "w"),
+            open(gp, "w", newline="\n"),
             indent=1,
             sort_keys=True,
         )
-        open(gp, "a").write("\n")
+        open(gp, "a", newline="\n").write("\n")
     print(
         "golden: wrote %d kernels x %s [toolchain %s]"
         % (len(data), ",".join(a.targets), toolchain_str(tc))

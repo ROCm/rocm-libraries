@@ -61,8 +61,9 @@ jitkcContextCreate(&opts, &ctx);
 - If no worker can be started, compiles fail with `JITKC_STATUS_WORKER_ERROR` and failure class `JITKC_FAILURE_SPAWN`, and the
   diagnostic begins `JIT unavailable`. There is no fallback to compiling inside your process. Checks that need
   no code generation, such as knob validation, still work.
-- `jitkcContextWorkerStatsJson(ctx)` returns counters for the pool: workers started, requests, failures,
-  cache hits, and round-trip times.
+- `jitkcContextWorkerStatsJson(ctx)` returns the pool's size (`pool_size`, after `JITKC_WORKER_POOL`) and its
+  counters: workers started, requests, failures, cache hits, and round-trip times. A host that compiles from
+  several threads at once can run up to `pool_size` compiles in parallel.
 - `jitkcContextJitAvailable(ctx, &workerPath, &diag)` answers "can this context compile?" before any kernel is
   compiled: it starts a worker (or reuses an idle one) and returns `JITKC_STATUS_SUCCESS` with the worker
   executable it ran (`""` for a context that compiles in its own process). Otherwise it returns

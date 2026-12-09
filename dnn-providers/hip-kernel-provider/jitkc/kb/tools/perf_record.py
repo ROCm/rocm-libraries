@@ -119,7 +119,7 @@ def cmd_add(a):
             name, _, t = b.partition("=")
             t = float(t)
             rec["baselines"][name] = {"time_ms": t, "speedup": round(t / a.time_ms, 4)}
-    with open(a.file, "a") as f:
+    with open(a.file, "a", newline="\n") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
     print(json.dumps(rec, indent=2, sort_keys=True))
     return 0

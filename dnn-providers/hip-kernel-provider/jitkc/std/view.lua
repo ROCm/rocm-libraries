@@ -12,6 +12,7 @@
 --   local T = Q:tile({0, s0, 0, 0}, {1, BS, 1, D}) -- sub-view: origin moved, extents = sizes (clamped:
 --                                                 -- T.dims are the sizes, T.limit the parent's remainder)
 --   local r = row:resource()                      -- std.buffer resource over the view's extent
+--   local W = Q:window({b, s0, h, 0}, {1, BS, 1, D}) -- a tile with i32 in-window offsets: base formed once
 --
 -- Semantics:
 --   offset(c) = sum c_i * stride_i, in `index` arithmetic: "i64" (default; coordinates and strides are
@@ -21,13 +22,20 @@
 --   out of range); jkl coordinates are checked at compile time when the extent is a jkl number too.
 --   tile(o, sizes): a view at ptr + offset(o) with dims = sizes and `limit` = parent dims - o (device):
 --   valid() on a tile tests the parent's bounds, so tails mask themselves.
+--   window(o, sizes): tile(o, sizes) whose offsets are "i32" built under jitkc.ir_flags("nsw"): the
+--   64-bit base ptr + offset(o) is formed once, and each access adds an i32 offset that LLVM may split
+--   (constant terms go to the instruction's offset field). The caller guarantees that every in-window
+--   offset fits in i32 (a tile, a row of an image); valid() still tests the parent's bounds.
 --   resource(): bytes = (sum (dims_i - 1) stride_i + 1) * element bytes (0 when any dim is 0), as an
 --   i64 device value; out-of-range reads give 0 (std.buffer). The base must be wave-uniform.
 -- Targets: all. Do not use when: strides are negative (offsets assume a non-negative layout), or the
--- tensor is a gather of rows (paged KV / MoE): that needs index tensors (requirement R-GATHER).
+-- tensor is a gather of rows (paged KV / MoE): that needs index tensors (requirement R-GATHER). Inside an
+-- element loop, do not call :load / :store / :offset with i64 index on the whole tensor: each call rebuilds
+-- the 64-bit sum of products (multiplies and 64-bit adds per access). Take a :window once per tile and
+-- index the window.
 
 local M = {}
-M.VERSION = 1
+M.VERSION = 2
 
 local types = jitkc.import("std.types")
 
@@ -53,7 +61,7 @@ local function widen(x, it)
   return x:cast(it)
 end
 
-function View:offset(c)
+local function offset_of(self, c)
   local it = self.index
   local off = nil
   for i = 1, #self.dims do
@@ -71,6 +79,11 @@ function View:offset(c)
   end
   if off == nil then return 0 end
   return off
+end
+
+function View:offset(c)
+  if self.nsw then return jitkc.ir_flags("nsw", function() return offset_of(self, c) end) end
+  return offset_of(self, c)
 end
 
 function View:at(c) return self.ptr:at(self:offset(c)) end
@@ -106,7 +119,7 @@ function View:slice(c)
     end
   end
   return setmetatable({ptr = self:at(c), dims = dims, strides = strides, index = self.index, dtype = self.dtype,
-                       limit = limit}, View)
+                       limit = limit, nsw = self.nsw}, View)
 end
 
 function View:tile(origin, sizes)
@@ -117,7 +130,17 @@ function View:tile(origin, sizes)
     if type(o) == "number" and o == 0 then limit[i] = lim[i] else limit[i] = lim[i] - o end
   end
   return setmetatable({ptr = self:at(origin), dims = sizes, strides = self.strides, index = self.index,
-                       dtype = self.dtype, limit = limit}, View)
+                       dtype = self.dtype, limit = limit, nsw = self.nsw}, View)
+end
+
+-- A tile whose in-window offsets are i32 with no signed wrap: the base pointer is formed once, in the
+-- parent's index arithmetic, and each access adds an i32 offset (constants reach the instruction's offset
+-- field). The caller guarantees every in-window offset fits in i32.
+function View:window(origin, sizes)
+  local w = self:tile(origin, sizes)
+  w.index = "i32"
+  w.nsw = true
+  return w
 end
 
 -- Bytes the view spans (i64 device value).

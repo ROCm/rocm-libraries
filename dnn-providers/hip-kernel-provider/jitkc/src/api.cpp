@@ -6,6 +6,7 @@
 #include "api_internal.h"
 #include "core/compiler.h"
 #include "core/input_limits.h"
+#include "core/line_endings.h"
 #include "core/portable_math.h"
 #include "runtime/hip_runtime.h"
 #include "worker/client.h"
@@ -588,10 +589,12 @@ std::string readFile(const std::string& path, bool& ok, uint64_t limit, uint64_t
 }
 
 jitkcStatus_t loadKernel(const std::string& descJson,
-                         const std::string& kernelText,
+                         const std::string& rawKernelText,
                          jitkcKernel_t** out,
                          jitkcDiag_t** diag)
 {
+    // A CRLF kernel file reads as its LF form (core/line_endings.h): the same parse, key and code.
+    const std::string kernelText = jitkc::withLfLineEndings(rawKernelText);
     auto k = std::make_unique<jitkcKernel_t>();
     if(const auto e = jitkc::desc::parseDescriptor(descJson, k->desc); !e.empty())
     {
@@ -832,6 +835,7 @@ const char* jitkcContextWorkerStatsJson(jitkcContext_t* ctx)
     {
         jitkc::worker::Stats s = ctx->pool->stats();
         const json j = {{"local", ctx->pool->config().local != nullptr},
+                        {"pool_size", ctx->pool->config().poolSize},
                         {"spawns", s.spawns},
                         {"spawn_failures", s.spawnFailures},
                         {"requests", s.requests},

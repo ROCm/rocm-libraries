@@ -87,6 +87,66 @@ code:
     local w = lds.read_shifted(L, idx[tid] & 127, 2, 2, c == "lds_shift8" and 8 or 4)
     out[tid] = w:extract(0):bitcast("f32")
     out[tid + 64] = w:extract(1):bitcast("f32")
+  elseif c == "kernarg_late" then
+    -- n is used first and out / idx only behind a branch: every kernarg load still issues in the entry
+    -- block, ahead of one wait
+    jitkc.if_(tid:lt(n), function() out[idx[tid]] = 1.0 end)
+  elseif c == "nocontract" then
+    -- a * a + 1 inside a nocontract scope rounds twice; a * 3 + 2 outside it may fuse (the default)
+    local a = idx[tid]:cast("f32")
+    local strict = jitkc.fast_math("nocontract", function() return a * a + 1.0 end)
+    out[tid] = strict * (a * 3.0 + 2.0)
+  elseif c == "view_full" or c == "view_window" then
+    -- std.view: a column of 8 elements at a runtime stride, stored through the whole view (i64 offsets per
+    -- element) or through a window (base formed once, i32 nsw offsets)
+    local view = jitkc.import("std.view")
+    local V = view.new{ptr = out, dims = {n, n, n}, strides = {n * n, n, 1}}
+    local a, r, q = idx[0], tid / 8, tid % 8
+    local T = c == "view_window" and V:window({a, r, q}, {8, 1, 1}) or nil
+    for j = 0, 7 do
+      local v = (tid + j):cast("f32")
+      if T then T:store({j, 0, 0}, v) else V:store({a + j, r, q}, v) end
+    end
+  elseif c == "nsw_flags" then
+    -- the default nsw: i32 add / sub / mul / neg and a for_ step carry it; shl does not; a wrap scope removes
+    -- it; a nuw scope gives nuw without nsw
+    local x = idx[tid]
+    local a = x + 7
+    local m = x * 5
+    local g = -x
+    local s = x << 3
+    local w = jitkc.ir_flags("wrap", function() return x * 1103515245 end)
+    local u = jitkc.ir_flags("nuw", function() return x + 9 end)
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end)
+    out[tid] = (a ~ m ~ g ~ s ~ w ~ u):cast("f32")
+  elseif c == "nsw_offset" or c == "nsw_offset_wrap" then
+    -- p[base + lane + const] with a runtime i32 base: under the default nsw the constant reaches the store's
+    -- immediate offset (one address, four stores); in a wrap scope every store sign-extends its own i32 sum
+    local body = function()
+      local b = idx[0]
+      for j = 0, 3 do out[b + tid + j * 64] = 1.0 end
+    end
+    if c == "nsw_offset_wrap" then jitkc.ir_flags("wrap", body) else body() end
+  elseif c == "wrap_nsw" then
+    jitkc.ir_flags("wrap,nsw", function() out[tid] = 0.0 end)
+  elseif c == "unroll_default" or c == "unroll_never" or c == "unroll_4" or c == "unroll_full" then
+    -- jitkc.for_'s unroll option on a 16-trip store loop (one store an iteration; the opaque value keeps the
+    -- loop vectorizer out, so the ISA shows the unroll alone), and on a 96-trip one LLVM unrolls only in part
+    local opts = ({unroll_never = {unroll = 1}, unroll_4 = {unroll = 4}, unroll_full = {unroll = "full"}})[c]
+    jitkc.for_(0, 16, 1, function(i) out[i * 64 + tid] = jitkc.opaque(i):cast("f32") end, opts)
+    jitkc.for_(0, 96, 1, function(i) out[i * 64 + tid + 1024] = out[i * 64 + tid + 8192] * 3.0 end,
+               c == "unroll_full" and {unroll = "full"} or nil)
+  elseif c == "unroll_carried" then
+    -- the option after an iter_args body, false for "never", and a count on a runtime trip count
+    local s = jitkc.for_(0, 8, 1, {jitkc.const("f32", 0.0)}, function(i, s) return s + out[i * 64 + tid] end,
+                         {unroll = false})
+    jitkc.for_(0, n, 1, function(i) out[i * 64 + tid] = s end, {unroll = 2})
+  elseif c == "unroll_zero" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unroll = 0})
+  elseif c == "unroll_bad_key" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unrol = 2})
+  elseif c == "unroll_bad_value" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unroll = "always"})
   elseif c == "opcap" then
     -- a runaway jkl unroll: 2 ops per step (the constants are interned), 300k ops in all
     local x = tid

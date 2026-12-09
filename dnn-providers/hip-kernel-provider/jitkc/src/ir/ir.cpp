@@ -1914,7 +1914,8 @@ Value* Builder::beginFor(Value* lo,
                          Value* hi,
                          Value* step,
                          const std::vector<Value*>& inits,
-                         std::vector<Value*>* carried)
+                         std::vector<Value*>* carried,
+                         int32_t unroll)
 {
     Type i32 = Type::scalarTy(Scalar::I32);
     const auto poisonCarried = [&] {
@@ -1952,7 +1953,16 @@ Value* Builder::beginFor(Value* lo,
             return poison(i32);
         }
     }
+    if(unroll != UNROLL_DEFAULT && unroll != UNROLL_FULL
+       && (unroll < 1 || unroll > UNROLL_MAX_COUNT))
+    {
+        fail("for: unroll count " + std::to_string(unroll) + " is outside 1.."
+             + std::to_string(UNROLL_MAX_COUNT));
+        poisonCarried();
+        return poison(i32);
+    }
     Op* op = newOp(OpKind::FOR);
+    op->unroll = unroll;
     op->operands = {lo, hi, step};
     op->operands.insert(op->operands.end(), inits.begin(), inits.end());
     op->regions.push_back(std::make_unique<Region>());
@@ -2907,6 +2917,14 @@ static void printOps(std::ostringstream& os,
         }
         if(op->kind == OpKind::FOR)
         {
+            if(op->unroll == UNROLL_FULL)
+            {
+                os << " unroll(full)";
+            }
+            else if(op->unroll != UNROLL_DEFAULT)
+            {
+                os << " unroll(" << op->unroll << ")";
+            }
             os << " -> " << vname(op->regions[0]->arg);
             for(const Value* c : op->regions[0]->iterArgs)
             {
