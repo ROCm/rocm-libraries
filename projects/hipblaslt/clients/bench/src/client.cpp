@@ -671,8 +671,10 @@ try
          "once per partition (SPX: correct results, only for checking them, not for speed). The time "
          "is the full span, first launch to last partition done. Data placement follows "
          "--part_place_a/b/c/d: shared (one copy in the first partition's buffers, which the other "
-         "partitions read over peer access) or replicated (a copy per partition). Needs plain GEMM "
-         "and the heuristic solution selection; 1 = off.")
+         "partitions read over peer access) or replicated (a copy per partition); the epilogue "
+         "tensors follow A (scaleA), B (scaleB), D (aux, a bias gradient) or C (the others), and "
+         "amaxD is one per partition, reduced to the largest. Needs the heuristic solution "
+         "selection; a split PartitionedGemm cannot slice is skipped. 1 = off.")
 
         ("split_dim",
          value<std::string>(&split_dim_str)->default_value("N"),
@@ -700,7 +702,7 @@ try
 
         ("print_kernel_info",
          value<bool>(&arg.print_kernel_info)->default_value(false),
-         "Print solution, kernel name and solution index.")
+         "Print solution, kernel name, solution index and SolutionUID.")
 
         ("rotating",
          value<int32_t>(&arg.rotating)->default_value(tuningEnv ? 512 : 0),

@@ -5,26 +5,20 @@
 # tests/parity/add_rmsnorm2d_rdquant_emit.py -- Python reference emitter for the
 # add_rmsnorm2d_rdquant parity harness. Selects one of the sampled configs by
 # argv[1] (the config index), builds the AddRmsnorm2DRdquantSpec, builds the
-# kernel via build_add_rmsnorm2d_rdquant(arch='gfx950') and prints
-# _native_lower(arch='gfx950') to stdout so it can be byte-compared with
-# the C emitter add_rmsnorm2d_rdquant_emit.c.
-import sys
-
+# kernel via build_add_rmsnorm2d_rdquant (which validates it) at the config's
+# arch (gfx950, or gfx942 for the configs that cover its FNUZ fp8 / bf8
+# encoding) and prints its .ll to stdout so it can be byte-compared with the C
+# emitter add_rmsnorm2d_rdquant_emit.c.
 from rocke.instances.common.add_rmsnorm2d_rdquant import (
     AddRmsnorm2DRdquantSpec,
     build_add_rmsnorm2d_rdquant,
-    is_valid_spec,
 )
-
-try:
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python as _native_lower
-except ImportError:  # pragma: no cover - older reference tree
-    from rocke import lower_kernel_to_llvm as _native_lower
-from rocke.core.ir_serialize import serialize
-from rocke.core.verify import verify
+from _emit_common import run_emit
 
 
-def _spec(idx: int) -> AddRmsnorm2DRdquantSpec:
+def _spec(
+    idx: int,
+) -> AddRmsnorm2DRdquantSpec | tuple[AddRmsnorm2DRdquantSpec, str]:
     if idx == 0:
         return AddRmsnorm2DRdquantSpec(
             n_per_block=4096,
@@ -91,34 +85,51 @@ def _spec(idx: int) -> AddRmsnorm2DRdquantSpec:
             save_yscale=False,
             wave_size=64,
         )
+    # gfx942 converts to the FNUZ encodings: fp8e4m3 clamps to 240, not 448.
+    if idx == 6:
+        return (
+            AddRmsnorm2DRdquantSpec(
+                n_per_block=8192,
+                dtype="f16",
+                out_dtype="fp8e4m3",
+                block_size=256,
+                vec=8,
+                save_residual=True,
+                save_yscale=True,
+                wave_size=64,
+            ),
+            "gfx942",
+        )
+    if idx == 7:
+        return (
+            AddRmsnorm2DRdquantSpec(
+                n_per_block=2048,
+                dtype="bf16",
+                out_dtype="bf8e5m2",
+                block_size=128,
+                vec=4,
+                save_residual=False,
+                save_yscale=False,
+                wave_size=64,
+            ),
+            "gfx942",
+        )
     raise SystemExit(f"unknown config index {idx}")
 
 
+def _build(spec, arch):
+    return build_add_rmsnorm2d_rdquant(spec, arch=arch)
+
+
 def main() -> int:
-    if len(sys.argv) < 2:
-        sys.stderr.write(
-            "usage: add_rmsnorm2d_rdquant_emit.py <config_index 0..5> [ll|ir|verify]\n"
-        )
-        return 2
-    idx = int(sys.argv[1])
-    mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
-    if mode not in ("ll", "ir", "verify"):
-        sys.stderr.write(f"unknown mode {mode}\n")
-        return 2
-    spec = _spec(idx)
-    ok, reason = is_valid_spec(spec, "gfx950")
-    if not ok:
-        sys.stderr.write(f"invalid spec: {reason}\n")
-        return 1
-    kernel = build_add_rmsnorm2d_rdquant(spec, arch="gfx950")
-    if mode == "ll":
-        text = _native_lower(kernel, arch="gfx950")
-        sys.stdout.write(text)
-    elif mode == "ir":
-        sys.stdout.write(serialize(kernel))
-    else:  # verify
-        sys.stdout.write("".join(str(d) + "\n" for d in verify(kernel)))
-    return 0
+    return run_emit(
+        _spec,
+        _build,
+        usage=(
+            "usage: add_rmsnorm2d_rdquant_emit.py <config_index 0..7> "
+            "[ll|ir|verify|hip-case]\n"
+        ),
+    )
 
 
 if __name__ == "__main__":
