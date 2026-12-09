@@ -10,10 +10,13 @@
 //     hipBLASLt is always the buffer's own;
 //   - each operand must match its layout's data type and be big enough for the layout, with the
 //     layout limited to what that size check understands (strided batches, COL or ROW order).
+#include "matmul.hpp"
 #include "descriptors.hpp"
 #include "device_array.hpp"
 #include "init.hpp"
 #include "status.hpp"
+
+#include <hipblaslt/hipblaslt-ext.hpp>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
@@ -31,86 +34,8 @@
 namespace nb = nanobind;
 using namespace hipblaslt_py;
 
-namespace
+namespace hipblaslt_py
 {
-    struct Algo
-    {
-        hipblasLtMatmulAlgo_t algo{};
-        // The position in heuristic()'s ranked results, or None for a solution found another
-        // way. Not hipBLASLt's catalog index.
-        std::optional<int> heuristic_rank;
-    };
-
-    struct HeuristicResult
-    {
-        Algo   algo;
-        size_t workspace_size = 0;
-        float  waves_count    = 0.0f;
-    };
-
-    std::vector<HeuristicResult> heuristic(Handle&       handle,
-                                           MatmulDesc&   desc,
-                                           MatrixLayout& a,
-                                           MatrixLayout& b,
-                                           MatrixLayout& c,
-                                           MatrixLayout& d,
-                                           Preference&   pref,
-                                           int           max_results)
-    {
-        if(max_results < 1)
-            throw nb::value_error("heuristic: max_results must be at least 1");
-        std::vector<hipblasLtMatmulHeuristicResult_t> raw(max_results);
-        int                                           returned = 0;
-        HIPBLASLT_CHECK(hipblasLtMatmulAlgoGetHeuristic(handle.raw(),
-                                                        desc.raw(),
-                                                        a.raw(),
-                                                        b.raw(),
-                                                        c.raw(),
-                                                        d.raw(),
-                                                        pref.raw(),
-                                                        max_results,
-                                                        raw.data(),
-                                                        &returned));
-        std::vector<HeuristicResult> out;
-        int                          dropped = 0;
-        for(int i = 0; i < returned; ++i)
-        {
-            if(raw[i].state != HIPBLAS_STATUS_SUCCESS)
-            {
-                ++dropped;
-                continue;
-            }
-            HeuristicResult hr;
-            hr.algo.algo           = raw[i].algo;
-            hr.algo.heuristic_rank = static_cast<int>(out.size());
-            hr.workspace_size      = raw[i].workspaceSize;
-            hr.waves_count         = raw[i].wavesCount;
-            out.push_back(hr);
-        }
-        if(dropped)
-            nb::module_::import_("logging")
-                .attr("getLogger")("hipblaslt")
-                .attr("info")("heuristic: dropped %d of %d results whose state wasn't SUCCESS",
-                              dropped,
-                              returned);
-        return out;
-    }
-
-    // Storage for one scalar in the descriptor's scale type.
-    struct Scalar
-    {
-        union
-        {
-            float   f32;
-            double  f64;
-            int32_t i32;
-        };
-        const void* ptr() const
-        {
-            return this;
-        }
-    };
-
     // The scale type hipBLASLt reads alpha and beta as, for a compute type, or none if the
     // bindings don't know it.
     std::optional<hipDataType> scale_type_for(hipblasComputeType_t compute)
@@ -208,9 +133,25 @@ namespace
         return v;
     }
 
-    Scalar scalar(nb::handle value, hipDataType scale_type, const char* name)
+    HeuristicResult to_result(Handle&                                 handle,
+                              const hipblasLtMatmulHeuristicResult_t& raw,
+                              std::optional<int>                      heuristic_rank,
+                              bool                                    listed)
     {
-        const std::string what = std::string("matmul: ") + name;
+        HeuristicResult hr;
+        hr.algo.algo           = raw.algo;
+        hr.algo.heuristic_rank = heuristic_rank;
+        hr.algo.listed         = listed;
+        hr.algo.solution_index = hipblaslt_ext::getIndexFromAlgo(hr.algo.algo);
+        hr.algo.solution_uid   = hipblaslt_ext::getUidFromAlgo(handle.raw(), hr.algo.algo);
+        hr.workspace_size      = raw.workspaceSize;
+        hr.waves_count         = raw.wavesCount;
+        return hr;
+    }
+
+    Scalar scalar(nb::handle value, hipDataType scale_type, const char* name, const char* caller)
+    {
+        const std::string what = std::string(caller) + ": " + name;
         double            v    = number(value, what);
         Scalar            s{};
         switch(scale_type)
@@ -228,17 +169,76 @@ namespace
             if(v != std::floor(v) || v < std::numeric_limits<int32_t>::min()
                || v > std::numeric_limits<int32_t>::max())
                 throw nb::value_error(
-                    (std::string("matmul: ") + name + " must be an int32 for an int32 scale type")
-                        .c_str());
+                    (what + " must be an int32 for an int32 scale type").c_str());
             s.i32 = static_cast<int32_t>(v);
             return s;
         }
         default:
-            throw nb::value_error(("matmul: scale type "
+            throw nb::value_error((std::string(caller) + ": scale type "
                                    + nb::cast<std::string>(nb::str(nb::cast(scale_type)))
                                    + " isn't supported yet; use R_32F, R_64F or R_32I")
                                       .c_str());
         }
+    }
+} // namespace hipblaslt_py
+
+namespace
+{
+    // A UID as hipBLASLt writes it: "0u" and unpadded base62 digits.
+    std::string format_uid(uint64_t uid)
+    {
+        static const char digits[]
+            = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        std::string out;
+        do
+        {
+            out.insert(out.begin(), digits[uid % 62]);
+            uid /= 62;
+        } while(uid);
+        return "0u" + out;
+    }
+
+    std::vector<HeuristicResult> heuristic(Handle&       handle,
+                                           MatmulDesc&   desc,
+                                           MatrixLayout& a,
+                                           MatrixLayout& b,
+                                           MatrixLayout& c,
+                                           MatrixLayout& d,
+                                           Preference&   pref,
+                                           int           max_results)
+    {
+        if(max_results < 1)
+            throw nb::value_error("heuristic: max_results must be at least 1");
+        std::vector<hipblasLtMatmulHeuristicResult_t> raw(max_results);
+        int                                           returned = 0;
+        HIPBLASLT_CHECK(hipblasLtMatmulAlgoGetHeuristic(handle.raw(),
+                                                        desc.raw(),
+                                                        a.raw(),
+                                                        b.raw(),
+                                                        c.raw(),
+                                                        d.raw(),
+                                                        pref.raw(),
+                                                        max_results,
+                                                        raw.data(),
+                                                        &returned));
+        std::vector<HeuristicResult> out;
+        int                          dropped = 0;
+        for(int i = 0; i < returned; ++i)
+        {
+            if(raw[i].state != HIPBLAS_STATUS_SUCCESS)
+            {
+                ++dropped;
+                continue;
+            }
+            out.push_back(to_result(handle, raw[i], static_cast<int>(out.size()), false));
+        }
+        if(dropped)
+            nb::module_::import_("logging")
+                .attr("getLogger")("hipblaslt")
+                .attr("info")("heuristic: dropped %d of %d results whose state wasn't SUCCESS",
+                              dropped,
+                              returned);
+        return out;
     }
 
     template <typename T>
@@ -369,10 +369,16 @@ namespace
         check_operand(c, lc, "C");
         check_operand(d, ld, "D", true);
 
+        if(result.algo.listed && !result.algo.checked_workspace)
+            throw nb::value_error(
+                "matmul: this solution was listed, not recommended for this problem; check it "
+                "with ext.matmul_is_algo_supported() first, which also says what workspace it "
+                "needs");
+        size_t need = result.algo.checked_workspace.value_or(result.workspace_size);
         size_t have = workspace ? workspace->nbytes() : 0;
-        if(have < result.workspace_size)
+        if(have < need)
             throw nb::value_error(("matmul: this solution needs a workspace of "
-                                   + std::to_string(result.workspace_size) + " bytes, and "
+                                   + std::to_string(need) + " bytes, and "
                                    + (workspace ? "the one given has " + std::to_string(have)
                                                 : std::string("none was given")))
                                       .c_str());
@@ -406,7 +412,24 @@ void init_matmul(nb::module_& m)
         .def_ro("heuristic_rank",
                 &Algo::heuristic_rank,
                 "Position in heuristic()'s results (0 is its top pick), or None. Not hipBLASLt's "
-                "catalog index.");
+                "catalog index.")
+        .def_ro("solution_index",
+                &Algo::solution_index,
+                "hipBLASLt's catalog index. Good only within one library build: a retune moves "
+                "it, so save solution_uid instead.")
+        .def_ro("solution_uid",
+                &Algo::solution_uid,
+                "The SolutionUID, the identity to save. 0 means the solution has none (a kernel "
+                "registered at runtime, a JIT kernel, or metadata without one).")
+        .def_ro("checked_workspace",
+                &Algo::checked_workspace,
+                "Bytes of workspace ext.matmul_is_algo_supported() last reported, or None if "
+                "it hasn't been checked.")
+        .def("__repr__", [](const Algo& a) {
+            return "Algo(solution_uid=" + format_uid(a.solution_uid)
+                   + ", solution_index=" + std::to_string(a.solution_index) + ", heuristic_rank="
+                   + (a.heuristic_rank ? std::to_string(*a.heuristic_rank) : "None") + ")";
+        });
 
     nb::class_<HeuristicResult>(m, "HeuristicResult")
         .def_ro("algo", &HeuristicResult::algo)

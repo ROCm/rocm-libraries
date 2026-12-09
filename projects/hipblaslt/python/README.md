@@ -108,6 +108,46 @@ with hb.Handle() as handle:
 
 `matmul()` passes alpha and beta in the descriptor's scale type (`float`, `double` or `int32`), and refuses a descriptor whose scale type isn't the one its compute type reads them as. It refuses a workspace smaller than the solution needs, and checks that each operand matches its layout's type and is big enough for it. Pointer attributes, such as the bias pointer, aren't checked. `Algo.heuristic_rank` is the solution's position in the heuristic's results, not hipBLASLt's catalog index.
 
+## Every solution, and finding one again
+
+The heuristic offers a short list. `hipblaslt.all_algos_for()` lists every solution hipBLASLt has for the problem type, and `hipblaslt._core.ext` has the underlying calls one-for-one. A listed solution has to be checked against the problem before it runs, which also says what workspace it needs. Save a solution by its `solution_uid`, not its `solution_index`: the index is a position in the library's catalog and moves when kernels are retuned.
+
+```python
+import numpy as np
+import hipblaslt
+from hipblaslt import _core as hb
+
+m, n, k = 256, 256, 256
+a = np.random.default_rng(0).uniform(-1, 1, (m, k)).astype(np.float16)
+b = np.random.default_rng(1).uniform(-1, 1, (k, n)).astype(np.float16)
+t = hb.DataType.R_16F
+lb, la, ld = hb.MatrixLayout(t, n, k, n), hb.MatrixLayout(t, k, m, k), hb.MatrixLayout(t, n, m, n)
+desc = hb.MatmulDesc(hb.ComputeType.COMPUTE_32F, hb.DataType.R_32F)
+pref = hb.Preference()
+pref.set_attribute(hb.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
+
+with hb.Handle() as handle:
+    offered = {r.algo.solution_index for r in hb.heuristic(handle, desc, lb, la, ld, ld, pref)}
+    listed = hipblaslt.all_algos_for(handle, desc, lb, la, ld, ld)
+    for pick in listed:
+        if pick.algo.solution_index in offered:
+            continue
+        workspace = hb.ext.matmul_is_algo_supported(handle, desc, 1.0, lb, la, 0.0, ld, ld, pick.algo)
+        if workspace is not None:
+            break
+    print(len(listed), "solutions; running", pick.algo)
+
+    saved = hipblaslt.format_uid(pick.algo.solution_uid)  # for example "0uR2wCMAxx2r"
+    again = hipblaslt.find_algo_by_uid(handle, saved, desc, lb, la, ld, ld)
+    ws = again.algo.checked_workspace
+    d = hb.DeviceArray.empty([m, n], t)
+    hb.matmul(handle, desc, 1.0, hipblaslt.from_numpy(b), lb, hipblaslt.from_numpy(a), la, 0.0,
+              d, ld, d, ld, again, hb.DeviceArray.empty([ws], hb.DataType.R_8I) if ws else None)
+    np.testing.assert_allclose(d.to_numpy(), a.astype(np.float32) @ b, rtol=2e-2, atol=2e-2)
+```
+
+`matmul()` refuses a listed solution that hasn't been checked, and holds a checked one to the workspace the check reported. A kernel registered at runtime has no UID (its `solution_uid` is 0), so it can't be found this way; register it again to use it.
+
 ## Which libhipblaslt gets loaded
 
 `import hipblaslt` picks one library and loads it by full path before anything else, in this order:
