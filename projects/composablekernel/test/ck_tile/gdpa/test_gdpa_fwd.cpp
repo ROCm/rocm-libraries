@@ -467,6 +467,49 @@ INSTANTIATE_TEST_SUITE_P(BatchMode,
                                           testing::Values(300),
                                           testing::Values(false, true)));
 
+// Batches on shared keys (kv_batch_ptr), K and V resident: a workgroup takes a run of batches
+// and those in a row on the same keys at once. Every 16 or 5 batches on a key batch, a map
+// with no two batches in a row on one (-16), a mask (a batch its own windows: no batches at
+// once), another activation, a Q encoding table.
+// (dtype, kv_share, activation, mask, Q encoding tables)
+using SharedKeysParam = std::tuple<std::string, int, std::string, std::string, int>;
+
+class GdpaFwdSharedKeys : public testing::TestWithParam<SharedKeysParam>
+{
+};
+
+TEST_P(GdpaFwdSharedKeys, MatchesReference)
+{
+    const auto [dtype, kv_share, activation, mask, tables] = GetParam();
+
+    gdpa_fwd_problem p;
+    p.mode        = mode_enum::group;
+    p.nhead_q     = 3;
+    p.batch       = 8 * num_cus() + 3;
+    p.scale       = 1.f / 16;
+    p.activation  = activation;
+    p.mask        = mask_info::decode(mask);
+    p.q_encodings = tables;
+    p.kv_share    = kv_share;
+    p.seqlen_q.clear();
+    for(int b = 0; b < p.batch; ++b)
+        p.seqlen_q.push_back(b % 7 == 3 ? 0 : 70 - 9 * (b % 5));
+    p.seqlen_k = {100};
+    if(dtype == "fp16")
+        run_case<GdpaFwdFp16>(p, 70, 100);
+    else
+        run_case<GdpaFwdBf16>(p, 70, 100);
+}
+
+INSTANTIATE_TEST_SUITE_P(Maps,
+                         GdpaFwdSharedKeys,
+                         testing::Values(SharedKeysParam{"bf16", 16, "fast_gelu", "0", 0},
+                                         SharedKeysParam{"bf16", 5, "relu", "0", 0},
+                                         SharedKeysParam{"bf16", -16, "fast_gelu", "0", 0},
+                                         SharedKeysParam{"bf16", 16, "fast_gelu", "t", 0},
+                                         SharedKeysParam{"bf16", 4, "silu", "0", 2},
+                                         SharedKeysParam{"fp16", 16, "fast_gelu", "0", 0}));
+
 // ... and under the fused norms, where the block's Q is the encoded one: keys staged and
 // streaming, without and with the block's residual, on three heads and on six (a cluster of two
 // workgroups).

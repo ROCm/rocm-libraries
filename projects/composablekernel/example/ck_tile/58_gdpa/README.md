@@ -59,6 +59,14 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
   takes several 128-row query tiles of a batch and head, streaming the keys through LDS for
   each.
 
+Batches on shared keys (`kv_batch_ptr` with `key_batches` fewer than the batches), K and V
+resident: a workgroup takes a run of consecutive batches, and those in a row on the same keys
+at once — their queries are one batch's, since a query row's result does not depend on the
+other rows — so the keys are staged once for them and the workgroup's teams share their query
+tiles. The run is a few times the batches a key batch has on average. Batches in a row merge
+only without a mask, an O placement, (start, end) offsets or a broadcast Q; a third copy of
+the resident kernel does this, so the other calls are not affected.
+
 Every instance is compiled twice from the same code. One copy is for the default call: the
 tanh GELU for every head, no mask, `out_scale` 1, no Q encoding table, the batches' rows as
 they are, and with the fused norms three query heads. Its arguments are constants, so they take no registers from the
@@ -140,6 +148,7 @@ tile_example_gdpa_fwd [-option=value ...]
   -scale   1        scale of S = scale * Q K^T
   -act     fast_gelu
   -q_enc   0        Q encoding tables added to Q in the kernel (0 to 5)
+  -kv_share 0       group mode, n > 0: every n batches in a row on one batch of keys
   -prec    bf16     fp16 / bf16
   -init    nf       uf: uniform floats, ui: uniform integers, nf: normal floats
   -seed    11939

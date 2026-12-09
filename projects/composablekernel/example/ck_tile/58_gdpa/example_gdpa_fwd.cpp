@@ -52,6 +52,10 @@ int main(int argc, char* argv[])
                 "0",
                 "Q encoding tables added to Q in the kernel (0 to 5): random rows and buckets, "
                 "every other table with a row a head")
+        .insert("kv_share",
+                "0",
+                "group mode, batches on shared keys: n > 0, every n batches in a row take one "
+                "batch of keys; n < 0, batch b takes key batch b modulo ceil(b / |n|)")
         .insert("prec", "bf16", "data type: fp16/bf16")
         .insert("init", "nf", "init method. uf: uniform floats, ui: uniform integers, nf: normal")
         .insert("seed", "11939", "random seed of the inputs")
@@ -89,6 +93,7 @@ int main(int argc, char* argv[])
     problem.prenorm_residual = arg_parser.get_bool("prenorm_residual");
     problem.norm_eps         = arg_parser.get_float("norm_eps");
     problem.q_encodings      = arg_parser.get_int("q_enc");
+    problem.kv_share         = arg_parser.get_int("kv_share");
 
     gdpa_fwd_run_config config;
     config.verify      = arg_parser.get_int("v");

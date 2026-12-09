@@ -357,6 +357,18 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     using NormArgs                           = QrTdmGdpaRunArgs; // (RunQTiles')
     using QEncodings                         = QrTdmGdpaQEncodings;
     static constexpr index_t kQTilesPerBlock = kHeadTeams ? kTeamQTiles : kTeamQTiles * kTeams;
+    // K and V resident for the workgroup's teams: a workgroup may take a run of batches and
+    // keep the keys staged from one to the next (RunQTiles' keys_staged), batches of
+    // up to this many keys (0: no runs)
+    static constexpr index_t kBatchRunKeys = [] {
+        if constexpr(kResident && !kHeadTeams)
+        {
+            using Layout = typename Policy::template LdsArenaLayout<Problem>;
+            return static_cast<index_t>(Layout::kKSlots * kN0);
+        }
+        else
+            return index_t{0};
+    }();
     // three workgroups per WGP (the arena takes a third of the LDS), one wave per SIMD each
     // (resident: one workgroup of three teams): the kernel's launch bound holds the registers
     // to three waves per SIMD (at the default two the compiler took 338 VGPRs, two waves, +12%
@@ -1894,11 +1906,15 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         return TanhGelu(activation) && out_scale == 1.f && window_size_left < 0 &&
                window_size_right < 0;
     }
+    // (kBatchRun: a workgroup on a run of batches, K and V resident, FmhaFwdBatchRunKernel.
+    // keys_staged: the keys this batch takes are the ones the workgroup's last batch left
+    // staged and scaled; later_batch: this batch is not the workgroup's first.)
     template <bool kDefaultCall,
               typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
-              typename StoreO>
+              typename StoreO,
+              bool kBatchRun = false>
     CK_TILE_DEVICE void RunQTiles(bool_constant<kDefaultCall>,
                                   const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                   const KDramBlockWindowTmp& k_dram_block_window_tmp,
@@ -1910,7 +1926,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                                   void* smem_arena,
                                   StoreO&& store_o,
                                   [[maybe_unused]] const QrTdmGdpaRunArgs& norm,
-                                  [[maybe_unused]] const QrTdmGdpaQEncodings& encodings = {}) const
+                                  [[maybe_unused]] const QrTdmGdpaQEncodings& encodings = {},
+                                  bool_constant<kBatchRun>                              = {},
+                                  [[maybe_unused]] bool keys_staged                     = false,
+                                  [[maybe_unused]] bool later_batch = false) const
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
 
@@ -2908,15 +2927,42 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             // prologue: the first team stages every key tile, each team its Q_0; every transfer
             // landed (the workgroup's only barrier). A team past the batch's last query tile
             // is done.
-            stage_tiles(nk);
-            if(num_q_tiles > 0)
-                issue_q();
-            s_wait_tensorcnt_barrier<0>();
-            if constexpr(kPrescaleKV)
+            if constexpr(kBatchRun)
             {
-                if(prescaled)
-                    prescale_tiles(nk);
-                block_sync_lds<0>();
+                // (A workgroup on a run of batches: a batch whose keys the last batch left
+                // staged and scaled stages nothing and meets at no barrier; one with other
+                // keys waits for every wave to be done with the last ones first.)
+                if(!keys_staged && later_batch)
+                    block_sync_lds<0>();
+                if(!keys_staged)
+                    stage_tiles(nk);
+                if(num_q_tiles > 0)
+                    issue_q();
+                if(keys_staged)
+                    s_wait_tensorcnt<0>();
+                else
+                {
+                    s_wait_tensorcnt_barrier<0>();
+                    if constexpr(kPrescaleKV)
+                    {
+                        if(prescaled)
+                            prescale_tiles(nk);
+                        block_sync_lds<0>();
+                    }
+                }
+            }
+            else
+            {
+                stage_tiles(nk);
+                if(num_q_tiles > 0)
+                    issue_q();
+                s_wait_tensorcnt_barrier<0>();
+                if constexpr(kPrescaleKV)
+                {
+                    if(prescaled)
+                        prescale_tiles(nk);
+                    block_sync_lds<0>();
+                }
             }
             if(num_q_tiles <= 0)
                 return;
