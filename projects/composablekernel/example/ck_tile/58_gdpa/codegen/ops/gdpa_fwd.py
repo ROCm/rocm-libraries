@@ -326,11 +326,9 @@ float gdpa_fwd([[maybe_unused]] gdpa_fwd_traits t, [[maybe_unused]] gdpa_fwd_arg
     if(t.fused_prenorm && std::fabs(a.scale_s) < 1e-12f) {
         return -1;
     }
-    // the Q encoding tables: each with its buckets, and none with the fused norms (their kernels
-    // take none)
+    // the Q encoding tables: each with its buckets
     for(int i = 0; i < gdpa_fwd_args::kQEncodings; ++i) {
-        if(a.q_encoding_ptr[i] != nullptr &&
-           (t.fused_prenorm || a.q_encoding_bucket_ptr[i] == nullptr)) {
+        if(a.q_encoding_ptr[i] != nullptr && a.q_encoding_bucket_ptr[i] == nullptr) {
             return -1;
         }
     }

@@ -160,10 +160,11 @@ struct gdpa_fwd_args
     bool seqstart_pairs           = false;
     bool broadcast_q              = false;
 
-    // Q encoding tables (not with fused_prenorm): query row i takes
+    // Q encoding tables: query row i takes
     //   Q[i] + sum over the tables t of q_encoding_ptr[t][q_encoding_bucket_ptr[t][i]],
-    // added in fp32 and rounded to Q's type once. Table t (null: none; device memory, of Q's
-    // type) has a row of hdim_q values a bucket and head: a bucket's rows q_encoding_stride[t]
+    // added in fp32 and rounded to Q's type once (with fused_prenorm that is the block's x: its
+    // layer norm and prenorm_residual take the encoded Q). Table t (null: none; device memory, of
+    // Q's type) has a row of hdim_q values a bucket and head: a bucket's rows q_encoding_stride[t]
     // elements after the last one's, a head's q_encoding_nhead_stride[t] after the last head's
     // (0: one row for every head). q_encoding_bucket_ptr[t] (a device array of int32) has the
     // bucket of each query row, as Q's rows are counted: the packed rows in group mode (a
@@ -394,7 +395,7 @@ float gdpa_fwd_(const ck_tile::stream_config&, gdpa_fwd_args);
 
 // Runs the GDPA instance the arguments select; -1 when none supports them (other data types,
 // head dims or activations, a bad O layout, nhead_q not a positive multiple of a positive
-// nhead_k, negative lengths, norm arguments without their norm, Q encoding tables with the fused
-// norms or without their buckets). With no batches or no queries it
+// nhead_k, negative lengths, norm arguments without their norm, Q encoding tables without their
+// buckets). With no batches or no queries it
 // launches nothing and returns 0.
 float gdpa_fwd(gdpa_fwd_traits, gdpa_fwd_args, const ck_tile::stream_config&);

@@ -457,6 +457,51 @@ INSTANTIATE_TEST_SUITE_P(BatchMode,
                                           testing::Values(300),
                                           testing::Values(false, true)));
 
+// ... and under the fused norms, where the block's Q is the encoded one: keys staged and
+// streaming, without and with the block's residual, on three heads and on six (a cluster of two
+// workgroups).
+// (dtype, keys, the block's residual, nhead_q)
+using QEncodingPreNormParam = std::tuple<std::string, int, bool, int>;
+
+class GdpaFwdQEncodingsPreNorm : public testing::TestWithParam<QEncodingPreNormParam>
+{
+};
+
+TEST_P(GdpaFwdQEncodingsPreNorm, MatchesReference)
+{
+    const auto [dtype, keys, residual, nhead_q] = GetParam();
+
+    gdpa_fwd_problem p;
+    p.mode             = mode_enum::group;
+    p.nhead_q          = nhead_q;
+    p.batch            = 4;
+    p.scale            = 1.f / 16;
+    p.prenorm          = true;
+    p.norm_weights     = true;
+    p.prenorm_residual = residual;
+    p.q_encodings      = 3;
+    p.seqlen_q         = {300, 1, 129, 257};
+    p.seqlen_k         = {keys, std::max(1, keys - 1), 64, std::max(1, keys - 37)};
+    gdpa_fwd_run_config config;
+    config.repeat = 0; // no timing
+    EXPECT_EQ(dtype == "fp16" ? run_gdpa_fwd<GdpaFwdFp16>(p, config)
+                              : run_gdpa_fwd<GdpaFwdBf16>(p, config),
+              gdpa_fwd_result::success);
+}
+
+INSTANTIATE_TEST_SUITE_P(Norms,
+                         GdpaFwdQEncodingsPreNorm,
+                         testing::Combine(testing::Values("bf16", "fp16"),
+                                          testing::Values(100, 300),
+                                          testing::Bool(),
+                                          testing::Values(3)));
+INSTANTIATE_TEST_SUITE_P(Cluster,
+                         GdpaFwdQEncodingsPreNorm,
+                         testing::Combine(testing::Values("bf16"),
+                                          testing::Values(100, 300),
+                                          testing::Values(true),
+                                          testing::Values(6)));
+
 TEST(GdpaFwdEdge, EmptyBatches)
 {
     for(bool big_grid : {false, true})

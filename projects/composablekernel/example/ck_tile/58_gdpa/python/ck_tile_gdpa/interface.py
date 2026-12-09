@@ -343,7 +343,11 @@ def _gdpa_norms_around(fn):
             ]
             if name in kwargs
         }
-        q = _gdpa_add_encodings(q, _gdpa_q_encodings(fn.__name__, q, encodings))
+        encoded = _gdpa_add_encodings(q, _gdpa_q_encodings(fn.__name__, q, encodings))
+        # (a residual that is q: the block's x, the encoded q)
+        if norms.get("residual") is q:
+            norms["residual"] = encoded
+        q = encoded
         c = q.shape[-2] * q.shape[-1]
 
         def rows(t):
@@ -429,7 +433,8 @@ def _gdpa_add_encodings(q, tables):
 
 def _gdpa_kernel_encodings(q, tables):
     """The tables as the kernel takes them (contiguous, of q's dtype, int32 buckets), or None
-    where it does not: a table of another dtype or head count, or one a gradient is asked of."""
+    where it does not: a table of another dtype or head count, or one a gradient is asked of.
+    The kernel does not check a bucket against its table: that is checked here."""
     taken = []
     for params, buckets in tables:
         if (
@@ -440,6 +445,12 @@ def _gdpa_kernel_encodings(q, tables):
             or _needs_grad((params,))
         ):
             return None
+        low, high = torch.aminmax(buckets)
+        if low.item() < 0 or high.item() >= params.shape[0]:
+            raise IndexError(
+                f"a Q encoding bucket is out of its table's range: buckets in "
+                f"[{low.item()}, {high.item()}], a table of {params.shape[0]} buckets"
+            )
         taken.append((params.contiguous(), buckets.to(torch.int32).contiguous()))
     return taken
 
@@ -528,10 +539,11 @@ def gdpa_varlen_func(
     Q encodings (GDPA_Q_ENCODINGS: ts_encoding, ts_event_request_even, ts_event_request_log,
     ts_adjacent_event_log, pos_emb), each a pair <name>_params, <name>_bucket_values: query row
     i takes <name>_params[<name>_bucket_values[i]] ahead of the attention, the table
-    [buckets, d] (every head) or [buckets, nheads, d], the buckets an integer a row (each
-    within its table: the kernel does not check them). They are added in fp32 and q rounded
-    once. The kernel adds them (eager calls without the fused norms, tables of q's dtype);
-    otherwise PyTorch operators do before the kernel.
+    [buckets, d] (every head) or [buckets, nheads, d], the buckets an integer a row, each
+    within its table (0 <= bucket < buckets; an IndexError otherwise). They are added in fp32 and q rounded
+    once. The kernel adds them (eager calls, tables of q's dtype); otherwise PyTorch operators
+    do before the kernel. With the fused norms the block runs on the encoded q: its layer norm,
+    and a residual that is q.
     """
     # fused inputs: k (and v) None, q's last dim holding them one after another
     if k is None:
@@ -542,17 +554,21 @@ def gdpa_varlen_func(
     elif v is None:
         d = k.shape[-1] // 2
         k, v = k[..., :d], k[..., d : 2 * d]
-    # The Q encodings: the kernels without the fused norms add them (their run-time copy; eager
-    # calls); any other call adds them here.
+    # The Q encodings: the kernels add them (their run-time copy; eager calls); any other call
+    # adds them here. With the fused norms the block's x is the encoded q: a residual that is q
+    # is the encoded one.
     tables = _gdpa_q_encodings("gdpa_varlen_func", q, q_encodings)
     encodings = None
-    if tables and not fused_rms_norm and q.shape[0] > 0 and q.shape[-1] == 128:
+    if tables and q.shape[0] > 0 and q.shape[-1] == 128:
         tensors = [q, k, v, cu_seqlens_q, cu_seqlens_k]
         tensors += [t for pair in tables for t in pair]
         if _plain_eager(tensors) and not _needs_grad((q, k, v)):
             encodings = _gdpa_kernel_encodings(q, tables)
-    if encodings is None:
-        q = _gdpa_add_encodings(q, tables)
+    if encodings is None and tables:
+        encoded = _gdpa_add_encodings(q, tables)
+        if residual is q:
+            residual = encoded
+        q = encoded
     activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[1])
     _gdpa_check(
         "gdpa_varlen_func",

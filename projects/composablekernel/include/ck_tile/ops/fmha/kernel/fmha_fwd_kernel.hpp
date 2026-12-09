@@ -701,13 +701,13 @@ struct FmhaFwdKernel
         int32_t mask_type         = 0;
     };
     static constexpr bool kHasGdpaKargs = detail::selectable_activation_v<FmhaPipeline>;
-    // GDPA's Q encoding tables (the kernels without the fused norms, their run-time copy): query
-    // row i takes Q[i] + the sum over the tables of table[bucket[i]], added in fp32 and rounded
-    // to Q's type once. Table t (null: none) has a row of hdim_q values of Q's type a bucket and
-    // head: its buckets q_encoding_stride[t] elements apart, a bucket's heads
-    // q_encoding_nhead_stride[t] (0: one row for every head). q_encoding_bucket_ptr[t] has a
-    // bucket each query row, as the rows of Q are counted (group mode: the packed rows; batch
-    // mode: seqlen_q a batch).
+    // GDPA's Q encoding tables (the kernels' run-time copy): query row i takes Q[i] + the sum
+    // over the tables of table[bucket[i]], added in fp32 and rounded to Q's type once (with
+    // the fused norms: the block's x, which its layer norm and its residual take). Table t (null:
+    // none) has a row of hdim_q values of Q's type a bucket and head: its buckets
+    // q_encoding_stride[t] elements apart, a bucket's heads q_encoding_nhead_stride[t] (0: one row
+    // for every head). q_encoding_bucket_ptr[t] has a bucket each query row, as the rows of Q are
+    // counted (group mode: the packed rows; batch mode: seqlen_q a batch).
     static constexpr ck_tile::index_t kGdpaQEncodings = 5;
     struct FmhaFwdGdpaQEncodingKargs
     {
@@ -716,7 +716,7 @@ struct FmhaFwdKernel
         ck_tile::index_t q_encoding_stride[kGdpaQEncodings]       = {};
         ck_tile::index_t q_encoding_nhead_stride[kGdpaQEncodings] = {};
     };
-    static constexpr bool kHasGdpaQEncodingKargs = kHasGdpaKargs && !kHasGdpaNormKargs;
+    static constexpr bool kHasGdpaQEncodingKargs = kHasGdpaKargs;
 
     struct FmhaFwdBatchModeKargs
         : FmhaFwdCommonKargs,

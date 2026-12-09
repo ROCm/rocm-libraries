@@ -44,6 +44,11 @@ for prec in $PRECS; do
         run -prec=$prec -mode=$mode -b=3 -h=3 -s=300 -s_k=500 -q_enc=2
         run -prec=$prec -mode=$mode -b=3 -h=3 -s=300 -s_k=200 -q_enc=5 -act=relu -mask=b
         run -prec=$prec -mode=$mode -b=768 -h=3 -s=200 -s_k=256 -q_enc=1
+        # ... and under the fused norms: keys staged, and the residual on six heads (a cluster
+        # of two workgroups)
+        run -prec=$prec -mode=$mode -b=3 -h=3 -s=300 -s_k=100 -prenorm=1 -q_enc=2
+        run -prec=$prec -mode=$mode -b=3 -h=6 -s=300 -s_k=300 -prenorm=1 -norm_weights=1 \
+            -prenorm_residual=1 -q_enc=3
         # the fused norms, the pre-norm block (the layer norm, the Q residual, the RMS norm):
         # keys staged (up to 128) and streaming, without and with the norms' weights
         norms="-prenorm=1"

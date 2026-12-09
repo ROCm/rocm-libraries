@@ -66,8 +66,9 @@ norms as PyTorch operators.
 - Q encodings (`GDPA_Q_ENCODINGS`), each a pair `<name>_params` (`[buckets, 128]` or
   `[buckets, h, 128]`) and `<name>_bucket_values` (an integer a query row): the row takes its
   bucket's row of each table ahead of the attention, added in fp32 and rounded once. The
-  kernel adds them (eager calls without the fused norms; the buckets are not checked against
-  the tables); any other call adds them with PyTorch operators before the kernel.
+  kernel adds them (eager calls; a bucket out of its table raises an IndexError); any other
+  call adds them with PyTorch operators before the kernel. With the fused norms the block
+  runs on the encoded q: its layer norm, and a `residual` that is `q`.
 
 `max_seqlen_k` also selects the kernel: up to 384 keys a batch on a grid that fills the GPU
 twice over, the one that keeps a batch's K and V in LDS (see the example's README). The

@@ -53,7 +53,8 @@ at::Tensor varlen_fwd(const at::Tensor& q,            // total_q x num_heads x h
                       int window_size_left  = -1,
                       int window_size_right = -1,
                       int mask_type         = 0,
-                      // Q encoding tables (gdpa_fwd_args; not with the fused norms): table i is
+                      // Q encoding tables (gdpa_fwd_args; with the fused norms the block's q
+                      // is the encoded one, its residual too): table i is
                       // [buckets, head_size] or [buckets, num_heads, head_size] of query's
                       // dtype, q_encoding_buckets[i] an int32 bucket a query row
                       std::vector<at::Tensor> q_encoding_params  = {},

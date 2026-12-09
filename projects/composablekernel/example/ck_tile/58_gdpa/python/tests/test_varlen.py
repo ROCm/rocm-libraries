@@ -183,9 +183,40 @@ def test_gdpa_q_encoding_tables_with_run_time_arguments(options, dtype):
     assert torch.equal(out, gdpa_varlen_func(q_enc, k, v, qo, ko, 300, 200, scale=1 / 16, **options))
 
 
-def test_gdpa_q_encoding_tables_under_the_fused_norms():
-    # the fused norms' kernel takes no table: PyTorch adds them ahead of it, ahead of the layer
-    # norm (also where the norms run as PyTorch operators around the kernel)
+@pytest.mark.parametrize("heads", [3, 6])
+@pytest.mark.parametrize("keys", [100, 300])
+@pytest.mark.parametrize("residual", [False, True])
+def test_gdpa_q_encoding_tables_under_the_fused_norms(residual, keys, heads):
+    # the fused norms' kernel adds the tables ahead of the layer norm: the block runs on the
+    # encoded q, its residual too (six heads: a cluster of two workgroups)
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 130], [keys, 64]
+    q, k, v = jagged(q_lens, k_lens, heads, heads, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    n = q.shape[0]
+    pos = 0.25 * torch.randn((5, 128), device="cuda", dtype=torch.bfloat16)
+    ts = 0.25 * torch.randn((7, heads, 128), device="cuda", dtype=torch.bfloat16)
+    pos_b = torch.randint(0, 5, (n,), device="cuda", dtype=torch.int32)
+    ts_b = torch.randint(0, 7, (n,), device="cuda", dtype=torch.int32)
+    add = pos[pos_b.long()].float().view(n, 1, 128) + ts[ts_b.long()].float()
+    q_enc = (q.float() + add).to(q.dtype)
+    norms = dict(fused_rms_norm=True, fused_q_residual_add=True, fused_layernorm=True)
+    # (the reference: the same kernel, the one of the calls with run-time arguments)
+    listed = dict(ensemble_activation_list=["fast_gelu"] * heads)
+    out = gdpa_varlen_func(
+        q, k, v, qo, ko, 300, keys, scale=1 / 16, residual=q if residual else None,
+        pos_emb_params=pos, pos_emb_bucket_values=pos_b,
+        ts_encoding_params=ts, ts_encoding_bucket_values=ts_b, **norms,
+    )
+    ref = gdpa_varlen_func(
+        q_enc, k, v, qo, ko, 300, keys, scale=1 / 16,
+        residual=q_enc if residual else None, **norms, **listed,
+    )
+    assert torch.equal(out, ref)
+
+
+def test_gdpa_q_encoding_tables_with_the_norms_around_the_kernel():
+    # a combination of the norms no kernel fuses: PyTorch adds the tables ahead of the layer norm
     torch.random.manual_seed(0)
     q_lens, k_lens = [300, 130], [100, 64]
     q, k, v = jagged(q_lens, k_lens, 3, 3, torch.bfloat16)
@@ -194,16 +225,12 @@ def test_gdpa_q_encoding_tables_under_the_fused_norms():
     pos = torch.randn((5, 128), device="cuda", dtype=torch.bfloat16)
     pos_b = torch.randint(0, 5, (n,), device="cuda", dtype=torch.int32)
     q_enc = (q.float() + pos[pos_b.long()].float().view(n, 1, 128)).to(q.dtype)
-    for norms in (
-        dict(fused_rms_norm=True, fused_q_residual_add=True, fused_layernorm=True),
-        dict(fused_rms_norm=True, fused_layernorm=True),
-    ):
-        out = gdpa_varlen_func(
-            q, k, v, qo, ko, 300, 100, scale=1 / 16,
-            pos_emb_params=pos, pos_emb_bucket_values=pos_b, **norms,
-        )
-        ref = gdpa_varlen_func(q_enc, k, v, qo, ko, 300, 100, scale=1 / 16, **norms)
-        assert torch.equal(out, ref)
+    norms = dict(fused_rms_norm=True, fused_layernorm=True)
+    out = gdpa_varlen_func(
+        q, k, v, qo, ko, 300, 100, scale=1 / 16,
+        pos_emb_params=pos, pos_emb_bucket_values=pos_b, **norms,
+    )
+    assert torch.equal(out, gdpa_varlen_func(q_enc, k, v, qo, ko, 300, 100, scale=1 / 16, **norms))
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -353,6 +380,58 @@ def test_gdpa_start_end_offsets():
     k2, v2 = torch.cat([k[0:200], k[100:300]]), torch.cat([v[0:200], v[100:300]])
     ref = gdpa_ref(q, k2, v2, q_lens, [200, 200], 1 / 16)
     assert rel_l2(out, ref) < tolerance(torch.bfloat16)
+
+
+@pytest.mark.parametrize("norms", [False, True])
+def test_gdpa_q_encoding_tables_with_batch_maps(norms):
+    # the tables' buckets are the query rows' as q has them, whichever rows a batch takes:
+    # batches sharing keys, one batch of queries for every batch of keys, (start, end) pairs
+    torch.random.manual_seed(0)
+    fused = dict(fused_rms_norm=norms, fused_q_residual_add=norms, fused_layernorm=norms)
+
+    def tables_of(q):
+        n = q.shape[0]
+        pos = 0.25 * torch.randn((5, 128), device="cuda", dtype=q.dtype)
+        ts = 0.25 * torch.randn((7, q.shape[1], 128), device="cuda", dtype=q.dtype)
+        pos_b = torch.randint(0, 5, (n,), device="cuda", dtype=torch.int32)
+        ts_b = torch.randint(0, 7, (n,), device="cuda", dtype=torch.int32)
+        add = pos[pos_b.long()].float().view(n, 1, 128) + ts[ts_b.long()].float()
+        kwargs = dict(
+            pos_emb_params=pos, pos_emb_bucket_values=pos_b,
+            ts_encoding_params=ts, ts_encoding_bucket_values=ts_b,
+        )
+        return kwargs, (q.float() + add).to(q.dtype)
+
+    def ints(values):
+        return torch.tensor(values, dtype=torch.int32, device="cuda")
+
+    q_lens, kb_lens = [200, 1, 130, 64], [100, 257]
+    q, k, v = jagged(q_lens, kb_lens, 3, 3, torch.bfloat16)
+    tables, q_enc = tables_of(q)
+    args = (k, v, offsets(q_lens, "cuda"), offsets(kb_lens, "cuda"), 200, 257)
+    maps = dict(scale=1 / 16, ad_to_request_offset=ints([1, 0, 0, 1]), **fused)
+    assert torch.equal(
+        gdpa_varlen_func(q, *args, **maps, **tables), gdpa_varlen_func(q_enc, *args, **maps)
+    )
+
+    lq, k_lens = 150, [100, 257, 64]
+    q, k, v = jagged([lq], k_lens, 3, 3, torch.bfloat16)
+    tables, q_enc = tables_of(q)
+    args = (k, v, offsets([lq], "cuda"), offsets(k_lens, "cuda"), lq, 257)
+    maps = dict(
+        scale=1 / 16, broadcast_q=True, output_offset=ints([2 * lq, 0, lq]), **fused
+    )
+    assert torch.equal(
+        gdpa_varlen_func(q, *args, **maps, **tables), gdpa_varlen_func(q_enc, *args, **maps)
+    )
+
+    q, k, v = jagged([200, 130], [300], 3, 3, torch.bfloat16)
+    tables, q_enc = tables_of(q)
+    args = (k, v, ints([0, 200, 200, 330]), ints([0, 200, 100, 300]), 200, 200)
+    maps = dict(scale=1 / 16, use_start_end_offsets=True, total_num_objects=330, **fused)
+    assert torch.equal(
+        gdpa_varlen_func(q, *args, **maps, **tables), gdpa_varlen_func(q_enc, *args, **maps)
+    )
 
 
 def test_gdpa_queries_past_max_seqlen_q_are_left_out():

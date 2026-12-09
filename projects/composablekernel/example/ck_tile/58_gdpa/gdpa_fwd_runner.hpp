@@ -175,8 +175,6 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         for(auto& w : ln_w)
             w = ck_tile::type_convert<T>(1.f + ck_tile::type_convert<float>(w));
     }
-    if(p.prenorm_residual)
-        residual = q; // (the reference's copy: q becomes its layer norm there)
     const auto buf_bytes = [](const std::vector<T>& x) {
         return std::max<size_t>(x.size(), 1) * sizeof(T);
     };
@@ -349,6 +347,8 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                     q[at] = ck_tile::type_convert<T>(sum);
                 }
     }
+    if(p.prenorm_residual)
+        residual = q; // (the reference's copy: q becomes its layer norm below)
     if(p.prenorm)
         q = ck_tile::reference_gdpa_layernorm(q.data(),
                                               static_cast<size_t>(rows_q),

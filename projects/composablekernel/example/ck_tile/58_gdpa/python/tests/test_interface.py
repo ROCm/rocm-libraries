@@ -26,6 +26,22 @@ def test_gdpa_q_encoding_table_needs_its_buckets():
         gdpa_varlen_func(q, q, q, qo, qo, 10, 10, pos_emb_params=table)
 
 
+@pytest.mark.parametrize("bad", [-1, 4])
+@pytest.mark.parametrize("fused", [False, True])
+def test_gdpa_q_encoding_bucket_out_of_its_table(fused, bad):
+    # the kernel adds the tables without checking the buckets: the call does
+    q = torch.randn(10, 3, 128, device="cuda", dtype=torch.bfloat16)
+    qo = offsets([10], "cuda")
+    table = torch.randn(4, 128, device="cuda", dtype=torch.bfloat16)
+    buckets = torch.zeros(10, device="cuda", dtype=torch.int32)
+    buckets[7] = bad
+    norms = dict(fused_rms_norm=fused, fused_q_residual_add=fused, fused_layernorm=fused)
+    with pytest.raises(IndexError):
+        gdpa_varlen_func(
+            q, q, q, qo, qo, 10, 10, pos_emb_params=table, pos_emb_bucket_values=buckets, **norms
+        )
+
+
 def test_gdpa_rejects_unknown_activation():
     q = torch.randn(64, 2, 128, device="cuda", dtype=torch.bfloat16)
     lens = offsets([64], "cuda")

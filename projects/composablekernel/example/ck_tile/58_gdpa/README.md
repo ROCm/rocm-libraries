@@ -33,10 +33,10 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
   runner's `-mask`: causal, sliding windows from the top-left or the bottom-right; the key
   tiles out of a query tile's windows are not computed) and a scale past the activation
   (`out_scale`); no bias, dropout or LSE;
-- Q encoding tables (`q_encoding_ptr`, up to five; not with the fused norms): a query row
-  takes Q plus its bucket's row of each table (`q_encoding_bucket_ptr`, a bucket a row; a
-  table has a row a bucket, or a bucket and head), added in fp32 and rounded once, as the
-  tile's Q enters the QK gemm's registers;
+- Q encoding tables (`q_encoding_ptr`, up to five): a query row takes Q plus its bucket's
+  row of each table (`q_encoding_bucket_ptr`, a bucket a row; a table has a row a bucket, or
+  a bucket and head), added in fp32 and rounded once, as the tile's Q enters the QK gemm's
+  registers (the pre-norm kernel: in LDS, ahead of the tile's layer norm);
 - group mode: several batches on one set of keys (`kv_batch_ptr`), one batch of queries for
   every batch of keys (`broadcast_q`), the output's batches where `seqstart_o_ptr` says,
   (start, end) offsets (`seqstart_pairs`); a batch's queries past `max_seqlen_q` are left out;
@@ -102,7 +102,8 @@ Another combination of the norms has no kernel; `ck_tile_gdpa` then runs the att
 kernel and the norms as PyTorch operators around it. The run-time arguments (the activation,
 the mask, `out_scale`, the head count) are every instance's.
 
-The pre-norm kernel takes no Q encoding table (`ck_tile_gdpa` adds them ahead of it).
+With Q encoding tables the block's `Q` is the encoded one: the layer norm and
+`prenorm_residual` take Q plus its tables' rows.
 
 Runner: `-prenorm=1`, `-norm_weights=1`, `-prenorm_residual=1`, `-norm_eps=`.
 

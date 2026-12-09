@@ -373,13 +373,15 @@ class TestDispatch(unittest.TestCase):
         # without the norms: the plain kernels
         self.assertEqual(sel(), "resident")
 
-    def test_q_encodings_select_the_plain_kernels(self):
+    def test_q_encodings_select_the_kernels(self):
         # a Q encoding table (512) with its buckets (1024): the kernels without the fused norms
         self.assertEqual(self.select(norms=512 + 1024)[2], "resident")
         self.assertEqual(self.select(norms=512 + 1024, seqlen_k=385)[2], "stream")
         self.assertIsNone(self.select(norms=512))
-        self.assertIsNone(self.select(norms=1 + 512 + 1024))
-        self.assertIsNone(self.select(norms=1 + 512 + 1024, seqlen_k=129))
+        # ... and the fused norms' kernels
+        self.assertEqual(self.select(norms=1 + 512 + 1024, seqlen_k=128)[2], "prenorm")
+        self.assertEqual(self.select(norms=1 + 512 + 1024, seqlen_k=129)[2], "prenorm_qkept")
+        self.assertIsNone(self.select(norms=1 + 512))
 
     def test_unsupported_select_nothing(self):
         self.assertIsNone(self.select(hdim=64))

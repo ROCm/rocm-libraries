@@ -305,9 +305,6 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                 "a Q encoding table comes with its buckets, at most ",
                 int{gdpa_fwd_args::kQEncodings},
                 " tables");
-    TORCH_CHECK_NOT_IMPLEMENTED(q_encoding_params.empty() || !fused_rms_norm,
-                                "No GDPA forward kernel takes Q encoding tables with the fused "
-                                "norms");
     for(std::size_t i = 0; i < q_encoding_params.size(); ++i)
     {
         const at::Tensor& params  = q_encoding_params[i];
