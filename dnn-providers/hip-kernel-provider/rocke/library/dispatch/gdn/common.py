@@ -175,9 +175,10 @@ class GdnDecodeTunedSpec:
     configuration and are the same on every problem the tile admits
     (``rocke.dispatch.tuning``). ``kernel_spec`` is the concrete kernel spec of
     ``arch``'s kernel module, which the builder, launcher and kernel name read.
-    :meth:`identity` is the kernel spec's own field dict, so
-    ``KernelId.spec_hash`` (and ``compile_key``) names the compiled kernel
-    exactly as it did when dispatch handed out the kernel spec itself.
+    :meth:`identity` is the kernel spec's field dict (with default-off
+    ``state_saddr=False`` omitted so ``KernelId.spec_hash`` and
+    ``compile_key`` match stored caches recorded before the knob existed,
+    while ``state_saddr=True`` stays distinct).
     """
 
     arch: str
@@ -189,7 +190,10 @@ class GdnDecodeTunedSpec:
     kernel_spec: Any
 
     def identity(self) -> dict:
-        return asdict(self.kernel_spec)
+        payload = asdict(self.kernel_spec)
+        if payload.get("state_saddr") is False:
+            payload.pop("state_saddr")
+        return payload
 
     def kernel_name(self) -> str:
         return self.kernel_spec.kernel_name()

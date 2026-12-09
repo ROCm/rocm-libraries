@@ -30,6 +30,7 @@ from kernels.gfx950.gdn_decode import (
     register_error,
     row_loads_applies,
     row_loads_overrides,
+    state_saddr_applies,
     stream_rows_applies,
     xcd_remap_applies,
 )
@@ -54,6 +55,7 @@ from .axes import (
     ROW_LOADS_AXIS,
     STATE_LOAD_HINT_AXIS,
     STATE_STORE_HINT_AXIS,
+    STATE_SADDR_AXIS,
     STREAM_ROWS_AXIS,
     XCD_REMAP_AXIS,
 )
@@ -98,11 +100,17 @@ assert (
 assert set(PRODUCTION_WAVES_PER_EU) <= set(FULL_WAVES_PER_EU)
 
 # Every dataclass default that is not a problem or tile field: the
-# problem-independent values the knobs are a delta against.
+# problem-independent values the knobs are a delta against. Default-off
+# opt-in knobs added after stored pins existed are omitted while their
+# default stays False, so pre-existing stored pins keep their ``config_key``
+# and ``tuning_id`` (if the default ever changes away from False it enters
+# the fingerprint and refuses stale pins).
+_OMIT_DEFAULT_OFF_FIELDS = frozenset({"state_saddr"})
 _SPEC_DEFAULTS = {
     name: default
     for name, default in FIELD_DEFAULTS.items()
     if name not in PROBLEM_FIELDS | TILE_FIELDS
+    and not (name in _OMIT_DEFAULT_OFF_FIELDS and default is False)
 }
 
 # Every value each knob axis can take (its base value included). A pinned
@@ -130,6 +138,7 @@ _SCOPED_AXES = (
     (STREAM_ROWS_AXIS, stream_rows_applies),
     (INTERLEAVE_COLS_AXIS, interleave_cols_applies),
     (OUT_LDS_AXIS, out_lds_applies),
+    (STATE_SADDR_AXIS, state_saddr_applies),
     (ROW_LOADS_AXIS, row_loads_applies),
 )
 
@@ -206,8 +215,9 @@ class GdnDecodeSpace(WavesPerEuSpace):
 
     * ``conv_once`` needs ``fuse_conv``; ``norm_gate_once`` and ``out_lds``
       need ``fuse_out_norm``;
-    * ``dpp_reduce``, ``xcd_remap``, ``stream_rows``, ``interleave_cols`` and
-      ``row_loads`` apply on the tiles where they change the emitted code;
+    * ``dpp_reduce``, ``xcd_remap``, ``stream_rows``, ``interleave_cols``,
+      ``state_saddr`` and ``row_loads`` apply on the tiles where they change
+      the emitted code;
     * a forced ``row_loads`` that is the order ``auto`` picks anyway
       (``row_loads_overrides`` is False: its knobs and ``waves_per_eu`` give
       auto that order) is auto's kernel, so it is dropped too (:meth:`inert`).
