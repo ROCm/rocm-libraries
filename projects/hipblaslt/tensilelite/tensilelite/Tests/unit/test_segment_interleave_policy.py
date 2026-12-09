@@ -569,6 +569,26 @@ def test_streamk_pairs_unless_mx_with_shadow_init(derive, mode, mx, shadow_init,
         assert sol["LdsNumBytes"] == 235520
 
 
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
+@pytest.mark.parametrize("mx,shadow_init,valid", [
+    pytest.param(False, True, True, id="fp8"),
+    pytest.param(True, False, True, id="mx-no-shadow-init"),
+    pytest.param(True, True, False, id="mx-shadow-init"),
+])
+def test_persistent_tight_brotate_needs_paired_buffers(derive, strategy, mx, shadow_init, valid):
+    # Persistent MX kernels with shadow init skip pairing; tight B rotation cannot run unpaired.
+    problem = {"MXBlockA": 32, "MXBlockB": 32} if mx else {}
+    sol, out = derive(1, LDSSegmentBRotate=1, StreamK=3, GlobalSplitU=0,
+                      StreamKForceDPOnly=int(strategy == "DataParallel"),
+                      ForceDisableShadowInit=not shadow_init, ProblemType=problem)
+    assert sol["Valid"] == valid, out
+    if valid:
+        assert sol["TileProcessingStrategy"] == strategy
+        assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    else:
+        assert "LDSSegmentBRotate on a tight layout requires paired LDS buffers" in out
+
+
 @pytest.mark.parametrize("mode", [-1, 1])
 @pytest.mark.parametrize("mx", [False, True], ids=["fp8", "mxfp8"])
 @pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
@@ -607,9 +627,16 @@ def test_persistent_paired_budget_failure_keeps_unpaired_interleave(derive, monk
 
 
 @pytest.mark.parametrize("problem_index", [0, 1, 2], ids=["bf16", "fp8-shared-B", "mxfp8"])
-def test_persistent_yaml_reaches_paired_tail_reset(problem_index):
+def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
+    import importlib
     from pathlib import Path
     from config_harness import solutions_from_config, emit_kernels_from_config
+
+    # These kernels tail-fold; a persistent kernel that cannot fold keeps the tail loop and its paired reset.
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
+    # derive in this process: pool workers would not see the patch
+    monkeypatch.setattr(importlib.import_module("tensilelite.Common.Parallel"), "CPUThreadCount", lambda enable=True: 1)
 
     config = (Path(__file__).resolve().parents[1] / "common" / "streamk" /
               "gfx1250" / "core" / "paired_lds_tail.yaml")
