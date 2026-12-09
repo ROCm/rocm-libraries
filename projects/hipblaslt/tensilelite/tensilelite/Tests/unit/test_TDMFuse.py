@@ -3107,20 +3107,6 @@ def _policyKernel(gfx1250_iim, tmp_path_factory, fuse, numWaves, mxA, mxB, polic
     return _POLICY_KERNELS[cell]
 
 
-# Both scales on two waves overflow the SGPR budget under StreamK on TDMFuse 2/3. Codegen rejects the kernel
-# (error 2, nothing emitted); no Solution rule refuses it.
-_STREAMK_SGPR_OVERFLOW = {(2, 2, 32, 32), (3, 2, 32, 32)}
-
-
-def _assertSgprOverflow(capsys, emitted):
-    """Codegen's SGPR-overflow rejection: error 2 and no kernel source."""
-    _, source, err = emitted
-    out = capsys.readouterr().out
-    assert err == -2 and not source, (err, len(source or ""))
-    assert "Generating kernel source resulted in error 2" in out, out[-2000:]
-    assert "overflowed max SGPRS" in out, out[-2000:]
-
-
 def _sgprNamesUsed(kernel, *prefixes):
     pattern = re.compile(r"\bsgpr((?:%s)\w*)" % "|".join(prefixes))
     return {name for _, operands in kernel.instructions for op in operands for name in pattern.findall(op)}
@@ -3147,6 +3133,10 @@ def test_persistent_cluster_kernels_read_only_defined_increment_sgprs(
     assert not {name for name in used if "sgpr" + name not in k.symbols}, sorted(used)
 
 
+# The data tensor whose set carries both scales on a block row (A_MX, B_MX).
+_BOTH_SCALES_SET_OWNER = {2: "A", 3: "B"}
+
+
 def _expectedKOffsets(fuse, mxA, mxB):
     """{(tensor whose Group0 names the set, increment)}: one StreamK K-offset per live set."""
     scales = [tc for tc, mx in (("MXSA", mxA), ("MXSB", mxB)) if mx]
@@ -3157,7 +3147,7 @@ def _expectedKOffsets(fuse, mxA, mxB):
         return {("A", "tdmABIncs"), (scales[0], inc)}
     if not scales:
         return {("A", "GlobalReadIncsA"), ("B", "GlobalReadIncsB")}
-    owner = _SCALE_SET_OWNER[fuse, scales[0]]
+    owner = _SCALE_SET_OWNER[fuse, scales[0]] if len(scales) == 1 else _BOTH_SCALES_SET_OWNER[fuse]
     other = "B" if owner == "A" else "A"
     expected = {(owner, "tdmABIncs"), (other, "GlobalReadIncs" + other)}
     if len(scales) == 2:
@@ -3174,12 +3164,8 @@ _STREAMK_CELLS = [(fuse, numWaves, 0, 0) for fuse in (1, 2, 3) for numWaves in (
 @pytest.mark.parametrize("fuse, numWaves, mxA, mxB", _STREAMK_CELLS,
                          ids=["tdmfuse%d-w%d-a%d-b%d" % cell for cell in _STREAMK_CELLS])
 def test_streamk_kernels_move_every_live_set_to_the_tile_start(
-        gfx1250_iim, tmp_path_factory, capsys, fuse, numWaves, mxA, mxB):
+        gfx1250_iim, tmp_path_factory, fuse, numWaves, mxA, mxB):
     """Each live descriptor set takes StreamKLocalStart times the increment it advances by."""
-    if (fuse, numWaves, mxA, mxB) in _STREAMK_SGPR_OVERFLOW:
-        _assertSgprOverflow(capsys, _policyEmit(gfx1250_iim, tmp_path_factory, fuse, numWaves, mxA, mxB,
-                                                "streamk"))
-        return
     k = _policyKernel(gfx1250_iim, tmp_path_factory, fuse, numWaves, mxA, mxB, "streamk")
     found = {(k.setIndex(group), inc) for group, inc in _kOffsetProducts(k.source)}
     expected = {(k.setIndex("tdm%sGroup0" % tc), inc) for tc, inc in _expectedKOffsets(fuse, mxA, mxB)}
@@ -3189,13 +3175,9 @@ def test_streamk_kernels_move_every_live_set_to_the_tile_start(
 
 @pytest.mark.parametrize("policy", ["dp", "streamk"])
 @pytest.mark.parametrize("fuse", [2, 3])
-def test_each_persistent_tile_rebuilds_mxsb_disabled_on_wave_0(gfx1250_iim, tmp_path_factory, capsys,
-                                                               fuse, policy):
+def test_each_persistent_tile_rebuilds_mxsb_disabled_on_wave_0(gfx1250_iim, tmp_path_factory, fuse, policy):
     """The per-tile descriptor rebuild runs inside the persistent loop, so wave 0 holds MXSB's stash
     disabled on every tile, not only the first."""
-    if policy == "streamk" and (fuse, 2, 32, 32) in _STREAMK_SGPR_OVERFLOW:
-        _assertSgprOverflow(capsys, _policyEmit(gfx1250_iim, tmp_path_factory, fuse, 2, 32, 32, policy))
-        return
     k = _policyKernel(gfx1250_iim, tmp_path_factory, fuse, 2, 32, 32, policy)
     starts = [index for name, index in k.labels.items() if "PersistentLoopStart" in name]
     begin, _ = k.mainLoop()
@@ -3203,6 +3185,49 @@ def test_each_persistent_tile_rebuilds_mxsb_disabled_on_wave_0(gfx1250_iim, tmp_
                 if mnemonic == "s_cmov_b32" and operands[:2] == ["s[sgprtdmMXSBGroup0+0]", "0"]]
     assert starts and disables, (starts, disables)
     assert any(min(starts) <= index < begin for index in disables), (starts, disables, begin)
+
+
+# A scale folded into a data tensor's set: one scale on TDMFuse 1 (TDMFuse 2/3 carry a lone scale over
+# to 1 or decline it), and MXSA when both ride two waves on TDMFuse 2/3 (MXSB is stashed there, wraps
+# by its own WrapU and keeps it).
+_FOLDED_SCALE_CELLS = [(1, numWaves, mxA, mxB, policy, scale)
+                       for numWaves in (2, 4)
+                       for mxA, mxB, scale in ((32, 0, "MXSA"), (0, 32, "MXSB"))
+                       for policy in ("dp", "streamk")] \
+    + [(fuse, 2, 32, 32, policy, "MXSA") for fuse in (2, 3) for policy in ("dp", "streamk")]
+
+
+@pytest.mark.parametrize("fuse, numWaves, mxA, mxB, policy, scale", _FOLDED_SCALE_CELLS,
+                         ids=["tdmfuse%d-w%d-a%d-b%d-%s-%s" % cell for cell in _FOLDED_SCALE_CELLS])
+def test_persistent_kernels_release_a_folded_scale_stagger_sgprs(
+        gfx1250_iim, tmp_path_factory, fuse, numWaves, mxA, mxB, policy, scale):
+    """The scale's WrapU and increment are folded into the owning set's before the main loop and
+    nothing reads them afterwards, so a persistent kernel gives the three SGPRs back there. Each
+    tile writes them again before it reads them. The two-wave StreamK kernel with both scales on
+    TDMFuse 2/3 does not fit the 106 SGPRs of gfx1250 without them."""
+    from config_harness import assert_assembles
+
+    k = _policyKernel(gfx1250_iim, tmp_path_factory, fuse, numWaves, mxA, mxB, policy)
+    lines = [line.split("//")[0].strip() for line in k.source.splitlines()]
+    loop = next(i for i, line in enumerate(lines) if line.startswith("label_LoopBeginL"))
+    tile = next(i for i, line in enumerate(lines) if line.startswith("label_PersistentLoopStart"))
+    fold = max(i for i, line in enumerate(k.source.splitlines()[:loop])
+               if re.search(r"hoist: WrapU[AB] = .*WrapU%s" % scale, line))
+
+    for name in ("WrapU" + scale, "GlobalReadIncs" + scale):
+        undef = [i for i, line in enumerate(lines) if re.match(r"\.set\s+sgpr%s,\s*UNDEF" % name, line)]
+        assert len(undef) == 1 and fold < undef[0] < loop, (name, fold, undef, loop)
+        assert not any("sgpr" + name in line for line in lines[undef[0] + 1:]), name
+        # The register is reused from here to the end of the tile, so the next tile must not
+        # read what this one left: each word's first reference in the tile is a write.
+        for word in ("%s\\+0" % name, "%s\\+1" % name) if name.startswith("WrapU") else ("%s\\+0" % name,):
+            ref = re.compile(r"s\[sgpr%s\]" % word)
+            first = next(line for line in lines[tile:undef[0]] if ref.search(line))
+            dst, _, sources = first.partition(",")
+            assert ref.search(dst) and not ref.search(sources), (name, first)
+    declared = re.search(r"\.amdhsa_next_free_sgpr\s+(\d+)", k.source)
+    assert declared and int(declared.group(1)) <= 106, declared
+    assert_assembles(k.source, "tdmfuse%d-w%d-a%d-b%d-%s" % (fuse, numWaves, mxA, mxB, policy))
 
 
 @pytest.mark.parametrize("policy", [_STREAMK, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
