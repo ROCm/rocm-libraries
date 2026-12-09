@@ -1621,3 +1621,24 @@ TEST_F(PrecondItilu0, sync_split_residual_stop_returns_the_checked_factor)
           / 10.0;
     EXPECT_LE(residual, 0.2);
 }
+
+// A rejected (non-finite) update keeps the current value, not a value left in the
+// workspace: one sweep on [[2, 0], [1, 3]] from A, then one from a zero start on the same
+// buffer, where L(1,0) = 1 / 0 is rejected and must stay 0 instead of the first 0.5.
+TEST_F(PrecondItilu0, sync_split_rejected_update_keeps_the_current_value)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 1, 3};
+    a.ind = {0, 0, 1};
+    a.val = {2.0, 1.0, 3.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, 0, 1));
+    ASSERT_EQ(r.compute(handle, default_tol<double>()).compute_status, rocsparse_status_success);
+    EXPECT_EQ(to_host(r.dilu), (std::vector<double>{2.0, 0.5, 3.0}));
+
+    upload(r.dilu, std::vector<double>(3, 0.0));
+    ASSERT_TRUE(r.dilu.ptr);
+    ASSERT_EQ(r.compute(handle, default_tol<double>()).compute_status, rocsparse_status_success);
+    EXPECT_EQ(to_host(r.dilu), (std::vector<double>{2.0, 0.0, 3.0}));
+}
