@@ -448,17 +448,23 @@ namespace TensileLite
 
                 auto comp = [](const std::pair<int, double>& e1, const std::pair<int, double>& e2) { return e1.second < e2.second; };
                 std::stable_sort(performance.begin(),performance.end(),comp);
-                // TODO: This is the simple threshold method.
-                // May use the best perf * 1.x as threshold in the future.
-                size_t index    = std::min(performance.size() - 1, size_t(performance.size() * m_predictionThreshold));
-                auto threshhold = performance[index].second;
-
                 // push content
                 if(!m_qSolutionIdx.empty())
                 {
                     throw std::runtime_error(
                         "[AllSolutionsIterator::preProblem] Solution queue is not empty");
                 }
+                // No solution passed the checks: leave the queue empty so none run.
+                if(performance.empty())
+                {
+                    std::cout << "predict performance: no solution supports this problem"
+                              << std::endl;
+                    return;
+                }
+                // TODO: This is the simple threshold method.
+                // May use the best perf * 1.x as threshold in the future.
+                size_t index    = std::min(performance.size() - 1, size_t(performance.size() * m_predictionThreshold));
+                auto threshhold = performance[index].second;
 
                 for (int i=0; i<performance.size(); i++)
                 {
@@ -730,14 +736,17 @@ namespace TensileLite
 
                 auto comp = [](const std::pair<int, double>& e1, const std::pair<int, double>& e2) { return e1.second < e2.second; };
                 std::stable_sort(performance.begin(),performance.end(),comp);
-                size_t index    = std::min(performance.size() - 1, size_t(performance.size() * m_predictionThreshold));
-                auto threshhold = performance[index].second;
                 // push content
                 if(!m_qSolutionIdx.empty())
                 {
                     throw std::runtime_error(
                         "[TopSolutionIterator::preProblem] Solution queue is not empty");
                 }
+                // No solution passed the checks: leave the queue empty so none run.
+                if(performance.empty())
+                    return;
+                size_t index    = std::min(performance.size() - 1, size_t(performance.size() * m_predictionThreshold));
+                auto threshhold = performance[index].second;
 
                 for (int i=0; i<performance.size(); i++)
                 {

@@ -199,31 +199,18 @@ namespace TensileLite
                 m_padMXScaleTensorFreeDim = (archName.find("gfx950") != std::string::npos);
             }
 
-            std::vector<bool> isComplex;
-            if(args.count("problem-identifier"))
-            {
-                ContractionProblemGemm::IdentifierToIndices(
-                    args["problem-identifier"].as<std::string>(),
-                    m_freeIndices,
-                    m_batchIndices,
-                    m_boundIndices,
-                    m_aOps,
-                    m_bOps,
-                    m_cOps,
-                    m_dOps);
-
-                for(size_t i = 0; i < isComplex.size(); i++)
-                {
-                    if(isComplex[i])
-                    {
-                        std::runtime_error("Complex is not supported.");
-                    }
-                }
-            }
-            else
-            {
-                std::runtime_error("Currently only accepts identifier as input.");
-            }
+            // The problem layout comes only from the identifier; without it there are no
+            // free/batch/bound indices to build problems from.
+            if(!args.count("problem-identifier"))
+                throw std::runtime_error("Currently only accepts identifier as input.");
+            ContractionProblemGemm::IdentifierToIndices(args["problem-identifier"].as<std::string>(),
+                                                        m_freeIndices,
+                                                        m_batchIndices,
+                                                        m_boundIndices,
+                                                        m_aOps,
+                                                        m_bOps,
+                                                        m_cOps,
+                                                        m_dOps);
 
             // Slice factory of --split-devices N. --split-dim M: M becomes this device's share
             // (A split, B replicated). --split-dim N: N becomes its share (B split, A replicated).
