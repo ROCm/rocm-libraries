@@ -1,10 +1,7 @@
 # Apply Every Merged PR Patch to Subrepos
 # ----------------------------------------
-# A develop push can contain more than one merged pull request. This workflow
-# enumerates the complete first-parent range since the last successful run and
-# synchronizes each commit oldest-first. Runs are serialized for develop; if
-# GitHub replaces a pending run, its successor recovers the omitted range from
-# the last successful run's head SHA.
+# Each destination is an independent ordered queue. A failed mirror job does
+# not cancel or move the checkpoint of any other destination.
 
 name: Merged PR to Patch Subrepos
 
@@ -16,15 +13,78 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: pr-merge-sync-patch-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
-  patch:
+  plan:
+    name: Plan destination queues
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    concurrency:
+      group: pr-merge-sync-plan-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout mirror tooling and pushed history
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: .github
+          sparse-checkout-cone-mode: true
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install pydantic requests
+
+      - name: Resolve current develop tip
+        id: source
+        run: |
+          git fetch origin develop
+          echo "sha=$(git rev-parse origin/develop)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout current mirror tooling
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: .github
+          sparse-checkout-cone-mode: true
+          ref: ${{ steps.source.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Plan independent destination queues
+        id: plan
+        env:
+          ACTIONS_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_TIP: ${{ steps.source.outputs.sha }}
+        run: |
+          python .github/scripts/pr_merge_sync_push_range.py \
+            --repo "$REPOSITORY" \
+            --before "$SOURCE_TIP" \
+            --after "$SOURCE_TIP" \
+            --resume-workflow "pr-merge-sync-patches.yml" \
+            --branch "$GITHUB_REF_NAME" \
+            --plan-matrix \
+            --config ".github/repos-config.json" \
+            --debug
+
+  mirror:
+    name: mirror / ${{ matrix.subtree }} / from ${{ matrix.start }} / through ${{ matrix.after }}
+    needs: plan
+    if: ${{ needs.plan.outputs.matrix != '{"include":[]}' }}
+    concurrency:
+      group: pr-merge-sync-${{ matrix.subtree }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    permissions:
       contents: read
       pull-requests: read
     steps:
@@ -42,6 +102,7 @@ jobs:
           sparse-checkout: .github
           sparse-checkout-cone-mode: true
           token: ${{ steps.generate-token.outputs.token }}
+          ref: ${{ matrix.after }}
           fetch-depth: 0
 
       - name: Set up Python
@@ -49,29 +110,26 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install pydantic requests
+      - name: Install Python dependencies
+        run: pip install pydantic requests
 
       - name: Set up Git user
         run: |
           git config user.name "assistant-librarian[bot]"
           git config user.email "assistant-librarian[bot]@users.noreply.github.com"
 
-      - name: Synchronize source commits since the last mirror checkpoint
+      - name: Synchronize destination queue
         env:
-          ACTIONS_TOKEN: ${{ github.token }}
-          AFTER_SHA: ${{ github.event.after }}
-          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ matrix.after }}
+          BEFORE_SHA: ${{ matrix.start }}
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
+          SUBTREE: ${{ matrix.subtree }}
         run: |
           python .github/scripts/pr_merge_sync_push_range.py \
             --repo "$REPOSITORY" \
             --before "$BEFORE_SHA" \
             --after "$AFTER_SHA" \
-            --resume-workflow "pr-merge-sync-patches.yml" \
-            --branch "$GITHUB_REF_NAME" \
+            --subtree "$SUBTREE" \
             --config ".github/repos-config.json" \
             --debug

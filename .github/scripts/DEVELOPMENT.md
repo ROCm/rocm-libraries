@@ -177,13 +177,18 @@ Add a lightweight job to `pre-commit.yml` or a new `scripts-unit-tests.yml`:
 
 ### Mirror Sync — push ranges, PR detection, and patch application
 
-`pr_merge_sync_push_range.py` drives the automatic `develop` workflow. It finds
-the nearest successful mirror checkpoint on local first-parent history, then
-resolves and synchronizes every later commit oldest-first. The automatic search
-checks at most 100 source commits and fails instead of guessing when no
-checkpoint exists or the push rewrites history. `pr_detect_changed_subtrees.py`
-and `pr_merge_sync_patches.py` remain the single-PR detection and application
-entry points used by the manual workflow.
+`pr_merge_sync_push_range.py` drives the automatic `develop` workflow. Planning
+runs in a small serialized queue and resolves the current `develop` tip only
+after entering that queue, so a surviving plan absorbs replaced push events and
+stale reruns. It recovers each destination's queue start from the nearest
+completed planner snapshot, failing closed when workflow history is unavailable
+or incomplete. Matrix jobs encode their exclusive start and planned tip, run
+under destination-specific concurrency, and synchronize commits oldest-first.
+A failed destination retries its own range without delaying or moving another
+destination's checkpoint. The first matrix run bootstraps from the nearest
+successful legacy workflow job. `pr_detect_changed_subtrees.py` and
+`pr_merge_sync_patches.py` remain the single-PR detection and application entry
+points used by the manual workflow.
 
 **Never test changes to these scripts by merging to `develop`** — use the
 approaches below.
