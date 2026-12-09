@@ -143,6 +143,31 @@ def storeCachelineAlignEnabled(kernel) -> bool:
     return miWaveTile is None or miWaveTile[0] >= 4
 
 
+def halfDisjointLdsForWaveTile(miWaveTile) -> bool:
+    """Whether an MXFP8 subtile kernel gets the half-disjoint code or the uniform-epoch
+    code it had before the half-disjoint schedule (pre-#15157).
+
+    The one place this is decided, from the kernel's own MIWaveTile.
+
+    Even in both dimensions: the PGR2 partition-prefetch main loops get the
+    half-disjoint schedule (half-disjoint or refused), and the MXFP8 subtile
+    kernel gets what came with it outside the loop: the grouped post-loop
+    stores, the tail loop's scale wait states, the StreamK epoch assert and
+    the MT-tagged comments.
+
+    Odd in either dimension: none of that.  The main loops get the
+    uniform-epoch cohort schedule and the generated kernel is the one from
+    before #15157 (42f50b64e15 is the last commit that generates it), plus
+    whatever unrelated changes develop has made to it since: the
+    half-disjoint plan, its passes and its checks do not know an odd tile.
+
+    An MX subtile kernel with an odd MIWaveTile does not validate today, so
+    every kernel that builds takes the even side; the odd side is reached
+    once odd wave tiles validate.
+    """
+    return all(int(tiles) % 2 == 0 for tiles in miWaveTile[:2])
+
+
 def isMxf4SubtilePath(kernel) -> bool:
     """Scope gate for the MXF4 subtile optimizations: TN, subtile, MXF4->bf16.
 

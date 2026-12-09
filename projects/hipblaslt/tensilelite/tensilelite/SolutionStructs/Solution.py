@@ -103,7 +103,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import halfDisjointLdsForWaveTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
 def _oneSidedMX(state):
@@ -5081,7 +5081,9 @@ class Solution(collections.abc.Mapping):
       # this is truly dual-period. The provisional gate above also covers
       # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
       # retain its existing partition eligibility.
-      if dualPeriodMXFP8:
+      # The requirement came with the half-disjoint schedule; an odd
+      # MIWaveTile keeps the pre-#15157 schedule and its eligibility.
+      if dualPeriodMXFP8 and halfDisjointLdsForWaveTile(state["MIWaveTile"]):
         # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
         # granularity (2 MFMA tiles) with the scheduler's own rule, so count
         # the partitions with that rule.  Partition-directed prefetch needs

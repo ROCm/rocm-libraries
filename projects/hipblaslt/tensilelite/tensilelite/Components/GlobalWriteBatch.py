@@ -48,6 +48,7 @@ from ..Common import DataDirection, SemanticVersion, isSubtileMultiDU, \
     isMxf4SubtilePath, lsuPublishedVgprs, plsinStoreScope
 from ..Common.DataType import DataType
 from ..Common.Utilities import storeCachelineAlignEnabled  # also imported from here by other modules
+from ..Common.Utilities import halfDisjointLdsForWaveTile
 from ..Component import GlobalWriteComponents
 from ..Component import Component
 from ..SolutionStructs import Solution
@@ -2145,9 +2146,12 @@ class GlobalWriteBatchWriter:
     # MX-fp8 takes the MXF4 grouped layout: the OOB guards and D stores go after
     # all of the beta math, so no store-skip branch is taken with C loads in flight.
     _pt = self.kernel["ProblemType"]
+    # The uniform-epoch kernel (pre-#15157; an odd MIWaveTile) stores
+    # each N group as it is computed.
     is16bitSubtileMxf8 = is16bitSubtile \
         and _pt["DataTypeA"].is8bitFloat() and _pt["DataTypeB"].is8bitFloat() \
-        and bool(_pt["MXBlockA"] or _pt["MXBlockB"])
+        and bool(_pt["MXBlockA"] or _pt["MXBlockB"]) \
+        and halfDisjointLdsForWaveTile(self.kernel["MIWaveTile"])
     groupSubtileStores = is16bitSubtileMxf4 or is16bitSubtileMxf8
     # fused-A2A PUSH pass: the A2A tiles go to the LOCAL D output and the cross-card
     # move is an SDMA copy issued afterwards, not a CU store.  Those stores must bypass

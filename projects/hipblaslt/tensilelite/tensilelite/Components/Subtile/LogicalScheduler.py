@@ -47,6 +47,7 @@ from rocisa.instruction import Instruction, \
 from ...Common.GlobalParameters import globalParameters
 from ...Common import isMxf4SubtilePath, persistentSpatialCluster, plsinBlockSchedTile
 from ...Common.Utilities import storeCachelineAlignEnabled
+from ...Common.Utilities import halfDisjointLdsForWaveTile  # the name the odd-wave-tile work imports from here
 
 
 # ds_load_b128 reads 4 contiguous VGPRs.

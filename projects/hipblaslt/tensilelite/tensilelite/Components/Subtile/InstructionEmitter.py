@@ -288,7 +288,8 @@ class InstructionEmitter:
     def _commentMt(self, placement):
         """The MT iteration named in dual-period LR/GR comments, for readers of
         the asm and its tests; None keeps every other kernel's comments."""
-        if getattr(self.config, 'dualPeriodScale', False):
+        if getattr(self.config, 'dualPeriodScale', False) \
+                and self.config.halfDisjointLds:
             return placement.mtIteration
         return None
 
@@ -944,8 +945,11 @@ class InstructionEmitter:
                 # operands, and a VALU write needs two wait states before any
                 # MFMA source read. The mask/shift order does not track MFMA
                 # order, so pad here rather than rely on the instructions
-                # between the last write and its reader.
-                if scaleVgprs and _data_is_8bit_float:
+                # between the last write and its reader.  The uniform-epoch
+                # kernel (pre-#15157; halfDisjointLds off) has no such pad and
+                # is kept as it was.
+                if scaleVgprs and _data_is_8bit_float \
+                        and self.config.halfDisjointLds:
                     module.add(SNop(
                         waitState=1,
                         comment="VALU scale write -> MFMA scale read: 2 wait states"))
