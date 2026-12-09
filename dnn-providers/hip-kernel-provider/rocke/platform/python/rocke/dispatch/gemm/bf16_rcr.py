@@ -177,16 +177,29 @@ _DECODE_M_MAX = 32  # only compete for skinny (decode/GEMV) M
 
 def _spec_cdna_decode(req: GemmRequest, name: str) -> UniversalGemmSpec:
     wt_m, wt_n, wt_k = 16, 16, 32
+    tile_k = 32
     warp_n = max(1, _DECODE_TILE_N // wt_n)
     while warp_n > 1 and (warp_n * 64 > 1024 or _DECODE_TILE_N % (warp_n * wt_n) != 0):
         warp_n //= 2
+    # pad_k puts an in-loop K-tail mask on every K tile (about 2x the loop
+    # instructions), so the unpadded binary is taken whenever K is a whole number
+    # of tile_k. Split-K slices are whole tile_k multiples whenever K is (see
+    # helpers.split_k), so this also covers the sliced K loop. pad_n forces
+    # per-element epilogue stores, so it is taken only when N is not a whole
+    # number of tiles.
+    pad_k = req.K % tile_k != 0
+    pad_n = req.N % _DECODE_TILE_N != 0
+    # kernel_name() reports the padding as one "pad" flag, so decode variants that
+    # drop pad_k or pad_n carry the drop in the spec name; the all-padded spec keeps
+    # its name, and with it its binary.
+    name += ("" if pad_k else "_nopadk") + ("" if pad_n else "_nopadn")
     return _make_spec(
         name=name,
         arch=req.arch,
         tile=TileSpec(
             tile_m=16,
             tile_n=_DECODE_TILE_N,
-            tile_k=32,
+            tile_k=tile_k,
             warp_m=1,
             warp_n=warp_n,
             warp_k=1,
@@ -199,8 +212,8 @@ def _spec_cdna_decode(req: GemmRequest, name: str) -> UniversalGemmSpec:
             scheduler="intrawave",
             epilogue="default",
             pad_m=True,
-            pad_n=True,
-            pad_k=True,
+            pad_n=pad_n,
+            pad_k=pad_k,
         ),
     )
 

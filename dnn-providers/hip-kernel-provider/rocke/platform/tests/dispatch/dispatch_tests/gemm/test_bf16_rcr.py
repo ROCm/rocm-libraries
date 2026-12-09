@@ -9,6 +9,7 @@ import unittest
 from rocke.dispatch import GemmRequest, dispatch_gemm_bf16
 from rocke.dispatch.gemm import gemm_bf16_candidates
 from rocke.dispatch.gemm.bf16_rcr import build_kernel
+from rocke.dispatch.gemm.support import request_shape_supported
 from rocke.tests.arch_marks import COVERED_ARCHES
 
 
@@ -102,6 +103,71 @@ class TestBf16RcrSignature(unittest.TestCase):
             with self.subTest(candidate=c.name):
                 ptrs = self._ptr_types(c.signature(None))
                 self.assertEqual(ptrs, _EXPECTED_BF16_PTRS)
+
+
+class TestBf16RcrDecodePadChoice(unittest.TestCase):
+    """The decode candidate takes the unpadded binary whenever the shape allows it."""
+
+    @staticmethod
+    def _decode(M, N, K):
+        r = dispatch_gemm_bf16(_bf16(M, N, K, "gfx950"))
+        assert r.candidate.spec_id == "cdna_decode_16x64", r.candidate.spec_id
+        return r.spec
+
+    def test_k_and_n_divisible_takes_unpadded_binary(self):
+        for M in (1, 16, 32):
+            for K in (2048, 4096):
+                with self.subTest(M=M, K=K):
+                    t = self._decode(M, 4096, K).trait
+                    self.assertFalse(t.pad_k)
+                    self.assertFalse(t.pad_n)
+
+    def test_non_divisible_k_keeps_pad_k(self):
+        t = self._decode(1, 4096, 4100).trait
+        self.assertTrue(t.pad_k)
+        self.assertFalse(t.pad_n)
+
+    def test_non_divisible_n_keeps_pad_n(self):
+        t = self._decode(1, 4000, 4096).trait
+        self.assertFalse(t.pad_k)
+        self.assertTrue(t.pad_n)
+
+    def test_both_non_divisible_keeps_both(self):
+        t = self._decode(1, 4000, 4100).trait
+        self.assertTrue(t.pad_k)
+        self.assertTrue(t.pad_n)
+
+    def test_unpadded_k_slices_are_whole_tiles_under_split_k(self):
+        # Split-K slices must stay whole K tiles for the unpadded binary to be legal.
+        for K in (512, 768, 1024, 2048, 4096, 8192):
+            with self.subTest(K=K):
+                spec = self._decode(1, 4096, K)
+                self.assertFalse(spec.trait.pad_k)
+                split = max(1, spec.trait.split_k)
+                self.assertEqual(K % (spec.tile.tile_k * split), 0)
+
+    def test_chosen_spec_admits_the_request_shape(self):
+        for M, N, K in ((1, 4096, 4096), (16, 4000, 4096), (32, 4096, 4100)):
+            with self.subTest(M=M, N=N, K=K):
+                req = _bf16(M, N, K, "gfx950")
+                r = dispatch_gemm_bf16(req)
+                ok, why = request_shape_supported(req, r.spec)
+                self.assertTrue(ok, why)
+
+    def test_pad_variants_have_distinct_kernel_names(self):
+        # Two binaries under one symbol would collide in any name-keyed cache.
+        names = {}
+        for M, N, K in (
+            (1, 4096, 4096),
+            (1, 4000, 4096),
+            (1, 4096, 4100),
+            (1, 4000, 4100),
+        ):
+            with self.subTest(M=M, N=N, K=K):
+                name = self._decode(M, N, K).kernel_name()
+                self.assertNotIn(name, names, f"shares a name with {names.get(name)}")
+                names[name] = (M, N, K)
+        self.assertEqual(len(names), 4)
 
 
 if __name__ == "__main__":
