@@ -11,9 +11,11 @@
 # Two WMMAs are back to back while no WMMA issues between them and the earlier one
 # may still be in the matrix pipe: the time between them stays below its latency, a
 # writeback cycle, and what is left of the up to queueDepth-1 WMMAs still queued
-# ahead of it. Each instruction in between takes at least its issue cycles (s_nop N
-# takes N + 1), and a counter wait cannot finish before the memops it drains that
-# issued after the earlier WMMA have had their latency.
+# ahead of it. The time between them is a lower bound: each instruction in between
+# takes its issue cycles (s_nop N takes N + 1; a co-issued s_set_vgpr_msb and the
+# s_delay_alu hint take none), and a counter wait cannot finish before the memops it
+# drains that issued after the earlier WMMA have had their latency. A vector memop
+# counts only where EXEC is known to be nonzero: with EXEC = 0 it is skipped.
 #
 # A broken rule is reported as a violation and the pass goes on, so every case runs
 # in one file.
@@ -320,6 +322,35 @@ st.func @s_nop_counts_its_cycles() {
   "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
 }
 
+#--- past_window with its fourth VALU replaced by s_set_vgpr_msb, which co-issues:
+#--- 1 + 3 = 4 cycles apart, still in the pipe.
+# CHECK: violation: WMMA in function "s_set_vgpr_msb_co_issues" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 5)
+st.func @s_set_vgpr_msb_co_issues() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_set_vgpr_msb"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The same with s_delay_alu, which is not charged either.
+# CHECK: violation: WMMA in function "s_delay_alu_not_charged" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 5)
+st.func @s_delay_alu_not_charged() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[20:27], v[30:37], v[0:7]) {}
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  v100 = "st.v_add_f32"(v200, v201) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_delay_alu"(1)
+  v[0:7] = "st.v_wmma_f32_16x16x64_fp8_fp8"(v[40:47], v[100:107], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
 #--- Three WMMAs issued just before it are still queued ahead of it. They keep the
 #--- pipe busy for 4 + 3 + 3 = 10 cycles, 9 past its issue, so it drains within
 #--- 9 + 4 + 1 = 14 cycles: 1 + 12 = 13 cycles later it is still there.
@@ -402,6 +433,74 @@ st.func @other_counter_wait() {
   v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
   v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
   "st.s_wait_loadcnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- EXEC from an SGPR may be 0, so the LDS load may be skipped and the wait proves no
+#--- time: 1 + 1 + 1 + 1 = 4 cycles. Without the EXEC write it is lds_wait_drains_older.
+# CHECK: violation: WMMA in function "lds_wait_exec_from_sgpr" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 9)
+st.func @lds_wait_exec_from_sgpr() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- s_and_saveexec writes EXEC implicitly: the same.
+# CHECK: violation: WMMA in function "lds_wait_after_saveexec" block "entry"
+# CHECK-SAME: switch the accumulator (issued 4 cycles after it, which drains within 9)
+st.func @lds_wait_after_saveexec() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  s0 = "st.s_and_saveexec_b32"(s1) { issueCycles = 1, latencyCycles = 2 }
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- EXEC set from an SGPR in an earlier block reaches the load too.
+# CHECK: violation: WMMA in function "lds_wait_exec_from_earlier_block" block "body"
+# CHECK-SAME: switch the accumulator (issued 3 cycles after it, which drains within 9)
+st.func @lds_wait_exec_from_earlier_block() {
+^entry:
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  "st.s_branch"("body")
+  Successors: ^body
+^body:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Moving -1 into EXEC turns every lane back on: the load is not skipped.
+# CHECK-NOT: "lds_wait_exec_restored"
+st.func @lds_wait_exec_restored() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  exec_lo[0] = "st.s_mov_b32"(-1)
+  v[80:83] = "st.ds_load_b128"(v40) { issueCycles = 1, latencyCycles = 56 }
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- Scalar memory ignores EXEC: its wait still proves time.
+# CHECK-NOT: "smem_wait_ignores_exec"
+st.func @smem_wait_ignores_exec() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) {}
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  s8 = "st.s_load_b32"(s[0:1], 0) { issueCycles = 1, latencyCycles = 200 }
+  "st.s_wait_kmcnt"(0)
   v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[44:51], v[60:67], v[0:7]) {}
   "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
 }

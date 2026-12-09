@@ -34,9 +34,11 @@ using namespace stinkytofu;
 // the matrix pipe when the later one issues. WMMAs run one at a time, so the earlier
 // one drains within its own latency, a writeback cycle, and whatever is left of the
 // up to queueDepth-1 WMMAs still queued ahead of it when it issues. Time between two
-// WMMAs is a lower bound for a single wave: each instruction takes its issue cycles,
-// and a counter wait cannot finish before the memops it drains that issued after the
-// earlier WMMA have had their latency.
+// WMMAs is a lower bound for a single wave, because it decides whether a diagnostic is
+// shown: each instruction takes its issue cycles, and a counter wait cannot finish
+// before the memops it drains that issued after the earlier WMMA have had their
+// latency. A vector memop counts only where EXEC is known to be nonzero, since with
+// EXEC = 0 it is skipped and drains at once.
 //
 // TODO: chains stop at a call; follow them into callees once a callee has WMMAs.
 //===----------------------------------------------------------------------===//
@@ -61,13 +63,46 @@ int queueDepth(const StinkyInstruction& wmma) {
     return std::max(1, static_cast<int>(wmma.getHwInstDesc()->wmmaQueueDepth));
 }
 
-// s_nop N idles N + 1 cycles.
+// s_nop N idles N + 1 cycles. s_set_vgpr_msb co-issues with the instruction before it, and
+// the s_delay_alu hint is not charged either.
 int issueCycles(const StinkyInstruction& inst) {
-    if (inst.getUnifiedOpcode() == GFX::s_nop && !inst.getSrcRegs().empty() &&
+    const auto op = inst.getUnifiedOpcode();
+    if (op == GFX::s_set_vgpr_msb || op == GFX::s_delay_alu) return 0;
+    if (op == GFX::s_nop && !inst.getSrcRegs().empty() &&
         inst.getSrcRegs()[0].dataType == StinkyRegister::Type::LiteralInt)
         return std::max(inst.issueCycles,
                         static_cast<int>(inst.getSrcRegs()[0].getLiteralInt()) + 1);
     return inst.issueCycles;
+}
+
+// The raw .s parser keeps an unindexed special register such as exec_lo as its name.
+bool writesExec(const StinkyInstruction& inst) {
+    if (inst.is(InstFlag::IF_ImplicitWriteEXEC)) return true;
+    for (const StinkyRegister& d : inst.getDestRegs()) {
+        if (d.dataType == StinkyRegister::Type::Register && isExecRegType(d.reg.type)) return true;
+        if (d.dataType == StinkyRegister::Type::LiteralString &&
+            isExecRegType(stringToRegType(d.literalValue)))
+            return true;
+    }
+    return false;
+}
+
+// An EXEC write that leaves every lane on: s_mov_b32/b64 exec, -1.
+bool setsAllLanes(const StinkyInstruction& inst) {
+    const auto op = inst.getUnifiedOpcode();
+    const auto& srcs = inst.getSrcRegs();
+    return (op == GFX::s_mov_b32 || op == GFX::s_mov_b64) && !srcs.empty() &&
+           srcs[0].dataType == StinkyRegister::Type::LiteralInt && srcs[0].getLiteralInt() == -1;
+}
+
+// Whether EXEC may be zero after `inst`.
+bool execMayBeZeroAfter(const StinkyInstruction& inst, bool before) {
+    return writesExec(inst) ? !setsAllLanes(inst) : before;
+}
+
+// Scalar memory ignores EXEC; the other tracked memops are skipped when EXEC is 0.
+bool skippedWithoutLanes(waitcnt::CounterKind c) {
+    return c != waitcnt::CK_KM;
 }
 
 const StinkyRegister* dest(const StinkyInstruction& wmma) {
@@ -97,9 +132,12 @@ Forward forwardKind(const StinkyInstruction& prod, const StinkyInstruction& cons
 }
 
 // Time since an earlier WMMA issued, along one path. `done[c]` holds when each memop on
-// counter c issued since then completes, oldest first.
+// counter c issued since then completes, oldest first. A memop that may have been skipped
+// is left out: it may not count toward the wait at all, and leaving it out never makes
+// an older memop look drained.
 struct PathClock {
     int now = 0;
+    bool execMayBeZero = true;
     std::array<std::vector<int>, waitcnt::CK_Count> done;
 
     void step(const StinkyInstruction& inst) {
@@ -116,7 +154,9 @@ struct PathClock {
             }
         }
         const waitcnt::CounterKind c = waitcnt::classifyMemOp(inst);
-        if (c != waitcnt::CK_Count) done[c].push_back(now + std::max(0, inst.latencyCycles));
+        if (c != waitcnt::CK_Count && !(skippedWithoutLanes(c) && execMayBeZero))
+            done[c].push_back(now + std::max(0, inst.latencyCycles));
+        execMayBeZero = execMayBeZeroAfter(inst, execMayBeZero);
         now += issueCycles(inst);
     }
 };
@@ -148,6 +188,7 @@ class InPlaceChecker {
                 maxDepth = std::max(maxDepth, queueDepth(*inst));
             }
         window_ = maxDepth * maxLatency + kWritebackCycles;
+        computeExecAtEntry();
         for (const auto& [bb, wmma] : wmmas)
             for (const auto& [next, cycles] : nextWmmas(*bb, *wmma))
                 prevEdges_[next].push_back({wmma, cycles});
@@ -164,6 +205,38 @@ class InPlaceChecker {
     }
 
    private:
+    // Whether EXEC may be zero entering each block. A kernel starts with lanes on; a callable
+    // function inherits its caller's EXEC. A block that cannot be reached adds nothing.
+    void computeExecAtEntry() {
+        std::unordered_map<const BasicBlock*, bool> atExit;
+        const BasicBlock* entry = func_.empty() ? nullptr : &*func_.begin();
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (BasicBlock& bb : func_) {
+                bool mayBeZero = &bb == entry && func_.getIsCallable();
+                for (BasicBlock* pred : bb.getPredecessors()) mayBeZero = mayBeZero || atExit[pred];
+                execAtEntry_[&bb] = mayBeZero;
+                for (IRBase& node : bb)
+                    if (auto* inst = dyn_cast<StinkyInstruction>(&node);
+                        inst && !isPseudoInst(inst))
+                        mayBeZero = execMayBeZeroAfter(*inst, mayBeZero);
+                auto [it, fresh] = atExit.try_emplace(&bb, mayBeZero);
+                if (fresh || it->second != mayBeZero) changed = true;
+                it->second = mayBeZero;
+            }
+        }
+    }
+
+    bool execMayBeZeroBefore(const BasicBlock& bb, const StinkyInstruction& at) const {
+        bool mayBeZero = execAtEntry_.at(&bb);
+        for (const IRBase& node : bb) {
+            if (&node == &at) break;
+            if (auto* inst = dyn_cast<StinkyInstruction>(&node); inst && !isPseudoInst(inst))
+                mayBeZero = execMayBeZeroAfter(*inst, mayBeZero);
+        }
+        return mayBeZero;
+    }
+
     const std::vector<Edge>& prevEdges(const StinkyInstruction& wmma) const {
         static const std::vector<Edge> kNone;
         auto it = prevEdges_.find(&wmma);
@@ -177,6 +250,7 @@ class InPlaceChecker {
         std::map<const StinkyInstruction*, int> next;
         PathClock clock;
         clock.now = issueCycles(from);
+        clock.execMayBeZero = execMayBeZeroBefore(bb, from);
         int budget = kWalkBudget;
         timedWalk(bb, from.getNext(), clock, budget, next);
         if (budget < 0) {
@@ -301,6 +375,7 @@ class InPlaceChecker {
     Function& func_;
     // No WMMA past it can still be in the pipe.
     int window_ = 0;
+    std::unordered_map<const BasicBlock*, bool> execAtEntry_;
     // The earlier WMMAs that reach each WMMA within the window.
     std::unordered_map<const StinkyInstruction*, std::vector<Edge>> prevEdges_;
     mutable std::map<std::pair<const StinkyInstruction*, int>, int> busyCache_;
