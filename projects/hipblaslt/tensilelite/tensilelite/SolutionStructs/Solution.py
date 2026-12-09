@@ -3968,8 +3968,7 @@ class Solution(collections.abc.Mapping):
         # the current tile's before reading them. Keep rejecting axes whose
         # borrowed-state contract is not audited below.
         # HalfPLR + PAP is decided in the HalfPLR block (HalfPLR forces
-        # SuppressNoLoadLoop after this guard). Accepted only for
-        # StreamK==3 and StreamKForceDPOnly==1.
+        # SuppressNoLoadLoop after this guard).
         if not isPersistent(state):
           reject(state, printRejectionReason, "PrefetchAcrossPersistent requires a persistent TileProcessingStrategy")
         if not state["BufferLoad"]:
@@ -9876,10 +9875,9 @@ class Solution(collections.abc.Mapping):
       state["ClusterLocalRead"] = 0
       setPerOperandUnderLoopModel(state, "ClusterLocalRead", 0)
       state["SuppressNoLoadLoop"] = True
-      if state.get("PrefetchAcrossPersistent", 0):
-        if not isPersistentDataParallel(state):
-          reject(state, printRejectionReason, "HalfPLR + PrefetchAcrossPersistent requires DataParallel/StaticGrid")
-          return
+      # HalfPLR + PrefetchAcrossPersistent runs with DataParallel and StreamK, the
+      # only persistent strategies; _validateStreamKMulticast already refused PAP
+      # for StreamK spatial clusters.
       # The subtile main loop ignores SuppressNoLoadLoop, which HalfPLR forces;
       # the HalfPLR tail fixup lives only in the legacy calculateLoopNumIter path.
       if state["UseSubtileImpl"]:
