@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/FlydslRmsNormTestGraphs.hpp"
@@ -60,6 +61,8 @@ TEST(TestFlydslSdpaRdnaDecodePacks, IsOnePackWithAGraphMatchAndOneKernelScopedMa
 TEST(TestFlydslSdpaRdnaDecodePacks, ShipsEveryDecodeVariantOnce)
 {
     const auto& set = loadedSet(FLYDSL_SDPA_RDNA_DECODE.engineName);
+    const bool concrete = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH")
+                          == "gfx1250";
 
     // dtype x head_dim x causal x has_bias x bias_q x head_dim_max x has_sink is the whole
     // instance key, as it is for the prefill engine; each object also names the merge kernel
@@ -94,6 +97,16 @@ TEST(TestFlydslSdpaRdnaDecodePacks, ShipsEveryDecodeVariantOnce)
                         && hasSink != nullptr && headDimV != nullptr && mergeSymbol != nullptr)
                 << kernel.name;
             EXPECT_FALSE(mergeSymbol->empty()) << kernel.name;
+            if(concrete)
+            {
+                EXPECT_EQ(pack.arch, (std::vector<std::string>{"gfx1250"}));
+                const auto* columns = tryGetMetadataField<int64_t>(kernel.metadata, "block_n");
+                const auto* dvSplit = tryGetMetadataField<int64_t>(kernel.metadata, "dv_split");
+                ASSERT_NE(columns, nullptr) << kernel.name;
+                ASSERT_NE(dvSplit, nullptr) << kernel.name;
+                EXPECT_EQ(*columns, 32) << kernel.name;
+                EXPECT_EQ(*dvSplit, *headDim / 128) << kernel.name;
+            }
             classes.emplace(*dtype, *headDim, *causal, *hasBias, *biasQ, *headDimMax, *hasSink);
             if(*headDimV != *headDim)
             {
@@ -109,6 +122,16 @@ TEST(TestFlydslSdpaRdnaDecodePacks, ShipsEveryDecodeVariantOnce)
     }
 
     EXPECT_EQ(kernels, classes.size()) << "two objects claim one class";
+    if(concrete)
+    {
+        EXPECT_EQ(kernels, 2U);
+        EXPECT_TRUE(narrowV.empty());
+        for(const int64_t width : {128, 256})
+        {
+            EXPECT_EQ(classes.count({"bf16", width, 0, 0, 0, width, 0}), 1U);
+        }
+        return;
+    }
     // Absorbed multi-head latent attention (Q/K 576, V 512), both causal variants.
     EXPECT_EQ(narrowV.size(), 4U);
     for(const char* dtype : {"bf16", "f16"})

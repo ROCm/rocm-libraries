@@ -207,7 +207,7 @@ launch -- and is verified on all three arches; the order in which it widens is i
 
 **FlyDSL SDPA forward on gfx1250**: two attention algorithms compiled with
 FlyDSL 0.6.0 for the concrete target, alongside the independently enabled
-[AOTriton forward engine](../README.md#aotriton-gfx1250-forward-attention):
+[AOTriton forward engine](../README.md#aotriton-gfx1250-attention):
 
 - `hipkernel:flydsl_sdpa_gfx1250`: 244 objects, using gfx1250's
   16x16x32 BF16/FP16 WMMA and a FLOAT VALU path. Runtime head-width buckets
@@ -242,8 +242,9 @@ On **gfx1250**, the split, selective, direct, and two-launch decode packs use
 concrete kernel schedules and the same production packaging path.
 `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
 computing dK, dV, dQ and, on a bias graph, dBias. `hipkernel:flydsl_sdpa_bwd_split` is
-slotted, three launches in order -- prep, dK/dV, dQ. Plans of both engines can be saved
-and loaded (RFC 0009 multi-kernel plans). The
+slotted, in order -- prep, dK/dV, dQ. A slot may launch more than one
+kernel, for example a split dK/dV producer and merge. Plans of both engines
+can be saved and loaded (RFC 0009 multi-kernel plans). The
 split engine's slot ops are `sdpa_bwd_prep`, `sdpa_bwd_dkdv` and `sdpa_bwd_dq`;
 `sdpa_bwd_split` is descriptor-only (no objects): its UED, and its engine estimate, which is
 engine-level (it models the whole program); trained estimates install under
@@ -261,11 +262,12 @@ It is a companion of the dQ rows, shared with the merged rows (REGEN.md, *Compan
 what a graph must be, and the declines, are in [COVERAGE.md §9](COVERAGE.md). The split engine also serves an f32 bias, an unaligned
 16-bit bias pitch and `Hk != Hv` (the merged engine declines them; §9.2); split outranks merged by default.
 
-The locally generated gfx1250 split cohort uses the same three-slot engine.
-It covers F16, BF16 and FLOAT through 256 with same-dtype bias and dropout,
-and adds a 512 bucket without bias or dropout. The concrete kernels resolve
-bottom-right windows per sequence for padding and packed graphs.
-Shared legacy descriptor and ABI files are unchanged.
+The locally generated gfx1250 split cohort uses the same three-slot engine
+with its own kernels and schedules. The base ladder runs through width 256
+and resumes above 384 through 512 without bias or dropout. The concrete
+kernels resolve bottom-right windows per sequence for padding and packed
+graphs. See [paired coverage](COVERAGE.md#108-forwardbackward-pairs-on-gfx1250)
+for narrower feature gates. The generic slot descriptors and ABIs are unchanged.
 The BF16 round-to-nearest dK/dV kernel uses the upper half of the native
 K32 WMMA for a second BF16 term representing the rounding residual of
 `dS` or `P`. This reduces contraction error on cancellation-heavy gradients

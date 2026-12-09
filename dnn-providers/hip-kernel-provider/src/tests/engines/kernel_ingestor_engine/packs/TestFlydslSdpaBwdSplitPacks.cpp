@@ -78,12 +78,11 @@
  *   symbol of their own code object, the 16-bit f32-bias rows the fp32 reduce companion built
  *   from the gfx11 kernel.
  * - gfx942: the gfx90a inventory, every dkdv row launched head-fastest.
- * - gfx1250: 36 prep, 207 dkdv and 206 dq rows. The attention slots add
- *   guarded exact causal BF16 D128 rows (including the C2 producer/merge
- *   pair and its scoped unsplit fallback) to the padded bk ladder of 11 rungs through 256
- *   with exclusive floor 384. The 66 dB-storing dq rows use standalone reduce objects;
- *   all bias rows are unstaged. No sink, packed GQA, independent V heads, separate V-width
- *   specializations or f32 bias beside a 16-bit query.
+ * - gfx1250: 36 prep, 302 dkdv and 282 dq rows. The base ladder runs through 256 and
+ *   resumes above 384 through 512. The attention slots also carry guarded schedules,
+ *   independent-V-head rows, and FP32-bias rows for 16-bit queries. dK/dV has ordinary,
+ *   independent-V, and producer/merge dispatch; dQ has ordinary, independent-V and dBias
+ *   reduce dispatch. There are no sink twins or packed GQA rows.
  *
  * Two cases hold the gfx11, gfx12, gfx90a and gfx942 shards to their verdict tables
  * (flydsl/tests/data/sdpa_bwd_<arch>_verdicts.csv): every row's graph is run through graph_match
@@ -115,6 +114,7 @@ constexpr const char* DQ_REDUCE_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq_r
 constexpr const char* DQ_U2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch";
 constexpr const char* DKDV_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch";
 constexpr const char* DKDV_U2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch";
+constexpr const char* DKDV_C2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch";
 constexpr const char* DQ_LAUNCH = "dq";
 constexpr const char* DKDV_LAUNCH = "dkdv";
 constexpr const char* DVONLY_LAUNCH = "dvonly";
@@ -301,14 +301,14 @@ const SplitContent GFX942_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX1250_CONTENT{
-    {{{"prep", 36, 12, 12, 12}, {"dkdv", 211, 75, 68, 68}, {"dq", 207, 71, 68, 68}}},
+    {{{"prep", 36, 12, 12, 12}, {"dkdv", 302, 120, 96, 86}, {"dq", 282, 106, 91, 85}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
     0,
     {0},
     {0},
-    66,
+    74,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
@@ -552,12 +552,21 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         const std::string slotName = expected.slot;
         const auto& slot = slotOf(set, expected.slot);
         std::map<std::string, size_t> perDtype;
-        std::set<std::tuple<std::string, int64_t, int64_t, int64_t, int64_t, int64_t>>
+        std::set<std::tuple<std::string,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            std::string,
+                            int64_t>>
             concreteCells;
         size_t guardedRows = 0;
         if(concrete)
         {
-            EXPECT_EQ(slot.packs.size(), slotName == "prep" ? 1U : 2U);
+            EXPECT_EQ(slot.packs.size(), slotName == "prep" ? 1U : slotName == "dkdv" ? 4U : 3U);
         }
         size_t kernels = 0;
         for(const auto& pack : slot.packs)
@@ -608,18 +617,30 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                 }
                 const bool hasBias = integer("has_bias") == 1;
                 EXPECT_FALSE(hasBias && integer("causal") == 1) << kernel.name;
+                const auto role = slotName == "prep" ? std::string("none") : text("u2_role");
+                const bool c2 = packDispatch == DKDV_C2_DISPATCH;
                 if(concrete)
                 {
                     SCOPED_TRACE(kernel.name);
                     EXPECT_EQ(kernel.arch, (std::vector<std::string>{"gfx1250"}));
                     const auto guarded = guardedSchedule(kernel);
-                    ASSERT_TRUE(guarded >= 0 && guarded <= 7);
-                    EXPECT_EQ(integer("head_dim_v"), guarded == 5 ? 128 : headDim);
-                    EXPECT_EQ(integer("padded"), guarded == 0 || guarded == 5 ? 1 : 0);
-                    EXPECT_EQ(integer("hints"), 1);
-                    if(guarded != 0)
+                    EXPECT_GE(guarded, 0);
+                    if(guarded == 0)
+                    {
+                        EXPECT_EQ(integer("head_dim_v"), headDim);
+                        EXPECT_EQ(integer("padded"), 1);
+                    }
+                    else
                     {
                         ++guardedRows;
+                        EXPECT_FALSE(hasBias);
+                        EXPECT_EQ(integer("has_dropout"), 0);
+                    }
+                    EXPECT_EQ(integer("hints"), 1);
+                    if(guarded > 0 && guarded <= 7)
+                    {
+                        EXPECT_EQ(integer("head_dim_v"), guarded == 5 ? 128 : headDim);
+                        EXPECT_EQ(integer("padded"), guarded == 5 ? 1 : 0);
                         EXPECT_EQ(dtype, "bf16");
                         EXPECT_EQ(headDim, guarded == 5 ? 192 : 128);
                         if(guarded != 5)
@@ -631,8 +652,6 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                             EXPECT_EQ(slotName, guarded == 4 ? "dq" : "dkdv");
                             EXPECT_EQ(integer("block_threads"), 128);
                         }
-                        EXPECT_FALSE(hasBias);
-                        EXPECT_EQ(integer("has_dropout"), 0);
                         if(slotName == "dkdv")
                         {
                             EXPECT_EQ(integer("block_q"), 32);
@@ -647,10 +666,14 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     EXPECT_TRUE(concreteCells
                                     .emplace(dtype,
                                              headDim,
+                                             integer("head_dim_v"),
                                              integer("causal"),
                                              integer("has_bias"),
                                              integer("has_dropout"),
-                                             guarded)
+                                             guarded,
+                                             slotName == "prep" ? 0 : integer("bias_f32"),
+                                             role,
+                                             slotName == "dq" ? integer("store_db") : -1)
                                     .second);
                     if(slotName == "prep" || headDim == 512)
                     {
@@ -666,24 +689,38 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     else
                     {
                         EXPECT_EQ(floorLabel,
-                                  guarded != 0 && guarded != 5 ? "tail"
-                                  : headDim == 512             ? "384"
-                                                               : "g1");
+                                  headDim == 512    ? "384"
+                                  : integer("padded") == 0 ? "tail"
+                                                           : "g1");
                         const auto waves = integer("num_waves");
-                        EXPECT_TRUE(waves == 4 || waves == 8 || waves == 16);
+                        EXPECT_TRUE(waves == 1 || waves == 2 || waves == 4 || waves == 8
+                                    || waves == 16);
                         EXPECT_EQ(integer("block_threads"), 32 * waves);
                     }
                     // Prep keeps its RDNA symbol; the two attention slots have concrete
                     // gfx1250 entry points. The companion symbols are checked separately.
                     ASSERT_TRUE(slotName != "dq" || kernel.sources.count(DQ_LAUNCH) == 1)
                         << kernel.name;
-                    if(guarded == 2 || guarded == 6 || guarded == 7)
+                    if(c2)
                     {
                         ASSERT_EQ(kernel.sources.count("producer"), 1U);
                         ASSERT_EQ(kernel.sources.count("merge"), 1U);
                         EXPECT_EQ(kernel.sources.at("producer").symbol,
-                                  "fmha_bwd_dkdv_c2_gfx1250_kernel_0");
+                                  dtype == "fp32" ? "fmha_bwd_dkdv_f32_gfx1250_kernel_0"
+                                                  : "fmha_bwd_dkdv_c2_gfx1250_kernel_0");
                         EXPECT_EQ(kernel.sources.at("merge").symbol, "fmha_bwd_c2_merge_gfx1250");
+                    }
+                    else if(role == "dk")
+                    {
+                        ASSERT_EQ(kernel.sources.count(DKDV_LAUNCH), 1U);
+                        ASSERT_EQ(kernel.sources.count(DVONLY_LAUNCH), 1U);
+                        EXPECT_EQ(kernel.sources.at(DKDV_LAUNCH).symbol, "bwd_dkdv_u2_kernel_0");
+                        EXPECT_EQ(kernel.sources.at(DVONLY_LAUNCH).symbol, "bwd_dkdv_u2_kernel_0");
+                    }
+                    else if(role == "dq")
+                    {
+                        EXPECT_EQ(kernel.sources.at(DQ_LAUNCH).symbol,
+                                  "fmha_bwd_dq_u2_gfx11_kernel_0");
                     }
                     else
                     {
@@ -704,22 +741,21 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     const auto biasF32 = integer("bias_f32");
                     EXPECT_TRUE(biasF32 == 0 || biasF32 == 1) << kernel.name;
                     EXPECT_FALSE(biasF32 == 1 && (!hasBias || dtype == "fp32")) << kernel.name;
-                    const auto role = text("u2_role");
                     EXPECT_TRUE(role == "none" || role == (slotName == "dkdv" ? "dk" : "dq"))
                         << kernel.name << " u2_role " << role;
                     EXPECT_FALSE(role != "none" && (hasBias || dtype == "fp32")) << kernel.name;
-                    if(concrete)
+                    if(concrete && (biasF32 == 1 || role != "none"))
                     {
-                        EXPECT_EQ(biasF32, 0) << kernel.name;
-                        EXPECT_EQ(role, "none") << kernel.name;
+                        EXPECT_TRUE(headDim == 64 || headDim == 128) << kernel.name;
+                        EXPECT_EQ(guardedSchedule(kernel), 0) << kernel.name;
                     }
                     if(slotName == "dkdv")
                     {
-                        const auto policy = guardedSchedule(kernel);
-                        if(concrete && (policy == 2 || policy == 6 || policy == 7))
+                        if(c2)
                         {
-                            EXPECT_EQ(packDispatch,
-                                      "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
+                            EXPECT_TRUE(concrete);
+                            EXPECT_EQ(role, "none");
+                            EXPECT_GT(guardedSchedule(kernel), 0);
                             EXPECT_EQ(kernel.sources.size(), 2U);
                         }
                         else
@@ -804,8 +840,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     if(concrete)
                     {
                         EXPECT_EQ(resolved, hasBias ? "direct_only" : "na") << kernel.name;
-                        EXPECT_EQ(storeDb, hasBias ? 1 : -1) << kernel.name;
-                        EXPECT_EQ(packDispatch, hasBias ? DQ_REDUCE_DISPATCH : DQ_DISPATCH)
+                        EXPECT_EQ(packDispatch,
+                                  role == "dq" ? DQ_U2_DISPATCH
+                                  : hasBias && storeDb != 0 ? DQ_REDUCE_DISPATCH
+                                                           : DQ_DISPATCH)
                             << kernel.name;
                     }
                     else if(hasBias)
@@ -941,7 +979,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         }
         if(concrete)
         {
-            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 7U : 3U);
+            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 74U : 46U);
         }
         EXPECT_EQ(kernels, expected.rows);
         EXPECT_EQ(kernelCount(slot), expected.rows);
@@ -1002,6 +1040,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
 TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
 {
     const auto& set = loadedSet(ENGINE_NAME);
+    const auto dispatch = dispatchSymbolsOf(set);
 
     // A run of @p count consecutive arguments of one kind and size.
     struct Run
@@ -1167,13 +1206,15 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 }
                 if(slotName == "dkdv")
                 {
-                    const auto policy = guardedSchedule(kernel);
-                    if(policy == 2 || policy == 6 || policy == 7)
+                    if(dispatch.at(pack.dispatchId) == DKDV_C2_DISPATCH)
                     {
                         ASSERT_EQ(kernel.sources.count("producer"), 1U) << kernel.name;
                         ASSERT_EQ(kernel.sources.count("merge"), 1U) << kernel.name;
-                        expectSignature(
-                            kernel.name + " producer", kernel.sources.at("producer"), c2Producer);
+                        const auto* dtype = tryGetMetadataField<std::string>(kernel.metadata, "dtype");
+                        ASSERT_NE(dtype, nullptr) << kernel.name;
+                        expectSignature(kernel.name + " producer",
+                                        kernel.sources.at("producer"),
+                                        *dtype == "fp32" ? dkdv : c2Producer);
                         expectSignature(
                             kernel.name + " merge", kernel.sources.at("merge"), c2Merge);
                         continue;
@@ -1791,7 +1832,8 @@ void expectGfx1250ProbeMatches(const std::array<std::vector<KernelDefinition>, 3
         check(dtype, {"causal with dropout", 64, {64, 64, 64}, "none", "aligned", "causal", "1"});
         check(dtype,
               {"aligned bias and dBias", 64, {64, 64, 64}, "same", "aligned", "none", "0", "1"});
-        check(dtype, {"last donor width", 256, {256, 256, 256}});
+        check(dtype, {"last narrow width", 256, {256, 256, 256}});
+        check(dtype, {"width in the gap", 300, {0, 0, 0}});
         check(dtype, {"exclusive wide floor", 384, {0, 0, 0}});
         check(dtype, {"above wide floor", 392, {512, 512, 512}});
         check(dtype, {"wide causal", 512, {512, 512, 512}, "none", "aligned", "causal"});
@@ -1802,9 +1844,21 @@ void expectGfx1250ProbeMatches(const std::array<std::vector<KernelDefinition>, 3
     for(const char* dtype : {"bf16", "f16"})
     {
         check(dtype, {"unaligned bias", 64, {64, 64, 64}, "same", "unaligned"});
-        check(dtype, {"f32 bias", 64, {64, 0, 0}, "f32"});
+        check(dtype, {"f32 bias", 64, {64, 64, 64}, "f32"});
+        check(dtype, {"f32 bias and dBias", 128, {128, 128, 128}, "f32", "aligned", "none", "0", "1"});
+        check(dtype, {"f32 bias past the parity bands", 160, {160, 0, 0}, "f32"});
         check(dtype,
-              {"independent V heads", 64, {64, 0, 0}, "none", "aligned", "none", "0", "0", "2"});
+              {"independent V heads", 64, {64, 64, 64}, "none", "aligned", "none", "0", "0", "2"});
+        check(dtype,
+              {"independent V heads past the parity bands",
+               160,
+               {160, 0, 0},
+               "none",
+               "aligned",
+               "none",
+               "0",
+               "0",
+               "2"});
     }
 }
 
@@ -2140,13 +2194,6 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, PrepVecTailIsOneOnTheCdna9RowsAndTheKmdDefau
 TEST_F(TestFlydslSdpaBwdSplitPacks, TheCoverageConstantsAreTheHeadDimsTheShippedParityRowsServe)
 {
     const auto installed = installedKernels(loadedSet(ENGINE_NAME));
-    if(arch() == "gfx1250")
-    {
-        // Neither parity family is in the concrete cohort; do not infer this from the rows.
-        EXPECT_TRUE(shippedCoverage(installed, true).empty()) << "f32 bias";
-        EXPECT_TRUE(shippedCoverage(installed, false).empty()) << "V heads of their own";
-        return;
-    }
     std::set<int64_t> constants;
     // gfx12, gfx90a and gfx942 ship gfx11-style padded rows for these graphs, so they take the gfx11 bands.
     const bool gfx11Bands = arch().rfind("gfx11", 0) == 0 || arch().rfind("gfx12", 0) == 0
@@ -2210,12 +2257,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
-TEST_F(TestFlydslSdpaBwdSplitPacks, ConcreteFixedSchedulesServeExplicitAlignmentAtItsSchemaFloor)
+TEST(TestFlydslSdpaBwdGfx1250FixedSchedules, ServesExplicitAlignmentAtItsSchemaFloor)
 {
-    if(arch() != "gfx1250")
-    {
-        GTEST_SKIP() << "the direct, selective, and Q1 catalogs only ship on gfx1250";
-    }
     const auto packed = [](SdpaBwdSpec spec, float scale) {
         return spec.withEdit([scale](SdpaBwdGraph& graph) {
             for(const auto* name : {"q", "k", "v", "o", "do", "dq", "dk", "dv"})
@@ -2233,7 +2276,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ConcreteFixedSchedulesServeExplicitAlignment
     const auto check = [&](const char* name, const SdpaBwdSpec& spec) {
         SCOPED_TRACE(name);
         const auto& set = loadedSet(name);
-        schema_gate::GatedEngine engine(set, arch());
+        schema_gate::GatedEngine engine(set, "gfx1250");
         const auto accepted
             = schema_gate::buildStampedBackwardGraph(spec, schema_gate::stampOf(1, 3));
         const schema_gate::GraphWrapper acceptedGraph(accepted.GetBufferPointer(),

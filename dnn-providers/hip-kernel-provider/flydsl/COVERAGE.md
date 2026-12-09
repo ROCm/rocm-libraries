@@ -2672,15 +2672,16 @@ Both members are verified on device. The split engine carries support claims for
 ## 10. SDPA forward on gfx1250
 
 The AOTriton-derived dense engine uses Triton 3.9.0 to generate prebuilt
-objects. The two FlyDSL engines use FlyDSL 0.5.0 without changing the existing
-0.3.4 artifacts. These are concrete gfx1250 targets, not `gfx12-generic`.
-`gfx1250-strict` is not covered.
+objects. The concrete gfx1250 FlyDSL payloads use the pinned FlyDSL 0.6.0
+distribution. They are not `gfx12-generic` payloads and are not used on
+`gfx1250-strict`.
 
 | Engine | Objects | Algorithm |
 |---|---:|---|
 | `hipkernel:aotriton_sdpa_gfx1250` | 241 | Vendored AOTriton gfx1250 Triton forward, retaining the upstream tile LUT and causal persistence |
-| `hipkernel:flydsl_sdpa_gfx1250` | 230 | gfx1250 16x16x32 BF16/FP16 WMMA, online softmax; FLOAT VALU products |
-| `hipkernel:flydsl_sdpa_gfx1250_prefill` | 56 | AITER m32x8 TDM/WMMA, eight wave32 waves per workgroup |
+| `hipkernel:flydsl_sdpa_gfx1250` | 244 | gfx1250 16x16x32 BF16/FP16 WMMA, online softmax; FLOAT VALU and exact FP32 WMMA routes |
+| `hipkernel:flydsl_sdpa_gfx1250_prefill` | 76 | AITER m32x8 TDM/WMMA, eight wave32 waves per workgroup |
+| `hipkernel:flydsl_sdpa_rdna_decode` | 2 | Concrete split-KV for dense, unmasked BF16 Q1 with equal D128/D256, baked scale and no Stats |
 | Head-padding helper | 1 | 16-bit-unit copies, also preserving FLOAT bit patterns |
 | RNG-dump helper | 1 | Philox4x32-10 keep-mask writer |
 
@@ -2777,17 +2778,19 @@ consume saved forward O and natural-log LSE on their applicable graphs.
 
 The manifests record the concrete target, compiler distribution hashes,
 source pins and observed ROCm SDK version; [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
-contains the FlyDSL commands. Descriptor checks validate 284 FlyDSL objects
-and their ordered argument layouts. The separate AOTriton catalog's source
-note records its generation and `--check` commands. Both use the `ingestor`
-remote. Until these artifact sets are published there, regenerate them or
-use the local DVC cache; a remote pull cannot obtain unpublished objects.
+contains the FlyDSL commands. Descriptor and shard checks validate each
+shipped concrete payload and its ordered argument layouts. The separate
+AOTriton catalog's source note records its generation and `--check`
+commands. Both use the `ingestor` remote. Until these artifact sets are
+published there, regenerate them or use the local DVC cache; a remote
+pull cannot obtain unpublished objects.
 
-### 10.4 Exercised verification
+### 10.4 Initial bring-up verification
 
-The concrete gfx1250 tree was built and installed. Native checks use the
+These results describe the earlier forward bring-up, not an inventory or
+qualification count for the current 0.6.0 package. Native checks used the
 staged build tree; production-catalog and engine-pinned bundle checks also
-exercise the installed prefix:
+exercised the installed prefix:
 
 - The 15 focused native cases cover graph/variant boundaries, both actual
   argument lists, padding/ragged/head-pad behavior, FLOAT and dropout,
@@ -2919,6 +2922,15 @@ after the baseline was spot-checked against an FP32 reference.
 Forward acceptance alone is not a training support claim. A training case
 requires a backward plan for the same dtype, dimensions, head mapping, bias,
 mask, and saved forward state.
+
+The concrete split catalog has 36 prep, 302 dK/dV and 282 dQ rows. Its
+base padded ladder serves widths through 256 and resumes at widths above 384
+through 512, subject to layout and feature checks. The 512 bucket has no
+bias or dropout; widths 257–384 are not a complete split plan. The
+gfx12-generic 320/384/448 rungs are not fallbacks for this engine on gfx1250.
+Some guarded schedules specialize unequal widths or exact geometries within
+those bounds. Check other enabled backward engines separately rather than
+inferring their coverage from this catalog.
 
 | Graph family | Forward | Backward and paired status |
 |---|---|---|

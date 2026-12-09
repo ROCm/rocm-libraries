@@ -703,10 +703,14 @@ Build and install with `HIPKERNELPROVIDER_ENABLE_AOTRITON=OFF`,
 `HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`, `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
 `HIPDNN_ENABLE_SDPA=ON`, and `GPU_TARGETS=gfx1250`. The ordinary build packages
 the generated objects; it does not run FlyDSL. Run `flydsl_shard_check` and
-exercise `hipkernel:flydsl_sdpa_bwd_split`, `hipkernel:flydsl_sdpa_bwd_decode`
-and `hipkernel:flydsl_sdpa_bwd_direct`. For a default-dispatch census, do not
-pin the engine or filter the provider's ranked list. Check the selected engine
-and stage IDs in the receipts.
+the CTest entries matching `^hip-kernel-provider-hkp-census-gfx1250-TestFlydslSdpa`
+against the packed shard. The split-pack census checks the concrete width
+bands; the gfx12-generic wide-rung census belongs on gfx1200/gfx1201.
+On device, explicitly exercise `hipkernel:flydsl_sdpa_bwd_split`,
+`hipkernel:flydsl_sdpa_bwd_selective`, `hipkernel:flydsl_sdpa_bwd_direct`,
+and `hipkernel:flydsl_sdpa_bwd_decode`. For a separate default-dispatch run,
+do not pin the engine or filter the provider's ranked list. Check the selected
+engine and stage IDs in the receipts.
 Decode uses a single RFC 0021 slot with `producer` and `merge` launches.
 Its partial dQ plane is slot scratch, not shared workspace. A saved plan
 embeds both objects and restores them without reranking the catalog.
