@@ -26,6 +26,7 @@ command sees JITKC_EMULATED=<profile> and JITKC_TEST_CASES=emu (unless set): the
 selection, every config class and edge path on fewer configs; JITKC_TEST_CASES=all runs the full lists.
 
 Environment: JITKC_EMU_PROFILE, JITKC_EMU_THREADS (the emulator's CPU threads, default 2; 0 = all),
+JITKC_EMU_TIMELOG (a directory: each command's output lines with their times),
 JITKC_EMU_ARGS (more `mirage run` options, e.g. "--wait-checking all --plugin race"), JITKC_MIRAGE (the mirage
 program; else PATH, then $ROCM_PATH/bin). The emulator reserves large virtual ranges: cap memory with
 `ulimit -d`, not `ulimit -v`.
@@ -40,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 REAL_NODES = ("/dev/kfd", "/dev/dxg")
 # Emulator reports that fail a run whose command passed: race reports (--plugin race), wait-counter violations
@@ -242,11 +244,14 @@ def inner(cmd):
     os.execvp(cmd[0], cmd)
 
 
-def pump(src, dst, reports):
+def pump(src, dst, reports, timelog=None, t0=0.0):
     for line in iter(src.readline, b""):
         dst.buffer.write(line)
         dst.flush()
         text = line.decode("utf-8", "replace")
+        if timelog is not None:
+            timelog.write("%8.1f %s" % (time.monotonic() - t0, text))
+            timelog.flush()
         if CHECK_REPORT.search(text) and not BENIGN.search(text):
             reports.append(text.rstrip())
 
@@ -277,6 +282,13 @@ def main():
     if a.inner:
         return inner(cmd)
     me = os.path.abspath(__file__)
+    # JITKC_EMU_TIMELOG=<dir>: every output line also goes to <dir>/<program>.log with its time since the start,
+    # so a slow test shows which case takes the time (the test's own output is unchanged).
+    name = os.path.basename(
+        cmd[1]
+        if os.path.basename(cmd[0]).startswith("python") and len(cmd) > 1
+        else cmd[0]
+    )
     cmd = [sys.executable, me, "--inner", "--"] + cmd
     soft, _ = resource.getrlimit(resource.RLIMIT_AS)
     if soft != resource.RLIM_INFINITY and soft < (1 << 40):
@@ -303,15 +315,31 @@ def main():
     env["JITKC_EMU_MARK"] = mark
     p = subprocess.Popen(full, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     reports = []
+    timelog = None
+    if os.environ.get("JITKC_EMU_TIMELOG"):
+        os.makedirs(os.environ["JITKC_EMU_TIMELOG"], exist_ok=True)
+        timelog = open(
+            os.path.join(os.environ["JITKC_EMU_TIMELOG"], name + ".log"),
+            "a",
+            encoding="utf-8",
+            newline="\n",
+        )
+    t0 = time.monotonic()
     threads = [
-        threading.Thread(target=pump, args=(p.stdout, sys.stdout, reports)),
-        threading.Thread(target=pump, args=(p.stderr, sys.stderr, reports)),
+        threading.Thread(
+            target=pump, args=(p.stdout, sys.stdout, reports, timelog, t0)
+        ),
+        threading.Thread(
+            target=pump, args=(p.stderr, sys.stderr, reports, timelog, t0)
+        ),
     ]
     for t in threads:
         t.start()
     rc = p.wait()
     for t in threads:
         t.join()
+    if timelog is not None:
+        timelog.close()
     if reports and rc == 0:
         print(
             "emu_run.py: FAIL: %d emulator check report(s), first: %s"
