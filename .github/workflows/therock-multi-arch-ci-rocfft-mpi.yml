@@ -38,7 +38,7 @@ concurrency:
 
 jobs:
   setup:
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@fcbab5adbabebbe25c0e01315663f78acdfc9a18 # TheRock rocfft-mpi draft
     with:
       build_variant: "rocfft-mpi"
       linux_amdgpu_families: "gfx94X"
@@ -51,7 +51,7 @@ jobs:
       build_native_linux: false
       build_native_windows: false
       repository: ROCm/TheRock
-      ref: 1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+      ref: fcbab5adbabebbe25c0e01315663f78acdfc9a18 # TheRock rocfft-mpi draft
       # The SHAs, event name, and skip-CI config path let TheRock compute the
       # changed-file set. Without them it falls back to `git diff HEAD^` against a
       # depth-1 checkout, which fails.
@@ -82,7 +82,7 @@ jobs:
         needs.setup.outputs.linux_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@fcbab5adbabebbe25c0e01315663f78acdfc9a18 # TheRock rocfft-mpi draft
     secrets: inherit
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
@@ -93,7 +93,7 @@ jobs:
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
       repository: ROCm/TheRock
-      ref: 1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+      ref: fcbab5adbabebbe25c0e01315663f78acdfc9a18 # TheRock rocfft-mpi draft
     permissions:
       contents: read
       id-token: write
@@ -110,7 +110,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: "ROCm/TheRock"
-          ref: 1b5ef1a110ac759575058059371e05bd17496507 # TheRock rocfft-mpi draft
+          ref: fcbab5adbabebbe25c0e01315663f78acdfc9a18 # TheRock rocfft-mpi draft
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
 
