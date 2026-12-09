@@ -222,6 +222,7 @@ namespace
         add("sizeMapping.HalfPLR", jsonNumber(size.HalfPLR));
         add("sizeMapping.PrefetchGL2", jsonNumber(size.PrefetchGL2));
         add("sizeMapping.TDMInst", jsonNumber(size.TDMInst));
+        add("sizeMapping.TDMFuse", jsonNumber(size.TDMFuse));
         add("sizeMapping.Multicast", jsonNumber(size.Multicast));
 
         auto const& args = solution.internalArgsSupport;

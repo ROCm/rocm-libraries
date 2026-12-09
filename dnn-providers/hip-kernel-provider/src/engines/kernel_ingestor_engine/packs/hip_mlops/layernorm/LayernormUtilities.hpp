@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -21,13 +22,14 @@ enum class Direction
     BACKWARD
 };
 
-/// One launch of a layernorm kernel: the entry point of the compiled source and its 1D
-/// geometry.
+/// One launch of a layernorm kernel: the entry point of the compiled source, its block
+/// (blockSize by blockSizeY threads) and its 1D grid.
 struct LayernormLaunch
 {
     const char* entryPoint;
     unsigned int blockSize;
     unsigned int gridSize;
+    unsigned int blockSizeY = 1;
 };
 
 /// What a layernorm plan compiles and launches: the compile options that bake the graph into
@@ -47,8 +49,93 @@ inline bool isLocalSizeSupported(int64_t localSize)
     return localSize >= 1 && localSize <= 1024 && (localSize & (localSize - 1)) == 0;
 }
 
-/// The performance choice of the layernorm forward launch: the workgroup that normalizes each
-/// row (HIP_PLUGIN_LAYERNORM_LOCAL_SIZE). The default is LayernormFwdParams::LOCAL_SIZE.
+/// The workgroup for a kernel that reduces one normalized row per workgroup: the row length
+/// rounded up to a power of two, divided by 4 (each thread then covers a few elements), clamped
+/// to [64, 1024]. A fixed 1024-thread workgroup leaves most threads idle on short rows. The
+/// tree reductions in the kernels need a power of two.
+constexpr int64_t rowLocalSize(int64_t innerSize)
+{
+    constexpr int64_t ELEMENTS_PER_THREAD = 4;
+    constexpr int64_t MIN_SIZE = 64;
+    constexpr int64_t MAX_SIZE = 1024;
+    int64_t size = 1;
+    while(size < innerSize)
+    {
+        size *= 2;
+    }
+    size /= ELEMENTS_PER_THREAD;
+    return std::clamp(size, MIN_SIZE, MAX_SIZE);
+}
+
+/// The block of the layernorm forward kernel: x threads walk along a row, y rows share the
+/// block.
+///
+/// With a stride (channels-last), neighbouring rows are neighbours in memory. When a workgroup
+/// of @p localSize threads can hold every row of one outer index (stride <= localSize) and a
+/// row is short (about 4 elements per thread), the block is 2D: y is the stride position and
+/// one block handles one outer index. Threads that differ in y then read adjacent addresses,
+/// so the loads coalesce, and the block is no longer mostly idle. Otherwise one block handles
+/// one row: x = @p localSize and y = 1. In a 2D block each thread covers about 4 elements of its
+/// row, as in rowLocalSize(): x is the row length rounded up to a power of two, over 4. A wider x
+/// would leave most of a short row's threads idle.
+struct RowBlockShape
+{
+    int64_t x;
+    int64_t y;
+};
+
+constexpr RowBlockShape rowBlockShape(int64_t innerSize, int64_t stride, int64_t localSize)
+{
+    constexpr int64_t ELEMENTS_PER_THREAD = 4;
+    if(stride > 1 && stride <= localSize)
+    {
+        int64_t rowThreads = 1;
+        while(rowThreads * 2 * stride <= localSize)
+        {
+            rowThreads *= 2;
+        }
+        if(innerSize <= rowThreads * ELEMENTS_PER_THREAD)
+        {
+            int64_t size = 1;
+            while(size < innerSize)
+            {
+                size *= 2;
+            }
+            return {std::max<int64_t>(size / ELEMENTS_PER_THREAD, 1), stride};
+        }
+    }
+    return {localSize, 1};
+}
+
+/// The default workgroup of the layernorm forward: the full 1024-thread budget when that lets
+/// the strided rows of one outer index share a 2D block (rowBlockShape()), else the workgroup
+/// sized to the row (rowLocalSize()). A budget sized to the row alone would keep a short strided
+/// row 1D whenever the stride exceeds it.
+constexpr int64_t defaultFwdLocalSize(int64_t innerSize, int64_t stride)
+{
+    constexpr int64_t MAX_SIZE = 1024;
+    return rowBlockShape(innerSize, stride, MAX_SIZE).y > 1 ? MAX_SIZE : rowLocalSize(innerSize);
+}
+
+/// Elements per vectorized access: only contiguous rows whose length divides evenly, so every
+/// row starts aligned and has no tail.
+constexpr int64_t rowVectorSize(int64_t innerSize, int64_t stride)
+{
+    if(stride != 1)
+    {
+        return 1;
+    }
+    if(innerSize % 4 == 0)
+    {
+        return 4;
+    }
+    return innerSize % 2 == 0 ? 2 : 1;
+}
+
+/// The performance choice of the layernorm forward launch: the thread budget of the workgroup
+/// that normalizes each row, or each outer index's rows when they share a 2D block
+/// (HIP_PLUGIN_LAYERNORM_LOCAL_SIZE; see rowBlockShape()). The default is
+/// defaultLayernormFwdConfig().
 struct LayernormFwdConfig
 {
     int64_t localSize = 1024;
@@ -68,9 +155,9 @@ inline bool operator!=(const LayernormFwdConfig& lhs, const LayernormFwdConfig& 
 /// reduction splits across workgroups (LayernormBwdScaleBiasParallel then
 /// LayernormBwdScaleBiasReduceSum) or runs in one pass (LayernormBwdScaleBias), and the
 /// workgroup every launch takes (HIP_PLUGIN_LAYERNORM_LOCAL_SIZE; the default is
-/// LayernormBwdParams::MAX_LOCAL_SIZE). The parallel size derives from the problem and the
-/// device, sized for MAX_LOCAL_SIZE whatever the local size, so the partial sums and the
-/// workspace do not depend on it.
+/// rowLocalSize()). The parallel size derives from the problem and the device, sized for
+/// LayernormBwdParams::MAX_PARALLEL_LOCAL_SIZE whatever the local size, so the partial sums and
+/// the workspace do not depend on it.
 struct LayernormBwdConfig
 {
     bool parallel = false;

@@ -3301,6 +3301,41 @@ namespace rocisa
         }
     };
 
+    // The no-return atomic takes the operands of ds_store_b32 and, like it, writes LDS and counts on DScnt.
+    struct DSOrB32 : public DSStoreInstruction
+    {
+        DSOrB32(const std::shared_ptr<RegisterContainer>& dstAddr,
+                const std::shared_ptr<RegisterContainer>& src,
+                std::optional<DSModifiers>                ds      = std::nullopt,
+                const std::string&                        comment = "")
+            : DSStoreInstruction(InstType::INST_B32, dstAddr, src, nullptr, ds, comment)
+        {
+            if(ds)
+                ds->na = 1;
+            setInst("ds_or_b32");
+        }
+
+        DSOrB32(const DSOrB32& other)
+            : DSStoreInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<DSOrB32>(*this);
+        }
+
+        static int issueLatency()
+        {
+            return 2;
+        }
+
+        int getIssueLatency() const override
+        {
+            return issueLatency();
+        }
+    };
+
     struct DSStoreB64 : public DSStoreInstruction
     {
         DSStoreB64(const std::shared_ptr<RegisterContainer>& dstAddr,

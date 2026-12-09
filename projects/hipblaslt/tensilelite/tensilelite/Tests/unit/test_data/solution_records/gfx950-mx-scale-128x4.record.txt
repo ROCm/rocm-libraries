@@ -54,6 +54,7 @@ sizeMapping.staggerUMapping=0
 sizeMapping.streamKAtomic=0
 sizeMapping.synchronizerSizePerWG=256
 sizeMapping.TDMInst=0
+sizeMapping.TDMFuse=0
 sizeMapping.temporalHintA=0
 sizeMapping.temporalHintB=0
 sizeMapping.temporalHintD=0
