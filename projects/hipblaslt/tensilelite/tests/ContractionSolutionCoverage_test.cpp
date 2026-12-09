@@ -1626,11 +1626,23 @@ TEST(SolutionQueries, InternalArgumentSupportCheckGroupedGemm)
     EXPECT_TRUE(s.checkInternalArgumentsSupport(grouped, log, true));
     EXPECT_TRUE(log.str().empty());
 
+    // A solution without custom-wgm support still accepts a group that asks for none.
+    s.internalArgsSupport.wgm = false;
+    EXPECT_TRUE(s.checkInternalArgumentsSupport(grouped, log, true));
+    EXPECT_TRUE(log.str().empty());
+
     // A custom gsu on any gemm is rejected for grouped gemm, even if the solution allows it.
     grouped.gemms[1].setParams().setGSU(4);
     EXPECT_FALSE(s.checkInternalArgumentsSupport(grouped, log, true));
     EXPECT_NE(log.str().find("grouped gemm does not support custom arguments tuning"),
               std::string::npos);
+    // The first gemm of the group is checked as well as the last.
+    grouped.gemms[1].setParams().setGSU(0);
+    grouped.gemms[0].setParams().setGSU(4);
+    EXPECT_FALSE(s.checkInternalArgumentsSupport(grouped, log, false));
+    grouped.gemms[1].setParams().setGSU(2);
+    EXPECT_FALSE(s.checkInternalArgumentsSupport(grouped, log, false));
+    grouped.gemms[0].setParams().setGSU(0);
 
     // A custom wgm is accepted only when the solution supports it.
     grouped.gemms[1].setParams().setGSU(0);

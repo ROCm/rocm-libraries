@@ -706,7 +706,7 @@ TEST(DebugSettings, ConstructorParsesEnvironmentKnobs)
             ::setenv("TENSILE_DB2", "0x1", 1);
             ::setenv("TENSILE_NAIVE_SEARCH", "1", 1);
             ::setenv("TENSILE_STREAMK_DATA_PARALLEL", "1", 1);
-            ::setenv("TENSILE_SOLUTION_SELECTION_METHOD", "0", 1);
+            ::setenv("TENSILE_SOLUTION_SELECTION_METHOD", "2", 1);
             ::setenv("TENSILE_PREDICTION_LIB", "1", 1);
             ::setenv("TENSILE_SOLUTION_INDEX", "42", 1);
             ::setenv("TENSILE_METRIC", "CUEfficiency", 1);
@@ -716,10 +716,14 @@ TEST(DebugSettings, ConstructorParsesEnvironmentKnobs)
             ::setenv("TENSILE_GRIDBASED_BATCH_EXP", "1", 1);
             ::setenv("TENSILE_ENABLE_MARKER", "0", 1);
             ::setenv("TENSILE_DISABLE_STAGGERU", "1", 1);
-            ::setenv("HIPBLASLT_USO_BYPASS_REFUSALS", "Off", 1);
+            ::setenv("HIPBLASLT_USO_BYPASS_REFUSALS", "On", 1);
             auto& d  = Debug::Instance();
             bool  ok = d.printLibraryVersion() && d.getBenchmark() && d.gridBasedBatchExp()
-                      && d.getSolutionIndex() == 42 && d.getMetric() == "CUEfficiency";
+                      && d.getSolutionIndex() == 42 && d.getMetric() == "CUEfficiency"
+                      && d.naivePropertySearch() && d.useStreamKDataParrallel()
+                      && d.useExperimentalSelection() == 2 && d.usePredictionLibrary()
+                      && d.getGridbasedTopSols() == 5 && d.gridBasedKDTree()
+                      && d.disableStaggerU() && d.bypassUniformSummationOrderRefusals();
             std::exit(ok ? 0 : 1);
         },
         ::testing::ExitedWithCode(0),
