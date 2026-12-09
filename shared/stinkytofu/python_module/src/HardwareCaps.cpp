@@ -337,6 +337,8 @@ std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     rv["MaxSgprPreload"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}}) ? 32 : 16;
     rv["SgprPreloadPad"] =
         checkInList(v, {{9, 5, 0}}) || checkInList(v, {{9, 0, 10}}) || (v[0] == 9 && v[1] == 4);
+    // Also an asm cap above. TensileLite reads it from archCaps, so keep this copy in lock-step
+    // with rocisa hardware_caps.hpp initArchCaps.
     rv["HasPartialOOB"] = !checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     rv["HasMXScaleSwizzle"] = checkInList(v, {{9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     rv["HasInvWbDevFences"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});

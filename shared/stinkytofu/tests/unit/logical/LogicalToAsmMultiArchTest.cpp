@@ -13,10 +13,12 @@
 #include <vector>
 
 #include "TestHelpers.hpp"
+#include "stinkytofu/Config/Config.h"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/ir/logical/LogicalOpcode.hpp"
 #include "stinkytofu/support/Casting.hpp"
+#include "stinkytofu/transforms/asm/SetMatrixReusePass.hpp"
 #include "stinkytofu/transforms/logical/CompositeInstructionLoweringPass.hpp"
 #include "stinkytofu/transforms/logical/ToStinkyAsmPass.hpp"
 
@@ -1792,6 +1794,76 @@ TEST(LogicalToAsmComprehensiveDeathTest, MfmaNegAccRejected) {
     EXPECT_DEATH(lower("iu8", "i32", 64, false),
                  "negAcc needs a WMMA with an f16, bf16 or f32 accumulator");
 }
+
+#ifdef STINKYTOFU_ARCH_GFX1251
+/**
+ * gfx1251 lowers an f64 MFMA to v_wmma_f64_16x16x4_f64, and SetMatrixReusePass
+ * never sets reuse on it. A bf16 pair with the same operands shows the pass
+ * does set reuse on gfx1251 otherwise.
+ */
+TEST(LogicalToAsmComprehensive, Gfx1251F64WmmaLoweringSkipsMatrixReuse) {
+    struct ReuseCase {
+        std::string instType;
+        std::string accType;
+        int k;
+        std::string expectedMnemonic;
+        bool expectReuse;
+    };
+
+    const std::vector<ReuseCase> cases = {
+        {"f64", "f64", 4, "v_wmma_f64_16x16x4_f64", false},
+        {"bf16", "f32", 32, "v_wmma_f32_16x16x32_bf16", true},
+    };
+
+    for (const auto& testCase : cases) {
+        SCOPED_TRACE(testCase.expectedMnemonic);
+
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 1};
+        pm.setGemmTileConfig(config);
+
+        // Two WMMAs on the same A and B, so reuse would apply to the first.
+        for (int acc : {0, 16}) {
+            LogicalInstruction* mfmaInst =
+                MFMA(testCase.instType, testCase.accType, 16, 16, testCase.k, 1, false,
+                     vgpr(acc, 16), vgpr(32, 8), vgpr(40, 8));
+            mfmaInst->asMFMA()->reuseA = true;
+            mfmaInst->asMFMA()->reuseB = true;
+            bb->appendIR(static_cast<IRBase*>(mfmaInst));
+        }
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.addPass(createSetMatrixReusePass());
+        pm.run(func);
+
+        std::vector<StinkyInstruction*> lowered;
+        for (BasicBlock& block : func)
+            for (IRBase& ir : block)
+                if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
+
+        ASSERT_EQ(lowered.size(), size_t{2});
+        for (StinkyInstruction* inst : lowered) {
+            ASSERT_NE(inst->getHwInstDesc(), nullptr);
+            EXPECT_EQ(std::string(inst->getHwInstDesc()->mnemonic), testCase.expectedMnemonic);
+        }
+
+        const MFMAModifiers* first = lowered[0]->getModifier<MFMAModifiers>();
+        ASSERT_NE(first, nullptr);
+        EXPECT_EQ(first->reuseA, testCase.expectReuse);
+        EXPECT_EQ(first->reuseB, testCase.expectReuse);
+
+        const MFMAModifiers* last = lowered[1]->getModifier<MFMAModifiers>();
+        ASSERT_NE(last, nullptr);
+        EXPECT_FALSE(last->reuseA);
+        EXPECT_FALSE(last->reuseB);
+    }
+}
+#endif
 
 // ==============================================================================
 // SMFMA (Sparse MFMA) Instruction Lowering Test

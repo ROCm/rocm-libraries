@@ -25,6 +25,7 @@
 
 #include <cstdint>
 
+#include "stinkytofu/Config/Config.h"
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/GfxIsa.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
@@ -46,6 +47,8 @@ class HwInstDescTest : public ::testing::Test {
     }
 };
 
+// getGfxArchID(12, 5, 1) asserts in a build without Gfx1251.
+#ifdef STINKYTOFU_ARCH_GFX1251
 class HwInstDescGfx1251Test : public ::testing::Test {
    protected:
     GfxArchID arch;
@@ -60,6 +63,7 @@ class HwInstDescGfx1251Test : public ::testing::Test {
         return getMCIDByIsaOp(isaOp, arch);
     }
 };
+#endif
 
 // ---------------------------------------------------------------------------
 // VOP2: v_add_f32 — basic vector ALU, 32-bit encoding, promotable to VOP3
@@ -348,6 +352,7 @@ TEST_F(HwInstDescTest, WMMA_NonXDL_F32_16x16x4_F32) {
     EXPECT_FALSE(desc->has(IF_WMMA_XDL));
 }
 
+#ifdef STINKYTOFU_ARCH_GFX1251
 // ---------------------------------------------------------------------------
 // gfx1251 FP64 WMMA: v_wmma_f64_16x16x4_f64 (not present on gfx1250)
 // ---------------------------------------------------------------------------
@@ -356,7 +361,47 @@ TEST_F(HwInstDescGfx1251Test, WMMA_F64_16x16x4_F64) {
     ASSERT_NE(desc, nullptr);
     EXPECT_TRUE(desc->has(IF_WMMA));
     EXPECT_FALSE(desc->has(IF_WMMA_XDL));
+    EXPECT_EQ(desc->wmmaQueueDepth, 8);
+    EXPECT_EQ(getMnemonicToIsaOpcode("v_wmma_f64_16x16x4_f64", getGfxArchID(12, 5, 0)),
+              GFX::INVALID);
 }
+
+// ---------------------------------------------------------------------------
+// gfx1251 keeps gfx1250's WMMA queue depths: 8 for WMMA, 5 for scaled WMMA
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescGfx1251Test, WMMA_QueueDepthMatchesGfx1250) {
+    auto* wmma = getDescByMnemonic1251("v_wmma_f32_16x16x32_bf16");
+    ASSERT_NE(wmma, nullptr);
+    EXPECT_EQ(wmma->wmmaQueueDepth, 8);
+    auto* scaled = getDescByMnemonic1251("v_wmma_scale_f32_16x16x128_f8f6f4");
+    ASSERT_NE(scaled, nullptr);
+    EXPECT_EQ(scaled->wmmaQueueDepth, 5);
+}
+
+// ---------------------------------------------------------------------------
+// gfx1251 tensor_store_from_lds is a tensor store, as on gfx1250
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescGfx1251Test, TensorStoreFromLds_IsATensorStore) {
+    auto* desc = getDescByMnemonic1251("tensor_store_from_lds");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_TRUE(desc->has(IF_TENSORStoreFromLds));
+    EXPECT_FALSE(desc->has(IF_TENSORLoadToLds));
+}
+
+// ---------------------------------------------------------------------------
+// gfx1251 drops gfx12's SWMMAC like gfx1250 does
+// ---------------------------------------------------------------------------
+TEST_F(HwInstDescGfx1251Test, SWMMA_Gfx12Only_NotDefined) {
+    for (const char* mnemonic :
+         {"v_swmmac_bf16_16x16x32_bf16", "v_swmmac_f16_16x16x32_f16", "v_swmmac_f32_16x16x32_bf16",
+          "v_swmmac_f32_16x16x32_f16", "v_swmmac_f32_16x16x32_bf8_bf8",
+          "v_swmmac_f32_16x16x32_bf8_fp8", "v_swmmac_f32_16x16x32_fp8_bf8",
+          "v_swmmac_f32_16x16x32_fp8_fp8", "v_swmmac_i32_16x16x32_iu4", "v_swmmac_i32_16x16x32_iu8",
+          "v_swmmac_i32_16x16x64_iu4"}) {
+        EXPECT_EQ(getDescByMnemonic1251(mnemonic), nullptr) << mnemonic;
+    }
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Non-XDL WMMA: v_wmma_f32_16x16x16_f16
