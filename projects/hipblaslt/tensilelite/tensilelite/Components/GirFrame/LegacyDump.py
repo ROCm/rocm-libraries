@@ -1,19 +1,28 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The frontend half of the GIR frame differential for a recorded kernel written without the loop
-model (`StinkyTofuGirFrameDumpDir`).
+"""Two views of a recorded kernel's GIR frame, for a kernel written without the loop model. Both
+render the `LegacyFrame` that `Finalize.nameActions` derived from the finished kernel body.
 
-It renders the `LegacyFrame` that `Finalize.nameActions` derived from the finished kernel body, as
-`DumpFormat` records with `mode=legacy` in the header and each action's tokens. Its frames are the
-ones a walk of the region's CFG reaches when every marked swap moves its generations on by one,
-which is what the hardware addresses do. StinkyTofu derives its own from the contract, so
-`FrameDiff` checks that the contract says what the swaps do.
+- `frontendDump`, the frontend half of the GIR frame differential (`StinkyTofuGirFrameDumpDir`):
+  `DumpFormat` records with `mode=legacy` in the header and each action's tokens. Its frames are
+  the ones a walk of the region's CFG reaches when every marked swap moves its generations on by
+  one, which is what the hardware addresses do. StinkyTofu derives its own from the contract, so
+  `FrameDiff` checks that the contract says what the swaps do.
+- `girText`, the frame as a GIR program (`OutputLoopIR`), rendered by the `gir_text` that writes a
+  loop-model kernel's `.gir`: a block per basic block, an access as a move of buffers named by
+  generation and delta, a swap as a mark, and a block's swaps as a phase bind on every edge that
+  leaves it, from which GIR derives the transfers and the phis. It shows the frame derived from
+  the kernel, not a program the kernel was generated from.
 """
 
 import os
 from dataclasses import dataclass, field
 
+from ...Lowering import gir_text
+from ...Lowering.gir import nodes
+from ...Lowering.gir.edge_state import EdgeSemantics, Relative, rederive_edge_state
 from .DumpFormat import CONTRACT_BEGIN, CONTRACT_END, DUMP_MARKER, contractText, join
+from .Recorder import ACCESS, OPERANDS, READ_STREAM, SWAP, TENSOR_STREAM
 
 
 def reachableFrames(frame):
@@ -136,3 +145,108 @@ def writeLegacyFrameDump(kernel, frame, path):
     text = frontendDump(frame, os.path.basename(path)[:-len(".frontend.gfd")], waves)
     with open(path, "w", encoding="utf-8") as dump:
         dump.write(text)
+
+
+# --- the frame as a GIR program ------------------------------------------------------------------
+
+#: Per stream: the space an access moves the operand's LDS buffer from or to, and its GIR op.
+_MOVES = {READ_STREAM: ("register", "ds_load"), TENSOR_STREAM: ("global", "tensor_load")}
+_WRITE_MOVE = ("register", "ds_store")
+#: The axis a block's swaps advance its generations along in the GIR view.
+_SWAP_AXIS = "swap"
+
+
+def _phase(access, gens):
+    if access["gen"] >= 0:
+        return nodes.RelativePhase(gens[access["gen"]], access["gdelta"])
+    if access["absolute"] >= 0:
+        return nodes.AbsolutePhase(access["absolute"])
+    return None
+
+
+def _move(record, data, gens):
+    """An access as a GIR move: the LDS buffers it names, by generation and delta or by absolute
+    generation, and the other side named by the storage when that is not an operand's."""
+    shared = tuple(nodes.Ref(nodes.Tile(OPERANDS[a["operand"]], "shared"), phase=_phase(a, gens))
+                   for a in data["accesses"])
+    space, op = _MOVES.get(record.stream, _WRITE_MOVE)
+    owner = OPERANDS[data["accesses"][0]["operand"]] if record.rotating else record.storage
+    other = (nodes.Ref(nodes.Tile(owner, space)),)
+    if record.stream == READ_STREAM:
+        return nodes.Move(srcs=shared, dsts=other, op=op)
+    return nodes.Move(srcs=other, dsts=shared, op=op)
+
+
+def _body(block, frame, facts, gens):
+    """A block's actions in program order: a move per access, a mark per swap or other action."""
+    out = []
+    for action in dict.fromkeys(action for action, _ in block.actions):
+        record, data = frame.actions[action][0], facts[action].data
+        if record.kind == SWAP:
+            out.append(nodes.Mark("swap", {"stream": record.stream,
+                                           "operands": "+".join(record.members)}))
+        elif record.kind == ACCESS and data["accesses"]:
+            out.append(_move(record, data, gens))
+        else:
+            # An access that names no buffer, or an LDS instruction with no access to realize.
+            at = {"inst": str(facts[action].first).split("//")[0].split()[0]}
+            at.update((key, value) for key, value in (("stream", record.stream),
+                                                      ("storage", record.storage)) if value)
+            out.append(nodes.Mark(record.kind, at))
+    return out
+
+
+def _terminator(block, frame):
+    from rocisa.instruction import (SCBranchExecNZ, SCBranchExecZ, SCBranchSCC0, SCBranchSCC1,
+                                    SCBranchVCCNZ, SCBranchVCCZ)
+    from .Finalize import branchTarget
+    conditions = {SCBranchSCC0: ("SCC", "=="), SCBranchSCC1: ("SCC", "!="),
+                  SCBranchVCCZ: ("VCC", "=="), SCBranchVCCNZ: ("VCC", "!="),
+                  SCBranchExecZ: ("EXEC", "=="), SCBranchExecNZ: ("EXEC", "!=")}
+    successors = [frame.names[successor.index] for successor in block.successors]
+    if not successors:
+        return nodes.Return()
+    last = block.instructions[-1] if block.instructions else None
+    condition = next((c for cls, c in conditions.items() if isinstance(last, cls)), None)
+    if condition and len(set(successors)) == 2:
+        return nodes.CondGoto(nodes.Pred(*condition, label=branchTarget(last)),
+                              successors[0], successors[1])
+    return nodes.Goto(successors[0])
+
+
+def girProgram(frame):
+    """`frame` as a GIR Program: each block's swaps as a phase bind on every edge that leaves it,
+    from which GIR derives the transfers and the phis."""
+    generations = sorted(frame.generations.values())
+    gens = {g.id: nodes.Gen(g.id, g.ring) for g in generations}
+    facts = _actionFacts(frame)
+    names = frame.names
+    prog = nodes.Program(entry=names[0] if names else "entry",
+                         meta={"buffer_depths": {g.operand: g.ring for g in generations}},
+                         gens={("%s.%s" % (g.operand, g.stream), 0): gens[g.id] for g in generations})
+    for block in frame.blocks:
+        prog.add_block(nodes.Block(phase=names[block.index], body=_body(block, frame, facts, gens),
+                                   term=_terminator(block, frame)))
+    for block in frame.blocks:
+        swaps = frame.swaps.get(block.index, {})
+        binds = {gens[g.id]: Relative(_SWAP_AXIS, swaps[(g.operand, g.stream)] % g.ring)
+                 for g in generations if swaps.get((g.operand, g.stream), 0) % g.ring}
+        label = names[block.index]
+        for target in nodes.successor_labels(prog.blocks[label]):
+            prog.edge_semantics[(label, target)] = EdgeSemantics(
+                carried_axes=(_SWAP_AXIS,) if binds else (), phase_bind=dict(binds))
+    rederive_edge_state(prog)
+    return prog
+
+
+def girText(frame):
+    """`frame` as `.gir` text: `girProgram` rendered by the `gir_text` that renders a loop-model
+    kernel's GIR, without the contract. GIR would derive that from its own numbering of the
+    actions, not the recorder's, and StinkyTofu gets the recorder's contract."""
+    generations = " ".join("gen%d=%s.%s" % (g.id, g.operand, g.stream)
+                           for g in sorted(frame.generations.values()))
+    return ("# GIR view of a recorded kernel's frame: Finalize derived it from the finished body of\n"
+            "# a kernel written without the loop model; it is not a program the kernel came from.\n"
+            "# kernel: %s\n"
+            "# generations: %s\n" % (frame.kernelName, generations or "-")
+            + gir_text(girProgram(frame), contract=False))

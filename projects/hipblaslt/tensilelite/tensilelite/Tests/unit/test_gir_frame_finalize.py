@@ -240,6 +240,66 @@ def test_with_k1_off_the_frontend_dump_names_an_lds_instruction_without_action_d
     assert front.of("untagged") == [{"module": "noLoadLoopBody", "type": "DSLoadB64"}]
 
 
+def test_the_gir_view_names_each_access_by_generation_and_each_block_s_swaps_as_its_transfer():
+    rec, body, _ = _rotatingKernel()
+    text = LegacyDump.girText(Finalize.nameActions(_writer(rec.records), body))
+    assert "# generations: gen0=A.read gen1=A.tensor" in text
+    blocks = {chunk.split(":", 1)[0]: chunk for chunk in text.split("\nBlock ")[1:]}
+    # A Program always grows an exit block. A Return does not name it, so the renderer's
+    # reverse postorder lists that unreachable block first.
+    assert list(blocks) == ["end", "entry", "label_LoopBeginL", "label_LoopBeginL_1"]
+    assert "phi:" not in blocks["end"] and "term: <none>" in blocks["end"]
+    assert [line.strip() for line in blocks["label_LoopBeginL"].splitlines()] == [
+        "label_LoopBeginL:",
+        "phi:  gen0:A.read/r0 = phi(entry:forward, label_LoopBeginL:forward) ring=2",
+        "phi:  gen1:A.tensor/r0 = phi(entry:forward, label_LoopBeginL:forward) ring=2",
+        "ds_load     A.shared[gen0[v]] -> A.register",
+        "Mark  swap {'stream': 'read', 'operands': 'A'}",
+        "Mark  swap {'stream': 'tensor', 'operands': 'A'}",
+        "tensor_load A.global -> A.shared[gen1[v+1]]",
+        "term: CondGoto('SCC == 0' [label_LoopBeginL] -> label_LoopBeginL, else label_LoopBeginL_1)"]
+    assert "phi:" not in blocks["entry"] and "phi:" not in blocks["label_LoopBeginL_1"]
+    assert "term: Return" in blocks["label_LoopBeginL_1"] and "\ncontract:" not in text
+    edges = text.split("\nedges:\n", 1)[1].split("\n\n", 1)[0]
+    assert [line.strip() for line in edges.splitlines()] == [
+        "entry -> label_LoopBeginL: pred=- axes=('swap',) flags=-",
+        "gen0:A.read/r0: semantic=Identity transfer=Identity",
+        "gen1:A.tensor/r0: semantic=Relative(swap,+1) transfer=Advance(+1)",
+        "label_LoopBeginL -> label_LoopBeginL: pred=SCC == 0 axes=('swap',) flags=('latch',)",
+        "gen0:A.read/r0: semantic=Relative(swap,+1) transfer=Advance(+1)",
+        "gen1:A.tensor/r0: semantic=Relative(swap,+1) transfer=Advance(+1)",
+        "label_LoopBeginL -> label_LoopBeginL_1: pred=SCC != 0 axes=('swap',) flags=('exit',)",
+        "gen0:A.read/r0: semantic=Relative(swap,+1) transfer=Advance(+1)",
+        "gen1:A.tensor/r0: semantic=Relative(swap,+1) transfer=Advance(+1)"]
+
+
+def test_the_gir_view_marks_an_action_that_moves_no_buffer_with_its_instruction():
+    rec = _Recording()
+    other = rec._new(Recorder.ActionRecord(Recorder.OTHER))
+    unnamed = rec._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False,
+                                             storage=Recorder.EPILOGUE))
+    body = _module("body",
+                   _module("setupNewTile", Recorder._stamp(_load(), Recorder.Stamp(other, "Other"))),
+                   _module("loopBody", Recorder._stamp(_read(), Recorder.Stamp(unnamed, "Ds"))))
+    text = LegacyDump.girText(Finalize.nameActions(_writer(rec.records), body))
+    assert "# generations: -" in text
+    assert "  Mark  other {'inst': 'tensor_load_to_lds'}" in text
+    assert "  Mark  access {'inst': 'ds_read_b64', 'stream': 'read', 'storage': 'epilogue'}" in text
+
+
+def test_a_branch_to_the_block_after_it_is_one_edge_of_the_gir_view():
+    """GIR holds one edge per pair of blocks, so a branch that lands where it falls through is a
+    Goto."""
+    rec, body, _ = _rotatingKernel()
+    (drainBody,) = body.items()[-1].items()
+    for item in (SCBranchSCC1(labelName="label_Next", comment=""), Label("Next", ""), SNop(0, "")):
+        drainBody.add(item)
+    text = LegacyDump.girText(Finalize.nameActions(_writer(rec.records), body))
+    assert "term: Goto(label_Next)" in text
+    assert [line.strip() for line in text.splitlines() if " -> label_Next:" in line] == [
+        "label_LoopBeginL_1 -> label_Next: pred=- axes=('swap',) flags=-"]
+
+
 def test_an_arm_that_leaves_the_region_is_not_on_the_reference_path_to_a_later_block():
     rec = _Recording()
     read = Recorder.READ_STREAM
