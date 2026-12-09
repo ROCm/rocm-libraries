@@ -285,6 +285,9 @@ struct SdpaBwdOptions
 
 class CpuFpReferenceSdpa
 {
+    template <class T>
+    using Accessor = hipdnn_test_sdk::detail::HostTensorAccessor<T>;
+
 public:
     /// Paged KV cache (cuDNN): gathers a paged K or V container into a dense
     /// [B, H, maxSeqKv, D] tensor that forward() consumes with seq_len padding.
@@ -329,12 +332,14 @@ public:
 
         hipdnn_data_sdk::utilities::Tensor<T> dense({batch, heads, maxSeqKv, headDim});
         dense.fillWithValue(hipdnn_test_sdk::detail::safeConvert<T>(0.0F));
+        const Accessor<const int32_t> pageTableAt(pageTable);
+        const Accessor<const T> containerAt(container);
+        const Accessor<T> denseAt(dense);
         for(int64_t b = 0; b < batch; ++b)
         {
             for(int64_t j = 0; j < lens[static_cast<size_t>(b)]; ++j)
             {
-                const auto block = static_cast<int64_t>(
-                    pageTable.getHostValue(std::vector<int64_t>{b, 0, j / blockSize, 0}));
+                const auto block = static_cast<int64_t>(pageTableAt.at(b, 0, j / blockSize, 0));
                 if(block < 0 || block >= numBlocks)
                 {
                     throw std::invalid_argument(
@@ -347,9 +352,7 @@ public:
                 {
                     for(int64_t d = 0; d < headDim; ++d)
                     {
-                        dense.setHostValue(
-                            container.getHostValue(std::vector<int64_t>{block, h, slot, d}),
-                            std::vector<int64_t>{b, h, j, d});
+                        denseAt.at(b, h, j, d) = containerAt.at(block, h, slot, d);
                     }
                 }
             }
@@ -401,6 +404,8 @@ public:
             const auto scaleO = options.scaleO.value_or(1.0F);
             float amax = 0.0F;
             const auto& d = o.dims();
+            const Accessor<const float> oFloatAt(oFloat);
+            const Accessor<ODataType> oAt(o);
             for(int64_t b = 0; b < d[0]; ++b)
             {
                 for(int64_t h = 0; h < d[1]; ++h)
@@ -409,12 +414,10 @@ public:
                     {
                         for(int64_t dv = 0; dv < d[3]; ++dv)
                         {
-                            const std::vector<int64_t> idx = {b, h, sq, dv};
-                            const float value = oFloat.getHostValue(idx);
+                            const float value = oFloatAt.at(b, h, sq, dv);
                             amax = std::max(amax, std::fabs(value));
-                            o.setHostValue(
-                                hipdnn_test_sdk::detail::safeConvert<ODataType>(value * scaleO),
-                                idx);
+                            oAt.at(b, h, sq, dv)
+                                = hipdnn_test_sdk::detail::safeConvert<ODataType>(value * scaleO);
                         }
                     }
                 }
@@ -529,6 +532,8 @@ public:
         validateSoftcap(options.softcap);
         validateSinkShape(options.sinkToken, "sinkToken", numHeads);
         validateBlockMask(options.blockMask, batch, numHeads, seqQ, seqKv);
+        const std::array<int64_t, 4> scoreDims = {batch, numHeads, seqQ, seqKv};
+        validateAttnMask(options.attnMask, scoreDims);
 
         const auto headsPerHeadK = numHeads / numHeadsK;
         const auto headsPerHeadV = numHeads / numHeadsV;
@@ -544,13 +549,29 @@ public:
         std::vector<ComputeDataType> rowAmaxS(static_cast<size_t>(batch * numHeads * seqQ),
                                               static_cast<ComputeDataType>(0.0));
 
+        // Element access is resolved here, on the calling thread; the workers only index.
+        const ScoreInputs<QDataType, KDataType, MaskDataType> inputs{
+            Accessor<const QDataType>(q),
+            Accessor<const KDataType>(k),
+            makeBroadcastReader(options.attnMask, scoreDims),
+            hipdnn_test_sdk::detail::makeOptionalReader(options.blockMask),
+            headDim,
+            numHeads};
+        const Accessor<const VDataType> vAt(v);
+        const Accessor<ODataType> oAt(o);
+        const auto sinkAt = hipdnn_test_sdk::detail::makeOptionalReader(options.sinkToken);
+        const auto dropoutAt = makeBroadcastReader(options.dropoutMask, scoreDims);
+        const RowStatsWriters rowStats{
+            hipdnn_test_sdk::detail::makeOptionalWriter(options.lse),
+            hipdnn_test_sdk::detail::makeOptionalWriter(options.rowMax),
+            hipdnn_test_sdk::detail::makeOptionalWriter(options.rowSumExp)};
+
         const auto rowFunc = [&](const std::vector<int64_t>& indices) {
             const auto b = indices[0];
             const auto h = indices[1];
             const auto sq = indices[2];
             const auto kvHeadK = h / headsPerHeadK;
             const auto kvHeadV = h / headsPerHeadV;
-            const std::vector<int64_t> statIndex = {b, h, sq, 0};
 
             // Padding (cuDNN): a query row past seq_len_q outputs O = 0, LSE = Max = -inf and
             // Sum_exp = 0. Keys past seq_len_kv are masked and never read.
@@ -560,26 +581,24 @@ public:
             {
                 for(int64_t dv = 0; dv < headDimV; ++dv)
                 {
-                    o.setHostValue(hipdnn_test_sdk::detail::safeConvert<ODataType>(0.0F),
-                                   std::vector<int64_t>{b, h, sq, dv});
+                    oAt.at(b, h, sq, dv) = hipdnn_test_sdk::detail::safeConvert<ODataType>(0.0F);
                 }
-                writeRowStats(options, statIndex, negInf, static_cast<ComputeDataType>(0.0));
+                writeRowStats(rowStats, b, h, sq, negInf, static_cast<ComputeDataType>(0.0));
                 return;
             }
 
             std::vector<ComputeDataType> scores(static_cast<size_t>(seqKv));
-            scoreRow(q, k, options, b, h, kvHeadK, sq, liveQ, liveKv, scale, scores, nullptr);
+            scoreRow(inputs, options, b, h, kvHeadK, sq, liveQ, liveKv, scale, scores, nullptr);
 
             // An attention sink (cuDNN) is one more logit in the max and the denominator with no
             // value row, so it only rescales P; the LSE includes it. A row with no live key but a
             // finite sink gets O = 0, LSE = sink.
-            const auto sink = options.sinkToken != nullptr
-                                  ? static_cast<ComputeDataType>(options.sinkToken->getHostValue(
-                                        std::vector<int64_t>{0, h, 0, 0}))
+            const auto sink = sinkAt.has_value()
+                                  ? static_cast<ComputeDataType>(sinkAt->at(0, h, 0, 0))
                                   : negInf;
             std::vector<ComputeDataType> probs(static_cast<size_t>(seqKv));
             const auto [maxVal, sumExp] = softmaxRow(scores, sink, probs, /*normalize=*/false);
-            writeRowStats(options, statIndex, maxVal, sumExp);
+            writeRowStats(rowStats, b, h, sq, maxVal, sumExp);
             // probs holds exp(s - Max). cuDNN sdpa_fp8 stores it as fp8(e * scaleS) * descaleS;
             // either way P is then divided by Sum_exp. A row with no live key keeps P = 0.
             auto& rowAmax = rowAmaxS[static_cast<size_t>((b * numHeads + h) * seqQ + sq)];
@@ -596,7 +615,8 @@ public:
                 }
             }
 
-            const auto readKey = keysTheRowReads(options, b, h, sq, liveQ, liveKv);
+            const auto readKey
+                = keysTheRowReads(options, inputs.blockMask, b, h, sq, liveQ, liveKv);
             for(int64_t dv = 0; dv < headDimV; ++dv)
             {
                 auto acc = static_cast<ComputeDataType>(0.0);
@@ -607,13 +627,10 @@ public:
                         continue;
                     }
                     acc += probs[static_cast<size_t>(skv)]
-                           * dropoutKeep<ComputeDataType>(
-                               options.dropoutMask, dropoutFactor, b, h, sq, skv)
-                           * static_cast<ComputeDataType>(
-                               v.getHostValue(std::vector<int64_t>{b, kvHeadV, skv, dv}));
+                           * dropoutKeep<ComputeDataType>(dropoutAt, dropoutFactor, b, h, sq, skv)
+                           * static_cast<ComputeDataType>(vAt.at(b, kvHeadV, skv, dv));
                 }
-                o.setHostValue(hipdnn_test_sdk::detail::safeConvert<ODataType>(acc),
-                               std::vector<int64_t>{b, h, sq, dv});
+                oAt.at(b, h, sq, dv) = hipdnn_test_sdk::detail::safeConvert<ODataType>(acc);
             }
         };
 
@@ -763,6 +780,8 @@ public:
         const auto validKv
             = resolveSeqLens(options.seqLenKv, options.seqLenQ, batch, seqKv, "seqLenKv");
         validateDropoutMask(options.dropoutMask, batch, numHeadsQ, seqQ, seqKv);
+        const std::array<int64_t, 4> scoreDims = {batch, numHeadsQ, seqQ, seqKv};
+        validateAttnMask(attnMask, scoreDims);
         validateSinkShape(options.sinkToken, "sinkToken", numHeadsQ);
         validateSinkShape(options.dSink, "dSink", numHeadsQ);
         if(options.dSink != nullptr && options.sinkToken == nullptr)
@@ -796,14 +815,7 @@ public:
 
         // dBias accumulator over the mask's own (possibly broadcast) shape, row-major.
         std::vector<ComputeDataType> dBiasAccum;
-        const auto dBiasIdx = [&](const std::vector<int64_t>& maskIndices) {
-            int64_t linear = 0;
-            for(size_t i = 0; i < maskIndices.size(); ++i)
-            {
-                linear = linear * attnMask->dims()[i] + maskIndices[i];
-            }
-            return static_cast<size_t>(linear);
-        };
+        std::array<int64_t, 4> dBiasStrides = {0, 0, 0, 0};
         if(dBias != nullptr)
         {
             int64_t count = 1;
@@ -812,7 +824,24 @@ public:
                 count *= dim;
             }
             dBiasAccum.assign(static_cast<size_t>(count), ComputeDataType(0));
+            dBiasStrides = broadcastRowMajorStrides(attnMask->dims());
         }
+
+        // Element access is resolved once, before the loops. The backward has no block mask
+        // (cuDNN's backward node takes none).
+        const ScoreInputs<QDataType, KDataType, MaskDataType> inputs{
+            Accessor<const QDataType>(q),
+            Accessor<const KDataType>(k),
+            makeBroadcastReader(attnMask, scoreDims),
+            std::nullopt,
+            headDim,
+            numHeadsQ};
+        const Accessor<const VDataType> vAt(v);
+        const Accessor<const ODataType> oAt(o);
+        const Accessor<const DODataType> dOAt(dO);
+        const auto lseAt = hipdnn_test_sdk::detail::makeOptionalReader(options.lse);
+        const auto sinkAt = hipdnn_test_sdk::detail::makeOptionalReader(options.sinkToken);
+        const auto dropoutAt = makeBroadcastReader(options.dropoutMask, scoreDims);
 
         std::vector<ComputeDataType> dSinkAccum;
         if(options.dSink != nullptr)
@@ -834,28 +863,23 @@ public:
                 const auto kvHeadV = hQ / headsPerHeadV;
                 // Padding: a query row past seq_len_q has no output, so it contributes nothing
                 // (its dQ stays 0); keys past seq_len_kv are never read.
-                const auto sinkVal
-                    = options.sinkToken != nullptr
-                          ? static_cast<ComputeDataType>(
-                                options.sinkToken->getHostValue(std::vector<int64_t>{0, hQ, 0, 0}))
-                          : -std::numeric_limits<ComputeDataType>::infinity();
+                const auto sinkVal = sinkAt.has_value()
+                                         ? static_cast<ComputeDataType>(sinkAt->at(0, hQ, 0, 0))
+                                         : -std::numeric_limits<ComputeDataType>::infinity();
                 for(int64_t sq = 0; sq < liveQ; ++sq)
                 {
                     // D = rowsum(dO * O), scaled by dropoutScaleInv.
                     auto rowD = static_cast<ComputeDataType>(0.0);
                     for(int64_t dv = 0; dv < headDimV; ++dv)
                     {
-                        rowD += static_cast<ComputeDataType>(
-                                    dO.getHostValue(std::vector<int64_t>{b, hQ, sq, dv}))
-                                * static_cast<ComputeDataType>(
-                                    o.getHostValue(std::vector<int64_t>{b, hQ, sq, dv}));
+                        rowD += static_cast<ComputeDataType>(dOAt.at(b, hQ, sq, dv))
+                                * static_cast<ComputeDataType>(oAt.at(b, hQ, sq, dv));
                     }
                     const auto rawD = rowD;
                     rowD *= dropoutInv;
 
                     std::fill(softcapGrad.begin(), softcapGrad.end(), ComputeDataType(1.0));
-                    scoreRow(q,
-                             k,
+                    scoreRow(inputs,
                              options,
                              b,
                              hQ,
@@ -869,12 +893,11 @@ public:
                     // The row's log-sum-exp including the sink: P = exp(score - LSE) and the sink's
                     // own probability is exp(sink - LSE).
                     auto rowLse = -std::numeric_limits<ComputeDataType>::infinity();
-                    if(options.lse != nullptr)
+                    if(lseAt.has_value())
                     {
                         // A row with no live key has LSE = -inf (+inf from kernels that use that
                         // convention); its P is all zero.
-                        const float lseVal
-                            = options.lse->getHostValue(std::vector<int64_t>{b, hQ, sq, 0});
+                        const float lseVal = lseAt->at(b, hQ, sq, 0);
                         rowLse = static_cast<ComputeDataType>(lseVal);
                         const bool deadRow = std::isinf(lseVal);
                         for(int64_t skv = 0; skv < liveKv; ++skv)
@@ -910,19 +933,13 @@ public:
                         auto dpVal = static_cast<ComputeDataType>(0.0);
                         for(int64_t dv = 0; dv < headDimV; ++dv)
                         {
-                            dpVal += static_cast<ComputeDataType>(
-                                         dO.getHostValue(std::vector<int64_t>{b, hQ, sq, dv}))
-                                     * static_cast<ComputeDataType>(
-                                         v.getHostValue(std::vector<int64_t>{b, kvHeadV, skv, dv}));
+                            dpVal += static_cast<ComputeDataType>(dOAt.at(b, hQ, sq, dv))
+                                     * static_cast<ComputeDataType>(vAt.at(b, kvHeadV, skv, dv));
                         }
                         dP[static_cast<size_t>(skv)]
                             = dpVal
-                              * dropoutKeep(options.dropoutMask,
-                                            static_cast<ComputeDataType>(1.0),
-                                            b,
-                                            hQ,
-                                            sq,
-                                            skv);
+                              * dropoutKeep(
+                                  dropoutAt, static_cast<ComputeDataType>(1.0), b, hQ, sq, skv);
                     }
 
                     // dS = dropoutScale * P * (dP - D); accumulate dQ, dK, dV and dBias.
@@ -945,29 +962,26 @@ public:
                         const ComputeDataType dsScaled = dsVal * softcapGrad[s] * scale;
                         if(dBias != nullptr)
                         {
-                            dBiasAccum[dBiasIdx(computeMaskIndex(attnMask->dims(), b, hQ, sq, skv))]
+                            dBiasAccum[static_cast<size_t>(
+                                b * dBiasStrides[0] + hQ * dBiasStrides[1] + sq * dBiasStrides[2]
+                                + skv * dBiasStrides[3])]
                                 += dsVal;
                         }
                         for(int64_t d = 0; d < headDim; ++d)
                         {
                             dqAccum[dqIdx(b, hQ, sq, d)]
                                 += dsScaled
-                                   * static_cast<ComputeDataType>(
-                                       k.getHostValue(std::vector<int64_t>{b, kvHeadK, skv, d}));
+                                   * static_cast<ComputeDataType>(inputs.k.at(b, kvHeadK, skv, d));
                             dkAccum[dkIdx(b, kvHeadK, skv, d)]
                                 += dsScaled
-                                   * static_cast<ComputeDataType>(
-                                       q.getHostValue(std::vector<int64_t>{b, hQ, sq, d}));
+                                   * static_cast<ComputeDataType>(inputs.q.at(b, hQ, sq, d));
                         }
                         const auto pKeep
-                            = probs[s]
-                              * dropoutKeep(options.dropoutMask, dropoutFactor, b, hQ, sq, skv);
+                            = probs[s] * dropoutKeep(dropoutAt, dropoutFactor, b, hQ, sq, skv);
                         for(int64_t dv = 0; dv < headDimV; ++dv)
                         {
                             dvAccum[dvIdx(b, kvHeadV, skv, dv)]
-                                += pKeep
-                                   * static_cast<ComputeDataType>(
-                                       dO.getHostValue(std::vector<int64_t>{b, hQ, sq, dv}));
+                                += pKeep * static_cast<ComputeDataType>(dOAt.at(b, hQ, sq, dv));
                         }
                     }
                 }
@@ -1049,13 +1063,51 @@ private:
         }
     }
 
+    /// Element access the score pipeline reads, built on the calling thread before any row runs.
+    /// attnMask is right-aligned to [B, H, Sq, Skv]; blockMask is empty in the backward.
+    template <class QDataType, class KDataType, class MaskDataType>
+    struct ScoreInputs
+    {
+        Accessor<const QDataType> q;
+        Accessor<const KDataType> k;
+        std::optional<Accessor<const MaskDataType>> attnMask;
+        std::optional<Accessor<const uint8_t>> blockMask;
+        int64_t headDim;
+        int64_t numHeads;
+    };
+
+    /// Writers for the forward's optional row statistics, each [B, H, Sq, 1].
+    struct RowStatsWriters
+    {
+        std::optional<Accessor<float>> lse;
+        std::optional<Accessor<float>> rowMax;
+        std::optional<Accessor<float>> rowSumExp;
+    };
+
+    /// A read-only accessor for an optional operand that broadcasts to scoreDims
+    /// ([B, H, Sq, Skv]) on its size-1 and missing leading dims; empty for a null tensor.
+    template <class T>
+    static std::optional<Accessor<const T>>
+        makeBroadcastReader(const hipdnn_data_sdk::utilities::TensorBase<T>* tensor,
+                            const std::array<int64_t, 4>& scoreDims)
+    {
+        if(tensor == nullptr)
+        {
+            return std::nullopt;
+        }
+        return Accessor<const T>::broadcastTo(*tensor, scoreDims);
+    }
+
     /// The score pipeline forward and backward share. For each live key skv of row (b, h, sq):
     /// s = (q . k) * scale, then softcap, + bias, + ALiBi; keys the diagonal band or the forward's
     /// block mask masks, and keys at or past liveKv, are -inf. softcapGrad, when given, receives d(softcap)/d(s) at each key
     /// the band keeps (the caller initialises it to 1).
-    template <class QDataType, class KDataType, class ComputeDataType, class OptionsT>
-    static void scoreRow(const hipdnn_data_sdk::utilities::TensorBase<QDataType>& q,
-                         const hipdnn_data_sdk::utilities::TensorBase<KDataType>& k,
+    template <class QDataType,
+              class KDataType,
+              class MaskDataType,
+              class ComputeDataType,
+              class OptionsT>
+    static void scoreRow(const ScoreInputs<QDataType, KDataType, MaskDataType>& inputs,
                          const OptionsT& options,
                          int64_t b,
                          int64_t h,
@@ -1068,10 +1120,9 @@ private:
                          std::vector<typename NonDeduced<ComputeDataType>::type>* softcapGrad)
     {
         std::fill(scores.begin(), scores.end(), -std::numeric_limits<ComputeDataType>::infinity());
-        const auto headDim = q.dims()[3];
-        const auto slope = options.alibi ? static_cast<ComputeDataType>(alibiSlope(h, q.dims()[1]))
-                                         : static_cast<ComputeDataType>(0.0);
-        const auto* blockMask = blockMaskOf(options);
+        const auto slope = options.alibi
+                               ? static_cast<ComputeDataType>(alibiSlope(h, inputs.numHeads))
+                               : static_cast<ComputeDataType>(0.0);
         for(int64_t skv = 0; skv < liveKv; ++skv)
         {
             if(isMasked(sq,
@@ -1081,27 +1132,24 @@ private:
                         options.leftBound,
                         options.rightBound,
                         options.topLeftAlignment)
-               || isBlockMasked(blockMask, b, h, sq, skv))
+               || isBlockMasked(inputs.blockMask, b, h, sq, skv))
             {
                 continue;
             }
             auto dot = static_cast<ComputeDataType>(0.0);
-            for(int64_t d = 0; d < headDim; ++d)
+            for(int64_t d = 0; d < inputs.headDim; ++d)
             {
-                dot += static_cast<ComputeDataType>(
-                           q.getHostValue(std::vector<int64_t>{b, h, sq, d}))
-                       * static_cast<ComputeDataType>(
-                           k.getHostValue(std::vector<int64_t>{b, kvHeadK, skv, d}));
+                dot += static_cast<ComputeDataType>(inputs.q.at(b, h, sq, d))
+                       * static_cast<ComputeDataType>(inputs.k.at(b, kvHeadK, skv, d));
             }
             auto s = applySoftcap(dot * scale, options.softcap);
             if(softcapGrad != nullptr)
             {
                 (*softcapGrad)[static_cast<size_t>(skv)] = softcapDerivative(s, options.softcap);
             }
-            if(options.attnMask != nullptr)
+            if(inputs.attnMask.has_value())
             {
-                s += static_cast<ComputeDataType>(options.attnMask->getHostValue(
-                    computeMaskIndex(options.attnMask->dims(), b, h, sq, skv)));
+                s += static_cast<ComputeDataType>(inputs.attnMask->at(b, h, sq, skv));
             }
             if(options.alibi)
             {
@@ -1143,20 +1191,6 @@ private:
     /// cuDNN's block-sparse tile size: each block-mask bit covers BLOCK_MASK_TILE x BLOCK_MASK_TILE.
     static constexpr int64_t BLOCK_MASK_TILE = 128;
 
-    template <class MaskDataType>
-    static const hipdnn_data_sdk::utilities::TensorBase<uint8_t>*
-        blockMaskOf(const SdpaFwdOptions<MaskDataType>& options)
-    {
-        return options.blockMask;
-    }
-    // The backward has no block mask (cuDNN's backward node takes none).
-    template <class MaskDataType>
-    static const hipdnn_data_sdk::utilities::TensorBase<uint8_t>*
-        blockMaskOf(const SdpaBwdOptions<MaskDataType>& /*options*/)
-    {
-        return nullptr;
-    }
-
     static void validateBlockMask(const hipdnn_data_sdk::utilities::TensorBase<uint8_t>* mask,
                                   int64_t batch,
                                   int64_t numHeads,
@@ -1179,19 +1213,18 @@ private:
     }
 
     /// Whether the block mask clears the tile holding score (sq, skv).
-    static bool isBlockMasked(const hipdnn_data_sdk::utilities::TensorBase<uint8_t>* mask,
+    static bool isBlockMasked(const std::optional<Accessor<const uint8_t>>& mask,
                               int64_t b,
                               int64_t h,
                               int64_t sq,
                               int64_t skv)
     {
-        if(mask == nullptr)
+        if(!mask.has_value())
         {
             return false;
         }
         const auto tileKv = skv / BLOCK_MASK_TILE;
-        const auto byte
-            = mask->getHostValue(std::vector<int64_t>{b, h, sq / BLOCK_MASK_TILE, tileKv / 8});
+        const auto byte = mask->at(b, h, sq / BLOCK_MASK_TILE, tileKv / 8);
         return ((static_cast<unsigned>(byte) >> static_cast<unsigned>(tileKv % 8)) & 1U) == 0;
     }
 
@@ -1260,23 +1293,25 @@ private:
     }
 
     /// LSE = max + log(sum of exp) (-inf for a row with no live key), Max and Sum_exp (cuDNN).
-    template <class MaskDataType, class ComputeDataType>
-    static void writeRowStats(const SdpaFwdOptions<MaskDataType>& options,
-                              const std::vector<int64_t>& index,
+    template <class ComputeDataType>
+    static void writeRowStats(const RowStatsWriters& stats,
+                              int64_t b,
+                              int64_t h,
+                              int64_t sq,
                               ComputeDataType maxVal,
                               ComputeDataType sumExp)
     {
-        if(options.lse != nullptr)
+        if(stats.lse.has_value())
         {
-            options.lse->setHostValue(static_cast<float>(maxVal + std::log(sumExp)), index);
+            stats.lse->at(b, h, sq, 0) = static_cast<float>(maxVal + std::log(sumExp));
         }
-        if(options.rowMax != nullptr)
+        if(stats.rowMax.has_value())
         {
-            options.rowMax->setHostValue(static_cast<float>(maxVal), index);
+            stats.rowMax->at(b, h, sq, 0) = static_cast<float>(maxVal);
         }
-        if(options.rowSumExp != nullptr)
+        if(stats.rowSumExp.has_value())
         {
-            options.rowSumExp->setHostValue(static_cast<float>(sumExp), index);
+            stats.rowSumExp->at(b, h, sq, 0) = static_cast<float>(sumExp);
         }
     }
 
@@ -1313,20 +1348,29 @@ private:
     {
         const auto& d = x.dims();
         hipdnn_data_sdk::utilities::Tensor<ComputeDataType> out(d);
+        // validateDescaleShape() admits a scalar descale (one element, read once here) or a
+        // per-(batch, KV-head) [B, H_kv, 1, 1] one. A null descale is a factor of 1.
+        const bool scalarDescale = descale != nullptr && isScalarDescale(*descale);
+        const float scalarFactor
+            = scalarDescale ? descale->getHostValue(std::vector<int64_t>(descale->dims().size(), 0))
+                            : 1.0F;
+        const auto perHeadDescale
+            = hipdnn_test_sdk::detail::makeOptionalReader(scalarDescale ? nullptr : descale);
+        const Accessor<const T> xAt(x);
+        const Accessor<ComputeDataType> outAt(out);
         for(int64_t b = 0; b < d[0]; ++b)
         {
             for(int64_t h = 0; h < d[1]; ++h)
             {
                 const auto factor = static_cast<ComputeDataType>(
-                    getDescaleFactor(descale, b, h / headsPerKvHead));
+                    perHeadDescale.has_value() ? perHeadDescale->at(b, h / headsPerKvHead, 0, 0)
+                                               : scalarFactor);
                 for(int64_t s = 0; s < d[2]; ++s)
                 {
                     for(int64_t e = 0; e < d[3]; ++e)
                     {
-                        out.setHostValue(static_cast<ComputeDataType>(
-                                             x.getHostValue(std::vector<int64_t>{b, h, s, e}))
-                                             * factor,
-                                         std::vector<int64_t>{b, h, s, e});
+                        outAt.at(b, h, s, e)
+                            = static_cast<ComputeDataType>(xAt.at(b, h, s, e)) * factor;
                     }
                 }
             }
@@ -1387,23 +1431,21 @@ private:
         }
     }
 
-    /// Dropout factor for one (b, h, sq, skv): scale * mask, or 1 without dropout.
+    /// Dropout factor for one (b, h, sq, skv): scale * mask, or 1 without dropout. The mask
+    /// accessor broadcasts its size-1 batch and head dims.
     template <class ComputeDataType>
-    static ComputeDataType dropoutKeep(const hipdnn_data_sdk::utilities::TensorBase<float>* mask,
+    static ComputeDataType dropoutKeep(const std::optional<Accessor<const float>>& mask,
                                        ComputeDataType scale,
                                        int64_t b,
                                        int64_t h,
                                        int64_t sq,
                                        int64_t skv)
     {
-        if(mask == nullptr)
+        if(!mask.has_value())
         {
             return static_cast<ComputeDataType>(1.0);
         }
-        const auto& d = mask->dims();
-        return scale
-               * static_cast<ComputeDataType>(mask->getHostValue(
-                   std::vector<int64_t>{d[0] == 1 ? 0 : b, d[1] == 1 ? 0 : h, sq, skv}));
+        return scale * static_cast<ComputeDataType>(mask->at(b, h, sq, skv));
     }
 
     /// Per-batch valid sequence lengths. With no seq_len tensor every batch uses the full
@@ -1453,15 +1495,16 @@ private:
     /// holds (vLLM's nulled or stale cache blocks, NaN included) cannot reach O as 0 * NaN
     /// (SdpaSemanticsRegister.md SEM-027).
     template <typename MaskDataType>
-    static std::vector<char> keysTheRowReads(const SdpaFwdOptions<MaskDataType>& options,
-                                             int64_t b,
-                                             int64_t h,
-                                             int64_t sq,
-                                             int64_t liveQ,
-                                             int64_t liveKv)
+    static std::vector<char>
+        keysTheRowReads(const SdpaFwdOptions<MaskDataType>& options,
+                        const std::optional<Accessor<const uint8_t>>& blockMask,
+                        int64_t b,
+                        int64_t h,
+                        int64_t sq,
+                        int64_t liveQ,
+                        int64_t liveKv)
     {
         std::vector<char> reads(static_cast<size_t>(liveKv), 1);
-        const auto* blockMask = blockMaskOf(options);
         for(int64_t skv = 0; skv < liveKv; ++skv)
         {
             if(isMasked(sq,
@@ -1523,8 +1566,8 @@ private:
     /// equal-rank convention for per-channel/broadcast scale operands (e.g. batchnorm's
     /// [1, C, 1, 1]), so the per-head descale is shaped [B, H_kv, 1, 1]. A null pointer is
     /// a no-op. Throwing here (rather than inside the parallel region) keeps the error
-    /// catchable by the caller, and rejecting a mismatched shape prevents getDescaleFactor()
-    /// from silently reading the wrong (or out-of-bounds) element.
+    /// catchable by the caller, and rejecting a mismatched shape prevents dequantize() from
+    /// silently reading the wrong (or out-of-bounds) element.
     static void validateDescaleShape(const hipdnn_data_sdk::utilities::TensorBase<float>* descale,
                                      const char* name,
                                      int64_t batch,
@@ -1549,45 +1592,56 @@ private:
         }
     }
 
-    /// Look up an FP8 descale factor for a given batch and KV head. Assumes the
-    /// tensor shape was already validated by validateDescaleShape(). A null pointer
-    /// yields a neutral factor of 1 (no dequantization), so the BF16/FP16 paths are
-    /// unaffected.
-    static float getDescaleFactor(const hipdnn_data_sdk::utilities::TensorBase<float>* descale,
-                                  int64_t batch,
-                                  int64_t kvHead)
+    /// Additive bias (attnMask), validated on the calling thread: rank 1-4, right-aligned to
+    /// scoreDims ([B, H, Sq, Skv]), each dim equal to the score dim it lines up with or 1
+    /// (broadcast). A null mask passes.
+    static void validateAttnMask(const hipdnn_data_sdk::utilities::ITensor* mask,
+                                 const std::array<int64_t, 4>& scoreDims)
     {
-        if(descale == nullptr)
+        if(mask == nullptr)
         {
-            return 1.0f;
+            return;
         }
-        // Per-tensor scalar: shape collapses to a single element (e.g. [1] or [1,1]).
-        if(isScalarDescale(*descale))
+        const auto& dims = mask->dims();
+        bool valid = !dims.empty() && dims.size() <= scoreDims.size();
+        for(size_t i = 0; valid && i < dims.size(); ++i)
         {
-            return descale->getHostValue(std::vector<int64_t>(descale->dims().size(), 0));
+            const auto want = scoreDims[scoreDims.size() - dims.size() + i];
+            valid = dims[i] == want || dims[i] == 1;
         }
-        // Per-(batch, KV-head): [B, H_kv, 1, 1].
-        return descale->getHostValue(std::vector<int64_t>{batch, kvHead, 0, 0});
+        if(!valid)
+        {
+            std::string got;
+            for(const auto dim : dims)
+            {
+                got += (got.empty() ? "" : ", ") + std::to_string(dim);
+            }
+            throw std::invalid_argument(
+                "CpuFpReferenceSdpa: attnMask dims [" + got
+                + "] must be rank 1-4 and right-align to [B, H, Sq, Skv] = ["
+                + std::to_string(scoreDims[0]) + ", " + std::to_string(scoreDims[1]) + ", "
+                + std::to_string(scoreDims[2]) + ", " + std::to_string(scoreDims[3])
+                + "] with each dim equal or 1");
+        }
     }
 
-    /// Compute broadcastable mask indices by right-aligning mask dims to [b, h, sq, skv].
-    /// Dimensions of size 1 are broadcast (index clamped to 0).
-    static std::vector<int64_t> computeMaskIndex(
-        const std::vector<int64_t>& maskDims, int64_t b, int64_t h, int64_t sq, int64_t skv)
+    /// Row-major strides of a tensor of dims, right-aligned to [b, h, sq, skv]: a missing or
+    /// size-1 (broadcast) dim has stride 0, so b * s[0] + h * s[1] + sq * s[2] + skv * s[3] is
+    /// the row-major offset of the element a broadcast operand reads at (b, h, sq, skv).
+    static std::array<int64_t, 4> broadcastRowMajorStrides(const std::vector<int64_t>& dims)
     {
-        constexpr int64_t K_OUTPUT_CONTEXT_RANK = 4;
-        const auto maskRank = static_cast<int64_t>(maskDims.size());
-        const std::array<int64_t, K_OUTPUT_CONTEXT_RANK> ctxIdxs = {b, h, sq, skv};
-
-        std::vector<int64_t> maskIndices(static_cast<size_t>(maskRank));
-        for(int64_t i = 0; i < maskRank; ++i)
+        std::array<int64_t, 4> strides = {0, 0, 0, 0};
+        const auto missing = strides.size() - dims.size();
+        int64_t stride = 1;
+        for(auto i = dims.size(); i-- > 0;)
         {
-            const auto outputDimIdx = static_cast<size_t>(K_OUTPUT_CONTEXT_RANK - maskRank + i);
-            const auto outputIdx = ctxIdxs[outputDimIdx];
-            maskIndices[static_cast<size_t>(i)]
-                = (maskDims[static_cast<size_t>(i)] == 1) ? 0 : outputIdx;
+            if(dims[i] != 1)
+            {
+                strides[missing + i] = stride;
+            }
+            stride *= dims[i];
         }
-        return maskIndices;
+        return strides;
     }
 };
 

@@ -1166,6 +1166,33 @@ TEST(TestCpuFpReferenceSdpaFp64, LseMismatchedBatch)
         std::invalid_argument);
 }
 
+// The mask right-aligns to [B, H, Sq, Skv] = [1, 2, 3, 5]: every dim equals its score dim or is
+// 1, and the rank is 1-4. Anything else is rejected before any row runs.
+TEST(TestCpuFpReferenceSdpaFp64, AttnMaskWrongShapeThrows)
+{
+    Tensor<double> q({1, 2, 3, 4});
+    Tensor<double> k({1, 2, 5, 4});
+    Tensor<double> v({1, 2, 5, 4});
+    Tensor<double> o({1, 2, 3, 4});
+    q.fillWithRandomValues(-1.0, 1.0, 60);
+    k.fillWithRandomValues(-1.0, 1.0, 61);
+    v.fillWithRandomValues(-1.0, 1.0, 62);
+
+    Tensor<float> wrongKv({3, 6}); // Skv + 1
+    Tensor<float> wrongHeads({1, 3, 3, 5}); // H = 3 neither matches 2 nor broadcasts
+    Tensor<float> rankFive({1, 1, 2, 3, 5});
+    for(const auto* mask : {&wrongKv, &wrongHeads, &rankFive})
+    {
+        EXPECT_THROW(CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(mask)),
+                     std::invalid_argument);
+    }
+
+    Tensor<float> broadcastSq({2, 1, 5}); // [H, 1, Skv]
+    broadcastSq.fillWithValue(0.0f);
+    EXPECT_NO_THROW(
+        CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&broadcastSq)));
+}
+
 TEST(TestCpuFpReferenceSdpaFp64, LseWithGqa)
 {
     // GQA: H=8, HkV=2 (headsPerKvHead = 4)
@@ -2722,6 +2749,35 @@ TEST(TestCpuFpReferenceSdpaBwd, BackwardWrongRankDK)
     Tensor<float> dV({1, 1, 4, 8});
 
     EXPECT_THROW(CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV), std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceSdpaBwd, BackwardAttnMaskWrongShapeThrows)
+{
+    const Tensor<float> q({1, 2, 3, 4});
+    const Tensor<float> k({1, 2, 5, 4});
+    const Tensor<float> v({1, 2, 5, 4});
+    const Tensor<float> o({1, 2, 3, 4});
+    const Tensor<float> dO({1, 2, 3, 4});
+    Tensor<float> dQ({1, 2, 3, 4});
+    Tensor<float> dK({1, 2, 5, 4});
+    Tensor<float> dV({1, 2, 5, 4});
+
+    // [Sq, Skv + 1] does not right-align to [B, H, Sq, Skv] = [1, 2, 3, 5]; a dBias of the same
+    // shape passes its own check and still does not make the mask valid.
+    const Tensor<float> wrongKv({3, 6});
+    Tensor<float> dBias({3, 6});
+    EXPECT_THROW(CpuFpReferenceSdpa::backward(
+                     q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&wrongKv)),
+                 std::invalid_argument);
+    EXPECT_THROW(
+        CpuFpReferenceSdpa::backward(
+            q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&wrongKv).setDBias(&dBias)),
+        std::invalid_argument);
+
+    const Tensor<float> rankFive({1, 1, 2, 3, 5});
+    EXPECT_THROW(CpuFpReferenceSdpa::backward(
+                     q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&rankFive)),
+                 std::invalid_argument);
 }
 
 TEST(TestCpuFpReferenceSdpaBwd, BackwardBatchMismatch)
