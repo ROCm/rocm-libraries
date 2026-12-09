@@ -71,9 +71,10 @@ def scaleLdsGroupOffset(ti, groupM, groupK):
 
 
 def _graTileAssignmentScale128x4(tc, writer, kernel):
-  """Per-thread DTL offset for 128x4 scales: thread c copies 16 B chunk c of the
-  tile's [k step][group][512 B] image, so its LDS slot (16*c) is that position.
-  Threads past the image re-read it, and their wave's write base
+  """Per-thread DTL offsets for 128x4 scales: thread c's load j copies 16 B
+  chunk c + j * threads of the tile's [k step][group][512 B] image, so its LDS
+  slot is that position (globalReadDoScaleSubtile steps m0 by load).  Threads
+  past the image re-read it, and their wave's write base
   (globalReadScaleSwizzledDTLInitCommonSgpr) puts them over the same bytes."""
   module = Module()
   ti = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
@@ -86,36 +87,42 @@ def _graTileAssignmentScale128x4(tc, writer, kernel):
   numChunks = scale128x4ImageChunks(ti, kernel)
   assert numChunks & (numChunks - 1) == 0 and nG & (nG - 1) == 0
 
-  out = ti.sharedVgprGROffset[0]
+  threads = kernel["NumThreads"]
+  assert len(ti.sharedVgprGROffset) == max(1, numChunks // threads)
   v = writer.vgprPool.checkOut(2, tag="_graTileAssignmentScale128x4_v")
   unit, tmp = v, v + 1
   s = writer.sgprPool.checkOut(2, tag="_graTileAssignmentScale128x4_s", preventOverflow=False)
   sGroup0, sKStep = s, s + 1
 
   module.addComment0("%s: 128x4 scale GR offsets" % tc)
-  module.add(VAndB32(dst=vgpr(unit), src0=hex(numChunks - 1), src1=vgpr("Serial"),
-                     comment="%s: chunk (threads past %u re-read)" % (tc, numChunks)))
-  module.add(VAndB32(dst=vgpr(out), src0=hex(chunksPerBlock - 1), src1=vgpr(unit), comment="%s: chunk in block" % tc))
-  module.add(VLShiftLeftB32(dst=vgpr(out), shiftHex=hex(chunkBytes.bit_length() - 1), src=vgpr(out),
-                            comment="%s: byte in block" % tc))
-  module.add(VLShiftRightB32(dst=vgpr(unit), shiftHex=hex(chunksPerBlock.bit_length() - 1), src=vgpr(unit),
-                             comment="%s: block = kStep * %u + group" % (tc, nG)))
-  # + group * 512 (group of the tile plus the tile's first group)
   module.add(SMulI32(dst=sgpr(sGroup0), src0=sgpr("WorkGroup%u" % (0 if isA else 1)), src1=mt,
                      comment="%s: WG * MT" % tc))
   module.add(SLShiftRightB32(dst=sgpr(sGroup0), src=sgpr(sGroup0), shiftHex=hex(SCALE_128X4_ROWS.bit_length() - 1),
                              comment="%s: first 128-row group" % tc))
-  module.add(VAndB32(dst=vgpr(tmp), src0=hex(nG - 1), src1=vgpr(unit), comment="%s: group in tile" % tc))
-  module.add(VAddU32(dst=vgpr(tmp), src0=sgpr(sGroup0), src1=vgpr(tmp), comment="%s: group" % tc))
-  module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(SCALE_128X4_BLOCK_BYTES.bit_length() - 1), src=vgpr(tmp),
-                            comment="%s: group * %u" % (tc, SCALE_128X4_BLOCK_BYTES)))
-  module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: + group" % tc))
-  # + kStep * (rows * 4)
   module.add(SLShiftRightB32(dst=sgpr(sKStep), src=sgpr("Strides%s" % tc), shiftHex=hex(kSteps.bit_length() - 1),
                              comment="%s: bytes per 128-K step" % tc))
-  module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(nG.bit_length() - 1), src=vgpr(unit), comment="%s: k step" % tc))
-  module.add(VMulLOU32(dst=vgpr(tmp), src0=sgpr(sKStep), src1=vgpr(tmp), comment="%s: k step bytes" % tc))
-  module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: 128x4 GR offset" % tc))
+  for j, out in enumerate(ti.sharedVgprGROffset):
+    if j == 0:
+      module.add(VAndB32(dst=vgpr(unit), src0=hex(numChunks - 1), src1=vgpr("Serial"),
+                         comment="%s: chunk (threads past %u re-read)" % (tc, numChunks)))
+    else:
+      module.add(VAddU32(dst=vgpr(unit), src0=j * threads, src1=vgpr("Serial"),
+                         comment="%s: load %u's chunk" % (tc, j)))
+    module.add(VAndB32(dst=vgpr(out), src0=hex(chunksPerBlock - 1), src1=vgpr(unit), comment="%s: chunk in block" % tc))
+    module.add(VLShiftLeftB32(dst=vgpr(out), shiftHex=hex(chunkBytes.bit_length() - 1), src=vgpr(out),
+                              comment="%s: byte in block" % tc))
+    module.add(VLShiftRightB32(dst=vgpr(unit), shiftHex=hex(chunksPerBlock.bit_length() - 1), src=vgpr(unit),
+                               comment="%s: block = kStep * %u + group" % (tc, nG)))
+    # + group * 512 (group of the tile plus the tile's first group)
+    module.add(VAndB32(dst=vgpr(tmp), src0=hex(nG - 1), src1=vgpr(unit), comment="%s: group in tile" % tc))
+    module.add(VAddU32(dst=vgpr(tmp), src0=sgpr(sGroup0), src1=vgpr(tmp), comment="%s: group" % tc))
+    module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(SCALE_128X4_BLOCK_BYTES.bit_length() - 1), src=vgpr(tmp),
+                              comment="%s: group * %u" % (tc, SCALE_128X4_BLOCK_BYTES)))
+    module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: + group" % tc))
+    # + kStep * (rows * 4)
+    module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(nG.bit_length() - 1), src=vgpr(unit), comment="%s: k step" % tc))
+    module.add(VMulLOU32(dst=vgpr(tmp), src0=sgpr(sKStep), src1=vgpr(tmp), comment="%s: k step bytes" % tc))
+    module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: 128x4 GR offset" % tc))
 
   writer.sgprPool.checkIn(s)
   writer.vgprPool.checkIn(v)
@@ -495,9 +502,15 @@ def globalReadDoScaleSubtile(tc, writer, kernel, mt=None):
   else:
     mt_s = " MT=n" if int(mt) == 0 else " MT=n+%d" % int(mt)
     scaleComment = "%s%s tile=0 K=0" % ("SA" if tc == "MXSA" else "SB", mt_s)
-  module.add(BufferLoadB128(dst=None, vaddr=vgpr(tileInfo.sharedVgprGROffset[0]),
-                            saddr=sgpr("Srd%s" % tc, 4), soffset=0, mubuf=mubuf,
-                            comment=scaleComment))
+  # 128x4 scales may take several loads; load j lands j * threads chunks on.
+  for j, voff in enumerate(tileInfo.sharedVgprGROffset[:max(1, tileInfo.numGRTotal)]):
+    if j:
+      module.add(SAddU32(dst=mgpr(0), src0=sgpr("LocalWriteBaseAddr%s" % tc),
+                         src1=j * kernel["NumThreads"] * tileInfo.loadWidthGR,
+                         comment="scale%s: M0 for load %u" % (tc, j)))
+    module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff),
+                              saddr=sgpr("Srd%s" % tc, 4), soffset=0, mubuf=mubuf,
+                              comment=scaleComment))
 
   return module
 

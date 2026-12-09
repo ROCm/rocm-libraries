@@ -1,0 +1,89 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 at DepthU 512 with PGR1,
+# over the macro tiles and wave groups other than MT256x256 2x2: rectangular
+# tiles for problems with one small dimension, in 2x2, 4x1, 1x4 and 2x1 wave
+# groups.  With 4x1 waves canonical B is loaded two tiles per round; a
+# 512-row side or two waves take two 128x4 scale loads per thread.  A is c0c1
+# (HIPBLASLT_ORDER_COL256_R128_EXT) and B canonical, so M is a multiple of
+# 256 and N of 128.  The K sizes cover each tail length.  No library phases:
+# the LibraryClient's default problem has M=128, which no c0c1 solution
+# accepts.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 3
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  MaxWorkspaceSize: 13421772800
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  # The problems declare the 128x4 scale layout, which the solutions require.
+  MXScaleFormat: 3
+  BoundsCheck: 0
+  KeepBuildTmp: True
+  RotatingBufferSize: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # canonical B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 8, 4,  2, 2]   # MT256x128 wg2x2
+          - [16, 16, 128, 1,  1, 4, 8,  2, 2]   # MT128x256 wg2x2
+          - [16, 16, 128, 1,  1, 4, 4,  2, 2]   # MT128x128 wg2x2
+          - [16, 16, 128, 1,  1, 4, 8,  4, 1]   # MT256x128 wg4x1
+          - [16, 16, 128, 1,  1, 4, 4,  4, 1]   # MT256x64  wg4x1
+          - [16, 16, 128, 1,  1, 8, 4,  4, 1]   # MT512x64  wg4x1: two scale loads for A
+          - [16, 16, 128, 1,  1, 8, 4,  1, 4]   # MT128x256 wg1x4
+          - [16, 16, 128, 1,  1, 4, 4,  1, 4]   # MT64x256  wg1x4
+          - [16, 16, 128, 1,  1, 8, 4,  2, 1]   # MT256x64  wg2x1: two scale loads for A
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - MXScaleFormat: ["HostPreSwizzle128x4"]
+        - AssertSummationElementMultiple: [128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2048, 2048, 1, 2048]
+          - Exact: [2048, 384, 1, 2560]    # K % 512 = 0
+          - Exact: [1024, 256, 1, 1408]    # K % 512 = 384
+          - Exact: [512, 1152, 1, 640]     # K % 512 = 128
+          - Exact: [256, 2048, 1, 2304]    # K % 512 = 256
+          - Exact: [1280, 640, 2, 1024]    # batch 2

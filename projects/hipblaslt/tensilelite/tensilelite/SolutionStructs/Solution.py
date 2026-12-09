@@ -1841,9 +1841,10 @@ class Solution(collections.abc.Mapping):
                      f"DepthU/{C0C1_BLOCK_K} powers of two, got {mtFree} and {state['DepthU']}")
               return
             scaleBytes = state["DepthU"] // C0C1_BLOCK_K * max(mtFree, SCALE_128X4_ROWS) * 4
-            if scaleBytes > state["NumThreads"] * 16:
+            # Each thread copies 16 B per load: one load, or a whole number of them.
+            if scaleBytes > state["NumThreads"] * 16 and scaleBytes % (state["NumThreads"] * 16):
               reject(state, printRejectionReason,
-                     f"UseSubtileImpl=1 HostPreSwizzle128x4 scales for {tc} ({scaleBytes} B) exceed one load per thread")
+                     f"UseSubtileImpl=1 HostPreSwizzle128x4 scales for {tc} ({scaleBytes} B) are not a whole number of loads per thread")
               return
             if isPersistent(state):
               reject(state, printRejectionReason,
@@ -1858,7 +1859,8 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason, f"No subtile geometry for dtype {dtype}")
           return
 
-      bytesLoaded = state["NumThreads"] * 16
+      # 128x4 scales may take several loads per thread (checked above).
+      bytesLoaded = state["NumThreads"] * 16 if state["MXScaleFormat"] != "HostPreSwizzle128x4" else float("inf")
       # One scale GR epoch covers the scale period: the fixed 256-K HostPreSwizzle
       # scale swizzle tile in the dual-period path, else the loop DepthU.
       scalePeriodKForLoad = 256 if dualPeriodMXFP8 else state["DepthU"]
