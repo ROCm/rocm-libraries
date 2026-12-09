@@ -191,13 +191,15 @@ namespace TensileLite
     const std::string& currentBuildStamp();
 
     /**
-     * Append one tuned winner to the tuning file.
+     * Append one tuned winner to the tuning file, under `key`.
      *
-     * Takes the problem rather than the key so the type columns can be written
-     * in the spelling the parser reads back. See appendTuningRow for what
-     * concurrent writers can rely on.
+     * Also takes the problem so the type columns can be written in the
+     * spelling the parser reads back. The key is the caller's, built for the
+     * handle's device, so the row records that device's identity. See
+     * appendTuningRow for what concurrent writers can rely on.
      */
     bool appendTunedEntry(const std::string&                 path,
+                          const ProblemOverride&             key,
                           const RocblasltContractionProblem& problem,
                           const TunedEntry&                  entry);
 

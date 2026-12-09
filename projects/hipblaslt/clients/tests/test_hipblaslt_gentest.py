@@ -6,7 +6,9 @@ import ctypes
 import io
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -173,6 +175,61 @@ class SolutionUidFieldTests(unittest.TestCase):
             with self.subTest(solution_uid=uid):
                 gentest.write_test({"name": "default", "solution_uid": uid, "algo_method": 0})
         self.assertEqual(out.getvalue(), bytes(gentest.param["Arguments"](b"default", 0, 0)))
+
+
+class ProfileReplayTests(unittest.TestCase):
+    """Replay profile lines the way hipblaslt-bench --yaml does."""
+
+    ROW = (
+        "- {{ function: matmul, transA: N, transB: N, M: 16, N: 16, K: 16, alpha: 1, beta: 0,"
+        " lda: 16, ldb: 16, ldc: 16, ldd: 16, a_type: f16_r, b_type: f16_r, c_type: f16_r,"
+        " d_type: f16_r, compute_type: c_f32_r, {selector}, activation_type: none,"
+        " call_count: 1 }}\n"
+    )
+
+    def replay(self, selector: str) -> subprocess.CompletedProcess:
+        """Run hipblaslt_gentest.py on one profile line.
+
+        Args:
+            selector: The line's algo_method, solution_index and solution_uid fields.
+
+        Returns:
+            The finished generator process.
+
+        Raises:
+            OSError: If the temporary files cannot be written.
+        """
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "profile.yaml")
+            with open(log, "w") as f:
+                f.write(self.ROW.format(selector=selector))
+            return subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(here, "hipblaslt_gentest.py"),
+                    "--template",
+                    os.path.join(here, "data", "hipblaslt_template.yaml"),
+                    "-o",
+                    os.path.join(tmp, "profile.data"),
+                    log,
+                ],
+                capture_output=True,
+                text=True,
+            )
+
+    def test_a_line_that_names_the_index_replays_without_a_uid(self):
+        result = self.replay("algo_method: 2, solution_index: 5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_zero_uid_text_is_rejected_whichever_method_the_line_names(self):
+        # The library no longer writes 0u0, which stopped a whole file from
+        # loading; a line that selects by UID still cannot name it.
+        for method in (2, 3):
+            with self.subTest(algo_method=method):
+                result = self.replay(f"algo_method: {method}, solution_index: 5, solution_uid: 0u0")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("0u0 names no solution", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

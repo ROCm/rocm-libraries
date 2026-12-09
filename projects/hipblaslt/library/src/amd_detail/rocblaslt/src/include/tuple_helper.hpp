@@ -29,6 +29,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -48,6 +49,15 @@ static inline std::ostream& operator<<(std::ostream& os, std::pair<T1, T2> p)
  *****************************************************/
 class tuple_helper
 {
+    template <typename T>
+    struct is_optional : std::false_type
+    {
+    };
+    template <typename T>
+    struct is_optional<std::optional<T>> : std::true_type
+    {
+    };
+
     /********************************************************************
      * Traverse (key, value) pairs, applying functions or printing YAML *
      ********************************************************************/
@@ -76,9 +86,17 @@ public:
     {
         static_assert(std::tuple_size<TUP>{} % 2 == 0, "Tuple size must be even");
 
-        // delim starts as "{ " and becomes ", " afterwards
+        // delim starts as "{ " and becomes ", " afterwards. An empty optional
+        // value leaves its pair out.
         auto print_pair = [&, delim = "{ "](const char* name, const auto& value) mutable {
-            os << delim << std::make_pair(name, value);
+            if constexpr(is_optional<std::decay_t<decltype(value)>>::value)
+            {
+                if(!value)
+                    return;
+                os << delim << std::make_pair(name, *value);
+            }
+            else
+                os << delim << std::make_pair(name, value);
             delim = ", ";
         };
 
