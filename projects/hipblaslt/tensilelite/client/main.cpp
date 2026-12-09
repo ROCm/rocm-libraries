@@ -486,10 +486,7 @@ namespace TensileLite
         {
             auto filename = args["library-file"];
             if(!filename.empty())
-            {
-                return std::dynamic_pointer_cast<MasterSolutionLibrary<ContractionProblemGemm>>(
-                    LoadLibraryFile<ContractionProblemGemm>(filename.as<std::string>()));
-            }
+                return LoadMasterLibraryFile<ContractionProblemGemm>(filename.as<std::string>());
 
             auto embeddedLibrary
                 = std::dynamic_pointer_cast<MasterSolutionLibrary<ContractionProblemGemm>>(

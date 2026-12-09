@@ -41,7 +41,8 @@ from ..Common.Architectures import SUPPORTED_ISA
 from ..Common.Capabilities import makeIsaInfoMap
 from ..Common.GlobalParameters import assignGlobalParameters, defaultSolution
 from ..CustomYamlLoader import archMatch, load_logic_gfx_arch
-from ..LibraryIO import readYAML
+from ..ExternalSolution import isExternalStub
+from ..LibraryIO import checkExternalStubs, readYAML
 from ..Toolchain.Validators import validateToolchain
 
 from .handle_custom_kernel import handleCustomKernel, hasCustomKernel
@@ -87,7 +88,8 @@ def _runChecks(
     Returns:
         Tuple of (keep, total, known_bug_skips, chip_id_failures, stale_known_bugs)
         where keep is the number of unrejected solutions, total is the total
-        number of solutions parsed, known_bug_skips counts solutions accepted via
+        number of solutions parsed plus one rejected entry per file whose
+        ExternalUID stubs TensileCreateLibrary would reject, known_bug_skips counts solutions accepted via
         the known-bugs list that still fail validation, chip_id_failures is the
         number of files that failed chip-ID validation (independent of
         per-solution accounting), and stale_known_bugs counts known-bugs entries
@@ -127,9 +129,19 @@ def _runChecks(
         # --- Solution level validation ---
         solutions = []
         data = readYAML(file)
+        # The kernel checks below skip stubs, so they get the build's own
+        # check here: the lane must not pass a file the build rejects.
+        try:
+            checkExternalStubs(data, str(rel))
+        except ValueError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            total += 1
+            continue
         if isinstance(data, dict):
             problemType = data.get("ProblemType")
-            all_solutions = data.get("Solutions") or []
+            all_solutions = [
+                s for s in data.get("Solutions") or [] if not isExternalStub(s)
+            ]
 
             # Per-file defaults: fill missing solution keys from this first, then defaultSolution.            
             for solution in all_solutions:
@@ -142,7 +154,7 @@ def _runChecks(
             
         else:
             problemType = data[4]
-            all_solutions = data[5]
+            all_solutions = [s for s in data[5] if not isExternalStub(s)]
         if check.OnlyCustomKernels and hasCustomKernel(file):
             print2(f">> {rel}")
             solutions = all_solutions

@@ -27,6 +27,7 @@ from . import LibraryIO
 from .Common.GlobalParameters import defaultInternalSupportParams, defaultSolution
 from .Common.Constants import HR
 from .CustomKernels import isCustomKernelConfig
+from .ExternalSolution import EXTERNAL_UID_KEY, isExternalStub
 from .SolutionStructs.Problem import ProblemSizesMock, ProblemType
 from .SolutionStructs.Problem import _defaultProblemType as defaultProblemType
 from .Common.GlobalParameters import globalParameters
@@ -870,8 +871,14 @@ class LibraryLogicReader(SourceReader):
         ) = LibraryIO.rawLibraryLogic(data)
 
         try:
-            solution = solutionStates[solutionIndex]
-        except (IndexError, KeyError, TypeError):
+            if any(isExternalStub(s) for s in solutionStates):
+                # The entries of a file with stubs are named by their
+                # SolutionIndex, which need not be their position.
+                (solution,) = [s for s in solutionStates
+                               if isinstance(s, dict) and s.get("SolutionIndex") == solutionIndex]
+            else:
+                solution = solutionStates[solutionIndex]
+        except (IndexError, KeyError, TypeError, ValueError):
             raise RuntimeError(
                 "Could not find the matching data for the solution index:{} from the library logic file, Try different solution index".format(
                     solutionIndex
@@ -883,6 +890,12 @@ class LibraryLogicReader(SourceReader):
                 "Could not find the matching data for the solution index:{} from the library logic file, Try different solution index".format(
                     solutionIndex
                 )
+            )
+
+        if isExternalStub(solution):
+            raise RuntimeError(
+                "Solution index {} is an ExternalUID stub for {}; extract that solution "
+                "from the logic file that holds it".format(solutionIndex, solution[EXTERNAL_UID_KEY])
             )
 
         # Dict-format logic stores every value equal to the file's DefaultSolution

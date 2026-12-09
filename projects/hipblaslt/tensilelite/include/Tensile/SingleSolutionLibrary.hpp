@@ -27,6 +27,7 @@
 #pragma once
 
 #include <Tensile/Debug.hpp>
+#include <Tensile/ExternalSolutionResolver.hpp>
 #include <Tensile/PredicateDebugger.hpp>
 #include <Tensile/SolutionBlobCache.hpp>
 #include <Tensile/SolutionLibrary.hpp>
@@ -62,6 +63,10 @@ namespace TensileLite
                 rv += ": ";
                 rv += solution->name();
             }
+            else if(m_external)
+            {
+                rv += concatenate(" (index ", m_index, ", external index ", m_targetIndex, ")");
+            }
             else if(m_cache)
             {
                 // Deliberately does not resolve: this is called from debug
@@ -93,8 +98,22 @@ namespace TensileLite
         {
         }
 
-        /// The index of the solution this leaf stands for, without resolving a
-        /// lazy leaf. -1 if it stands for none.
+        /// External form: an ExternalUID stub of the file, which runs the
+        /// solution at `targetIndex` of the architecture's library. The target
+        /// was built for other hardware, a 75a0 solution named by a 75a3
+        /// library for instance, so its own hardware predicate is not checked;
+        /// the predicates above this leaf have already chosen the hardware.
+        SingleSolutionLibrary(int                                                   stubIndex,
+                              int                                                   targetIndex,
+                              std::shared_ptr<ExternalSolutionResolver<MySolution>> external)
+            : m_index(stubIndex)
+            , m_targetIndex(targetIndex)
+            , m_external(std::move(external))
+        {
+        }
+
+        /// The index the library file names for this leaf, without resolving a
+        /// lazy leaf: the stub index for an external leaf. -1 if it names none.
         int solutionIndex() const
         {
             return solution ? solution->index : m_index;
@@ -104,6 +123,13 @@ namespace TensileLite
                                                                Hardware const&  hardware,
                                                                const int index) const override
         {
+            if(m_external)
+            {
+                if(m_targetIndex != index)
+                    return std::shared_ptr<MySolution>();
+                return resolved();
+            }
+
             // Compare before resolving. A tree walk looking for one index would
             // otherwise parse every leaf it passes.
             if(m_cache)
@@ -139,7 +165,7 @@ namespace TensileLite
                     solution->taskPredicate->debugEval(task, std::cout);
                 }
 
-                bool hwMatch = (*solution->hardwarePredicate)(hardware);
+                bool hwMatch = hardwareMatches(*solution, hardware);
                 bool swMatch = softwarePredicate(
                     SolutionLibrarySearchType::DEFAULT, task, hardware, (*solution), problem);
 
@@ -182,7 +208,7 @@ namespace TensileLite
                     }
                 }
 
-                if(!(*solution->hardwarePredicate)(hardware))
+                if(!hardwareMatches(*solution, hardware))
                 {
                     if(debug)
                         PredicateDebugger::printFooter(std::cout, false);
@@ -272,7 +298,7 @@ namespace TensileLite
                     }
                 }
 
-                if((*solution->hardwarePredicate)(hardware)
+                if(hardwareMatches(*solution, hardware)
                    && softwarePredicate(searchType, task, hardware, (*solution), problem))
                     useSolution = true;
 
@@ -308,7 +334,7 @@ namespace TensileLite
                 if(debug)
                     PredicateDebugger::printHeader(std::cout, "Single (Grouped): " + solution->name());
 
-                if((*solution->hardwarePredicate)(hardware))
+                if(hardwareMatches(*solution, hardware))
                     useSolution = true;
 
                 // Same rejection as findBestSolution(): do not size workspace for a
@@ -390,14 +416,35 @@ namespace TensileLite
         /// path is a lookup under a shared lock.
         std::shared_ptr<MySolution> resolved() const
         {
+            if(m_external)
+            {
+                auto target = m_external->get(m_targetIndex);
+                if(!target && Debug::Instance().printDataInit())
+                    std::cout << "ExternalUID stub index " << m_index << ": target index "
+                              << m_targetIndex << " does not resolve, so the stub matches nothing"
+                              << std::endl;
+                return target;
+            }
+
             if(solution || !m_cache)
                 return solution;
 
             return m_cache->get(m_index);
         }
 
-        int                                           m_index = -1;
-        std::shared_ptr<SolutionBlobCache<MySolution>> m_cache;
+        // A stub is reached only through predicates that chose `hardware`, so
+        // the master records that its target may run there.
+        bool hardwareMatches(MySolution const& s, Hardware const& hardware) const
+        {
+            if(!m_external)
+                return (*s.hardwarePredicate)(hardware);
+            m_external->noteReached(m_targetIndex, hardware);
+            return true;
+        }
+
+        int                                                   m_index       = -1;
+        int                                                   m_targetIndex = -1;
+        std::shared_ptr<SolutionBlobCache<MySolution>>        m_cache;
+        std::shared_ptr<ExternalSolutionResolver<MySolution>> m_external;
     };
 } // namespace TensileLite
-

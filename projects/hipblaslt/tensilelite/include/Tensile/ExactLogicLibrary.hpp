@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <set>
@@ -73,6 +74,54 @@ namespace TensileLite
         ExactLogicLibrary(std::vector<Row> const& init)
             : rows(init)
         {
+        }
+
+        /**
+         * The matching tag of a solution a row returns, or none for a row that
+         * is not a matching table, such as a hardware row.
+         *
+         * @param row The row the solution came from.
+         * @return The tag, or std::nullopt.
+         * @throws Nothing.
+         */
+        static std::optional<typename MySolution::MatchingTag> rowTag(Row const& row)
+        {
+            using Tag  = typename MySolution::MatchingTag;
+            auto value = row.first.value.get();
+            if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(value))
+                return Tag::Equal;
+            if(dynamic_cast<Predicates::Contraction::GridBasedMatching*>(value))
+                return Tag::GridBased;
+            if(dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(value))
+                return Tag::MeshBased;
+            if(dynamic_cast<Predicates::Contraction::RangeMatching*>(value))
+                return Tag::Range;
+            if(dynamic_cast<Predicates::Contraction::FreeSizeMatching*>(value))
+                return Tag::FreeSize;
+            if(dynamic_cast<Predicates::Contraction::PredictionMatching*>(value))
+                return Tag::Prediction;
+            return std::nullopt;
+        }
+
+        /**
+         * Tag a solution with how this query matched it.
+         *
+         * The tag lives on the solution, which other rows, and the ExternalUID
+         * stubs of other files, can return too. Each query that returns it from
+         * a matching table writes the tag, so hipblaslt_ext::matmulIsTuned()
+         * reads how its own query matched, not how an earlier one did.
+         *
+         * @param row      The row the solution came from.
+         * @param solution The solution, or null.
+         * @return Nothing.
+         * @throws Nothing.
+         */
+        static void tagResult(Row const& row, std::shared_ptr<MySolution> const& solution)
+        {
+            if(!solution)
+                return;
+            if(auto tag = rowTag(row))
+                solution->tag = *tag;
         }
 
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
@@ -136,16 +185,7 @@ namespace TensileLite
                 if(!row.first.isFallbackMatch(hardware))
                 {
                     auto rv = row.second->findBestSolution(problem, hardware, fitness);
-
-                    if(rv
-                       && dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
-                        rv->tag = MySolution::MatchingTag::Equal;
-
-                    if(rv
-                       && dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                           row.first.value.get()))
-                        rv->tag = MySolution::MatchingTag::MeshBased;
+                    tagResult(row, rv);
 
                     if(rv)
                     {
@@ -160,16 +200,7 @@ namespace TensileLite
                 else if(!fallbackRv)
                 {
                     fallbackRv = row.second->findBestSolution(problem, hardware, fitness);
-
-                    if(fallbackRv
-                       && dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
-                        fallbackRv->tag = MySolution::MatchingTag::Equal;
-
-                    if(fallbackRv
-                       && dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                           row.first.value.get()))
-                        fallbackRv->tag = MySolution::MatchingTag::MeshBased;
+                    tagResult(row, fallbackRv);
                 }
             }
 
@@ -302,7 +333,6 @@ namespace TensileLite
                                                             int numSolutions) const override
         {
             SolutionVector<MySolution> rv, solutions;
-            const bool                 debug   = Debug::Instance().printPropertyEvaluation();
             const bool                 streamK = Debug::Instance().useExperimentalSelection() == 2;
 
             const auto forceDynamic = Debug::Instance().streamK5ForceMode();
@@ -341,54 +371,10 @@ namespace TensileLite
 
                 if(row.first(problem, hardware))
                 {
-                    solutions
-                        = row.second->findTopSolutions(problem, hardware, numSolutions - rv.size());
-
-                    // hipblaslt_ext::matmulIsTuned() -> rocblaslt_matmul_is_tuned() needs this Equal test
-                    if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
-                    {
-                        for(auto& sol : solutions)
-                            sol->tag = MySolution::MatchingTag::Equal;
-                    }
-                    // except for Equal, we test others only when debug mode.
-                    else if(debug)
-                    {
-                        if(dynamic_cast<Predicates::Contraction::GridBasedMatching*>(
-                               row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::GridBased;
-                        }
-                        else if(dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                                    row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::MeshBased;
-                        }
-                        else if(dynamic_cast<Predicates::Contraction::RangeMatching*>(
-                                    row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::Range;
-                        }
-                        else if(dynamic_cast<Predicates::Contraction::FreeSizeMatching*>(
-                                    row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::FreeSize;
-                        }
-                        else if(dynamic_cast<Predicates::Contraction::PredictionMatching*>(
-                                    row.first.value.get()))
-                        {
-                            for(auto& sol : solutions)
-                                sol->tag = MySolution::MatchingTag::Prediction;
-                        }
-                        // TODO- Experimental
-                    }
-
-                    rv.insert(std::end(rv), std::begin(solutions), std::end(solutions));
-                    if(rv.size() == numSolutions)
+                    // Up to rv.size() of the row's results can be ones rv
+                    // already has, so the row is asked for enough to fill rv.
+                    solutions = row.second->findTopSolutions(problem, hardware, numSolutions);
+                    if(appendDistinct(rv, solutions, numSolutions, &row))
                         return rv;
                 }
             }
@@ -407,15 +393,52 @@ namespace TensileLite
             {
                 if(row.first(problems[0], hardware))
                 {
-                    solutions = row.second->findTopSolutionsGroupedGemm(
-                        problems, hardware, numSolutions - rv.size());
-                    rv.insert(std::end(rv), std::begin(solutions), std::end(solutions));
-                    if(rv.size() == numSolutions)
+                    solutions
+                        = row.second->findTopSolutionsGroupedGemm(problems, hardware, numSolutions);
+                    if(appendDistinct(rv, solutions, numSolutions, nullptr))
                         return rv;
                 }
             }
 
             return rv;
+        }
+
+    private:
+        /**
+         * Append the solutions of one row that `rv` does not have yet, until it
+         * holds `numSolutions`. Two rows can return the same solution, as an
+         * ExternalUID stub row and a ranking row naming its target can, and a
+         * caller that asks for two solutions wants two.
+         *
+         * @param rv           The results so far.
+         * @param solutions    The row's results, best first.
+         * @param numSolutions How many results the caller wants.
+         * @param row          The row, to tag each appended solution with how
+         *                     it matched; null to leave tags alone.
+         * @return True once `rv` holds `numSolutions`.
+         * @throws Nothing beyond allocation failure.
+         */
+        static bool appendDistinct(SolutionVector<MySolution>&       rv,
+                                   SolutionVector<MySolution> const& solutions,
+                                   int                               numSolutions,
+                                   Row const*                        row)
+        {
+            for(auto const& solution : solutions)
+            {
+                if(static_cast<int>(rv.size()) >= numSolutions)
+                    break;
+                if(!solution)
+                    continue;
+                const bool seen = std::any_of(rv.begin(), rv.end(), [&](auto const& kept) {
+                    return kept->index == solution->index;
+                });
+                if(seen)
+                    continue;
+                if(row)
+                    tagResult(*row, solution);
+                rv.push_back(solution);
+            }
+            return static_cast<int>(rv.size()) >= numSolutions;
         }
     };
 
@@ -568,4 +591,3 @@ namespace TensileLite
  */
 
 } // namespace TensileLite
-

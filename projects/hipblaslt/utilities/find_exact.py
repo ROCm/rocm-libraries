@@ -516,6 +516,14 @@ def fetchDataFromLogic(yamlFilePath, folderPath, infoList, logicType="Equality")
     # index 7: exactLogic
     # index 8: rangeLogic
     solutionList = _get_solution_list(data)
+    # The lookups below are by position, and the entries of a file with stubs
+    # are named by their SolutionIndex, so such a file is rejected before any.
+    stubs = [s.get("SolutionIndex") for s in solutionList if isinstance(s, dict) and "ExternalUID" in s]
+    if stubs:
+        raise ValueError(
+            f"{yamlFilePath}: find_exact cannot copy solutions out of a file with ExternalUID "
+            f"stubs, and this file has them at SolutionIndex {', '.join(map(str, stubs))}"
+        )
     newSolutionList = []
     local2NewLocalTable = {}
     for info in infoList:

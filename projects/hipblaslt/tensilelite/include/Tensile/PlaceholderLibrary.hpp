@@ -196,6 +196,11 @@ namespace TensileLite
         mutable std::map<std::string, std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>>*
             indexLoadedLibraries;
 
+        // What the owning master's stubs reach through. The ExternalUID stubs
+        // of the loaded shard resolve through it, since their targets can be
+        // in any shard. Weak, since the tree can outlive the master.
+        std::weak_ptr<ExternalSolutionMaster<MySolution>> externalMaster;
+
         PlaceholderLibrary() = default;
 
         // Loads the shard the first time it is needed and returns the published
@@ -226,6 +231,11 @@ namespace TensileLite
                 // the cache so it is applied as each one is parsed.
                 if(mLibrary->blobCache)
                     mLibrary->blobCache->setCodeObjectFilename(getCodeObjectFileName());
+
+                // The shard master is dropped after the merge, so a stub left
+                // resolving through it would match nothing.
+                if(mLibrary->externals)
+                    mLibrary->externals->master = externalMaster;
 
                 // Everything this load registers is built here first and merged
                 // into the master at the end. A throw before the merge leaves the
@@ -310,6 +320,15 @@ namespace TensileLite
             return filePrefix + ".co";
         }
 
+        // A solution this shard holds is named at load. One that already has
+        // a name belongs to another shard, which an ExternalUID stub of this
+        // shard reached, and keeps the name of the file holding its kernel.
+        void stampCodeObject(std::shared_ptr<MySolution> const& solution) const
+        {
+            if(solution && solution->codeObjectFilename.load().empty())
+                solution->codeObjectFilename = getCodeObjectFileName();
+        }
+
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
                                                                Hardware const&  hardware,
                                                                const int index) const override
@@ -318,8 +337,7 @@ namespace TensileLite
 
             auto solution = lib->getSolutionByIndex(problem, hardware, index);
 
-            if(solution)
-                solution->codeObjectFilename = getCodeObjectFileName();
+            stampCodeObject(solution);
 
             return solution;
         }
@@ -333,8 +351,7 @@ namespace TensileLite
 
             auto solution = lib->findBestSolution(problem, hardware, fitness);
 
-            if(solution)
-                solution->codeObjectFilename = getCodeObjectFileName();
+            stampCodeObject(solution);
 
             return solution;
         }
@@ -356,9 +373,7 @@ namespace TensileLite
             auto solutions = lib->findAllSolutions(problem, hardware, searchType);
 
             for(auto& solution : solutions)
-            {
-                solution->codeObjectFilename = getCodeObjectFileName();
-            }
+                stampCodeObject(solution);
 
             return solutions;
         }
@@ -374,9 +389,7 @@ namespace TensileLite
             auto solutions = lib->findAllSolutionsGroupedGemm(problems, hardware, searchType);
 
             for(auto& solution : solutions)
-            {
-                solution->codeObjectFilename = getCodeObjectFileName();
-            }
+                stampCodeObject(solution);
 
             return solutions;
         }
@@ -390,9 +403,7 @@ namespace TensileLite
             auto solutions = lib->findTopSolutions(problem, hardware, numSolutions);
 
             for(auto& solution : solutions)
-            {
-                solution->codeObjectFilename = getCodeObjectFileName();
-            }
+                stampCodeObject(solution);
 
             return solutions;
         }
@@ -407,9 +418,7 @@ namespace TensileLite
             auto solutions = lib->findTopSolutionsGroupedGemm(problems, hardware, numSolutions);
 
             for(auto& solution : solutions)
-            {
-                solution->codeObjectFilename = getCodeObjectFileName();
-            }
+                stampCodeObject(solution);
             return solutions;
         }
 
@@ -448,4 +457,3 @@ namespace TensileLite
     };
 
 } // namespace TensileLite
-

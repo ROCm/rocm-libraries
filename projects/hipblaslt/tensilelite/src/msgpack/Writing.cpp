@@ -191,9 +191,17 @@ namespace TensileLite
 
         const bool hasVersion = !lib.version.empty();
 
+        std::vector<int64_t> externals;
+        if(lib.externals)
+            for(auto const& pair : lib.externals->targets)
+            {
+                externals.push_back(pair.first);
+                externals.push_back(pair.second);
+            }
+
         msgpack::sbuffer                  buffer;
         msgpack::packer<msgpack::sbuffer> packer(buffer);
-        packer.pack_map(hasVersion ? 5u : 4u);
+        packer.pack_map(4u + (hasVersion ? 1u : 0u) + (externals.empty() ? 0u : 1u));
 
         packer.pack(std::string("format_version"));
         packer.pack(IndexedFormatVersion);
@@ -211,6 +219,12 @@ namespace TensileLite
         packer.pack_bin(static_cast<uint32_t>(blob.size()));
         packer.pack_bin_body(reinterpret_cast<const char*>(blob.data()),
                              static_cast<uint32_t>(blob.size()));
+
+        if(!externals.empty())
+        {
+            packer.pack(std::string("externals"));
+            packer.pack(externals);
+        }
 
         packer.pack(std::string("library"));
         buffer.write(reinterpret_cast<const char*>(libraryBytes.data()), libraryBytes.size());

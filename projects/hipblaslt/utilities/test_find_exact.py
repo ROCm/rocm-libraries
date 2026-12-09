@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from find_exact import fetchDataFromLogic, yamlListInfo
@@ -92,7 +93,55 @@ def test_fetch_data_from_logic_dict_format(tmp_path: Path) -> None:
     assert out["ExactLogic"][0][0] == [16, 16, 1, 16, 16, 16, 16, 16]
 
 
-import pytest
+@pytest.mark.parametrize(
+    "solutions, wanted, stubIndices",
+    [
+        ([{"SolutionIndex": 0, "ExternalUID": "0u3E"}], 0, "0"),
+        # Position 0 is the stub, so a positional lookup of SolutionIndex 0
+        # would copy it, and one of 1 would copy the real solution 0.
+        ([{"SolutionIndex": 1, "ExternalUID": "0u3E"}, {"SolutionIndex": 0, "GlobalSplitU": 1}], 0, "1"),
+        ([{"SolutionIndex": 1, "ExternalUID": "0u3E"}, {"SolutionIndex": 0, "GlobalSplitU": 1}], 1, "1"),
+    ],
+    ids=["stub-only", "mixed-real", "mixed-stub"],
+)
+def test_fetch_data_from_logic_rejects_a_file_with_an_external_uid_stub(
+    tmp_path: Path, solutions: list, wanted: int, stubIndices: str
+) -> None:
+    """A stub names a solution of another file, so no solution is copied out of its file.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+        solutions: The file's Solutions list.
+        wanted: The SolutionIndex asked for.
+        stubIndices: The stubs' SolutionIndex values, as the error lists them.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a solution is copied or nothing is raised.
+    """
+    src = tmp_path / "src_stub.yaml"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    src.write_text(
+        yaml.safe_dump(
+            {
+                "ArchitectureName": "gfx950",
+                "ProblemType": {"OperationType": "GEMM"},
+                "Solutions": solutions,
+                "ExactLogic": [],
+                "LibraryType": "Equality",
+            },
+            sort_keys=False,
+        )
+    )
+
+    with pytest.raises(ValueError, match=f"file with ExternalUID stubs, and this file has them at SolutionIndex {stubIndices}$"):
+        fetchDataFromLogic(str(src), str(out_dir), [_mk_info(wanted)], logicType="GridBased")
+    assert not (out_dir / src.name).exists()
+
+
 
 from find_exact import (
     decode_solution_uid,

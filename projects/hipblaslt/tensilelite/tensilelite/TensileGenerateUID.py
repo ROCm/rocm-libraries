@@ -11,7 +11,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from . import LibraryIO
+from .ExternalSolution import EXTERNAL_UID_KEY
 from .SolutionIdGen import (
     claim_solution_uid,
     decode_solution_uid,
@@ -20,6 +23,9 @@ from .SolutionIdGen import (
 )
 
 _UID_VALUE = re.compile(r"^\s*(?:-\s+)*SolutionUID:\s*(\S+)")
+# An item with an ExternalUID is a stub for a solution in another file and
+# must never be given a SolutionUID of its own.
+_UID_KEYS = ("SolutionUID", EXTERNAL_UID_KEY)
 
 
 def find_solution_by_index(
@@ -71,7 +77,8 @@ def regenerate_uid_for_solution(
 
     Raises:
         FileNotFoundError: If ``yaml_path`` does not exist.
-        ValueError: If the target solution cannot be found.
+        ValueError: If the target solution cannot be found or is an
+            ExternalUID stub.
     """
     yaml_path = yaml_path.resolve()
     if not yaml_path.is_file():
@@ -82,6 +89,11 @@ def regenerate_uid_for_solution(
         raise ValueError(f"Expected dict-format logic YAML: {yaml_path}")
 
     solution = find_solution_by_index(data, solution_index)
+    if EXTERNAL_UID_KEY in solution:
+        raise ValueError(
+            f"{yaml_path}: SolutionIndex {solution_index} is an ExternalUID stub; "
+            "its UID belongs to the solution it names"
+        )
     new_uid = regenerate_solution_uid(solution)
 
     if inplace:
@@ -100,9 +112,10 @@ def _block_key(line: str) -> tuple[int, int, bool, str] | None:
         ``(indent, column, starts_item, key)``, where ``indent`` is the column
         of the first character, ``column`` is the column of the first mapping
         key after any ``- `` item markers, ``starts_item`` says whether the line
-        opens a sequence item, and ``key`` is the text before the first colon
-        (empty when the line has no colon). ``None`` for a blank or comment
-        line.
+        opens a sequence item, and ``key`` is the key as YAML reads the text
+        before the first colon, so a quoted ``"ExternalUID"`` is
+        ``ExternalUID`` (empty when the line has no colon). ``None`` for a
+        blank or comment line.
 
     Raises:
         None.
@@ -119,13 +132,36 @@ def _block_key(line: str) -> tuple[int, int, bool, str] | None:
         content = stripped
         starts_item = True
     key, colon, _ = content.partition(":")
-    return indent, column, starts_item, key.rstrip() if colon else ""
+    return indent, column, starts_item, _parsed_key(key.rstrip()) if colon else ""
+
+
+def _parsed_key(text: str) -> str:
+    """Read a mapping key's text as YAML does.
+
+    Args:
+        text: The text of a block mapping key.
+
+    Returns:
+        The key's string value: a quoted key without its quotes and escapes,
+        and any other key as written, which is how YAML reads a plain key.
+
+    Raises:
+        None.
+    """
+    if text[:1] not in ("'", '"'):
+        return text
+    try:
+        value = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return text
+    return value if isinstance(value, str) else text
 
 
 def find_missing_uid_slots(lines: list[str]) -> list[tuple[int, int, int]]:
     """Find the solutions in one logic file that have no ``SolutionUID``.
 
-    A solution is a sequence item with a ``SolutionIndex`` key. The UID goes
+    A solution is a sequence item with a ``SolutionIndex`` key and no
+    ``ExternalUID``; an item with an ``ExternalUID`` is a stub. The UID goes
     where :func:`LibraryIO.writeLogicYAML` puts it. In a dict-format file that
     is right after ``SolutionIndex``. In a list-format file, whose keys the
     writer sorts, it is right after the item's ``SolutionNameMin``, even in a
@@ -163,9 +199,9 @@ def find_missing_uid_slots(lines: list[str]) -> list[tuple[int, int, int]]:
             indent, other_column, other_starts, key = other
             if indent < column:
                 in_item = other_starts and other_column == column
-                has_uid = has_uid or key == "SolutionUID"
+                has_uid = has_uid or key in _UID_KEYS
                 break
-            if indent == column and not other_starts and key == "SolutionUID":
+            if indent == column and not other_starts and key in _UID_KEYS:
                 has_uid = True
         if not in_item:
             continue
@@ -181,7 +217,7 @@ def find_missing_uid_slots(lines: list[str]) -> list[tuple[int, int, int]]:
                 break
             insert_at = forward + 1
             if indent == column and not other_starts:
-                has_uid = has_uid or key == "SolutionUID"
+                has_uid = has_uid or key in _UID_KEYS
                 if name_line is None and key == "SolutionNameMin":
                     name_line = forward
                 if later_key_line is None and key > "SolutionUID":

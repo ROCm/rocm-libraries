@@ -112,6 +112,7 @@ if(NOT TENSILELITE_ENABLE_YAML)
             # The indexed library layout is msgpack-only: its solution blob is a
             # msgpack BIN, and mapRawBytes has no YAML implementation.
             "${CMAKE_CURRENT_SOURCE_DIR}/IndexedLibraryLoad_test.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ExternalSolution_test.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/MessagePackWriting_test.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/SolutionState_test.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/SolutionRecord_test.cpp"
@@ -120,6 +121,10 @@ if(NOT TENSILELITE_ENABLE_YAML)
 endif()
 
 if(TENSILELITE_ENABLE_YAML)
+    target_sources(tensilelite-tests
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/ExternalSolutionYaml_test.cpp"
+    )
     target_include_directories(tensilelite-tests PRIVATE ${LLVM_INCLUDE_DIRS})
     target_link_libraries(tensilelite-tests PRIVATE LLVMObjectYAML)
 endif()

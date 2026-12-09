@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -312,6 +313,39 @@ namespace
             names.push_back(solution->solutionName);
         return names;
     }
+
+    // A ranking row that returns its solutions best first, as many as asked.
+    class ListTopLibrary : public StubTopLibrary
+    {
+    public:
+        explicit ListTopLibrary(SolutionVector<ContractionSolution> solutions)
+            : StubTopLibrary(solutions.empty() ? nullptr : solutions.front())
+            , m_solutions(std::move(solutions))
+        {
+        }
+
+        SolutionVector<ContractionSolution> findTopSolutions(ContractionProblemGemm const&,
+                                                             Hardware const&,
+                                                             int numSolutions) const override
+        {
+            const auto count = std::min<size_t>(m_solutions.size(), std::max(numSolutions, 0));
+            return SolutionVector<ContractionSolution>(m_solutions.begin(),
+                                                       m_solutions.begin() + count);
+        }
+
+    private:
+        SolutionVector<ContractionSolution> m_solutions;
+    };
+
+    std::shared_ptr<ContractionProblemSelectionLibrary>
+        oneRowLibrary(std::shared_ptr<Predicates::Predicate<ContractionProblemGemm>> predicate,
+                      std::shared_ptr<ContractionLibrary>                            row)
+    {
+        auto lib = std::make_shared<ContractionProblemSelectionLibrary>();
+        lib->rows.push_back(
+            ContractionProblemSelectionLibrary::Row(makeRowPredicate(std::move(predicate)), row));
+        return lib;
+    }
 } // namespace
 
 // GEMM_TYPE_ONLY_NO_RANKING skips GridBasedMatching and PredictionMatching
@@ -558,4 +592,59 @@ TEST(ExactLogicLibraryTest, FindBestSolutionTagsMeshBased)
     ASSERT_NE(solution, nullptr);
     EXPECT_EQ(solution->solutionName, "meshbased");
     EXPECT_EQ(solution->tag, ContractionSolution::MatchingTag::MeshBased);
+}
+
+// An Equality row and a ranking row can return the same solution, as an
+// ExternalUID stub row and a ranking row that names its target do. A request
+// for two solutions gets two different ones.
+TEST(ExactLogicLibraryTest, FindTopSolutionsReturnsDistinctSolutions)
+{
+    auto target = makeSolution("target", 1);
+    auto other  = makeSolution("other", 2);
+
+    auto lib = std::make_shared<ContractionProblemSelectionLibrary>();
+    lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+        makeRowPredicate(std::make_shared<Predicates::Contraction::EqualityMatching>()),
+        std::make_shared<StubTopLibrary>(target)));
+    lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+        makeRowPredicate(std::make_shared<Predicates::Contraction::GridBasedMatching>()),
+        std::make_shared<ListTopLibrary>(SolutionVector<ContractionSolution>{target, other})));
+
+    auto         problem = dummyProblem();
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 2)),
+              (std::vector<std::string>{"target", "other"}));
+    EXPECT_EQ(target->tag, ContractionSolution::MatchingTag::Equal)
+        << "the ranking row's copy of the target is dropped, not retagged";
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 3)),
+              (std::vector<std::string>{"target", "other"}))
+        << "with no third solution, the request is not padded";
+}
+
+// The tag is on the solution, which two files share when a stub names it. A
+// query that finds it through a ranking row must not read as tuned because an
+// earlier query found it through an Equality row.
+TEST(ExactLogicLibraryTest, EachQueryTagsHowItMatched)
+{
+    auto target   = makeSolution("target", 1);
+    auto equality = oneRowLibrary(std::make_shared<Predicates::Contraction::EqualityMatching>(),
+                                  std::make_shared<StubTopLibrary>(target));
+    auto ranking  = oneRowLibrary(std::make_shared<Predicates::Contraction::GridBasedMatching>(),
+                                 std::make_shared<StubTopLibrary>(target));
+
+    auto         problem = dummyProblem();
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    ASSERT_EQ(solutionNames(equality->findTopSolutions(problem, device, 1)),
+              (std::vector<std::string>{"target"}));
+    EXPECT_EQ(target->tag, ContractionSolution::MatchingTag::Equal);
+    ASSERT_EQ(solutionNames(ranking->findTopSolutions(problem, device, 1)),
+              (std::vector<std::string>{"target"}));
+    EXPECT_EQ(target->tag, ContractionSolution::MatchingTag::GridBased);
+
+    ASSERT_EQ(equality->findBestSolution(problem, device), target);
+    EXPECT_EQ(target->tag, ContractionSolution::MatchingTag::Equal);
+    ASSERT_EQ(ranking->findBestSolution(problem, device), target);
+    EXPECT_EQ(target->tag, ContractionSolution::MatchingTag::GridBased);
 }

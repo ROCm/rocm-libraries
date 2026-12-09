@@ -32,6 +32,8 @@ from .Common import printExit, printWarning, print2, \
                            versionIsCompatible, IsaInfo
 from .Common.TimingInstrumentation import timing_context
 from .Common.Architectures import gfxToIsa
+from .ExternalSolution import EXTERNAL_UID_KEY, ExternalSolutionRef, splitExternalStubs
+from .Hardware import HardwarePredicate
 from .SolutionStructs import Solution, ProblemSizes
 from .SolutionStructs.Solution import getTypeMismatchCollector, resetTypeMismatchCollector
 from .SolutionStructs.Problem import ProblemType, problemTypeToEnum
@@ -879,6 +881,62 @@ def _problemTypeForCustomKernel(problemType, features, printIndexAssignmentInfo,
     return problemType if restricted.state == problemType.state else restricted
 
 
+def _externalRefs(data: Dict[str, Any], stubs: List[tuple], srcFile: str) -> List[ExternalSolutionRef]:
+    """Build the ExternalSolutionRef of each stub of a logic file.
+
+    Args:
+        data: The logic file, after list-format logic is converted to a dict.
+        stubs: ``(SolutionIndex, ExternalUID)`` of each stub, from
+            :func:`splitExternalStubs`.
+        srcFile: The logic file, for error messages.
+
+    Returns:
+        One unresolved ExternalSolutionRef per stub; empty when there are none.
+
+    Raises:
+        ValueError: If the file has stubs but is a fallback library or does not
+            select solutions with a matching table.
+    """
+    if not stubs:
+        return []
+    if data["ArchitectureName"] == "fallback":
+        raise ValueError(f"{srcFile}: a fallback library cannot have ExternalUID stubs")
+    if data.get("LibraryType") != "Matching":
+        raise ValueError(f"{srcFile}: ExternalUID stubs need a matching-table library "
+                         f"(LibraryType Matching), not {data.get('LibraryType')}")
+    hardwarePredicate = HardwarePredicate.FromHardware(
+        gfxToIsa(data["ArchitectureName"]), data["CUCount"], data.get("DeviceNames", None),
+        logicFile=srcFile)
+    return [ExternalSolutionRef(uid, index, srcFile, hardwarePredicate) for index, uid in stubs]
+
+
+def checkExternalStubs(data: Any, srcFile: str) -> List[ExternalSolutionRef]:
+    """Check a logic file's ExternalUID stubs as TensileCreateLibrary does.
+
+    Args:
+        data: A loaded logic file, list or dict format. It is not changed.
+        srcFile: The logic file, for error messages.
+
+    Returns:
+        One unresolved ExternalSolutionRef per stub; empty when there are none.
+
+    Raises:
+        ValueError: As :func:`splitExternalStubs` and :func:`_externalRefs` do.
+        SystemExit: If a list-format file the stubs are in is malformed.
+    """
+    solutionStates = data.get("Solutions") if isinstance(data, dict) else (
+        data[5] if isinstance(data, list) and len(data) > 5 else None)
+    if not any(isinstance(s, dict) and EXTERNAL_UID_KEY in s for s in solutionStates or ()):
+        return []
+    if isinstance(data, list):
+        view = parseLibraryLogicList(data, srcFile)
+    else:
+        view = dict(data)
+        prepareLibraryLogicDict(view)
+    _, stubs = splitExternalStubs(view["Solutions"], srcFile)
+    return _externalRefs(view, stubs, srcFile)
+
+
 def parseLibraryLogicData(
         data,
         srcFile,
@@ -1020,8 +1078,11 @@ def parseLibraryLogicData(
                          )
         return solutionObject
 
+    solutionStates, stubs = splitExternalStubs(data["Solutions"], srcFile)
+    externalRefs = _externalRefs(data, stubs, srcFile)
+
     resetTypeMismatchCollector()
-    allSolutions = [solutionStateToSolution(solutionState, assembler, isaInfoMap) for solutionState in data["Solutions"]]
+    allSolutions = [solutionStateToSolution(solutionState, assembler, isaInfoMap) for solutionState in solutionStates]
     skipped = sum(1 for s in allSolutions if s is None)
     if skipped:
         printWarning(f"Skipped {skipped} solution(s) due to missing or invalid custom.config")
@@ -1037,7 +1098,8 @@ def parseLibraryLogicData(
         assembler,
         isaInfoMap,
         lazyLibraryLoading,
-        logicFile=srcFile
+        logicFile=srcFile,
+        externalRefs=externalRefs,
     )
 
     return LibraryLogic(data["ScheduleName"], data["ArchitectureName"], problemType, solutions, \

@@ -1295,6 +1295,26 @@ namespace
     }
 
     /**
+     * Whether a solution can run on the device: its own hardware predicate
+     * holds, or an ExternalUID stub of a file selected for the device stood for
+     * it in a query, as for a target tuned for another compute-unit count.
+     *
+     * @param library  The library the solution is from.
+     * @param solution The solution.
+     * @param hardware The device's hardware.
+     * @return True when the solution can run on `hardware`.
+     * @throws Nothing beyond what the predicate throws.
+     */
+    bool runsOnHardware(
+        TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm> const& library,
+        TensileLite::ContractionSolution const&                                        solution,
+        TensileLite::Hardware const&                                                   hardware)
+    {
+        return (*solution.hardwarePredicate)(hardware)
+               || library.externalTargetReached(solution.index, hardware);
+    }
+
+    /**
      * The UID a logged hipblaslt-bench command may select the solution at
      * `index` by, or 0 when the command has to name the index.
      *
@@ -9632,7 +9652,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
 
         tensile_prob.setWorkspaceSize(rocblaslt::algo::maxWorkspaceBytes(*algo));
         TensileLite::Task task(*hardware, tensile_prob, *solution);
-        if(!(*solution->hardwarePredicate)(*hardware))
+        if(!runsOnHardware(*library, *solution, *hardware))
         {
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
             {
@@ -9703,7 +9723,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         }
         // Only grouped solutions run grouped problems. Rejecting the rest here skips the
         // workspace sizing below, which walks every group for each candidate solution.
-        if(!solution->problemType.groupedGemm || !(*solution->hardwarePredicate)(*hardware))
+        if(!solution->problemType.groupedGemm || !runsOnHardware(*library, *solution, *hardware))
         {
             log_error(__func__, "Solution is not supported");
             return rocblaslt_status_invalid_value;
@@ -9784,7 +9804,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
             TensileLite::Task task(*hardware, tensile_prob.gemms[i], *solution);
             // With uniform summation order off, the filter stays
             // hardwarePredicate && problemPredicate, no taskPredicate.
-            bool match = (*solution->hardwarePredicate)(*hardware);
+            bool match = runsOnHardware(*library, *solution, *hardware);
             if(match)
             {
                 if(tensile_prob.gemms[i].getParams().uniformSummationOrder() == 1)

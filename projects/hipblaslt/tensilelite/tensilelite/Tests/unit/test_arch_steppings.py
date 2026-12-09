@@ -3056,6 +3056,42 @@ def _run_createlibrary_to_writes(
     return captured
 
 
+def test_main_resolves_external_uid_stubs_after_the_uid_maps(
+    monkeypatch, tmp_path, restore_global_parameters, capsys
+):
+    """``main`` resolves the stubs against the UID maps it has just built and
+    reports how many it resolved.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+        restore_global_parameters: Restores globalParameters afterwards.
+        capsys: Pytest output-capture fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the stubs are resolved against other maps or the
+            count is not reported.
+    """
+    import tensilelite.create_library.run as RunModule
+
+    uidMaps = {GFX1250: {7: 0}}
+    calls = []
+    monkeypatch.setattr(RunModule, "buildSolutionUidMappings", lambda masters: uidMaps)
+    monkeypatch.setattr(
+        RunModule,
+        "resolveExternalSolutionRefs",
+        lambda masters, maps: calls.append(maps) or 2,
+    )
+
+    _run_createlibrary_to_writes(monkeypatch, tmp_path, GFX1250, GFX1250, "prefix_" + GFX1250)
+
+    assert calls == [uidMaps]
+    assert "# Resolved 2 ExternalUID stubs" in capsys.readouterr().out
+
+
 def test_strict_build_writes_master_and_mapping_into_its_own_subtree(
     monkeypatch, tmp_path, restore_global_parameters
 ):

@@ -87,6 +87,7 @@ COMPONENTS = {
         "projects/hipblaslt/scripts/run_tensile_logic_check.py",
         "projects/hipblaslt/tensilelite/tensilelite/logic/**",
         "projects/hipblaslt/tensilelite/tensilelite/CustomYamlLoader.py",
+        "projects/hipblaslt/tensilelite/tensilelite/ExternalSolution.py",
         # What --check-all decides with outside logic/: every module logic/
         # and the two validators it calls import. Keep in step with the
         # validators in run_tensile_logic_check.py, which check the whole

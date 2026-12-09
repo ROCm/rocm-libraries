@@ -36,9 +36,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <Tensile/Debug.hpp>
+#include <Tensile/ExternalSolutionResolver.hpp>
 #include <Tensile/ReadMostlyMap.hpp>
 #include <Tensile/SingleSolutionLibrary.hpp>
 #include <Tensile/SolutionBlobCache.hpp>
@@ -86,6 +89,15 @@ namespace TensileLite
         // the first few fields.
         std::map<std::string, std::shared_ptr<SolutionBlobCache<MySolution>>>* solutionSources
             = nullptr;
+
+        // The ExternalUID stubs of the file being read, if it has any. Leaves
+        // that name a stub index capture it.
+        std::shared_ptr<ExternalSolutionResolver<MySolution>> externals;
+
+        // What the stubs of the master reading this file reach through. A
+        // placeholder keeps it, to point the stubs of the shard it loads at
+        // this master.
+        std::weak_ptr<ExternalSolutionMaster<MySolution>> externalMaster;
     };
 
     /**
@@ -135,6 +147,13 @@ namespace TensileLite
 
         if(ctx == nullptr || (ctx->solutions == nullptr && ctx->blobCache == nullptr))
             return nullptr;
+
+        if(ctx->externals)
+        {
+            auto stub = ctx->externals->targets.find(index);
+            if(stub != ctx->externals->targets.end())
+                return std::make_shared<SSLib>(index, stub->second, ctx->externals);
+        }
 
         if(ctx->blobCache)
         {
@@ -226,6 +245,12 @@ namespace TensileLite
         std::shared_ptr<SolutionBlobCache<MySolution>> blobCache;
         mutable std::map<std::string, std::shared_ptr<SolutionBlobCache<MySolution>>>
             solutionSources;
+
+        // This file's ExternalUID stubs; null when it has none.
+        std::shared_ptr<ExternalSolutionResolver<MySolution>> externals;
+        // resolveSolutionByIndex of this master, for its stubs and those of
+        // the shards its placeholders load, which hold it weakly.
+        std::shared_ptr<ExternalSolutionMaster<MySolution>> externalMaster;
 
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
         // Consulted by the master the caller queries, for GEMM queries only:
@@ -381,6 +406,11 @@ namespace TensileLite
             // name on the cache so it is applied as each one is parsed.
             if(mLibrary->blobCache)
                 mLibrary->blobCache->setCodeObjectFilename(filePrefix + ".co");
+
+            // The shard master is dropped below, and a stub's target can be
+            // in any shard, so the stubs resolve through this master.
+            if(mLibrary->externals)
+                mLibrary->externals->master = externalMaster;
 
             std::lock_guard<std::mutex> lock(solutionsGuard);
             if(loadedFiles.find(filePrefix) != loadedFiles.end())
@@ -549,6 +579,22 @@ namespace TensileLite
                 return std::shared_ptr<MySolution>();
 #endif
             return solution;
+        }
+
+        /**
+         * Whether an ExternalUID stub of a file selected for `hardware` has
+         * stood for the solution at `index` in a query of this master. Such a
+         * target runs on `hardware` although its own hardware predicate, from
+         * the file that holds it, is for other hardware.
+         *
+         * @param index    The target's solution index.
+         * @param hardware The hardware to run on.
+         * @return True once a query on `hardware` has reached such a stub.
+         * @throws Nothing beyond allocation failure.
+         */
+        bool externalTargetReached(const int index, Hardware const& hardware) const
+        {
+            return externalMaster && externalMaster->reached(index, hardware);
         }
 
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
@@ -838,5 +884,27 @@ namespace TensileLite
         // file is parsed. If it throws, nothing is registered.
         virtual void beforeShardLoaded(std::string const& /*filePrefix*/) const {}
     };
+
+    /**
+     * Load a library file to query it directly, as hipBLASLt does. A lazy
+     * master, named TensileLibrary_lazy_<arch>, also loads its index-to-shard
+     * mapping: without it, an index lookup, such as an ExternalUID stub's
+     * target in a shard not loaded yet, finds nothing.
+     *
+     * @param filename The library file.
+     * @return The master, or null when the file does not load as one.
+     * @throws std::runtime_error When a lazy master's mapping does not load.
+     */
+    template <typename MyProblem, typename MySolution = typename MyProblem::Solution>
+    std::shared_ptr<MasterSolutionLibrary<MyProblem, MySolution>>
+        LoadMasterLibraryFile(std::string const& filename)
+    {
+        auto master = std::dynamic_pointer_cast<MasterSolutionLibrary<MyProblem, MySolution>>(
+            LoadLibraryFile<MyProblem, MySolution>(filename));
+        const bool lazy = fs::path(filename).stem().string().rfind("TensileLibrary_lazy_", 0) == 0;
+        if(master && lazy && !master->initLibraryMapping(filename))
+            throw std::runtime_error("Cannot load the solution index mapping of " + filename);
+        return master;
+    }
 
 } // namespace TensileLite
