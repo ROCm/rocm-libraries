@@ -997,3 +997,204 @@ class MmaOperandTrReader:
 
 
 __all__ += ["L2RT", "AsyncLdsKRowCopy", "MmaOperandTrReader", "k_swap23"]
+
+
+# -- attention-forward movers (AICK-3607 F8) ------------------------------------------------------
+def _value(b: Any, x: Any) -> Any:
+    """An int becomes a constant; a callable is called (it emits its value at the use); an IR value
+    passes through."""
+    if isinstance(x, int):
+        return b.const_i32(x)
+    return x() if callable(x) else x
+
+
+@dataclass(frozen=True)
+class AsyncLdsRowCopy:
+    """G2L mover: one tile row per DMA op, `width` bytes per lane, the LDS address set per row.
+
+    One op of 64 lanes moves `64 * width` bytes: one row of the tile. Wave `w` issues the rows
+    `w * rows_per_wave ..`. The LDS row starts at `row * pitch` (the tile may have a row pad), so the
+    op takes its LDS address per row (`async_buffer_load_lds_addr`). The gfx942 attention K tile:
+    64 rows of 128 f16, pitch 136, 8 waves, 4 bytes per lane.
+
+    **tile** is one slot (`LdsTile`). **waves** is the number of waves that issue rows.
+    """
+
+    tile: LdsTile
+    waves: int
+    target: Any
+    width: int = 4
+
+    def __post_init__(self) -> None:
+        self.g2l.supported(self.target).require()
+        if self.tile.cols * self.elem_bytes != 64 * self.width:
+            raise ValueError(
+                f"one op moves 64 lanes x {self.width} bytes; the tile row has "
+                f"{self.tile.cols * self.elem_bytes} bytes"
+            )
+        if self.tile.rows % self.waves:
+            raise ValueError(f"{self.waves} waves do not divide {self.tile.rows} rows")
+        if self.width % self.elem_bytes:
+            raise ValueError(f"a lane moves {self.width} bytes, not whole elements")
+
+    @property
+    def g2l(self) -> G2L:
+        return G2L(self.width)
+
+    @property
+    def elem_bytes(self) -> int:
+        from ..core.ir import type_bytes
+
+        return type_bytes(self.tile.desc.dtype)
+
+    @property
+    def rows_per_wave(self) -> int:
+        return self.tile.rows // self.waves
+
+    @property
+    def slot_bytes(self) -> int:
+        return self.tile.rows * self.tile.pitch * self.elem_bytes
+
+    def ops(
+        self,
+        b: Any,
+        rsrc: Any,
+        lds_base: Any,
+        wave: Any,
+        lane: Any,
+        key0: Any,
+        base: Any,
+        stride: Any,
+        soffset: Any,
+        slot_off: Any = None,
+    ) -> List[Callable[[], None]]:
+        """Thunks, one per row of this wave. Global element offset of row `r`, lane `l`:
+        `base + (key0 + r) * stride + l * width / elem_bytes`. `base`, `key0`: IR values. `stride`:
+        int, IR value, or a callable that emits it at each use. **slot_off** (an i64 IR value, byte
+        offset of a ring slot) is added to each row offset: `slot_off + row * pitch_bytes`.
+        """
+        from ..core.ir import I64
+
+        c = b.const_i32
+        eb = self.elem_bytes
+        pitch_bytes = self.tile.pitch * eb
+
+        def make(r: int):
+            def issue():
+                row = b.add(b.mul(wave, c(self.rows_per_wave)), c(r))
+                off = b.zext(b.mul(row, c(pitch_bytes)), I64)
+                if slot_off is not None:
+                    off = b.add(slot_off, off)
+                dst = b.smem_ptr_add(lds_base, off)
+                gkey = b.add(key0, row)
+                gcol = b.mul(lane, c(self.width // eb))
+                voff = b.add(b.add(base, b.mul(gkey, _value(b, stride))), gcol)
+                b.async_buffer_load_lds_addr(
+                    rsrc, dst, b.mul(voff, c(eb)), soffset, self.width // 4
+                )
+
+            return issue
+
+        return [make(r) for r in range(self.rows_per_wave)]
+
+    def emit(self, b: Any, *args: Any) -> None:
+        """Issue all rows of this wave now (`ops` arguments)."""
+        for op in self.ops(b, *args):
+            op()
+
+
+@dataclass(frozen=True)
+class RegTransposeTileCopy:
+    """Mover: a `[token, dim]` global tile into a `[dim, token]` `LdsTile`, through registers.
+
+    Each item is a 2 x 2 block of 16-bit elements: tokens `t0, t0 + 1`, dims `d0, d0 + 1`. A lane loads
+    the two token rows (`G2R(4)` each), swaps the halves with two `perm_b32` (selectors `0x01000504`
+    and `0x03020706`), and writes two dim rows (`ds_write_b32`). The items run over the CTA threads,
+    dim pair fastest, so neighbor lanes load neighbor dims (coalesced). The gfx942 attention V tile.
+
+    **tile** is the LDS tile `(dims, tokens)`; its `row_xor` swizzles the token column.
+    **threads** is the CTA size.
+    """
+
+    tile: LdsTile
+    threads: int
+    target: Any
+
+    SELECTORS = (0x01000504, 0x03020706)
+
+    def __post_init__(self) -> None:
+        from ..core.ir import type_bytes
+
+        if type_bytes(self.tile.desc.dtype) != 2:
+            raise ValueError("the perm_b32 2 x 2 transpose is for 16-bit elements")
+        G2R(4).supported(self.target).require()
+        if self.blocks % self.threads:
+            raise ValueError(
+                f"{self.blocks} 2 x 2 blocks are not a multiple of {self.threads} threads; a "
+                "last partial item would need a guard"
+            )
+
+    @property
+    def dim_pairs(self) -> int:
+        return self.tile.rows // 2
+
+    @property
+    def blocks(self) -> int:
+        return (self.tile.cols // 2) * self.dim_pairs
+
+    @property
+    def items(self) -> int:
+        return self.blocks // self.threads
+
+    def load(
+        self,
+        b: Any,
+        rsrc: Any,
+        tid: Any,
+        key0: Any,
+        base: Any,
+        stride: Any,
+        soffset: Any,
+    ) -> List[Tuple[Any, Any, Any, Any]]:
+        """Issue the loads. Returns per item `(d0, t0, x0, x1)`: `x0` and `x1` are the `i32` views
+        of tokens `t0` and `t0 + 1` at dims `d0, d0 + 1`. Global element offset of `(token, dim)`:
+        `base + (key0 + token) * stride + dim`."""
+        from ..core.ir import I32
+
+        c = b.const_i32
+        dtype = self.tile.desc.dtype
+        g2r = G2R(4)
+        out = []
+        for it in range(self.items):
+            blk = b.add(b.mul(c(it), c(self.threads)), tid)
+            tg = b.div(blk, c(self.dim_pairs))
+            dg = b.mod(blk, c(self.dim_pairs))
+            t0 = b.mul(tg, c(2))
+            d0 = b.mul(dg, c(2))
+            gk0 = b.add(key0, t0)
+            gk1 = b.add(gk0, c(1))
+            e0 = b.add(b.add(base, b.mul(gk0, _value(b, stride))), d0)
+            e1 = b.add(b.add(base, b.mul(gk1, _value(b, stride))), d0)
+            x0 = g2r.emit(b, rsrc, b.mul(e0, c(2)), soffset, dtype)
+            x1 = g2r.emit(b, rsrc, b.mul(e1, c(2)), soffset, dtype)
+            out.append((d0, t0, b.bitcast(x0, I32), b.bitcast(x1, I32)))
+        return out
+
+    def store(self, b: Any, buf: Any, payload: List[Tuple[Any, Any, Any, Any]]) -> None:
+        """Transpose and write the payload of `load` into slot 0 of `buf` (`lds_tile_buffer`)."""
+        from ..core.ir import VectorType
+
+        c = b.const_i32
+        vec = VectorType(self.tile.desc.dtype, 2)
+        lo, hi = self.SELECTORS
+        for d0, t0, x0, x1 in payload:
+            row_d0 = b.perm_b32(x0, x1, c(lo))
+            row_d1 = b.perm_b32(x0, x1, c(hi))
+            d1 = b.add(d0, c(1))
+            c0 = self.tile.column(b, d0, t0)
+            c1 = self.tile.column(b, d1, t0)
+            b.smem_store_vN(buf, [c(0), d0, c0], b.bitcast(row_d0, vec), 2)
+            b.smem_store_vN(buf, [c(0), d1, c1], b.bitcast(row_d1, vec), 2)
+
+
+__all__ += ["AsyncLdsRowCopy", "RegTransposeTileCopy"]

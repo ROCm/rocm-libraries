@@ -28,12 +28,44 @@ with `LdsTile` against the hand-written kernel.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 from .descriptors import TensorDesc, make_tensor_desc
 from .swizzle import CHUNK_BYTES, XorSwizzle
 
-__all__ = ["LdsTile", "make_lds_tile", "lds_buffer", "lds_addresses"]
+__all__ = [
+    "LdsTile",
+    "RowXor",
+    "make_lds_tile",
+    "lds_buffer",
+    "lds_addresses",
+    "lds_tile_buffer",
+]
+
+
+@dataclass(frozen=True)
+class RowXor:
+    """An element-level XOR swizzle: column `col ^ ((row & mask) << left)`.
+
+    The gfx942 attention V tile `[dim, token]` uses `mask = 15`, `left = 2`: 4-element units (8 bytes
+    of f16), smaller than the 16-byte chunks of `XorSwizzle`. The emitted form is `and`, `shl`, `xor`
+    (in this order, as the hand-written kernel).
+    """
+
+    mask: int
+    left: int
+
+    def __post_init__(self) -> None:
+        if self.mask < 0 or self.mask & (self.mask + 1):
+            raise ValueError(f"mask must be 2^n - 1, got {self.mask}")
+
+    def apply(self, row: int, col: int) -> int:
+        return col ^ ((row & self.mask) << self.left)
+
+    def emit(self, b: Any, row: Any, col: Any) -> Any:
+        m = b.land(row, b.const_i32(self.mask))
+        s = b.shl(m, b.const_i32(self.left))
+        return b.xor(col, s)
 
 
 def _log2(n: int) -> int:
@@ -47,13 +79,30 @@ class LdsTile:
     **desc** is the unswizzled layout: strides `(pitch, 1)`. `pitch` is `cols`, or `cols` plus a row
     pad (the attention K and V tiles). A padded tile takes the identity swizzle.
     **swizzle** is the `XorSwizzle`. Its `row_bytes` must equal the tile row size in bytes (without pad).
+    **row_xor** is an element-level swizzle (`RowXor`) instead of the chunk swizzle.
+
+    `load` and `store` access a buffer from `lds_tile_buffer` (`[slots, rows, pitch]`) at `(slot, row,
+    col)`; they apply `row_xor` to the column.
     """
 
     desc: TensorDesc
     swizzle: XorSwizzle
+    row_xor: Optional[RowXor] = None
 
     def __post_init__(self) -> None:
         from ..core.ir import type_bytes
+
+        if self.row_xor is not None:
+            if self.swizzle.span >> self.swizzle.left > 1:
+                raise ValueError(
+                    "row_xor replaces the chunk swizzle: take the identity swizzle"
+                )
+            pitch = self.desc.strides[0]
+            if pitch & (pitch - 1) or (self.row_xor.mask << self.row_xor.left) >= pitch:
+                raise ValueError(
+                    f"row_xor needs a power-of-two pitch that holds mask << left; got {pitch} "
+                    f"elements, {self.row_xor}"
+                )
 
         if self.desc.rank != 2 or self.desc.strides[1] != 1:
             raise ValueError(
@@ -111,10 +160,12 @@ class LdsTile:
 
     # -- host side --------------------------------------------------------------------------------
     def physical_chunk(self, row: int, chunk: int) -> int:
+        self._chunk_form()
         return self.swizzle.physical_chunk(row, chunk)
 
     def element(self, row: int, chunk: int) -> int:
         """Element index of the first element of `(row, chunk)`, as a Python int."""
+        self._chunk_form()
         return row * self.pitch + self.physical_chunk(row, chunk) * self.chunk_elems
 
     # -- IR side ----------------------------------------------------------------------------------
@@ -138,6 +189,7 @@ class LdsTile:
         `"chunk"` form costs 8 VALU per trip: the B ring base is not folded into the loop-invariant
         address. On the K64 kernel the `"element"` form changes the hot loop.
         """
+        self._chunk_form()
         if xor_on not in ("chunk", "element"):
             raise ValueError(f"xor_on must be 'chunk' or 'element', got {xor_on!r}")
         f = self.xor_value(b, row)
@@ -152,8 +204,36 @@ class LdsTile:
             elem = b.xor(elem, b.shl(f, b.const_i32(_log2(e))) if e > 1 else f)
         return b.add(b.mul(row, b.const_i32(self.pitch)), elem)
 
+    def _chunk_form(self) -> None:
+        if self.row_xor is not None:
+            raise ValueError(
+                "this tile has a row_xor swizzle: use column, load and store"
+            )
+
+    def column(self, b: Any, row: Any, col: Any) -> Any:
+        """The physical column of `(row, col)`: `col`, or the `row_xor` form."""
+        return col if self.row_xor is None else self.row_xor.emit(b, row, col)
+
+    def load(self, b: Any, buf: Any, slot: Any, row: Any, col: Any, n: int) -> Any:
+        """`n` elements from `(slot, row, col)` of `buf` (one `ds_read`). An int `slot` is emitted
+        after the column math."""
+        phys = self.column(b, row, col)
+        if isinstance(slot, int):
+            slot = b.const_i32(slot)
+        return b.smem_load_vN(buf, slot, row, phys, dtype=self.desc.dtype, n=n)
+
+    def store(
+        self, b: Any, buf: Any, slot: Any, row: Any, col: Any, value: Any, n: int
+    ) -> None:
+        """Store `value` (`n` elements) at `(slot, row, col)` of `buf` (one `ds_write`)."""
+        phys = self.column(b, row, col)
+        if isinstance(slot, int):
+            slot = b.const_i32(slot)
+        b.smem_store_vN(buf, [slot, row, phys], value, n)
+
     def row_offset(self, rows: int) -> int:
         """Constant element offset of `rows` more rows. Valid for every `row` of the tile."""
+        self._chunk_form()
         if rows % self.period_rows:
             raise ValueError(
                 f"a block of {rows} rows moves the swizzle {self.swizzle.formula()}: the period is "
@@ -163,16 +243,23 @@ class LdsTile:
 
 
 def make_lds_tile(
-    rows: int, cols: int, dtype: Any, swizzle: XorSwizzle | None = None, pad: int = 0
+    rows: int,
+    cols: int,
+    dtype: Any,
+    swizzle: XorSwizzle | None = None,
+    pad: int = 0,
+    row_xor: RowXor | None = None,
 ) -> LdsTile:
     """A `(rows, cols)` LDS tile with `pad` extra elements per row. Without `swizzle` it takes the
-    identity swizzle."""
+    identity swizzle. `row_xor` sets an element-level swizzle."""
     from ..core.ir import type_bytes
 
     row_bytes = cols * type_bytes(dtype)
     if swizzle is None:
         swizzle = XorSwizzle(row_bytes, 0, _log2(row_bytes // CHUNK_BYTES))
-    return LdsTile(make_tensor_desc((rows, cols), (cols + pad, 1), dtype), swizzle)
+    return LdsTile(
+        make_tensor_desc((rows, cols), (cols + pad, 1), dtype), swizzle, row_xor
+    )
 
 
 # -- LDS buffers ----------------------------------------------------------------------------------
@@ -203,3 +290,9 @@ def lds_addresses(b: Any, buf: Any, offsets: Any = (0,)) -> list:
         base if not off else b.smem_ptr_add(base, b.sext(b.const_i32(off), I64))
         for off in offsets
     ]
+
+
+def lds_tile_buffer(b: Any, tile: LdsTile, slots: int = 1, name: str = "lds") -> Any:
+    """Allocate `slots` copies of `tile` as one `[slots, rows, pitch]` LDS buffer (`LdsTile.load` and
+    `LdsTile.store` address it)."""
+    return b.smem_alloc(tile.desc.dtype, [slots, tile.rows, tile.pitch], name_hint=name)

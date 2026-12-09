@@ -56,3 +56,19 @@ class CausalMask:
             for r in range(len(regs)):
                 key = b.add(base, self.acc.coords(b, parts, r)[0])
                 regs[r] = b.select(b.cmp_le(key, query), regs[r], fill)
+
+    def last_tile(self, b: Any, block: Any, block_queries: int, tiles: Any) -> Any:
+        """The end of the causal KV loop of query block `block`: `min((block + 1) * block_queries /
+        block_keys, tiles)`. `tiles` is an int or an IR value (the KV tiles of the sequence).
+
+        Top-left causal only (`apply` with `offset=0`): with a bottom-right offset the block sees
+        more keys, and this end drops them."""
+        if block_queries % self.block_keys:
+            raise ValueError(
+                f"{block_queries} queries per block are not whole KV tiles of {self.block_keys}"
+            )
+        c = b.const_i32
+        n = c(tiles) if isinstance(tiles, int) else tiles
+        per = block_queries // self.block_keys
+        end = b.add(b.mul(block, c(per)), c(per))
+        return b.select(b.cmp_lt(end, n), end, n)

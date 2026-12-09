@@ -27,7 +27,7 @@ from typing import Any, Callable, Optional, Tuple
 
 from .device import DeviceProfile
 
-__all__ = ["BlockMap", "WaveGrid"]
+__all__ = ["BlockMap", "WaveGrid", "HeadTileMap"]
 
 
 @dataclass(frozen=True)
@@ -160,3 +160,71 @@ class WaveGrid:
         if waves == n:
             return None
         return lambda: b.cmp_lt(wave_u, b.const_i32(waves))
+
+
+@dataclass(frozen=True)
+class HeadTileMap:
+    """Attention grid: workgroup ids to `(query block, query head, batch)` (AICK-3607, F8).
+
+    | `order`          | Grid                  | Decode                                                   |
+    |------------------|-----------------------|----------------------------------------------------------|
+    | `"qb_minor"`     | `(blocks, Hq, B)`     | `(x, y, z)`                                              |
+    | `"bt_hkv_minor"` | `(B, Hq, blocks)`     | head `(y % Hkv) * gqa + y / Hkv`; block `z`; batch `x`   |
+
+    `bt_hkv_minor` puts batch and kv head in the fastest digits, so the XCD round-robin spreads the
+    K/V streams over the dies. **reverse** runs the query blocks longest-first: block
+    `blocks - 1 - z`. The attention kernels set it for causal masking without a sliding window (their
+    `balance` rule); the author passes it. The shape is compile-time.
+    """
+
+    order: str
+    blocks: int
+    heads_q: int
+    heads_kv: int
+    batch: int
+    reverse: bool = False
+
+    ORDERS = ("qb_minor", "bt_hkv_minor")
+
+    def __post_init__(self) -> None:
+        if self.order not in self.ORDERS:
+            raise ValueError(f"order must be one of {self.ORDERS}, got {self.order!r}")
+        if self.heads_kv <= 0 or self.heads_q % self.heads_kv:
+            raise ValueError(
+                f"{self.heads_q} query heads are not a multiple of {self.heads_kv}"
+            )
+        if self.reverse and self.order == "qb_minor":
+            raise ValueError("reverse is a bt_hkv_minor option")
+
+    @property
+    def gqa(self) -> int:
+        return self.heads_q // self.heads_kv
+
+    def grid(self) -> Tuple[int, int, int]:
+        if self.order == "qb_minor":
+            return (self.blocks, self.heads_q, self.batch)
+        return (self.batch, self.heads_q, self.blocks)
+
+    def item_of(self, x: int, y: int, z: int) -> Tuple[int, int, int]:
+        """Host form of `emit`."""
+        if self.order == "qb_minor":
+            return x, y, z
+        head = (y % self.heads_kv) * self.gqa + y // self.heads_kv
+        block = self.blocks - 1 - z if self.reverse else z
+        return block, head, x
+
+    def emit(self, b: Any) -> Tuple[Any, Any, Any]:
+        """`(block, head, batch)` as IR values from the block ids."""
+        x, y, z = b.block_id_x(), b.block_id_y(), b.block_id_z()
+        if self.order == "qb_minor":
+            return x, y, z
+        c = b.const_i32
+        head = b.add(
+            b.mul(b.mod(y, c(self.heads_kv)), c(self.gqa)), b.div(y, c(self.heads_kv))
+        )
+        block = b.sub(b.sub(c(self.blocks), c(1)), z) if self.reverse else z
+        return block, head, x
+
+    def kv_head(self, b: Any, head: Any) -> Any:
+        """The kv head of query head `head`: `head / gqa`."""
+        return b.div(head, b.const_i32(self.gqa))

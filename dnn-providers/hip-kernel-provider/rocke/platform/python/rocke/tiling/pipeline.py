@@ -143,6 +143,31 @@ class KLoop:
         """End the trip: the values the next trip receives (the accumulators first)."""
         self.b.scf_yield(*values)
 
+    @staticmethod
+    def tiles(
+        b: Any,
+        first: Any,
+        end: Any,
+        init: Sequence[Tuple[str, Any]],
+        iv_name: str = "kt",
+        keep_last_barrier: bool = True,
+    ):
+        """A loop over tile indices `first .. end` (step 1; ints or IR values, so runtime bounds
+        work). The attention KV loop. **keep_last_barrier** keeps a barrier at the end of the body:
+        it is the WAR guard of a single LDS buffer, not a rendezvous the lowering may remove.
+        """
+        c = b.const_i32
+        lo = c(first) if isinstance(first, int) else first
+        hi = c(end) if isinstance(end, int) else end
+        return b.scf_for_iter(
+            lo,
+            hi,
+            c(1),
+            list(init),
+            iv_name=iv_name,
+            elide_trailing_barrier=not keep_last_barrier,
+        )
+
 
 class SlabPipeline:
     """Place the groups of one trip of the single-buffered K-slab loop."""
