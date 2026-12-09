@@ -24,6 +24,7 @@ from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nb
 from kernels.common.conv_split_k import (
     ATOMIC_16BIT_MAX_SPLIT_K,
     MAX_WGRAD_WS_BYTES,
+    WGRAD_ATOMIC_16BIT_MAX_SPLIT_K,
     parse_split_k_override,
     resolve_conv_split_k,
     select_split_k_wgrad,
@@ -230,19 +231,22 @@ def test_resolution_ignores_the_environment(monkeypatch):
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_override_moves_a_16bit_atomic_past_its_limit_to_the_workspace(dtype):
-    over = 2 * ATOMIC_16BIT_MAX_SPLIT_K
+    # wgrad's own packed-atomic cap (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), not the
+    # shared ATOMIC_16BIT_MAX_SPLIT_K dgrad's CK-formula fallback holds to --
+    # see kernels.common.conv_split_k's module docstring.
+    over = 2 * WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
     assert wgrad_atomic_epilogue_available(DENSE, dtype, None)[0]
-    at_cap = _wgrad(DENSE, dtype=dtype, override=ATOMIC_16BIT_MAX_SPLIT_K)
-    assert (at_cap.split_k, at_cap.two_stage) == (ATOMIC_16BIT_MAX_SPLIT_K, False)
+    at_cap = _wgrad(DENSE, dtype=dtype, override=WGRAD_ATOMIC_16BIT_MAX_SPLIT_K)
+    assert (at_cap.split_k, at_cap.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
     r = _wgrad(DENSE, dtype=dtype, override=over)
     assert (r.split_k, r.two_stage, r.requested) == (over, True, over)
 
 
 def test_override_holds_a_fixed_16bit_atomic_to_its_limit():
-    over = 2 * ATOMIC_16BIT_MAX_SPLIT_K
+    over = 2 * WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
     r = _wgrad(DENSE, reduction="atomic", override=over)
     assert (r.split_k, r.two_stage, r.requested) == (
-        ATOMIC_16BIT_MAX_SPLIT_K,
+        WGRAD_ATOMIC_16BIT_MAX_SPLIT_K,
         False,
         over,
     )
@@ -513,8 +517,8 @@ def test_wgrad_fallback_moves_a_16bit_atomic_past_its_limit_to_the_workspace(
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_wgrad_fallback_holds_a_fixed_16bit_atomic_to_its_limit(arch, dtype):
     r = _wgrad(FALLBACK_WGRAD, arch, dtype, reduction="atomic")
-    assert r.requested > ATOMIC_16BIT_MAX_SPLIT_K
-    assert (r.split_k, r.two_stage) == (ATOMIC_16BIT_MAX_SPLIT_K, False)
+    assert r.requested > WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
+    assert (r.split_k, r.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
 
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
@@ -523,8 +527,8 @@ def test_wgrad_fallback_holds_the_atomic_when_the_workspace_does_not_fit(dtype):
     # kernarg, so auto has no workspace to move to and holds the atomic.
     assert wgrad_workspace_nbytes(FALLBACK_WGRAD, 1 << 20) > MAX_WGRAD_WS_BYTES
     r = _wgrad(FALLBACK_WGRAD, "gfx942", dtype, reduction="auto", ws_replicas=1 << 20)
-    assert r.requested > ATOMIC_16BIT_MAX_SPLIT_K
-    assert (r.split_k, r.two_stage) == (ATOMIC_16BIT_MAX_SPLIT_K, False)
+    assert r.requested > WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
+    assert (r.split_k, r.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
 
 
 def test_wgrad_fallback_does_not_clamp_fp32():
@@ -764,8 +768,11 @@ def test_wmma_fp16_atomic_degree_is_capped_for_accuracy():
     # gfx1250 fp16 dW, pointwise C=K=16 over a deep reduction (N*Ho*Wo =
     # 262144) on one tile: the fill and slice terms ask for far more than the
     # packed fp16 atomic's accuracy cap (97, see atomic_rounding_degree_cap),
-    # so the automatic atomic degree stops there. The f32 workspace reduction
-    # resolves as fp32 dW and keeps the general cap of 128.
+    # but wgrad's own, tighter WGRAD_ATOMIC_16BIT_MAX_SPLIT_K (64) binds first,
+    # so the automatic atomic degree stops there instead. The f32 workspace
+    # reduction resolves as fp32 dW and keeps the general cap of 128
+    # (ATOMIC_16BIT_MAX_SPLIT_K / WGRAD_ATOMIC_16BIT_MAX_SPLIT_K do not apply
+    # to fp32).
     p = ConvProblem(N=64, Hi=64, Wi=64, C=16, K=16, Y=1, X=1)
     kw = {
         "arch": "gfx1250",
@@ -776,7 +783,7 @@ def test_wmma_fp16_atomic_degree_is_capped_for_accuracy():
         "block_size": 256,
     }
     atomic = resolve_conv_split_k("wgrad", p, reduction="atomic", **kw)
-    assert (atomic.split_k, atomic.two_stage) == (97, False)
+    assert (atomic.split_k, atomic.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
     ws = resolve_conv_split_k("wgrad", p, reduction="workspace", **kw)
     assert (ws.split_k, ws.two_stage) == (128, True)
 

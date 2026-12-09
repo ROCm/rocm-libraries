@@ -55,17 +55,24 @@ def _listed_names(path: Path = _LIST) -> list[str]:
 @pytest.fixture(autouse=True)
 def _instance_flavor(request, monkeypatch):
     """Lower the flavor the test's arch's instances were named for (the
-    test's ``arch`` parameter, else :data:`_ARCH`).
+    test's ``arch``/``direction`` parameters, else :data:`_ARCH` and
+    ``("fwd", "dgrad")``).
 
     Dispatch does not need it (a request carries its flavor); the AOT cache
     and job builders the tests compare against check the process's own.
+    Scoped to the test's own ``direction`` when it parametrizes one: gfx950's
+    wgrad catalog is llvm24 while its fwd/dgrad catalogs are llvm22, so
+    scanning every direction for an arch (the old, direction-unaware default)
+    would find more than one flavor on gfx950 once wgrad is registered.
     """
     callspec = getattr(request.node, "callspec", None)
     arch = callspec.params.get("arch", _ARCH) if callspec else _ARCH
+    direction = callspec.params.get("direction") if callspec else None
+    directions = (direction,) if direction in gc._FAMILIES else ("fwd", "dgrad")
     flavors = {
         s.identity.llvm_flavor
-        for direction in ("fwd", "dgrad")
-        for s in gc.registered_conv_grouped_instances(arch, direction=direction)
+        for d in directions
+        for s in gc.registered_conv_grouped_instances(arch, direction=d)
     }
     assert len(flavors) <= 1
     monkeypatch.setenv("ROCKE_LLVM_FLAVOR", flavors.pop() if flavors else "llvm22")
@@ -160,16 +167,37 @@ _DGRAD_ARCHES = sorted(
     arch for arch, direction in gc._INSTANCE_LISTS if direction == "dgrad"
 )
 
+# wgrad reuses _DGRAD_SHAPES (test_the_shapes_reach_every_registered_family,
+# test_admission_matches_the_aot_run_path) plus this one family niche none of
+# those cover: direct_wgrad_dw_cols bakes channels == 3, a 3-channel
+# depthwise-stem layer no other registered wgrad family needs this exact
+# shape for either -- kept separate from _DGRAD_SHAPES so it is never used
+# for fwd/dgrad, where no registered family serves an 11x11 depthwise filter.
+_WGRAD_SHAPES = {
+    **_DGRAD_SHAPES,
+    # W*C (and the strip's Wo*C) must be a multiple of 8; C=3 forces W itself
+    # to a multiple of 8.
+    "depthwise_stem3": dict(C=3, K=3, G=3, Hi=32, Wi=32, Y=11, X=11, pad_h=5, pad_w=5),
+}
+
+
+def _shapes_for(direction: str) -> dict:
+    if direction == "fwd":
+        return _SHAPES
+    if direction == "wgrad":
+        return _WGRAD_SHAPES
+    return _DGRAD_SHAPES
+
+
 _CASES = [
     pytest.param(arch, direction, shape, id=f"{arch}-{direction}-{shape}")
     for arch, direction in sorted(gc._INSTANCE_LISTS)
-    for shape in sorted(_SHAPES if direction == "fwd" else _DGRAD_SHAPES)
+    for shape in sorted(_shapes_for(direction))
 ]
 
 
 def _case_req(arch: str, direction: str, shape: str) -> gc.ConvGroupedRequest:
-    shapes = _SHAPES if direction == "fwd" else _DGRAD_SHAPES
-    return _req(arch=arch, direction=direction, **shapes[shape])
+    return _req(arch=arch, direction=direction, **_shapes_for(direction)[shape])
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +331,7 @@ def test_an_instance_builds_only_for_its_own_arch():
         (dict(arch="gfx942"), "arch 'gfx942'"),
         (dict(arch="gfx1250"), "arch 'gfx1250'"),
         (dict(arch="gfx1250", llvm_flavor="llvm23"), "arch 'gfx1250'"),
-        (dict(direction="wgrad"), "no 'wgrad' instances"),
+        (dict(arch="gfx1250", direction="wgrad"), "arch 'gfx1250'"),
         (dict(dtype="fp32"), "fp16 or bf16 only"),
         (dict(C=63, G=2), "divisible by G"),
         (dict(Di=8, Z=3, stride_d=1, pad_d=1, dilation_d=1), "3-D capability"),
@@ -331,14 +359,14 @@ def test_nothing_outside_the_lists_dispatches(kw, match):
         assert not results
 
 
-def test_only_wgrad_has_no_candidates():
-    assert gc.conv_grouped_candidates("wgrad") == ()
-    assert gc.registered_conv_grouped_instances(direction="wgrad") == ()
+def test_wgrad_has_candidates():
+    assert gc.conv_grouped_candidates("wgrad")
+    assert gc.registered_conv_grouped_instances(direction="wgrad")
     assert gc.conv_grouped_candidates("dgrad")
 
 
 def test_dispatch_stays_in_the_requested_direction():
-    for direction in ("fwd", "dgrad"):
+    for direction in ("fwd", "dgrad", "wgrad"):
         results = gc.dispatch_conv_grouped_all(_req(direction=direction))
         assert results
         assert {r.spec.direction for r in results} == {direction}
@@ -558,7 +586,7 @@ def test_admission_matches_the_aot_run_path(arch, direction, shape):
 
 @pytest.mark.parametrize("arch, direction", sorted(gc._INSTANCE_LISTS))
 def test_the_shapes_reach_every_registered_family(arch, direction):
-    shapes = _SHAPES if direction == "fwd" else _DGRAD_SHAPES
+    shapes = _shapes_for(direction)
     families = {
         s.algorithm
         for s in gc.registered_conv_grouped_instances(arch, direction=direction)
@@ -575,12 +603,13 @@ def test_the_shapes_reach_every_registered_family(arch, direction):
 
 class _UploadRecorder:
     """Stands in for the HIP runtime: records the one table a dgrad run
-    uploads."""
+    uploads, and the one scratch a two-stage wgrad run zeroes."""
 
     PTR = 0x9000
 
     def __init__(self):
         self.table: tuple[int, ...] = ()
+        self.zeroed: tuple[int, int] | None = None
 
     def alloc(self, nbytes):
         return self.PTR
@@ -590,6 +619,9 @@ class _UploadRecorder:
 
         raw = ctypes.string_at(src, nbytes)
         self.table = tuple(int(v) for v in np.frombuffer(raw, dtype=np.int32))
+
+    def memset(self, ptr, value, nbytes):
+        self.zeroed = (ptr, nbytes)
 
 
 def _cache_side_plan(spec, req, ptrs, sizes):
@@ -608,6 +640,16 @@ def _cache_side_plan(spec, req, ptrs, sizes):
         rt = _UploadRecorder()
         extras, grid = _extras_and_grid(direction, problem, ident, rt, ident.dtype_a)
         buffers = gc._OPERANDS[direction]
+        workspaces = {}
+        if ident.two_stage:
+            # _extras_and_grid allocates and zeroes the real workspace through
+            # ``rt`` (its own byte count, matching what the dispatcher's
+            # wgrad_workspace_nbytes computes); the kernarg values compared
+            # here instead use the fixture's ptrs/sizes, like every other
+            # buffer in this test, so ws_ptr/ws_bytes are not tied to rt's
+            # internal allocator.
+            workspaces["ws"] = extras["ws_bytes"]
+            extras = dict(extras, ws_ptr=ptrs["ws"], ws_bytes=sizes["ws"])
         values = ks._launch_values_for(
             direction,
             problem,
@@ -629,7 +671,55 @@ def _cache_side_plan(spec, req, ptrs, sizes):
             buffers,
             values,
         )
-        return [step], {}, rt.table
+        if not ident.two_stage:
+            return [step], {}, rt.table
+        # Stage 2: the reduce helper, built exactly as
+        # benchmark_implicit_gemm_conv._stage2_reduce/_stage2_launch build it
+        # for a real two-stage run, but without compiling it -- the plan
+        # comparison only needs its spec/grid/signature/values.
+        from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+        from kernels.common.conv_wgrad_workspace_reduce import (
+            WgradReduceSpec,
+            wgrad_reduce_grid,
+            wgrad_reduce_signature,
+        )
+        from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
+
+        ws_replicas = ident.ws_replicas or _DEFAULT_WS_REPLICAS
+        s2_spec = WgradReduceSpec(
+            problem=problem,
+            dtype_d=ident.dtype_d,
+            groups=problem.groups,
+            ws_replicas=ws_replicas,
+        )
+        s2_values = {
+            "ws_ptr": ptrs["ws"],
+            "dw_ptr": ptrs["dw"],
+            "wg_M": s2_spec.wg_M,
+            "wg_N": s2_spec.wg_N,
+            "ws_bytes": sizes["ws"],
+            "dw_bytes": sizes["dw"],
+            "groups": s2_spec.groups,
+        }
+        reduce_id = dataclasses.replace(
+            wgrad_reduce_identity(
+                ident.arch,
+                ident.wave_size,
+                ws_replicas,
+                ident.dtype_d,
+                dtype_d=ident.dtype_d,
+            ),
+            llvm_flavor=ident.llvm_flavor,
+        )
+        s2_step = (
+            reduce_id,
+            tuple(wgrad_reduce_grid(s2_spec)),
+            (s2_spec.block_size, 1, 1),
+            [a["name"] for a in wgrad_reduce_signature(s2_spec)],
+            ("ws", None, "dw"),
+            s2_values,
+        )
+        return [step, s2_step], workspaces, rt.table
     plan, why, helpers = _direct_plan(spec, req)
     assert plan is not None, why
     steps = [
@@ -641,10 +731,15 @@ def _cache_side_plan(spec, req, ptrs, sizes):
             step.buffers,
             dks.launch_values(step, ptrs, sizes),
         )
-        # The split-C reduction runs after the conv pass; every other helper
-        # (the MFMA dgrad weight transforms) before it.
+        # The split-C reduction and a folded wgrad's fold both run after the
+        # conv pass; every other helper (the MFMA dgrad weight transforms)
+        # before it.
         for identity, step in zip(
-            (ident, *helpers) if gc._split_c(ident) > 1 else (*helpers, ident),
+            (
+                (ident, *helpers)
+                if gc._split_c(ident) > 1 or ident.algorithm in gc.DIRECT_WGRAD_FOLDED
+                else (*helpers, ident)
+            ),
             plan.steps,
             strict=True,
         )
@@ -654,7 +749,9 @@ def _cache_side_plan(spec, req, ptrs, sizes):
 
 _PTRS = {
     name: 0x1000 * (i + 1)
-    for i, name in enumerate(("x", "w", "y", "dy", "dx", "ws_t", "ws_coa", "ws_split"))
+    for i, name in enumerate(
+        ("x", "w", "y", "dy", "dx", "dw", "dw16", "ws", "ws_t", "ws_coa", "ws_split")
+    )
 }
 _PTRS["sub_gemms"] = _UploadRecorder.PTR
 _SIZES = {name: 100 + i for i, name in enumerate(_PTRS)}
@@ -683,8 +780,15 @@ def test_launch_plan_matches_the_aot_run_path(arch, direction, shape):
         assert dict(plan.workspaces) == workspaces, name
         assert plan.sub_gemm_table == table, name
         # The dispatch result describes the instance's own kernel: the last
-        # step, but for a split-C instance, whose reduction runs after it.
-        own = plan.steps[0 if gc._split_c(result.spec.identity) > 1 else -1]
+        # step, but for a split-C instance, a two-stage wgrad instance, or a
+        # folded wgrad direct instance, whose reduction/fold runs after it
+        # (first step is the instance's own kernel).
+        own_first = (
+            gc._split_c(result.spec.identity) > 1
+            or result.spec.identity.two_stage
+            or result.spec.identity.algorithm in gc.DIRECT_WGRAD_FOLDED
+        )
+        own = plan.steps[0 if own_first else -1]
         assert own.identity == result.spec.identity, name
         assert (result.grid, result.block) == (own.grid, own.block), name
         assert result.signature == own.signature, name

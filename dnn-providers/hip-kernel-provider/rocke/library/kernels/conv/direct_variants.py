@@ -50,6 +50,7 @@ __all__ = [
     "DIRECT_FWD_TAP1D_MFMA",
     "DIRECT_FWD_ROWSTREAM_MFMA",
     "DIRECT_WGRAD_REDUCE",
+    "DIRECT_WGRAD_TILED",
     "DIRECT_WGRAD_TWO_STAGE",
     "PER_AXIS_PAD_VARIANTS",
     "direct_dgrad_kernarg_direction",
@@ -180,15 +181,25 @@ DIRECT_FWD_ROWSTREAM_MFMA = "direct_fwd_rowstream_mfma"
 # Stride-1 depthwise dgrad through the output-stationary forward kernel with
 # the filter rotated by 180 degrees (DirectDepthwiseTiledSpec(dgrad=True)).
 DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
-# The variants that offset columns by a column padding of their own
-# (problem.PAD_W != problem.PAD) and the only ones with a non-square filter:
-# the rotated-filter depthwise dgrad and the direct (1 x R, rectangular,
-# poly_view) and small-K WMMA forwards. Every other variant takes one padding
-# for both axes. The cache selection (direct_spec_for_problem) and the AOT
-# identity lookup (direct_aot_jobs.direct_job_for_identity) both read it.
+# The gfx950 tiled direct wgrad kernel (conv_direct_wgrad_tiled.py); see
+# PER_AXIS_PAD_VARIANTS for what membership in that tuple does to its two
+# consumers.
+DIRECT_WGRAD_TILED = "direct_wgrad_tiled"
+# The variants whose problem may carry a column padding independent of the
+# row one (problem.PAD_W != problem.PAD): the rotated-filter depthwise dgrad,
+# the tiled direct wgrad, the flex-MFMA forward and its WIP strided-dgrad
+# pass, the rows-in-registers forward, the 1-D tap-reuse forward, and the
+# small-K/dense WMMA forwards. Every other variant takes one padding for both
+# axes. Two consumers read this list and relax their one-padding assumption
+# only for its members: the cache selection (direct_spec_for_problem, below)
+# refuses a mismatched pad_w for everything else, and the AOT identity lookup
+# (direct_aot_jobs.direct_job_for_identity) only accepts a non-square filter
+# or an independent pad_w for a row here -- so a new entry's identity and
+# caps plumbing must carry pad_w end to end, including its C++ port, or a
+# packaged instance silently answers the wrong column padding.
 PER_AXIS_PAD_VARIANTS = (
     DIRECT_DEPTHWISE_TILED_DGRAD,
-    "direct_wgrad_tiled",
+    DIRECT_WGRAD_TILED,
     DIRECT_FWD_FLEX_MFMA,
     DIRECT_DGRAD_FLEX_MFMA,
     DIRECT_FWD_RR_MFMA,
@@ -480,7 +491,7 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
             runtime_channels=True,
             **knobs,
         )
-    if variant == "direct_wgrad_tiled":
+    if variant == DIRECT_WGRAD_TILED:
         from kernels.common.conv_direct_wgrad_tiled import DirectWgradTiledSpec
 
         return DirectWgradTiledSpec(
@@ -573,7 +584,9 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
             problem=problem, name="rocke_direct_dw_wgrad", **knobs
         )
     if variant == DIRECT_WGRAD_REDUCE:
-        return direct_wgrad_reduce_spec("direct_wgrad", problem, knobs["ws_replicas"])
+        return direct_wgrad_reduce_spec(
+            "direct_wgrad", problem, knobs["ws_replicas"], knobs.get("dtype_d", "fp32")
+        )
     if variant == DIRECT_DGRAD_TRANSPOSE:
         return dc.DirectTransposeWeightsDgradSpec(problem=problem)
     if variant == DIRECT_DGRAD_REORGANIZE:
@@ -776,12 +789,20 @@ def direct_wgrad_reduce_dims(variant: str, problem) -> tuple[int, int, int]:
     return problem.kpg, problem.KH * problem.KW * problem.cpg, problem.groups
 
 
-def direct_wgrad_reduce_spec(variant: str, problem, ws_replicas: int):
+def direct_wgrad_reduce_spec(
+    variant: str, problem, ws_replicas: int, dtype_d: str = "fp32"
+):
     """The Stage 2 spec folding ``variant``'s scratch for ``problem`` into dW.
 
     The fold reads its extents from the kernargs, so its code depends on the
-    replica count alone; the problem sets the launch grid (and the name of a
-    fresh build). dW stays fp32, the direct wgrad's output.
+    replica count and ``dtype_d`` alone; the problem sets the launch grid (and
+    the name of a fresh build). ``dtype_d`` defaults to fp32, every direct
+    wgrad family's own two-stage output; an implicit-GEMM two-stage instance
+    instead folds into its native fp16/bf16 dtype and passes it explicitly
+    (also stated on the identity's ``dtype_d`` knob -- see
+    :func:`kernels.conv.direct_aot_jobs.wgrad_reduce_identity` -- so two
+    reduce binaries that read/write different dW widths never share a cache
+    entry).
     """
     from kernels.common._conv_implicit_gemm_common import ConvProblem
     from kernels.common.conv_wgrad_workspace_reduce import WgradReduceSpec
@@ -792,7 +813,7 @@ def direct_wgrad_reduce_spec(variant: str, problem, ws_replicas: int):
     )
     return WgradReduceSpec(
         problem=view,
-        dtype_d="fp32",
+        dtype_d=dtype_d,
         name="rocke_direct_wgrad_reduce",
         groups=groups,
         ws_replicas=ws_replicas,
@@ -909,7 +930,7 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
         if variant in ("direct_wgrad", "direct_wgrad_small_c"):
             spec.validate()
             return dc.is_valid_wgrad_spec(spec, arch=arch)
-        if variant == "direct_wgrad_tiled":
+        if variant == DIRECT_WGRAD_TILED:
             from kernels.common.conv_direct_wgrad_tiled import is_valid_wgrad_tiled_spec
 
             return is_valid_wgrad_tiled_spec(spec, arch=arch)
@@ -1025,7 +1046,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_DW_FWD_WMMA: dfw.build_dw_fwd_wmma,
         DIRECT_FWD_GSTREAM_WMMA: fgs.build_fwd_gstream_wmma,
         DIRECT_FWD_TAPOUTER_WMMA: ft.build_direct_fwd_tapouter_wmma,
-        "direct_wgrad_tiled": wt.build_direct_wgrad_tiled,
+        DIRECT_WGRAD_TILED: wt.build_direct_wgrad_tiled,
         "direct_wgrad_dw": dw.build_dw_wgrad_lds,
         "direct_wgrad_dw_cols": dw.build_dw_wgrad_cols,
         "direct_wgrad_gather": wg.build_wgrad_gather,

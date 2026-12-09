@@ -74,6 +74,7 @@ default, is a larger follow-up than this documentation pass).
 | `ROCKE_KERNEL_LIB_PATH` | path (unset) | Directory of the prebuilt HSACO kernel bundle the provider loads (Fast mode); leave empty to force C-JIT. |
 | `ROCKE_ML_MODEL_DIR` | path (unset) | Directory of the ML heuristic models used for kernel selection. |
 | `HIPDNN_PLUGIN_PATH` | path (unset) | Where hipDNN locates the rocke-provider plugin. |
+| `ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K` | `1` (unset) | `hipkernel:Gfx950ConvWgradAot` refuses its single-stage split-K instances (packed 16-bit atomic into dW); the two-stage ones (f32 workspace) still split. The instances are refused, not held to one split, so a ranker trained with them orders the rest. Python mirror: `gfx950_conv_wgrad_aot_plan(..., allow_16bit_atomic_split_k=False)`. |
 
 ## Tooling, CI & remote
 

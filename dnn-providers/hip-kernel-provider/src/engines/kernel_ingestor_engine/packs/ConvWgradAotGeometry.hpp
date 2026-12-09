@@ -1,0 +1,2163 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numeric>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+
+#include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
+
+/// @file ConvWgradAotGeometry.hpp
+/// The launch contract of the shape-generic backward-weight (wgrad) AOT-instance engine,
+/// hipkernel:Gfx950ConvWgradAot: the instances a catalog describes, the problem the engine
+/// matches, and the launch plan of one instance on one problem. Ports
+/// gfx950_conv_wgrad_aot_plan of the rocKE adapter
+/// rocke/library/builders/common/convolution_backward_filter.py, which is rocKE's own offer
+/// (identity_supports_problem, direct_spec_for_problem) plus the launch bounds; a golden-
+/// vector oracle compares the two plan for plan by digest (serializePlan / planDigest) over
+/// the shipped catalog.
+///
+/// PORTING STATUS (read before trusting this file for golden-vector comparison):
+/// the implicit-GEMM path (single-stage and two-stage) is a complete, faithful port of the
+/// adapter's math, cross-checked against a live interactive run of the Python adapter. All
+/// seven direct families' grid/block geometry (DirectWgradTiledSpec, WgradGatherSpec,
+/// DwWgradMfmaSpec, GroupedWgradMfmaSpec, DwWgradLdsSpec, DwWgradColsSpec, DwWgradFoldSpec)
+/// are ported from their own rocke/library/kernels/common/conv_direct_*.py modules, including
+/// the five folded families' fold-helper wiring (taps/channels/workspace sizing), and every
+/// direct step's kernarg VALUES are filled in (directWgradKernargs, ported from
+/// conv_abi.conv_direct_args_signature(direction="wgrad") read fresh from source: p_N, p_Hi,
+/// p_Wi, p_Ho, p_Wo, p_groups, p_total_c, p_total_k, dY's NHWK strides, X's NHWC strides --
+/// filter/stride/pad/cpg/kpg are baked capabilities, not kernargs, so they are absent here).
+/// direct_wgrad (plain, non-tiled) has zero instances in the shipped catalog and is an
+/// explicit, named refusal rather than a guessed port. The implicit-GEMM kernarg block
+/// (implicitGemmKernargs, including its magic-division field grouping) is checked on a
+/// gfx950 device by IntegrationGpuGfx950ConvWgrad's dense, grouped, two-stage and
+/// atomic-epilogue cases against the CPU reference.
+namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_aot
+{
+
+using conv_aot::bufferRangesDoNotOverlap;
+using conv_aot::ceilDiv;
+using conv_aot::LaunchGeometry;
+using conv_aot::MagicDivision;
+using conv_aot::magicDivision;
+using conv_aot::wideProduct;
+
+constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
+constexpr int64_t I32_MIN = std::numeric_limits<int32_t>::min();
+constexpr int64_t MAX_GRID_DIM = 65535;
+constexpr int64_t MAX_BLOCK_THREADS = 1024;
+constexpr int64_t WAVE_SIZE = 64;
+/// kernels.common.conv_implicit_gemm_wgrad._DEFAULT_WS_REPLICAS.
+constexpr int64_t DEFAULT_WS_REPLICAS = 8;
+
+inline bool fitsI32(int64_t value)
+{
+    return value >= I32_MIN && value <= I32_MAX;
+}
+
+/// ceil(a / b) for any a and b > 0, as Python's -(-a // b).
+inline int64_t ceilDivSigned(int64_t a, int64_t b)
+{
+    return a >= 0 ? ceilDiv(a, b) : -((-a) / b);
+}
+
+/// The product of @p factors when it is in [0, I32_MAX], else std::nullopt; every factor
+/// must be nonnegative.
+inline std::optional<int64_t> boundedProduct(std::initializer_list<int64_t> factors)
+{
+    int64_t product = 1;
+    for(const auto factor : factors)
+    {
+        if(factor < 0 || (factor != 0 && product > I32_MAX / factor))
+        {
+            return std::nullopt;
+        }
+        product *= factor;
+    }
+    return product;
+}
+
+// ---------------------------------------------------------------------------------------
+// The problem (Gfx950ConvWgradProblem)
+// ---------------------------------------------------------------------------------------
+
+/// One backward-weight problem as the engine matches it. dY is [N, Ho, Wo, K] NHWK, X is
+/// [N, Hi, Wi, C] NHWC and dW is [K, Y, X, C / groups] KYXC (A = dY, B = X, D = dW). Unlike
+/// dgrad/fwd, wgrad runs the problem exactly as the graph states it -- no width-folding
+/// patch embedding -- so there is no separate "launched" view.
+struct Problem
+{
+    int64_t n;
+    int64_t hi;
+    int64_t wi;
+    int64_t c;
+    int64_t k;
+    int64_t y;
+    int64_t x;
+    int64_t strideH = 1;
+    int64_t strideW = 1;
+    int64_t padH = 0;
+    int64_t padW = 0;
+    int64_t dilationH = 1;
+    int64_t dilationW = 1;
+    int64_t groups = 1;
+};
+
+/// What the problem implies: the dY extents and the per-group channel counts.
+struct Geometry
+{
+    int64_t ho;
+    int64_t wo;
+    int64_t cpg;
+    int64_t kpg;
+};
+
+/// The forward output extent of one spatial axis: (in + 2 pad - dil (filter - 1) - 1) /
+/// stride + 1, std::nullopt for any operand outside signed 32-bit descriptor arithmetic or
+/// a nonpositive output (mirrors _problem_error exactly, including the floor-division-vs-
+/// truncation care ConvDgradAotGeometry.hpp's dgradOutputExtent documents).
+inline std::optional<int64_t>
+    wgradOutputExtent(int64_t input, int64_t filter, int64_t stride, int64_t pad, int64_t dilation)
+{
+    if(input <= 0 || input > I32_MAX || filter <= 0 || filter > I32_MAX || stride <= 0
+       || stride > I32_MAX || pad < 0 || pad > I32_MAX || dilation <= 0 || dilation > I32_MAX)
+    {
+        return std::nullopt;
+    }
+    const auto padded = input + 2 * pad;
+    const auto effectiveFilter = dilation * (filter - 1) + 1;
+    if(padded > I32_MAX || effectiveFilter > I32_MAX)
+    {
+        return std::nullopt;
+    }
+    const auto numerator = padded - effectiveFilter;
+    if(numerator < 0)
+    {
+        return std::nullopt;
+    }
+    return numerator / stride + 1;
+}
+
+/// _problem_error: every extent/stride/dilation positive and in i32, padding nonnegative
+/// and in i32, groups in [1, 65535] dividing C and K, NHWC layout, fp16/bf16 dtype, padded
+/// extents and effective filters within i32, a positive dY, and -- unlike dgrad, whose
+/// batch-slice escape valve shrinks what must fit -- dY/X/dW each within the i32 kernel ABI
+/// as a WHOLE tensor (wgrad's reduction spans the entire batch N, so there is no per-image
+/// slice).
+inline std::optional<Geometry> deriveGeometry(const Problem& p)
+{
+    if(p.n <= 0 || p.n > I32_MAX || p.hi <= 0 || p.hi > I32_MAX || p.wi <= 0 || p.wi > I32_MAX
+       || p.c <= 0 || p.c > I32_MAX || p.k <= 0 || p.k > I32_MAX || p.strideH <= 0
+       || p.strideH > I32_MAX || p.strideW <= 0 || p.strideW > I32_MAX || p.dilationH <= 0
+       || p.dilationH > I32_MAX || p.dilationW <= 0 || p.dilationW > I32_MAX || p.padH < 0
+       || p.padH > I32_MAX || p.padW < 0 || p.padW > I32_MAX || p.groups < 1
+       || p.groups > MAX_GRID_DIM || p.c % p.groups != 0 || p.k % p.groups != 0)
+    {
+        return std::nullopt;
+    }
+    const auto ho = wgradOutputExtent(p.hi, p.y, p.strideH, p.padH, p.dilationH);
+    const auto wo = wgradOutputExtent(p.wi, p.x, p.strideW, p.padW, p.dilationW);
+    if(!ho || !wo || *ho <= 0 || *wo <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto cpg = p.c / p.groups;
+    const auto kpg = p.k / p.groups;
+    // dY, X and dW must each fit the i32 ABI as a whole (conservatively at fp32 dW width,
+    // the widest a packaged family can bake): _problem_error's tensor_bytes(dw_bytes=4).
+    const auto dyBytes = wideProduct({p.n, *ho, *wo, p.k, 2});
+    const auto xBytes = wideProduct({p.n, p.hi, p.wi, p.c, 2});
+    const auto dwBytes = wideProduct({p.k, p.y, p.x, cpg, 4});
+    if(!dyBytes || !xBytes || !dwBytes || *dyBytes > I32_MAX || *xBytes > I32_MAX
+       || *dwBytes > I32_MAX)
+    {
+        return std::nullopt;
+    }
+    return Geometry{*ho, *wo, cpg, kpg};
+}
+
+/// Gfx950ConvWgradProblem.tensor_bytes: (dY, X, dW) sizes, dW in dwBytes-byte elements (2
+/// for an implicit-GEMM instance's native dtype, 4 for a direct instance's fp32
+/// accumulator). std::nullopt only if deriveGeometry already refused -- callers derive
+/// geometry first.
+inline std::array<int64_t, 3> tensorBytes(const Problem& p, const Geometry& g, int64_t dwBytes = 2)
+{
+    return {p.n * g.ho * g.wo * p.k * 2,
+            p.n * p.hi * p.wi * p.c * 2,
+            p.k * p.y * p.x * g.cpg * dwBytes};
+}
+
+// ---------------------------------------------------------------------------------------
+// The instance (Gfx950ConvWgradAotSpec)
+// ---------------------------------------------------------------------------------------
+
+/// kernel_family values.
+enum class KernelFamily : int64_t
+{
+    IMPLICIT_GEMM = 0,
+    DIRECT = 1,
+    WGRAD_HELPER = 2,
+};
+
+/// direct_variant values (AOT_WGRAD_DIRECT_ALGORITHMS); an implicit-GEMM instance carries
+/// NONE.
+enum class DirectVariant : int64_t
+{
+    NONE,
+    DIRECT_WGRAD,
+    DIRECT_WGRAD_TILED,
+    DIRECT_WGRAD_DW,
+    DIRECT_WGRAD_DW_COLS,
+    DIRECT_WGRAD_DW_MFMA,
+    DIRECT_WGRAD_GATHER,
+    DIRECT_WGRAD_GROUPED_MFMA,
+    HELPER_FOLD, ///< direct_wgrad_fold
+    HELPER_REDUCE, ///< direct_wgrad_reduce (kernels.conv.direct_variants.DIRECT_WGRAD_REDUCE)
+};
+
+/// Whether @p variant stores one partial slot per partition into a scratch instead of
+/// atomic-adding into dW directly (DIRECT_WGRAD_FOLDED), and needs HELPER_FOLD after it.
+inline bool isFoldedVariant(DirectVariant variant)
+{
+    switch(variant)
+    {
+    case DirectVariant::DIRECT_WGRAD_DW:
+    case DirectVariant::DIRECT_WGRAD_DW_COLS:
+    case DirectVariant::DIRECT_WGRAD_DW_MFMA:
+    case DirectVariant::DIRECT_WGRAD_GATHER:
+    case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Whether the fold of @p variant is per output channel (KH*KW*cpg taps) rather than per
+/// depthwise group (KH*KW) -- _PER_CHANNEL_FOLD_VARIANTS.
+inline bool isPerChannelFold(DirectVariant variant)
+{
+    return variant == DirectVariant::DIRECT_WGRAD_GATHER
+           || variant == DirectVariant::DIRECT_WGRAD_GROUPED_MFMA;
+}
+
+/// The implicit-GEMM tuning an instance of WgradConvSpec bakes (Gfx950ConvWgradAotSpec's
+/// leading fields). A direct/helper instance holds every one of these at its placeholder
+/// (ImplicitInstance{} default-constructed), since a wgrad implicit-GEMM binary bakes no
+/// capability axis at all -- unlike dgrad, there is no filter/stride/dilation/vector-width
+/// capability to gate admission on here; identity_supports_problem for wgrad implicit GEMM
+/// is a pure shape/dtype/flavor check.
+struct ImplicitInstance
+{
+    int64_t tileM = 0;
+    int64_t tileN = 0;
+    int64_t tileK = 0;
+    int64_t warpM = 0;
+    int64_t warpN = 0;
+    int64_t waveSize = WAVE_SIZE;
+    int64_t groupMerge = 1;
+    int64_t wsReplicas = 0;
+    /// split_k == 1: no atomic epilogue compiled in at all, the degree is held to 1
+    /// regardless of problem shape (WgradConvSpec._needs_atomic / aot_jobs.py's "split_k=1
+    /// is a structurally different kernel"). split_k > 1 (recorded canonically as 2 in the
+    /// catalog, never the real swept degree -- the catalog's source sweep's ``@split_k=N``
+    /// launch annotation is stripped before the identity is built): the binary carries a
+    /// split-capable epilogue (atomic, or if twoStage, workspace), and the real launch degree
+    /// is resolved per request from the problem's shape through the cost model
+    /// (resolveWgradSplitK, below) -- the exact one
+    /// kernels.common.conv_split_k.resolve_wgrad_identity_split_k calls on the Python side, so
+    /// this engine and the dispatcher never disagree on the degree a cached instance launches
+    /// at. (An earlier pass of this file took this field literally with no re-resolution;
+    /// that was a bug, not a settled design -- see resolveWgradSplitK's docstring.)
+    int64_t splitK = -1;
+    bool twoStage = false;
+    /// identity_supports_problem's vector-alignment gate: dY/X/dW's contiguous per-group
+    /// extent (kpg/cpg/cpg for wgrad) must stay divisible by these. 0 means unconstrained.
+    int64_t vectorSizeA = 0;
+    int64_t vectorSizeB = 0;
+    int64_t vectorSizeC = 0;
+    /// Whether the binary takes groups at run time; an ungrouped binary refuses a grouped
+    /// problem (identity_supports_problem's "kernel is ungrouped, problem is grouped").
+    bool grouped = false;
+};
+
+/// A direct or helper instance's capability + knobs (Gfx950ConvWgradAotSpec's trailing
+/// fields, AOT_WGRAD_DIRECT_KNOBS). Every wgrad direct knob is a plain non-negative integer
+/// (booleans included, as 0/1). Only one family's knobs are ever populated on a given
+/// instance; the rest sit at their catalog default (mirrors the Python spec's flat field
+/// layout -- one dataclass shared by every variant -- rather than a per-variant struct).
+struct DirectInstance
+{
+    DirectVariant variant = DirectVariant::NONE;
+    int64_t filterH = 0;
+    int64_t filterW = 0;
+    int64_t strideH = 0;
+    int64_t strideW = 0;
+    int64_t padH = 0;
+    int64_t padW = 0;
+    int64_t dilationH = 1;
+    int64_t dilationW = 1;
+    int64_t cpg = 0; ///< 0: runtime (DirectCaps' "takes it as a kernarg").
+    int64_t kpg = 0;
+
+    // direct_wgrad_tiled (DirectWgradTiledSpec)
+    int64_t prefetch = 2;
+    int64_t rowUnroll = 0;
+    int64_t rowsPerSeg = 30; // 0: whole strip, one round (rows_per_seg omitted)
+    int64_t targetBlocks = 256;
+    int64_t unfoldN = 1;
+    int64_t waveC16 = 2;
+    int64_t waveK16 = 2;
+    int64_t wavesC = 2;
+    int64_t wavesK = 4;
+    bool pingpong = false;
+    bool ppTight = false;
+    int64_t qGroups = 1;
+    bool rowTail = false;
+    bool gpack = false;
+    bool oneSplit = false;
+    /// Whole-store native-dtype dW (DirectWgradTiledSpec.dw16), always paired with
+    /// oneSplit (is_valid_wgrad_tiled_spec). false (the only other legal value in this
+    /// catalog -- see the fix that added this field): the binary atomically adds a
+    /// SCALAR FP32 into dW, so it must never run against this engine's real (native,
+    /// 2-byte) dW allocation -- directPlan's zeroDw is the only behavioral difference
+    /// read here; the byte count tensorBytes() reports was already always the native
+    /// 2-byte width (dW has no other allocation to be), so a dw16=false instance was
+    /// never made safe by any byte-count fix -- it is only safe to launch if dw16=true.
+    bool dw16 = false;
+
+    // direct_wgrad_dw (DwWgradLdsSpec)
+    int64_t lanesC = 8;
+    int64_t lanesW = 32;
+    int64_t laneCh = 8;
+    bool xcdPair = false;
+
+    // direct_wgrad_dw_cols (DwWgradColsSpec)
+    int64_t colsChannels = 0; ///< the "channels" knob (== groups, baked); 0: unset.
+    int64_t strip = 8;
+    int64_t threadsKnob = 64;
+
+    // direct_wgrad_dw_mfma (DwWgradMfmaSpec): prefetch, targetBlocks, unfoldN, xcdPair above.
+    int64_t qTiles = 8;
+    int64_t rowsPerChunk = 16;
+    bool swz = false;
+
+    // direct_wgrad_gather (WgradGatherSpec): prefetch, rowsPerSeg, targetBlocks above.
+    bool gatherGrouped = false;
+
+    // direct_wgrad_grouped_mfma (GroupedWgradMfmaSpec): prefetch, targetBlocks above
+    // (rowsPerChunk shared with dw_mfma).
+    int64_t waveQ4 = 1;
+    int64_t wavesQ = 4;
+
+    // direct_wgrad (DirectConvWgradSpec) -- zero instances in the catalog; not ported.
+    int64_t hoPerBlock = 0;
+    int64_t mfmaK = 0;
+
+    /// HELPER_FOLD's only knob: KH*KW (depthwise) or KH*KW*cpg (per-channel) taps.
+    int64_t taps = 0;
+    /// HELPER_REDUCE's only knob: the Stage 1 binary's replica count.
+    int64_t reduceWsReplicas = 0;
+};
+
+/// One catalog instance: exactly one of implicit or direct is set (kernel_family).
+struct AotInstance
+{
+    KernelFamily family = KernelFamily::IMPLICIT_GEMM;
+    std::string dtype; ///< "fp16" or "bf16".
+    int64_t waveSize = WAVE_SIZE;
+    std::optional<ImplicitInstance> implicit;
+    std::optional<DirectInstance> direct;
+
+    bool isDirect() const
+    {
+        return family != KernelFamily::IMPLICIT_GEMM;
+    }
+    bool isHelper() const
+    {
+        return family == KernelFamily::WGRAD_HELPER;
+    }
+    bool isReduceHelper() const
+    {
+        return isHelper() && direct && direct->variant == DirectVariant::HELPER_REDUCE;
+    }
+    bool isFolded() const
+    {
+        return direct && isFoldedVariant(direct->variant);
+    }
+};
+
+// ---------------------------------------------------------------------------------------
+// The launch plan (Gfx950ConvWgradPlan / Gfx950ConvWgradStep)
+// ---------------------------------------------------------------------------------------
+
+/// The kernel a step launches (PLAN_KERNEL_CODES): the instance itself, or a helper.
+enum class PlanKernel : int64_t
+{
+    SELF = 0,
+    HELPER_FOLD = 1,
+    HELPER_REDUCE = 2,
+};
+
+/// The ABI a step launches with (PLAN_ABI_CODES).
+enum class Abi : int64_t
+{
+    /// (dY*, X*, dW*, dY_bytes, X_bytes, dW_bytes), problem values, ks, ks_count.
+    IMPLICIT = 0,
+    /// The direct wgrad block (dY*, X*, dW*|ws* -- fp32 output).
+    DIRECT_WGRAD = 1,
+    /// The fold helper's (ws*, dw*, A_bytes, D_bytes, parts, channels).
+    FOLD = 2,
+    /// Stage 1 of a two-stage instance: IMPLICIT plus the ws_ptr/ws_bytes pair (dW is still
+    /// bound positionally -- the ABI always declares it -- but unwritten).
+    IMPLICIT_TWO_STAGE = 3,
+    /// Stage 2: the reduce helper's own 7-argument signature (ws_ptr, dw_ptr, wg_M, wg_N,
+    /// ws_bytes, dw_bytes, groups), unrelated to conv_args' A/B/D convention.
+    WGRAD_REDUCE = 4,
+};
+
+/// The buffers a step binds (PLAN_BUFFER_CODES). Gfx950ConvWgradStep.buffers is (A, B, D,
+/// ws): the fold's B is None, the reduce helper's B and 4th slot are both None (it binds ws
+/// through the A position, dw through D), and only IMPLICIT_TWO_STAGE sets the 4th slot.
+enum class Buffer : int64_t
+{
+    NONE = -1,
+    DY = 0,
+    X = 1,
+    DW = 2,
+    WS = 3,
+};
+
+struct Step
+{
+    PlanKernel kernel = PlanKernel::SELF;
+    Abi abi = Abi::IMPLICIT;
+    std::array<int64_t, 3> grid{1, 1, 1};
+    int64_t block = 1;
+    std::array<Buffer, 4> buffers{Buffer::NONE, Buffer::NONE, Buffer::NONE, Buffer::NONE};
+    /// The by-value i32 arguments after the operands and their byte sizes, in ABI order.
+    std::vector<int32_t> values;
+};
+
+struct Workspace
+{
+    Buffer name;
+    int64_t offset;
+    int64_t bytes;
+};
+
+/// Everything the engine does to run one instance on one problem, in order: zero dW when
+/// zeroDw and/or the workspace when zeroWs, then launch steps in order (Gfx950ConvWgradPlan).
+struct Plan
+{
+    Problem launched;
+    Geometry geometry;
+    std::vector<Step> steps;
+    std::vector<Workspace> workspaces;
+    bool zeroDw = false;
+    /// A two-stage instance's Stage 1 accumulates into the workspace, so it must be zeroed
+    /// before every launch -- the caller zeroes the whole ws region, not dW, which Stage 2
+    /// writes whole.
+    bool zeroWs = false;
+    /// The resolved split-K degree (rides on the plan, never baked into the instance's
+    /// binary identity). 1 everywhere a launch does not split.
+    int64_t splitK = 1;
+
+    int64_t workspaceBytes() const
+    {
+        int64_t end = 0;
+        for(const auto& region : workspaces)
+        {
+            end = std::max(end, region.offset + region.bytes);
+        }
+        return end;
+    }
+};
+
+/// Gfx950ConvWgradPlan.serialize: the plan as one integer sequence, matching the Python
+/// adapter's field order exactly (zero_dw, zero_ws, split_k, workspace_bytes, then the
+/// workspaces and steps).
+inline std::vector<int64_t> serializePlan(const Plan& plan)
+{
+    std::vector<int64_t> out{plan.zeroDw ? 1 : 0,
+                             plan.zeroWs ? 1 : 0,
+                             plan.splitK,
+                             plan.workspaceBytes(),
+                             static_cast<int64_t>(plan.workspaces.size())};
+    for(const auto& region : plan.workspaces)
+    {
+        out.insert(out.end(), {static_cast<int64_t>(region.name), region.offset, region.bytes});
+    }
+    out.push_back(static_cast<int64_t>(plan.steps.size()));
+    for(const auto& step : plan.steps)
+    {
+        out.insert(out.end(),
+                   {static_cast<int64_t>(step.kernel),
+                    static_cast<int64_t>(step.abi),
+                    step.grid[0],
+                    step.grid[1],
+                    step.grid[2],
+                    step.block});
+        for(const auto buffer : step.buffers)
+        {
+            out.push_back(static_cast<int64_t>(buffer));
+        }
+        out.push_back(static_cast<int64_t>(step.values.size()));
+        out.insert(out.end(), step.values.begin(), step.values.end());
+    }
+    return out;
+}
+
+/// Gfx950ConvWgradPlan.digest: FNV-1a 64 over serializePlan, each value as 8 little-endian
+/// bytes -- bit-for-bit the Python adapter's scheme.
+inline uint64_t planDigest(const Plan& plan)
+{
+    uint64_t hash = 0xCBF29CE484222325ULL;
+    for(const auto value : serializePlan(plan))
+    {
+        auto bits = static_cast<uint64_t>(value);
+        for(int byte = 0; byte < 8; ++byte)
+        {
+            hash ^= (bits >> (8 * byte)) & 0xFFU;
+            hash *= 0x100000001B3ULL;
+        }
+    }
+    return hash;
+}
+
+/// _grid_reason: a grid of @p block-thread workgroups launches when block is in
+/// [1, 1024], every axis is positive, x is at most @p xCap and y/z at most 65535, and x times
+/// @p block fits 32 bits.
+inline bool gridFits(const std::array<int64_t, 3>& grid, int64_t block, int64_t xCap)
+{
+    if(block < 1 || block > MAX_BLOCK_THREADS)
+    {
+        return false;
+    }
+    if(grid[0] < 1 || grid[1] < 1 || grid[2] < 1)
+    {
+        return false;
+    }
+    // The x extent in work-items (blocks times threads) is a 32-bit quantity.
+    constexpr int64_t UINT32_LIMIT = std::numeric_limits<uint32_t>::max();
+    return grid[0] <= xCap && grid[1] <= MAX_GRID_DIM && grid[2] <= MAX_GRID_DIM
+           && grid[0] <= UINT32_LIMIT / block;
+}
+
+// ---- implicit-GEMM kernargs (conv_args: ConvArgs.to_launch_values(direction="wgrad")) ---
+
+/// The wgrad implicit-GEMM GEMM mapping (module docstring of
+/// kernels/common/conv_split_k.py): M = kpg, N = Y*X*cpg, K = N*Ho*Wo.
+struct WgradGemm
+{
+    int64_t m;
+    int64_t n;
+    int64_t k;
+};
+
+inline std::optional<WgradGemm> wgradGemm(const Problem& p, const Geometry& g)
+{
+    const auto n = boundedProduct({p.y, p.x, g.cpg});
+    const auto k = boundedProduct({p.n, g.ho, g.wo});
+    if(!n || !k)
+    {
+        return std::nullopt;
+    }
+    return WgradGemm{g.kpg, *n, *k};
+}
+
+/// The by-value i32 block of the wgrad implicit-GEMM ABI after (dY*, X*, dW*, dY_bytes,
+/// X_bytes, dW_bytes) and before (ks, ks_count): the problem's dims, wg_M/wg_N/wg_K, dY's
+/// NHWK strides, X's NHWC strides, dW's KYXC strides, then the magic-number pairs that
+/// decode k_wg -> (n, ho, wo) over divisors (Ho, Wo) and n_wg -> (y, x, c) over divisors
+/// (X, cpg), and finally num_pid_m / num_pid_n -- verified bit-for-bit against a golden
+/// vector (make_conv_wgrad_aot_test_vectors.py) during this session for N=2, Hi=Wi=14,
+/// C=K=64, Y=X=3, pad=1, groups=1, tile_m=128/tile_n=128/tile_k=64: the (X, cpg) magic
+/// pair sits right after the (Ho, Wo) one, and num_pid_m/num_pid_n come last.
+inline std::optional<std::vector<int32_t>>
+    implicitGemmKernargs(const Problem& p, const Geometry& g, int64_t tileM, int64_t tileN)
+{
+    const auto gemm = wgradGemm(p, g);
+    const auto ho = magicDivision(g.ho);
+    const auto wo = magicDivision(g.wo);
+    const auto x = magicDivision(p.x);
+    const auto cpg = magicDivision(g.cpg);
+    if(!gemm || tileM <= 0 || tileN <= 0 || !ho || !wo || !x || !cpg)
+    {
+        return std::nullopt;
+    }
+    const std::array<int64_t, 40> values{p.n,
+                                         p.hi,
+                                         p.wi,
+                                         p.c,
+                                         p.k,
+                                         p.y,
+                                         p.x,
+                                         p.strideH,
+                                         p.strideW,
+                                         p.padH,
+                                         p.padW,
+                                         p.dilationH,
+                                         p.dilationW,
+                                         p.groups,
+                                         g.ho,
+                                         g.wo,
+                                         g.cpg,
+                                         g.kpg,
+                                         gemm->m,
+                                         gemm->n,
+                                         gemm->k,
+                                         g.ho * g.wo * p.k,
+                                         g.wo * p.k,
+                                         p.k,
+                                         p.hi * p.wi * p.c,
+                                         p.wi * p.c,
+                                         p.c,
+                                         p.y * p.x * g.cpg, // p_dW_stride_k
+                                         p.x * g.cpg,
+                                         g.cpg,
+                                         ho->multiplier,
+                                         ho->shift,
+                                         wo->multiplier,
+                                         wo->shift,
+                                         x->multiplier,
+                                         x->shift,
+                                         cpg->multiplier,
+                                         cpg->shift,
+                                         ceilDiv(gemm->m, tileM),
+                                         ceilDiv(gemm->n, tileN)};
+    std::vector<int32_t> out;
+    out.reserve(values.size());
+    for(const auto value : values)
+    {
+        if(!fitsI32(value))
+        {
+            return std::nullopt;
+        }
+        out.push_back(static_cast<int32_t>(value));
+    }
+    return out;
+}
+
+// ---- split-K cost model (kernels.conv.split_k_planner, gfx950's fitted constants only) --
+//
+// The catalog's own ImplicitInstance::splitK is only a 1-or-2 split-capable flag (see its
+// docstring): the real launch degree for a split-capable instance is resolved here, per
+// request, from the problem's shape -- the exact cost model
+// kernels.common.conv_split_k.resolve_wgrad_identity_split_k resolves through on the Python
+// side (kernels.conv.split_k_planner.select_split_k_plan), so this engine and the dispatcher
+// never disagree on the degree a cached instance launches at.
+//
+// Narrowed from the general Python planner to what every call site here actually needs:
+// * only gfx950's fitted constants (this engine never ships on another arch);
+// * no epilogue-availability / workspace-size gating -- implicitAdmits already rejects any
+//   (instance, problem) pair the packed atomic cannot serve (the vector-parity check above),
+//   and no catalog instance combines a merged tile with the packed atomic (group_merge > 1
+//   wgrad instances are all two_stage), so the atomic reduction is always offered once
+//   admission has passed; the workspace reduction's size cap is already enforced by
+//   implicitTwoStagePlan's own i32 ws_bytes check before this is reached;
+// * no "auto" choice between the packed atomic and the workspace -- a single-stage instance
+//   only ever offers the atomic reduction, a two-stage one only ever the workspace, exactly
+//   as resolve_wgrad_identity_split_k calls resolve_conv_split_k with reduction fixed, never
+//   "auto", for either.
+namespace split_k_cost_model
+{
+// kernels.conv.split_k_planner._COST_MODELS["gfx950"], fitted by
+// library/benchmarks/common/split_k_cost_fit.py.
+constexpr int64_t NUM_CUS = 256;
+constexpr int64_t MAX_WAVES_PER_CU = 32;
+constexpr double FLOPS_PER_LATENCY = 843448.3;
+constexpr double LOAD_BYTES_PER_LATENCY = 19716.8;
+constexpr double CTA_COST = 0.012296;
+/// bf16 and fp16 share one fitted constant on gfx950 (the packed fp16 atomic was fitted while
+/// its lowering fenced every add the same as bf16's relaxed packed atomic -- see the Python
+/// table's comment), so the dW dtype never needs threading into this model.
+constexpr double ATOMIC_BYTES_PER_LATENCY_16BIT = 328579.7;
+constexpr double ATOMIC_BYTES_PER_LATENCY_FP32 = 1344520.3;
+constexpr double FILL_BYTES_PER_LATENCY = 43105.9;
+constexpr int64_t MAX_SPLIT_K = 1024;
+constexpr double LADDER_MARGIN = 0.05;
+constexpr int64_t NUM_XCDS = 8;
+} // namespace split_k_cost_model
+
+/// kernels.common.conv_split_k.WGRAD_ATOMIC_16BIT_MAX_SPLIT_K: wgrad's own packed 16-bit atomic
+/// accuracy cap (every partial rounds into the output, so the error grows with the degree).
+/// The shared Python ATOMIC_16BIT_MAX_SPLIT_K (128) is unchanged and still governs dgrad; this
+/// tighter cap applies to wgrad only. Keep in sync with the Python constant.
+constexpr int64_t WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64;
+
+/// kernels.conv.split_k_planner.SplitKReduction, narrowed to the one reduction a call site
+/// here ever offers (see the section comment above: never "auto").
+struct SplitKReduction
+{
+    bool workspace = false;
+    int64_t workspaceCopies = 1;
+    double atomicBytesPerLatency = split_k_cost_model::ATOMIC_BYTES_PER_LATENCY_16BIT;
+    int64_t maxSplitK = 0; ///< 0: no cap (Python's SplitKReduction.max_split_k=None).
+};
+
+/// kernels.conv.split_k_planner.predict_split_k_cost, restricted to gfx950's constants.
+/// @p reduction is null only when @p splitK == 1 (matches the Python call,
+/// predict_split_k_cost(..., 1, None, cost)).
+inline double predictSplitKCost(int64_t m,
+                                int64_t n,
+                                int64_t k,
+                                int64_t batch,
+                                int64_t operandBytes,
+                                int64_t outputBytes,
+                                int64_t tileM,
+                                int64_t tileN,
+                                int64_t tileK,
+                                int64_t wavesPerBlock,
+                                int64_t splitK,
+                                const SplitKReduction* reduction)
+{
+    using namespace split_k_cost_model;
+    const auto tiles = ceilDiv(m, tileM) * ceilDiv(n, tileN) * batch;
+    const auto kIters = ceilDiv(k, tileK);
+    const auto ctas = tiles * splitK;
+    const auto iters = ceilDiv(kIters, splitK);
+    const auto blocksPerCu = std::max<int64_t>(1, MAX_WAVES_PER_CU / wavesPerBlock);
+    const auto slots = NUM_CUS * blocksPerCu;
+    const double flopIter = 2.0 * static_cast<double>(tileM) * static_cast<double>(tileN)
+                            * static_cast<double>(tileK);
+    const auto mEff = std::min(tileM, m);
+    const auto nEff = std::min(tileN, n);
+    const double byteIter = static_cast<double>(mEff + nEff) * static_cast<double>(tileK)
+                            * static_cast<double>(operandBytes);
+    auto tau = [&](double blocksPerCuArg) {
+        return 1.0
+               + std::max(blocksPerCuArg * flopIter / FLOPS_PER_LATENCY,
+                          blocksPerCuArg * byteIter / LOAD_BYTES_PER_LATENCY);
+    };
+    const auto fullRounds = ctas / slots;
+    const auto rest = ctas % slots;
+    double t = static_cast<double>(fullRounds) * static_cast<double>(iters)
+               * tau(static_cast<double>(slots) / NUM_CUS);
+    if(rest)
+    {
+        t += static_cast<double>(iters) * tau(static_cast<double>(ceilDiv(rest, NUM_CUS)));
+    }
+    t += static_cast<double>(ctas) * CTA_COST;
+    if(splitK > 1)
+    {
+        const double bw = reduction->atomicBytesPerLatency;
+        t += static_cast<double>(ctas) * static_cast<double>(mEff) * static_cast<double>(nEff) * 4.0
+             / bw;
+        const double outBytes = static_cast<double>(batch) * static_cast<double>(m)
+                                * static_cast<double>(n) * static_cast<double>(outputBytes);
+        if(reduction->workspace)
+        {
+            const double wsBytes = static_cast<double>(batch) * static_cast<double>(m)
+                                   * static_cast<double>(n) * 4.0
+                                   * static_cast<double>(reduction->workspaceCopies);
+            t += (2.0 * wsBytes + outBytes) / FILL_BYTES_PER_LATENCY;
+        }
+        else
+        {
+            t += outBytes / FILL_BYTES_PER_LATENCY;
+        }
+    }
+    return t;
+}
+
+/// kernels.conv.split_k_planner._degrees: the split degrees in [2, cap] worth scoring (see
+/// its Python docstring for why each rule below is there). This engine's launch always rides
+/// the conv group on z alongside the slice (z_batch == batch), so the "grouped" branch -- off-
+/// ladder degrees aligned to a multiple of the XCD count -- always applies once batch > 1.
+inline void appendSplitKDegreeCandidates(int64_t m,
+                                         int64_t n,
+                                         int64_t k,
+                                         int64_t batch,
+                                         int64_t tileM,
+                                         int64_t tileN,
+                                         int64_t tileK,
+                                         int64_t wavesPerBlock,
+                                         int64_t cap,
+                                         std::vector<int64_t>& out)
+{
+    using namespace split_k_cost_model;
+    if(cap < 2)
+    {
+        return;
+    }
+    const auto kIters = ceilDiv(k, tileK);
+    const auto groupTiles = ceilDiv(m, tileM) * ceilDiv(n, tileN);
+    const auto tiles = groupTiles * batch;
+    const auto blocksPerCu = std::max<int64_t>(1, MAX_WAVES_PER_CU / wavesPerBlock);
+    const std::array<int64_t, 2> rounds{NUM_CUS, NUM_CUS * blocksPerCu};
+    int64_t step = 1;
+    if(batch > 1)
+    {
+        step = NUM_XCDS / std::gcd(groupTiles, NUM_XCDS);
+    }
+    for(int64_t s = 2; s <= cap; ++s)
+    {
+        if((s & (s - 1)) == 0)
+        {
+            out.push_back(s);
+            continue;
+        }
+        if(step > 1)
+        {
+            if(s % step == 0)
+            {
+                out.push_back(s);
+            }
+            continue;
+        }
+        bool take = (NUM_CUS % s == 0) || (s % NUM_CUS == 0)
+                    || (ceilDiv(kIters, s) < ceilDiv(kIters, s - 1));
+        if(!take)
+        {
+            for(auto u : rounds)
+            {
+                if(ceilDiv(tiles * (s + 1), u) > ceilDiv(tiles * s, u))
+                {
+                    take = true;
+                    break;
+                }
+            }
+        }
+        if(take)
+        {
+            out.push_back(s);
+        }
+    }
+}
+
+/// kernels.conv.split_k_planner.select_split_k_plan, restricted to the one reduction @p
+/// reduction (never "auto" -- see the section comment above). Returns std::nullopt exactly
+/// where the Python planner raises: @p allowUnsplit is false (a two_stage instance) and no
+/// degree >= 2 is admissible for this shape -- the caller must then refuse the plan, not
+/// launch an unsplit two-stage pipeline its workspace sizing does not support.
+inline std::optional<int64_t> selectSplitKDegree(int64_t m,
+                                                 int64_t n,
+                                                 int64_t k,
+                                                 int64_t batch,
+                                                 int64_t operandBytes,
+                                                 int64_t outputBytes,
+                                                 int64_t tileM,
+                                                 int64_t tileN,
+                                                 int64_t tileK,
+                                                 int64_t wavesPerBlock,
+                                                 const SplitKReduction& reduction,
+                                                 bool allowUnsplit)
+{
+    using namespace split_k_cost_model;
+    const auto kIters = ceilDiv(k, tileK);
+    const auto zCap = MAX_GRID_DIM / batch;
+    if(zCap < 1)
+    {
+        return std::nullopt; // gridDim.z exceeds the limit even unsplit
+    }
+    const auto cap = std::min({kIters, zCap, MAX_SPLIT_K});
+
+    bool have = false;
+    double bestCost = 0.0;
+    int64_t bestDegree = 1;
+    bool haveLadder = false;
+    double bestLadderCost = 0.0;
+    int64_t bestLadderDegree = 1;
+    if(allowUnsplit)
+    {
+        bestCost = predictSplitKCost(m,
+                                     n,
+                                     k,
+                                     batch,
+                                     operandBytes,
+                                     outputBytes,
+                                     tileM,
+                                     tileN,
+                                     tileK,
+                                     wavesPerBlock,
+                                     1,
+                                     nullptr);
+        bestDegree = 1;
+        have = true;
+        // 1 & (1 - 1) == 0: degree 1 is itself a ladder point.
+        bestLadderCost = bestCost;
+        bestLadderDegree = 1;
+        haveLadder = true;
+    }
+
+    const auto redCap = reduction.maxSplitK > 0 ? std::min(cap, reduction.maxSplitK) : cap;
+    std::vector<int64_t> degrees;
+    appendSplitKDegreeCandidates(
+        m, n, k, batch, tileM, tileN, tileK, wavesPerBlock, redCap, degrees);
+    for(const auto s : degrees)
+    {
+        const auto cost = predictSplitKCost(m,
+                                            n,
+                                            k,
+                                            batch,
+                                            operandBytes,
+                                            outputBytes,
+                                            tileM,
+                                            tileN,
+                                            tileK,
+                                            wavesPerBlock,
+                                            s,
+                                            &reduction);
+        if(!have || cost < bestCost)
+        {
+            bestCost = cost;
+            bestDegree = s;
+            have = true;
+        }
+        if((s & (s - 1)) == 0 && (!haveLadder || cost < bestLadderCost))
+        {
+            bestLadderCost = cost;
+            bestLadderDegree = s;
+            haveLadder = true;
+        }
+    }
+    if(!have)
+    {
+        return std::nullopt; // allow_unsplit is false and no reduction admits a degree >= 2
+    }
+    if(haveLadder && (bestDegree & (bestDegree - 1)) != 0
+       && bestLadderCost <= bestCost * (1.0 + LADDER_MARGIN))
+    {
+        bestDegree = bestLadderDegree;
+    }
+    return bestDegree;
+}
+
+// ---- implicit GEMM plan (gfx950_conv_wgrad_aot_split_k, _implicit_plan, Stage 1/2) ------
+
+/// gfx950_conv_wgrad_aot_split_k / kernels.common.conv_split_k.resolve_wgrad_identity_split_k:
+/// the launch degree an implicit-GEMM wgrad instance runs @p p at. split_k == 1 (no split-
+/// capable epilogue compiled in at all) is held to 1 with no cost-model call, matching the
+/// Python resolver exactly. Returns std::nullopt only for a two_stage instance the cost model
+/// cannot split at all (see selectSplitKDegree) -- a real "this instance cannot run this
+/// problem" refusal, not a degree.
+inline std::optional<int64_t>
+    resolveWgradSplitK(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
+{
+    if(!instance.twoStage && instance.splitK <= 1)
+    {
+        return 1;
+    }
+    const auto gemm = wgradGemm(p, g);
+    if(!gemm)
+    {
+        return std::nullopt;
+    }
+    const auto gm = std::max<int64_t>(1, instance.groupMerge);
+    const auto m = gemm->m * gm;
+    const auto n = gemm->n * gm;
+    const auto k = gemm->k;
+    const auto batch = std::max<int64_t>(1, p.groups / gm);
+    const auto wavesPerBlock = std::max<int64_t>(1, instance.warpM * instance.warpN);
+    constexpr int64_t OPERAND_BYTES = 2; // every catalog dtype is fp16 or bf16
+    constexpr int64_t OUTPUT_BYTES = 2;
+    if(instance.twoStage)
+    {
+        SplitKReduction reduction{};
+        reduction.workspace = true;
+        reduction.workspaceCopies
+            = instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS;
+        reduction.atomicBytesPerLatency = split_k_cost_model::ATOMIC_BYTES_PER_LATENCY_FP32;
+        reduction.maxSplitK = 0;
+        return selectSplitKDegree(m,
+                                  n,
+                                  k,
+                                  batch,
+                                  OPERAND_BYTES,
+                                  OUTPUT_BYTES,
+                                  instance.tileM,
+                                  instance.tileN,
+                                  instance.tileK,
+                                  wavesPerBlock,
+                                  reduction,
+                                  /*allowUnsplit=*/false);
+    }
+    SplitKReduction reduction{};
+    reduction.workspace = false;
+    reduction.workspaceCopies = 1;
+    reduction.atomicBytesPerLatency = split_k_cost_model::ATOMIC_BYTES_PER_LATENCY_16BIT;
+    reduction.maxSplitK = WGRAD_ATOMIC_16BIT_MAX_SPLIT_K;
+    return selectSplitKDegree(m,
+                              n,
+                              k,
+                              batch,
+                              OPERAND_BYTES,
+                              OUTPUT_BYTES,
+                              instance.tileM,
+                              instance.tileN,
+                              instance.tileK,
+                              wavesPerBlock,
+                              reduction,
+                              /*allowUnsplit=*/true);
+}
+
+/// identity_supports_problem for a wgrad implicit-GEMM binary: no filter/stride/dilation
+/// capability (that part really is a pure dtype/flavor/shape check, already covered by
+/// deriveGeometry + the spec's own dtype match, checked by the caller) but it DOES bake a
+/// vector-alignment contract (vector_size_a/b/c against kpg/cpg/cpg, cpg*Gm/kpg*Gm under
+/// group_merge), a grouped/ungrouped split (a kernel compiled ungrouped cannot serve a
+/// grouped problem), a group_merge fit (depthwise only, divides groups, the merged GEMM-M/N
+/// fits tile_m/tile_n -- _group_merge_fits), and, for a single-stage split_k>1 instance, the
+/// packed-atomic epilogue's even-row/even-store-vector parity
+/// (wgrad_atomic_epilogue_available). NOT ported: the vector_size_c==0 fallback that re-
+/// derives the epilogue's store width from WgradConvSpec.default_vector_sizes when the
+/// catalog leaves vector_size_c unstated -- only two catalog instances do, and both are
+/// non-split-k or two-stage, so this gap is unreachable today; a follow-up pass should still
+/// port it before trusting a future catalog with more such instances.
+///
+/// ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1 refuses every single-stage split_k>1 instance (every
+/// catalog dtype is fp16 or bf16, so each reduces through the packed 16-bit atomic); the
+/// two-stage instances still split. A refusal, not a held degree, so a ranker trained with
+/// the atomic instances still orders what remains (gfx950_conv_wgrad_aot_plan's
+/// allow_16bit_atomic_split_k=False).
+inline bool atomic16BitSplitKAllowed()
+{
+    return hipdnn_data_sdk::utilities::getEnv("ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K") != "1";
+}
+
+inline bool implicitAdmits(const Problem& p,
+                           const Geometry& g,
+                           const ImplicitInstance& instance,
+                           bool allowAtomic16BitSplitK = atomic16BitSplitKAllowed())
+{
+    if(!allowAtomic16BitSplitK && instance.splitK > 1 && !instance.twoStage)
+    {
+        return false;
+    }
+    const auto gm = std::max<int64_t>(1, instance.groupMerge);
+    int64_t extentA = g.kpg;
+    int64_t extentB = g.cpg;
+    int64_t extentC = g.cpg;
+    if(gm > 1)
+    {
+        if(g.cpg != 1 || g.kpg != 1)
+        {
+            return false; // "group-merged kernel needs depthwise (cpg=kpg=1)"
+        }
+        if(p.groups % gm != 0)
+        {
+            return false; // "group_merge does not divide groups"
+        }
+        if(gm > instance.tileM)
+        {
+            return false; // "merged GEMM-M exceeds tile_m"
+        }
+        if(p.y * p.x * gm > instance.tileN)
+        {
+            return false; // "merged GEMM-N exceeds tile_n"
+        }
+        extentA = g.kpg * gm;
+        extentB = g.cpg * gm;
+        extentC = g.cpg;
+    }
+    if((instance.vectorSizeA && extentA % instance.vectorSizeA != 0)
+       || (instance.vectorSizeB && extentB % instance.vectorSizeB != 0)
+       || (instance.vectorSizeC && extentC % instance.vectorSizeC != 0))
+    {
+        return false;
+    }
+    if(!instance.grouped && p.groups > 1)
+    {
+        return false; // "kernel is ungrouped, problem is grouped"
+    }
+    if(instance.splitK > 1 && !instance.twoStage && instance.vectorSizeC != 0)
+    {
+        const auto wgN = p.y * p.x * g.cpg;
+        if(wgN % 2 != 0 || instance.vectorSizeC % 2 != 0)
+        {
+            return false; // packed <2 x dtype> atomic needs an even row and store width
+        }
+    }
+    return true;
+}
+
+/// _implicit_plan's single-stage leg: the instance's own kernel, atomic-adding into dW
+/// directly when splitK > 1 (zeroDw), or storing once when splitK == 1.
+inline std::optional<Plan> implicitSingleStagePlan(const Problem& p,
+                                                   const Geometry& g,
+                                                   const ImplicitInstance& instance,
+                                                   const std::array<int64_t, 3>& grid,
+                                                   int64_t threads,
+                                                   int64_t splitK)
+{
+    auto kernargs = implicitGemmKernargs(p, g, instance.tileM, instance.tileN);
+    const auto gemmForKs = wgradGemm(p, g);
+    if(!kernargs || !gemmForKs || instance.tileK <= 0)
+    {
+        return std::nullopt;
+    }
+    // Each of the splitK launches covers a ceil(wg_K / splitK)-wide K slice, itself rounded
+    // up to tile_k (splitK == 1 degenerates to wg_K rounded up to tile_k).
+    const auto ks = ceilDiv(ceilDiv(gemmForKs->k, splitK), instance.tileK) * instance.tileK;
+    if(!fitsI32(ks))
+    {
+        return std::nullopt;
+    }
+    kernargs->push_back(static_cast<int32_t>(ks));
+    if(!fitsI32(splitK))
+    {
+        return std::nullopt;
+    }
+    kernargs->push_back(static_cast<int32_t>(splitK)); // ks_count
+    Step step{};
+    step.kernel = PlanKernel::SELF;
+    step.abi = Abi::IMPLICIT;
+    step.grid = grid;
+    step.block = threads;
+    step.buffers = {Buffer::DY, Buffer::X, Buffer::DW, Buffer::NONE};
+    step.values = std::move(*kernargs);
+    Plan plan{};
+    plan.launched = p;
+    plan.geometry = g;
+    plan.steps = {step};
+    // A binary built with the atomic epilogue (catalog splitK > 1) accumulates into dW even
+    // when the resolver launches it at 1, so dW is zeroed for it too.
+    plan.zeroDw = splitK > 1 || instance.splitK > 1;
+    plan.splitK = splitK;
+    return plan;
+}
+
+/// _implicit_two_stage_plan: Stage 1 (this instance, f32-atomic-adding partials into a
+/// scratch workspace) + Stage 2 (the reduce helper, folding the workspace's replicas and
+/// casting into dW). ws_replicas defaults to DEFAULT_WS_REPLICAS when the instance's own
+/// field is 0 (ws_replicas or _wgrad._DEFAULT_WS_REPLICAS). The workspace is
+/// groups * ws_replicas * wg_M * wg_N * 4 bytes (wgrad_workspace_nbytes) -- NOT split_k-
+/// scaled: a group's K-slices atomic-add on top of each other across its R scratch slabs.
+inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
+                                                const Geometry& g,
+                                                const ImplicitInstance& instance,
+                                                const std::array<int64_t, 3>& grid,
+                                                int64_t threads,
+                                                int64_t splitK)
+{
+    if(splitK <= 1)
+    {
+        return std::nullopt;
+    }
+    const auto gemm = wgradGemm(p, g);
+    if(!gemm)
+    {
+        return std::nullopt;
+    }
+    const auto wsReplicas = instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS;
+    const auto wsBytesOpt = wideProduct({p.groups, wsReplicas, gemm->m, gemm->n, 4});
+    if(!wsBytesOpt || *wsBytesOpt > I32_MAX)
+    {
+        return std::nullopt;
+    }
+    const auto wsBytes = *wsBytesOpt;
+
+    auto kernargs = implicitGemmKernargs(p, g, instance.tileM, instance.tileN);
+    if(!kernargs || !fitsI32(wsBytes) || !fitsI32(splitK) || instance.tileK <= 0)
+    {
+        return std::nullopt;
+    }
+    // Each of the splitK launches covers a ceil(wg_K / splitK)-wide K slice, itself rounded
+    // up to tile_k.
+    const auto ks = ceilDiv(ceilDiv(gemm->k, splitK), instance.tileK) * instance.tileK;
+    if(!fitsI32(ks))
+    {
+        return std::nullopt;
+    }
+    kernargs->push_back(static_cast<int32_t>(wsBytes)); // ws_bytes (ws_ptr is bound as a
+        // buffer, not a scalar value)
+    kernargs->push_back(static_cast<int32_t>(ks)); // ks
+    kernargs->push_back(static_cast<int32_t>(splitK)); // ks_count
+    Step s1{};
+    s1.kernel = PlanKernel::SELF;
+    s1.abi = Abi::IMPLICIT_TWO_STAGE;
+    s1.grid = grid;
+    s1.block = threads;
+    s1.buffers = {Buffer::DY, Buffer::X, Buffer::DW, Buffer::WS};
+    s1.values = std::move(*kernargs);
+
+    // Stage 2 (WgradReduceSpec): grid (ceil(wg_N / tile_n), ceil(wg_M / tile_m), groups),
+    // block tile_m * tile_n; _DEFAULT_TILE_M = 4, _DEFAULT_TILE_N = 64 (block_size 256).
+    constexpr int64_t REDUCE_TILE_M = 4;
+    constexpr int64_t REDUCE_TILE_N = 64;
+    const std::array<int64_t, 3> reduceGrid{
+        ceilDiv(gemm->n, REDUCE_TILE_N), ceilDiv(gemm->m, REDUCE_TILE_M), p.groups};
+    const auto reduceBlock = REDUCE_TILE_M * REDUCE_TILE_N;
+    if(!gridFits(reduceGrid, reduceBlock, I32_MAX))
+    {
+        return std::nullopt;
+    }
+    const auto dwBytesOpt = wideProduct({p.k, p.y, p.x, g.cpg, 2});
+    if(!dwBytesOpt || !fitsI32(gemm->m) || !fitsI32(gemm->n) || !fitsI32(*dwBytesOpt)
+       || !fitsI32(p.groups))
+    {
+        return std::nullopt;
+    }
+    Step s2{};
+    s2.kernel = PlanKernel::HELPER_REDUCE;
+    s2.abi = Abi::WGRAD_REDUCE;
+    s2.grid = reduceGrid;
+    s2.block = reduceBlock;
+    s2.buffers = {Buffer::WS, Buffer::NONE, Buffer::DW, Buffer::NONE};
+    s2.values = {static_cast<int32_t>(gemm->m),
+                 static_cast<int32_t>(gemm->n),
+                 static_cast<int32_t>(wsBytes),
+                 static_cast<int32_t>(*dwBytesOpt),
+                 static_cast<int32_t>(p.groups)};
+
+    Plan plan{};
+    plan.launched = p;
+    plan.geometry = g;
+    plan.steps = {s1, s2};
+    plan.workspaces = {Workspace{Buffer::WS, 0, wsBytes}};
+    plan.zeroDw = false;
+    plan.zeroWs = true;
+    plan.splitK = splitK;
+    return plan;
+}
+
+/// _implicit_plan: identity_supports_problem, the launch grid (gx, gy from ConvArgs.grid()
+/// over the unmerged problem, gz = groups/group_merge * splitK -- group_merge is depthwise-
+/// only and not yet threaded through this grid formula; a follow-up pass must fold it in
+/// once a grouped golden-vector case is available), then dispatch to the single- or two-
+/// stage leg.
+inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance& instance)
+{
+    const auto g = deriveGeometry(p);
+    if(!g || !implicitAdmits(p, *g, instance))
+    {
+        return std::nullopt;
+    }
+    const auto gemm = wgradGemm(p, *g);
+    if(!gemm || instance.tileM <= 0 || instance.tileN <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto threads = instance.warpM * instance.warpN * instance.waveSize;
+    const auto splitKOpt = resolveWgradSplitK(p, *g, instance);
+    if(!splitKOpt)
+    {
+        return std::nullopt;
+    }
+    const auto splitK = *splitKOpt;
+    const auto groupMerge = std::max<int64_t>(1, instance.groupMerge);
+    if(p.groups % groupMerge != 0)
+    {
+        return std::nullopt;
+    }
+    // ConvArgs.grid(): (gx, gy, gz) = (N tiles, M tiles, groups * split) -- gx is the GEMM-N
+    // (tile_n) tile count, gy the GEMM-M (tile_m) one, not the (M, N) order a reader would
+    // guess.
+    const std::array<int64_t, 3> grid{ceilDiv(gemm->n, instance.tileN),
+                                      ceilDiv(gemm->m, instance.tileM),
+                                      (p.groups / groupMerge) * splitK};
+    if(!gridFits(grid, threads, I32_MAX))
+    {
+        return std::nullopt;
+    }
+    return instance.twoStage ? implicitTwoStagePlan(p, *g, instance, grid, threads, splitK)
+                             : implicitSingleStagePlan(p, *g, instance, grid, threads, splitK);
+}
+
+// ---- direct-family plan (gfx950_conv_wgrad_aot_plan's direct leg) -----------------------
+
+/// A direct family's (grid, block) plus, for a folded family, the fold's own "parts"
+/// (n_partitions()) and "channels" (fold_channels(), default groups) -- the two values the
+/// fold helper's kernargs need (DW_WGRAD_FOLD_ARGS) besides taps.
+struct DirectGeometry
+{
+    std::array<int64_t, 3> grid;
+    int64_t block;
+    int64_t nPartitions = 0;
+    int64_t foldChannels = 0;
+};
+
+/// DirectWgradTiledSpec.launch_geometry (conv_direct_wgrad_tiled.py): not folded (atomic-adds
+/// into dW directly).
+inline std::optional<DirectGeometry>
+    tiledGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    const auto waveK = 16 * i.waveK16;
+    const auto waveC = 16 * i.waveC16;
+    const auto nWaves = i.wavesK * i.wavesC;
+    if(nWaves <= 0 || i.qGroups <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto blockK = waveK * (i.gpack ? nWaves : i.wavesK);
+    const auto blockC = waveC * (i.gpack ? nWaves : i.wavesC);
+    if(blockK <= 0 || blockC <= 0 || i.unfoldN <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto stripW = 32 / i.unfoldN;
+    if(stripW <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nChannelTiles = i.gpack ? ceilDiv(p.groups, nWaves)
+                                       : p.groups * ceilDiv(g.kpg, blockK) * ceilDiv(g.cpg, blockC);
+    const auto nSegments = ceilDiv(p.n, i.unfoldN) * ceilDiv(g.wo, stripW)
+                           * (i.rowsPerSeg > 0 ? ceilDiv(p.hi, i.rowsPerSeg) : 1);
+    int64_t nSplits;
+    if(i.oneSplit)
+    {
+        nSplits = 1;
+    }
+    else if(nChannelTiles <= 0)
+    {
+        return std::nullopt;
+    }
+    else
+    {
+        const auto perTile = i.rowsPerSeg > 0
+                                 ? ceilDiv(i.targetBlocks, nChannelTiles)
+                                 : std::max<int64_t>(1, i.targetBlocks / nChannelTiles);
+        nSplits = std::min(ceilDiv(nSegments, i.qGroups), perTile);
+    }
+    const auto threadsPerBlock = nWaves * i.qGroups * WAVE_SIZE;
+    return DirectGeometry{{nChannelTiles * nSplits, 1, 1}, threadsPerBlock};
+}
+
+/// DwWgradLdsSpec.launch_geometry (conv_direct_dw_wgrad.py): folded, per-group taps.
+inline std::optional<DirectGeometry>
+    dwGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    const auto blockC = i.laneCh * i.lanesC;
+    const auto blockWo = i.lanesW; // cols_per_lane fixed at 1 (not a catalog knob)
+    if(blockC <= 0 || blockWo <= 0 || i.strideH <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto threads = i.lanesC * i.lanesW;
+    const auto unroll = i.prefetch + ceilDiv(i.filterH, p.strideH);
+    if(unroll <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto rps = ceilDiv(i.rowsPerSeg, unroll) * unroll;
+    const auto nChannelTiles = ceilDiv(p.groups, blockC);
+    if(nChannelTiles <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nUnits = p.n * ceilDiv(g.wo, blockWo) * ceilDiv(g.ho, rps);
+    const auto nPartitions = std::min(nUnits, ceilDiv(i.targetBlocks, nChannelTiles));
+    return DirectGeometry{{nChannelTiles, nPartitions, 1}, threads, nPartitions, p.groups};
+}
+
+/// DwWgradColsSpec.launch_geometry (conv_direct_dw_wgrad.py): folded, per-group taps.
+inline std::optional<DirectGeometry>
+    dwColsGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    if(i.strip <= 0 || i.threadsKnob <= 0 || i.filterH <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nUnits = ceilDiv(p.n * g.ho * (g.wo / i.strip), i.threadsKnob);
+    const auto nPartitions = std::min(nUnits, ceilDiv(i.targetBlocks, i.filterH));
+    return DirectGeometry{{i.filterH, nPartitions, 1}, i.threadsKnob, nPartitions, p.groups};
+}
+
+/// DwWgradMfmaSpec.launch_geometry (conv_direct_dw_wgrad_mfma.py): folded, per-group taps.
+/// nPartitions() (n_q * n_z, no phased factor) is what the fold reads; the compute grid's own
+/// z additionally multiplies by 4 on a phased (stride-2) problem.
+inline std::optional<DirectGeometry>
+    dwMfmaGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    constexpr int64_t BC = 64;
+    constexpr int64_t NW = 4;
+    if(i.unfoldN <= 0 || i.rowsPerChunk <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto phased = p.strideH == 2;
+    const auto hh = phased ? (p.hi + 1) / 2 : p.hi;
+    const auto blockQ = 4 * i.qTiles;
+    if(blockQ <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nChannelTiles = ceilDiv(p.groups, BC);
+    const auto nQ = ceilDiv(g.wo, blockQ);
+    if(nChannelTiles <= 0 || nQ <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nUnits = ceilDiv(p.n, i.unfoldN) * ceilDiv(hh, i.rowsPerChunk);
+    const auto nZ
+        = std::min(nUnits, std::max<int64_t>(1, ceilDiv(i.targetBlocks, nChannelTiles * nQ)));
+    const auto z = nZ * (phased ? 4 : 1);
+    return DirectGeometry{{nChannelTiles, nQ, z}, NW * WAVE_SIZE, nQ * nZ, p.groups};
+}
+
+/// WgradGatherSpec.launch_geometry (conv_direct_wgrad_gather.py): folded, per-channel taps
+/// (KH*KW*cpg); fold_channels() = groups * kpg.
+inline std::optional<DirectGeometry>
+    gatherGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    const auto blockK = 16 * i.waveK16 * i.wavesK;
+    if(blockK <= 0 || i.wavesK <= 0 || i.strideH <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto threads = i.wavesK * WAVE_SIZE;
+    const auto unroll = i.prefetch + ceilDiv(i.filterH, p.strideH);
+    if(unroll <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto rps = ceilDiv(i.rowsPerSeg, unroll) * unroll;
+    const auto nKTiles = ceilDiv(p.groups * g.kpg, blockK);
+    if(nKTiles <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nUnits = p.n * ceilDiv(g.wo, int64_t{32}) * ceilDiv(g.ho, rps);
+    const auto nPartitions = std::min(nUnits, ceilDiv(i.targetBlocks, nKTiles));
+    return DirectGeometry{{nKTiles, nPartitions, 1}, threads, nPartitions, p.groups * g.kpg};
+}
+
+/// GroupedWgradMfmaSpec.launch_geometry (conv_direct_grouped_wgrad_mfma.py): folded,
+/// per-channel taps (KH*KW*cpg); fold_channels() = total_k = K.
+inline std::optional<DirectGeometry>
+    groupedMfmaGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    constexpr int64_t BC = 64;
+    if(i.wavesQ <= 0 || i.rowsPerChunk <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto threads = i.wavesQ * WAVE_SIZE;
+    const auto blockQ = 4 * i.waveQ4 * i.wavesQ;
+    if(blockQ <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nChannelTiles = ceilDiv(p.c, BC); // total_c == C
+    const auto nQ = ceilDiv(g.wo, blockQ);
+    if(nChannelTiles <= 0 || nQ <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nUnits = p.n * ceilDiv(p.hi, i.rowsPerChunk);
+    const auto nZ
+        = std::min(nUnits, std::max<int64_t>(1, ceilDiv(i.targetBlocks, nChannelTiles * nQ)));
+    return DirectGeometry{{nChannelTiles, nQ, nZ}, threads, nQ * nZ, p.k}; // total_k == K
+}
+
+/// _direct_geometry's per-family dispatch. direct_wgrad (plain, non-tiled) is a declared gap:
+/// the shipped catalog has no instance of it (the opt14 corpus never swept it), so it is
+/// refused with a named reason rather than guessed.
+inline std::optional<DirectGeometry>
+    directGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    switch(i.variant)
+    {
+    case DirectVariant::DIRECT_WGRAD_TILED:
+        return tiledGeometry(p, g, i);
+    case DirectVariant::DIRECT_WGRAD_DW:
+        return dwGeometry(p, g, i);
+    case DirectVariant::DIRECT_WGRAD_DW_COLS:
+        return dwColsGeometry(p, g, i);
+    case DirectVariant::DIRECT_WGRAD_DW_MFMA:
+        return dwMfmaGeometry(p, g, i);
+    case DirectVariant::DIRECT_WGRAD_GATHER:
+        return gatherGeometry(p, g, i);
+    case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
+        return groupedMfmaGeometry(p, g, i);
+    default:
+        // DIRECT_WGRAD (plain): no packaged instance exists to validate a port against.
+        return std::nullopt;
+    }
+}
+
+/// conv_abi.conv_direct_args_signature(direction="wgrad")'s trailing i32 kernargs after
+/// (A=dY*, B=X*, D=dW*|ws*, A_bytes, B_bytes, D_bytes) -- read fresh from conv_abi.py this
+/// pass: p_N, p_Hi, p_Wi, p_Ho, p_Wo, p_groups, p_total_c, p_total_k, then dY's NHWK strides
+/// (Ho*Wo*total_k, Wo*total_k, total_k) and X's NHWC strides (Hi*Wi*total_c, Wi*total_c,
+/// total_c). Filter/stride/pad/cpg/kpg are baked capabilities, not kernargs, so they do not
+/// appear here -- unlike the implicit-GEMM ABI, the direct ABI carries no magic-number pairs
+/// either (direct conv decodes its own ids from blockIdx directly, no k_wg/n_wg unfold).
+/// p_total_c/p_total_k are the problem's REAL total channel counts (p.c/p.k) regardless of
+/// whether this instance bakes cpg/kpg (a baked value only gates which problems admit; the
+/// kernarg is always the live problem's own total).
+inline std::optional<std::vector<int32_t>> directWgradKernargs(const Problem& p, const Geometry& g)
+{
+    const std::array<int64_t, 14> values{p.n,
+                                         p.hi,
+                                         p.wi,
+                                         g.ho,
+                                         g.wo,
+                                         p.groups,
+                                         p.c,
+                                         p.k,
+                                         g.ho * g.wo * p.k,
+                                         g.wo * p.k,
+                                         p.k,
+                                         p.hi * p.wi * p.c,
+                                         p.wi * p.c,
+                                         p.c};
+    std::vector<int32_t> out;
+    out.reserve(values.size());
+    for(const auto value : values)
+    {
+        if(!fitsI32(value))
+        {
+            return std::nullopt;
+        }
+        out.push_back(static_cast<int32_t>(value));
+    }
+    return out;
+}
+
+/// DwWgradFoldSpec.launch_geometry(channels) (conv_direct_dw_wgrad.py): _FOLD_COLS = 64,
+/// _FOLD_SLICES = 16.
+inline DirectGeometry foldGeometry(int64_t channels, int64_t taps)
+{
+    constexpr int64_t FOLD_COLS = 64;
+    constexpr int64_t FOLD_SLICES = 16;
+    return DirectGeometry{{ceilDiv(channels * taps, FOLD_COLS), 1, 1}, FOLD_SLICES * WAVE_SIZE};
+}
+
+/// identity_supports_problem's "baked filter geometry (direct conv)" block: a direct
+/// instance bakes filter_h/filter_w/stride_h/stride_w/dilation_h/dilation_w/pad_h/pad_w
+/// into the binary -- unlike implicit GEMM, 0 is a real baked value here (PAD=0 for a 1x1
+/// filter), never "runtime", so every one of these fields must match the problem exactly.
+/// cpg/kpg stay "0 means runtime" (DIRECT_WGRAD/DIRECT_WGRAD_TILED take both as kernargs;
+/// DIRECT_WGRAD_GATHER bakes cpg only), so those two are checked only when baked nonzero.
+inline bool directAdmits(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    if(i.filterH != p.y || i.filterW != p.x || i.strideH != p.strideH || i.strideW != p.strideW
+       || i.dilationH != p.dilationH || i.dilationW != p.dilationW || i.padH != p.padH
+       || i.padW != p.padW)
+    {
+        return false;
+    }
+    if(i.cpg != 0 && i.cpg != g.cpg)
+    {
+        return false;
+    }
+    if(i.kpg != 0 && i.kpg != g.kpg)
+    {
+        return false;
+    }
+    // direct_wgrad_tiled takes cpg/kpg as kernargs (baked 0 above), so the generic baked-
+    // match check above never constrains them; DirectWgradTiledSpec.validate() does, on the
+    // real runtime cpg/kpg: an 8/4-element alignment (dY's 16-byte chunk vs. a pixel's
+    // channels) and each wave tile (wave_k/wave_c) must fit inside its group (gpack further
+    // demands an EXACT fit, not merely fitting inside).
+    if(i.variant == DirectVariant::DIRECT_WGRAD_TILED)
+    {
+        const auto waveK = 16 * i.waveK16;
+        const auto waveC = 16 * i.waveC16;
+        if(g.cpg % 8 != 0 || g.kpg % 4 != 0 || g.kpg < waveK || g.cpg < waveC)
+        {
+            return false;
+        }
+        if(i.gpack && (p.groups < 2 || g.kpg != waveK || g.cpg != waveC))
+        {
+            return false;
+        }
+    }
+    // Every other family's own is_valid_*_spec re-validates cpg/kpg/groups on the REAL
+    // problem too, even where cpg/kpg are baked (gather bakes cpg but reads kpg at run
+    // time; the depthwise families bake neither): the baked-field match above cannot see
+    // these, since a depthwise/per-channel family's binary serves a whole range of
+    // groups/channel counts, not one exact shape.
+    switch(i.variant)
+    {
+    case DirectVariant::DIRECT_WGRAD_DW:
+        if(g.cpg != 1 || g.kpg != 1 || p.groups % 8 != 0)
+        {
+            return false; // "depthwise only" / "C must be a multiple of 8"
+        }
+        break;
+    case DirectVariant::DIRECT_WGRAD_DW_MFMA:
+    {
+        if(g.cpg != 1 || g.kpg != 1 || p.groups % 8 != 0)
+        {
+            return false; // "depthwise only" / "C must be a multiple of 8"
+        }
+        // image_pitch(): columns between packed images -- an output's KW taps stay inside
+        // its own image and padding, and the dY rows do not overlap. Problem-dependent
+        // (Wo, Wi), unlike every other dw_mfma knob rule (static, already true at catalog
+        // build time for this instance's baked filter/pad/stride).
+        if(i.unfoldN > 1)
+        {
+            const auto imagePitch = std::max({g.wo, g.wo + p.x - 1 - p.padW, p.padW + p.wi});
+            if(i.unfoldN * imagePitch > 4 * i.qTiles)
+            {
+                return false; // "{unfold_n} images at pitch ... exceed the block_q-col tile"
+            }
+        }
+        break;
+    }
+    case DirectVariant::DIRECT_WGRAD_DW_COLS:
+    {
+        // direct_spec_for_problem's own pre-check, ahead of identity_supports_problem: the
+        // binary bakes the exact channel/group count (colsChannels), not just depthwise
+        // capability (cpg/kpg == 1, which every group count shares).
+        if(i.colsChannels != p.groups)
+        {
+            return false; // "binary bakes C={colsChannels}, problem has C={groups}"
+        }
+        if(g.cpg != 1 || g.kpg != 1 || p.groups > 8 || p.x * p.groups > 96)
+        {
+            return false; // "depthwise only" / "small-C kernel: C <= 8" / "too many accs"
+        }
+        // A whole 16-byte vector at a build-time phase keeps every vector start on an
+        // 8-element boundary -- problem-dependent (Wi, Wo), unlike every other dw_cols
+        // knob rule.
+        const auto c = p.groups;
+        if(i.strip < 1 || (i.strip * c) % 8 != 0 || (i.strip * p.strideW * c) % 8 != 0
+           || (p.wi * c) % 8 != 0 || (g.wo * c) % 8 != 0 || g.wo % i.strip != 0)
+        {
+            return false;
+        }
+        break;
+    }
+    case DirectVariant::DIRECT_WGRAD_GATHER:
+        if(i.gatherGrouped)
+        {
+            if(p.groups < 2 || g.cpg != g.kpg || (g.kpg != 4 && g.kpg != 8 && g.kpg != 16))
+            {
+                return false; // "grouped needs groups > 1 and cpg == kpg in (4, 8, 16)"
+            }
+        }
+        else if(p.groups != 1)
+        {
+            return false; // "dense layers only (grouped=False)"
+        }
+        if(g.kpg % 8 != 0 || p.x * g.cpg > 96)
+        {
+            return false; // "K must be a multiple of 8" / "KW * C must be at most 96"
+        }
+        // Whole 16-byte chunks from an aligned start at a build-time phase: ungrouped only
+        // (grouped bakes a fixed per-group layout with no such alignment need).
+        if(!i.gatherGrouped && ((p.wi * g.cpg) % 8 != 0 || (32 * p.strideW * g.cpg) % 8 != 0))
+        {
+            return false; // "W * C and 32 * stride * C must be multiples of 8"
+        }
+        break;
+    case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
+        if(g.cpg != g.kpg || (g.cpg != 4 && g.cpg != 8) || p.c % 8 != 0)
+        {
+            return false; // "cpg = kpg in (4, 8)" / "C must be a multiple of 8"
+        }
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+/// _direct_plan: the direct kernels compile one stride (every family) and, except
+/// DIRECT_WGRAD_TILED (rocKE's own PER_AXIS_PAD_VARIANTS member on this branch), one
+/// padding. Dispatches on isFoldedVariant for the fold helper's two-step construction
+/// (direct_wgrad_fold_knobs: taps = KH*KW, or KH*KW*cpg for the per-channel families).
+inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& instance)
+{
+    if(p.strideH != p.strideW)
+    {
+        return std::nullopt; // "the direct kernels compile one stride only"
+    }
+    if(p.padH != p.padW && instance.variant != DirectVariant::DIRECT_WGRAD_TILED)
+    {
+        return std::nullopt; // "the direct kernels compile one padding only"
+    }
+    const auto g = deriveGeometry(p);
+    if(!g)
+    {
+        return std::nullopt;
+    }
+    if(!directAdmits(p, *g, instance))
+    {
+        return std::nullopt;
+    }
+    const auto geometry = directGeometry(p, *g, instance);
+    if(!geometry)
+    {
+        return std::nullopt;
+    }
+    if(!gridFits(geometry->grid, geometry->block, I32_MAX))
+    {
+        return std::nullopt;
+    }
+    if(!isFoldedVariant(instance.variant))
+    {
+        auto kernargs = directWgradKernargs(p, *g);
+        if(!kernargs)
+        {
+            return std::nullopt;
+        }
+        Step step{};
+        step.kernel = PlanKernel::SELF;
+        step.abi = Abi::DIRECT_WGRAD;
+        step.grid = geometry->grid;
+        step.block = geometry->block;
+        step.buffers = {Buffer::DY, Buffer::X, Buffer::DW, Buffer::NONE};
+        step.values = std::move(*kernargs);
+        Plan plan{};
+        plan.launched = p;
+        plan.geometry = *g;
+        plan.steps = {step};
+        // dw16 stores dW whole (a plain store, not an atomic add -- DirectWgradTiledSpec.dw16/
+        // one_split), so it needs no pre-zeroing, exactly like the folded families' own fold
+        // step below. Every other non-folded variant (dw16 is DIRECT_WGRAD_TILED-only, false
+        // elsewhere) keeps the old unconditional zero.
+        plan.zeroDw = !instance.dw16;
+        return plan;
+    }
+    // Folded: the compute pass stores one partial slot per partition into the scratch ws
+    // (no zeroing -- the fold writes dW whole).
+    const auto perChannel = isPerChannelFold(instance.variant);
+    const auto taps = perChannel ? g->cpg * instance.filterH * instance.filterW
+                                 : instance.filterH * instance.filterW;
+    if(taps <= 0 || geometry->foldChannels <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto workspaceBytesOpt
+        = wideProduct({geometry->nPartitions, taps, geometry->foldChannels, 4});
+    if(!workspaceBytesOpt || *workspaceBytesOpt > I32_MAX)
+    {
+        return std::nullopt;
+    }
+    const auto workspaceBytes = *workspaceBytesOpt;
+    const auto foldGeom = foldGeometry(geometry->foldChannels, taps);
+    if(!gridFits(foldGeom.grid, foldGeom.block, I32_MAX) || !fitsI32(geometry->nPartitions)
+       || !fitsI32(geometry->foldChannels))
+    {
+        return std::nullopt;
+    }
+
+    auto kernargs = directWgradKernargs(p, *g);
+    if(!kernargs)
+    {
+        return std::nullopt;
+    }
+    Step conv{};
+    conv.kernel = PlanKernel::SELF;
+    conv.abi = Abi::DIRECT_WGRAD;
+    conv.grid = geometry->grid;
+    conv.block = geometry->block;
+    conv.buffers = {Buffer::DY, Buffer::X, Buffer::WS, Buffer::NONE};
+    // D_bytes (the scratch ws's own byte count, workspaceBytes below) is resolved via the
+    // WS buffer's size at launch time, same as every other ABI's *_bytes slot in this
+    // header -- not a value in this trailing scalar list.
+    conv.values = *kernargs;
+
+    Step fold{};
+    fold.kernel = PlanKernel::HELPER_FOLD;
+    fold.abi = Abi::FOLD;
+    fold.grid = foldGeom.grid;
+    fold.block = foldGeom.block;
+    fold.buffers = {Buffer::WS, Buffer::NONE, Buffer::DW, Buffer::NONE};
+    // Gfx950ConvWgradStep.values: tuple(zip(DW_WGRAD_FOLD_ARGS, (n_partitions, channels))) --
+    // DW_WGRAD_FOLD_ARGS = ("parts", "channels"), the only two trailing i32 kernargs this
+    // step's wire format carries (no implicit A_bytes/D_bytes; that convention belongs to the
+    // dispatcher's ConvLaunchPlan.values(), not this adapter's serialize()/digest()).
+    fold.values = {static_cast<int32_t>(geometry->nPartitions),
+                   static_cast<int32_t>(geometry->foldChannels)};
+
+    Plan plan{};
+    plan.launched = p;
+    plan.geometry = *g;
+    plan.steps = {conv, fold};
+    plan.workspaces = {Workspace{Buffer::WS, 0, workspaceBytes}};
+    plan.zeroDw = false;
+    return plan;
+}
+
+inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& instance)
+{
+    if(instance.implicit)
+    {
+        return implicitPlan(p, *instance.implicit);
+    }
+    if(instance.direct)
+    {
+        return directPlan(p, *instance.direct);
+    }
+    return std::nullopt;
+}
+
+// ---- the deterministic fallback order -----------------------------------------------
+
+/// Deterministic order among the instances serving one problem, used only when nothing is
+/// benchmarked, recorded or trained; higher is better. Mirrors ConvDgradAotGeometry.hpp's
+/// planScore shape: direct families outrank implicit GEMM (whose N tile -- Y*X*cpg -- is
+/// mostly idle for small filters/channel counts), the fold-helper families scored the same
+/// as their own compute pass (the fold is bookkeeping, not a separate candidate), and
+/// implicit GEMM by how well its grid fills a 256-CU device, wider vectors breaking ties.
+/// NOT cross-checked against the adapter's own fallback policy (it has none written down
+/// yet beyond "first in catalog order" -- see dispatch.grouped_convolution's
+/// _SET_SEMANTICS_DIRECTIONS treatment of wgrad as a sorted set); a follow-up pass should
+/// confirm this ranking once real sweep data exists.
+inline double planScore(const AotInstance& instance, const Plan& plan)
+{
+    constexpr double CU_COUNT = 256.0;
+    if(plan.steps.empty())
+    {
+        return 0.0;
+    }
+    const auto& compute = plan.steps.front();
+    const auto blocks = static_cast<double>(compute.grid[0]) * static_cast<double>(compute.grid[1])
+                        * static_cast<double>(compute.grid[2]);
+    const auto fill = blocks >= CU_COUNT ? 1.0 : blocks / CU_COUNT;
+    if(instance.direct)
+    {
+        return 3.0 + 0.49 * fill;
+    }
+    return fill;
+}
+
+/// directWgradKernargs' 14 names, in the same order (conv_direct_args_signature's trailing
+/// i32 block, direction="wgrad").
+constexpr std::array<std::string_view, 14> DIRECT_WGRAD_KERNARG_NAMES{"p_N",
+                                                                      "p_Hi",
+                                                                      "p_Wi",
+                                                                      "p_Ho",
+                                                                      "p_Wo",
+                                                                      "p_groups",
+                                                                      "p_total_c",
+                                                                      "p_total_k",
+                                                                      "p_dY_stride_n",
+                                                                      "p_dY_stride_ho",
+                                                                      "p_dY_stride_wo",
+                                                                      "p_X_stride_n",
+                                                                      "p_X_stride_hi",
+                                                                      "p_X_stride_wi"};
+
+/// DW_WGRAD_FOLD_ARGS: the fold helper's own two trailing i32 kernargs.
+constexpr std::array<std::string_view, 2> FOLD_KERNARG_NAMES{"parts", "channels"};
+
+/// WgradReduceSpec's own 5 trailing i32 kernargs after (ws_ptr*, dw_ptr*) --
+/// wgrad_reduce_signature.
+constexpr std::array<std::string_view, 5> REDUCE_KERNARG_NAMES{
+    "wg_M", "wg_N", "ws_bytes", "dw_bytes", "groups"};
+
+/// implicitGemmKernargs' 40 names, in the same order, plus ks/ks_count (and, for a
+/// two-stage step, ws_bytes before them -- IMPLICIT_TWO_STAGE's ABI).
+constexpr std::array<std::string_view, 34> IMPLICIT_GEMM_KERNARG_NAMES{"p_N",
+                                                                       "p_Hi",
+                                                                       "p_Wi",
+                                                                       "p_C",
+                                                                       "p_K",
+                                                                       "p_Y",
+                                                                       "p_X",
+                                                                       "p_sH",
+                                                                       "p_sW",
+                                                                       "p_pH",
+                                                                       "p_pW",
+                                                                       "p_dH",
+                                                                       "p_dW",
+                                                                       "p_groups",
+                                                                       "p_Ho",
+                                                                       "p_Wo",
+                                                                       "p_cpg",
+                                                                       "p_kpg",
+                                                                       "p_wg_M",
+                                                                       "p_wg_N",
+                                                                       "p_wg_K",
+                                                                       "p_dY_stride_n",
+                                                                       "p_dY_stride_ho",
+                                                                       "p_dY_stride_wo",
+                                                                       "p_X_stride_n",
+                                                                       "p_X_stride_hi",
+                                                                       "p_X_stride_wi",
+                                                                       "p_dW_stride_k",
+                                                                       "p_dW_stride_y",
+                                                                       "p_dW_stride_x",
+                                                                       "p_magic_k_Ho_mult",
+                                                                       "p_magic_k_Ho_shift",
+                                                                       "p_magic_k_Wo_mult",
+                                                                       "p_magic_k_Wo_shift"};
+// conv_abi.py's _wgrad_arg_names(): _magic("k_", [Ho, Wo]) precedes _magic("n_", [X, cpg]),
+// which precedes _grid() (p_num_pid_m/n) -- this tail is that magic_n pair plus the grid
+// pair, in that real order (an earlier draft had p_num_pid_m/n before magic_n instead,
+// a kernarg-order bug a real kpack load caught: see IntegrationGpuGfx950ConvWgrad.cpp).
+constexpr std::array<std::string_view, 6> IMPLICIT_GEMM_KERNARG_NAMES_TAIL{"p_magic_n_X_mult",
+                                                                           "p_magic_n_X_shift",
+                                                                           "p_magic_n_cpg_mult",
+                                                                           "p_magic_n_cpg_shift",
+                                                                           "p_num_pid_m",
+                                                                           "p_num_pid_n"};
+
+// ---- KMD parsing (parseAotInstance) -----------------------------------------------------
+
+/// "implicit_gemm" / "direct" (direct_variant names its own family further) / "helper".
+inline std::optional<KernelFamily> parseKernelFamily(int64_t value)
+{
+    switch(value)
+    {
+    case 0:
+        return KernelFamily::IMPLICIT_GEMM;
+    case 1:
+        return KernelFamily::DIRECT;
+    case 2:
+        return KernelFamily::WGRAD_HELPER;
+    default:
+        return std::nullopt;
+    }
+}
+
+/// AOT_WGRAD_DIRECT_ALGORITHMS' keys, plus "none" (an implicit-GEMM instance's placeholder).
+inline std::optional<DirectVariant> parseDirectVariant(std::string_view name)
+{
+    if(name == "none")
+        return DirectVariant::NONE;
+    if(name == "direct_wgrad")
+        return DirectVariant::DIRECT_WGRAD;
+    if(name == "direct_wgrad_tiled")
+        return DirectVariant::DIRECT_WGRAD_TILED;
+    if(name == "direct_wgrad_dw")
+        return DirectVariant::DIRECT_WGRAD_DW;
+    if(name == "direct_wgrad_dw_cols")
+        return DirectVariant::DIRECT_WGRAD_DW_COLS;
+    if(name == "direct_wgrad_dw_mfma")
+        return DirectVariant::DIRECT_WGRAD_DW_MFMA;
+    if(name == "direct_wgrad_gather")
+        return DirectVariant::DIRECT_WGRAD_GATHER;
+    if(name == "direct_wgrad_grouped_mfma")
+        return DirectVariant::DIRECT_WGRAD_GROUPED_MFMA;
+    if(name == "direct_wgrad_fold")
+        return DirectVariant::HELPER_FOLD;
+    if(name == "direct_wgrad_reduce")
+        return DirectVariant::HELPER_REDUCE;
+    return std::nullopt;
+}
+
+inline bool isHelperVariant(DirectVariant variant)
+{
+    return variant == DirectVariant::HELPER_FOLD || variant == DirectVariant::HELPER_REDUCE;
+}
+
+/// The instance a kernel's metadata describes, when it is a complete instance of one
+/// family with a reviewed launch contract (mirrors
+/// builders.common.convolution_backward_filter.supports_gfx950_conv_wgrad_aot's field-level
+/// checks, not its rocKE-side spec validators -- those ran once, at catalog-build time).
+/// @p metadata answers intField(name) -> std::optional<int64_t> and stringField(name) ->
+/// const std::string*. A missing or malformed field refuses the kernel. NOT as exhaustively
+/// defensive as ConvDgradAotGeometry.hpp's own parser (no per-knob "this variant does not
+/// use this field, so it must be its placeholder" cross-check) -- a follow-up pass should
+/// harden this against a hand-corrupted KDP once a golden-vector oracle exists to verify
+/// against.
+template <typename Metadata>
+std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
+{
+    const auto* dtype = metadata.stringField("dtype");
+    if(dtype == nullptr || (*dtype != "fp16" && *dtype != "bf16"))
+    {
+        return std::nullopt;
+    }
+    if(!metadata.stringField("layout") || *metadata.stringField("layout") != "NHWC"
+       || metadata.intField("wave_size") != std::optional<int64_t>(WAVE_SIZE))
+    {
+        return std::nullopt;
+    }
+    const auto familyValue = metadata.intField("kernel_family");
+    const auto family = familyValue ? parseKernelFamily(*familyValue) : std::nullopt;
+    const auto* variantName = metadata.stringField("direct_variant");
+    const auto variant = variantName == nullptr ? std::nullopt : parseDirectVariant(*variantName);
+    if(!family || !variant)
+    {
+        return std::nullopt;
+    }
+
+    AotInstance out{};
+    out.family = *family;
+    out.dtype = *dtype;
+    out.waveSize = WAVE_SIZE;
+
+    if(*family == KernelFamily::IMPLICIT_GEMM)
+    {
+        if(*variant != DirectVariant::NONE)
+        {
+            return std::nullopt;
+        }
+        ImplicitInstance instance{};
+        const auto tileM = metadata.intField("tile_m");
+        const auto tileN = metadata.intField("tile_n");
+        const auto tileK = metadata.intField("tile_k");
+        const auto warpM = metadata.intField("warp_m");
+        const auto warpN = metadata.intField("warp_n");
+        const auto groupMerge = metadata.intField("group_merge");
+        const auto wsReplicas = metadata.intField("ws_replicas");
+        const auto splitK = metadata.intField("split_k");
+        const auto twoStage = metadata.intField("two_stage");
+        const auto vectorSizeA = metadata.intField("vector_size_a");
+        const auto vectorSizeB = metadata.intField("vector_size_b");
+        const auto vectorSizeC = metadata.intField("vector_size_c");
+        const auto grouped = metadata.intField("grouped");
+        if(!tileM || *tileM <= 0 || !tileN || *tileN <= 0 || !tileK || *tileK <= 0 || !warpM
+           || *warpM <= 0 || !warpN || *warpN <= 0 || !groupMerge || *groupMerge < 1 || !wsReplicas
+           || *wsReplicas < 0 || !splitK || !twoStage || (*twoStage != 0 && *twoStage != 1)
+           || !vectorSizeA || *vectorSizeA < 0 || !vectorSizeB || *vectorSizeB < 0 || !vectorSizeC
+           || *vectorSizeC < 0 || !grouped || (*grouped != 0 && *grouped != 1))
+        {
+            return std::nullopt;
+        }
+        instance.tileM = *tileM;
+        instance.tileN = *tileN;
+        instance.tileK = *tileK;
+        instance.warpM = *warpM;
+        instance.warpN = *warpN;
+        instance.waveSize = WAVE_SIZE;
+        instance.groupMerge = *groupMerge;
+        instance.wsReplicas = *wsReplicas;
+        instance.splitK = *splitK;
+        instance.twoStage = *twoStage == 1;
+        instance.vectorSizeA = *vectorSizeA;
+        instance.vectorSizeB = *vectorSizeB;
+        instance.vectorSizeC = *vectorSizeC;
+        instance.grouped = *grouped == 1;
+        if(instance.twoStage && instance.splitK == 1)
+        {
+            return std::nullopt; // "two_stage=1 requires split_k != 1"
+        }
+        out.implicit = instance;
+        return out;
+    }
+
+    // Direct or helper: every implicit-GEMM-only field sits at its placeholder (0, or
+    // "direct"/"none" for the string ones) -- not individually re-checked here (see the
+    // function comment); only the fields this family actually reads are parsed.
+    DirectInstance instance{};
+    instance.variant = *variant;
+    const auto readInt = [&](std::string_view field, int64_t& slot) {
+        const auto value = metadata.intField(field);
+        if(!value || *value < 0)
+        {
+            return false;
+        }
+        slot = *value;
+        return true;
+    };
+    const auto readBool = [&](std::string_view field, bool& slot) {
+        const auto value = metadata.intField(field);
+        if(!value || (*value != 0 && *value != 1))
+        {
+            return false;
+        }
+        slot = *value == 1;
+        return true;
+    };
+    // q_groups/lane_ch are in the adapter's own _OPTIONAL_DIRECT_KNOBS (direct_knobs():
+    // a 0 is "not stated", so the field is left out of the KMD and the catalog's real
+    // rocKE spec falls back to its own dataclass default -- 1 for DirectWgradTiledSpec.
+    // q_groups, 8 for DwWgradLdsSpec.lane_ch -- unlike every other optional knob here,
+    // which is boolean with 0 == its real off value, so no translation is needed there.
+    const auto readIntOrDefault = [&](std::string_view field, int64_t& slot, int64_t fallback) {
+        if(!readInt(field, slot))
+        {
+            return false;
+        }
+        if(slot == 0)
+        {
+            slot = fallback;
+        }
+        return true;
+    };
+    if(out.isHelper())
+    {
+        if(*variant == DirectVariant::HELPER_FOLD)
+        {
+            if(!readInt("taps", instance.taps) || instance.taps <= 0)
+            {
+                return std::nullopt;
+            }
+        }
+        else // HELPER_REDUCE
+        {
+            if(!readInt("reduce_ws_replicas", instance.reduceWsReplicas)
+               || instance.reduceWsReplicas <= 0)
+            {
+                return std::nullopt;
+            }
+        }
+        out.direct = instance;
+        return out;
+    }
+    if(!readInt("filter_h", instance.filterH) || !readInt("filter_w", instance.filterW)
+       || !readInt("stride_h", instance.strideH) || !readInt("stride_w", instance.strideW)
+       || !readInt("pad_h", instance.padH) || !readInt("pad_w", instance.padW)
+       || !readInt("cpg", instance.cpg) || !readInt("kpg", instance.kpg) || instance.filterH <= 0
+       || instance.filterW <= 0 || instance.strideH <= 0 || instance.strideW <= 0)
+    {
+        return std::nullopt;
+    }
+    instance.dilationH = 1;
+    instance.dilationW = 1;
+    bool ok = true;
+    switch(*variant)
+    {
+    case DirectVariant::DIRECT_WGRAD_TILED:
+        ok = readInt("prefetch", instance.prefetch) && readInt("row_unroll", instance.rowUnroll)
+             && readInt("rows_per_seg", instance.rowsPerSeg)
+             && readInt("target_blocks", instance.targetBlocks)
+             && readInt("unfold_n", instance.unfoldN) && readInt("wave_c16", instance.waveC16)
+             && readInt("wave_k16", instance.waveK16) && readInt("waves_c", instance.wavesC)
+             && readInt("waves_k", instance.wavesK) && readBool("pingpong", instance.pingpong)
+             && readBool("pp_tight", instance.ppTight)
+             && readIntOrDefault("q_groups", instance.qGroups, 1)
+             && readBool("row_tail", instance.rowTail) && readBool("gpack", instance.gpack)
+             && readBool("one_split", instance.oneSplit) && readBool("dw16", instance.dw16);
+        break;
+    case DirectVariant::DIRECT_WGRAD_DW:
+        ok = readInt("lanes_c", instance.lanesC) && readInt("lanes_w", instance.lanesW)
+             && readIntOrDefault("lane_ch", instance.laneCh, 8)
+             && readBool("xcd_pair", instance.xcdPair) && readInt("prefetch", instance.prefetch)
+             && readInt("rows_per_seg", instance.rowsPerSeg)
+             && readInt("target_blocks", instance.targetBlocks);
+        break;
+    case DirectVariant::DIRECT_WGRAD_DW_COLS:
+        ok = readInt("channels", instance.colsChannels) && readInt("strip", instance.strip)
+             && readInt("threads", instance.threadsKnob)
+             && readInt("target_blocks", instance.targetBlocks);
+        break;
+    case DirectVariant::DIRECT_WGRAD_DW_MFMA:
+        ok = readInt("prefetch", instance.prefetch) && readInt("q_tiles", instance.qTiles)
+             && readInt("rows_per_chunk", instance.rowsPerChunk)
+             && readInt("target_blocks", instance.targetBlocks)
+             && readInt("unfold_n", instance.unfoldN) && readBool("swz", instance.swz)
+             && readBool("xcd_pair", instance.xcdPair);
+        break;
+    case DirectVariant::DIRECT_WGRAD_GATHER:
+        ok = readInt("prefetch", instance.prefetch) && readInt("rows_per_seg", instance.rowsPerSeg)
+             && readInt("target_blocks", instance.targetBlocks)
+             && readInt("wave_k16", instance.waveK16) && readInt("waves_k", instance.wavesK)
+             && readBool("gather_grouped", instance.gatherGrouped);
+        break;
+    case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
+        ok = readInt("prefetch", instance.prefetch)
+             && readInt("rows_per_chunk", instance.rowsPerChunk)
+             && readInt("target_blocks", instance.targetBlocks)
+             && readInt("wave_q4", instance.waveQ4) && readInt("waves_q", instance.wavesQ);
+        break;
+    case DirectVariant::DIRECT_WGRAD:
+        ok = readInt("ho_per_block", instance.hoPerBlock) && readInt("mfma_k", instance.mfmaK)
+             && readInt("waves_c", instance.wavesC) && readInt("waves_k", instance.wavesK)
+             && readInt("waves_q", instance.wavesQ);
+        break;
+    default:
+        ok = false;
+    }
+    if(!ok)
+    {
+        return std::nullopt;
+    }
+    out.direct = instance;
+    return out;
+}
+
+} // namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_aot

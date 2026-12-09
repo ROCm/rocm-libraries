@@ -26,6 +26,7 @@ from kernels.conv.direct_aot_jobs import (
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.conv.direct_aot_jobs import _knob_grid
 from kernels.conv.direct_variants import (
+    DIRECT_DGRAD_FLEX_MFMA,
     DIRECT_DGRAD_PATCH_WMMA,
     DIRECT_DGRAD_SMALLC_WMMA,
     DIRECT_DGRAD_WMMA,
@@ -139,8 +140,9 @@ def test_only_the_nongrouped_kernel_is_dilated(jobs):
 
 
 def test_python_only_families_stay_out_of_the_shipped_grid(jobs, monkeypatch):
-    """The forward families with no C++ mirror (rr, rowstream, tap1d) and the
-    rr filter format are not in the grid ``enumerate_direct_jobs`` walks by
+    """The forward families with no C++ mirror (rr, rowstream, tap1d), the WIP
+    strided dgrad pass of the flex-MFMA kernel (dgrad_flex_mfma), and the rr
+    filter format are not in the grid ``enumerate_direct_jobs`` walks by
     default (the one the hipDNN packaging enumerates); the benchmark's
     ``compile_all_direct`` still builds them."""
     from kernels.conv.direct_aot_jobs import direct_grid_variants
@@ -150,6 +152,7 @@ def test_python_only_families_stay_out_of_the_shipped_grid(jobs, monkeypatch):
         DIRECT_FWD_RR_MFMA,
         DIRECT_FWD_ROWSTREAM_MFMA,
         DIRECT_FWD_TAP1D_MFMA,
+        DIRECT_DGRAD_FLEX_MFMA,
     }
     shipped = {j.identity.algorithm for j in jobs}
     assert not shipped & (PYTHON_ONLY_DIRECT_VARIANTS | {DIRECT_FWD_RR_WFMT})
@@ -158,6 +161,9 @@ def test_python_only_families_stay_out_of_the_shipped_grid(jobs, monkeypatch):
     )
     assert dks.count_direct_jobs(("fwd",), _ARCH, python_only=True) > (
         dks.count_direct_jobs(("fwd",), _ARCH)
+    )
+    assert dks.count_direct_jobs(("dgrad",), _ARCH, python_only=True) > (
+        dks.count_direct_jobs(("dgrad",), _ARCH)
     )
     # Each still has buildable jobs for the benchmark sweep.
     for variant in PYTHON_ONLY_DIRECT_VARIANTS:

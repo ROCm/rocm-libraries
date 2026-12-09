@@ -377,11 +377,14 @@ class TestCliEndToEnd:
 @pytest.mark.quick
 @pytest.mark.parametrize("rocke_root", _ROCKE_EXAMPLE, ids=_ROOT_IDS)
 def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
-    """rocKE specs and hipDNN KMDs spell dtype in two DELIBERATE vocabularies:
+    """rocKE specs and hipDNN KMDs may spell dtype in two DELIBERATE vocabularies:
     `spec.dtype` is the builder's Python spelling ("bf16"), `metadata.dtype` the
     hipDNN DataType enum name ("BF16" here, "BFLOAT16"/"HALF" in the gfx950 dense
     bundle -- data_types.fbs:6-26), and a raw string compare false-positives on
-    every rocKE kernel that ships."""
+    every rocKE kernel that ships. The conv AOT bundles keep the builder spelling
+    in `metadata.dtype` too (their kernel matchers compare it against it), which
+    the drift check must accept as well."""
+    differing = 0
     for kdp in _rocke_bundles(rocke_root):
         kernels = _kernels(_read(kdp))
         # A multi-launch kernel (RFC 0017 section 15.1) has `sources`, not `kernel_source`;
@@ -391,12 +394,14 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
         )
         spec = source["spec"]
         meta = kernels[0]["metadata"]
-        # The premise: two different spellings of one type (bf16/BF16,
-        # fp16/FP16, ...). A failure here means the bundle changed and the
-        # regression needs re-grounding.
-        assert spec["dtype"] != meta["dtype"], kdp
-        assert spec["dtype"].upper() == meta["dtype"], kdp
+        if spec["dtype"] != meta["dtype"]:
+            # Two different spellings of one type (bf16/BF16, fp16/FP16, ...).
+            assert spec["dtype"].upper() == meta["dtype"], kdp
+            differing += 1
         assert metadata_spec_drift(kernels, ("dtype",)) == [], kdp
+    # The premise: at least one tracked bundle spells the two differently. A failure
+    # here means the bundles changed and the regression needs re-grounding.
+    assert differing > 0, rocke_root
 
 
 @pytest.mark.quick
