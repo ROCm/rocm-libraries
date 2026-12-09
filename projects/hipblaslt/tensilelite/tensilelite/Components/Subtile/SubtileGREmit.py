@@ -40,6 +40,7 @@ from rocisa.instruction import (
 from .SubtileGeometry import (
     RegList,
     GRTag_1x1, GRTag_1x2, GRTag_2x2, GRTag_TLU1,
+    sharedSwizzleBpe,
 )
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
@@ -769,7 +770,7 @@ def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowO
   writer.vgprPool.checkIn(tmpVgpr)
   writer.sgprPool.checkIn(tmpSgpr)
 
-def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffset):
+def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffset, swizzleBpe):
   module.add(VAddU32(dst=vgpr(rowOffset), src0=vgpr(rowId), src1=vgpr(rowOffset), comment="%s: row offset"%tileInfo.tc))
   _grComputeOffset_legacy(module, writer, tileInfo, colId, rowOffset, tileInfo.sharedVgprGROffset[0])
   for i in range(1, len(tileInfo.sharedVgprGROffset)):
@@ -779,7 +780,7 @@ def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffse
     rotatedcolId = writer.vgprPool.checkOut(1, tag="_grComputeAllOffsets_legacy_rotatedcolId")
     loadWidth = tileInfo.loadWidthGR
     if tileInfo.loadRatioGR == 0.5 and not tileInfo.isPreShuffled:
-      if tileInfo.bpe == 1:  # FP8: intra-block K_group +2 rotation, preserving block bit
+      if swizzleBpe == 1:  # FP8: intra-block K_group +2 rotation, preserving block bit
         tmpBlock = writer.vgprPool.checkOut(1, tag="_grComputeAllOffsets_legacy_tmpBlock")
         module.add(VAndB32(dst=vgpr(tmpBlock), src0=vgpr(colId), src1=hex(4), comment="%s: block_bit = colId & 4"%tileInfo.tc))
         module.add(VAndB32(dst=vgpr(rotatedcolId), src0=vgpr(colId), src1=hex(3), comment="%s: K_group = colId & 3"%tileInfo.tc))
@@ -798,13 +799,15 @@ def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffse
     writer.vgprPool.checkIn(rotatedcolId)
 
 def _grSwizzleColIds(module, kernel, writer, pairs, blockSize, numRowsPerLDSBanks,
-                     laneId, waveId):
+                     laneId, waveId, swizzleBpe):
   """Row-major GR colId swizzle for the tensors sharing this layout.
 
   `pairs` is [(tileInfo, colId), ...].  The base swizzle does not depend on the
   tensor, so it is computed on the first colId and copied to the rest; only the
   loadRatioGR rotation is per tensor.  NN and TT pass a single pair, since there
-  only one operand is row-major.
+  only one operand is row-major.  `swizzleBpe` selects the swizzle family (1 for
+  FP8 and BF8); with both operands it is sharedSwizzleBpe, not each tensor's
+  own bpe.
   """
   tmpVgpr = writer.vgprPool.checkOut(3, tag="_grSwizzleColIds_tmpVgpr")
   ldsRowId = tmpVgpr
@@ -825,7 +828,7 @@ def _grSwizzleColIds(module, kernel, writer, pairs, blockSize, numRowsPerLDSBank
   module.add(VLShiftRightB32(dst=vgpr(ldsRowId), shiftHex=hex(blockSize.bit_length()-1), src=vgpr(laneId), comment="row id within wave"))
   module.add(VLShiftRightB32(dst=vgpr(ldsRowId), shiftHex=hex(numRowsPerLDSBanks.bit_length()-1), src=vgpr(ldsRowId), comment="lds row id"))
   module.add(VAndB32(dst=vgpr(tmp), src0=vgpr(ldsRowId), src1=hex(1), comment="swap_bit = ldsRowId & 1"))
-  if baseInfo.bpe == 1:  # FP8: step1=block-swap, step2=wave K_group rotation
+  if swizzleBpe == 1:  # FP8: step1=block-swap, step2=wave K_group rotation
     module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(int(math.log2(half))), src=vgpr(tmp),
                comment=f"swap_bit * {half}"))
     module.add(VXorB32(dst=vgpr(baseColId), src0=vgpr(baseColId), src1=vgpr(tmp),
@@ -885,9 +888,9 @@ def _graTileAssignment_rowMajorSingle(writer, kernel, module, tileInfo):
   module.add(VAndB32(dst=vgpr(colId), src0=vgpr("Serial"), src1=(blockSize-1), comment="get col_id in wave for %uB load"%loadWidth))
   module.add(VLShiftRightB32(dst=vgpr(rowId), shiftHex=hex(blockSize.bit_length()-1), src=vgpr(laneId), comment="row id within wave"))
   _grSwizzleColIds(module, kernel, writer, [(tileInfo, colId)], blockSize,
-                   numRowsPerLDSBanks, laneId, waveId)
+                   numRowsPerLDSBanks, laneId, waveId, tileInfo.bpe)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowOffset)
-  _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffset)
+  _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffset, tileInfo.bpe)
   writer.vgprPool.checkIn(tmpVgpr)
 
 
@@ -944,13 +947,18 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   # swizzled again; pass only the tensors that still need it.
   swizzlePairs = [(t, c) for t, c in ((tileInfoA, colIdA), (tileInfoB, colIdB))
                   if not t.isPreShuffled]
+  # B's base swizzle and second-load rotation follow the shared swizzle, not B's
+  # own bpe, except with a pre-shuffled A: no mixed-type layout is validated for
+  # that case (the FP8 LR path ignores A's pre-shuffled layout), so B's swizzle
+  # follows B's own bpe there.
+  swizzleBpe = tileInfoB.bpe if tileInfoA.isPreShuffled else sharedSwizzleBpe(tileInfoA)
   if swizzlePairs:
     _grSwizzleColIds(module, kernel, writer, swizzlePairs,
-                     blockSize, numRowsPerLDSBanks, laneId, waveId)
+                     blockSize, numRowsPerLDSBanks, laneId, waveId, swizzleBpe)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, waveId, rowOffsetA)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, waveId, rowOffsetB)
-  _grComputeAllOffsets_legacy(module, writer, tileInfoA, colIdA, rowId, rowOffsetA)
-  _grComputeAllOffsets_legacy(module, writer, tileInfoB, colIdB, rowId, rowOffsetB)
+  _grComputeAllOffsets_legacy(module, writer, tileInfoA, colIdA, rowId, rowOffsetA, swizzleBpe)
+  _grComputeAllOffsets_legacy(module, writer, tileInfoB, colIdB, rowId, rowOffsetB, swizzleBpe)
 
   for tile, rowOff in ((tileInfoA, rowOffsetA), (tileInfoB, rowOffsetB)):
     if tile.isPreShuffled:
