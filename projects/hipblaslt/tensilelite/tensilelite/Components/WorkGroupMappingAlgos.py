@@ -410,12 +410,15 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
     Clusters are dispatched round-robin over 8 XCCs; XCCs [0,4) and [4,8) form the two AIDs,
     each with its own GL2. With ClusterAIDMapping == -2 each cluster reads its xcc from
     MSG_RTN_GET_SE_AID_ID. For dispatch id c = cx + Cx*cy over a Cx x Cy cluster grid with
-    Nc = Cx*Cy:
+    Nc = Cx*Cy and Nf = Nc - Nc%8, the ids c < Nf get
         aid = xcc // 4
         l   = aid*(Nc/2) + (c//8)*4 + xcc%4
     If the hardware dispatch is strictly round-robin over XCCs within the launch, then
     xcc = (c + s) % 8 for a fixed starting XCC s, every block of 8 consecutive ids covers
-    all 8 XCCs, and l is a bijection of [0, Nc). Each AID then gets
+    all 8 XCCs, and AID a fills [a*Nc/2, a*Nc/2 + Nf/2). The last Nc%8 ids fill the
+    U = Nc/2 - Nf/2 slots left in each half in order, ignoring their xcc: with k = c - Nf,
+        l   = Nf/2 + k  if k < U  else  Nf + k
+    so l is a bijection of [0, Nc). Each AID then gets
     the l range of one half of the grid, split along N (both GL2s read all of A, B is read
     once) or along M, whichever duplicates the smaller operand. Peer positions inside a
     cluster are kept, so multicast masks are unaffected.
@@ -427,7 +430,8 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
     h = min(H, Lp - b*H): p = b*H + r % h, q = r // h. Any W consecutive l then cover a
     (W/H) x H block instead of a 1 x W strip.
 
-    Skipped at runtime unless the grid is a whole number of clusters and Nc % 8 == 0.
+    Skipped at runtime unless the grid is a whole number of clusters and Nc is even; an
+    even Nc has an even Cx or Cy, which the split below always picks.
     """
     module = Module("ClusterAIDRemap")
     start = kernel["ClusterAIDMapping"]
@@ -451,7 +455,8 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
 
     # The first 6 sgprs are used by the remap itself; band ordering adds
     #   sS = split direction (0 = split N, 1 = split M), sJ = index j inside the half,
-    #   sQ = H = |WGM|, sR = divisor / band height h.
+    #   sQ = H = |WGM|, sR = divisor / band height h. Before that, sQ (Nf), sJ and sR are
+    #   scratch for computing l.
     # WGM is only known at runtime, so all 10 are always allocated.
     with writer.allocTmpSgpr(10, tag="ClusterAIDRemap") as tmp:
         sCx, sCy, sHalf, sL, sT, sP = range(tmp.idx, tmp.idx + 6)
@@ -470,9 +475,10 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=hex(log2cs), src=sgpr("NumWorkGroups0"), comment="Cx"))
         module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=hex(log2ck), src=sgpr("NumWorkGroups1"), comment="Cy"))
         module.add(SMulI32(dst=sgpr(sHalf), src0=sgpr(sCx), src1=sgpr(sCy), comment="Nc"))
-        module.add(SAndB32(dst=sgpr(sT), src0=sgpr(sHalf), src1=hex(numXCC - 1)))
-        module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="Nc % 8 == 0?"))
+        module.add(SAndB32(dst=sgpr(sT), src0=sgpr(sHalf), src1=1))
+        module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="Nc even?"))
         module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
+        module.add(SAndB32(dst=sgpr(sQ), src0=sgpr(sHalf), src1=hex(~(numXCC - 1) & 0xFFFFFFFF), comment="Nf = Nc - Nc % 8"))
         module.add(SLShiftRightB32(dst=sgpr(sHalf), shiftHex=hex(1), src=sgpr(sHalf), comment="Nc / 2"))
 
         # ---- dispatch id c of this cluster; keep only the peer position in WorkGroup0/1 ----
@@ -489,14 +495,24 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(SLShiftRightB32(dst=sgpr(sP), shiftHex=hex(16), src=sgpr(sP)))
         module.add(SAndB32(dst=sgpr(sP), src0=sgpr(sP), src1=hex(numXCC - 1), comment="xcc from hardware"))
 
-        # ---- l = aid*Nc/2 + (c//8)*4 + xcc%4: [0, Nc/2) belongs to AID0, [Nc/2, Nc) to AID1 ----
+        # ---- l: [0, Nc/2) belongs to AID0, [Nc/2, Nc) to AID1 ----
+        # Both forms are computed and c >= Nf selects one.
+        # The last Nc % 8 clusters fill the U = Nc/2 - Nf/2 slots left at the end of each half.
+        module.add(SSubU32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sQ), comment="k = c - Nf"))
+        module.add(SLShiftRightB32(dst=sgpr(sR), shiftHex=hex(1), src=sgpr(sQ), comment="Nf / 2"))
+        module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sHalf), src1=sgpr(sR), comment="U = Nc/2 - Nf/2"))
+        module.add(SCmpLtU32(src0=sgpr(sJ), src1=sgpr(sT), comment="k < U: AID0's half"))
+        module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr(sR), src1=sgpr(sQ)))
+        module.add(SAddU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sT), comment="leftover l = k < U ? Nf/2 + k : Nf + k"))
         module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(log2(xccPerAID)), src=sgpr(sP), comment="aid"))
         module.add(SMulI32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sHalf), comment="aid * Nc/2"))
-        module.add(SLShiftRightB32(dst=sgpr(sL), shiftHex=hex(log2(numXCC)), src=sgpr(sL), comment="c // 8"))
-        module.add(SLShiftLeftB32(dst=sgpr(sL), shiftHex=hex(log2(xccPerAID)), src=sgpr(sL), comment="(c // 8) * 4"))
+        module.add(SLShiftRightB32(dst=sgpr(sR), shiftHex=hex(log2(numXCC)), src=sgpr(sL), comment="c // 8"))
+        module.add(SLShiftLeftB32(dst=sgpr(sR), shiftHex=hex(log2(xccPerAID)), src=sgpr(sR), comment="(c // 8) * 4"))
         module.add(SAndB32(dst=sgpr(sP), src0=sgpr(sP), src1=hex(xccPerAID - 1), comment="xcc % 4"))
-        module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sP)))
-        module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sT), comment="l = aid*Nc/2 + (c//8)*4 + xcc%4"))
+        module.add(SAddU32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sP)))
+        module.add(SAddU32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sT), comment="aid*Nc/2 + (c//8)*4 + xcc%4"))
+        module.add(SCmpGeU32(src0=sgpr(sL), src1=sgpr(sQ), comment="c >= Nf: one of the last Nc % 8"))
+        module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sJ), src1=sgpr(sR), comment="l"))
 
         # ---- choose the split dim (split N along cy, split M along cx) ----
         module.add(SAndB32(dst=sgpr(sT), src0=sgpr(sCy), src1=1))
