@@ -56,6 +56,10 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionPaged.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151ConvFwdFmaIgemmMatchers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151ConvFwdBiasFmaIgemmMatchers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151ConvFwdBiasActFmaIgemmMatchers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151ConvFwdResidualFmaIgemmMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestIngestorDispatchAliases.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPackLaunchValues.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanHeader.cpp
@@ -185,6 +189,10 @@ target_sources(hip_kernel_provider_census_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionCatalog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionDecodePacks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151ConvFwdFmaIgemmPacks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151ConvFwdBiasFmaIgemmPacks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151ConvFwdBiasActFmaIgemmPacks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151ConvFwdResidualFmaIgemmPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvDgradAotPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradAotPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradAotModelBinding.cpp

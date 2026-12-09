@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "8e23350f-4283-4877-8220-26f79f42ba63",
+  "name": "Gfx1151ConvFwdFmaIgemm selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.gfx1151_conv_fwd_fma_igemm.score"
+  }
+}

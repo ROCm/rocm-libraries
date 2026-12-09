@@ -14,6 +14,7 @@ This page covers:
 - `library/kernels/common/conv_direct_fwd_pp_mfma.py` (gfx950 ping-pong direct forward)
 - `library/kernels/common/conv_direct_pp_mfma.py` (the ping-pong pipeline the gfx950 direct dgrad and forward share)
 - `library/kernels/common/conv_direct_fwd_flex_mfma.py` (gfx950 flattened-pixel direct forward)
+- `library/kernels/common/conv_fwd_fma_igemm.py` (scalar-FMA implicit-GEMM forward)
 - `library/kernels/common/img2col.py`
 
 Pooling (`platform/python/rocke/instances/common/pooling.py`) is a platform
@@ -1676,6 +1677,64 @@ least 1, the input image, output image, weight tensor and workspace slab
 variant `direct_fwd_flex_mfma`). The C++ twin covers every knob; the
 byte-identity gate is `library/tests/parity/conv_direct_fwd_flex_mfma_emit.{c,py}`,
 the GPU numeric test `library/tests/test_direct_fwd_flex_mfma.py`.
+
+## Implicit-GEMM Forward on Scalar FMA
+
+`library/kernels/common/conv_fwd_fma_igemm.py`, spec `ConvFwdFmaIgemmSpec`,
+builder `build_conv_fwd_fma_igemm` (C++ twin `instance_conv_fwd_fma_igemm.h`).
+A forward that uses no matrix instruction: the implicit GEMM
+(`m = N*Do*Ho*Wo`, `n = K / groups`, `k = Z*Y*X*C / groups`) is accumulated in
+fp32 by scalar fused multiply-adds, so one builder serves fp32, fp16 and bf16
+storage, fp32 included on targets whose matrix atoms take 16-bit operands only.
+The builder does not read the arch and has no arch gate; the kernel has been
+launched and checked on gfx1151 only.
+
+A workgroup of 256 threads owns a tile of 128 flattened output positions
+(`TILE_M`) and `tile_n` (32, 64 or 128) output channels of one group;
+`blockIdx.y` carries the group and the channel tile:
+
+- the reduction advances in steps of 16 channels (`TILE_C`) of one filter tap;
+  in each step every thread gathers 8 input values and `tile_n / 16` weight
+  values straight from the tensors (no im2col buffer), converts them to fp32
+  and stores them into the shared A and B tiles; a padded tap, a row past the
+  last output position and a channel past the group's last read as zero;
+- the shared tiles are double buffered: the loads of step `it + 1` are issued
+  before the multiply-adds of step `it` and stored into the other buffer after
+  them, with one barrier per step;
+- each thread accumulates an `8 x (tile_n / 16)` register tile from the shared
+  tiles;
+- the epilogue adds the bias, adds the residual before or after the
+  activation, casts and stores; rows and channels past the problem's extents
+  are not written;
+- element offsets are 64-bit, so a tensor may hold more than 2^31 elements.
+
+Runtime (kernargs): every input, filter and output extent, the stride, leading
+padding and dilation per axis and the group count, for 1-D, 2-D and 3-D
+problems (an unused axis passes extent 1, stride 1, padding 0, dilation 1); a
+trailing padding is implied by the output extent. With `has_act`: the
+activation mode (`p_act`, the `ACT_*` values: ReLU with a threshold, an upper
+clip and a slope below the threshold, sigmoid, tanh, ELU with an alpha, GELU,
+tanh-approximated GELU, swish, softplus, identity; any other value leaves the
+result unchanged), its three parameters, and whether the bias is read. ELU and
+GELU evaluate `expm1` and `erf` in fp32 from polynomials emitted by the
+builder. With `has_residual`: whether
+the residual is added before or after the activation. Build-time: the dtype,
+the layout (`channels_last`: N[D]HWC activations with K[Z]YXC weights,
+otherwise NC[D]HW with KC[Z]YX), `tile_n` and the fused tail (`has_bias`,
+`has_act`, `has_residual`). Constraints: `has_act` requires `has_bias`,
+`has_residual` requires `has_act`. `conv_fwd_fma_igemm_grid` gives the launch
+grid and `conv_fwd_fma_igemm_signature` the launch signature.
+
+`library/dispatch/conv_fwd_fma_igemm.py` selects the kernel on the gfx11 and
+gfx12 targets: `tile_n` is the narrowest of 32, 64 and 128 that holds the
+output channels of one group (128 past that), and a grouped problem with
+fewer than 16 output channels per group is refused. The three tile widths are
+also registered as opt-in candidates for sweeps. Not in the AOT kernel cache.
+The C++ twin covers every knob; the byte-identity gate is
+`library/tests/parity/conv_fwd_fma_igemm_emit.{c,py}`, the GPU numeric test
+`library/tests/test_conv_fwd_fma_igemm.py`, the dispatch test
+`library/tests/dispatch/test_conv_fwd_fma_igemm_dispatch.py` and the benchmark
+`library/benchmarks/common/benchmark_conv_fwd_fma_igemm.py`.
 
 ## Winograd Forward (gfx1250)
 

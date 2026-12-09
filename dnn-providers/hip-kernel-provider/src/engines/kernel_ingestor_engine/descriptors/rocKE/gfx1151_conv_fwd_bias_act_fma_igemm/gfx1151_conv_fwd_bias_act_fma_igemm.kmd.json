@@ -1,0 +1,19 @@
+{
+  "version": "1.0",
+  "id": "7862be66-3a3e-4511-b8cb-80b0249c10e9",
+  "name": "Gfx1151ConvFwdBiasActFmaIgemm variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "channels_last",
+      "type": "int"
+    },
+    {
+      "name": "tile_n",
+      "type": "int"
+    }
+  ]
+}

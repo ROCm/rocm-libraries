@@ -1,0 +1,75 @@
+# Source of truth for the shipped hipkernel:Gfx1151ConvFwdBiasFmaIgemm catalog: a
+# forward convolution followed by a per-output-channel bias ADD, for the gfx11 and
+# gfx12 targets. It is the rocKE FMA implicit-GEMM kernel of
+# hipkernel:Gfx1151ConvFwdFmaIgemm (kernels/common/conv_fwd_fma_igemm.py, see
+# configs/gfx1151_conv_fwd_fma_igemm.yaml) built with its bias epilogue (has_bias).
+# One kernel per dtype x layout x output-channel tile.
+#
+# The native matcher (Gfx1151ConvFwdBiasFmaIgemmNative.cpp) admits conv_fprop ->
+# ADD(bias) with the intermediate virtual and picks the tile from the output channels
+# per group, so each graph has one candidate. Every kernel compiles for its shard's
+# LLVM generic processor (target: generic).
+
+dialect: packaged
+authored_subpath: rocKE/gfx1151_conv_fwd_bias_fma_igemm
+engine:
+  name: hipkernel:Gfx1151ConvFwdBiasFmaIgemm
+  # The native matcher declines override-shape graphs.
+  sdk_version: "1.0.0"
+  knobs: []
+  heuristic: native
+
+kmd_fields:
+- name: dtype
+  type: string
+- name: channels_last
+  type: int
+- name: tile_n
+  type: int
+
+specialization:
+  metadata_fields:
+  - dtype
+  - channels_last
+  - tile_n
+  matcher_only_fields: []
+  vocabulary:
+    dtype: {fp32: FLOAT, fp16: HALF, bf16: BFLOAT16}
+  bindings:
+    dtype: {field: dtype}
+    channels_last: {field: channels_last}
+    tile_n: {field: tile_n}
+
+graph_match:
+  shape: shared_shape
+  discriminator: none
+
+kernel_source_kind: rocke
+workspace_policy: none
+
+packs:
+- name: gfx1151_conv_fwd_bias_fma_igemm
+  arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201]
+  kernel_defaults:
+    kind: rocke
+    source: kernels/common/conv_fwd_fma_igemm.py
+    builder: build_conv_fwd_fma_igemm
+    target: generic
+  variants:
+  - name: conv_fwd_bias_fma_igemm.{dtype}_cl{channels_last}_n{tile_n}
+    metadata: [dtype, channels_last, tile_n]
+    vocabulary:
+      dtype: {fp32: FLOAT, fp16: HALF, bf16: BFLOAT16}
+    spec_order: [dtype, channels_last, tile_n, has_bias]
+    spec_defaults:
+      has_bias: true
+    shape_axes:
+      dtype: [fp32, fp16, bf16]
+      channels_last: [false, true]
+    knob_sets:
+      tile:
+      - {tile_n: 32}
+      - {tile_n: 64}
+      - {tile_n: 128}
+    shapes:
+    - {knobs: tile}

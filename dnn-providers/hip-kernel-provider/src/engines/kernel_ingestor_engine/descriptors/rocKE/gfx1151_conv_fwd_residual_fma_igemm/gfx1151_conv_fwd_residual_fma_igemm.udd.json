@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "8ae3c0ab-d9ba-444f-8ba9-c6e3486c7563",
+  "name": "Gfx1151ConvFwdResidualFmaIgemm dispatch",
+  "dispatch_symbol": "hipkernel.gfx1151_conv_fwd_residual_fma_igemm.dispatch"
+}

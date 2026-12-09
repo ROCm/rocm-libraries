@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "id": "9c02c724-95ce-4930-a0d5-6888de249d0a",
+  "name": "hipkernel:Gfx1151ConvFwdResidualFmaIgemm",
+  "sdk_version": "1.0.0",
+  "graph_match": {
+    "native": "hipkernel.gfx1151_conv_fwd_residual_fma_igemm.graph_match"
+  },
+  "metadata": "6f465f56-cca2-4024-8ca2-540dd876e749",
+  "sort_kernel_catalog": {
+    "default": "b9dacaf9-998c-41f6-860b-ded25dcb59c0"
+  }
+}

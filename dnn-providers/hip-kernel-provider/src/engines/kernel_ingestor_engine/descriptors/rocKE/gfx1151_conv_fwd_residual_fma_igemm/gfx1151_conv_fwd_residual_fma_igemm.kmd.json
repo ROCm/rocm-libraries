@@ -1,0 +1,19 @@
+{
+  "version": "1.0",
+  "id": "6f465f56-cca2-4024-8ca2-540dd876e749",
+  "name": "Gfx1151ConvFwdResidualFmaIgemm variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "channels_last",
+      "type": "int"
+    },
+    {
+      "name": "tile_n",
+      "type": "int"
+    }
+  ]
+}

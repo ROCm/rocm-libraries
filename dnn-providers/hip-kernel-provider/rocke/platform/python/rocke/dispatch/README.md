@@ -49,6 +49,8 @@ library tree and use the same `core.py` contracts and coverage invariants:
   separate families (gated delta-rule recurrences, no code shared with SDPA).
   See `dsl_docs/instances/kda.md`.
 - `library/dispatch/grouped_convolution.py` — grouped convolution.
+- `library/dispatch/conv_fwd_fma_igemm.py` — scalar-FMA implicit-GEMM
+  forward convolution for the gfx11 and gfx12 targets.
 
 ## Current Scope
 

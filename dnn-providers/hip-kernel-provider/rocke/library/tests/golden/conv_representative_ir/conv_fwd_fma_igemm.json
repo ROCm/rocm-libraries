@@ -1,0 +1,123 @@
+{
+  "aliases": {},
+  "fingerprint": "6f9f393c42c651299cd2dc1dbd8aea3ac312b8e93c7d63cc582429bfcd89dbf2",
+  "flavors": {
+    "llvm20": {
+      "cases": {
+        "conv_fwd_fma_igemm/gfx1151/bf16_nchw_n32_bias_act_res": {
+          "arch": "gfx1151",
+          "bytes": 321202,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n32_nchw_bias_act_res_bf16",
+          "sha256": "60628f9dfa30edc359bc3f0437562b7b0c3edc875ad3f42b88eee3699cca20fb",
+          "status": "ok"
+        },
+        "conv_fwd_fma_igemm/gfx1151/fp32_nhwc_n128": {
+          "arch": "gfx1151",
+          "bytes": 283784,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n128_nhwc_fp32",
+          "sha256": "16cc3591d5209a1ada40185d4d35bc40ff043209c7e9a9ed67f86bd3345be492",
+          "status": "ok"
+        },
+        "conv_fwd_fma_igemm/gfx1201/fp16_nhwc_n64_bias": {
+          "arch": "gfx1201",
+          "bytes": 190321,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n64_nhwc_bias_fp16",
+          "sha256": "5da0c40b4f6053203386f8a9e08470191c8bc5ef1116b11e7906ccb6abf2615b",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm22": {
+      "cases": {
+        "conv_fwd_fma_igemm/gfx1151/bf16_nchw_n32_bias_act_res": {
+          "arch": "gfx1151",
+          "bytes": 321209,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n32_nchw_bias_act_res_bf16",
+          "sha256": "facd0aa5cf51114a3963be2c1773cbc118b8b500d9006c78c220af338af720a7",
+          "status": "ok"
+        },
+        "conv_fwd_fma_igemm/gfx1151/fp32_nhwc_n128": {
+          "arch": "gfx1151",
+          "bytes": 283791,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n128_nhwc_fp32",
+          "sha256": "ace88f69ede5f563132268d3b48fa476f5951893e28f1f99b3458ea91b4db324",
+          "status": "ok"
+        },
+        "conv_fwd_fma_igemm/gfx1201/fp16_nhwc_n64_bias": {
+          "arch": "gfx1201",
+          "bytes": 190328,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n64_nhwc_bias_fp16",
+          "sha256": "26337be92dbfde10931cb0808538d49379b622b42f04adf8cc4597e01bef1af2",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm23": {
+      "cases": {
+        "conv_fwd_fma_igemm/gfx1151/bf16_nchw_n32_bias_act_res": {
+          "arch": "gfx1151",
+          "bytes": 321273,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n32_nchw_bias_act_res_bf16",
+          "sha256": "7a23ad2a6a5727c665d4011fe234f3b3d804f3725bbe228d627cb002891d7aa4",
+          "status": "ok"
+        },
+        "conv_fwd_fma_igemm/gfx1151/fp32_nhwc_n128": {
+          "arch": "gfx1151",
+          "bytes": 283855,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n128_nhwc_fp32",
+          "sha256": "2b50ec640da9e89a9780021ccd5f4103b3f4f95f6451129b5b94ee4efcf779b0",
+          "status": "ok"
+        },
+        "conv_fwd_fma_igemm/gfx1201/fp16_nhwc_n64_bias": {
+          "arch": "gfx1201",
+          "bytes": 190392,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n64_nhwc_bias_fp16",
+          "sha256": "911ecfee85e2662f5a1c418119e63e14252efc967a867205837d39129c06c52d",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm24": {
+      "cases": {
+        "conv_fwd_fma_igemm/gfx1151/bf16_nchw_n32_bias_act_res": {
+          "arch": "gfx1151",
+          "bytes": 321273,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n32_nchw_bias_act_res_bf16",
+          "sha256": "7a23ad2a6a5727c665d4011fe234f3b3d804f3725bbe228d627cb002891d7aa4",
+          "status": "ok"
+        },
+        "conv_fwd_fma_igemm/gfx1151/fp32_nhwc_n128": {
+          "arch": "gfx1151",
+          "bytes": 283855,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n128_nhwc_fp32",
+          "sha256": "2b50ec640da9e89a9780021ccd5f4103b3f4f95f6451129b5b94ee4efcf779b0",
+          "status": "ok"
+        },
+        "conv_fwd_fma_igemm/gfx1201/fp16_nhwc_n64_bias": {
+          "arch": "gfx1201",
+          "bytes": 190392,
+          "family": "conv_fwd_fma_igemm",
+          "kernel_name": "conv_fwd_fma_igemm_n64_nhwc_bias_fp16",
+          "sha256": "911ecfee85e2662f5a1c418119e63e14252efc967a867205837d39129c06c52d",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    }
+  },
+  "schema": "ck.dsl.ir_golden_sha256/v2"
+}
