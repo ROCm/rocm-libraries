@@ -23,16 +23,15 @@
 #   pytest test_MAC_F32C_dual_issue.py -v
 ################################################################################
 
-import os
 import random
 import re
-import shutil
 import subprocess
 
 import pytest
 from types import SimpleNamespace
 
-from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+from rocisa_test_state import preserve_rocisa_kernel_state
+from toolchain_test_helpers import cxx_compiler, use_isa
 
 pytestmark = pytest.mark.unit
 
@@ -41,23 +40,10 @@ VOPD_ARCHS = ["gfx1100", "gfx1201"]
 NEG_TEMPS = 4
 
 
-def _assembler():
-    return shutil.which("amdclang++") or "/opt/rocm/llvm/bin/amdclang++"
-
-
-def _init_rocisa(arch):
-    from rocisa import rocIsa
-    from tensilelite.Common.Architectures import gfxToIsa
-    ri = rocIsa.getInstance()
-    isa = gfxToIsa(arch)
-    ri.init(isa, _assembler())
-    ri.setKernel(isa, WAVESIZE_32)
-
-
 @pytest.fixture(scope="module", autouse=True, params=VOPD_ARCHS)
 def _rocisa_arch(request):
     with preserve_rocisa_kernel_state():
-        _init_rocisa(request.param)
+        use_isa(request.param, WAVESIZE_32)
         yield request.param
 
 
@@ -171,9 +157,7 @@ def test_vopd_bank_rules_hold_for_any_valub_base(ccA, ccB, iu, b_base):
 @pytest.mark.parametrize("ccA,ccB", ALL_CONJUGATES)
 def test_real_assembler_accepts_the_stream(_rocisa_arch, ccA, ccB, tmp_path):
     """The assembler is the authority on VOPD rules; ValuB starts odd in the main loop, even in the tail loop."""
-    asmPath = _assembler()
-    if not os.path.exists(asmPath):
-        pytest.skip("no amdclang++")
+    asmPath = cxx_compiler()
     kernel = _kernel(4, 4, ccA, ccB, iu=2)
     for b_base in (129, 130):
         sets = "".join(".set vgpr%s, %d\n" % kv for kv in _bases(kernel, 16, b_base, c_base=64).items())
