@@ -331,11 +331,12 @@ bool profile_grouped_conv_bwd_data_impl(int do_verification,
             valid_instances++;
             std::string op_name = op_ptr->GetTypeString();
 
-            // Clear the output so an instance that does not write it cannot pass by reusing the
-            // result of a previous instance. This is not needed for kernel correctness but
-            // it is for testing purpose to catch other issues (such as kernel invoked but not
-            // compiled).
-            in_device_buf.SetZero();
+            // Fill the output with a non-zero pattern (0x3C bytes: non-zero for fp32/fp16/bf16/
+            // int8) so an instance that does not write it cannot pass by reusing the result of a
+            // previous instance, and so an op that leaves pixels unwritten without zeroing them
+            // fails verification (the reference result is zero there).
+            hip_check_error(hipMemset(
+                in_device_buf.GetDeviceBuffer(), 0x3C, sizeof(InDataType) * in_element_space_size));
 
             auto invoker_ptr = op_ptr->MakeInvokerPointer();
 
