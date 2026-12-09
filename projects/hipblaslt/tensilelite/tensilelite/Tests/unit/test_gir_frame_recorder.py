@@ -299,8 +299,9 @@ def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_ope
     recorder.ldsAccess(store, Recorder.EPILOGUE_LDS, Recorder.WRITE)
     assert [(a["operand"], a["absolute"], a["is_write"]) for a in store.getGirActionData()["accesses"]] \
         == [(0, 0, True), (1, 0, True)]
-    assert recorder.actions.records == {0: Recorder.ActionRecord(Recorder.ACCESS, "read", True),
-                                        1: Recorder.ActionRecord(Recorder.ACCESS, "write", False)}
+    assert recorder.actions.records == {
+        0: Recorder.ActionRecord(Recorder.ACCESS, "read", True, storage=Recorder.OPERAND),
+        1: Recorder.ActionRecord(Recorder.ACCESS, "write", False, storage=Recorder.EPILOGUE)}
 
 
 def test_only_the_reads_of_a_storage_that_does_not_rotate_reach_across_waves():

@@ -332,7 +332,7 @@ def _term_line(term):
     return "term: <none>"
 
 
-def render_gir(prog) -> str:
+def render_gir(prog, contract=True) -> str:
     L = [f"Program(entry={prog.entry})"]
     for (operand, region), gen in sorted(
         prog.gens.items(), key=lambda item: item[1].id
@@ -404,8 +404,9 @@ def render_gir(prog) -> str:
         L.append("  " + _term_line(blk.term))
     L.append("")
     L.extend(_edge_state_lines(prog))
-    L.append("")
-    L.extend(_contract_lines(prog))
+    if contract:
+        L.append("")
+        L.extend(_contract_lines(prog))
     return "\n".join(L)
 
 
