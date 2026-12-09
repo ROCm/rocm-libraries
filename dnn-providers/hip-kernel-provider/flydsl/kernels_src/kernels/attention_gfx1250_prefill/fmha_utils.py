@@ -284,11 +284,7 @@ def _o_pack(o_list):
 def _o_unpack(wide, num_tiles):
     width = wide.numel // num_tiles
     return [
-        schedule_bank(
-            wide.shuffle(wide, list(range(i * width, (i + 1) * width))),
-            bank=1,
-            reason="oaccu",
-        )
+        wide.shuffle(wide, list(range(i * width, (i + 1) * width)))
         for i in range(num_tiles)
     ]
 
@@ -371,11 +367,10 @@ def _ring_drive(
         assert (
             len(head) == num_prefetch
         ), f"head has {len(head)} loads, expected NP={num_prefetch}"
-        for i, v in enumerate(head):
-            a[i] = schedule_bank(v, bank=1, soft=True, reason="ring_frag")
+        a[:num_prefetch] = head
     else:
         for i in range(num_prefetch):
-            a[i] = schedule_bank(emit(i), bank=1, soft=True, reason="ring_frag")
+            a[i] = emit(i)
             rocdl.sched_barrier(0)
         rocdl.sched_barrier(0)  # pin the num_prefetch-deep burst above the stream
 
@@ -388,9 +383,7 @@ def _ring_drive(
     def _refill(upto):
         nonlocal issued
         while issued < min(upto, num_ld):
-            a[issued % ring] = schedule_bank(
-                emit(issued), bank=1, soft=True, reason="ring_frag"
-            )
+            a[issued % ring] = emit(issued)
             rocdl.sched_barrier(0)
             issued += 1
 
@@ -458,30 +451,6 @@ def _tree_reduce_multi(lists, combine3, combine2):
                     idxs[k] += 1
         curs = nxts
     return [c[0] for c in curs]
-
-
-def schedule_bank(value, bank=0, soft=False, reason=None):
-    """gfx1250 VGPR bank hint: ask the allocator to place ``value`` in ``bank``."""
-    if schedule_bank.initialized is False:
-        try:  # gfx1250 VGPR bank hint; absent on older FlyDSL
-            from flydsl.expr.rocdl import schedule_bank as func
-        except ImportError:  # pragma: no cover
-            func = None
-        schedule_bank.func = func
-        schedule_bank.initialized = True
-
-    reasons = {
-        "oaccu": True,
-        "ring_frag": True,
-        "ring_lds_addr": False,
-    }
-    func = schedule_bank.func
-    if func and (reason not in reasons or reasons[reason]):
-        try:
-            return func(value, bank, soft)
-        except Exception:  # noqa: BLE001 - any binding failure degrades to identity
-            schedule_bank.func = None
-    return value
 
 
 # Q/K/V element types across both siblings. The map is shared so a dtype name means the

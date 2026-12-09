@@ -2,7 +2,7 @@
 # SPDX-License-Identifier:  MIT
 #
 # Concrete gfx1250 port of kernels.attention_rdna.flash_attn_decode_rdna.
-# Kept separate so the FlyDSL 0.3.4 generic RDNA source and artifacts do not change.
+# The packed kernel symbols are intentionally unchanged.
 
 """Dense BF16 Q1 split-KV decode using gfx1250's 16x16x32 WMMA.
 
@@ -22,21 +22,48 @@ import math as host_math
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
+from flydsl._mlir.dialects import scf
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.expr import const_expr, gpu, range_constexpr
 from flydsl.expr.typing import T
 from flydsl.expr.typing import Vector as Vec
 
 from flydsl.runtime.device import get_rocm_arch
-from kernels.attention_rdna.flash_attn_func_rdna import load_lengths, load_sink_logit
-from kernels.common.kernels_common import LOG2E as _LOG2E
 
 _NO_WINDOW = -(1 << 30)
+_LOG2E = 1.4426950408889634
 
 
-def build_flash_attn_decode_module(
+def _load_lengths(flags, pointers, index, defaults):
+    """If set, flag bit 1 selects per-batch lengths clamped to launch bounds."""
+    on = (fx.Int32(flags) & fx.Int32(2)) != fx.Int32(0)
+    if_op = scf.IfOp(
+        fx.as_ir_value(on), results_=[T.i32] * len(pointers), has_else=True
+    )
+    with ir.InsertionPoint(if_op.then_block):
+        values = []
+        for ptr, default in zip(pointers, defaults):
+            i32_ptr = fx.recast_iter(
+                fx.PointerType.get(
+                    elem_ty=fx.Int32.ir_type,
+                    address_space=fx.AddressSpace.Global,
+                    alignment=4,
+                ),
+                ptr,
+            )
+            length = fx.Int32(fx.ptr_load(i32_ptr + fx.Int64(index), fx.Int32))
+            length = (length < fx.Int32(0)).select(fx.Int32(0), length)
+            length = (length > fx.Int32(default)).select(fx.Int32(default), length)
+            values.append(fx.as_ir_value(length))
+        scf.YieldOp(values)
+    with ir.InsertionPoint(if_op.else_block):
+        scf.YieldOp([fx.as_ir_value(fx.Int32(d)) for d in defaults])
+    return [fx.Int32(r) for r in if_op.results]
+
+
+def build_flash_attn_decode_gfx1250_module(
     head_dim,
-    causal=True,
+    causal=False,
     dtype_str="bf16",
     num_waves=4,
     waves_per_eu=None,
@@ -55,12 +82,21 @@ def build_flash_attn_decode_module(
     BLOCK_SIZE = NW * WARP_SIZE
     TILE = 32  # keys per wave per iteration
     D = head_dim
+    if get_rocm_arch().lower().split(":")[0] != "gfx1250":
+        raise ValueError("this decode kernel requires the concrete gfx1250 target")
+    if (
+        dtype_str != "bf16"
+        or NW != 4
+        or causal
+        or has_bias
+        or has_sink
+        or generic_head_dim
+        or D not in (128, 256)
+        or head_dim_v not in (None, D)
+        or dv_split not in (None, D // 128)
+    ):
+        raise ValueError("gfx1250 decode requires the plain exact BF16 D128/D256 schedule")
     # K32: 16 operand elements per lane, eight accumulator elements.
-    arch = get_rocm_arch().lower().split(":")[0]
-    assert arch == "gfx1250" and dtype_str == "bf16" and NW == 4
-    assert not (causal or has_bias or has_sink or generic_head_dim)
-    assert D in (128, 256) and head_dim_v in (None, D)
-    assert dv_split in (None, D // 128)
     WMMA_V8 = False
     WMMA_AB = 16
     # V's and O's head dim (MLA): at most Q/K's. Absorbed multi-head latent attention
@@ -79,10 +115,6 @@ def build_flash_attn_decode_module(
     # The bias in the query's dtype rather than f32 (bias_query_dtype): read as such and
     # widened to f32 as it is added.
     BIAS_Q = bool(bias_query_dtype)
-    # An attention sink (has_sink): a per-head logit in the query's dtype, read once per
-    # row where the row's output is finished -- in the main kernel with one split, in
-    # the merge with more.
-    HAS_SINK = bool(has_sink)
     # Row tiles (groups of more than 16 rows) on every object but the bias ones, which
     # already use the whole register file at 128 and up: the row index they would hold
     # through the KV loop spills there. A bias object serves up to 16 rows.
@@ -255,12 +287,11 @@ def build_flash_attn_decode_module(
         rest = bid_rest // ns
         kvh = rest % hkv_n
         b = rest // hkv_n
-        # Kernel modification 26 (flash_attn_func_rdna.py): this batch's lengths, or the
-        # launch's when the pointers are null. The packed rows and a bias's extents keep
-        # the launch's.
+        # This batch's lengths, or the launch's when per-batch lengths are disabled.
+        # The packed rows and a bias's extents keep the launch's.
         sq_max = sq
         skv_max = skv
-        sq_b_i32, skv_b_i32 = load_lengths(
+        sq_b_i32, skv_b_i32 = _load_lengths(
             flags, (SEQLEN_Q, SEQLEN_KV), b, (seq_len_q, seq_len_kv)
         )
         sq_b = fx.Int64(sq_b_i32)
@@ -335,8 +366,7 @@ def build_flash_attn_decode_module(
         t_end = fx.Int64((_t_end < hi_tile).select(_t_end, hi_tile))
         iters = (chunk + NW - 1) // NW
 
-        # Q (B operand of S^T = K Q^T): 16 head-dim values per lane on gfx11, 8 on
-        # gfx12.
+        # Q (B operand of S^T = K Q^T): 16 head-dim values per lane of the K32 WMMA.
         q_base = b * q_sb + hq * q_sh + qpos * q_ss
         zero16 = Vec.filled(16, 0.0, elem)
 
@@ -628,27 +658,6 @@ def build_flash_attn_decode_module(
             m_nat = has.select(c_lse_scale * m_all, c_ninf)
             lse_val = has.select(m_nat + fx.math.log(l_all), c_ninf)
             single = ns == fx.Int64(1)
-            if const_expr(HAS_SINK):
-                # With one split the sink joins here, as one more key with no value,
-                # against the larger of it and the row's max. With more, each partial
-                # leaves it out and the merge adds it.
-                # In f32 or a 16-bit dtype (modifications 31, 33).
-                sink_val = load_sink_logit(
-                    SINK, sink_stride, row_ok.select(hq, fx.Int64(0)), elem
-                )
-                m_natural = c_lse_scale * m_all
-                # A sink of -inf on a row with no keys: floored so its term is
-                # exp(-inf) = 0, not NaN; O is then 0 and the LSE -inf.
-                m_top = has.select(
-                    _fmax(m_natural, sink_val),
-                    _fmax(sink_val, fx.Float32(-3.4028234663852886e38)),
-                )
-                keep = has.select(fx.math.exp(m_natural - m_top), c_zero)
-                l_total = l_all * keep + fx.math.exp(sink_val - m_top)
-                inv_l = single.select(
-                    (l_total != c_zero).select(keep / l_total, c_zero), inv_l
-                )
-                lse_val = single.select(m_top + fx.math.log(l_total), lse_val)
             o_base = b * o_sb + hq * o_sh + qpos * o_ss
             prow = ((b * hq_n + hq) * sq + qpos) * ns + split
             # Combined and stored one 16-column chunk at a time, so no more than one
@@ -772,7 +781,7 @@ def build_flash_attn_decode_module(
         b = row // (sq * hq_n)
         # A row past its batch's query length is padding: the main kernel wrote no
         # partial for it, and nothing is stored (modification 26).
-        row_live = s < fx.Int64(load_lengths(flags, (SEQLEN_Q,), b, (seq_len_q,))[0])
+        row_live = s < fx.Int64(_load_lengths(flags, (SEQLEN_Q,), b, (seq_len_q,))[0])
         # Modification 28: a padded row, written as O = 0 and LSE = -inf with bit 2.
         row_pad = (~row_live) & ((fx.Int32(flags) & fx.Int32(4)) != fx.Int32(0))
         c_ninf = fx.Float32(float("-inf"))
@@ -819,19 +828,7 @@ def build_flash_attn_decode_module(
         l_all = res[0]
         # Unordered, as in the main kernel: a NaN sum gives NaN O and LSE.
         has = l_all != c_zero
-        if const_expr(HAS_SINK):
-            # The partials leave the sink out; it joins here, as in the main kernel.
-            sink_val = load_sink_logit(SINK, sink_stride, h, elem_cls)
-            m_top = has.select(
-                fx.Float32(m_all).maximumf(sink_val),
-                sink_val.maximumf(fx.Float32(-3.4028234663852886e38)),
-            )
-            keep = has.select(fx.math.exp(m_safe - m_top), c_zero)
-            l_total = l_all * keep + fx.math.exp(sink_val - m_top)
-            inv = (l_total != c_zero).select(keep / l_total, c_zero)
-            sink_lse = m_top + fx.math.log(l_total)
-        else:
-            inv = has.select(fx.Float32(1.0) / l_all, c_zero)
+        inv = has.select(fx.Float32(1.0) / l_all, c_zero)
         for j in range_constexpr(DPT):
             d = tid + fx.Int64(j * MERGE_THREADS)
             if row_live & (d < (ws_d if const_expr(GENERIC_D) else fx.Int64(DV))):
@@ -855,10 +852,7 @@ def build_flash_attn_decode_module(
                 )
         if row_live & (tid == fx.Int64(0)):
             if (fx.Int32(flags) & fx.Int32(1)) != fx.Int32(0):
-                if const_expr(HAS_SINK):
-                    lse = sink_lse
-                else:
-                    lse = has.select(m_all + fx.math.log(l_all), c_ninf)
+                lse = has.select(m_all + fx.math.log(l_all), c_ninf)
                 fx.ptr_store(
                     Vec.from_elements([lse], fx.Float32),
                     lse_ptr + fx.Int32(b * lse_sb + h * lse_sh + s * lse_ss),
@@ -1025,5 +1019,4 @@ def build_flash_attn_decode_module(
     launch_flash_attn_decode.generic_head_dim = GENERIC_D
     launch_flash_attn_decode.row_tiles = ROW_TILES
     launch_flash_attn_decode.merge_threads = MERGE_THREADS
-    launch_flash_attn_decode.has_sink = int(HAS_SINK)
     return launch_flash_attn_decode

@@ -59,11 +59,7 @@ from types import SimpleNamespace as _WireArgs
 
 from kernels.attention_bwd_cdna import fmha_common_gfx1201 as fmha
 from kernels.attention_bwd_gfx1250._window import resolve_window
-from kernels.attention_bwd_rdna.fmha_common_gfx11 import _if_then
-from kernels.attention_bwd_rdna.fmha_tuning_bwd_dq_f32_gfx11 import (
-    BwdDqF32KnobsGfx11,
-    bwd_dq_knobs,
-)  # noqa: F401
+from kernels.attention_bwd_rdna.flyc_polyfill import _if_then
 from kernels.attention_rdna4.philox import Philox
 
 from kernels.attention_bwd_rdna import flyc_polyfill as common_utils
@@ -90,7 +86,7 @@ _COMPILE_HINTS = {
 }
 
 
-def build_fmha_bwd_dq_f32_gfx11_module_primary(
+def build_fmha_bwd_dq_f32_gfx1250_module_primary(
     meta,
     knobs,
     runtime_axes=(),
@@ -174,7 +170,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
     STORE_DB = BIAS and bool(knobs.store_db)
     LPT = CAUSAL and knobs.lpt_tile_order
     DUMP = knobs.dump
-    PHILOX = Philox.for_arch(knobs.arch)
+    PHILOX = Philox(width=32)
     fastmath = fmha.FastMath(knobs.fp_mode)
     # Exponent chain of a bias object: contract only. No `nnan`/`ninf` (a -inf bias entry must reach exp2) and no `reassoc` (it would let the
     # compiler undo "combine in natural units, scale by log2 e last").

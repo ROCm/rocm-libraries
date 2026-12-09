@@ -1,18 +1,17 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Compile the exact AITER gfx1250 m32x8 prefill cohort offline (FlyDSL 0.5.0)."""
+"""Compile the exact AITER gfx1250 m32x8 prefill cohort offline with FlyDSL."""
 
 from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _gfx1250_env as env
 from ._codeobject import GeneratorError, arg_records, describe
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._gfx1250_codeobject import verify_launch, verify_target
 from ._gfx1250_parallel import compile_all
 from ._instances import Instance, instances_for
@@ -83,13 +82,12 @@ _KERNARG_SEGMENT_SIZE = _EXPECTED_SIGNATURE[-1][2] + _EXPECTED_SIGNATURE[-1][1]
 _GRID_RULE = "kvheads_by_packed_qtiles_by_batch"
 
 
-def _build_one(instance: Instance, dump_dir: Path) -> tuple[bytes, dict]:
+def _build_one(instance: Instance) -> tuple[bytes, dict]:
     import flydsl.compiler as flyc
     import flydsl.expr as fx
     from flydsl.compiler.kernel_function import CompilationContext
     from kernels.attention_gfx1250_prefill import aot
 
-    env.set_dump_dir(dump_dir)
     knobs = instance.knobs
     launch = aot.build_prefill(
         dtype={"bf16": "bf16", "f16": "fp16"}[instance.dtype],
@@ -126,22 +124,19 @@ def _build_one(instance: Instance, dump_dir: Path) -> tuple[bytes, dict]:
     }
     args = [values[kind] for _, kind in _PARAMS]
     args.append(fx.Stream(None))
-    options = dict(getattr(launch, "compile_hints", {}).get("llvm_options") or {})
-    options["amdgpu-expert-scheduling-mode"] = True
+    options = launch.compile_hints["llvm_options"]
     with CompilationContext.compile_hints({"llvm_options": options}):
-        flyc.compile(launch, *args)
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob, options
+        compiled = flyc.compile(launch, *args, compile_only=True)
+    return hsaco_from_compiled(compiled, instance.name), options
 
 
 def _compile(task: tuple) -> tuple[bytes, dict]:
     instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    env.set_dump_dir(keep_ir / instance.name if keep_ir is not None else None)
+    try:
+        return _build_one(instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
 def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:

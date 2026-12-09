@@ -333,7 +333,7 @@ U2_SYMBOLS = {
     ("gfx11-generic", "dq"): "fmha_bwd_dq_u2_gfx11_kernel_0",
 }
 # The 16-bit rows of gfx12-generic, gfx942 and gfx90a are built from the gfx11 kernels.
-for _arch in ("gfx12-generic", "gfx1250", *CDNA9_ARCHES):
+for _arch in ("gfx12-generic", *CDNA9_ARCHES):
     U2_SYMBOLS[_arch, "dkdv"] = U2_SYMBOLS["gfx11-generic", "dkdv"]
     U2_SYMBOLS[_arch, "dq"] = U2_SYMBOLS["gfx11-generic", "dq"]
 

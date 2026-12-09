@@ -5,12 +5,11 @@
 
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
 from . import _gfx1250_env as env
 from ._codeobject import GeneratorError, describe, hkp_pack_module
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._gfx1250_codeobject import verify_launch, verify_target
 from ._gfx1250_parallel import compile_all
 from ._instances import Instance, instances_for
@@ -37,7 +36,7 @@ def verify_object(blob, symbol, threads, pointers, scalars, where):
 
 
 def _compile_object(
-    builder, filename, threads, alignments, scalar, *, runtime_width=False
+    builder, filename, symbol, threads, alignments, scalar, *, runtime_width=False
 ):
     import flydsl.compiler as flyc
     import flydsl.expr as fx
@@ -52,13 +51,10 @@ def _compile_object(
         args.append(fx.Int32(1))
     args.append(fx.Stream(None))
 
-    with tempfile.TemporaryDirectory(prefix="flydsl-bwd-decode-") as tmp:
-        dump = Path(tmp)
-        env.set_dump_dir(dump)
-        flyc.compile(builder, *args)
-        blob, _ = hsaco_from_dump(dump)
+    compiled = flyc.compile(builder, *args, compile_only=True)
+    blob = hsaco_from_compiled(compiled, filename)
     metadata = verify_object(
-        blob, None, threads, len(alignments), int(scalar) + int(runtime_width), filename
+        blob, symbol, threads, len(alignments), int(scalar) + int(runtime_width), filename
     )
     return blob, dict(file=filename, symbol=metadata["symbol"], sha256=sha256(blob))
 
@@ -83,6 +79,7 @@ def _compile(row: Instance):
             _compile_object(
                 odd.build_producer(row.dtype, 4, h, s, d, causal, per_wave),
                 f"{row.name}.hsaco",
+                "q1_tail_kv_0" if d < 0 else "q1_odd_kv_0",
                 threads,
                 (2, 2, 2, 2, 2, 4, 2, 2, 16, 4, 4),
                 True,
@@ -91,6 +88,7 @@ def _compile(row: Instance):
             _compile_object(
                 odd.build_merge(row.dtype, 4, h, d, tiles),
                 f"{row.name}_merge.hsaco",
+                "q1_tail_dq_0" if d < 0 else "q1_odd_dq_0",
                 128,
                 (16, 2),
                 False,
@@ -104,11 +102,12 @@ def _compile(row: Instance):
         _compile_object(
             producer,
             f"{row.name}.hsaco",
+            "q1_kv_streamed_0" if k["streamed_q"] else "q1_kv_0",
             threads,
             (16, 16, 16, 16, 16, None, 16, 16, None),
             True,
         ),
-        _compile_object(merge, f"{row.name}_merge.hsaco", 128, (None, 16), False),
+        _compile_object(merge, f"{row.name}_merge.hsaco", "q1_dq_0", 128, (None, 16), False),
     )
 
 

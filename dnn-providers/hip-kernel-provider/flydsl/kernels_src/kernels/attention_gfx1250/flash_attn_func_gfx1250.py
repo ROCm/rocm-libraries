@@ -10,7 +10,7 @@
 # aiter/ops/flydsl/kernels/flash_attn_func_gfx1201.py (FlyDSL 0.3.4).
 # The original provider copy remains unchanged for existing 0.3.4 artifacts.
 #
-# gfx1250 port (FlyDSL 0.5.0):
+# gfx1250 port:
 # - Actual 16x16x32 BF16/FP16 WMMA, not the gfx120x 16x16x16 instruction.
 #   A/B fragment slot v holds K = 16*(v//8) + 8*(lane//16) + v%8.
 #   C/D slot v holds row = 8*(lane//16) + v, column = lane%16.
@@ -53,8 +53,8 @@ from flydsl.expr.typing import Vector as Vec
 
 from flydsl.runtime.device import get_rocm_arch
 from kernels.attention_gfx1250_prefill.fmha_buffer_managers import _tdm_load_views
+from kernels.attention_gfx1250_prefill.kernels_common import LOG2E as _LOG2E
 from kernels.attention_rdna4.philox import Philox
-from kernels.common.kernels_common import LOG2E as _LOG2E
 
 KERNEL_NAME = "flash_attn_func_gfx1250_kernel"
 # AOT capability marker: legacy objects cannot resolve this entry point.
@@ -257,7 +257,7 @@ def load_sink_logit(sink, sink_stride, head, elem_dtype):
     return (wide != fx.Int32(0)).select(as_f32, narrow)
 
 
-def build_flash_attn_func_module(
+def build_flash_attn_func_gfx1250_module(
     head_dim,
     causal=True,
     dtype_str="bf16",
@@ -1710,25 +1710,57 @@ def build_flash_attn_func_module(
             if const_expr(HAS_DROPOUT):
                 # Apply dropout after the sum, so LSE stays undropped.
                 # Each lane owns the eight consecutive keys of its score fragment.
-                for st in range_constexpr(NUM_S_ACCS):
-                    _kb = fx.Int64(kv_block_start) + fx.Int64(st * 16)
-                    # Lane half 0 draws the first eight keys, half 1 the second.
+                if const_expr(F32):
+                    # Carry a packed mask across counters instead of emitting
+                    # every draw and feeding both P and V with its predicates.
+                    # The fully expanded form spills with FlyDSL 0.6.
                     _first = PHILOX.grid_offset(
-                        _ph_base, _ph_stride, q_row, _kb + klane * fx.Int64(8)
+                        _ph_base,
+                        _ph_stride,
+                        q_row,
+                        fx.Int64(kv_block_start) + klane * fx.Int64(8),
                     )
-                    _words = PHILOX.u32(_ph_seed, _first) + PHILOX.u32(
-                        _ph_seed, _first + fx.Int64(1)
-                    )
-                    _keeps = [fx.Int32(w) > _ph_threshold for w in _words]
-                    for r in range_constexpr(8):
-                        _i = st * 8 + r
-                        if const_expr(F32):
-                            pv_keep_bits = pv_keep_bits & _keeps[r].select(
-                                fx.Int32(-1), fx.Int32(~(1 << _i))
+                    _mask = [fx.Int32(0)]
+                    for counter, carry in range(
+                        fx.Int64(0), fx.Int64(NUM_S_VALS // 4), fx.Int64(1), init=_mask
+                    ):
+                        # Two consecutive counters per lane, then skip the
+                        # other half-wave's two counters in the fragment.
+                        _counter = fx.Int64(counter)
+                        _offset = _first + _counter + (_counter & fx.Int64(-2))
+                        _word_mask = fx.Int32(carry[0])
+                        _shift = fx.Int32(counter) * fx.Int32(4)
+                        _words = PHILOX.u32(_ph_seed, _offset)
+                        for r in range_constexpr(4):
+                            _keep = fx.Int32(_words[r]) > _ph_threshold
+                            _word_mask = _word_mask | (
+                                _keep.select(fx.Int32(1), fx.Int32(0))
+                                << (_shift + fx.Int32(r))
                             )
-                        p_vals[_i] = fx.Float32(
-                            _keeps[r].select(fx.Float32(p_vals[_i]), c_zero_f)
+                        _mask = yield [_word_mask]
+                    _dropout_bits = fx.Int32(_mask)
+                    # P uses the RNG mask only. V also masks keys invisible to
+                    # this row, so a zero P does not multiply an unrelated NaN.
+                    pv_keep_bits = pv_keep_bits & _dropout_bits
+                    for r in range_constexpr(NUM_S_VALS):
+                        _keep = (_dropout_bits & fx.Int32(1 << r)) != fx.Int32(0)
+                        p_vals[r] = fx.Float32(_keep.select(p_vals[r], c_zero_f))
+                else:
+                    for st in range_constexpr(NUM_S_ACCS):
+                        _kb = fx.Int64(kv_block_start) + fx.Int64(st * 16)
+                        # Lane half 0 draws the first eight keys, half 1 the second.
+                        _first = PHILOX.grid_offset(
+                            _ph_base, _ph_stride, q_row, _kb + klane * fx.Int64(8)
                         )
+                        _words = PHILOX.u32(_ph_seed, _first) + PHILOX.u32(
+                            _ph_seed, _first + fx.Int64(1)
+                        )
+                        _keeps = [fx.Int32(w) > _ph_threshold for w in _words]
+                        for r in range_constexpr(8):
+                            _i = st * 8 + r
+                            p_vals[_i] = fx.Float32(
+                                _keeps[r].select(fx.Float32(p_vals[_i]), c_zero_f)
+                            )
 
             corr_vec = Vec.from_elements([corr], fx.Float32).broadcast_to(8)
             for dc in range_constexpr(O_CHUNKS):

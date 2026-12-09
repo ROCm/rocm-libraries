@@ -20,6 +20,25 @@ def verify_target(blob: bytes, described: dict, where: str) -> None:
         )
 
 
+def verify_layout(described, expected, segment, where, what) -> None:
+    """Require the packed kernarg layout and reject VGPR spills."""
+    if described["signature"] != expected:
+        raise GeneratorError(
+            f"{where}: {what} kernarg layout is\n  {described['signature']}\nbut is "
+            f"declared as\n  {expected}\nUpdate the layout, the semantic names and the "
+            "native dispatch together."
+        )
+    if described["kernarg_segment_size"] != segment:
+        raise GeneratorError(
+            f"{where}: {what} kernarg segment is "
+            f"{described['kernarg_segment_size']} bytes, expected {segment}"
+        )
+    if described.get("vgpr_spill_count"):
+        raise GeneratorError(
+            f"{where}: {what} spills {described['vgpr_spill_count']} VGPRs"
+        )
+
+
 def verify_launch(blob: bytes, symbol: str, threads: int, where: str) -> dict:
     hkp = hkp_pack_module()
     document = hkp._metadata_document(hkp.amdgcn_object(blob, where), where)

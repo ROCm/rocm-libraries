@@ -8,8 +8,8 @@
 ``build_prefill`` returns an explicit ``@flyc.jit`` launcher: its first 50
 arguments are the AIW native ABI (Pointers, i32, i64, f32), followed by a
 caller-supplied ``fx.Stream``. The matching device entry has only those 50
-arguments, not tensor descriptors. Compile with FlyDSL 0.5.0 and gfx1250;
-``flyc.compile(launch, *typed_args, fx.Stream(None))`` needs no GPU tensors.
+arguments, not tensor descriptors. The builder requires the concrete gfx1250
+target; ``flyc.compile(..., compile_only=True)`` needs no GPU tensors.
 
 The grid is (ceil(max_seqlen_q*gqa_ratio/block_m), num_head_k, batch), with
 block_m=128*num_q_tiles_per_wave, block=(256,1,1), and reverse Q-tile order.
@@ -49,6 +49,7 @@ import functools
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl.expr import gpu
+from flydsl.runtime.device import get_rocm_arch
 
 from . import fmha_fwd_prefill_a16w16_m32x8 as core
 from .fmha_utils import DTYPE_MAP, supported_num_q_tiles
@@ -89,6 +90,8 @@ def build_prefill(
     ring_head_carry: int | None = None,
 ):
     """Build one statically tuned genuine gfx1250 prefill kernel and AOT launcher."""
+    if get_rocm_arch().lower().split(":")[0] != "gfx1250":
+        raise ValueError("this prefill kernel requires the concrete gfx1250 target")
     if ring_head_carry is not None and (
         not 0 <= ring_head_carry <= core.PVQK_HEAD_CARRY or single_kv_tile
     ):

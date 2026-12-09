@@ -163,7 +163,9 @@ def test_the_engine_is_one_ued_and_each_slot_is_its_op() -> None:
         # No UED, ranker or UHD beside a slot's KMD: the engine owns those.
         # The dQ and dK/dV ops also carry the dispatches of their multi-launch rows (`dq_reduce`, `dq_u2`, `dkdv_u2`), shared by every arch.
         extra = [
-            f"flydsl_{op}_{suffix}.udd.json" for suffix in gd.EXTRA_PACKS.get(op, {})
+            f"flydsl_{op}_{suffix}.udd.json"
+            for suffix in gd.EXTRA_PACKS.get(op, {})
+            if suffix != "c2"  # The concrete C2 dispatcher is not part of this legacy fixture.
         ]
         assert sorted(docs) == sorted(
             [
@@ -216,7 +218,7 @@ def test_the_ued_is_slotted_1_1_and_carries_no_engine_wide_selection() -> None:
 
 def _install_estimate(content_dir: Path, role: str, arch: str, model_id: str) -> None:
     ued_id = gd.split_ued_id(
-        {op: gd._fields_for_op([r for r in _rows() if r.op == op]) for op in SLOT_OPS}
+        {op: gd._fields_for_op([r for r in _rows() if r.op == op], ARCH) for op in SLOT_OPS}
     )
     folder = (
         content_dir / "sdpa_bwd_split" / "heuristics" / ued_id / role / arch / "tflops"
@@ -268,8 +270,8 @@ def test_a_slots_knobs_are_its_own_tuning_fields() -> None:
     # and every slot's schedule fields are knobs.
     assert by_slot == {
         "prep": ["head_dim", "block_m", "waves_per_eu", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
-        "dq": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
+        "dq": ["head_dim", "block_m", "waves_per_eu"],
     }
     for op, slot in zip(SLOT_OPS, SLOTS):
         fields = [
@@ -277,8 +279,6 @@ def test_a_slots_knobs_are_its_own_tuning_fields() -> None:
         ]
         assert set(by_slot[slot]) <= set(fields)
         alternatives = gd.ALTERNATIVE_KNOBS[op]
-        if slot in {"dkdv", "dq"}:
-            alternatives |= {"gfx1250_long_causal_bshd"}
         assert not set(by_slot[slot]) & gd.GRAPH_DETERMINED_FIELDS - alternatives
         assert set(by_slot[slot]) == set(fields) & (gd.TUNING_FIELDS | alternatives)
     # reduce_symbol is graph-determined: a dq KMD field, never a knob.
@@ -422,8 +422,10 @@ def test_check_covers_the_descriptor_only_ued_folder(tmp_path: Path) -> None:
     )
 
 
-def _restored_default_contracts(tmp_path: Path) -> dict:
+def _restored_default_contracts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     """Restored legacy KDPs beside a shared KMD with a newly added default."""
+    for op in ("sdpa_bwd_dkdv", "sdpa_bwd_dq"):
+        monkeypatch.setitem(gd.KMD_DEFAULTS, op, {"block_threads": 256})
     folders = _split()
     gd._write(tmp_path, folders)
     for op in ("sdpa_bwd_dkdv", "sdpa_bwd_dq"):
@@ -432,15 +434,15 @@ def _restored_default_contracts(tmp_path: Path) -> dict:
                 continue
             restored = json.loads(gd._serialize(expected))
             (consumer,) = restored["provenance"]["specialization_contract"]["consumers"]
-            consumer["matcher_only_fields"].remove("gfx1250_long_causal_bshd")
+            consumer["matcher_only_fields"].remove("block_threads")
             (tmp_path / op / ARCH / name).write_text(gd._serialize(restored), encoding="utf-8")
     return folders
 
 
 def test_restored_packs_migrate_shared_defaults_without_changing_kernel_metadata(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    folders = _restored_default_contracts(tmp_path)
+    folders = _restored_default_contracts(tmp_path, monkeypatch)
     op = "sdpa_bwd_dkdv"
     path = tmp_path / op / ARCH / f"flydsl_{op}.kdp.json"
     restored = json.loads(path.read_text(encoding="utf-8"))
@@ -455,7 +457,7 @@ def test_restored_packs_migrate_shared_defaults_without_changing_kernel_metadata
     validate_consumer(consumer, kmd)
     assert migrated["kernelDescriptors"] == restored["kernelDescriptors"]
     assert all(
-        complete_metadata(kernel["metadata"], kmd)["gfx1250_long_causal_bshd"] == 0
+        complete_metadata(kernel["metadata"], kmd)["block_threads"] == 256
         for kernel in migrated["kernelDescriptors"]
     )
     assert gd._check(tmp_path, folders) == []
@@ -465,9 +467,9 @@ def test_restored_packs_migrate_shared_defaults_without_changing_kernel_metadata
     "drift", ["metadata", "metadata_type", "mandatory_field", "binding", "missing"]
 )
 def test_default_contract_migration_refuses_other_drift_before_any_write(
-    tmp_path: Path, drift: str
+    tmp_path: Path, drift: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    folders = _restored_default_contracts(tmp_path)
+    folders = _restored_default_contracts(tmp_path, monkeypatch)
     op = "sdpa_bwd_dq"  # Sorted after dkdv: its refusal must not partially migrate dkdv.
     path = tmp_path / op / ARCH / f"flydsl_{op}.kdp.json"
     restored = json.loads(path.read_text(encoding="utf-8"))

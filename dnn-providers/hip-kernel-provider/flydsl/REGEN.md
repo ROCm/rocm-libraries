@@ -601,43 +601,31 @@ movement and cannot be read as drift.
 
 ## 6. gfx1250 forward and its helpers
 
-The four concrete gfx1250 ops have a separate environment in
-`generators/_gfx1250_env.py`: FlyDSL **0.5.0**, AITER source
-`88f8a553860199ee1194e6d92a5fb547417ab861`, and an observed ROCm SDK version.
-Keep the existing 0.3.4 environment and other-target backward objects unchanged.
-
-Generation was exercised with Python 3.14, FlyDSL 0.5.0 and a ROCm SDK whose
-`.info/version` is `10.3.0`. FlyDSL's compiler imports PyTorch even when the
-kernel takes raw pointers; install a PyTorch build compatible with the Python
-interpreter. No GPU is needed for the offline generators. The installed
-provider needs none of Python, PyTorch or FlyDSL at runtime.
+The concrete forward, decode, and backward generators use **FlyDSL 0.6.0**
+from the [v0.6.0 publisher build](https://github.com/ROCm/FlyDSL/actions/runs/47851022600)
+at `4b731f028904bddde98674080d710e089670a66b`, on Linux x86-64 with
+CPython 3.12 and CPU PyTorch 2.15.0. The `cp312` wheel SHA256 is
+`d4871331f6254e4b12402168f2f62189558bd703841432f769ae3e8505bf2359`.
+Use that wheel, whether downloaded from the publisher artifact or installed
+from a mirror; do not reuse an editable compiler or a same-version rebuild.
+Only AMD clang-backed backward schedules need the external device compiler.
+No GPU or Python runtime is needed by the installed provider.
 
 ```bash
-python3.14 -m venv /path/to/gfx1250-venv
-/path/to/gfx1250-venv/bin/python -m pip install 'flydsl==0.5.0' torch msgpack
+python3.12 -m venv /path/to/gfx1250-venv
 PY=/path/to/gfx1250-venv/bin/python
-```
-
-The released 0.5.0 Linux compiler needs a toolkit root containing
-`amdgcn/bitcode` and `llvm/bin/ld.lld`. For a TheRock SDK laid out under
-`lib/llvm`, create a separate canonical view rather than modifying the SDK:
-
-```bash
-SDK=/path/to/rocm-sdk
-TOOLKIT=/path/to/gfx1250-toolkit
-mkdir -p "$TOOLKIT"
-ln -s "$SDK/lib/llvm" "$TOOLKIT/llvm"
-ln -s "$SDK/lib/llvm/amdgcn" "$TOOLKIT/amdgcn"
-ln -s "$SDK/.info" "$TOOLKIT/.info"
-export ROCM_PATH="$TOOLKIT"
+echo "d4871331f6254e4b12402168f2f62189558bd703841432f769ae3e8505bf2359  $FLYDSL_WHEEL" | sha256sum -c -
+"$PY" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+"$PY" -m pip install "$FLYDSL_WHEEL" numpy msgpack zstandard
+export ROCM_PATH="$DEVICE_CODEGEN_ROCM"
 unset ROCM_VERSION
 ```
 
-The version comes from that marker, not the directory name. An explicit
-`ROCM_VERSION` that disagrees with the marker is rejected. The generator
-also checks that the installed compiler is the pinned distribution, is not
-shadowed by a source checkout, and matches its wheel RECORD; it records
-compiler input and metadata hashes.
+Use the ROCm 10.3.0 SDK for the `.info/version` marker and pinned backward
+device compiler. FlyDSL uses its bundled LLD for the other objects. The
+generator rejects an explicit `ROCM_VERSION` that conflicts with the SDK
+marker and verifies every hashed file in the installed wheel against its
+RECORD before writing compiler provenance.
 
 From this directory, with `CONTENT` as in §1:
 
@@ -664,9 +652,8 @@ $PY gen_descriptors.py --arch gfx1250 --content-dir "$DECODE_OUT" --check
 ```
 
 Use `sdpa_rdna_decode/gfx1250/` from this output (and its sibling `gfx1250.SOURCE.md`)
-with the existing decode engine descriptors. On the 10.3.0 SDK above the generated
-objects match the measured d128/d256 objects byte for byte. The host restricts
-this pack to plain dense BF16 decode (`Sq=1`, equal widths of 128 or 256, one
+with the existing decode engine descriptors. The host restricts this
+pack to plain dense BF16 decode (`Sq=1`, equal widths of 128 or 256, one
 GQA group of at most 16 query heads per KV head, and 512–32768 keys in multiples of
 128). The receipt-derived split policy counts batch/head/column workgroups and
 chooses 1–32 power-of-two splits under a 64 MiB cap. A single split launches no
@@ -678,9 +665,9 @@ geometry and head bounds from explicit arguments, avoiding trailing implicit
 launch arguments. All objects are checked for concrete gfx1250 ELF identity,
 wave32, block geometry and LDS limits before being written.
 
-After regeneration, update the four `gfx1250.dvc` pointers as in §3, retaining
-`remote: ingestor`. The code objects, manifests and KDPs belong in DVC; the
-per-op descriptors and generated `gfx1250.SOURCE.md` files remain in git.
+After regeneration, update the five forward `gfx1250.dvc` pointers as in §3,
+retaining `remote: ingestor`. Code objects, manifests and KDPs belong in DVC;
+per-op descriptors and generated `gfx1250.SOURCE.md` files remain in Git.
 Publishing to the shared remote is a separate approved action, not part of
 compiling or recording a local artifact set.
 
@@ -695,7 +682,7 @@ The census binary needs the production gfx1250 shard as its explicit
 ### Concrete gfx1250 backward: split, direct and Q1 decode
 
 Generate the three split slots, their companions, and the two-launch Q1
-decode pack together with the same isolated FlyDSL 0.5.0 environment.
+decode pack together with the same FlyDSL 0.6.0 environment.
 `--out-root` must name a new directory. `DEVICE_CODEGEN_ROCM` is the ROCm SDK
 with AMD clang from LLVM revision `d196b6e0be625ae654e4d7e06bbeba0e380b51f4`.
 
@@ -707,10 +694,10 @@ $PY -m generators.gen_sdpa_gfx1250_bwd --arch gfx1250 \
 The generator validates concrete ELF targets, launch geometry, and kernarg
 signatures. It writes `FlyDSL/sdpa_bwd_{prep,dkdv,dq,decode}/gfx1250/`, including
 manifests, and checks the generated descriptors before returning. Materialize
-those four `gfx1250/` directories under the standard `$CONTENT` root; copy
-the shared JSON from `sdpa_bwd_decode/` and `sdpa_bwd_direct/` as well.
-Keep the architecture directories out of Git. They contain generated objects,
-not source.
+those four `gfx1250/` directories under the standard `$CONTENT` root. Track
+the generated descriptors under `sdpa_bwd_split_gfx1250/`,
+`sdpa_bwd_decode/`, `sdpa_bwd_direct/`, and `sdpa_bwd_selective/` in Git
+and the four payload directories in DVC.
 
 Build and install with `HIPKERNELPROVIDER_ENABLE_AOTRITON=OFF`,
 `HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`, `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
@@ -929,30 +916,29 @@ the generated bundle's qualification; the shared schema default is zero.
 The split count also identifies the HIP compilation unit, so changing
 the checkout or temporary output path does not change the merge objects.
 
-Since the backward KMD is shared across architectures, refresh the
-matcher-only declarations in a private copy of the restored incumbent
-content before generating this cohort. `--refresh-default-contracts` accepts
-only added defaulted fields; if another descriptor field differs, stop and
-audit that drift separately. This does not replace any HSACO, manifest, or DVC
-pointer. Use the pinned 0.3.4 interpreter for legacy checks and 0.5.0 for gfx1250:
+The split slot schemas are architecture-scoped. The normal generator emits
+concrete shared descriptors under `sdpa_bwd_split_gfx1250/`; its UED keeps
+the public split engine name, and its KDPs reach that UED only on gfx1250.
+The gfx11-generic, gfx12-generic, and CDNA packs keep their existing shared
+slot fields, fingerprint, and trained predictor bindings. Do not point an
+existing generic model at the concrete fingerprint or revise its provenance
+to get it past loading. A new concrete model must be validated against that
+catalog before it is installed.
 
-```bash
-cp -a "$CONTENT" "$BWD_SCHEMA_REFERENCE"
-for ARCH in gfx11-generic gfx950 gfx942 gfx90a; do
-  "$PY_LEGACY" gen_descriptors.py --arch "$ARCH" --content-dir "$BWD_SCHEMA_REFERENCE" --refresh-default-contracts
-  "$PY_LEGACY" gen_descriptors.py --arch "$ARCH" --content-dir "$BWD_SCHEMA_REFERENCE" --check
-done
-HIP_VISIBLE_DEVICES= ROCR_VISIBLE_DEVICES= "$PY" \
-  -m generators.gen_sdpa_gfx1250_bwd --arch gfx1250 \
-  --device-codegen-rocm "$DEVICE_CODEGEN_ROCM" \
-  --shared-descriptor-root "$BWD_SCHEMA_REFERENCE" --out-root "$GFX1250_BWD_FLYDSL"
-"$PY" gen_descriptors.py --arch gfx1250 --content-dir "$GFX1250_BWD_FLYDSL" --check
-```
+`sdk_version` is the newest graph schema that the matcher admits, not the
+descriptor file format version. The concrete forward/prefill engines and
+the shared forward-decode engine declare 1.6.0 for cumulative-length
+handling (supported or explicitly rejected at match time). The internal
+head-pad and dropout-mask helpers bind their own plain tensor contracts
+and require no graph extensions. Backward split uses 1.7.0 for the backward
+determinism contract and rejects unsupported RNG-dump or dSink routes.
+Selective, direct, and Q1 backward decode accept explicit alignment (1.3.0),
+not ragged-offset multipliers, runtime scale, or the 1.7.0 backward extensions.
 
-Both output roots must be fresh. The shared-descriptor comparison still
-requires byte equality; it is not a schema-check bypass. Install the
-regenerated shared descriptors alongside every architecture's incumbent
-packs when assembling a private product.
+The normal generator checks its shared output against tracked descriptors,
+also when building against a separate `--shared-descriptor-root`. Run
+`gen_descriptors.py --check` and `flydsl_shard_check` on the complete
+hydrated content tree; neither step needs to change the generic schemas.
 
 Generation uses the unmodified pinned FlyDSL distribution and records its
 wheel inputs and ROCm marker. The packed D128 BF16 causal (policy 1),

@@ -1,7 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Compile the concrete gfx1250 split-KV decode pair with FlyDSL 0.5.0."""
+"""Compile the concrete gfx1250 split-KV decode pair offline with FlyDSL."""
 
 from __future__ import annotations
 
@@ -9,60 +9,142 @@ import argparse
 import hashlib
 import json
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _gfx1250_env as env
 from ._codeobject import GeneratorError, arg_records, describe, kernel_names
-from ._gfx1250_codeobject import verify_launch, verify_target
-from ._instances import Instance, sdpa_rdna_decode_instances
+from ._extract_hsaco import hsaco_from_compiled
+from ._gfx1250_codeobject import verify_launch, verify_layout, verify_target
+from ._instances import Instance
 from ._manifest import (
     MANIFEST_VERSION,
     _dumps,
-    _input_files,
     generator_modules,
     refresh_source_md,
     sha256,
 )
-from ._sdpa_rdna_build import verify_layout
-from .gen_sdpa_rdna_decode import (
-    OP,
-    _DECODE_ARG_NAMES,
-    _DECODE_GRID_RULE,
-    _DECODE_KERNARG_SEGMENT_SIZE,
-    _DECODE_SIGNATURE,
-    _MERGE_ARG_NAMES,
-    _MERGE_KERNARG_SEGMENT_SIZE,
-    _MERGE_SIGNATURE,
-    _build_decode,
-)
 
+# Packed op and entry-point names are shared with the existing decode dispatch.
+OP = "sdpa_rdna_decode"
 TARGET = env.TARGET
 MAIN_SYMBOL = "flash_attn_decode_rdna_kernel_0"
+MERGE_SYMBOL = "flash_attn_decode_merge_rdna_kernel_1"
 MAIN_THREADS = 128
 MERGE_THREADS = 64
 MAIN_LDS_BYTES = 33792
+_KERNEL_PACKAGE = Path("kernels_src/kernels")
+_KERNEL_DIR = "attention_gfx1250_decode"
+
+# Main and merge use the existing packed decode ABI, including arguments not
+# consumed by the exact gfx1250 BF16 cohort.
+_DECODE_ARG_NAMES = (
+    "Q",
+    "K",
+    "V",
+    "O",
+    "LSE",
+    "WS_O",
+    "WS_MAX_SUM",
+    "seq_len_q",
+    "seq_len_kv",
+    "num_heads",
+    "kv_group",
+    "right_bound",
+    "left_bound",
+    "align_bottom_right",
+    "flags",
+    "num_splits",
+    "scale",
+    *(f"{t}_stride_{a}" for t in ("q", "k", "v", "o", "lse") for a in ("b", "s", "h")),
+    "BIAS",
+    "bias_stride_b",
+    "bias_stride_h",
+    "bias_stride_q",
+    "bias_stride_k",
+    "head_dim_rt",
+    "SINK",
+    "sink_stride",
+    "SEQLEN_Q",
+    "SEQLEN_KV",
+    "ROW_OFF_Q",
+    "ROW_OFF_KV",
+)
+_DECODE_SIGNATURE = (
+    *(("global_buffer", 8, 8 * i) for i in range(7)),
+    *(("by_value", 4, 56 + 4 * i) for i in range(10)),
+    *(("by_value", 8, 96 + 8 * i) for i in range(15)),
+    ("global_buffer", 8, 216),
+    *(("by_value", 8, 224 + 8 * i) for i in range(4)),
+    ("by_value", 4, 256),
+    ("global_buffer", 8, 264),
+    ("by_value", 8, 272),
+    *(("global_buffer", 8, 280 + 8 * i) for i in range(4)),
+)
+_DECODE_KERNARG_SEGMENT_SIZE = 312
+_DECODE_GRID_RULE = "batch_x_kvheads_x_splits_x_dv_split_by_row_tiles"
+_MERGE_ARG_NAMES = (
+    "O",
+    "LSE",
+    "WS_O",
+    "WS_MAX_SUM",
+    "seq_len_q",
+    "num_heads",
+    "flags",
+    "num_splits",
+    *(f"{t}_stride_{a}" for t in ("o", "lse") for a in ("b", "s", "h")),
+    "head_dim_rt",
+    "SINK",
+    "sink_stride",
+    "SEQLEN_Q",
+)
+_MERGE_SIGNATURE = (
+    *(("global_buffer", 8, 8 * i) for i in range(4)),
+    *(("by_value", 4, 32 + 4 * i) for i in range(4)),
+    *(("by_value", 8, 48 + 8 * i) for i in range(6)),
+    ("by_value", 4, 96),
+    ("global_buffer", 8, 104),
+    ("by_value", 8, 112),
+    ("global_buffer", 8, 120),
+)
+_MERGE_KERNARG_SEGMENT_SIZE = 128
 
 
 def instances() -> list[Instance]:
-    """The plain exact BF16 D=128 and D=256 rows; shared descriptor vocabulary."""
+    """Exact plain BF16 D=128 and D=256 rows, with stable TOC identities."""
     return [
-        row
-        for row in sdpa_rdna_decode_instances()
-        if row.dtype == "bf16"
-        and row.knobs["head_dim"] in (128, 256)
-        and row.knobs["head_dim"] == row.knobs["head_dim_v"]
-        and not any(row.knobs[k] for k in ("causal", "has_bias", "has_sink"))
+        Instance(
+            op=OP,
+            dtype="bf16",
+            priority=150,
+            knobs={
+                "head_dim": dim,
+                "causal": 0,
+                "block_m": 16,
+                "block_n": 32,
+                "dv_split": dim // 128,
+                "has_bias": 0,
+                "head_dim_max": dim,
+                "merge_symbol": MERGE_SYMBOL,
+                "bias_q": 0,
+                "head_dim_v": dim,
+                "has_sink": 0,
+            },
+        )
+        for dim in (128, 256)
     ]
 
 
 def cohort_digest(root: Path = env.GENERATORS_DIR.parent) -> str:
-    """Include the concrete source/toolchain without changing any generic digest."""
+    """Hash the concrete sources and rows without depending on generic decode."""
+    package = root / _KERNEL_PACKAGE
     paths = {
-        *_input_files(root, OP),
-        *(path for path in generator_modules(root, f"{OP}_{TARGET}")
-          if path.name not in {"_instances.py", "_ops.py"}),
-        root / "kernels_src/kernels/attention_gfx1250_decode/flash_attn_decode_rdna.py",
+        package / "__init__.py",
+        package / _KERNEL_DIR / "flash_attn_decode_gfx1250.py",
+        *(
+            path
+            for path in generator_modules(root, f"{OP}_{TARGET}")
+            if path.name not in {"_instances.py", "_ops.py"}
+        ),
     }
     digest = hashlib.sha256()
     for path in sorted(paths):
@@ -101,15 +183,40 @@ def abi_fields(blob: bytes, merge_symbol: str, where: str) -> dict:
     }
 
 
+def _build_decode(instance: Instance) -> tuple[bytes, dict]:
+    import flydsl.compiler as flyc
+    import flydsl.expr as fx
+    from flydsl.compiler.kernel_function import CompilationContext
+    from kernels.attention_gfx1250_decode import flash_attn_decode_gfx1250
+
+    launch = flash_attn_decode_gfx1250.build_flash_attn_decode_gfx1250_module(
+        instance.knobs["head_dim"]
+    )
+    if launch.dv_split != instance.knobs["dv_split"]:
+        raise GeneratorError(
+            f"{instance.name}: builder and dispatch disagree on dv_split"
+        )
+
+    # Null pointers and scalar placeholders carry the runtime types, not values.
+    null = flyc.from_c_void_p(fx.Uint8, 0)
+    args = [null] * 7 + [1, 1, 1, 1, 1, 0, -1, 0, 0, 1, 1.0] + [1] * 15
+    args += [null] + [1] * 4 + [1, null, 0] + [null] * 4
+    options = launch.compile_hints["llvm_options"]
+    with CompilationContext.compile_hints({"llvm_options": options}):
+        compiled = flyc.compile(launch, *args, fx.Stream(None), compile_only=True)
+    return hsaco_from_compiled(compiled, instance.name), options
+
+
 def generate(out_root: Path) -> Path:
     env.prepare(TARGET)
-    from kernels.attention_gfx1250_decode import flash_attn_decode_rdna
-
+    env.set_dump_dir(None)
     provenance = env.provenance(TARGET)
     rows = []
     for instance in instances():
-        with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-            blob, options = _build_decode(flash_attn_decode_rdna, instance, Path(tmp), {})
+        try:
+            blob, options = _build_decode(instance)
+        except Exception as exc:
+            raise GeneratorError(f"{instance.name}: {exc}") from exc
         rows.append((instance, blob, options))
     return _write_catalog(out_root, provenance, rows)
 

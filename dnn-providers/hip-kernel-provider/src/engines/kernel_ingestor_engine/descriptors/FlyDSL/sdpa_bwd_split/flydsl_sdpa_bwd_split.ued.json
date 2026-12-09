@@ -61,8 +61,7 @@
         "num_stream_buffers",
         "gqa_pack",
         "block_threads",
-        "block_kv",
-        "gfx1250_long_causal_bshd"
+        "block_kv"
       ]
     },
     {
@@ -81,8 +80,7 @@
         "waves_per_eu",
         "store_db",
         "bias_stage",
-        "block_threads",
-        "gfx1250_long_causal_bshd"
+        "block_threads"
       ]
     }
   ],

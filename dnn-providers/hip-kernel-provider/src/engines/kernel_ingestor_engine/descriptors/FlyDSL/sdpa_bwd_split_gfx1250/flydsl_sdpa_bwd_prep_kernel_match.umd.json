@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "95ce6eaf-3281-5d50-a08a-895850602749",
+  "name": "flydsl sdpa_bwd_prep: kernel variant fits the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.flydsl_sdpa_bwd_split.prep.kernel_match"
+}

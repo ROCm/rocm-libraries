@@ -205,11 +205,11 @@ these kernels through the whole path -- generation, packing, selection and
 launch -- and is verified on all three arches; the order in which it widens is in
 [COVERAGE.md §7](COVERAGE.md). The RDNA SDPA kernels stay RDNA-only.
 
-**FlyDSL SDPA forward on gfx1250**: two separate algorithms compiled using the
-isolated FlyDSL 0.5.0 toolchain, alongside the independently enabled
+**FlyDSL SDPA forward on gfx1250**: two attention algorithms compiled with
+FlyDSL 0.6.0 for the concrete target, alongside the independently enabled
 [AOTriton forward engine](../README.md#aotriton-gfx1250-forward-attention):
 
-- `hipkernel:flydsl_sdpa_gfx1250`: 230 objects, using gfx1250's
+- `hipkernel:flydsl_sdpa_gfx1250`: 244 objects, using gfx1250's
   16x16x32 BF16/FP16 WMMA and a FLOAT VALU path. Runtime head-width buckets
   cover independent Q/K and V widths through 512 (FLOAT bias and dropout
   through 256); the absorbed-MLA tier covers aligned Q/K widths from 520
@@ -217,7 +217,7 @@ isolated FlyDSL 0.5.0 toolchain, alongside the independently enabled
   The engine supports independent K/V head counts,
   strided operands and LSE, two-sided masks at either diagonal, additive bias,
   sinks, padded and packed sequences, and Philox dropout through width 256.
-- `hipkernel:flydsl_sdpa_gfx1250_prefill`: 56 objects derived from AITER's
+- `hipkernel:flydsl_sdpa_gfx1250_prefill`: 76 objects derived from AITER's
   gfx1250 m32x8 TDM/WMMA kernel. Its exact head pairs are 64/64, 128/128,
   192/128 and 256/256, with GQA ratios 1, 4 and 8. It serves dense and compact
   packed sequences, masks and the catalogued FLOAT-sink variants. Bias,
@@ -228,25 +228,32 @@ isolated FlyDSL 0.5.0 toolchain, alongside the independently enabled
   top-left causal masking, baked scale 1/16, 16-byte tensor alignment,
   optional Stats, and no sink.
 
-The head-padding and RNG-dump helpers have their own gfx1250 objects. These
-are not `gfx12-generic` objects, and neither this target nor
-`gfx1250-strict` is added to that family. The other targets use FlyDSL 0.6.0.
+The head-padding, RNG-dump, and two split-KV decode objects also have
+concrete gfx1250 payloads. Neither `gfx1250` nor `gfx1250-strict` is a
+member of `gfx12-generic`.
 See [COVERAGE.md §10](COVERAGE.md#10-sdpa-forward-on-gfx1250)
 for the feature boundaries and [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
 for regeneration.
 
 **SDPA backward** (**gfx950**: split and merged, 2,699 object files; **gfx942** and **gfx90a**:
-split only, 509 each; **gfx11-generic**: split only, 533; **gfx12-generic**: split only, 674;
-**gfx1250**: locally generated split only): two engines over one graph
-matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
+split only, 509 each; **gfx11-generic**: split only, 533; **gfx12-generic**: split only, 674):
+the split and merged engines share the graph matcher (`FlydslSdpaBwdCommon.hpp`).
+On **gfx1250**, the split, selective, direct, and two-launch decode packs use
+concrete kernel schedules and the same production packaging path.
+`hipkernel:flydsl_sdpa_bwd_merged` is a single launch
 computing dK, dV, dQ and, on a bias graph, dBias. `hipkernel:flydsl_sdpa_bwd_split` is
 slotted, three launches in order -- prep, dK/dV, dQ. Plans of both engines can be saved
 and loaded (RFC 0009 multi-kernel plans). The
 split engine's slot ops are `sdpa_bwd_prep`, `sdpa_bwd_dkdv` and `sdpa_bwd_dq`;
 `sdpa_bwd_split` is descriptor-only (no objects): its UED, and its engine estimate, which is
 engine-level (it models the whole program); trained estimates install under
-`sdpa_bwd_split/heuristics/`, and the slots have no rankers. The dBias and dSink reduce kernels have no
-op of their own: on gfx950 they ride inside the objects that launch them (and in the fp32 combined bias rows of gfx942 and gfx90a); on
+`sdpa_bwd_split/heuristics/`, and the slots have no rankers.
+The gfx1250 split packs bind a separate slot schema in
+`sdpa_bwd_split_gfx1250/`, so the existing generic predictors retain their
+original fingerprint and are never applied to concrete gfx1250.
+
+The dBias and dSink reduce kernels have no op of their own: on gfx950 they
+ride inside the objects that launch them (and in the fp32 combined bias rows of gfx942 and gfx90a); on
 gfx11-generic, gfx12-generic, gfx942 and gfx90a the three dBias reduce objects are companions of the dQ op. A graph with `padding_mask` also launches a
 tail-zero object (`sdpa_bwd_tailzero`, one per arch family and dtype) after the gradient launches: it
 zeroes the rows past `seq_len` of every dense gradient output, which the backward kernels leave unwritten.

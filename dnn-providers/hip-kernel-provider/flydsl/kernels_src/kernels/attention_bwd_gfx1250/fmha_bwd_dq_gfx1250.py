@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
-# Local fork of attention_bwd_rdna/fmha_bwd_dq_gfx11.py for concrete gfx1250
-# with FlyDSL 0.5.0. Keep wire arguments and the donor v8 schedule in sync.
+# Concrete gfx1250 fork of the RDNA backward kernel, with the shipped wire ABI.
 #
 # Provenance carried over from the sweep snapshot:
 # Adapted from: https://github.com/ROCm/aiter
@@ -9,9 +8,9 @@
 #   path:     aiter/ops/flydsl/kernels/flash_attn_func_gfx1201.py
 # via the gfx11 forward `attention_rdna/flash_attn_func_rdna.py` (ROCm/rocm-libraries PR #14111 @ d850254d45e),
 # and `fmha_bwd_dq_gfx950.py` (the runtime ABI). The loop dataflow follows AOTriton's gfx1201 `bwd_kernel_dq` port
-# (`fmha_bwd_dq_gfx1201_kernel.py`, MIT; reference only), re-expressed over `rdna_layout_gfx11`.
+# (`fmha_bwd_dq_gfx1201_kernel.py`, MIT; reference only).
 
-"""FlyDSL backward dQ (and dB) on concrete gfx1250, using the RDNA4 v8 schedule.
+"""FlyDSL backward dQ (and dB) on gfx1250.
 
     P  = exp2(qk_scale * S - lse2')       S  = Q.K^T,  qk_scale = sm_scale * log2e,  lse2' = LSE' * log2e (LSE' = +inf for an empty row)
     dP = dO . V^T
@@ -21,25 +20,24 @@
 ABI = the gfx950 dQ launcher's (argument names, order and annotations): Q, K, V, Bias, DO, DQ, DB, LSE, Delta, ..., rt_flags, stream. The launcher
 keeps its gfx950 name. A `dump=1` object has one extra `dump: fx.Pointer` immediately before `stream` and is a separate nested launcher.
 
-Orientation (`rdna_layout_gfx11.KV_ROWS`, S^T form): every accumulator tile has rows = kv, columns = q, so LSE' and Delta are per lane (column
-`l16`), one value for all `acc_elems` elements:
+Orientation (S^T form): every accumulator tile has rows = kv, columns = q, so
+LSE' and Delta are per lane, one value for all eight accumulator elements:
 
     GEMM1  S^T[kv][q]  = K[kv][:] . Q[q][:]      A = K (LDS, row-major), B = Q (register preload)
     GEMM2  dP^T[kv][q] = V[kv][:] . dO[q][:]     A = V (LDS, row-major), B = dO (register preload)
-    GEMM3  dQ^T[d][q] += K^T[d][kv] . dS^T[kv][q]   A = K^T (`kt_lds_layout`), B = dS^T through `acc_to_operand`
+    GEMM3  dQ^T[d][q] += K^T[d][kv] . dS^T[kv][q]   A = K^T, B = dS^T
 
-The dQ accumulator holds dQ^T (rows = head dim, cols = q). In the v8 layout, each lane already holds eight contiguous head-dim
-values to store, and dS^T is already in GEMM3 operand order. The native K32 WMMA pads the logical K16 contraction with zeros
-without changing either map.
+In the gfx1250 fragment layout, each lane already holds eight contiguous
+elements of dQ^T to store, and dS^T is already in GEMM3 operand order.
 
 Head-dim shards (`contraction_shards` Qs): Qs waves cooperate on one 16-row Q tile, each holding `tile / Qs` columns of Q, dO and the dQ
 accumulator. The partial S and dP are summed across the shards through LDS (`fmha_common_gfx11.reduce_s_across_shards`, f32 slots, `acc_elems` per accumulator tile); the shards'
-dQ stores are disjoint. `kt_lds_layout`: `scalar` reads K^T out of the row-major K tile with one 16-bit LDS read per element; `staged` writes a
-transposed K^T copy to LDS at staging time (scalar 16-bit stores through registers; gfx11 has no `global_load_tr`) and reads one vector per operand.
+dQ stores are disjoint. K^T is read from row-major LDS with ordinary strided
+or native transpose loads, according to the concrete schedule.
 
 P and dS are narrowed to the 16-bit operand type for GEMM3 (`dS`): f16 by conversion, bf16 by truncation (round toward zero,
 `fmha.bf16_trunc_pack_v8`) or, with the `rne` knob, round to nearest even (`fmha_common_gfx11.bf16_rne_pack_v8`; the dB store narrows the same
-way); both go through the f32 exchange first. Dropout: `rt_flags` bit 2 selects AOTriton's 32-bit plane product (see the dK/dV module).
+way), without changing lane ownership. Dropout `rt_flags` bit 2 selects AOTriton's 32-bit plane product.
 
 Rows past `seqlen_q` read zero Q/dO packs, `LSE' = +inf` and `Delta = 0`: P = exp2(s - inf) = 0 and dS = 0 without a per-element select.
 Columns past `seqlen_k` are masked to -inf in the ragged tail tile only (the other masks live in that same masked region).
@@ -48,18 +46,15 @@ Dump (`dump=1`, debug): workgroup (0, 0, 0) stores S, P, dP, dS and the raw dQ^T
 into `dump`, in the version-1 layout of `h/arms_rdna_dump.py` (header of 64 u32 words, then slots 0 / 1 / last x tiles S, P, dP, dS, dQ_acc, each
 `[BLOCK_M/16, BLOCK_N/16 (accumulators: ceil16(hd)/16), 32 lanes, 8]`). Only predicated stores are added to the production index code.
 
-Milestones A-E build classes `plain`, `causal` and `bias`, exact or padded head, MHA/GQA, dense and packed varlen addressing, baked dropout (`dform=bk`;
-the runtime `dform=rt` axis is not built on gfx11).
+The kernel supports plain, causal and bias classes, exact or padded heads,
+MHA/GQA, dense and packed varlen addressing, and baked dropout.
 
 Dropout (`meta.dropout`): `dP <- keep ? dP * dropout_scale : 0` on the f32 dP before dS (P stays undropped, Delta already carries the
-mask through the forward's O: gfx950 and gfx1201 order). The mask is the shared stream of `philox.py` (`Philox.for_arch(arch)`: width 32, four
-randoms per call, 64-bit counter): plane = `block_idx.z * num_head_q + head_q` (the grid's sequence, not the packed batch index),
+mask through the forward's O). The shared Philox stream uses 32-bit lanes, four randoms per call, and a 64-bit counter:
+plane = `block_idx.z * num_head_q + head_q` (the grid's sequence, not the packed batch index),
 `Philox.grid_plane(offset, plane, max_seqlen_q, max_seqlen_k)` (the max lengths, not the sequence's own, so a varlen mask is a function of the
-element coordinates and the call's two maxima), element (q, kv) at counter `grid_offset(.., q, kv)` slot `kv % 4`. A `KV_ROWS` tile holds a lane's
-`acc_elems` kv rows of one q column as `rdna_layout_gfx11.dropout_kv_rows_call` says: on gfx11 four Philox calls per 16-kv accumulator, each serving the
-lane's two elements of one counter (the klane pair draws the same calls and keeps different slots, so the work is duplicated 2x); on gfx12 two
-calls. The counter offset of kv column `kv_block_start` is a 64-bit quantity formed once per row (`grid_offset(.., q, 0)`); a block start is a multiple of
-`block_n` (>= 16), so `kv // 4` splits exactly.
+element coordinates and the call's two maxima). Each lane's eight key rows
+for a query column use two calls, offset by the lane's half-wave, with slot `kv % 4`.
 
 Varlen and GQA (runtime paths of the one object): the Q and K sides take their lengths from `fmha.decode_addressing`; each tensor starts at its own
 origin (`fmha.tensor_origin_gated`); LSE' and Delta come from the compact `[B, H, max_seqlen_q]` workspace (`fmha.stats_ws_base`); query head `h` reads KV head
@@ -67,12 +62,12 @@ origin (`fmha.tensor_origin_gated`); LSE' and Delta come from the compact `[B, H
 
 Class `bias` (no mask; the exponent is `(sm_scale * S + bias - LSE') * log2e`, the bias added before the ragged-tail mask):
     bias load    `bias_stage == "direct"`: every accumulator element reads its own 16-bit bias entry `B[batch, head, q, kv]` from global memory
-                 (`rdna_layout_gfx11.bias_offset`: row stride `stride_b_seq_q`, contiguous kv). No LDS tile, so no alignment or stride contract
+                 (row stride `stride_b_seq_q`, contiguous kv). No LDS tile, so no alignment or stride contract
                  (there is no `bias_chunk_contract_ok`). A row-broadcast bias (`stride_b_seq_q == 0`) reads the one `(1, Sk)` row for every q; a head or
                  batch broadcast is a zero stride. In the ragged-tail tile a column past `seqlen_k` reads column 0 (the mask discards it), so no read leaves
                  the bias allocation; a row past `seqlen_q` reads the tile's first row.
     dB store     `store_db` builds only. `dB[batch, head, q, kv] = dS` (unscaled, narrowed exactly as the GEMM3 operand): the lane's `acc_elems` contiguous kv of
-                 its q column (rows of the `KV_ROWS` tile after the xor-16 trade, `kv0 + acc_elems klane + j`) are 16-bit stores, one per element, because
+                 its q column (`kv0 + 8 * klane + j`) are 16-bit stores, one per element, because
                  `stride_db_seq_q` has no alignment contract. A store is issued only when `stride_db_seq_q != 0`, the q row is `< seqlen_q` and the kv column
                  is `< seqlen_k`: every issued store lies in `[0, (seqlen_q - 1) stride_db_seq_q + seqlen_k)` of the (batch, head) slab, and a dB that is
                  not requested (all dB strides zero, or the `store_db=0` twin, which has no store at all) is never touched; the DB pointer is not read.
@@ -89,21 +84,20 @@ from types import SimpleNamespace as _WireArgs
 
 
 from kernels.attention_bwd_cdna import fmha_common_gfx1201 as fmha
-from kernels.attention_bwd_rdna import rdna_layout_gfx11 as L
+from kernels.attention_bwd_gfx1250 import _fragment_layout as L
+from kernels.attention_bwd_rdna.flyc_polyfill import _if_then
 from kernels.attention_bwd_rdna.fmha_common_gfx11 import (
     _guarded_batches,
-    _if_then,
     _stage,
-    _write_v8,
-)  # noqa: F401  (the guarded helpers kernels_common lacks)
-from kernels.attention_bwd_rdna import fmha_common_gfx11 as cmn
+    bf16_rne_pack_v8,
+    bf16_trunc_pack,
+    philox_plane_base,
+    read_vn,
+    reduce_s_across_shards,
+)
 from kernels.attention_bwd_gfx1250._window import resolve_window
 from kernels.attention_bwd_gfx1250._wmma import wmma_k16
-from kernels.attention_bwd_rdna.fmha_tuning_bwd_dq_gfx11 import (  # noqa: F401
-    BwdDqKnobsGfx11,
-    LDS_PAD,
-    reduction_aliases_v,
-)
+from kernels.attention_bwd_gfx1250._schedule import LDS_PAD, reduction_aliases_v
 from kernels.attention_rdna4.philox import Philox
 from kernels.common import buffer_ops
 from kernels.common import kernels_common as common_kernels
@@ -173,7 +167,7 @@ def _ceil16(n):
     return (n + 15) // 16 * 16
 
 
-def build_fmha_bwd_dq_gfx11_module_primary(
+def build_fmha_bwd_dq_gfx1250_module_primary(
     meta,
     knobs,
     runtime_axes=(),
@@ -185,7 +179,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     direct_width=0,
     mixed_width=False,
 ):
-    """Build the concrete gfx1250 dQ kernel from the donor meta and gfx1250 tuning record."""
+    """Build the concrete gfx1250 dQ entry from its resolved schedule."""
     if knobs.arch != "gfx1250":
         raise ValueError("this dQ kernel requires the concrete gfx1250 target")
     runtime_axes = frozenset(runtime_axes)
@@ -249,11 +243,10 @@ def build_fmha_bwd_dq_gfx11_module_primary(
             f"hdim ({meta.hdim_qk}, {meta.hdim_vo}) exceeds the tile {BLOCK_DMODEL}"
         )
 
-    ABI = L.abi_for(knobs.arch)  # gfx1250 retains the donor v8 logical layout
-    OW = L.op_width(ABI)  # K values a lane passes per operand
-    WARP_SIZE = L.warp_size(ABI)
-    ACC = L.acc_elems(ABI)  # f32 accumulator elements per lane of a 16x16 tile
-    KLS = L.acc_klane_step(ABI)  # rows `klane` adds to `acc_row(r, 0)`
+    OW = L.OPERAND_ELEMS
+    WARP_SIZE = L.WAVE_SIZE
+    ACC = L.ACCUMULATOR_ELEMS
+    KLS = L.ACCUMULATOR_HALF_STRIDE
     NUM_WAVES = knobs.num_waves
     QK_SHARDS = knobs.contraction_shards
     BLOCK_M = knobs.BLOCK_M
@@ -268,7 +261,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     CAUSAL = meta.cls == "causal"
     BIAS = meta.cls == "bias"
     DROPOUT = bool(meta.dropout)
-    PHILOX = Philox.for_arch(knobs.arch)
+    PHILOX = Philox(width=32)
     assert (
         PHILOX.randoms_per_offset == 4
     ), "dropout_kv_rows_call models four randoms per Philox call"
@@ -388,7 +381,6 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         dtype_str,
         BLOCK_DMODEL,
         PADDED_HEAD,
-        ABI,
         NUM_WAVES,
         QK_SHARDS,
         BLOCK_N,
@@ -466,9 +458,6 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         def wmma_acc(a_op, b_op, c8):
             return wmma_k16(elem_dtype, a_op, b_op, c8)
 
-        def exchange(v):
-            return fx.Float32(v).shuffle_xor(fx.Int32(16), fx.Int32(WARP_SIZE))
-
         # ---- varlen prologue: VarlenBits -> sequence scalars ----
         z_i32 = fx.Int32(gpu.block_idx.z)
         seqlen_q_i32, _, _ = fmha.decode_addressing(
@@ -484,7 +473,6 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         _lds_byte_base = fx.as_ir_value(fx.ptrtoint(lds_kv))
 
         tid, wave_id, lane, lane16, klane = fmha.wave_lanes(WARP_SIZE)
-        klane_is_zero = klane == fx.Index(0)
 
         q_tile_in_block = wave_id // QK_SHARDS
         shard_id = wave_id % QK_SHARDS
@@ -699,24 +687,16 @@ def build_fmha_bwd_dq_gfx11_module_primary(
             db_row_off = db_toff(q_row_in_tile, fx.Index(0))
             db_on = _q_in & (fx.Int64(a.stride_db_seq_q) != fx.Int64(0))
             if const_expr(QK_SHARDS > 1):
-                # Every shard wave of a Q tile holds the whole reduced dS tile, and the shards' copies need not be bit-identical (each wave sums the
-                # partials in its own order, and fused multiply-adds after the sum see different operands), so two waves storing one dB element
-                # race with different values. One writer per element: the shard `L.DB_WRITER_SHARD`.
-                db_on = db_on & (shard_id == fx.Index(L.DB_WRITER_SHARD))
+                # The reduction order differs by shard, so only shard 0 writes dB.
+                db_on = db_on & (shard_id == fx.Index(0))
 
         q_packs = []
         do_packs = []
         for ks in range_constexpr(K_STEPS):
-            _c = L.op_origin(shard_qk_off + fx.Index(ks * WMMA), klane, ABI)
-            q_packs.append(
-                _cat(cmn.read_operand_parts(q_ap, fetch_q, _q_safe, _c, _q_in, ABI))
-            )
+            _c = L.operand_origin(shard_qk_off + fx.Index(ks * WMMA), klane)
+            q_packs.append(read_vn(q_ap, fetch_q, _q_safe, _c, _q_in, OW))
             if const_expr(ks < DP_STEPS):
-                do_packs.append(
-                    _cat(
-                        cmn.read_operand_parts(do_ap, fetch_do, _q_safe, _c, _q_in, ABI)
-                    )
-                )
+                do_packs.append(read_vn(do_ap, fetch_do, _q_safe, _c, _q_in, OW))
 
         # ---- LSE' and Delta: one scalar per Q row (per lane, `KV_ROWS`) ----
         _tok_row = fx.Index(
@@ -790,7 +770,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
             _ph_base, _ph_stride = PHILOX.grid_plane(
                 _ph_off, _ph_plane, max_seqlen_q, max_seqlen_k
             )
-            _ph_base = cmn.philox_plane_base(
+            _ph_base = philox_plane_base(
                 _ph_off, _ph_plane, max_seqlen_q, _ph_stride, a.rt_flags
             )
             _ph_row = PHILOX.grid_offset(_ph_base, _ph_stride, q_row_i32, fx.Int64(0))
@@ -1163,7 +1143,6 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     lane16 + fx.Index(a_idx * WMMA),
                     shard_qk_off + fx.Index(ks * WMMA),
                     klane,
-                    ABI,
                 )
                 return _lds_load_vec(tile, idx, OW, v4_type)
 
@@ -1213,7 +1192,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     gpu.barrier()  # the partials land on the V tile: every wave must be past its GEMM2 reads
 
                 def reduce(packs):
-                    return cmn.reduce_s_across_shards(
+                    return reduce_s_across_shards(
                         packs,
                         ACC,
                         lds_byte_base=_lds_byte_base,
@@ -1258,7 +1237,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 for _i in range_constexpr(NUM_S_VALS):
                     _bcol = (
                         _kv_i32
-                        + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
+                        + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0))
                         + kl_off
                     )
                     if const_expr(_MASK_STEPS):
@@ -1288,7 +1267,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 _vis = [
                     fx.Uint32(
                         _rel0
-                        + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
+                        + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0))
                     )
                     < fx.Uint32(_span)
                     for _i in range_constexpr(NUM_S_VALS)
@@ -1297,7 +1276,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 for _i in range_constexpr(NUM_S_VALS):
                     _col = (
                         _kv_i32
-                        + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
+                        + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0))
                         + fx.Int32(klane) * fx.Int32(KLS)
                     )
                     _dead = _col >= seqlen_k_i32
@@ -1321,27 +1300,18 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 p_vals.append(_e)
 
             if const_expr(DROPOUT):
-                # dP <- keep ? dP * scale : 0, before dS. One Philox call per (accumulator, counter group); `dropout_kv_rows_call` gives each element
-                # its group (counter offset from `kv_block_start // 4`) and slot at klane 0 and 1: a klane-dependent group is an offset, a
-                # klane-dependent slot a select.
+                # Each lane holds two Philox groups; its half-wave selects the
+                # group offset, but the four slots have the same order.
                 _tile_ctr = _ph_row + (fx.Int64(kv_block_start) >> fx.Int64(2))
                 for _st in range_constexpr(NUM_S_ACCS):
                     _calls = {}
                     for _r in range_constexpr(ACC):
-                        _g0, _s0 = L.dropout_kv_rows_call(_r, 0, ABI)
-                        _g1, _s1 = L.dropout_kv_rows_call(_r, 1, ABI)
-                        if const_expr((_g0, _g1) not in _calls):
-                            _grp = fx.Int64(_st * (WMMA // 4) + _g0)
-                            if const_expr(_g1 != _g0):
-                                _grp = _grp + fx.Int64(klane) * fx.Int64(_g1 - _g0)
-                            _calls[(_g0, _g1)] = PHILOX.u32(_ph_seed, _tile_ctr + _grp)
-                        _w = _calls[(_g0, _g1)]
-                        if const_expr(_s0 == _s1):
-                            _word = fx.Int32(_w[_s0])
-                        else:
-                            _word = klane_is_zero.select(
-                                fx.Int32(_w[_s0]), fx.Int32(_w[_s1])
-                            )
+                        _group, _slot = L.dropout_slot(_r)
+                        if const_expr(_group not in _calls):
+                            _grp = fx.Int64(_st * (WMMA // 4) + _group)
+                            _grp = _grp + fx.Int64(klane) * fx.Int64(ACC // 4)
+                            _calls[_group] = PHILOX.u32(_ph_seed, _tile_ctr + _grp)
+                        _word = fx.Int32(_calls[_group][_slot])
                         _keep = fx.Int32(_word) > _drop_thr
                         _i = _st * ACC + _r
                         dp_raw[_i] = _keep.select(
@@ -1370,7 +1340,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     else:
                         _colv = (
                             _kv_i32
-                            + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
+                            + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0))
                             + fx.Int32(klane) * fx.Int32(KLS)
                         )
                         _kv_ok = _colv < seqlen_k_i32
@@ -1402,48 +1372,30 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 )
                 if _do & (shard_id == fx.Index(0)):
                     _dump_s_tiles(_slot_base, _tiles)
-            # ==== dS^T as the B operand of GEMM3: the xor-16 exchange (gfx11), then the 16-bit narrowing ====
+            # dS^T becomes the B operand of GEMM3 in the same lane/element order.
             ds_packs = []
-            ds_halves = []
             ds_full = []
             for _acc in range_constexpr(NUM_S_ACCS):
                 _own = [
                     fx.Float32(ds_vals[_acc * ACC + j]) for j in range_constexpr(ACC)
                 ]
-                _full = L.acc_to_operand(_own, exchange, klane_is_zero, ABI)
                 if const_expr(dtype_str == "bf16"):
-                    _halves = cmn.bf16_pack_parts(_full, elem_dtype, RNE, ABI)
+                    _pack_bf16 = bf16_rne_pack_v8 if RNE else bf16_trunc_pack
+                    _packed = _pack_bf16(_own, elem_dtype)
                 else:
-                    _halves = []
-                    _PW = L.read_width(ABI)
-                    for _h in range_constexpr(L.read_count(ABI)):
-                        _sl = _full[_h * _PW : (_h + 1) * _PW]
-                        _halves.append(
-                            Vec.from_elements(
-                                [
-                                    fx.Float32(_sl[j]).to(elem_dtype)
-                                    for j in range_constexpr(_PW)
-                                ],
-                                elem_dtype,
-                            ).ir_value()
-                        )
-                ds_packs.append(_cat(_halves))
-                ds_halves.append(_halves)
-                ds_full.append(_full)
+                    _packed = Vec.from_elements(
+                        [v.to(elem_dtype) for v in _own], elem_dtype
+                    ).ir_value()
+                ds_packs.append(_packed)
+                ds_full.append(_own)
 
             if const_expr(DB_F32):
-                # f32 dB = dS as computed, no narrowing: the lane's `ACC` contiguous kv of its q column are `_full[0:ACC]` (gfx12, MFMA16) or `_full[0:8]` /
-                # `_full[8:16]` by klane (gfx11), the f32 values the packs are narrowed from.
+                # Preserve the FP32 dS before narrowing it for GEMM3.
                 with _if_then(_scf.IfOp(fx.as_ir_value(db_on))):
                     for _acc in range_constexpr(NUM_S_ACCS):
                         _ff = ds_full[_acc]
                         for _j in range_constexpr(ACC):
-                            if const_expr(ABI != L.ABI_V16):
-                                _dv = fx.Float32(_ff[_j])
-                            else:
-                                _dv = klane_is_zero.select(
-                                    fx.Float32(_ff[_j]), fx.Float32(_ff[8 + _j])
-                                )
+                            _dv = fx.Float32(_ff[_j])
                             _dcol = (
                                 _kv_i32
                                 + fx.Int32(_acc * WMMA + _j)
@@ -1463,15 +1415,10 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                             else:
                                 _pointer_store(fx.as_ir_value(_dv), _dptr)
             if const_expr(STORE_DB and not DB_F32):
-                # dB = dS, narrowed exactly as the GEMM3 operand (the packs). `_halves[0]` / `[1]` hold tile rows 0-7 / 8-15 of the lane's q column
-                # (gfx11; gfx12 holds rows 8 klane + j in `_halves[0]`, MFMA16 rows 4 klane + j), so the lane's `ACC` contiguous kv are `kv0 + ACC klane + j`.
+                # The lane holds consecutive keys in the narrowed operand.
                 with _if_then(_scf.IfOp(fx.as_ir_value(db_on))):
                     for _acc in range_constexpr(NUM_S_ACCS):
-                        _hh = ds_halves[_acc]
-                        if const_expr(ABI != L.ABI_V16):
-                            _rows8 = _hh[0]
-                        else:
-                            _rows8 = klane_is_zero.select(Vec(_hh[0]), Vec(_hh[1]))
+                        _rows8 = ds_packs[_acc]
                         for _j in range_constexpr(ACC):
                             _dcol = (
                                 _kv_i32
@@ -1504,7 +1451,6 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                             d_pos,
                             fx.Index(acc_idx * WMMA),
                             klane,
-                            ABI,
                         ),
                         OW,
                         v4_type,
@@ -1533,7 +1479,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     ptr = _llvm.IntToPtrOp(_llvm.PointerType.get(3), addr).result
                     return rocdl.ds_load_tr16_b128(Vec.make_type(8, elem_dtype), ptr)
                 _offs = L.lds_transposed_operand(
-                    0, K_STRIDE, d_pos, fx.Index(acc_idx * WMMA), klane, ABI
+                    0, K_STRIDE, d_pos, fx.Index(acc_idx * WMMA), klane
                 )
                 return Vec.from_elements(
                     [fx.ptr_load(lds_kv + fx.Int32(_o)) for _o in _offs], elem_dtype
@@ -1665,10 +1611,9 @@ def build_fmha_bwd_dq_gfx11_module_primary(
 
         if _q_in:
             for dc in range_constexpr(D_CHUNKS):
-                _own = [
+                _rows = [
                     fx.Float32(Vec(loop_results[dc])[r]) for r in range_constexpr(ACC)
                 ]
-                _rows = L.acc_to_rows8(_own, exchange, klane_is_zero, ABI)
                 _trunc = Vec.from_elements(
                     [
                         fx.Float32(fastmath.mul(_rows[j], sm_scale)).to(elem_dtype)
@@ -1676,7 +1621,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                     ],
                     elem_dtype,
                 ).ir_value()
-                _col = shard_qk_off + fx.Index(dc * WMMA) + L.rows8_origin(klane, ABI)
+                _col = shard_qk_off + fx.Index(dc * WMMA) + L.rows8_origin(klane)
                 store_dq_chunk(q_row_in_tile, _col, _trunc)
 
     # ---- kernel + launcher -------------------------------------------------------------------------------------------------------

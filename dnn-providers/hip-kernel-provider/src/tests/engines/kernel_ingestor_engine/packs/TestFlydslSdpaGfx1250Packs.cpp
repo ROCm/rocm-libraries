@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSchemaGate.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -214,6 +215,26 @@ TEST(TestFlydslSdpaGfx1250PrefillPacks, InstalledPerformanceCohortsHonorExactPai
     unsupported.kvHeads = 4;
     EXPECT_FALSE(installedSupports(FLYDSL_SDPA_GFX1250_PREFILL, unsupported));
     EXPECT_TRUE(installedSupports(FLYDSL_SDPA_GFX1250, unsupported));
+}
+
+TEST(TestFlydslSdpaGfx1250Packs, CumulativeLengthsReachTheMatcherAndAreDeclined)
+{
+    const auto buffer = schema_gate::buildStampedCumulativeLengthForwardGraph();
+    const schema_gate::GraphWrapper graph(buffer.GetBufferPointer(), buffer.GetSize());
+    for(const auto* name : {"hipkernel:flydsl_sdpa_gfx1250",
+                            "hipkernel:flydsl_sdpa_gfx1250_prefill",
+                            "hipkernel:flydsl_sdpa_rdna_decode"})
+    {
+        SCOPED_TRACE(name);
+        const auto& set = loadedSet(name);
+        EXPECT_EQ(set.engine.sdkVersion.str(), "1.6.0");
+        schema_gate::GatedEngine engine(set, "gfx1250");
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(engine.applicable(graph));
+        EXPECT_FALSE(engine.providerApplicable(graph));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, schema_gate::SCHEMA_GATE_LOG));
+    }
 }
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine

@@ -1,13 +1,12 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Compile the gfx1250 SDPA dropout mask helper with FlyDSL 0.5.0."""
+"""Compile the gfx1250 SDPA dropout mask helper offline with FlyDSL."""
 
 from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _gfx1250_env as env
@@ -17,12 +16,11 @@ from ._codeobject import (
     describe,
     verify_arch,
 )
-from ._extract_hsaco import hsaco_from_dump
-from ._gfx1250_codeobject import verify_launch, verify_target
+from ._extract_hsaco import hsaco_from_compiled
+from ._gfx1250_codeobject import verify_launch, verify_layout, verify_target
 from ._instances import Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._gfx1250_parallel import compile_all
-from ._sdpa_rdna_build import verify_layout
 
 OP = "sdpa_gfx1250_dropout_mask"
 
@@ -56,11 +54,10 @@ _EXPECTED_SIGNATURE = (
 _GRID_RULE = "counters_over_block_threads"
 
 
-def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
+def _build_one(kernel_module, instance: Instance) -> bytes:
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
     import flydsl.expr as fx  # noqa: PLC0415
 
-    env.set_dump_dir(dump_dir)
     launch = kernel_module.build_sdpa_dropout_mask_module(
         block_threads=instance.knobs["block_threads"]
     )
@@ -69,12 +66,12 @@ def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
             f"{instance.name}: kernel built with {launch.block_size} threads, "
             f"the instance declares {instance.knobs['block_threads']}"
         )
-    # Placeholders only: every value is a runtime argument, and COMPILE_ONLY never
-    # dispatches through the null pointers.
+    # Runtime placeholders; compile_only never dispatches through the null pointers.
     null = flyc.from_c_void_p(fx.Uint8, 0)
-    flyc.compile(launch, null, null, null, 0, 0, 1, 1, 1, fx.Stream(None))
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+    compiled = flyc.compile(
+        launch, null, null, null, 0, 0, 1, 1, 1, fx.Stream(None), compile_only=True
+    )
+    return hsaco_from_compiled(compiled, instance.name)
 
 
 def _compile(task: tuple) -> bytes:
@@ -82,16 +79,14 @@ def _compile(task: tuple) -> bytes:
     from kernels.dropout_mask import sdpa_dropout_mask  # noqa: PLC0415
 
     instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(sdpa_dropout_mask, instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    env.set_dump_dir(keep_ir / instance.name if keep_ir is not None else None)
+    try:
+        return _build_one(sdpa_dropout_mask, instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
 def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
-    env.assert_flydsl_version()
     env.prepare(arch)
     provenance = env.provenance(arch)
 

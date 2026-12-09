@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025 FlyDSL Project Contributors
-# Local fork of attention_bwd_rdna/fmha_bwd_dkdv_gfx11.py for concrete gfx1250
-# with FlyDSL 0.5.0. Keep wire arguments and the donor v8 schedule in sync.
+# Concrete gfx1250 fork of the RDNA backward kernel, with the shipped wire ABI.
 #
 # Provenance carried over from the sweep snapshot:
 # Adapted from: https://github.com/ROCm/aiter
@@ -11,22 +10,23 @@
 # exchange) and the AOTriton gfx1201 dK/dV kernel `fmha_bwd_dkdv_gfx1201_kernel.py` (MIT, reference for the transposed loop only;
 # its notice is kept in `fmha_tuning_bwd_dkdv_gfx11.py`, where `lds_bytes` and the legality walk-down are re-expressed).
 
-"""dK/dV backward attention on concrete gfx1250, using the RDNA4 v8 schedule.
+"""dK/dV backward attention on gfx1250.
 
 The gfx950 runtime ABI (`fmha_bwd_dkdv_gfx950.py`: argument names, order and annotations of the launcher); the launcher keeps its gfx950
 name. K and V are resident (one 16-row KV tile per team of waves), Q and dO stream through LDS, dK^T and dV^T accumulate in registers.
 
-Layout (`rdna_layout_gfx11.py`, orientation `Q_ROWS`): one wave32 lane holds eight K values (`8 * klane + t`) per operand
-of each logical 16-wide contraction. The native WMMA pads the second K group with zero. Accumulator element r is row
-`8 * klane + r`, column `lane % 16`; P/dS already have the order needed by the next operand.
+Layout (`_fragment_layout.py`): one wave32 lane holds eight K values (`8 * klane + t`)
+per operand of each logical 16-wide contraction. Accumulator element r is row
+`8 * klane + r`, column `lane % 16`; P/dS already have the next operand's order.
 
     S    [q][kv]  = Q . K^T      A = Q rows (K = d, row-major LDS)         B = K pack (resident, lane l16 = kv)
     dP   [q][kv]  = dO . V^T     A = dO rows                               B = V pack
-    dV^T [d][kv] += dO^T . P     A = dO^T (K = q; LDS transposed tile)     B = P through `acc_to_operand`
-    dK^T [d][kv] += Q^T . dS     A = Q^T                                   B = dS through `acc_to_operand`
+    dV^T [d][kv] += dO^T . P     A = dO^T (K = q; LDS transposed tile)     B = P
+    dK^T [d][kv] += Q^T . dS     A = Q^T                                   B = dS
 
-S, P, dP and dS have rows = q, so LSE and Delta are per accumulator element (row `2r + klane`, staged once per Q block in LDS); the
-accumulators have rows = head dim, so the epilogue (`acc_to_rows8`, one xor-16 trade) stores `acc_elems` contiguous head-dim elements per lane (8 on WMMA, 4 on MFMA16).
+S, P, dP and dS have rows = q, so each lane reads the LSE and Delta of its eight
+query rows. The gradient accumulators have rows = head dim; each lane writes its
+eight contiguous elements directly, without exchanging with another lane.
 The softmax scale is applied to dK at the epilogue.
 
 Residency (role-owned). A team of waves owns 16 KV rows: 1 wave unsplit (K and V packs, dK and dV accumulators), 2 under
@@ -38,9 +38,9 @@ computes the same elementwise P and dS. The accumulating GEMM of a wave contract
 (dV role) as the B operand, Q^T or dO^T as the A operand, its shard's columns only. The only column constraint is that hd / C is a
 multiple of 16.
 
-LDS: Q, dO row-major (pitch hd + 4), Q^T, dO^T (`transposed_source="tile"`, written by the staging thread from the registers it loaded:
-gfx11 has no `global_load_tr`; or `"derived"`: the A operand is read strided out of the row-major tile and the transposed tiles do not
-exist), the Q block's LSE (premultiplied by log2 e) and Delta, and the team exchange.
+LDS: row-major Q and dO, plus explicit transposed tiles for the `tile` schedule.
+The `derived` schedule reads fragments strided or with native transpose loads.
+LSE, Delta and score relay data also reside in LDS.
 
 bf16: P and dS are narrowed by truncation (`fmha.bf16_trunc_pack_v8`, round toward zero) unless the `rne` knob is set (`rne=1`: round to nearest
 even, `fmha_common_gfx11.bf16_rne_pack_v8`); truncation leaves the bf16 dK/dV error at 1.6-1.7x a round-to-nearest reference.
@@ -57,8 +57,8 @@ Padded head: a column at or past its runtime extent is zero on every load (K, V,
 zeros, never the caller's bytes) and is never stored. Q, K and dK run to `hdim_qk`, dO, V and dV to `hdim_vo`; under `split_head_dim`
 each wave masks at its own role's bound (K role `hdim_qk`, V role `hdim_vo`).
 
-Dropout (compile time, `meta.dropout`): the mask is the gfx950 map (`philox.py`, Philox 4x32-10 with a 64-bit counter; the width table falls
-back to 32 for gfx11). Element (q, kv) of sequence z and query head h draws counter `offset + (z Hq + h) max_seqlen_q ceil(max_seqlen_k / 4) +
+Dropout (`meta.dropout`) uses the shared Philox 4x32-10 stream with a 64-bit counter.
+Element (q, kv) of sequence z and query head h draws counter `offset + (z Hq + h) max_seqlen_q ceil(max_seqlen_k / 4) +
 q ceil(max_seqlen_k / 4) + kv / 4`, slot `kv % 4`, `offset = *philox_offset1 + philox_offset2`, seed `*philox_seed_ptr`; `idropout_p` is the i32
 keep threshold (`philox.dropout_threshold`), `dropout_scale` = 1 / (1 - p). Each wave32 lane owns one key column and eight query rows.
 Four adjacent lanes share the same Philox counter for a query row. They distribute the eight draws, then exchange packed keep bits.
@@ -79,7 +79,7 @@ the sequence is written.
 Class `bias` (compile time; mutually exclusive with `causal`, as on gfx950) adds the caller's bias, in natural units, to the scaled
 score: P = exp2((sm_scale S + bias - lse) log2e) with the natural lse. The bias is `(batch, q head, q row, kv col)`
 at `stride_b_batch` / `stride_b_head` / `stride_b_seq_q`, kv column contiguous; a
-broadcast dim has stride 0 (`rdna_layout_gfx11.bias_offset`). The lane of S element r reads the bias at (q row `acc_row(r)` of the
+broadcast dimension has stride 0. The lane of S element r reads the bias at (q row `acc_row(r)` of the
 sub-tile, its kv column): `acc_elems` scalar loads, each a plain global load at a q row and kv column clamped into the sequence (a row or column
 past it is dead and its P is selected to 0, so the clamped value never reaches the answer). There is no byte bound derived from
 `seqlen_q * stride_b_seq_q`: a row-broadcast bias (`stride_b_seq_q == 0`, shape `(B, H, 1, Sk)`) is read in full, every q row at the
@@ -109,16 +109,21 @@ import sys
 
 from kernels.attention_bwd_cdna import fmha_common_gfx1201 as fmha
 from kernels.attention_rdna4.philox import Philox, keep_mask
-from kernels.attention_bwd_rdna import fmha_common_gfx11 as cmn
-from kernels.attention_bwd_rdna import rdna_layout_gfx11 as lay
+from kernels.attention_bwd_rdna.flyc_polyfill import _if_then
+from kernels.attention_bwd_rdna.fmha_common_gfx11 import (
+    bf16_rne_pack_v8,
+    bf16_trunc_pack,
+    philox_plane_base,
+    read_vn,
+)
+from kernels.attention_bwd_gfx1250 import _fragment_layout as lay
 from kernels.attention_bwd_gfx1250._window import resolve_window
 from kernels.attention_bwd_gfx1250._wmma import wmma_k16
-from kernels.attention_bwd_rdna.fmha_tuning_bwd_dkdv_gfx11 import (
+from kernels.attention_bwd_gfx1250._schedule import (
     LDS_PAD,
     ROWS_PER_WAVE,
-    BwdDkDvKnobs,
-)  # noqa: F401
-from kernels.attention_bwd_gfx1250.tuning import dkdv_lds_layout as lds_layout
+    dkdv_lds_layout as lds_layout,
+)
 from kernels.common import buffer_ops
 from kernels.attention_gfx1250_prefill.fmha_buffer_managers import (
     ProducerCtx,
@@ -180,12 +185,12 @@ def _cat(parts):
 
 
 def _when(cond, body):
-    """`body()` under an `scf.if` on `cond` (a helper outside the kernel body must build the IfOp itself)."""
-    with cmn._if_then(_scf.IfOp(fx.as_ir_value(cond))):
+    """Emit a guarded statement block while tracing outside a kernel body."""
+    with _if_then(_scf.IfOp(fx.as_ir_value(cond))):
         body()
 
 
-def build_fmha_bwd_dkdv_gfx11_module_primary(
+def build_fmha_bwd_dkdv_gfx1250_module_primary(
     meta,
     knobs,
     runtime_axes=(),
@@ -204,7 +209,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
     direct_width=0,
     ring_tdm=False,
 ):
-    """Build the concrete gfx1250 dK/dV kernel from the donor meta and gfx1250 tuning record."""
+    """Build the concrete gfx1250 dK/dV entry from its resolved schedule."""
     if knobs.arch != "gfx1250":
         raise ValueError("this dK/dV kernel requires the concrete gfx1250 target")
     if not knobs.legal:
@@ -418,7 +423,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
     if KV_ROLE and (DUMP or BIAS):
         raise ValueError("u2 builds have no dump object and no bias")
     DROPOUT = bool(meta.dropout)
-    PHILOX = Philox.for_arch(knobs.arch)
+    PHILOX = Philox(width=32)
     if DROPOUT and PHILOX.width != 32:
         raise ValueError(
             "the gfx11 dropout map is Philox 4x32 (the gfx950 map); the width table must fall back to 32 for this arch"
@@ -426,10 +431,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
     PHILOX_RN = PHILOX.randoms_per_offset
 
     WMMA_M = WMMA_N = WMMA_K = 16
-    ABI = lay.abi_for(knobs.arch)  # gfx1250 retains the donor v8 logical layout
-    OPW = lay.op_width(ABI)
-    WARP_SIZE = lay.warp_size(ABI)
-    ACC = lay.acc_elems(ABI)  # f32 accumulator elements per lane of a 16x16 tile
+    OPW = lay.OPERAND_ELEMS
+    WARP_SIZE = lay.WAVE_SIZE
+    ACC = lay.ACCUMULATOR_ELEMS
     if DROPOUT:
         assert ACC == 8 and WARP_SIZE == 32 and PHILOX_RN == 4
         assert ROWS_PER_WAVE == 16
@@ -648,11 +652,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         lds_root = lds.qdo.ptr
 
         tid, wave_id, lane, lane16, klane = fmha.wave_lanes(WARP_SIZE)
-        klane_is_zero = fx.Int32(klane) == fx.Int32(0)
         c_zero_v8f32 = Vec.filled(ACC, 0.0, fx.Float32)
-
-        def _exchange(v):
-            return fx.Float32(v).shuffle_xor(fx.Int32(16), fx.Int32(WARP_SIZE))
 
         def wmma_acc(a_op, b_op, c_v8):
             return Vec(wmma_k16(elem_dtype, a_op, b_op, c_v8))
@@ -847,16 +847,16 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             if const_expr(not PADDED_HEAD):
                 write(row, col, val)
                 return
-            with cmn._if_then(
+            with _if_then(
                 _scf.IfOp(fx.as_ir_value(cols.valid(col + fx.Index(ACC - 1))))
             ):
                 write(row, col, val)
             straddle = cols.valid(col) & (
                 fx.Int64(col + fx.Index(ACC - 1)) >= fx.Int64(cols._bound())
             )
-            with cmn._if_then(_scf.IfOp(fx.as_ir_value(straddle))):
+            with _if_then(_scf.IfOp(fx.as_ir_value(straddle))):
                 for j in range_constexpr(ACC):
-                    with cmn._if_then(
+                    with _if_then(
                         _scf.IfOp(fx.as_ir_value(cols.valid(col + fx.Index(j))))
                     ):
                         write_elem(row, col + fx.Index(j), Vec(val)[j])
@@ -928,8 +928,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
 
         def _read_pack(ap, fetch, k_origin):
             """The resident B operand of one K step: `OPW` contiguous head-dim values of this lane's KV row."""
-            c0 = lay.op_origin(k_origin, klane, ABI)
-            return _cat(cmn.read_operand_parts(ap, fetch, _kv_safe, c0, _kv_in, ABI))
+            c0 = lay.operand_origin(k_origin, klane)
+            return Vec(read_vn(ap, fetch, _kv_safe, c0, _kv_in, OPW))
 
         if const_expr(KV_ROLE):
             # The in-loop reload gates its kv row with an AND against this dword mask (one VGPR) instead of a per-element select, whose predicates
@@ -938,21 +938,10 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
 
             def _read_pack_reload(ap, fetch, k_origin):
                 """`_read_pack` for the in-loop reload: the row gate is a dword AND."""
-                c0 = lay.op_origin(k_origin, klane, ABI)
-                _w = lay.read_width(ABI)
-                _keep = Vec.from_elements([_kv_keep] * (_w // 2), fx.Int32)
-                parts = []
-                for i in range_constexpr(lay.read_count(ABI)):
-                    _c = c0 + fx.Index(_w * i)
-                    _raw = ap.cols.discard(
-                        fetch(_kv_safe, ap.cols.safe(_c), _w), _c, _w
-                    )
-                    parts.append(
-                        (Vec(_raw).bitcast(fx.Int32) & _keep)
-                        .bitcast(elem_dtype)
-                        .ir_value()
-                    )
-                return _cat(parts)
+                c0 = lay.operand_origin(k_origin, klane)
+                keep = Vec.from_elements([_kv_keep] * (OPW // 2), fx.Int32)
+                raw = ap.cols.discard(fetch(_kv_safe, ap.cols.safe(c0), OPW), c0, OPW)
+                return (Vec(raw).bitcast(fx.Int32) & keep).bitcast(elem_dtype)
 
         if const_expr(SPLIT_HEAD_DIM):
             # Role 0 holds K, role 1 holds V, selected once on plain values (the dynamic-branch trap of `fmha_common`).
@@ -1072,7 +1061,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             if const_expr(KEEP_TR_TILES):
                 return _lds_vec(
                     lds_qdo,
-                    lay.lds_rowmajor_operand(tr_base, tr_stride, d_col, q0, klane, ABI),
+                    lay.lds_rowmajor_operand(tr_base, tr_stride, d_col, q0, klane),
                     OPW,
                 )
             if const_expr(TRANSPOSE_LOAD):
@@ -1095,20 +1084,16 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 ).result
                 ptr = _llvm.IntToPtrOp(_llvm.PointerType.get(3), addr).result
                 return rocdl.ds_load_tr16_b128(Vec.make_type(8, elem_dtype), ptr)
-            offs = lay.lds_transposed_operand(rm_base, rm_stride, d_col, q0, klane, ABI)
+            offs = lay.lds_transposed_operand(rm_base, rm_stride, d_col, q0, klane)
             return Vec.from_elements(
                 [fx.ptr_load(lds_qdo + fx.Int32(o)) for o in offs], elem_dtype
             )
 
         def _pack(vals):
-            """f32 values to one 16-bit WMMA / MFMA operand; bf16 by truncation (`fmha.bf16_trunc_pack_v8`) or, with the `rne` knob, round to nearest even."""
+            """Narrow one lane's eight f32 values into its gfx1250 operand."""
             if const_expr(dtype_str == "bf16"):
-                return _cat(
-                    [
-                        Vec(_part)
-                        for _part in cmn.bf16_pack_parts(vals, elem_dtype, RNE, ABI)
-                    ]
-                )
+                pack = bf16_rne_pack_v8 if RNE else bf16_trunc_pack
+                return Vec(pack(vals, elem_dtype))
             return Vec.from_elements(
                 [fx.Float32(v).to(elem_dtype) for v in vals], elem_dtype
             )
@@ -1227,7 +1212,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             accs = [_iter_args[i] for i in range_constexpr(N_ACC)]
             if const_expr(DROPOUT):
                 _ph_plane = fx.Int32(z_i32) * fx.Int32(num_head_q) + fx.Int32(head_q)
-                _ph_base = cmn.philox_plane_base(
+                _ph_base = philox_plane_base(
                     _ph_off, _ph_plane, max_seqlen_q, _ph_stride, rt_flags
                 )
             _q_row_start_i32 = _bi_i32 * fx.Int32(Q_TOKENS)
@@ -1592,7 +1577,6 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                                 fx.Index(_qs) + lane16,
                                 _kc,
                                 klane,
-                                ABI,
                             )
                             + _rm_base_off,
                             OPW,
@@ -1649,7 +1633,6 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                                     fx.Index(_qs) + lane16,
                                     _kc,
                                     klane,
-                                    ABI,
                                 )
                                 + _rm_base_off,
                                 OPW,
@@ -1746,7 +1729,6 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                                 fx.Index(_qs) + lane16,
                                 fx.Index(step * WMMA_K),
                                 klane,
-                                ABI,
                             ),
                             OPW,
                         )
@@ -1789,11 +1771,11 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             _bias_base,
                             _q_row_start_i32
                             + fx.Int32(_qs)
-                            + fx.Int32(lay.acc_row(_si, klane, ABI)),
+                            + fx.Int32(lay.acc_row(_si, klane)),
                             (
                                 _q_row_start_i32
                                 + fx.Int32(_qs)
-                                + fx.Int32(lay.acc_row(_si, klane, ABI))
+                                + fx.Int32(lay.acc_row(_si, klane))
                             )
                             < seqlen_q_i32,
                         )
@@ -1815,7 +1797,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             _q_row_start_i32
                             + fx.Int32(_qs)
                             + fx.Int32(
-                                lay.acc_row(_ph_slot + fx.Int32(4 * _half), klane, ABI)
+                                lay.acc_row(_ph_slot + fx.Int32(4 * _half), klane)
                             )
                         )
                         _poff = PHILOX.grid_offset(
@@ -1842,7 +1824,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 _dpd_vals = []
                 _s_dump = []
                 for _si in range_constexpr(ACC):
-                    _lrow = fx.Int32(_qs) + fx.Int32(lay.acc_row(_si, klane, ABI))
+                    _lrow = fx.Int32(_qs) + fx.Int32(lay.acc_row(_si, klane))
                     if const_expr(pack_query_heads):
                         _q_row_i32 = _q_row_start_i32 + _lrow // fx.Int32(
                             HEADS_PER_TOKEN
@@ -1957,15 +1939,10 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
 
                 if const_expr(SPLIT_HEAD_DIM):
                     # The wave's own role: dS (dK) or P (dV) as the B operand, Q^T or dO^T as the A operand, its shard's columns.
-                    _vals = lay.acc_to_operand(
-                        [
-                            _role0.select(_ds_vals[_r], _pdrop_vals[_r])
-                            for _r in range_constexpr(ACC)
-                        ],
-                        _exchange,
-                        klane_is_zero,
-                        ABI,
-                    )
+                    _vals = [
+                        _role0.select(_ds_vals[_r], _pdrop_vals[_r])
+                        for _r in range_constexpr(ACC)
+                    ]
                     _b_pack = _pack(_vals)
                     if const_expr(paired_score_relay):
                         if const_expr(qsub == 0):
@@ -2030,12 +2007,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                                 accs[dc] = wmma_acc(_a, _b_pack, accs[dc])
                 elif const_expr(paired_tdm):
                     # Round P/dS once, then use both adjacent Q16 subtiles in one K32.
-                    _p_pack = _pack(
-                        lay.acc_to_operand(_pdrop_vals, _exchange, klane_is_zero, ABI)
-                    )
-                    _ds_pack = _pack(
-                        lay.acc_to_operand(_ds_vals, _exchange, klane_is_zero, ABI)
-                    )
+                    _p_pack = _pack(_pdrop_vals)
+                    _ds_pack = _pack(_ds_vals)
                     if const_expr(qsub % 2 == 0):
                         _p_first = _p_pack
                         _ds_first = _ds_pack
@@ -2102,19 +2075,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             )
                 else:
                     if const_expr(not NO_DV):
-                        _p_vals_k = lay.acc_to_operand(
-                            _pdrop_vals, _exchange, klane_is_zero, ABI
-                        )
-                        _p_pack = _pack(_p_vals_k)
+                        _p_pack = _pack(_pdrop_vals)
                         if const_expr(COMPENSATE_BF16):
-                            _p_residual = _rounding_residual(_p_vals_k, _p_pack)
+                            _p_residual = _rounding_residual(_pdrop_vals, _p_pack)
                     if const_expr(not NO_DK):
-                        _ds_vals_k = lay.acc_to_operand(
-                            _ds_vals, _exchange, klane_is_zero, ABI
-                        )
-                        _ds_pack = _pack(_ds_vals_k)
+                        _ds_pack = _pack(_ds_vals)
                         if const_expr(COMPENSATE_BF16):
-                            _ds_residual = _rounding_residual(_ds_vals_k, _ds_pack)
+                            _ds_residual = _rounding_residual(_ds_vals, _ds_pack)
                     # ==== dV^T[d][kv] += dO^T . P ====
                     if const_expr(not NO_DV):
                         for dc in range_constexpr(DV_STEPS):
@@ -2457,20 +2424,14 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 (plane + fx.Int64(split_id)) * pitch + fx.Int64(kv_row_abs_i32)
             ) * fx.Int64(BLOCK_DMODEL)
             for dc in range_constexpr(D_STEPS_SHARD):
-                rows = lay.acc_to_rows8(
-                    [
-                        fx.Float32(Vec(loop_results[dc])[i])
-                        for i in range_constexpr(ACC)
-                    ],
-                    _exchange,
-                    klane_is_zero,
-                    ABI,
-                )
+                rows = [
+                    fx.Float32(Vec(loop_results[dc])[i]) for i in range_constexpr(ACC)
+                ]
                 col = (
                     fx.Int64((fx.Int32(dc) + _shard_k0) * fx.Int32(WMMA_N))
                     if const_expr(CONTRACTION_SHARDS > 1)
                     else fx.Int64(dc * WMMA_N)
-                ) + fx.Int64(lay.rows8_origin(klane, ABI))
+                ) + fx.Int64(lay.rows8_origin(klane))
                 if _role0:
                     out = fmha.pointer_to_llvm_ptr(part_k)
                     for i in range_constexpr(ACC):
@@ -2504,15 +2465,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
 
         def store_role():
             for dc in range_constexpr(D_STEPS_SHARD):
-                _rows = lay.acc_to_rows8(
-                    [
-                        fx.Float32(Vec(loop_results[dc])[_i])
-                        for _i in range_constexpr(ACC)
-                    ],
-                    _exchange,
-                    klane_is_zero,
-                    ABI,
-                )
+                _rows = [
+                    fx.Float32(Vec(loop_results[dc])[_i]) for _i in range_constexpr(ACC)
+                ]
                 _t = Vec.from_elements(
                     [fx.Float32(fastmath.mul(v, _scale)).to(elem_dtype) for v in _rows],
                     elem_dtype,
@@ -2520,9 +2475,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                 if const_expr(CONTRACTION_SHARDS > 1):
                     _gc = fx.Index(
                         (fx.Int32(dc) + _shard_k0) * fx.Int32(WMMA_N)
-                    ) + lay.rows8_origin(klane, ABI)
+                    ) + lay.rows8_origin(klane)
                 else:
-                    _gc = fx.Index(dc * WMMA_N) + lay.rows8_origin(klane, ABI)
+                    _gc = fx.Index(dc * WMMA_N) + lay.rows8_origin(klane)
                 store_chunk(my_cols, write_out, write_out_elem, kv_row_in_tile, _gc, _t)
 
         if const_expr(write_full_partials):
@@ -2542,15 +2497,10 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             else:
                 if const_expr(not NO_DK):
                     for dc in range_constexpr(D_STEPS):
-                        _rows = lay.acc_to_rows8(
-                            [
-                                fx.Float32(Vec(loop_results[dc])[_i])
-                                for _i in range_constexpr(ACC)
-                            ],
-                            _exchange,
-                            klane_is_zero,
-                            ABI,
-                        )
+                        _rows = [
+                            fx.Float32(Vec(loop_results[dc])[_i])
+                            for _i in range_constexpr(ACC)
+                        ]
                         _t = Vec.from_elements(
                             [
                                 fx.Float32(fastmath.mul(v, sm_scale)).to(elem_dtype)
@@ -2563,20 +2513,15 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             write_dk,
                             write_dk_elem,
                             kv_row_in_tile,
-                            fx.Index(dc * WMMA_N) + lay.rows8_origin(klane, ABI),
+                            fx.Index(dc * WMMA_N) + lay.rows8_origin(klane),
                             _t,
                         )
                 if const_expr(not NO_DV):
                     for dc in range_constexpr(DV_STEPS):
-                        _rows = lay.acc_to_rows8(
-                            [
-                                fx.Float32(Vec(loop_results[DV_ACC0 + dc])[_i])
-                                for _i in range_constexpr(ACC)
-                            ],
-                            _exchange,
-                            klane_is_zero,
-                            ABI,
-                        )
+                        _rows = [
+                            fx.Float32(Vec(loop_results[DV_ACC0 + dc])[_i])
+                            for _i in range_constexpr(ACC)
+                        ]
                         _t = Vec.from_elements(
                             [fx.Float32(v).to(elem_dtype) for v in _rows], elem_dtype
                         ).ir_value()
@@ -2585,7 +2530,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             write_dv,
                             write_dv_elem,
                             kv_row_in_tile,
-                            fx.Index(dc * WMMA_N) + lay.rows8_origin(klane, ABI),
+                            fx.Index(dc * WMMA_N) + lay.rows8_origin(klane),
                             _t,
                         )
 

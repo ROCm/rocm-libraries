@@ -1,7 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Compile the broad gfx1250 SDPA forward family with isolated FlyDSL 0.5.0.
+"""Compile the broad gfx1250 SDPA forward family offline with FlyDSL.
 
 The canonical RDNA47 ABI and runtime paired-head tiers are retained. Objects are
 compiled offline from attention_gfx1250, never relabelled gfx12 objects.
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _gfx1250_env as env
@@ -24,14 +23,14 @@ from ._codeobject import (
     hkp_pack_module,
     verify_arch,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._gfx1250_codeobject import verify_launch, verify_target
 from ._instances import Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._gfx1250_parallel import compile_all
-from ._sdpa_rdna_build import LLVM_OPTIONS, WAVE_SIZE
 
 OP = "sdpa_gfx1250"
+_WAVE_SIZE = 32
 
 # The kernel's parameter list, in order. Pointers, then the i32 problem scalars,
 # the f32 scale, and the (batch, seq, head) element strides of Q, K, V, O and LSE.
@@ -111,7 +110,7 @@ _WAVE_ROWS = 16
 
 
 def _prefill_block_threads(knobs: dict) -> int:
-    return knobs["block_m"] // _WAVE_ROWS * WAVE_SIZE * (2 if knobs["hd_pair"] else 1)
+    return knobs["block_m"] // _WAVE_ROWS * _WAVE_SIZE * (2 if knobs["hd_pair"] else 1)
 
 
 def _verify(described: dict, instance: Instance, arch: str, where: str) -> None:
@@ -161,18 +160,15 @@ def _verify_wide_f32(blob: bytes, described: dict, where: str) -> None:
         )
 
 
-def _build_one(
-    kernel_module, instance: Instance, dump_dir: Path, llvm_options: dict
-) -> tuple[bytes, dict]:
+def _build_one(kernel_module, instance: Instance) -> tuple[bytes, dict]:
     """Compile one instance; return its code object and the LLVM options used."""
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
     import flydsl.expr as fx  # noqa: PLC0415
     from flydsl.compiler.kernel_function import CompilationContext  # noqa: PLC0415
 
     knobs = instance.knobs
-    env.set_dump_dir(dump_dir)
     generic = knobs["head_dim"] is None
-    launch = kernel_module.build_flash_attn_func_module(
+    launch = kernel_module.build_flash_attn_func_gfx1250_module(
         knobs["head_dim_max"],
         causal=bool(knobs["causal"]),
         dtype_str=instance.dtype,
@@ -217,7 +213,7 @@ def _build_one(
             )
 
     # Placeholders only: every value below is a runtime kernel argument, so none
-    # is baked, and COMPILE_ONLY never dispatches through the null pointers.
+    # is baked, and compile_only never dispatches through the null pointers.
     null = flyc.from_c_void_p(fx.Uint8, 0)
     # batch, seq_len_q, seq_len_kv, num_heads, kv_group, right_bound, left_bound,
     # align_bottom_right, lse_on; then the scale.
@@ -234,32 +230,25 @@ def _build_one(
     # modification 26).
     args += [null] * 6 + [0, 0, 1.0]
     args.append(fx.Stream(None))
-    # FlyDSL merges hint layers shallowly: an `llvm_options` passed here would
-    # *replace* the kernel's own, not extend it. Merge onto them explicitly.
-    effective = dict(getattr(launch, "compile_hints", {}).get("llvm_options") or {})
-    effective.update(llvm_options)
-    with CompilationContext.compile_hints({"llvm_options": effective}):
-        flyc.compile(launch, *args)
-
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob, effective
+    options = launch.compile_hints["llvm_options"]
+    with CompilationContext.compile_hints({"llvm_options": options}):
+        compiled = flyc.compile(launch, *args, compile_only=True)
+    return hsaco_from_compiled(compiled, instance.name), options
 
 
 def _compile(task: tuple):
     """One instance's code object and LLVM options, in a ``_parallel`` worker or here."""
     from kernels.attention_gfx1250 import flash_attn_func_gfx1250  # noqa: PLC0415
 
-    instance, keep_ir, llvm_options = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(flash_attn_func_gfx1250, instance, dump_dir, llvm_options)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    instance, keep_ir = task
+    env.set_dump_dir(keep_ir / instance.name if keep_ir is not None else None)
+    try:
+        return _build_one(flash_attn_func_gfx1250, instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
 def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
-    env.assert_flydsl_version()
     env.prepare(arch)
     from kernels.attention_gfx1250.flash_attn_func_gfx1250 import (  # noqa: PLC0415
         QUERY_TILE_BIAS_SYMBOL,
@@ -271,12 +260,11 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
     op_dir.mkdir(parents=True, exist_ok=True)
 
     instances = instances_for(OP, arch)
-    llvm_options = LLVM_OPTIONS.get(arch, {})
     records: list[dict] = []
 
     built = compile_all(
         _compile,
-        [(instance, keep_ir, llvm_options) for instance in instances],
+        [(instance, keep_ir) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
@@ -340,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
         "--arch",
         required=True,
         choices=(env.TARGET,),
-        help="concrete gfx1250 only; the 0.5.0 cohort is not gfx12-generic",
+        help="concrete gfx1250 only, not gfx12-generic",
     )
     parser.add_argument(
         "--out-dir",

@@ -3,7 +3,7 @@
 # Modifications Copyright (C) 2026 Advanced Micro Devices, Inc.
 # Vendored from ROCm/aiter @ 88f8a553860199ee1194e6d92a5fb547417ab861
 # Source: aiter/ops/flydsl/kernels/buffer_ops.py
-# Local modifications: isolated compiler0.5.0 copy; resource wrapper accepts raw ABI pointers.
+# Local modifications: fixed gfx1250 descriptor flags and raw ABI pointer support.
 
 """AMD buffer load/store operations, vendored into aiter.
 
@@ -34,20 +34,11 @@ Example:
 
 from __future__ import annotations
 
-import inspect
-
 import flydsl.expr as fx
 from flydsl._mlir import ir
 from flydsl._mlir.dialects import llvm
 from flydsl._mlir.extras import types as T
 from flydsl.expr.meta import dsl_loc_tracing
-
-# FlyDSL changed raw buffer cache policy from an i32 operand to an enum
-# attribute. Keep this vendored compatibility layer usable with both forms.
-_RAW_PTR_BUFFER_AUX_IS_ATTRIBUTE = (
-    inspect.signature(fx.rocdl.RawPtrBufferLoadOp).parameters["aux"].kind
-    is inspect.Parameter.KEYWORD_ONLY
-)
 
 
 def _get_buffer_flags(arch=None):
@@ -433,11 +424,7 @@ def buffer_load(
     soffset = fx.Int32(
         0 if soffset_bytes is None else _unwrap_value(soffset_bytes)
     ).ir_value()
-    aux = (
-        ir.IntegerAttr.get(ir.IntegerType.get_signless(32), cache_modifier)
-        if _RAW_PTR_BUFFER_AUX_IS_ATTRIBUTE
-        else fx.Int32(cache_modifier).ir_value()
-    )
+    aux = ir.IntegerAttr.get(ir.IntegerType.get_signless(32), cache_modifier)
 
     # Emit buffer load
     return fx.rocdl.raw_ptr_buffer_load(
@@ -502,11 +489,7 @@ def buffer_store(
     soffset = fx.Int32(
         0 if soffset_bytes is None else _unwrap_value(soffset_bytes)
     ).ir_value()
-    aux = (
-        ir.IntegerAttr.get(ir.IntegerType.get_signless(32), cache_modifier)
-        if _RAW_PTR_BUFFER_AUX_IS_ATTRIBUTE
-        else fx.Int32(cache_modifier).ir_value()
-    )
+    aux = ir.IntegerAttr.get(ir.IntegerType.get_signless(32), cache_modifier)
 
     # Emit buffer store
     fx.rocdl.raw_ptr_buffer_store(

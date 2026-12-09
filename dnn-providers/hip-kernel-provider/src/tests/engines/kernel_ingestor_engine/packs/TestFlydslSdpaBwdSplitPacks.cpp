@@ -2210,6 +2210,71 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
+TEST_F(TestFlydslSdpaBwdSplitPacks, ConcreteFixedSchedulesServeExplicitAlignmentAtItsSchemaFloor)
+{
+    if(arch() != "gfx1250")
+    {
+        GTEST_SKIP() << "the direct, selective, and Q1 catalogs only ship on gfx1250";
+    }
+    const auto packed = [](SdpaBwdSpec spec, float scale) {
+        return spec.withEdit([scale](SdpaBwdGraph& graph) {
+            for(const auto* name : {"q", "k", "v", "o", "do", "dq", "dk", "dv"})
+            {
+                auto& tensor = graph.tensor(name);
+                const auto heads = tensor.dims[1];
+                const auto seq = tensor.dims[2];
+                const auto width = tensor.dims[3];
+                tensor.strides = {heads * seq * width, width, heads * width, 1};
+            }
+            graph.tensor("q").alignment = 32;
+            graph.attributes.attnScaleValue = scale;
+        });
+    };
+    const auto check = [&](const char* name, const SdpaBwdSpec& spec) {
+        SCOPED_TRACE(name);
+        const auto& set = loadedSet(name);
+        schema_gate::GatedEngine engine(set, arch());
+        const auto accepted
+            = schema_gate::buildStampedBackwardGraph(spec, schema_gate::stampOf(1, 3));
+        const schema_gate::GraphWrapper acceptedGraph(accepted.GetBufferPointer(),
+                                                      accepted.GetSize());
+        EXPECT_TRUE(engine.applicable(acceptedGraph));
+        EXPECT_TRUE(engine.providerApplicable(acceptedGraph));
+
+        // A higher graph-schema floor must not expose this fixed-schedule engine.
+        const auto newer
+            = schema_gate::buildStampedBackwardGraph(spec, schema_gate::stampOf(1, 4));
+        const schema_gate::GraphWrapper newerGraph(newer.GetBufferPointer(), newer.GetSize());
+        EXPECT_FALSE(engine.applicable(newerGraph));
+        EXPECT_FALSE(engine.providerApplicable(newerGraph));
+    };
+
+    SdpaBwdSpec direct;
+    direct.batch = 4;
+    direct.heads = direct.kvHeads = 6;
+    direct.seqQ = direct.seqKv = 2048;
+    direct.headDimQk = direct.headDimV = 59;
+    check("hipkernel:flydsl_sdpa_bwd_direct", packed(direct, 0.13018891F));
+
+    SdpaBwdSpec selective;
+    selective.dtype = DataType::BFLOAT16;
+    selective.heads = 64;
+    selective.kvHeads = 8;
+    selective.seqQ = selective.seqKv = 16384;
+    selective.headDimQk = selective.headDimV = 128;
+    check("hipkernel:flydsl_sdpa_bwd_selective", packed(selective, 0.08838834764831843F));
+
+    SdpaBwdSpec decode;
+    decode.dtype = DataType::BFLOAT16;
+    decode.batch = 1;
+    decode.heads = 32;
+    decode.kvHeads = 8;
+    decode.seqQ = 1;
+    decode.seqKv = 512;
+    decode.headDimQk = decode.headDimV = 128;
+    check("hipkernel:flydsl_sdpa_bwd_decode", packed(decode, 0.08838834764831843F));
+}
+
 // Pack completeness is required in addition to support from every slot handler.
 TEST_F(TestFlydslSdpaBwdSplitPacks, SerializationRequiresPacksForEverySlot)
 {

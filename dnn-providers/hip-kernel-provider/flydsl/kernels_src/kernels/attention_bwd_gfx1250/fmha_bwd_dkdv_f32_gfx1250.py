@@ -42,11 +42,7 @@ import math as host_math
 from kernels.attention_bwd_cdna import fmha_common_gfx1201 as fmha
 from kernels.attention_bwd_gfx1250._window import resolve_window
 from kernels.attention_rdna4.philox import Philox, keep_mask
-from kernels.attention_bwd_rdna import fmha_common_gfx11 as cmn  # noqa: F401
-from kernels.attention_bwd_rdna import fmha_tuning_bwd_dkdv_f32_gfx11 as tun
-from kernels.attention_bwd_rdna.fmha_tuning_bwd_dkdv_f32_gfx11 import (
-    BwdDkDvKnobs,
-)  # noqa: F401
+from kernels.attention_bwd_gfx1250 import _schedule as tun
 from kernels.attention_gfx1250_prefill.fmha_buffer_managers import (
     ProducerCtx,
     _tdm_band_descriptor,
@@ -70,7 +66,7 @@ _COMPILE_HINTS = {
 }
 
 
-def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
+def build_fmha_bwd_dkdv_f32_gfx1250_module_primary(
     meta,
     knobs,
     runtime_axes=(),
@@ -141,7 +137,7 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
     CAUSAL = meta.cls == "causal"
     BIAS = meta.cls == "bias"
     DROPOUT = bool(meta.dropout)
-    PHILOX = Philox.for_arch(knobs.arch)
+    PHILOX = Philox(width=32)
     if DROPOUT and PHILOX.width != 32:
         raise ValueError(
             "the gfx11 dropout map is Philox 4x32 (the gfx950 map); the width table must fall back to 32 for this arch"

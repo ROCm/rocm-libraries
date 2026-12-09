@@ -96,7 +96,7 @@ def _assert_exposes_exactly_tuning_fields(ued_path: Path, root: Path) -> None:
         alternatives = gen_descriptors.alternative_knobs(op)
         # Composite gradient slots must distinguish overlapping gfx1250 policies.
         if (
-            ued_path.parent.name in {"sdpa_bwd_split", "sdpa_bwd_selective"}
+            ued_path.parent.name in {gen_descriptors.GFX1250_SPLIT_DIR, "sdpa_bwd_selective"}
             and label in {"slot dkdv", "slot dq"}
             and "gfx1250_long_causal_bshd" in fields
         ):
@@ -147,8 +147,8 @@ def test_a_slotted_engine_exposes_exactly_each_slots_tuning_fields(
     # head_dim is an alternative of every slot (their tiles overlap).
     assert knobs == {
         "prep": ["head_dim", "block_m", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
-        "dq": ["head_dim", "block_m", "role_order", "gfx1250_long_causal_bshd"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
+        "dq": ["head_dim", "block_m", "role_order"],
     }
 
 
@@ -205,19 +205,21 @@ def test_the_three_field_sets_are_disjoint() -> None:
 def test_an_unclassified_field_is_refused() -> None:
     with pytest.raises(gen_descriptors.HkpPackError, match="'new_flag'.*found in none"):
         gen_descriptors._fields_for_op(
-            [_entry("sdpa_rdna", "sdpa_rdna_x", {"block_m": 64, "new_flag": 1})]
+            [_entry("sdpa_rdna", "sdpa_rdna_x", {"block_m": 64, "new_flag": 1})],
+            "gfx1201",
         )
 
 
 def test_the_prep_schema_holds_vec_tail_whether_or_not_a_row_spells_it() -> None:
     """The KMD of an op is one for every arch: a prep row of an arch that never sets ``vec_tail`` leaves it out and reads the default."""
     row = {"head_dim": 64, "sink": 0, "grid": "g"}
-    plain = gen_descriptors._fields_for_op([_entry("sdpa_bwd_prep", "a", row)])
+    plain = gen_descriptors._fields_for_op([_entry("sdpa_bwd_prep", "a", row)], "gfx950")
     spelled = gen_descriptors._fields_for_op(
         [
             _entry("sdpa_bwd_prep", "a", row),
             _entry("sdpa_bwd_prep", "b", {**row, "vec_tail": 1}),
-        ]
+        ],
+        "gfx950",
     )
     assert (
         list(plain)
@@ -237,7 +239,8 @@ def test_a_row_may_leave_out_only_a_knob_that_has_a_default() -> None:
             [
                 _entry("sdpa_bwd_prep", "a", {"head_dim": 64, "sink": 0}),
                 _entry("sdpa_bwd_prep", "b", {"head_dim": 64}),
-            ]
+            ],
+            "gfx950",
         )
 
 
@@ -247,7 +250,8 @@ def test_a_field_in_two_sets_is_refused(monkeypatch: pytest.MonkeyPatch) -> None
     )
     with pytest.raises(gen_descriptors.HkpPackError, match="'has_bias'.*exactly one"):
         gen_descriptors._fields_for_op(
-            [_entry("sdpa_rdna", "sdpa_rdna_x", {"block_m": 64, "has_bias": 0})]
+            [_entry("sdpa_rdna", "sdpa_rdna_x", {"block_m": 64, "has_bias": 0})],
+            "gfx1201",
         )
 
 
@@ -277,6 +281,11 @@ CAPTURE_SAFE = {
 }
 
 
+def _op_name(ued_path: Path) -> str:
+    op = ued_path.parent.name
+    return gen_descriptors.SPLIT_ENGINE if op == gen_descriptors.GFX1250_SPLIT_DIR else op
+
+
 @pytest.mark.parametrize(
     "ued_path",
     UEDS + sorted(ROCKE_DESCRIPTORS.glob("*/*.ued.json")),
@@ -285,18 +294,18 @@ CAPTURE_SAFE = {
 def test_only_verified_engines_claim_graph_capture(ued_path: Path) -> None:
     ued = json.loads(ued_path.read_text(encoding="utf-8"))
     claims = "supports_graph_capture" in ued.get("behavior_notes", [])
-    assert claims == (ued_path.parent.name in CAPTURE_SAFE)
+    assert claims == (_op_name(ued_path) in CAPTURE_SAFE)
 
 
 def test_every_capture_safe_engine_is_a_shipped_ued() -> None:
     shipped = {
-        p.parent.name for p in UEDS + sorted(ROCKE_DESCRIPTORS.glob("*/*.ued.json"))
+        _op_name(p) for p in UEDS + sorted(ROCKE_DESCRIPTORS.glob("*/*.ued.json"))
     }
     assert CAPTURE_SAFE <= shipped
 
 
 def test_the_generator_and_shipped_flydsl_engines_agree_on_graph_capture() -> None:
-    flydsl_safe = {p.parent.name for p in UEDS} & CAPTURE_SAFE
+    flydsl_safe = {_op_name(p) for p in UEDS} & CAPTURE_SAFE
     assert set(gen_descriptors.GRAPH_CAPTURE_OPS) == flydsl_safe
 
 
@@ -323,19 +332,19 @@ DETERMINISTIC_ENGINES: set[str] = {
 @pytest.mark.parametrize("ued_path", UEDS + ROCKE_UEDS, ids=lambda p: p.parent.name)
 def test_only_proven_engines_declare_numerical_notes(ued_path: Path) -> None:
     ued = json.loads(ued_path.read_text(encoding="utf-8"))
-    engine = ued_path.parent.name
+    engine = _op_name(ued_path)
     assert ("numerical_notes" in ued) == (engine in DETERMINISTIC_ENGINES)
     if engine in DETERMINISTIC_ENGINES:
         assert ued["numerical_notes"] == []
 
 
 def test_every_deterministic_engine_is_a_shipped_ued() -> None:
-    shipped = {p.parent.name for p in UEDS + ROCKE_UEDS}
+    shipped = {_op_name(p) for p in UEDS + ROCKE_UEDS}
     assert DETERMINISTIC_ENGINES <= shipped
 
 
 def test_the_generator_and_shipped_flydsl_engines_agree_on_determinism() -> None:
-    flydsl_deterministic = {p.parent.name for p in UEDS} & DETERMINISTIC_ENGINES
+    flydsl_deterministic = {_op_name(p) for p in UEDS} & DETERMINISTIC_ENGINES
     assert set(gen_descriptors.DETERMINISTIC_OPS) == flydsl_deterministic
 
 

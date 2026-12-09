@@ -88,7 +88,7 @@ def test_gfx1250_decode_source_does_not_restamp_generic_decode(tmp_path: Path) -
     generic = _manifest.inputs_digest(op, "gfx12-generic", root)
     concrete = gen_sdpa_rdna_decode_gfx1250.cohort_digest(root)
     _touch(
-        root / "kernels_src/kernels/attention_gfx1250_decode/flash_attn_decode_rdna.py"
+        root / "kernels_src/kernels/attention_gfx1250_decode/flash_attn_decode_gfx1250.py"
     )
     assert gen_sdpa_rdna_decode_gfx1250.cohort_digest(root) != concrete
     assert _manifest.inputs_digest(op, "gfx12-generic", root) == generic
@@ -141,6 +141,10 @@ def test_an_op_imports_kernels_only_from_its_declared_directories(op: str) -> No
                 continue
             parts = module.split(".")
             if len(parts) == 3 and f"{parts[1]}/{parts[2]}.py" in files:
+                continue
+            if len(parts) == 2 and names and all(
+                f"{parts[1]}/{name}.py" in files for name in names
+            ):
                 continue
             packages = {parts[1]} if len(parts) > 1 else set(names)
             assert packages <= allowed, (
@@ -221,9 +225,6 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
                 "sdpa_rdna_decode",
                 "sdpa_dropout_mask",
                 "sdpa_head_pad",
-                "sdpa_gfx1250",
-                "sdpa_gfx1250_dropout_mask",
-                "sdpa_gfx1250_head_pad",
             },
         ),
         ("generators/gen_rmsnorm.py", {"rmsnorm"}),

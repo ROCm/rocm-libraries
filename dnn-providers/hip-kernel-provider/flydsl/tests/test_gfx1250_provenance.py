@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ from generators._instances import instances_for  # noqa: E402
 
 def _toolchain() -> dict:
     return {
-        "flydsl_version": "0.5.0",
+        "flydsl_version": "0.6.0",
         "compile_target": "gfx1250",
         "aiter_kernels_commit": _gfx1250_env.AITER_KERNELS_COMMIT,
         "rdna_source_commit": _gfx1250_env.RDNA_SOURCE_COMMIT,
@@ -89,12 +90,30 @@ def test_partial_or_changed_feature_catalog_cannot_ship(mutation: str) -> None:
         gd.validate_gfx1250_catalog(manifest, "manifest")
 
 
+def test_gfx1250_backward_schedule_key_round_trips_and_pairs_u2() -> None:
+    from generators import gen_sdpa_gfx1250_bwd as bwd
+
+    for op in bwd.OPS:
+        rows = bwd._rows(op)
+        schedules = {spec for _, spec in rows}
+        assert len(schedules) == len(rows)
+        for _, spec in rows:
+            assert bwd.Schedule.parse(spec.key()) == spec
+            if spec.u2 in ("dk", "dv"):
+                partner = "dv" if spec.u2 == "dk" else "dk"
+                assert replace(spec, u2=partner) in schedules
+            if spec.kernel in ("dkdv", "dq") and spec.dtype == "bf16":
+                assert spec.rne == 1 and ";rne=1" in spec.key()
+
+
 @pytest.mark.parametrize("policy,width", [(20, 128), (35, 64), (35, 128)])
 def test_packed_dq_cannot_reuse_bundled_codegen(policy: int, width: int) -> None:
     from generators import gen_sdpa_gfx1250_bwd as bwd
 
     op = "sdpa_bwd_dq"
-    rows = [row.to_record() | {"donor_spec": spec.key()} for row, spec in bwd._rows(op)]
+    rows = [
+        row.to_record() | {"schedule_spec": spec.key()} for row, spec in bwd._rows(op)
+    ]
     pinned = [
         row
         for row in rows
@@ -212,12 +231,12 @@ def test_modified_installed_compiler_cannot_claim_its_wheel_hash(
             return "flydsl/compiler.py"
 
     installed = SimpleNamespace(
-        version="0.5.0",
+        version="0.6.0",
         files=[RecordedFile()],
-        read_text=lambda _: "Version: 0.5.0\n",
+        read_text=lambda _: "Version: 0.6.0\n",
         locate_file=lambda _: compiler,
     )
-    monkeypatch.setattr(_gfx1250_env, "assert_flydsl_version", lambda: "0.5.0")
+    monkeypatch.setattr(_gfx1250_env, "assert_flydsl_version", lambda: "0.6.0")
     monkeypatch.setattr(_gfx1250_env, "distribution", lambda _: installed)
     with pytest.raises(
         _gfx1250_env.FlydslEnvError, match="differs from its wheel RECORD"

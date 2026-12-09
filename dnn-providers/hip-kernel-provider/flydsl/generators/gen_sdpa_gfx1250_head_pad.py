@@ -1,13 +1,12 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Compile the gfx1250 SDPA head pad helper with FlyDSL 0.5.0."""
+"""Compile the gfx1250 SDPA head pad helper offline with FlyDSL."""
 
 from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _gfx1250_env as env
@@ -17,28 +16,31 @@ from ._codeobject import (
     describe,
     verify_arch,
 )
-from ._extract_hsaco import hsaco_from_dump
-from ._gfx1250_codeobject import verify_launch, verify_target
+from ._extract_hsaco import hsaco_from_compiled
+from ._gfx1250_codeobject import verify_launch, verify_layout, verify_target
 from ._instances import Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._gfx1250_parallel import compile_all
-from ._sdpa_rdna_build import verify_layout
 
 OP = "sdpa_gfx1250_head_pad"
 
 # The targets whose SDPA engines pad odd head dims.
 TARGETS = ("gfx1250",)
 
+# Packed head-pad dispatch shares this target-independent ABI with the generic
+# engines. Includes the compact-row table output and compact flag.
 _SEMANTIC_ARG_NAMES = (
     "SRC",
     "DST",
     "ROW_OFF",
     "LEN",
+    "TABLE_OUT",
     "batch",
     "heads",
     "seq_len",
     "copy_units",
     "dst_units",
+    "compact",
     "src_stride_b",
     "src_stride_h",
     "src_stride_s",
@@ -46,35 +48,19 @@ _SEMANTIC_ARG_NAMES = (
     "dst_stride_h",
     "dst_stride_s",
 )
-_KERNARG_SEGMENT_SIZE = 104
+_KERNARG_SEGMENT_SIZE = 112
 _EXPECTED_SIGNATURE = (
-    ("global_buffer", 8, 0),
-    ("global_buffer", 8, 8),
-    ("global_buffer", 8, 16),
-    ("global_buffer", 8, 24),
-    ("by_value", 4, 32),
-    ("by_value", 4, 36),
-    ("by_value", 4, 40),
-    ("by_value", 4, 44),
-    ("by_value", 4, 48),
-    ("by_value", 8, 56),
-    ("by_value", 8, 64),
-    ("by_value", 8, 72),
-    ("by_value", 8, 80),
-    ("by_value", 8, 88),
-    ("by_value", 8, 96),
+    *(("global_buffer", 8, 8 * i) for i in range(5)),
+    *(("by_value", 4, 40 + 4 * i) for i in range(6)),
+    *(("by_value", 8, 64 + 8 * i) for i in range(6)),
 )
-
-# One thread per destination 16-bit unit, `block_threads` to a workgroup: a grid of
-# cdiv(seq_len * dst_units, block_threads) by batch * heads workgroups.
-_GRID_RULE = "row_units_over_block_threads_by_planes"
+_GRID_RULE = "row_chunks_over_block_threads_by_heads_by_batch"
 
 
-def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
+def _build_one(kernel_module, instance: Instance) -> bytes:
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
     import flydsl.expr as fx  # noqa: PLC0415
 
-    env.set_dump_dir(dump_dir)
     launch = kernel_module.build_sdpa_head_pad_module(
         block_threads=instance.knobs["block_threads"]
     )
@@ -83,14 +69,11 @@ def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
             f"{instance.name}: kernel built with {launch.block_size} threads, "
             f"the instance declares {instance.knobs['block_threads']}"
         )
-    # Placeholders only: every value is a runtime argument, and COMPILE_ONLY never
-    # dispatches through the null pointers.
+    # Runtime placeholders; compile_only never dispatches through the null pointers.
     null = flyc.from_c_void_p(fx.Uint8, 0)
-    flyc.compile(
-        launch, null, null, null, null, 1, 1, 1, 1, 8, 0, 0, 0, 0, 0, 0, fx.Stream(None)
-    )
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+    args = [null] * 5 + [1, 1, 1, 1, 8, 0] + [0] * 6
+    compiled = flyc.compile(launch, *args, fx.Stream(None), compile_only=True)
+    return hsaco_from_compiled(compiled, instance.name)
 
 
 def _compile(task: tuple) -> bytes:
@@ -98,16 +81,14 @@ def _compile(task: tuple) -> bytes:
     from kernels.head_pad import sdpa_head_pad  # noqa: PLC0415
 
     instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(sdpa_head_pad, instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    env.set_dump_dir(keep_ir / instance.name if keep_ir is not None else None)
+    try:
+        return _build_one(sdpa_head_pad, instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
 def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
-    env.assert_flydsl_version()
     env.prepare(arch)
     provenance = env.provenance(arch)
 

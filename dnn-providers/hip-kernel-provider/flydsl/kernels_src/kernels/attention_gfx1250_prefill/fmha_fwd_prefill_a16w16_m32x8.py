@@ -95,7 +95,6 @@ from .fmha_utils import (
     fmul_fastmath,
     fsub_fastmath,
     s_buffer_load,
-    schedule_bank,
     supports_gqa_ratio,
 )
 
@@ -1083,10 +1082,6 @@ def _attention_prologue(
     }
 
 
-schedule_bank.initialized = False
-schedule_bank.func = None
-
-
 # Ring fragment that issues TDM copy k. A fragment is one refill (2 ds_load) plus the
 # wmma it feeds, so copies 0..2 land one per fragment and the last one trails further
 # back, where the stream has no issue of its own left to overlap.
@@ -1458,13 +1453,8 @@ def _attention_core_multi_kv_tiles(
         kv_state_prev = list(
             state[_kv_state_idx : _kv_state_idx + kv_policy.num_state_slots]
         )
-        # The ring's LDS base pointers: banked with the fragments they feed.
-        v_curr = [
-            schedule_bank(p, bank=1, reason="ring_lds_addr") for p in v_slots[0]
-        ]  # tile tile_idx-1: this body's PV
-        k_curr = [
-            schedule_bank(p, bank=1, reason="ring_lds_addr") for p in k_slots[1]
-        ]  # tile tile_idx:   this body's QK
+        v_curr = v_slots[0]  # tile tile_idx-1: this body's PV
+        k_curr = k_slots[1]  # tile tile_idx: this body's QK
 
         # Tile prefetched by this body, CLAMPED to the last tile rather than guarded off
         # past the end. Every body then issues exactly one tile's copies, so the fence

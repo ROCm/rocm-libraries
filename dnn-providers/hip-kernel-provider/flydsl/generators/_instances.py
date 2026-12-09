@@ -8159,71 +8159,104 @@ GFX1250_BWD_LENGTH_MASK_SCHEDULES = (
 )
 
 
-def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
-    """Concrete FP16/BF16/FP32 padded rows from the RDNA donor ladder.
+_GFX1250_BWD_RUNGS = (16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256)
+GFX1250_BWD_GRIDS = {
+    "prep": "qblocks_by_heads_by_seqs",
+    "dkdv": "kvblocks_by_kheads_by_seqs",
+    "dq": "qheads_by_qblocks_by_seqs",
+    "dv": "kvblocks_by_vheads_by_seqs",
+}
 
-    Independent V heads, distinct V widths and FP32 bias beside 16-bit
-    queries are separate feature families, not part of this cohort.
-    The generator checks the resolved schedule against the donor launcher.
-    """
-    if kind not in SDPA_BWD_GFX11_SPLIT_KINDS:
-        return []
-    grid = {
-        "prep": "qblocks_by_heads_by_seqs",
-        "dkdv": "kvblocks_by_kheads_by_seqs",
-        "dq": "qheads_by_qblocks_by_seqs",
-    }[kind]
+
+def _gfx1250_bwd_shapes(kind: str, paired_features: bool):
+    if kind == "prep":
+        yield "plain", 0, -1, "auto", -1
+        return
+    for cls in ("bias", "causal", "plain"):
+        for dropout in (0, 1):
+            yield cls, dropout, -1, "auto", 1 if cls == "bias" else -1
+            if not paired_features:
+                continue
+            if cls == "bias":
+                yield cls, dropout, 1, "auto", 1
+                if kind == "dq":
+                    yield cls, dropout, 1, "auto", 0
+            elif kind == "dkdv":
+                yield cls, dropout, -1, "dk", -1
+                yield cls, dropout, -1, "dv", -1
+            else:
+                yield cls, dropout, -1, "dq", -1
+
+
+def _gfx1250_bwd_base_instances(kind: str) -> list[Instance]:
+    """Qualified padded catalog; keep lexical rung order for stable packing."""
     instances = []
-    for row in SDPA_BWD_GFX11_TABLES[kind]:
-        if (
-            row[0] not in (*DTYPES, "fp32")
-            or row[5] != 1
-            or row[7] not in (None, 0, -1)
-        ):
-            continue
-        instance = _sdpa_bwd_rdna_row(kind, SDPA_BWD_GFX1250_TARGET, row)
-        knobs = instance.knobs
-        tile = knobs["head_dim"]
-        geometry = {}
-        if instance.dtype == "fp32" and kind == "dkdv":
-            waves = 8 if tile >= 192 else 4
-            geometry = dict(
-                num_waves=waves,
-                block_q=16 if 96 <= tile <= 160 else 32,
-                block_threads=32 * waves,
-                block_kv=16,
-            )
-        elif instance.dtype == "fp32" and kind == "dq":
-            waves = 8 if tile >= 224 else 4
-            geometry = dict(
-                num_waves=waves,
-                block_m=32 if tile <= 96 else 16,
-                block_n=16,
-                block_threads=32 * waves,
-                bias_stage_resolved="direct" if knobs["has_bias"] else "na",
-            )
-        elif kind == "dkdv":
-            waves = 4 if tile <= 64 else 8 if tile <= 128 else 16
-            geometry = dict(
-                num_waves=waves,
-                block_q=32 if tile <= 32 or tile == 80 else 16,
-                block_threads=32 * waves,
-                block_kv=128 if tile == 80 else 64,
-            )
-        elif kind == "dq":
-            waves = 16 if tile == 16 or tile >= 192 else 8
-            geometry = dict(
-                num_waves=waves,
-                block_m=256 if tile == 16 else 64 if tile in (128, 160, 256) else 128,
-                block_n=32 if tile <= 96 else 16,
-                waves_per_eu=2,
-                block_threads=32 * waves,
-                bias_stage_resolved="direct" if knobs["has_bias"] else "na",
-            )
-        row_grid = "kvblocks_by_vheads_by_seqs" if knobs.get("u2") == "dv" else grid
-        instances.append(
-            replace(instance, knobs={**knobs, **geometry, "grid": row_grid})
-        )
+    floor_by_tile = dict(zip(_GFX1250_BWD_RUNGS, (0, *_GFX1250_BWD_RUNGS[:-1]), strict=True))
+    for dtype in (*DTYPES, "fp32"):
+        for tile in sorted(_GFX1250_BWD_RUNGS, key=str):
+            priority = PRIORITY_SPECIALIZED + 1 + 2 * ((256 - tile) // 16)
+            paired_features = dtype in DTYPES and tile in (64, 128)
+            for cls, dropout, bias_f32, u2, store_db in _gfx1250_bwd_shapes(
+                kind, paired_features
+            ):
+                bias = cls == "bias"
+                knobs = dict(
+                    head_dim=tile, head_dim_v=tile, causal=int(cls == "causal"),
+                    has_bias=int(bias), has_dropout=dropout, padded=1, hints=1,
+                    floor=str(floor_by_tile[tile]) if kind == "prep" else "g1",
+                    dform="bk",
+                )
+                if kind == "prep":
+                    knobs.update(sink=0)
+                elif kind == "dkdv":
+                    if dtype == "fp32":
+                        waves = 8 if tile >= 192 else 4
+                        block_q, block_kv = (16 if 96 <= tile <= 160 else 32), 16
+                    else:
+                        waves = 4 if tile <= 64 else 8 if tile <= 128 else 16
+                        block_q = 32 if tile in (16, 32, 80) else 16
+                        block_kv = 128 if tile == 80 else 64
+                    knobs.update(
+                        num_waves=waves, mfma_rows=-1, dkv_shards=-1, block_q=block_q,
+                        waves_per_eu=-1, tight_registers=-1, num_stream_buffers=-1,
+                        gqa_pack=0, bias_f32=bias_f32, u2=u2, block_threads=32 * waves,
+                        block_kv=block_kv,
+                    )
+                else:
+                    if dtype == "fp32":
+                        waves = 8 if tile >= 224 else 4
+                        block_m, block_n, wpe = (32 if tile <= 96 else 16), 16, -1
+                    else:
+                        waves = 16 if tile == 16 or tile >= 192 else 8
+                        block_m = (
+                            256 if tile == 16 else 64 if tile in (128, 160, 256) else 128
+                        )
+                        block_n, wpe = (32 if tile <= 96 else 16), 2
+                    # Saved split plans use these historical ELF entry names.
+                    reduce_symbol = (
+                        "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0"
+                        if dtype == "fp32" or bias_f32 == 1
+                        else "fmha_bwd_dbias_reduce_gfx11_kernel_0"
+                    )
+                    knobs.update(
+                        num_waves=waves, block_m=block_m, block_n=block_n, mfma_rows=-1,
+                        waves_per_eu=wpe, store_db=store_db,
+                        bias_stage="none" if bias else "auto", bias_f32=bias_f32, u2=u2,
+                        reduce_symbol=reduce_symbol if store_db == 1 else "",
+                        block_threads=32 * waves, bias_stage_resolved="direct" if bias else "na",
+                    )
+                knobs["grid"] = GFX1250_BWD_GRIDS["dv" if u2 == "dv" else kind]
+                instances.append(
+                    Instance(f"sdpa_bwd_{kind}", dtype, priority + (store_db == 0), knobs)
+                )
+    return instances
+
+
+def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
+    """Concrete padded ladder and qualified problem-specific schedules."""
+    if kind not in ("prep", "dkdv", "dq"):
+        return []
+    instances = _gfx1250_bwd_base_instances(kind)
     # The corpus has plain/causal widths above 384. Use the 256 schedule
     # at a 512 capacity; the generator checks actual LDS and launch geometry.
     instances.extend(

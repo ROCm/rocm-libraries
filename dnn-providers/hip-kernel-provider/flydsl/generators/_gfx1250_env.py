@@ -1,19 +1,19 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Concrete gfx1250 AOT environment, independent of the shipped 0.3.4 builds."""
+"""Exact-target FlyDSL AOT environment and compiler provenance for gfx1250."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
 from importlib.metadata import PackageNotFoundError, distribution
-import json
 import os
 import sys
 from pathlib import Path
 
-FLYDSL_VERSION = "0.5.0"
+from ._flydsl_env import FLYDSL_VERSION
+
 AITER_KERNELS_COMMIT = "88f8a553860199ee1194e6d92a5fb547417ab861"
 RDNA_SOURCE_COMMIT = "8253efc4059516f492df597b80ce5311e9fda8bd"
 TARGET = "gfx1250"
@@ -38,13 +38,12 @@ def assert_flydsl_version() -> str:
         import flydsl
     except ImportError as exc:
         raise FlydslEnvError(
-            "gfx1250 generation requires an isolated flydsl==0.5.0 environment"
+            f"gfx1250 generation requires the pinned flydsl=={FLYDSL_VERSION} wheel"
         ) from exc
     installed = getattr(flydsl, "__version__", None)
     if installed != FLYDSL_VERSION:
         raise FlydslEnvError(
-            f"gfx1250 requires flydsl {FLYDSL_VERSION!r}, installed {installed!r}; "
-            "do not change the 0.3.4 environment used by existing artifacts"
+            f"gfx1250 requires flydsl {FLYDSL_VERSION!r}, installed {installed!r}"
         )
     try:
         installed_distribution = distribution("flydsl")
@@ -96,13 +95,17 @@ def prepare(arch: str) -> None:
     src = str(KERNELS_SRC_DIR)
     if src not in sys.path:
         sys.path.insert(0, src)
-    os.environ.update(
-        ARCH=TARGET, FLYDSL_GPU_ARCH=TARGET, COMPILE_ONLY="1", FLYDSL_DUMP_IR="1"
-    )
+    os.environ.update(ARCH=TARGET, FLYDSL_GPU_ARCH=TARGET, COMPILE_ONLY="1")
+    set_dump_dir(None)
 
 
-def set_dump_dir(dump_dir: Path) -> None:
+def set_dump_dir(dump_dir: Path | None) -> None:
+    if dump_dir is None:
+        os.environ.pop("FLYDSL_DUMP_IR", None)
+        os.environ.pop("FLYDSL_DUMP_DIR", None)
+        return
     dump_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["FLYDSL_DUMP_IR"] = "1"
     os.environ["FLYDSL_DUMP_DIR"] = str(dump_dir)
 
 
@@ -149,7 +152,4 @@ def provenance(arch: str) -> dict:
         "rocm_version": rocm_version(),
         "compile_target": TARGET,
     }
-    direct_url = installed_distribution.read_text("direct_url.json")
-    if direct_url:
-        record["flydsl_distribution_source"] = json.loads(direct_url)
     return record

@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "58f27ae6-9b39-51b8-ab9f-48023cfdb7dd",
+  "name": "flydsl sdpa_bwd_dq: kernel variant fits the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.flydsl_sdpa_bwd_split.dq.kernel_match"
+}

@@ -141,7 +141,9 @@ SDK_VERSION_BY_OP: dict[str, str] = {
     **{op: SDPA_SDK_VERSION for op in SDPA_OPS},
     "sdpa_bwd_split": SDPA_BWD_SDK_VERSION,
     "sdpa_bwd_merged": SDPA_BWD_SDK_VERSION,
-    "sdpa_bwd_decode": SDPA_BWD_SDK_VERSION,
+    # Q1 decode serves dense and used-length graphs with baked scale and
+    # explicit operand alignment (RFC 0008), but no ragged operands.
+    "sdpa_bwd_decode": "1.3.0",
 }
 # Ops whose engines carry `supports_graph_capture` (capture-safe with default settings,
 # benchmarking off). Capture and graph replay are bit-exact on gfx950 (CDNA ops), on
@@ -192,6 +194,8 @@ SLOTTED_VERSION = "1.1"
 # The slotted split engine: its descriptor-only content folder, and the ops that are its
 # slots in declaration (launch) order. A slot is named as its op minus the common prefix.
 SPLIT_ENGINE = "sdpa_bwd_split"
+GFX1250_SPLIT_DIR = f"{SPLIT_ENGINE}_gfx1250"
+GFX1250_POLICY_FIELD = "gfx1250_long_causal_bshd"
 SPLIT_SLOT_OPS = ("sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq")
 SPLIT_SHARED_WORKSPACE = "ws.bytes"
 GFX1250_BWD_DECODE = "sdpa_bwd_decode"
@@ -676,6 +680,17 @@ def kmd_fields(op: str, fields: dict[str, str]) -> list[dict[str, Any]]:
     return records
 
 
+# These gfx1250 UEDs originally used name-only IDs. Keep those IDs only while
+# their metadata fields still match the schema that qualified them.
+_LEGACY_CONCRETE_SCHEMAS = {
+    "sdpa_bwd_decode": "1889a3aebf0fb123",
+    "sdpa_gfx1250": "75cb339d7283bce6",
+    "sdpa_gfx1250_dropout_mask": "20bc0e6802b2d6e2",
+    "sdpa_gfx1250_head_pad": "20bc0e6802b2d6e2",
+    "sdpa_gfx1250_prefill": "cf62dd84e8b61900",
+}
+
+
 def ued_id(op: str, fields: dict[str, str]) -> str:
     """The engine's id: its op name and a fingerprint of its KMD's field records.
 
@@ -686,7 +701,10 @@ def ued_id(op: str, fields: dict[str, str]) -> str:
     rather than mixing measurements that disagree on what a kernel's fields are.
     Unchanged fields keep the id, and with it every model trained against the engine.
     """
-    return _uuid(f"ued/{op}/fields-{_fingerprint(kmd_fields(op, fields))}")
+    fingerprint = _fingerprint(kmd_fields(op, fields))
+    if _LEGACY_CONCRETE_SCHEMAS.get(op) == fingerprint:
+        return _uuid(f"ued/{op}")
+    return _uuid(f"ued/{op}/fields-{fingerprint}")
 
 
 def split_ued_id(slot_fields: dict[str, dict[str, str]]) -> str:
@@ -861,10 +879,10 @@ def validate_gfx1250_catalog(manifest: dict, where: str) -> None:
                         f"{where}: unexpected device compiler for {record['name']}"
                     )
 
-        specs = [r.get("donor_spec") for r in manifest["instances"]]
+        specs = [r.get("schedule_spec") for r in manifest["instances"]]
         if specs != [spec.key() for _, spec in bwd._rows(op)]:
             raise ValueError(
-                f"{where}: gfx1250 backward donor compile pins disagree with the catalog"
+                f"{where}: gfx1250 backward compile schedules disagree with the catalog"
             )
         companions = tuple(r.get("spec") for r in manifest.get("companions", []))
         if companions != bwd.companion_specs(op):
@@ -1083,7 +1101,8 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             # A value-head split object defines the kernel of its own (the dV-only object that of the dK-only one).
             u2 = knobs.get("u2")
             if u2 in ("dk", "dv", "dq"):
-                want = U2_SYMBOLS[arch, "dq" if u2 == "dq" else "dkdv"]
+                kind = "dq" if u2 == "dq" else "dkdv"
+                want = bwd.U2_SYMBOLS[kind] if backward else U2_SYMBOLS[arch, kind]
                 if record["symbol"] != want:
                     raise ValueError(
                         f"{path}: a u2={u2} row of {arch} defines {record['symbol']!r}, not {want!r}"
@@ -1192,9 +1211,22 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
 
 
 def _spec_key(entry: KernelEntry) -> str:
-    field = "donor_spec" if is_gfx1250_bwd(entry.op, entry.path.parent.name) else "spec"
+    field = "schedule_spec" if is_gfx1250_bwd(entry.op, entry.path.parent.name) else "spec"
     return entry.record[field]
 
+
+def parse_backward_schedule(key: str, *, concrete: bool):
+    if concrete:
+        from generators.gen_sdpa_gfx1250_bwd import Schedule
+
+        return Schedule.parse(key)
+    return Spec.parse(key)
+
+
+def _parsed_schedule(entry: KernelEntry, key: str):
+    return parse_backward_schedule(
+        key, concrete=is_gfx1250_bwd(entry.op, entry.path.parent.name)
+    )
 
 def attach_dvonly(entries: list[KernelEntry]) -> list[KernelEntry]:
     """@p entries with each dV-only dK/dV row (``u2=dv``) attached to its dK-only row (``u2=dk``) and no longer an entry of its own.
@@ -1212,17 +1244,18 @@ def attach_dvonly(entries: list[KernelEntry]) -> list[KernelEntry]:
             else "auto"
         )
 
-    dv_rows: dict[Spec, KernelEntry] = {}
+    dv_rows: dict[str, KernelEntry] = {}
     for entry in entries:
         if role(entry) == "dv":
-            dv_rows[replace(Spec.parse(_spec_key(entry)), u2="dk")] = entry
+            spec = _parsed_schedule(entry, _spec_key(entry))
+            dv_rows[replace(spec, u2="dk").key()] = entry
     kept: list[KernelEntry] = []
-    paired: set[Spec] = set()
+    paired: set[str] = set()
     for entry in entries:
         if role(entry) == "auto":
             kept.append(entry)
         elif role(entry) == "dk":
-            spec = Spec.parse(_spec_key(entry))
+            spec = _parsed_schedule(entry, _spec_key(entry)).key()
             partner = dv_rows.get(spec)
             if partner is None:
                 raise ValueError(
@@ -1304,7 +1337,9 @@ def rne_pin_problem(spec: Spec) -> str | None:
     """
     if spec.kernel not in ("dkdv", "dq") or spec.dtype != "bf16":
         return None
-    if "rne" not in knobs_of(spec.kernel, spec.arch, spec.dtype) or spec.rne == 1:
+    if spec.rne == 1 or (
+        spec.arch != "gfx1250" and "rne" not in knobs_of(spec.kernel, spec.arch, spec.dtype)
+    ):
         return None
     return (
         f"{spec.key()}: a bf16 {spec.kernel} row of {spec.arch} must spell rne=1 "
@@ -1325,7 +1360,7 @@ def require_rne_pins(entries: list[KernelEntry]) -> None:
         for entry in entries
         if entry.op in ("sdpa_bwd_dkdv", "sdpa_bwd_dq")
         for key in _spec_keys(entry)
-        if (problem := rne_pin_problem(Spec.parse(key))) is not None
+        if (problem := rne_pin_problem(_parsed_schedule(entry, key))) is not None
     ]
     if problems:
         shown = "; ".join(problems[:3]) + (", ..." if len(problems) > 3 else "")
@@ -1351,11 +1386,14 @@ class OpDescriptors:
         fields: dict[str, str],
         installed: dict[str, dict[str, list[tuple[str | None, str]]]] | None = None,
         ued: str | None = None,
+        *,
+        gfx1250_split: bool = False,
     ) -> None:
         self.op = op
         self.slot = slot_of(op)
         self.stem = f"flydsl_{op}"
         self.fields = fields
+        self.id_suffix = "/gfx1250" if gfx1250_split else ""
         if op not in SPLIT_SLOT_OPS:
             native_op = GFX1250_HELPER_NATIVE_OP.get(op, op)
             self.symbols = f"hipkernel.flydsl_{native_op}"
@@ -1365,11 +1403,15 @@ class OpDescriptors:
             self.symbols = f"hipkernel.flydsl_{engine}.{self.slot}"
         self.installed = installed or {}
 
-        self.kmd_id = _uuid(f"kmd/{op}")
-        self.uhd_id = _uuid(f"uhd/{op}")
-        self.udd_id = _uuid(f"udd/{op}")
+        self.kmd_id = self.descriptor_id("kmd")
+        self.uhd_id = self.descriptor_id("uhd")
+        self.udd_id = self.descriptor_id("udd")
         # The dispatches of the op's extra packs (``EXTRA_PACKS``): dispatch suffix -> file stem.
-        self.extra_packs = EXTRA_PACKS.get(op, {})
+        self.extra_packs = {
+            suffix: stem
+            for suffix, stem in EXTRA_PACKS.get(op, {}).items()
+            if gfx1250_split or suffix != "c2"
+        }
         if ued is None:
             if self.slot is not None:
                 raise ValueError(
@@ -1377,8 +1419,11 @@ class OpDescriptors:
                 )
             ued = ued_id(op, fields)
         self.ued_id = ued
-        self.umd_id = _uuid(f"umd/{op}/kernel")
-        self.estimate_uhd_id = _uuid(f"uhd/{op}/predict_engine")
+        self.umd_id = self.descriptor_id("umd", "/kernel")
+        self.estimate_uhd_id = self.descriptor_id("uhd", "/predict_engine")
+
+    def descriptor_id(self, kind: str, suffix: str = "") -> str:
+        return _uuid(f"{kind}/{self.op}{suffix}{self.id_suffix}")
 
     def documents(self) -> dict[str, dict[str, Any]]:
         documents = self._documents()
@@ -1408,7 +1453,7 @@ class OpDescriptors:
         extra_udd = {
             f"{self.stem}_{suffix}.udd.json": {
                 "version": DESCRIPTOR_VERSION,
-                "id": _uuid(f"udd/{self.op}/{suffix}"),
+                "id": self.descriptor_id("udd", f"/{suffix}"),
                 "name": f"flydsl {self.op} {suffix} dispatch",
                 "dispatch_symbol": f"{self.symbols}_{suffix}.dispatch",
             }
@@ -1598,7 +1643,7 @@ def kmd_knobs(entry: KernelEntry, lds_limits: dict[str, int]) -> dict[str, Any]:
     return knobs
 
 
-def _fields_for_op(entries: list[KernelEntry]) -> dict[str, str]:
+def _fields_for_op(entries: list[KernelEntry], arch: str) -> dict[str, str]:
     """The metadata schema for an op, derived from its instances' knobs (``kmd_knobs``).
 
     Every instance must declare the same knob set, but for the knobs of ``KMD_DEFAULTS``, which a row may leave out: a schema is one shape, and an
@@ -1611,6 +1656,8 @@ def _fields_for_op(entries: list[KernelEntry]) -> dict[str, str]:
     limits = _lds_tile_limits(entries)
     for entry in entries:
         knobs = kmd_knobs(entry, limits)
+        if arch != "gfx1250" and GFX1250_POLICY_FIELD in knobs:
+            raise HkpPackError(f"{arch}: unexpected gfx1250 schedule in {entry.op}")
         if first is None:
             first = knobs
             fields["dtype"] = "string"
@@ -1624,6 +1671,9 @@ def _fields_for_op(entries: list[KernelEntry]) -> dict[str, str]:
             fields.setdefault(key, _metadata_type(value))
     # The schema does not depend on which arch's rows are described, nor on which of them spell a default knob: it sits before ``grid``.
     for key, value in defaults.items():
+        # This policy is not part of any generic slot's predictor schema.
+        if key == GFX1250_POLICY_FIELD and arch != "gfx1250":
+            continue
         type_token = fields.pop(key, None) or _metadata_type(value)
         tail = {"grid": fields.pop("grid")} if "grid" in fields else {}
         fields[key] = type_token
@@ -1777,7 +1827,7 @@ def _arch_documents(
         if suffix not in op.extra_packs:
             raise HkpPackError(f"{op.op} has no {suffix} dispatch for its rows")
         documents[f"{arch}.{op.extra_packs[suffix]}.kdp.json"] = pack(
-            f"/{suffix}", _uuid(f"udd/{op.op}/{suffix}"), rows
+            f"/{suffix}", op.descriptor_id("udd", f"/{suffix}"), rows
         )
     return documents
 
@@ -1837,12 +1887,15 @@ class SplitEngine:
         slot_ops: dict[str, OpDescriptors],
         engine_id: str,
         installed: RoleMaps | None = None,
+        *,
+        gfx1250: bool = False,
     ) -> None:
         self.ued_id = engine_id
         self.slot_ops = slot_ops
         self.stem = f"flydsl_{SPLIT_ENGINE}"
         self.symbols = f"hipkernel.{self.stem}"
-        self.estimate_uhd_id = _uuid(f"uhd/{SPLIT_ENGINE}/predict_engine")
+        estimate = f"uhd/{SPLIT_ENGINE}/predict_engine"
+        self.estimate_uhd_id = _uuid(f"{estimate}/gfx1250" if gfx1250 else estimate)
         self.installed = installed or {}
         # A slot ranker belongs to one slot (RFC 0021), which the installed layout has no
         # level for; binding one engine-wide would order every slot's catalog with it.
@@ -1893,13 +1946,36 @@ class SplitEngine:
         }
 
 
+def _derived_backward_ued(split):
+    # Models and determinism claims belong to the engine that was qualified.
+    derived = {
+        key: value
+        for key, value in split.items()
+        if key
+        in {
+            "version",
+            "id",
+            "name",
+            "sdk_version",
+            "graph_match",
+            "shared_workspace",
+            "slots",
+            "behavior_notes",
+        }
+    }
+    # These fixed schedules carry explicit alignment but no ragged offsets or
+    # runtime scale. Do not advertise the split pack's backward extensions.
+    derived["sdk_version"] = "1.3.0"
+    return derived
+
+
 def _selective_backward_documents(folders, slot_packs, arch):
     """Emit the cap-selective engine without changing incumbent rows or IDs."""
-    [split_ued] = folders[Path(SPLIT_ENGINE)].values()
+    split_ued = folders[Path(GFX1250_SPLIT_DIR)]["flydsl_sdpa_bwd_split.ued.json"]
     engine_id = _uuid("ued/sdpa_bwd_selective")
     folders[Path("sdpa_bwd_selective")] = {
         "flydsl_sdpa_bwd_selective.ued.json": {
-            **split_ued,
+            **_derived_backward_ued(split_ued),
             "id": engine_id,
             "name": "hipkernel:flydsl_sdpa_bwd_selective",
         },
@@ -2016,10 +2092,14 @@ def _direct_backward_engine_documents(split):
     engine = "sdpa_bwd_direct"
     stem = f"flydsl_{engine}"
     engine_id = _uuid(f"ued/{engine}")
-    ued = {**split, "id": engine_id, "name": f"hipkernel:{stem}"}
+    ued = {**_derived_backward_ued(split), "id": engine_id, "name": f"hipkernel:{stem}"}
     ued.pop("shared_workspace")
     ued["graph_match"] = {"native": f"hipkernel.{stem}.graph_match"}
-    ued["slots"] = [slot for slot in split["slots"] if slot["name"] != "prep"]
+    ued["slots"] = [
+        {**slot, "knobs": [k for k in slot["knobs"] if k != "gfx1250_long_causal_bshd"]}
+        for slot in split["slots"]
+        if slot["name"] != "prep"
+    ]
     return {f"{stem}.ued.json": ued} | {
         f"{stem}_{slot}.udd.json": {
             "version": DESCRIPTOR_VERSION,
@@ -2034,7 +2114,7 @@ def _direct_backward_engine_documents(split):
 def _direct_backward_documents(folders, slot_packs, arch):
     """Move the tight-pitch rows out of the incumbent packs."""
     engine = "sdpa_bwd_direct"
-    [split] = folders[Path(SPLIT_ENGINE)].values()
+    split = folders[Path(GFX1250_SPLIT_DIR)]["flydsl_sdpa_bwd_split.ued.json"]
     folders[Path(engine)] = _direct_backward_engine_documents(split)
     engine_id = _uuid(f"ued/{engine}")
     for slot in ("dkdv", "dq"):
@@ -2092,9 +2172,10 @@ def build_documents(
         by_op.setdefault(entry.op, []).append(entry)
 
     folders: dict[Path, dict[str, dict[str, Any]]] = {}
-    fields_by_op = {op: _fields_for_op(op_entries) for op, op_entries in by_op.items()}
+    fields_by_op = {op: _fields_for_op(op_entries, arch) for op, op_entries in by_op.items()}
+    split_dir = Path(GFX1250_SPLIT_DIR if arch == "gfx1250" else SPLIT_ENGINE)
     split_id = None
-    if any(slot_of(op) is not None for op in by_op):
+    if any(op in by_op for op in SPLIT_SLOT_OPS):
         # With a slot missing this id is provisional: the per-op checks below run first,
         # then the arch is refused for the missing slot.
         split_id = split_ued_id({op: fields_by_op.get(op, {}) for op in SPLIT_SLOT_OPS})
@@ -2103,11 +2184,13 @@ def build_documents(
     for op_name, op_entries in sorted(by_op.items()):
         fields = fields_by_op[op_name]
         engine_id = (
-            split_id if slot_of(op_name) is not None else ued_id(op_name, fields)
+            split_id if op_name in SPLIT_SLOT_OPS else ued_id(op_name, fields)
         )
-        installed = installed_models(content_dir / op_name, engine_id)
-        op = OpDescriptors(op_name, fields, installed, engine_id)
-        folders[Path(op_name)] = op.documents()
+        concrete_slot = arch == "gfx1250" and op_name in SPLIT_SLOT_OPS
+        installed = {} if concrete_slot else installed_models(content_dir / op_name, engine_id)
+        op = OpDescriptors(op_name, fields, installed, engine_id, gfx1250_split=concrete_slot)
+        shared_dir = split_dir if concrete_slot else Path(op_name)
+        folders.setdefault(shared_dir, {}).update(op.documents())
         folders[Path(op_name) / arch] = pack = _arch_documents(op_entries, op, arch)
         if op_name in SPLIT_SLOT_OPS:
             assert op.slot is not None
@@ -2130,9 +2213,10 @@ def build_documents(
         engine = SplitEngine(
             {op: slot_ops[op] for op in SPLIT_SLOT_OPS},
             split_id,
-            installed_models(content_dir / SPLIT_ENGINE, split_id),
+            installed_models(content_dir / split_dir, split_id),
+            gfx1250=arch == "gfx1250",
         )
-        folders[Path(SPLIT_ENGINE)] = engine.documents()
+        folders.setdefault(split_dir, {}).update(engine.documents())
         if arch == "gfx1250":
             _selective_backward_documents(folders, slot_packs, arch)
             _direct_backward_documents(folders, slot_packs, arch)

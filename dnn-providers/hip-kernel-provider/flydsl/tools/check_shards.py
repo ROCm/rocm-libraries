@@ -61,13 +61,13 @@ from generators._instances import (  # noqa: E402
     GFX1250_BWD_FP16_D256_MQA_MERGES,
     GFX1250_BWD_FP32_HEAD_MERGES,
 )
-from generators._sdpa_bwd_spec import Spec  # noqa: E402
 from hkp_pack import provenance_sidecar  # noqa: E402
 from gen_descriptors import (  # noqa: E402
     GFX1250_OPS,
     GFX1250_BWD_OPS,
     GFX1250_BWD_DECODE,
     is_gfx1250_bwd,
+    parse_backward_schedule,
     validate_gfx1250_bwd_slots,
     validate_gfx1250_catalog,
     validate_toolchain,
@@ -134,12 +134,14 @@ def _dvonly_of(manifest: dict, record: dict, spec_field: str) -> dict | None:
     """The dV-only record whose Spec equals the dK-only row's apart from ``u2``."""
     if record["knobs"].get("u2") != "dk":
         return None
-    wanted = replace(Spec.parse(record[spec_field]), u2="dv")
+    concrete = spec_field == "schedule_spec"
+    wanted = replace(parse_backward_schedule(record[spec_field], concrete=concrete), u2="dv")
     return next(
         (
             other
             for other in manifest["instances"]
-            if _is_dvonly(other) and Spec.parse(other[spec_field]) == wanted
+            if _is_dvonly(other)
+            and parse_backward_schedule(other[spec_field], concrete=concrete) == wanted
         ),
         None,
     )
@@ -300,7 +302,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
             if op in COMPANION_ONLY_OPS or not families.covers(target, arch):
                 continue
             served += 1
-            spec_field = "donor_spec" if is_gfx1250_bwd(op, target) else "spec"
+            spec_field = "schedule_spec" if is_gfx1250_bwd(op, target) else "spec"
             folder = out_root / arch / content_dir.name / op / target
             shipped = {}
             shipped_ids = set()

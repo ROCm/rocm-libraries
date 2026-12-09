@@ -3,20 +3,20 @@
 
 """Concrete gfx1250 records, including the guarded exact D128 transpose schedules."""
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 
-from kernels.attention_bwd_rdna import fmha_tuning_bwd_dkdv_gfx11 as _dkdv
-from kernels.attention_bwd_rdna import fmha_tuning_bwd_dq_gfx11 as _dq
-
-
-@dataclass(frozen=True)
-class BwdDkDvKnobs(_dkdv.BwdDkDvKnobs):
-    transpose_load: bool = False
+from ._schedule import LDS_LIMIT, LDS_PAD, dkdv_lds_layout, resolve_dkdv, resolve_dq
 
 
 @dataclass(frozen=True)
-class BwdDqKnobs(_dq.BwdDqKnobsGfx11):
-    transpose_load: bool = False
+class Meta:
+    dtype: str
+    tile: int
+    cls: str
+    dropout: int
+    padded: int
+    hdim_qk: int
+    hdim_vo: int
 
 
 def _transpose_scope(
@@ -76,39 +76,11 @@ def _transpose_scope(
         )
 
 
-def dkdv_lds_layout(
-    block_q, hd, hdv, num_waves, split_head_dim, transposed_source, transpose_load=False
-):
-    # Derived loads allocate no transposed tiles. Increasing the storage width
-    # by four gives the retained +8 row pitch without changing donor defaults.
-    extra = 8 - _dkdv.LDS_PAD if transpose_load else 0
-    return _dkdv.lds_layout(
-        block_q, hd + extra, hdv + extra, num_waves, split_head_dim, transposed_source
-    )
-
-
-def _resolve(factory, arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, pins):
-    if arch != "gfx1250":
-        raise ValueError(f"expected concrete gfx1250, got {arch!r}")
-    # Keep wave32 geometry, 16-deep logical K slices, and the conservative
-    # donor LDS/scheduling limits. Only the instruction and target are new.
-    knobs = factory(
-        "gfx12-generic", dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pins
-    )
-    return replace(knobs, arch=arch)
-
-
 def bwd_dkdv_knobs(
-    arch,
-    dtype,
-    tile,
-    cls,
-    dropout,
-    padded,
-    hdim_qk,
-    hdim_vo,
+    meta: Meta,
     *,
     transpose_load=False,
+    wide_transpose=False,
     score_relay=False,
     paired_tdm=False,
     tdm_transport=False,
@@ -116,21 +88,18 @@ def bwd_dkdv_knobs(
     plain_bf16_transpose=False,
     **pins,
 ):
-    if length_mask and transpose_load:
-        # Check the derived layout, not the donor's redundant transpose tiles.
-        pins["transposed_source"] = "derived"
-    knobs = _resolve(
-        _dkdv.bwd_dkdv_knobs,
-        arch,
-        dtype,
-        tile,
-        cls,
-        dropout,
-        padded,
-        hdim_qk,
-        hdim_vo,
-        pins,
-    )
+    dtype, tile, cls = meta.dtype, meta.tile, meta.cls
+    dropout, padded = meta.dropout, meta.padded
+    hdim_qk, hdim_vo = meta.hdim_qk, meta.hdim_vo
+    knobs = resolve_dkdv(dtype, tile, cls, hdim_vo, **pins)
+    if wide_transpose:
+        if (
+            dtype != "bf16" or tile != 256 or hdim_qk != tile or hdim_vo != tile
+            or cls not in ("plain", "causal") or dropout or padded
+            or knobs.transposed_source != "derived"
+        ):
+            raise ValueError("wide transpose requires an exact BF16 D256 tile")
+        return _transpose_dkdv(knobs, tile)
     wide_relay = score_relay and (
         (dtype, tile, hdim_qk, hdim_vo) == ("f16", 256, 256, 256)
         and cls in ("plain", "causal")
@@ -218,6 +187,10 @@ def bwd_dkdv_knobs(
             )
         ):
             raise ValueError("unsupported transpose dK/dV tile")
+    return _transpose_dkdv(knobs, tile)
+
+
+def _transpose_dkdv(knobs, tile):
     layout = dkdv_lds_layout(
         knobs.block_q,
         tile,
@@ -227,46 +200,37 @@ def bwd_dkdv_knobs(
         "derived",
         True,
     )
-    return BwdDkDvKnobs(
-        **(
-            asdict(knobs)
-            | dict(
-                transposed_source="derived",
-                lds_bytes=layout.total * 2,
-                transpose_load=True,
-            )
-        )
+    if layout.total * 2 > LDS_LIMIT:
+        raise ValueError("transposed dK/dV exceeds gfx1250 LDS")
+    return replace(
+        knobs, transposed_source="derived", lds_bytes=layout.total * 2,
+        transpose_load=True,
     )
 
 
 def bwd_dq_knobs(
-    arch,
-    dtype,
-    tile,
-    cls,
-    dropout,
-    padded,
-    hdim_qk,
-    hdim_vo,
+    meta: Meta,
     *,
     transpose_load=False,
     single_shard=False,
+    mixed_width=False,
     length_mask=False,
     plain_bf16_transpose=False,
     **pins,
 ):
-    knobs = _resolve(
-        _dq.bwd_dq_knobs,
-        arch,
-        dtype,
-        tile,
-        cls,
-        dropout,
-        padded,
-        hdim_qk,
-        hdim_vo,
-        pins,
-    )
+    dtype, tile, cls = meta.dtype, meta.tile, meta.cls
+    dropout, padded = meta.dropout, meta.padded
+    hdim_qk, hdim_vo = meta.hdim_qk, meta.hdim_vo
+    knobs = resolve_dq(dtype, tile, cls, **pins)
+    if mixed_width:
+        if (
+            dtype != "bf16" or tile != 192 or hdim_qk != 192 or hdim_vo != 128
+            or cls not in ("plain", "causal") or dropout or padded or not knobs.rne
+            or (knobs.num_waves, knobs.contraction_shards, knobs.block_m, knobs.block_n)
+            != (4, 1, 64, 32)
+        ):
+            raise ValueError("mixed-width dQ requires exact BF16 192/128 without dropout")
+        return replace(knobs, lds_bytes=2 * 32 * (192 + 8 + 128 + LDS_PAD), transpose_load=True)
     if single_shard and (
         not transpose_load
         or knobs.u2
@@ -308,12 +272,7 @@ def bwd_dq_knobs(
         block_m = 64
     if (knobs.BLOCK_M, knobs.block_n, knobs.kt_lds_layout) != (block_m, 32, "scalar"):
         raise ValueError("unsupported transpose dQ tile or K layout")
-    return BwdDqKnobs(
-        **(
-            asdict(knobs)
-            | dict(
-                lds_bytes=knobs.lds_bytes + knobs.block_n * (8 - _dq.LDS_PAD) * 2,
-                transpose_load=True,
-            )
-        )
-    )
+    lds_bytes = knobs.lds_bytes + knobs.block_n * (8 - LDS_PAD) * 2
+    if lds_bytes > LDS_LIMIT:
+        raise ValueError("transposed dQ exceeds gfx1250 LDS")
+    return replace(knobs, lds_bytes=lds_bytes, transpose_load=True)
