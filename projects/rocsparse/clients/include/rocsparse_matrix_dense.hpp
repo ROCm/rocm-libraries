@@ -390,13 +390,19 @@ struct dense_matrix : public dense_matrix_view<MODE, T, I>
 private:
     using allocator = rocsparse_allocator<MODE, T>;
 
+public:
     /*! \brief Number of elements of the storage of a matrix, padding included. */
     static size_t storage_size(I m_, I n_, int64_t ld_, rocsparse_order order_)
     {
         return size_t(ld_) * size_t((order_ == rocsparse_order_column) ? n_ : m_);
     }
 
-public:
+    /*! \brief Number of elements of the storage of this matrix, padding included. */
+    size_t storage_size() const
+    {
+        return storage_size(this->m, this->n, this->ld, this->order);
+    }
+
     dense_matrix(){};
     ~dense_matrix()
     {

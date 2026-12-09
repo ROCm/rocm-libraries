@@ -55,32 +55,47 @@ namespace rocsparse
         {
             if((row + i) < n)
             {
-                // Row entry into B
-                rocsparse_int row_begin = csr_row_ptr[row + i] - base;
-                rocsparse_int row_end   = csr_row_ptr[row + i + 1] - base;
-
-                // Accumulator
-                T sum = static_cast<T>(0);
-
-                // Loop over the column indices of B of the current row
-                for(rocsparse_int k = row_begin; k < row_end; ++k)
+                if(alpha != static_cast<T>(0))
                 {
-                    rocsparse_int col_B = csr_col_ind[k] - base;
-                    T             val_B = csr_val[k];
-                    T             val_A = A[col_B * lda + col];
+                    // Row entry into B
+                    rocsparse_int row_begin = csr_row_ptr[row + i] - base;
+                    rocsparse_int row_end   = csr_row_ptr[row + i + 1] - base;
 
-                    sum = rocsparse::fma(val_A, val_B, sum);
-                }
+                    // Accumulator
+                    T sum = static_cast<T>(0);
 
-                // Write result back to C
-                if(beta != static_cast<T>(0))
-                {
-                    C[(row + i) * ldc + col]
-                        = rocsparse::fma(beta, C[(row + i) * ldc + col], alpha * sum);
+                    // Loop over the column indices of B of the current row
+                    for(rocsparse_int k = row_begin; k < row_end; ++k)
+                    {
+                        rocsparse_int col_B = csr_col_ind[k] - base;
+                        T             val_B = csr_val[k];
+                        T             val_A = A[col_B * lda + col];
+
+                        sum = rocsparse::fma(val_A, val_B, sum);
+                    }
+
+                    // Write result back to C
+                    if(beta != static_cast<T>(0))
+                    {
+                        C[(row + i) * ldc + col]
+                            = rocsparse::fma(beta, C[(row + i) * ldc + col], alpha * sum);
+                    }
+                    else
+                    {
+                        C[(row + i) * ldc + col] = alpha * sum;
+                    }
                 }
                 else
                 {
-                    C[(row + i) * ldc + col] = alpha * sum;
+                    // Write result back to C
+                    if(beta != static_cast<T>(0))
+                    {
+                        C[(row + i) * ldc + col] = beta * C[(row + i) * ldc + col];
+                    }
+                    else
+                    {
+                        C[(row + i) * ldc + col] = static_cast<T>(0);
+                    }
                 }
             }
         }

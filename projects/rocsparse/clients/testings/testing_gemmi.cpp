@@ -31,13 +31,6 @@ namespace
     // arg.ld_multiplier_C), and fill the padding rows with a sentinel value. The routine must
     // neither read the padding of A nor modify the padding of C.
 
-    // Number of elements, padding included, of the storage of a column-major matrix.
-    template <memory_mode::value_t MODE, typename T, typename I>
-    size_t gemmi_storage_size(const dense_matrix<MODE, T, I>& X)
-    {
-        return size_t(X.ld) * size_t(X.n);
-    }
-
     // Fill the leading dimension padding of a host matrix with the sentinel value.
     template <typename T>
     void gemmi_fill_padding(host_dense_matrix<T>& X, T sentinel)
@@ -58,7 +51,7 @@ namespace
     template <memory_mode::value_t DST, memory_mode::value_t SRC, typename T, typename I>
     hipError_t gemmi_copy_storage(dense_matrix<DST, T, I>& dst, const dense_matrix<SRC, T, I>& src)
     {
-        const size_t nbytes = sizeof(T) * gemmi_storage_size(src);
+        const size_t nbytes = sizeof(T) * src.storage_size();
         if(nbytes == 0)
         {
             return hipSuccess;
