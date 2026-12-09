@@ -197,6 +197,7 @@ The jitkc descriptor needs a `hipdnn` section. Its fields:
 | `symbols` | Required: the native symbols the provider registers for `graph_match`, `kernel_match`, `score` and `dispatch` |
 | `engine` | The engine name; default `jitkc:<kernel name>` |
 | `sdk_version` | The newest hipDNN graph schema version the engine's graph matcher handles |
+| `revision` | Optional: the UED's content revision, a positive integer (default 1). Bump it on a deliberate engine change: the UED then carries `"revision": "<n>.0"`, hipDNN refuses heuristics trained against an older one, and the UED id changes with it, so new measurements file apart from the old engine's |
 | `catalog` | Optional filter: which enumerated vectors ship. Each entry names some knobs with one value or a list |
 | `metadata_knobs` | Optional: which knobs appear in the KMD (default all). Not allowed with `--aot --artifact-fields` |
 | `behavior_notes` | Optional: the UED's behavior notes, copied as written (`runtime_compilation`, `supports_graph_capture`). An engine that compiles at plan build says `runtime_compilation`, so a caller who deselects that note does not get it |

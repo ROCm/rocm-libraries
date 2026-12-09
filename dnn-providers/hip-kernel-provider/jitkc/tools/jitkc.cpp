@@ -1359,8 +1359,23 @@ int runHipdnn(const Args& a,
         matcherOnly.push_back("jitkc_auxiliaries");
     }
 
+    // hipdnn.revision: the UED's content revision, a positive integer major (default 1). A deliberate engine
+    // change bumps it (RFC 0019 §8.1): hipDNN refuses heuristics trained against an older major, and the UED
+    // id moves with it, so measurements of the new kernels never join the old engine's datasets, which are
+    // keyed by the UED id (`ued-<id>`).
+    int revision = 1;
+    if(hd.contains("revision"))
+    {
+        const json& r = hd["revision"];
+        if(!r.is_number_integer() || r.get<int64_t>() < 1 || r.get<int64_t>() > 1000000)
+        {
+            return fail("hipdnn.revision must be a positive integer");
+        }
+        revision = r.get<int>();
+    }
     const std::string kmdId = idFor(engine + "/kmd");
-    const std::string uedId = idFor(engine + "/ued");
+    const std::string uedId
+        = idFor(revision == 1 ? engine + "/ued" : engine + "/ued/r" + std::to_string(revision));
     const std::string umdId = idFor(engine + "/umd");
     const std::string uhdId = idFor(engine + "/uhd");
     const std::string uddId = idFor(engine + "/udd");
@@ -1379,6 +1394,10 @@ int runHipdnn(const Args& a,
     if(hd.contains("sdk_version"))
     {
         ued["sdk_version"] = hd["sdk_version"];
+    }
+    if(revision != 1)
+    {
+        ued["revision"] = std::to_string(revision) + ".0";
     }
     // hipdnn.behavior_notes / hipdnn.numerical_notes: the engine's notes, copied to the UED as written, in
     // hipDNN's vocabulary (plugin SDK DescriptorLoader.hpp, behaviorNoteFromString / numericalNoteFromString),

@@ -55,6 +55,7 @@
   "hipdnn": {
     "engine": "jitkc:conv_fwd_dw_rowtile",
     "sdk_version": "1.2.0",
+    "revision": 2,
     "doc": "Escape-hatch symbols: native graph match / binding until RFC 0018/0020 declarative matching lands. Graph: ConvolutionFwd, groups == C == K, NHWC x/y, unit dilation, stride equal on both axes; optional pointwise tail as a fusion request on hook y.",
     "symbols": {
       "graph_match": "jitkc.conv_fwd_dw_rowtile.graph_match",

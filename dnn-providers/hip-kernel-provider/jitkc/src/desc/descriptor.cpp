@@ -762,6 +762,7 @@ static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
                               {"engine",
                                "symbols",
                                "sdk_version",
+                               "revision",
                                "metadata_knobs",
                                "catalog",
                                "behavior_notes",
