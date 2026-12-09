@@ -47,13 +47,23 @@ namespace hipblaslt_py
         static bool checked = false;
         if(!checked)
         {
-            checked       = true;
-            int  version  = 0;
-            char rev[128] = {};
-            if(hipblasLtGetVersion(h_, &version) == HIPBLAS_STATUS_SUCCESS
-               && hipblasLtGetGitRevision(h_, rev) == HIPBLAS_STATUS_SUCCESS)
-                nb::module_::import_("hipblaslt._loader")
-                    .attr("check_loaded_version")(nb::make_tuple(version, std::string(rev)));
+            checked = true;
+            // The destructor doesn't run when a constructor throws, and the check raises when
+            // warnings are errors.
+            try
+            {
+                int  version  = 0;
+                char rev[128] = {};
+                if(hipblasLtGetVersion(h_, &version) == HIPBLAS_STATUS_SUCCESS
+                   && hipblasLtGetGitRevision(h_, rev) == HIPBLAS_STATUS_SUCCESS)
+                    nb::module_::import_("hipblaslt._loader")
+                        .attr("check_loaded_version")(nb::make_tuple(version, std::string(rev)));
+            }
+            catch(...)
+            {
+                close();
+                throw;
+            }
         }
     }
 
