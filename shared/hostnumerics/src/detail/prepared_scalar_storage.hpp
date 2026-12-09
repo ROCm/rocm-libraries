@@ -45,4 +45,15 @@ Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t o
     return decodeScalarCode<Tag, Target>(code, options);
 }
 
+inline constexpr ScalarConversionOptions operationLoadOptions() {
+    return {IntegerRounding::TowardZero,     IntegerOverflow::ModuloWrap,
+            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
+            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+}
+
+template <typename Tag, typename Target>
+Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset) {
+    return preparedDecodeScalarKnown<Tag, Target>(storage, offset, operationLoadOptions());
+}
+
 }  // namespace roc::hostnumerics::detail
