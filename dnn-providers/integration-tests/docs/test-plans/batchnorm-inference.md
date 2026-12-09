@@ -554,23 +554,32 @@ dimension exercised N, C and spatial above 1 at once (RFC 0022 §7); the S and L
 
 **Support claims of the captured ids.** The captured claims went with their ids. The generated ids
 are claimed per engine and target from the runs listed in the pull request, claim and regression
-cases only. Seven targets that the captured sidecars claimed have no claim yet, 2,436 cells (1,273
-in quick and PR); on those targets an engine that declines a case skips it instead of failing
-with `CLAIM_BROKEN`, and a case that runs and computes wrongly still fails:
+cases only. Every target the captured sidecars claimed is claimed again, except three with no test
+runner in TheRock: 924 captured cells (482 in quick and PR). On those targets an engine that
+declines a case skips it instead of failing with `CLAIM_BROKEN`, and a case that runs and computes
+wrongly still fails:
 
 | Target | Engine | Captured cells | Why unclaimed | Decision |
 |---|---|---|---|---|
-| Windows gfx1030 | MIOpen | 252 | No Windows test ran: the hipBLASLt client build failed until #17323 | Harvest from a Windows run |
-| Windows gfx1101 | `hipkernel:BatchnormInference` | 420 | As above | Harvest from a Windows run |
-| Windows gfx1151 | both | 252 and 420 | As above | Harvest from a Windows run |
-| Linux gfx1100 | `hipkernel:BatchnormInference` | 420 | No CI runner: the gfx110X runners are gfx1101 | Accepted gap until a gfx1100 run exists |
-| Linux gfx1150 | both | 252 and 420 | The gfx1150 runner is disabled | Accepted gap until the runner returns |
+| Windows gfx1030 | MIOpen | 252 | No Windows gfx103X test runner: TheRock builds the family and skips its tests | Accepted gap until a Windows gfx103X runner exists |
+| Linux gfx1150 | both | 252 and 420 | No gfx1150 test runner: TheRock skips its tests | Accepted gap until a gfx1150 runner exists |
 
-Two Linux targets hold fewer claims than the captured sidecars did, because the jobs that would
-have reached the remaining cases stopped first: MIOpen on gfx1151 (171 cells, against 252; both
-shards aborted in a convolution case before the batchnorm suites) and `hipkernel:BatchnormInference`
-on gfx1200 (354, against 420; a shard hangs in a unit test before the bundle suites). Every other
-Linux target holds more claims than before.
+Some claimed targets hold fewer cells than their engine runs, because the jobs that would have
+reached the remaining cases stopped first. A missing cell is unenforced, not unsupported:
+
+| Target | Engine | Cells per level (quick / PR / nightly / full) | Why partial |
+|---|---|---|---|
+| Linux gfx90a, gfx942, gfx950 | MIOpen | 11 / 160 / 527 / 161 | One full-level MIOpen shard stopped on a convolution memory fault before the batchnorm suites |
+| Linux gfx1100 | `hipkernel:BatchnormInference` | 5 / 47 / 162 / 90 | The gfx110X pool is mostly gfx1101; one hip kernel shard (a quarter of the cases) ran on a gfx1100 runner, with the same outcomes as gfx1101 |
+| Linux gfx1151 | MIOpen | 11 / 160 / 527 / 0 | The full-level shards aborted in a convolution case before the batchnorm suites |
+| Linux gfx1200 | MIOpen | 11 / 160 / 351 / 301 | Shards stopped before the remaining batchnorm cases |
+| Linux gfx1200, gfx1201 | `hipkernel:BatchnormInference` | 12 / 112 / 335 / 200 and 12 / 181 / 585 / 217 | Shards hang or time out before the batchnorm suites |
+| Windows gfx1151 | both | MIOpen 11 / 160 / 527 / 0; hip kernel 6 / 96 / 323 / 0 | No full-level job reached the batchnorm suites; three of four hip kernel shards hit the 30-minute job limit |
+| Windows gfx1200, gfx1201 | both | split between the two | The shards run on either GPU, so each case is claimed on the one that ran it; a MIOpen shard failed on a runner that also exposes an integrated gfx1036 GPU |
+| Linux and Windows gfx1170 | both | quick only | The gfx117X lanes run the quick level only |
+
+Every other target holds every case its engine runs there. On 16 GB cards (gfx1030, gfx1201) X3
+and X5 skip through `minimum_vram_mb`, and X6 is unclaimed on gfx1201 (§6).
 
 ## 5. Golden reference
 
