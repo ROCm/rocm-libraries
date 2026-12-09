@@ -2509,7 +2509,7 @@ def asmCapsProbeIsas(architecture: str) -> Optional[Set[IsaVersion]]:
 
   Kernels are only generated for ISAs of the logic files that are loaded, which are
   selected by logic name, so the set covers each requested ISA, every ISA sharing a
-  logic name with one (for example gfx900 for gfx90c), and (0,0,0) for source kernels.
+  logic name with one, and (0,0,0) for source kernels.
   """
   if not architecture:
     return None
