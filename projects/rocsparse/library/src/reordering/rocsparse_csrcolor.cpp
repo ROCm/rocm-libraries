@@ -330,8 +330,9 @@ rocsparse_status rocsparse::csrcolor_core(rocsparse_handle          handle,
     hipStream_t stream = handle->stream;
     *ncolors           = -2;
 
-    J num_uncolored     = m;
-    J max_num_uncolored = m - m * fraction_to_color[0];
+    J num_uncolored = m;
+    // Large m converts inexactly to the floating point type.
+    J max_num_uncolored = (fraction_to_color[0] == 0) ? m : m - m * fraction_to_color[0];
 
     //
     // Create workspace.
