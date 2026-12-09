@@ -147,6 +147,7 @@ EngineConfig::EngineConfig(const std::filesystem::path& toml,
         }
         detail::ResolvedTolerance rule;
         rule.filters = entry.filters;
+        rule.tensors = entry.tensors;
         rule.hit = {entry.atol, entry.rtol};
         rule.scope = resolveScope("[[tolerance_overrides]] "
                                       + (entry.ticket.empty() ? entry.reason : entry.ticket),
@@ -179,19 +180,21 @@ std::optional<SkipHit> EngineConfig::findSkip(const Case& c,
 }
 
 std::optional<ToleranceHit> EngineConfig::findTolerance(const std::string& testName,
+                                                        const std::string& tensorLabel,
                                                         const Case& c,
                                                         const std::string& arch,
                                                         const std::string& platform) const
 {
+    const auto anyGlobMatches = [](const std::vector<std::string>& globs, const std::string& text) {
+        return globs.empty() || std::any_of(globs.begin(), globs.end(), [&](const std::string& g) {
+                   return globMatch(g, text);
+               });
+    };
     std::optional<ToleranceHit> result;
     for(const detail::ResolvedTolerance& rule : _tolerances)
     {
-        const bool nameMatches
-            = rule.filters.empty()
-              || std::any_of(rule.filters.begin(), rule.filters.end(), [&](const std::string& f) {
-                     return globMatch(f, testName);
-                 });
-        if(nameMatches && scopeHolds(rule.scope, c, arch, platform))
+        if(anyGlobMatches(rule.filters, testName) && anyGlobMatches(rule.tensors, tensorLabel)
+           && scopeHolds(rule.scope, c, arch, platform))
         {
             result = rule.hit;
         }

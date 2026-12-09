@@ -90,13 +90,15 @@ struct ToleranceRule
     std::string ticket;
     // The operation the entry applies to. Empty: every operation.
     std::string op;
-    // True when the entry has an 'op', 'when', 'archs' or 'platforms' key, even an empty one:
-    // only the model runner applies it.
+    // True when the entry has an 'op', 'when', 'archs', 'platforms' or 'tensors' key, even an
+    // empty one: only the model runner applies it.
     bool runnerOnly = false;
     std::string reason;
     std::vector<std::string> archs;
     std::vector<std::string> platforms;
     std::vector<DefectSkipCondition> when;
+    // Globs of the output tensor labels the entry applies to. Empty: every output tensor.
+    std::vector<std::string> tensors;
 };
 
 // Loads a per-engine TOML settings file for integration tests.
@@ -176,12 +178,16 @@ struct ToleranceRule
 // Filters use GTest-style globs (globMatch with * wildcards).
 // For tolerance_overrides, later entries take precedence over earlier
 // ones when multiple entries match. An entry matches the case name through
-// 'filters' (any glob). The model runner also reads 'when', 'op', 'archs' and 'platforms'
-// of an entry, which limit it to the cases that hold every 'when' term (same syntax as
-// [[defect_skips]]) on an operation, architecture and platform. An entry with 'when'
-// needs a non-empty 'reason' and may omit 'filters'; 'ticket' is optional. The bundle and
-// C++ graph harnesses have no case settings and ignore an entry with 'op', 'when', 'archs'
-// or 'platforms'.
+// 'filters' (any glob). The model runner also reads 'when', 'op', 'archs', 'platforms' and
+// 'tensors' of an entry. 'when', 'op', 'archs' and 'platforms' limit it to the cases that hold
+// every 'when' term (same syntax as [[defect_skips]]) on an operation, architecture and
+// platform. 'tensors' (globs of non-empty strings, matched like the 'tensors' of
+// validator_overrides) limits it to the output tensors whose label matches one glob; an empty
+// array limits nothing. The runner picks the entry for each output tensor separately. An entry
+// with 'when' needs a non-empty 'reason' and may omit 'filters'; 'ticket' is optional. The
+// bundle and C++ graph harnesses have no case settings and ignore an entry with 'op', 'when',
+// 'archs', 'platforms' or 'tensors'. A key other than filters, atol, rtol, ticket, reason, op,
+// archs, platforms, when and tensors is a load error.
 // For validator_overrides, an entry applies when a 'filters' glob matches the
 // gtest-formatted test name AND a 'tensors' glob matches the output tensor's
 // label (its name, or "uid=N" when the graph did not name it). Later entries
@@ -219,9 +225,10 @@ public:
 
         if(auto* arr = table["tolerance_overrides"].as_array())
         {
+            std::size_t position = 0;
             for(const auto& node : *arr)
             {
-                _overrides.push_back(parseToleranceOverride(node));
+                _overrides.push_back(parseToleranceOverride(node, ++position));
             }
         }
 
@@ -553,20 +560,50 @@ private:
         return terms;
     }
 
-    static ToleranceRule parseToleranceOverride(const toml::node& node)
+    static ToleranceRule parseToleranceOverride(const toml::node& node, std::size_t position)
     {
         static constexpr const char* K_SECTION = "TestSettings: [[tolerance_overrides]]";
+        static constexpr std::array<std::string_view, 10> K_KEYS = {"filters",
+                                                                    "atol",
+                                                                    "rtol",
+                                                                    "ticket",
+                                                                    "reason",
+                                                                    "op",
+                                                                    "archs",
+                                                                    "platforms",
+                                                                    "when",
+                                                                    "tensors"};
 
         const auto* table = node.as_table();
         if(table == nullptr)
         {
             throw std::runtime_error(std::string(K_SECTION) + " entry is not a table");
         }
+        for(const auto& member : *table)
+        {
+            const std::string_view key = member.first.str();
+            if(std::find(K_KEYS.begin(), K_KEYS.end(), key) == K_KEYS.end())
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " entry "
+                                         + std::to_string(position) + " has unknown key '"
+                                         + std::string(key)
+                                         + "' (expected filters, atol, rtol, ticket, reason, op, "
+                                           "archs, platforms, when or tensors)");
+            }
+        }
 
         ToleranceRule parsed;
         const bool hasWhen = table->contains("when");
         parsed.runnerOnly = hasWhen || table->contains("op") || table->contains("archs")
-                            || table->contains("platforms");
+                            || table->contains("platforms") || table->contains("tensors");
+        parsed.tensors = parseSelectorArray(*table, "tensors", K_SECTION);
+        if(std::any_of(parsed.tensors.begin(), parsed.tensors.end(), [](const std::string& glob) {
+               return glob.empty();
+           }))
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " entry " + std::to_string(position)
+                                     + " has an empty string in 'tensors'");
+        }
         parsed.filters = parseSelectorArray(*table, "filters", K_SECTION);
         if(parsed.filters.empty() && !hasWhen)
         {

@@ -762,12 +762,15 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
                   return output != engineOutputs.end() ? output->second.get() : nullptr;
               });
         const TestSettings* settings = s.settings.get();
-        std::optional<ToleranceOverride> toleranceOverride;
-        if(const auto rule
-           = _config.findTolerance(name, c, s.arch, hipdnn_integration_tests::currentPlatform()))
-        {
-            toleranceOverride = ToleranceOverride{rule->atol, rule->rtol};
-        }
+        const auto toleranceOverrideFor = [&](const std::string& label) {
+            std::optional<ToleranceOverride> result;
+            if(const auto rule = _config.findTolerance(
+                   name, label, c, s.arch, hipdnn_integration_tests::currentPlatform()))
+            {
+                result = ToleranceOverride{rule->atol, rule->rtol};
+            }
+            return result;
+        };
         // A half, bfloat16 or float output of a convolution-forward graph gets a tolerance computed
         // from the graph and the input fill recipes.
         const auto momentsFor = [&](int64_t uid) -> std::optional<tolerance::InputMoments> {
@@ -812,7 +815,7 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
                         return gradingForTensor(name,
                                                 label,
                                                 findTomlValidatorOverride(settings, name, label),
-                                                toleranceOverride,
+                                                toleranceOverrideFor(label),
                                                 static_cast<float>(dynamic->atol),
                                                 static_cast<float>(dynamic->rtol));
                     }
@@ -822,7 +825,7 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             return gradingForTensor(name,
                                     label,
                                     findTomlValidatorOverride(settings, name, label),
-                                    toleranceOverride,
+                                    toleranceOverrideFor(label),
                                     value.atol,
                                     value.rtol);
         };

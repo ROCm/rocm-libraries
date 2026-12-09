@@ -276,11 +276,11 @@ when = { dtype = "bf16" }
 atol = 0.25
 rtol = 0.125
 )");
-    const auto hit = equal.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux");
+    const auto hit = equal.findTolerance("n", "t", makeCase(0, 0, 0), "gfx942", "linux");
     ASSERT_TRUE(hit.has_value());
     EXPECT_FLOAT_EQ(hit->atol, 0.25F);
     EXPECT_FLOAT_EQ(hit->rtol, 0.125F);
-    EXPECT_FALSE(equal.findTolerance("n", makeCase(1, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(equal.findTolerance("n", "t", makeCase(1, 0, 0), "gfx942", "linux").has_value());
 
     const mr::EngineConfig notEqual = load(R"(
 [[tolerance_overrides]]
@@ -289,8 +289,9 @@ when = { head_dim = "!= d128" }
 atol = 0.25
 rtol = 0.125
 )");
-    EXPECT_TRUE(notEqual.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
-    EXPECT_FALSE(notEqual.findTolerance("n", makeCase(0, 1, 0), "gfx942", "linux").has_value());
+    EXPECT_TRUE(notEqual.findTolerance("n", "t", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(
+        notEqual.findTolerance("n", "t", makeCase(0, 1, 0), "gfx942", "linux").has_value());
 
     const mr::EngineConfig list = load(R"(
 [[tolerance_overrides]]
@@ -299,9 +300,9 @@ when = { dtype = ["bf16", "fp32"] }
 atol = 0.25
 rtol = 0.125
 )");
-    EXPECT_TRUE(list.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
-    EXPECT_FALSE(list.findTolerance("n", makeCase(1, 0, 0), "gfx942", "linux").has_value());
-    EXPECT_TRUE(list.findTolerance("n", makeCase(2, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_TRUE(list.findTolerance("n", "t", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(list.findTolerance("n", "t", makeCase(1, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_TRUE(list.findTolerance("n", "t", makeCase(2, 0, 0), "gfx942", "linux").has_value());
 
     const mr::EngineConfig otherOp = load(R"(
 [[tolerance_overrides]]
@@ -318,8 +319,8 @@ when = { dtype = "fp16" }
 atol = 0.5
 rtol = 0.125
 )");
-    EXPECT_FALSE(otherOp.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
-    const auto own = otherOp.findTolerance("n", makeCase(1, 0, 0), "gfx942", "linux");
+    EXPECT_FALSE(otherOp.findTolerance("n", "t", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    const auto own = otherOp.findTolerance("n", "t", makeCase(1, 0, 0), "gfx942", "linux");
     ASSERT_TRUE(own.has_value());
     EXPECT_FLOAT_EQ(own->atol, 0.5F);
 }
@@ -334,8 +335,8 @@ when = { dtype = "bf16" }
 atol = 0.25
 rtol = 0.125
 )");
-    EXPECT_TRUE(archs.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
-    EXPECT_FALSE(archs.findTolerance("n", makeCase(0, 0, 0), "gfx1100", "linux").has_value());
+    EXPECT_TRUE(archs.findTolerance("n", "t", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(archs.findTolerance("n", "t", makeCase(0, 0, 0), "gfx1100", "linux").has_value());
 
     const mr::EngineConfig platforms = load(R"(
 [[tolerance_overrides]]
@@ -345,8 +346,10 @@ when = { dtype = "bf16" }
 atol = 0.25
 rtol = 0.125
 )");
-    EXPECT_TRUE(platforms.findTolerance("n", makeCase(0, 0, 0), "gfx942", "windows").has_value());
-    EXPECT_FALSE(platforms.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_TRUE(
+        platforms.findTolerance("n", "t", makeCase(0, 0, 0), "gfx942", "windows").has_value());
+    EXPECT_FALSE(
+        platforms.findTolerance("n", "t", makeCase(0, 0, 0), "gfx942", "linux").has_value());
 
     const char* const globEntry = R"(
 [[tolerance_overrides]]
@@ -362,11 +365,13 @@ atol = 0.5
 rtol = 0.125
 )";
     const mr::EngineConfig globFirst = load(std::string(globEntry) + whenEntry);
-    const auto laterWhen = globFirst.findTolerance("Alpha", makeCase(0, 0, 0), "gfx942", "linux");
+    const auto laterWhen
+        = globFirst.findTolerance("Alpha", "t", makeCase(0, 0, 0), "gfx942", "linux");
     ASSERT_TRUE(laterWhen.has_value());
     EXPECT_FLOAT_EQ(laterWhen->atol, 0.5F);
     const mr::EngineConfig whenFirst = load(std::string(whenEntry) + globEntry);
-    const auto laterGlob = whenFirst.findTolerance("Alpha", makeCase(0, 0, 0), "gfx942", "linux");
+    const auto laterGlob
+        = whenFirst.findTolerance("Alpha", "t", makeCase(0, 0, 0), "gfx942", "linux");
     ASSERT_TRUE(laterGlob.has_value());
     EXPECT_FLOAT_EQ(laterGlob->atol, 0.25F);
 
@@ -378,9 +383,10 @@ when = { dtype = "bf16" }
 atol = 0.25
 rtol = 0.125
 )");
-    EXPECT_TRUE(both.findTolerance("Alpha", makeCase(0, 0, 0), "gfx942", "linux").has_value());
-    EXPECT_FALSE(both.findTolerance("Beta", makeCase(0, 0, 0), "gfx942", "linux").has_value());
-    EXPECT_FALSE(both.findTolerance("Alpha", makeCase(1, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_TRUE(both.findTolerance("Alpha", "t", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(both.findTolerance("Beta", "t", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(
+        both.findTolerance("Alpha", "t", makeCase(1, 0, 0), "gfx942", "linux").has_value());
 }
 
 TEST(TestModelRunnerEngineConfig, ToleranceRuleWithAnUnknownAxisMatchesNothingAndWarns)
@@ -395,7 +401,7 @@ atol = 0.25
 rtol = 0.125
 )",
                                          warnings);
-    EXPECT_FALSE(config.findTolerance("n", makeCase(0, 1, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(config.findTolerance("n", "t", makeCase(0, 1, 0), "gfx942", "linux").has_value());
     EXPECT_NE(warnings.str().find("conv_mode"), std::string::npos);
     EXPECT_NE(warnings.str().find("[[tolerance_overrides]] T-CONV"), std::string::npos);
     const std::string warningText = warnings.str();
@@ -420,4 +426,152 @@ atol = 0.25
 rtol = 0.125
 )");
     EXPECT_NE(withReason.find("only a reason"), std::string::npos) << withReason;
+}
+
+TEST(TestModelRunnerEngineConfig, ToleranceTensorsLimitAnEntryToItsOutputTensors)
+{
+    const mr::Case bf16 = makeCase(0, 0, 0);
+    const mr::EngineConfig named = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+tensors = ["op::dQ", "*::dK"]
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(named.findTolerance("n", "op::dQ", bf16, "gfx942", "linux").has_value());
+    EXPECT_TRUE(named.findTolerance("n", "op::dK", bf16, "gfx942", "linux").has_value());
+    EXPECT_FALSE(named.findTolerance("n", "op::dBias", bf16, "gfx942", "linux").has_value());
+
+    const mr::EngineConfig unnamed = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+tensors = ["uid=4"]
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(unnamed.findTolerance("n", "uid=4", bf16, "gfx942", "linux").has_value());
+    EXPECT_FALSE(unnamed.findTolerance("n", "uid=15", bf16, "gfx942", "linux").has_value());
+    EXPECT_FALSE(unnamed.findTolerance("n", "op::dQ", bf16, "gfx942", "linux").has_value());
+
+    const mr::EngineConfig all = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(all.findTolerance("n", "op::dQ", bf16, "gfx942", "linux").has_value());
+    EXPECT_TRUE(all.findTolerance("n", "op::dBias", bf16, "gfx942", "linux").has_value());
+
+    const mr::EngineConfig emptyList = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+tensors = []
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(emptyList.findTolerance("n", "op::dQ", bf16, "gfx942", "linux").has_value());
+    EXPECT_TRUE(emptyList.findTolerance("n", "op::dBias", bf16, "gfx942", "linux").has_value());
+}
+
+TEST(TestModelRunnerEngineConfig, ToleranceTensorsAreEvaluatedPerTensorLastWins)
+{
+    const mr::Case bf16 = makeCase(0, 0, 0);
+    const mr::EngineConfig sameWhen = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+tensors = ["op::dQ"]
+atol = 0.25
+rtol = 0.125
+
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+tensors = ["op::dBias"]
+atol = 0.5
+rtol = 0.0625
+)");
+    const auto forQ = sameWhen.findTolerance("n", "op::dQ", bf16, "gfx942", "linux");
+    ASSERT_TRUE(forQ.has_value());
+    EXPECT_FLOAT_EQ(forQ->atol, 0.25F);
+    const auto forBias = sameWhen.findTolerance("n", "op::dBias", bf16, "gfx942", "linux");
+    ASSERT_TRUE(forBias.has_value());
+    EXPECT_FLOAT_EQ(forBias->atol, 0.5F);
+    EXPECT_FALSE(sameWhen.findTolerance("n", "op::dV", bf16, "gfx942", "linux").has_value());
+
+    const mr::EngineConfig laterNamed = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+tensors = ["op::dBias"]
+atol = 0.5
+rtol = 0.0625
+)");
+    const auto otherTensor = laterNamed.findTolerance("n", "op::dQ", bf16, "gfx942", "linux");
+    ASSERT_TRUE(otherTensor.has_value());
+    EXPECT_FLOAT_EQ(otherTensor->atol, 0.25F);
+    const auto namedTensor = laterNamed.findTolerance("n", "op::dBias", bf16, "gfx942", "linux");
+    ASSERT_TRUE(namedTensor.has_value());
+    EXPECT_FLOAT_EQ(namedTensor->atol, 0.5F);
+
+    const mr::EngineConfig earlierNamed = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+tensors = ["op::dBias"]
+atol = 0.5
+rtol = 0.0625
+
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+)");
+    const auto lastAll = earlierNamed.findTolerance("n", "op::dBias", bf16, "gfx942", "linux");
+    ASSERT_TRUE(lastAll.has_value());
+    EXPECT_FLOAT_EQ(lastAll->atol, 0.25F);
+}
+
+TEST(TestModelRunnerEngineConfig, ToleranceOverrideRejectsUnknownKeysAndBadTensors)
+{
+    const std::string unknown = loadError(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+tensor = ["op::dQ"]
+)");
+    EXPECT_NE(unknown.find("'tensor'"), std::string::npos) << unknown;
+
+    const std::string notAnArray = loadError(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+tensors = "op::dQ"
+)");
+    EXPECT_NE(notAnArray.find("'tensors'"), std::string::npos) << notAnArray;
+
+    const std::string emptyGlob = loadError(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+tensors = [""]
+)");
+    EXPECT_NE(emptyGlob.find("'tensors'"), std::string::npos) << emptyGlob;
 }

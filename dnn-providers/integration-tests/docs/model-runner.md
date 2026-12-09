@@ -231,7 +231,10 @@ term must match. The first matching entry wins. The runner does not read `[[test
 those entries apply to the bundle tests only.
 
 A `[[tolerance_overrides]]` entry can name cases by their settings in the same way. It takes
-`when`, `archs`, `platforms` and `op` like a defect skip, and `filters` is then optional:
+`when`, `archs`, `platforms` and `op` like a defect skip, and `filters` is then optional. It
+accepts exactly these keys: `filters`, `atol`, `rtol`, `ticket`, `reason`, `op`, `archs`,
+`platforms`, `when` and `tensors`. Any other key is a load error that names the key and the
+entry:
 
 ```toml
 [[tolerance_overrides]]
@@ -247,8 +250,33 @@ missing key holds for every case. The last matching entry in the file wins, whet
 `when` or only `filters`, and it replaces the default or dynamic tolerance as a whole. A
 `when` key that is not a setting of the operation gives a warning and the entry matches no
 case. The bundle tests and the C++ graph tests have no case settings: they ignore an entry
-that has `op`, `when`, `archs` or `platforms`, even with an empty value. A selector that is
-present must be an array (`when`: a table); anything else is a load error.
+that has `op`, `when`, `archs`, `platforms` or `tensors`, even with an empty value. A selector
+that is present must be an array (`when`: a table); anything else is a load error.
+
+`tensors` limits an entry to some output tensors of a case. It is a list of globs, none of
+them empty, that match the label of an output tensor: its name, or `uid=N` when it has none.
+An entry without `tensors`, or with an empty list, applies to every output tensor. The runner
+evaluates each output tensor on its own: the last entry whose `op`, `archs`, `platforms`,
+`when`, `filters` and `tensors` all hold for that tensor wins, and a tensor that no entry
+holds for keeps its default or dynamic tolerance. For example, with these two entries
+`sdpa_bwd::dQ` gets atol 2e-4, and so does an fp32 `sdpa_bwd::dBias`, while a 16-bit
+`sdpa_bwd::dBias` gets 1e-2. With the order reversed every output tensor gets 2e-4, because the
+entry without `tensors` is then the last:
+
+```toml
+[[tolerance_overrides]]
+reason = "fp32 reductions differ from the reference"
+when = { dtype_io = "fp32" }
+atol = 2e-4
+rtol = 1e-5
+
+[[tolerance_overrides]]
+reason = "a 16-bit dBias output has fewer significant digits than dQ, dK and dV"
+when = { dtype_io = "fp32", bias_dtype = ["fp16", "bf16"] }
+tensors = ["sdpa_bwd::dBias"]
+atol = 1e-2
+rtol = 1e-2
+```
 
 ## Ledger
 

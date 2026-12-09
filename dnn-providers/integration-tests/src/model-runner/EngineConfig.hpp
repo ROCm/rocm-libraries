@@ -58,6 +58,7 @@ struct ResolvedSkip
 struct ResolvedTolerance
 {
     std::vector<std::string> filters;
+    std::vector<std::string> tensors;
     ToleranceHit hit;
     ResolvedScope scope;
 };
@@ -89,9 +90,11 @@ public:
         findSkip(const Case& c, const std::string& arch, const std::string& platform) const;
 
     // The last [[tolerance_overrides]] entry, in file order, that applies to the operation, holds
-    // for the case on this architecture and platform, and either has no 'filters' or has one
-    // that globs `testName`.
+    // for the case on this architecture and platform, either has no 'filters' or has one that
+    // globs `testName`, and has no 'tensors', an empty one, or one that globs `tensorLabel`, the
+    // label of one output tensor. Each output tensor is looked up on its own.
     std::optional<ToleranceHit> findTolerance(const std::string& testName,
+                                              const std::string& tensorLabel,
                                               const Case& c,
                                               const std::string& arch,
                                               const std::string& platform) const;

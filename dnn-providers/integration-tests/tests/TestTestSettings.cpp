@@ -1383,9 +1383,21 @@ filters = ["*"]
 platforms = []
 atol = 8.0
 rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+tensors = ["*::dQ"]
+atol = 9.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+tensors = []
+atol = 10.0
+rtol = 0.5
 )");
     const TestSettings settings(file.path());
-    EXPECT_EQ(settings.toleranceRules().size(), 8U);
+    EXPECT_EQ(settings.toleranceRules().size(), 10U);
     const auto found = settings.findToleranceOverride("MyNameTest");
     ASSERT_TRUE(found.has_value());
     EXPECT_FLOAT_EQ(found->atol, 1.0F);
@@ -1393,8 +1405,10 @@ rtol = 0.5
 
 TEST(TestSettingsToleranceRules, SelectorThatIsNotAnArrayIsALoadError)
 {
-    const char* const keys[]
-        = {"filters = \"*Alpha*\"", "archs = \"gfx942\"", "platforms = \"linux\""};
+    const char* const keys[] = {"filters = \"*Alpha*\"",
+                                "archs = \"gfx942\"",
+                                "platforms = \"linux\"",
+                                "tensors = \"*::dQ\""};
     for(const char* key : keys)
     {
         const std::string error = toleranceLoadError(std::string(R"(
@@ -1408,6 +1422,68 @@ rtol = 0.25
         EXPECT_NE(error.find("'" + name + "'"), std::string::npos) << key << ": " << error;
         EXPECT_NE(error.find("array"), std::string::npos) << key << ": " << error;
     }
+}
+
+TEST(TestSettingsToleranceRules, UnknownKeyIsALoadErrorThatNamesTheKeyAndTheEntry)
+{
+    const std::string error = toleranceLoadError(R"(
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.5
+rtol = 0.25
+
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.5
+rtol = 0.25
+tensor = ["*::dQ"]
+)");
+    EXPECT_NE(error.find("'tensor'"), std::string::npos) << error;
+    EXPECT_NE(error.find("entry 2"), std::string::npos) << error;
+}
+
+TEST(TestSettingsToleranceRules, EveryAllowedKeyLoads)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.5
+rtol = 0.25
+ticket = "T-1"
+reason = "r"
+op = "sdpa_bwd"
+archs = ["gfx942"]
+platforms = ["linux"]
+when = { dtype = "bf16" }
+tensors = ["*::dQ", "uid=4"]
+)");
+    const TestSettings settings(file.path());
+    ASSERT_EQ(settings.toleranceRules().size(), 1U);
+    const auto& rule = settings.toleranceRules()[0];
+    EXPECT_EQ(rule.ticket, "T-1");
+    EXPECT_EQ(rule.reason, "r");
+    EXPECT_EQ(rule.op, "sdpa_bwd");
+    EXPECT_EQ(rule.archs.size(), 1U);
+    EXPECT_EQ(rule.platforms.size(), 1U);
+    EXPECT_EQ(rule.when.size(), 1U);
+    ASSERT_EQ(rule.tensors.size(), 2U);
+    EXPECT_EQ(rule.tensors[1], "uid=4");
+    EXPECT_TRUE(rule.runnerOnly);
+}
+
+TEST(TestSettingsToleranceRules, EmptyStringInTensorsIsALoadError)
+{
+    const std::string error = toleranceLoadError(R"(
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.5
+rtol = 0.25
+tensors = ["*::dQ", ""]
+)");
+    EXPECT_NE(error.find("'tensors'"), std::string::npos) << error;
 }
 
 // NOLINTEND(readability-identifier-naming)

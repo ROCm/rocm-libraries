@@ -21,7 +21,7 @@ applies:
 | Source | Applies to | Where |
 |---|---|---|
 | A `[[validator_overrides]]` entry | The tensors its glob names | The engine's TOML (see [File Formats](file-formats.md)) |
-| A `[[tolerance_overrides]]` entry | The tests its glob names; the model runner also its `when` settings | The engine's TOML |
+| A `[[tolerance_overrides]]` entry | The tests its glob names; the model runner also its `when` settings and, with a non-empty `tensors`, only the output tensors it names | The engine's TOML |
 | The convolution-forward dynamic tolerance | half, bfloat16 and float outputs of a graph with one `ConvolutionFwd` node that accumulates in float, whose pointwise nodes and intermediates are half, bfloat16, float or double | `src/harness/tolerance/ConvFwdDynamicTolerance.hpp` |
 | The per-op default | Everything else; the loosest node of the graph wins, and the same value is used for `atol` and `rtol` | `TestTolerances.hpp` through `src/harness/tolerance/ToleranceResolver.hpp` |
 
