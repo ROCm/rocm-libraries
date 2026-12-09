@@ -7,7 +7,7 @@ import contextlib
 import shlex
 
 
-_CMAKE_UNQUOTED_ARG_RE = re.compile(r"^[^\s\"'();#$\\\[\]]+$")
+_CMAKE_UNQUOTED_ARG_RE = re.compile(r"[^\s\"'();#$\\\[\]]+")
 
 
 def _format_extra_args(extra_args):
@@ -24,7 +24,7 @@ def _format_extra_args(extra_args):
         # Allow YAML authors to write a single string instead of a list.
         extra_args = shlex.split(extra_args)
     return " " + " ".join(
-        str(a) if _CMAKE_UNQUOTED_ARG_RE.match(str(a)) else _cmake_quote(a)
+        str(a) if _CMAKE_UNQUOTED_ARG_RE.fullmatch(str(a)) else _cmake_quote(a)
         for a in extra_args
     )
 

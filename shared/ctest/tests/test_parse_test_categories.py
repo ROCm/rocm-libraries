@@ -225,6 +225,12 @@ class TestHelperFunctions(unittest.TestCase):
         out = ptc._format_extra_args(["--test_prob", "0.02", "--gtest_repeat=2"])
         self.assertEqual(out, " --test_prob 0.02 --gtest_repeat=2")
 
+    def test_format_extra_args_quotes_trailing_newline(self):
+        # A YAML block scalar ends in a newline, which CMake would drop from a
+        # bare argument.
+        out = ptc._format_extra_args(["value\n"])
+        self.assertEqual(out, " [[value\n]]")
+
     def test_rtest_script_basename(self):
         self.assertEqual(ptc._rtest_script_basename("rocblas-test"), "rocblas_rtest.py")
         self.assertEqual(ptc._rtest_script_basename("hipblas-test"), "hipblas_rtest.py")
