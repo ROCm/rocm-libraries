@@ -343,12 +343,17 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
     if constexpr(Kernel::kHasGdpaQEncodingKargs)
     {
         static_assert(gdpa_fwd_args::kQEncodings == Kernel::kGdpaQEncodings);
+        // (the kernel takes the tables given one after another, from the first)
+        int given = 0;
         for(int t = 0; t < gdpa_fwd_args::kQEncodings; ++t)
         {
-            kargs.q_encoding_ptr[t]          = args.q_encoding_ptr[t];
-            kargs.q_encoding_bucket_ptr[t]   = args.q_encoding_bucket_ptr[t];
-            kargs.q_encoding_stride[t]       = args.q_encoding_stride[t];
-            kargs.q_encoding_nhead_stride[t] = args.q_encoding_nhead_stride[t];
+            if(args.q_encoding_ptr[t] == nullptr)
+                continue;
+            kargs.q_encoding_ptr[given]          = args.q_encoding_ptr[t];
+            kargs.q_encoding_bucket_ptr[given]   = args.q_encoding_bucket_ptr[t];
+            kargs.q_encoding_stride[given]       = args.q_encoding_stride[t];
+            kargs.q_encoding_nhead_stride[given] = args.q_encoding_nhead_stride[t];
+            ++given;
         }
     }
     if constexpr(Kernel::kHasGdpaNormKargs)

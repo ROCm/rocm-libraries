@@ -273,7 +273,7 @@ struct QrTdmGdpaQEncodings
     // the batch's last query row (a tile's rows past it take that row's buckets: no bucket is
     // read past the batch's)
     index_t last_row = 0;
-    // the tables given, a bit each
+    // the tables given: the first `tables` of them
     uint32_t tables = 0;
 };
 
@@ -1687,22 +1687,28 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     // tables' rows to its columns of its rows, kNormLaneN columns at a time, in fp32, and
     // writes them back rounded once. A wave's rows are the QK gemm's (an M iteration's rows
     // after another's, a lane a row of each), and a lane's columns half of each 2 * kNormLaneN
-    // (the QK registers' and the norms' slices alike). One loop over the lane's rows and
-    // column runs: a few registers, whatever the tables. row0: the tile's first row of the
-    // batch's; tables: the tables given, a bit each.
+    // (the QK registers' and the norms' slices alike). row0: the tile's first row of the
+    // batch's; tables: how many tables there are.
+    //
+    // One loop over the lane's runs of columns, written for kCount tables (no test of a table
+    // in it): every bucket of the lane's rows is read at once, and a run's Q and table rows
+    // are read (issued) a run ahead of the run that is converted, added, rounded and written
+    // back, so that a run waits for no load of its own. A few registers, whatever the tile.
+    template <index_t kCount>
     CK_TILE_DEVICE static void
-    EncodeQRows(QDataType* region, index_t row0, uint32_t tables, char* arena, index_t team)
+    EncodeQRowsOf(QDataType* region, index_t row0, char* arena, index_t team)
     {
 #if defined(__gfx125__)
         using QkGemm = remove_cvref_t<decltype(Policy::template GetQKBlockGemm<Problem>())>;
         using QDstr =
             remove_cvref_t<decltype(Policy::template MakeQRegTileDistribution<Problem>())>;
-        constexpr index_t kTables = QrTdmGdpaQEncodings::kTables;
-        constexpr index_t kRun    = kNormLaneN;
-        constexpr index_t kRuns   = kSubQKHeaddim / (2 * kRun);
-        constexpr index_t kBands  = QkGemm::MIterPerWarp;
-        constexpr index_t kBand   = kM0 / kBands;
+        constexpr index_t kRun   = kNormLaneN;
+        constexpr index_t kRuns  = kSubQKHeaddim / (2 * kRun);
+        constexpr index_t kBands = QkGemm::MIterPerWarp;
+        constexpr index_t kBand  = kM0 / kBands;
         static_assert(kSubQKHeaddim % (2 * kRun) == 0 && kM0 % kBands == 0);
+        static_assert(kBands == 2, "a lane's two rows of a tile");
+        static_assert(kCount >= 1 && kCount <= QrTdmGdpaQEncodings::kTables);
         // (kRun elements of Q's type, at an element's alignment)
         struct Run
         {
@@ -1714,55 +1720,107 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         // this lane's first row and column of the tile
         const auto first       = QDstr{}.calculate_index();
         const index_t last_row = parked->last_row;
-#pragma clang loop unroll(disable) vectorize(disable)
-        for(index_t band = 0; band < kBands; ++band)
+        const index_t row_0    = min(row0 + first[0], last_row);
+        const index_t row_1    = min(row0 + first[0] + kBand, last_row);
+        // the lane's rows of the tables: their buckets (the loads issued one after another,
+        // waited for together), then the rows' addresses at the lane's first column
+        array<const QDataType*, kCount> table{};
+        array<long_index_t, kCount> stride{};
+        array<int32_t, kCount> bucket_0{};
+        array<int32_t, kCount> bucket_1{};
+        static_for<0, kCount, 1>{}([&](auto t) {
+            table(t)                     = static_cast<const QDataType*>(parked->table[t]);
+            stride(t)                    = parked->stride[t];
+            const int32_t* const buckets = parked->bucket[t];
+            bucket_0(t)                  = buckets[row_0];
+            bucket_1(t)                  = buckets[row_1];
+        });
+        // (a run's reads, and where they are: its Q in LDS, its row of each table)
+        struct Reads
         {
-            const index_t tile_row = first[0] + band * kBand;
-            const index_t row      = min(row0 + tile_row, last_row);
-            // (the row's row of each table)
-            array<const QDataType*, kTables> rows{};
-            static_for<0, kTables, 1>{}([&](auto t) {
-                if(tables & (1u << t))
-                {
-                    const auto* const table     = static_cast<const QDataType*>(parked->table[t]);
-                    const int32_t* const bucket = parked->bucket[t];
-                    const long_index_t stride   = parked->stride[t];
-                    rows(t)                     = table + bucket[row] * stride;
-                }
+            Run* q;
+            Run from;
+            Run add[kCount];
+        };
+        Run* q_at = nullptr;
+        array<const QDataType*, kCount> add_at{};
+        array<const QDataType*, kCount> rows_1{};
+        static_for<0, kCount, 1>{}([&](auto t) {
+            add_at(t) = table[t] + bucket_0[t] * stride[t] + first[1];
+            rows_1(t) = table[t] + bucket_1[t] * stride[t] + first[1];
+        });
+        // (the first run of the lane's row `second`, then the run after the one read last)
+        const auto to_row = [&](bool second) {
+            q_at = reinterpret_cast<Run*>(region + q_lds.calculate_offset(make_tuple(
+                                                       first[0] + (second ? kBand : 0), first[1])));
+            if(second)
+                static_for<0, kCount, 1>{}([&](auto t) { add_at(t) = rows_1[t]; });
+        };
+        const auto issue = [&](Reads& reads) {
+            reads.q    = q_at;
+            reads.from = *to_lds(q_at);
+            static_for<0, kCount, 1>{}([&](auto t) {
+                __builtin_memcpy(&reads.add[t], add_at[t], sizeof(Run));
+                add_at(t) += 2 * kRun;
             });
+            q_at += 2;
+        };
+        // (a row's runs are 2 * kRun elements apart in LDS: no pad within a row)
+        static_assert(q_lds.calculate_offset(make_tuple(0, 2 * kRun)) -
+                              q_lds.calculate_offset(make_tuple(0, 0)) ==
+                          2 * kRun &&
+                      q_lds.calculate_offset(make_tuple(0, kSubQKHeaddim - kRun)) -
+                              q_lds.calculate_offset(make_tuple(0, 0)) ==
+                          kSubQKHeaddim - kRun);
+        Reads now;
+        to_row(false);
+        issue(now);
 #pragma clang loop unroll(disable) vectorize(disable)
-            for(index_t run = 0; run < kRuns; ++run)
+        for(index_t i = 0; i < kBands * kRuns; ++i)
+        {
+            Reads next = now;
+            if(i + 1 < kBands * kRuns)
             {
-                const index_t column = first[1] + run * 2 * kRun;
-                Run* const q_run     = reinterpret_cast<Run*>(
-                    region + q_lds.calculate_offset(make_tuple(tile_row, column)));
-                auto* const q  = to_lds(q_run);
-                const Run from = *q;
-                array<float, kRun> sum;
-                for(index_t j = 0; j < kRun; ++j)
-                    sum(j) = type_convert<float>(from.e[j]);
-                static_for<0, kTables, 1>{}([&](auto t) {
-                    if(tables & (1u << t))
-                    {
-                        Run add;
-                        __builtin_memcpy(&add, rows[t] + column, sizeof(Run));
-                        for(index_t j = 0; j < kRun; ++j)
-                            sum(j) += type_convert<float>(add.e[j]);
-                    }
-                });
-                Run to;
-                for(index_t j = 0; j < kRun; ++j)
-                    to.e[j] = type_convert<QDataType>(sum[j]);
-                *q = to;
+                if(i + 1 == kRuns)
+                    to_row(true);
+                issue(next);
             }
+            array<float, kRun> sum;
+            for(index_t j = 0; j < kRun; ++j)
+                sum(j) = type_convert<float>(now.from.e[j]);
+            static_for<0, kCount, 1>{}([&](auto t) {
+                for(index_t j = 0; j < kRun; ++j)
+                    sum(j) += type_convert<float>(now.add[t].e[j]);
+            });
+            Run to;
+            for(index_t j = 0; j < kRun; ++j)
+                to.e[j] = type_convert<QDataType>(sum[j]);
+            *to_lds(now.q) = to;
+            now            = next;
         }
+        // The next tile's buckets of the lane's rows, touched: read by then, they are in the
+        // cache (a tile's buckets are a few lines a table, and no line of them is read twice).
+        // Nothing waits for these reads here.
+        static_for<0, kCount, 1>{}([&](auto t) {
+            const volatile int32_t* const buckets = parked->bucket[t];
+            ignore                                = buckets[min(row_0 + kM0, last_row)];
+            ignore                                = buckets[min(row_1 + kM0, last_row)];
+        });
 #else
         ignore = region;
         ignore = row0;
-        ignore = tables;
         ignore = arena;
         ignore = team;
 #endif
+    }
+    // (... for the tables there are)
+    CK_TILE_DEVICE static void
+    EncodeQRows(QDataType* region, index_t row0, uint32_t tables, char* arena, index_t team)
+    {
+        static_for<1, QrTdmGdpaQEncodings::kTables + 1, 1>{}([&](auto count) {
+            if(tables == static_cast<uint32_t>(count))
+                EncodeQRowsOf<count>(region, row0, arena, team);
+        });
     }
 
     // The workgroup's query tiles, one trip per (query tile, key tile) pair: a trip's head (a

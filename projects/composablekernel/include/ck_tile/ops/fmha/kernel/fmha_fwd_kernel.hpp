@@ -707,7 +707,8 @@ struct FmhaFwdKernel
     // none) has a row of hdim_q values of Q's type a bucket and head: its buckets
     // q_encoding_stride[t] elements apart, a bucket's heads q_encoding_nhead_stride[t] (0: one row
     // for every head). q_encoding_bucket_ptr[t] has a bucket each query row, as the rows of Q are
-    // counted (group mode: the packed rows; batch mode: seqlen_q a batch).
+    // counted (group mode: the packed rows; batch mode: seqlen_q a batch). The tables given are
+    // the first ones, without a gap.
     static constexpr ck_tile::index_t kGdpaQEncodings = 5;
     struct FmhaFwdGdpaQEncodingKargs
     {
@@ -2236,16 +2237,18 @@ struct FmhaFwdKernel
             static_assert(kGdpaQEncodings == FmhaPipeline::QEncodings::kTables);
             if(general)
             {
+                // (the tables first, without a gap: the caller's part)
                 for(index_t t = 0; t < kGdpaQEncodings; ++t)
                 {
-                    if(kargs.q_encoding_ptr[t] == nullptr)
+                    if(kargs.q_encoding_ptr[t] == nullptr ||
+                       encodings.tables != static_cast<uint32_t>(t))
                         continue;
                     encodings.table[t] =
                         static_cast<const QDataType*>(kargs.q_encoding_ptr[t]) +
                         static_cast<long_index_t>(i_nhead) * kargs.q_encoding_nhead_stride[t];
                     encodings.stride[t] = kargs.q_encoding_stride[t];
                     encodings.bucket[t] = kargs.q_encoding_bucket_ptr[t] + q_row_base;
-                    encodings.tables |= 1u << t;
+                    encodings.tables    = t + 1;
                 }
                 encodings.last_row = kargs.seqlen_q - 1;
             }
