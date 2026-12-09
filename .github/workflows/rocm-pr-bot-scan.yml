@@ -63,7 +63,7 @@ jobs:
     # main pre-commit runs have no PR; the bot resolves the PR from the head SHA
     # and exits cleanly when none exists, so this just avoids a no-op job.
     if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && (github.event.workflow_run.pull_requests[0].base.ref == 'develop' || github.event.workflow_run.pull_requests[0].base.ref == ''))
-    uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@d47f530f55fdb05d3293bddd509de40e3dc6e977 #2026-12-02
+    uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@11d164b97e0070a86ef7f88b5d2be2cb690e5897 #2026-12-02
     with:
       pr_number_override: ${{ github.event.inputs.pr_number }}
     secrets:
