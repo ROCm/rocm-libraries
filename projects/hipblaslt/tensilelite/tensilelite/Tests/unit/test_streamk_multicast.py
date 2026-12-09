@@ -333,7 +333,8 @@ class TestMulticastGate:
         from tensilelite.Components.WorkAssignment import StaticGrid
         assignment = StaticGrid()
         for method in (assignment.persistentMulticastPrologueSignal,
-                       assignment.persistentMulticastZeroIterClusterWait):
+                       assignment.persistentMulticastZeroIterClusterWait,
+                       assignment.persistentClusterExitDrain):
             module = method(writer=None, kernel=_mc_state(ClusterDim=cluster, ClusterBarrier=False))
             assert not list(module.flatitems())
         # Disabling the cluster handshake must retain the local TDM handoff.

@@ -6076,6 +6076,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.appendModule(self.states.deferredActivationModules)
         self.states.deferredActivationModules = None
       module.add(kernelEndLabel)
+      module.add(self.persistentClusterExitDrain(kernel))
       if kernel["ProblemType"]["OutputAmaxD"]:
         module.add(self.insertAmaxD(kernel))
       # Mirror functionEnd's StreamK kernelEnd on the deferred-blocks epilogue.
@@ -12497,6 +12498,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def functionEnd(self, kernel, addLabel=True):
     return ""
+
+  def persistentClusterExitDrain(self, kernel):
+    """Cluster rendezvous for the KernelEnd label; both kernel epilogues emit it there."""
+    if not persistentSpatialCluster(kernel):
+      return Module("Persistent cluster exit drain")
+    return Component.WorkAssignment.find(self).persistentClusterExitDrain(self, kernel)
 
   ##############################################################################
   # waitcnt code for DirectToVgpr

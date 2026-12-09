@@ -389,6 +389,80 @@ def assert_cluster_barrier_balanced(src, base):
     )
 
 
+_EXIT_DRAIN_OPS = ("s_wait_tensorcnt 0", "s_barrier_signal -1", "s_barrier_wait -1",
+                   "s_barrier_signal -3", "s_barrier_wait -3")
+
+
+def assert_persistent_cluster_exit_drain(src, base, multi_wave=True):
+    """A persistent cluster kernel completes one cluster phase at KernelEnd.
+
+    A workgroup's tensor counter does not see its peers' multicast loads into its
+    LDS, so before it ends it drains its own loads, joins its waves, and wave 0
+    arrives at the cluster barrier; every wave then waits for the whole cluster.
+
+    The drain is at KernelEnd because the loop close is not the only way out: the
+    parallel-reduction store and the no-work exits branch straight there. A peer
+    that ended without arriving would leave the rest of its cluster in the wait,
+    so once a kernel has signalled the cluster barrier, the ``s_endpgm`` after the
+    drain must be the only one it can reach. Reachability over-approximates: a
+    ``s_setpc_b64`` may go to any label its preceding instructions name, or fall
+    through.
+    """
+    lines = []
+    for line in re.sub(r"/\*.*?\*/", "", src, flags=re.S).splitlines():
+        code = line.split("//", 1)[0].strip()
+        if code and not code.startswith("."):
+            lines.append(code)
+    labels = {code[:-1]: i for i, code in enumerate(lines) if _ANY_LABEL_RE.match(code)}
+    assert "label_KernelEnd" in labels, f"Kernel {base!r} has no KernelEnd label"
+    end = labels["label_KernelEnd"]
+    last = max(i for i, code in enumerate(lines) if code == "s_endpgm")
+    assert end < last
+    tail = lines[end:last]
+    expected = ["s_wait_tensorcnt 0"] if "tensor_load_to_lds" in src else []
+    if multi_wave:
+        expected += ["s_barrier_signal -1", "s_barrier_wait -1"]
+    expected += ["s_barrier_signal -3", "s_barrier_wait -3"]
+    assert [code for code in tail if code in _EXIT_DRAIN_OPS] == expected, (
+        f"Kernel {base!r}: unexpected cluster exit drain {tail}")
+    assert re.search(r"v_readfirstlane_b32 (?P<elect>s\d+), v\[vgprSerial(?:[-+]\d+)?\]\n"
+                     r"(?:s_(?:delay|wait)_alu [^\n]*\n)*"
+                     r"s_cmp_eq_u32 (?P=elect), 0\n"
+                     r"s_cbranch_scc0 (?P<skip>label_\w+)\n"
+                     r"(?:s_prefetch_inst_pc_rel [^\n]*\n)*"
+                     r"s_barrier_signal -3\n(?P=skip):\n"
+                     r"(?:s_prefetch_inst_pc_rel [^\n]*\n)*"
+                     r"s_barrier_wait -3\n", "\n".join(tail) + "\n"), (
+        f"Kernel {base!r}: only wave 0 arrives at exit, and every wave waits")
+
+    def successors(i):
+        code = lines[i]
+        mnemonic = code.split()[0]
+        if mnemonic == "s_endpgm":
+            return []
+        named = [labels[name] for name in re.findall(r"\blabel_\w+", code) if name in labels]
+        if mnemonic == "s_branch":
+            return named
+        if mnemonic == "s_setpc_b64":
+            named = [labels[name] for prior in lines[max(0, i - 6):i]
+                     for name in re.findall(r"\blabel_\w+", prior) if name in labels]
+        return named + [i + 1] if mnemonic.startswith(("s_cbranch", "s_setpc")) else [i + 1]
+
+    start = lines.index("s_barrier_signal -3")
+    assert start < end, f"Kernel {base!r} has no cluster arrive ahead of its exit"
+    seen, work = set(), [start]
+    while work:
+        i = work.pop()
+        if i in seen or i >= len(lines):
+            continue
+        seen.add(i)
+        work.extend(successors(i))
+    exits = sorted(i for i in seen if lines[i] == "s_endpgm")
+    assert exits == [last], (
+        f"Kernel {base!r}: a workgroup in the cluster protocol can end without the exit drain "
+        f"(s_endpgm at filtered lines {exits}, drained exit at {last})")
+
+
 _SET_RE = re.compile(r"^\.set (\w+), (.+?)\s*$")
 _ANY_LABEL_RE = re.compile(r"^([\w.]+):$")
 _INST_RE = re.compile(r"^([a-z][a-z0-9_]*)\b(.*)$")

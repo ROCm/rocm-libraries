@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr, SMEMModifiers, GLOBALModifiers, EXEC, ContinuousRegister, DSModifiers, MemTokenData
-from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SAddCU32, SAddU32, SAndB32, SBitcmp1B32, SBarrier, SCBranchSCC0, SCMovB32, SCSelectB32, SCmpGeU32, SCmpLtU32, SCmpGtU32, SCmpGeI32, SCmpGtI32, SCmpLtI32, SAbsI32, SMinU32, SLShiftLeftB32, SLShiftRightB32, VLShiftLeftB32, SMovB64, SMulI32, SNop, SOrB32, SSubU32, SXorB32, SWaitAlu, SWaitCnt, SWaitXCnt, VSubU32, VCmpXEqU32, GlobalAtomicIncU32Saddr, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32
+from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SAddCU32, SAddU32, SAndB32, SBitcmp1B32, SBarrier, SCBranchSCC0, SCMovB32, SCSelectB32, SCmpGeU32, SCmpLtU32, SCmpGtU32, SCmpGeI32, SCmpGtI32, SCmpLtI32, SAbsI32, SMinU32, SLShiftLeftB32, SLShiftRightB32, VLShiftLeftB32, SMovB64, SMulI32, SNop, SOrB32, SSubU32, SXorB32, SWaitAlu, SWaitCnt, SWaitTensorcnt, SWaitXCnt, VSubU32, VCmpXEqU32, GlobalAtomicIncU32Saddr, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32
 import abc
 from ..AsmMemoryHelpers import isTensorLoadNoopAtomic, ldsMemTokens, ldsNoopAtomic, stinkyTofuSchedules, \
     tensorLoadNoopAtomic
@@ -271,6 +271,40 @@ class WorkAssignment(Component):
         module.add(SCBranchSCC0(labelName=skipWait.getLabelName(), comment='>=1 full iteration: the first-load cluster wait pairs the arrive'))
         module.add(SBarrier(True, True, True, comment='cluster_barrier wait'))
         module.add(skipWait)
+        return module
+
+    def persistentClusterExitDrain(self, writer, kernel):
+        """Complete one cluster phase before a persistent cluster kernel ends.
+
+        s_wait_tensorcnt counts only the loads a workgroup issued, so only the
+        cluster barrier tells it that its peers' multicast loads into its LDS
+        have landed. Between tiles the tile-close arrive and the next tile's
+        first-load wait cover that. Nothing follows the last tile, so a
+        workgroup, a phantom peer first of all, could end while a peer still
+        writes its LDS.
+
+        Emitted at KernelEnd rather than at the loop close: the parallel
+        reduction store and the no-work exits branch straight to KernelEnd, and
+        a peer that skipped the signal would leave the rest of its cluster in
+        the wait. The host launches whole clusters and the peers of a cluster
+        share one schedule, so all of them get here after the same tile and
+        each wait follows an arrive from the whole cluster. A no-work exit can
+        leave an earlier arrive unconsumed; the wait then finds a completion
+        already posted, on a path that has no load outstanding.
+        """
+        module = Module("Persistent cluster exit drain")
+        if not (persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True)) \
+                or kernel.get("DebugPersistentKernelLoopForever", False):
+            # Debug never leaves the loop after a tile; its peers do not all get here.
+            return module
+        assert writer.states.asmCaps.get('HasClusterBarrier', False), 'persistent cluster exit requires HasClusterBarrier'
+        if kernel.get("enableTDMA", False) or kernel.get("enableTDMB", False):
+            # The barrier below orders the waves; this is what drains each one.
+            module.add(SWaitTensorcnt(tensorcnt=0, comment="finish this wave's tensor loads before the cluster exit arrive"))
+        if kernel["NumThreads"] > kernel["WavefrontSize"]:
+            module.add(SBarrier(comment="every wave drained before the cluster exit arrive"))
+        self._clusterElectArriveSignal(writer, module, labelBase='PersistentMC_SkipExitSignal',
+                                       electTag='PersistentMulticastExitElect', wait=True)
         return module
 
     @abc.abstractmethod
