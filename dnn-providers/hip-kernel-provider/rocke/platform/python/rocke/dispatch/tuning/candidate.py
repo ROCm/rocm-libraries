@@ -27,28 +27,21 @@ from ..core import (
     opt_in_probe,
     selector_matches,
 )
+from .axes import value_type_key
 from .identity import key_of
 from .space import KnobSpace, Verdict
 from .walk import current_sweep_level
-
-
-def _value_type_key(value: Any) -> Any:
-    """Recursive type signature so equal-valued objects of distinct types
-    (``4`` vs ``4.0``, ``1`` vs ``True``) never alias in an ``lru_cache``."""
-    if isinstance(value, tuple):
-        return (type(value), tuple(_value_type_key(v) for v in value))
-    return type(value)
 
 
 def _request_type_key(req: Any) -> Any:
     """Type signature covering every request field plus ``tuning_knobs``."""
     if is_dataclass(req):
         return tuple(
-            (f.name, _value_type_key(getattr(req, f.name)))
+            (f.name, value_type_key(getattr(req, f.name)))
             for f in dataclass_fields(req)
         )
     knobs = getattr(req, "tuning_knobs", ())
-    return (type(req), tuple((k, _value_type_key(v)) for k, v in knobs))
+    return (type(req), tuple((k, value_type_key(v)) for k, v in knobs))
 
 
 def explicitly_pinned(req, algorithm: str, spec_id: str) -> bool:

@@ -10,13 +10,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Mapping, Sequence, Tuple
+from typing import Any, Mapping, Sequence, Tuple
 
 Knobs = Tuple[Tuple[str, object], ...]
 
 
 def sorted_items(values: Mapping[str, object]) -> Knobs:
     return tuple(sorted(values.items()))
+
+
+def value_type_key(value: Any) -> Any:
+    """Recursive type signature so equal-valued objects of distinct types
+    (``4`` vs ``4.0``, ``1`` vs ``True``) never alias in an ``lru_cache``."""
+    if isinstance(value, tuple):
+        return (type(value), tuple(value_type_key(v) for v in value))
+    return type(value)
 
 
 @dataclass(frozen=True)
@@ -102,13 +110,7 @@ def _knob_types_typed(
 def knob_types(axes: Tuple[KnobAxis, ...]) -> Mapping[str, type]:
     """``{knob: type}`` for every knob whose non-``None`` choices on ``axes``
     share one type."""
-    choice_types = tuple(
-        tuple(
-            tuple((name, type(value)) for name, value in choice)
-            for choice in axis.choices
-        )
-        for axis in axes
-    )
+    choice_types = tuple(value_type_key(axis.choices) for axis in axes)
     return _knob_types_typed(axes, choice_types)
 
 

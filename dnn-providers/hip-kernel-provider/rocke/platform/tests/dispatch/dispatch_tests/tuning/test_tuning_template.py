@@ -653,7 +653,7 @@ class TestRouteAuto(unittest.TestCase):
         self.assertTrue(fresh.admits(valid)[0])
 
     def test_resolve_base_and_knob_types_distinguish_equal_valued_types(self):
-        from rocke.dispatch.tuning.axes import KnobAxis, knob_types
+        from rocke.dispatch.tuning.axes import KnobAxis, knob_types, value_type_key
 
         def strict_base(req: ToyRequest) -> ToyKernel:
             if type(req.m) is not int or req.m <= 0:
@@ -673,6 +673,11 @@ class TestRouteAuto(unittest.TestCase):
         int_axis = (KnobAxis("x", ((), (("x", 1),))),)
         self.assertEqual(knob_types(bool_axis), {"x": bool})
         self.assertEqual(knob_types(int_axis), {"x": int})
+        self.assertNotEqual(value_type_key((1, 2)), value_type_key((True, 2.0)))
+        tuple_bool_axis = (KnobAxis("x", ((), (("x", (True,)),))),)
+        tuple_int_axis = (KnobAxis("x", ((), (("x", (1,)),))),)
+        self.assertEqual(knob_types(tuple_bool_axis), {"x": tuple})
+        self.assertEqual(knob_types(tuple_int_axis), {"x": tuple})
 
 
 if __name__ == "__main__":

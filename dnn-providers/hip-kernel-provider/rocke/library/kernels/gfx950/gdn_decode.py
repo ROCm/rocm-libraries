@@ -1373,6 +1373,18 @@ class _Tile:
             N_ONCE=N_CONV + N_DEC + N_GW,
         )
 
+    def v_row_step(self, vi: int) -> int:
+        """Row offset from a lane's first V row to its ``vi``-th V row."""
+        return vi * self.WGROUP_V
+
+    def k_run_step(self, ki: int, p: int) -> int:
+        """Column offset from ``warp_k_start`` to chunk ``ki``, run ``p``."""
+        return ki * self.WARP_TILE_K + p * self.WTK * self.K_RUN
+
+    def state_step_elems(self, vi: int, ki: int, p: int) -> int:
+        """In-head state element offset for row ``vi``, K chunk ``ki``, run ``p``."""
+        return self.v_row_step(vi) * self.DK + self.k_run_step(ki, p)
+
 
 @dataclass(frozen=True)
 class _Args:
@@ -1591,24 +1603,27 @@ def _active_lane(
     with b.scf_if(active):
         k_offs = [
             [
-                b.add(
-                    warp_k_start,
-                    b.const_i32(ki * t.WARP_TILE_K + p * t.WTK * t.K_RUN),
-                )
+                b.add(warp_k_start, b.const_i32(t.k_run_step(ki, p)))
                 for p in range(t.K_PIECES)
             ]
             for ki in range(t.WTK_ITERS)
         ]
         v_rows = [
-            b.add(tile_v_start, b.add(gv_start, b.const_i32(vi * t.WGROUP_V)))
+            b.add(tile_v_start, b.add(gv_start, b.const_i32(t.v_row_step(vi))))
             for vi in range(t.WTV_ITERS)
         ]
         if spec.state_saddr_on:
             eb = _ELEM_BYTES[spec.state_dtype]
-            uni = b.mul(hv_i, b.const_i32(t.DV * t.DK))
+            # Widen the wave-uniform head/tile terms to i64 before multiplying
+            # so large HV*DV*DK*eb cannot wrap in i32. Keep the per-lane term
+            # (bounded within one head: < DV*DK*eb) as zext(i32 -> i64) so
+            # AMDGPU lowers it to a 32-bit VGPR saddr offset.
+            s_uni_bytes = b.mul(b.zext(hv_i, I64), b.const_i64(t.DV * t.DK * eb))
             if t.BPV > 1:
-                uni = b.add(uni, b.mul(tile_v_start, b.const_i32(t.DK)))
-            s_uni_bytes = b.zext(b.mul(uni, b.const_i32(eb)), I64)
+                s_uni_bytes = b.add(
+                    s_uni_bytes,
+                    b.mul(b.zext(tile_v_start, I64), b.const_i64(t.DK * eb)),
+                )
             lane_elems = b.add(b.mul(gv_start, b.const_i32(t.DK)), warp_k_start)
             s_lane_bytes = b.zext(b.mul(lane_elems, b.const_i32(eb)), I64)
             s_rows = []
@@ -1897,26 +1912,37 @@ class _StateIn:
     s_raw: Optional[dict]
 
 
+def _state_base(ln: _Lane, pool):
+    """Base pointer for state pool slot ``pool``, shifted by the wave-uniform
+    head/tile byte offset when ``state_saddr`` is active."""
+    base = _slot_ptr(ln.b, ln.a.STATE, pool, ln.t.S_SLOT)
+    if ln.spec.state_saddr_on:
+        return ln.b.global_ptr_add(base, ln.s_uni_bytes)
+    return base
+
+
 def _state_saddr_ptr(ln: _Lane, head_ptr, vi: int, ki: int, p: int):
     """Uniform SGPR head+row/chunk base plus one unsigned 32-bit per-lane byte
     offset (zero-extended i64), enabling AMDGPU saddr addressing without
     long-lived 64-bit VGPR row offsets."""
-    t = ln.t
-    eb = _ELEM_BYTES[ln.spec.state_dtype]
-    c = (vi * t.WGROUP_V * t.DK + ki * t.WARP_TILE_K + p * t.WTK * t.K_RUN) * eb
+    c = ln.t.state_step_elems(vi, ki, p) * _ELEM_BYTES[ln.spec.state_dtype]
     row_ptr = ln.b.global_ptr_add(head_ptr, ln.b.const_i64(c)) if c else head_ptr
     return ln.b.global_ptr_add(row_ptr, ln.s_lane_bytes)
+
+
+def _state_access(ln: _Lane, state_base, vi: int, ki: int, p: int):
+    """``(ptr, idx)`` for state row ``vi``, K chunk ``ki``, run ``p``."""
+    if ln.spec.state_saddr_on:
+        return _state_saddr_ptr(ln, state_base, vi, ki, p), ln.b.const_i32(0)
+    return state_base, ln.b.add(ln.s_rows[vi], ln.k_offs[ki][p])
 
 
 def _state_chunk(ln: _Lane, state_r, vi, ki):
     """This lane's chunk ``ki`` of state row ``vi``, loaded as f32 one K run
     at a time with the state load hint."""
     vals = []
-    for p, koff in enumerate(ln.k_offs[ki]):
-        if ln.spec.state_saddr_on:
-            ptr, idx = _state_saddr_ptr(ln, state_r, vi, ki, p), ln.b.const_i32(0)
-        else:
-            ptr, idx = state_r, ln.b.add(ln.s_rows[vi], koff)
+    for p in range(ln.t.K_PIECES):
+        ptr, idx = _state_access(ln, state_r, vi, ki, p)
         vals += _load_state_f32(
             ln.b,
             ptr,
@@ -1932,9 +1958,7 @@ def _load_state(ln: _Lane) -> _StateIn:
     """The raw state chunks; the LATE_ROW_INPUTS tile loads each one at its
     decay instead (:func:`_decay_row`)."""
     t = ln.t
-    state_r = _slot_ptr(ln.b, ln.a.STATE, ln.read_pool, t.S_SLOT)
-    if ln.spec.state_saddr_on:
-        state_r = ln.b.global_ptr_add(state_r, ln.s_uni_bytes)
+    state_r = _state_base(ln, ln.read_pool)
     if t.LATE_ROW_INPUTS:
         return _StateIn(state_r, None)
     s_raw = {
@@ -2265,9 +2289,7 @@ def _recurrence(ln: _Lane, st: _StateIn, decay, beta, qn, kn, rv, v, conv):
     # and the emitted code is the default's.
     stream = spec.stream_rows_on
     sv = [] if stream else [_decay_row(ln, st, decay, vi) for vi in range(t.WTV_ITERS)]
-    state_w = _slot_ptr(b, ln.a.STATE, ln.write_pool, t.S_SLOT)
-    if spec.state_saddr_on:
-        state_w = b.global_ptr_add(state_w, ln.s_uni_bytes)
+    state_w = _state_base(ln, ln.write_pool)
     outs = []  # per-row outputs the fused norm needs
     late = t.LATE_ROW_INPUTS and not spec.conv_once
     if late:
@@ -2297,13 +2319,7 @@ def _recurrence(ln: _Lane, st: _StateIn, decay, beta, qn, kn, rv, v, conv):
                 run = slice(p * t.K_RUN, (p + 1) * t.K_RUN)
                 new = [b.fma(k, v_new, s) for k, s in zip(kc[run], sc[run])]
                 vec = _pack_state(b, new, state_dtype=spec.state_dtype)
-                if spec.state_saddr_on:
-                    sptr, soff = (
-                        _state_saddr_ptr(ln, state_w, vi, ki, p),
-                        b.const_i32(0),
-                    )
-                else:
-                    sptr, soff = state_w, b.add(ln.s_rows[vi], ln.k_offs[ki][p])
+                sptr, soff = _state_access(ln, state_w, vi, ki, p)
                 _store_state(
                     b,
                     sptr,
