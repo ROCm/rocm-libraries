@@ -69,9 +69,9 @@ extern "C" {
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p matB, \p matC, \p beta, or
-*          \p pBufferSizeInBytes is nullptr, \p opA or \p opB is invalid, or, for a blocked ELL
-*          \p matA, the rows of \p matC differ from the rows of \p matA when \p opA is
-*          \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
+*          \p pBufferSizeInBytes is nullptr, \p opA, \p opB, \p computeType, or \p alg is not a
+*          valid value of its enumeration type, or, for a blocked ELL \p matA, the rows of \p matC
+*          differ from the rows of \p matA when \p opA is \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p opB, \p computeType, or \p alg is currently not supported,
 *          or a blocked ELL \p matA has columns that are not a multiple of the block size.
 */
@@ -141,8 +141,9 @@ hipsparseStatus_t hipsparseSpMM_bufferSize(hipsparseHandle_t           handle,
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p matB, \p matC, \p beta, or
-*               \p externalBuffer pointer is invalid, or, for a blocked ELL \p matA, the rows of
-*               \p matC differ from the rows of \p matA when \p opA is
+*               \p externalBuffer pointer is invalid, \p opA, \p opB, \p computeType, or \p alg
+*               is not a valid value of its enumeration type, or, for a blocked ELL \p matA, the
+*               rows of \p matC differ from the rows of \p matA when \p opA is
 *               \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p opB, \p computeType, or \p alg is
 *               currently not supported, or a blocked ELL \p matA has columns that are not a
@@ -356,8 +357,9 @@ hipsparseStatus_t hipsparseSpMM_preprocess(hipsparseHandle_t           handle,
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p matB, \p matC, \p beta, or
-*               \p externalBuffer pointer is invalid, or, for a blocked ELL \p matA, the rows of
-*               \p matC differ from the rows of \p matA when \p opA is
+*               \p externalBuffer pointer is invalid, \p opA, \p opB, \p computeType, or \p alg
+*               is not a valid value of its enumeration type, or, for a blocked ELL \p matA, the
+*               rows of \p matC differ from the rows of \p matA when \p opA is
 *               \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p opB, \p computeType, or \p alg is
 *               currently not supported, or a blocked ELL \p matA has columns that are not a

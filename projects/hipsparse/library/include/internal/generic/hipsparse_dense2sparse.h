@@ -53,10 +53,10 @@ extern "C" {
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p matA, \p matB, or \p pBufferSizeInBytes
-*               pointer is invalid, or the rows or columns of \p matA and \p matB differ. For a
-*               blocked ELL \p matB, the same status is returned when
-*               sizeof(int64_t) * ceil(rows / ellBlockSize) does not fit in \p size_t, where
-*               \p ellBlockSize is the block size of \p matB.
+*               pointer is invalid, \p alg is not a valid value of its enumeration type, or the
+*               rows or columns of \p matA and \p matB differ. For a blocked ELL \p matB, the same
+*               status is returned when sizeof(int64_t) * ceil(rows / ellBlockSize) does not fit in
+*               \p size_t, where \p ellBlockSize is the block size of \p matB.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p matB is not in CSR, CSC, COO, or Blocked ELL
 *               format.
 */
@@ -99,7 +99,8 @@ hipsparseStatus_t hipsparseDenseToSparse_bufferSize(hipsparseHandle_t           
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p matA, \p matB, or \p externalBuffer
-*               pointer is invalid, or the rows or columns of \p matA and \p matB differ.
+*               pointer is invalid, \p alg is not a valid value of its enumeration type, or the
+*               rows or columns of \p matA and \p matB differ.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p matB is not in CSR, CSC, COO, or Blocked ELL
 *               format.
 */
@@ -204,7 +205,8 @@ hipsparseStatus_t hipsparseDenseToSparse_analysis(hipsparseHandle_t           ha
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p matA, \p matB, or \p externalBuffer
-*               pointer is invalid, or the rows or columns of \p matA and \p matB differ.
+*               pointer is invalid, \p alg is not a valid value of its enumeration type, or the
+*               rows or columns of \p matA and \p matB differ.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p matB is not in CSR, CSC, COO, or Blocked ELL
 *               format.
 */
