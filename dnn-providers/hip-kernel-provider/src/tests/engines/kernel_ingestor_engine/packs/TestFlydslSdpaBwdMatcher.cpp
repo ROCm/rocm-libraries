@@ -1299,9 +1299,11 @@ TEST(TestFlydslSdpaBwdMatcher, PV2PaddingFlagAndLengthTensorsMustComeTogether)
 /// A padded graph whose tensors named in @p names are ragged, each with an offset tensor of its
 /// own and the multiplier @p multiplier. A ragged Q brings ragged stats packed (H, T), as the
 /// matcher pairs them.
-SdpaBwdSpec raggedSpec(const std::vector<std::string>& names, int64_t multiplier = 1)
+SdpaBwdSpec raggedSpec(const std::vector<std::string>& names,
+                       int64_t multiplier = 1,
+                       const SdpaBwdSpec& base = baseline())
 {
-    return baseline().withEdit([names, multiplier](SdpaBwdGraph& g) {
+    return base.withEdit([names, multiplier](SdpaBwdGraph& g) {
         addSeqLens(g);
         for(const auto& name : names)
         {
@@ -1374,8 +1376,11 @@ TEST(TestFlydslSdpaBwdMatcher, PV3RaggedTensorsAreIndependentOfEachOtherAndOfDen
     expectStrides(queries->k, 8192, 1024, 64);
 
     // Offset tensors may be shared: the same uid on two tensors.
-    EXPECT_TRUE(accepted(raggedSpec({"k"}).withEdit(
-        [](SdpaBwdGraph& g) { g.tensor("v").raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_K; })));
+    EXPECT_TRUE(accepted(raggedSpec({"k"}).withEdit([](SdpaBwdGraph& g) {
+        auto& v = g.tensor("v");
+        v.raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_K;
+        v.raggedOffsetMultiplier = 8;
+    })));
 }
 
 TEST(TestFlydslSdpaBwdMatcher, PV3RaggedOffsetMultiplierIsAtLeastOneAndRecorded)
@@ -1393,6 +1398,227 @@ TEST(TestFlydslSdpaBwdMatcher, PV3RaggedOffsetMultiplierIsAtLeastOneAndRecorded)
                  "K (uid 2) ragged_offset_multiplier " + std::to_string(multiplier)
                      + " is below 1");
     }
+}
+
+struct RaggedDataTensor
+{
+    const char* name;
+    const char* label;
+    int64_t uid;
+};
+
+constexpr std::array<RaggedDataTensor, 8> RAGGED_DATA_TENSORS{{{"q", "Q", sdpa_bwd_uid::Q},
+                                                               {"k", "K", sdpa_bwd_uid::K},
+                                                               {"v", "V", sdpa_bwd_uid::V},
+                                                               {"o", "O", sdpa_bwd_uid::O},
+                                                               {"do", "dO", sdpa_bwd_uid::DO},
+                                                               {"dq", "dQ", sdpa_bwd_uid::DQ},
+                                                               {"dk", "dK", sdpa_bwd_uid::DK},
+                                                               {"dv", "dV", sdpa_bwd_uid::DV}}};
+
+TEST(TestFlydslSdpaBwdMatcher, PV3RaggedDataTensorMultiplierOfAtLeastOneIsAccepted)
+{
+    // The multiplier only scales the offset table: whether offset * multiplier keeps a batch base
+    // aligned is the caller's precondition, so every multiplier from 1 up is served.
+    struct Dtype
+    {
+        const char* name;
+        SdpaBwdSpec base;
+        int64_t width;
+    };
+    const std::array<Dtype, 2> dtypes{{{"f16", baseline(), 8}, {"fp32", fp32Spec(), 4}}};
+    for(const auto& dtype : dtypes)
+    {
+        for(const auto& tensor : RAGGED_DATA_TENSORS)
+        {
+            SCOPED_TRACE(std::string(dtype.name) + " " + tensor.label);
+            for(const int64_t multiplier :
+                {int64_t{1}, int64_t{3}, dtype.width, dtype.width * 3, dtype.width + 1})
+            {
+                SCOPED_TRACE(multiplier);
+                const auto problem
+                    = accepted(raggedSpec({tensor.name}, multiplier, dtype.base), ACCEPT_FLOAT);
+                ASSERT_TRUE(problem.has_value());
+            }
+            declined(raggedSpec({tensor.name}, 0, dtype.base),
+                     "varlen",
+                     std::string(tensor.label) + " (uid " + std::to_string(tensor.uid)
+                         + ") ragged_offset_multiplier 0 is below 1",
+                     ACCEPT_FLOAT);
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdMatcher, PV3RaggedStatsMultiplierIsAtLeastOne)
+{
+    // A ragged Q brings ragged stats at multiplier 1; any multiplier from 1 up is served.
+    const auto problem = accepted(raggedSpec({"q"}, 3));
+    ASSERT_TRUE(problem.has_value());
+    EXPECT_EQ(problem->ragged.q.multiplier, 3);
+    EXPECT_EQ(problem->ragged.stats.multiplier, 1);
+    const auto fp32 = accepted(raggedSpec({"q"}, 4, fp32Spec()), ACCEPT_FLOAT);
+    ASSERT_TRUE(fp32.has_value());
+    EXPECT_EQ(fp32->ragged.stats.multiplier, 1);
+    for(const int64_t multiplier : {int64_t{3}, int64_t{8}})
+    {
+        SCOPED_TRACE(multiplier);
+        const auto scaled = accepted(raggedSpec({"q"}).withEdit([multiplier](SdpaBwdGraph& g) {
+            g.tensor("stats").raggedOffsetMultiplier = multiplier;
+        }));
+        ASSERT_TRUE(scaled.has_value());
+        EXPECT_EQ(scaled->ragged.stats.multiplier, multiplier);
+    }
+    declined(raggedSpec({"q"}).withEdit(
+                 [](SdpaBwdGraph& g) { g.tensor("stats").raggedOffsetMultiplier = 0; }),
+             "varlen",
+             "stats (uid 6) ragged_offset_multiplier 0 is below 1");
+}
+
+TEST(TestFlydslSdpaBwdMatcher, PV3RaggedDataTensorSequenceStrideIsAPositiveVectorMultiple)
+{
+    // The sequence-axis stride is the row pitch the batch bases are built from, so it is checked
+    // even when the sequence axis has one row (S_max = 1), where the generic stride check skips
+    // the axis. The stats are exempt: they are packed with stride 1.
+    SdpaBwdSpec oneRow;
+    oneRow.seqQ = 1;
+    oneRow.seqKv = 1;
+    for(const auto& tensor : RAGGED_DATA_TENSORS)
+    {
+        SCOPED_TRACE(tensor.label);
+        EXPECT_TRUE(accepted(raggedSpec({tensor.name}, 1, oneRow)).has_value());
+        for(const int64_t stride : {int64_t{3}, int64_t{12}, int64_t{0}, int64_t{-8}})
+        {
+            SCOPED_TRACE(stride);
+            declined(raggedSpec({tensor.name}, 1, oneRow).withEdit([&](SdpaBwdGraph& g) {
+                g.tensor(tensor.name).strides[2] = stride;
+            }),
+                     "layout",
+                     std::string(tensor.label) + " (uid " + std::to_string(tensor.uid)
+                         + ") is ragged and its sequence-axis stride " + std::to_string(stride)
+                         + " is not a positive multiple of 8 elements (extent 1)");
+        }
+        // A multi-row sequence axis declines on the same rule.
+        declined(raggedSpec({tensor.name}).withEdit([&](SdpaBwdGraph& g) {
+            g.tensor(tensor.name).strides[2] = 66;
+        }),
+                 "layout",
+                 "is ragged and its sequence-axis stride 66 is not a positive multiple of 8");
+
+        SdpaBwdSpec fp32OneRow = fp32Spec();
+        fp32OneRow.seqQ = 1;
+        fp32OneRow.seqKv = 1;
+        for(const int64_t stride : {int64_t{4}, int64_t{12}})
+        {
+            SCOPED_TRACE(stride);
+            EXPECT_TRUE(
+                accepted(raggedSpec({tensor.name}, 1, fp32OneRow).withEdit([&](SdpaBwdGraph& g) {
+                    g.tensor(tensor.name).strides[2] = stride;
+                }),
+                         ACCEPT_FLOAT)
+                    .has_value());
+        }
+        for(const int64_t stride : {int64_t{6}, int64_t{0}, int64_t{-4}})
+        {
+            SCOPED_TRACE(stride);
+            declined(raggedSpec({tensor.name}, 1, fp32OneRow).withEdit([&](SdpaBwdGraph& g) {
+                g.tensor(tensor.name).strides[2] = stride;
+            }),
+                     "layout",
+                     std::string(tensor.label) + " (uid " + std::to_string(tensor.uid)
+                         + ") is ragged and its sequence-axis stride " + std::to_string(stride)
+                         + " is not a positive multiple of 4 elements (extent 1)",
+                     ACCEPT_FLOAT);
+        }
+        declined(raggedSpec({tensor.name}, 1, fp32Spec()).withEdit([&](SdpaBwdGraph& g) {
+            g.tensor(tensor.name).strides[2] = 66;
+        }),
+                 "layout",
+                 "is ragged and its sequence-axis stride 66 is not a positive multiple of 4",
+                 ACCEPT_FLOAT);
+    }
+}
+
+TEST(TestFlydslSdpaBwdMatcher, PV3MultiplierWithoutAnOffsetTensorDeclines)
+{
+    // A multiplier means nothing on a tensor with no ragged offset tensor, whichever role it has.
+    for(const auto& tensor : RAGGED_DATA_TENSORS)
+    {
+        SCOPED_TRACE(tensor.label);
+        declined(baseline().withEdit([&tensor](SdpaBwdGraph& g) {
+            g.tensor(tensor.name).raggedOffsetMultiplier = 8;
+        }),
+                 "varlen",
+                 std::string(tensor.label) + " (uid " + std::to_string(tensor.uid)
+                     + ") has ragged_offset_multiplier 8 but no ragged offset tensor");
+    }
+    declined(
+        baseline().withEdit([](SdpaBwdGraph& g) { g.tensor("stats").raggedOffsetMultiplier = 8; }),
+        "varlen",
+        "has ragged_offset_multiplier 8 but no ragged offset tensor");
+}
+
+TEST(TestFlydslSdpaBwdMatcher, PV3MultiplierWithoutAnOffsetTensorOnNonDataTensorsDeclines)
+{
+    for(const int64_t multiplier : {int64_t{0}, int64_t{8}, int64_t{-1}})
+    {
+        SCOPED_TRACE(multiplier);
+        const std::string reason = "has ragged_offset_multiplier " + std::to_string(multiplier)
+                                   + " but no ragged offset tensor";
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addBias(g).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addBias(g);
+            addDbias(g).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+        for(const char* name : {"seq_len_q", "seq_len_kv"})
+        {
+            SCOPED_TRACE(name);
+            declined(baseline().withEdit([name, multiplier](SdpaBwdGraph& g) {
+                addSeqLens(g);
+                g.tensor(name).raggedOffsetMultiplier = multiplier;
+            }),
+                     "varlen",
+                     reason);
+        }
+        for(const char* name : {"seed", "offset"})
+        {
+            SCOPED_TRACE(name);
+            declined(baseline().withEdit([name, multiplier](SdpaBwdGraph& g) {
+                addDropout(g, 0.25F);
+                g.tensor(name).raggedOffsetMultiplier = multiplier;
+            }),
+                     "varlen",
+                     reason);
+        }
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addScaleTensor(g, 0.25F).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+        // The ragged offset tensor is itself a dense tensor: its own multiplier means nothing.
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addRagged(g, "k");
+            g.tensor("k_offset").raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+    }
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addScaleTensor(g, 0.25F).raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_Q;
+    }),
+             "scale",
+             "has a ragged offset tensor");
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addRagged(g, "k");
+        g.tensor("k_offset").raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_Q;
+    }),
+             "varlen",
+             "has a ragged offset tensor");
 }
 
 TEST(TestFlydslSdpaBwdMatcher, PV3RaggedTensorWithoutPaddingMaskAndLengthTensorsDeclines)
@@ -1871,10 +2097,10 @@ TEST(TestFlydslSdpaBwdMatcher, SH1ValueHeadsOfTheirOwnNeedTheEnginesOptInAndThei
              flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
     declined(valueHeads(4, 2).withEdit([](SdpaBwdGraph& g) {
         addSeqLens(g);
-        addRagged(g, "k", 1);
-        addRagged(g, "v", 1);
-        addRagged(g, "dk", 1);
-        addRagged(g, "dv", 1);
+        addRagged(g, "k");
+        addRagged(g, "v");
+        addRagged(g, "dk");
+        addRagged(g, "dv");
     }),
              "shape",
              "with a ragged tensor",
@@ -2496,6 +2722,283 @@ TEST(TestFlydslSdpaBwdMatcher, SC5ScaleBeyond2Pow20InMagnitudeOrNonFiniteDecline
         EXPECT_TRUE(
             accepted(baseline().withEdit([scale](SdpaBwdGraph& g) { addScaleTensor(g, scale); })));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Sink, dSink, rng_dump, deterministic, max_total_seq_len
+// ---------------------------------------------------------------------------
+
+/// The options of an engine that serves a dSink (and so a sink) beside a 16-bit query.
+constexpr MatchOptions ACCEPT_DSINK = [] {
+    MatchOptions options;
+    options.acceptDsink = true;
+    return options;
+}();
+
+constexpr auto F16 = data_objects::DataType::HALF;
+constexpr auto BF16 = data_objects::DataType::BFLOAT16;
+constexpr auto F32 = data_objects::DataType::FLOAT;
+
+SdpaBwdSpec withSink(const SdpaBwdSpec& spec = baseline(), data_objects::DataType dtype = F16)
+{
+    return spec.withEdit([dtype](SdpaBwdGraph& g) { addSink(g, dtype); });
+}
+
+SdpaBwdSpec withSinkAndDsink(const SdpaBwdSpec& spec = baseline(),
+                             data_objects::DataType dtype = F16)
+{
+    return spec.withEdit([dtype](SdpaBwdGraph& g) {
+        addSink(g, dtype);
+        addDsink(g, dtype);
+    });
+}
+
+TEST(TestFlydslSdpaBwdMatcher, RN1RngDumpDeclinesOnEveryEngine)
+{
+    const auto spec = baseline().withEdit(
+        [](SdpaBwdGraph& g) { g.attributes.rngDumpUid = sdpa_bwd_uid::RNG_DUMP; });
+    declined(spec, "rng_dump", "rng_dump_tensor_uid");
+    declined(spec, "rng_dump", "rng_dump_tensor_uid", ACCEPT_DSINK);
+    declined(spec, "rng_dump", "rng_dump_tensor_uid", flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK0DsinkDeclinesWithDefaultOptionsAndASinkAloneAccepts)
+{
+    // A sink without dSink is already in the caller's LSE: every engine serves it.
+    const auto sinkOnly = accepted(withSink());
+    ASSERT_TRUE(sinkOnly.has_value());
+    EXPECT_EQ(sinkOnly->sinkUid, sdpa_bwd_uid::SINK);
+    EXPECT_EQ(sinkOnly->dsinkUid, NO_UID);
+    // A dSink needs the engine's sink twin.
+    declined(withSinkAndDsink(), "sink", "no sink term");
+    EXPECT_TRUE(accepted(withSinkAndDsink(), ACCEPT_DSINK));
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK1SK2ASinkAloneIsHeldToTheSinkRulesOnEveryEngine)
+{
+    declined(withSink(baseline(), BF16), "sink", "BFLOAT16");
+    declined(withSink(baseline(), data_objects::DataType::FP8_E4M3), "sink", "neither FLOAT");
+    declined(baseline().withEdit([](SdpaBwdGraph& g) { addSink(g, F16).alignment = 8; }),
+             "sink",
+             "declares alignment 8");
+    declined(baseline().withEdit([](SdpaBwdGraph& g) { addSink(g, F16).dims = {1, 4, 1, 1}; }),
+             "sink",
+             "are not [8] or [1,8,1,1]");
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK1SinkAcceptsInTheIoDtypeAndRecordsItsUids)
+{
+    for(const auto dtype : {F16, BF16})
+    {
+        SCOPED_TRACE(static_cast<int>(dtype));
+        SdpaBwdSpec spec;
+        spec.dtype = dtype;
+        const auto sinkOnly = accepted(withSink(spec, dtype), ACCEPT_DSINK);
+        ASSERT_TRUE(sinkOnly.has_value());
+        EXPECT_EQ(sinkOnly->sinkUid, sdpa_bwd_uid::SINK);
+        EXPECT_EQ(sinkOnly->dsinkUid, NO_UID);
+        const auto both = accepted(withSinkAndDsink(spec, dtype), ACCEPT_DSINK);
+        ASSERT_TRUE(both.has_value());
+        EXPECT_EQ(both->sinkUid, sdpa_bwd_uid::SINK);
+        EXPECT_EQ(both->dsinkUid, sdpa_bwd_uid::DSINK);
+    }
+    const auto plain = accepted(baseline(), ACCEPT_DSINK);
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->sinkUid, NO_UID);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK1SinkDtypeOtherThanQsDeclines)
+{
+    // With a dSink the sink twin reads the I/O dtype: a FLOAT sink declines.
+    declined(
+        withSinkAndDsink(baseline(), F32), "sink", "the kernels read the I/O dtype", ACCEPT_DSINK);
+    declined(withSink(baseline(), BF16), "sink", "BFLOAT16", ACCEPT_DSINK);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK1AFloatSinkWithoutDsinkAcceptsOnEveryEngine)
+{
+    // No kernel reads a sink without a dSink, so its dtype only has to be one the frontend allows.
+    for(const auto& options : {MatchOptions{}, ACCEPT_DSINK})
+    {
+        const auto problem = accepted(withSink(baseline(), F32), options);
+        ASSERT_TRUE(problem.has_value());
+        EXPECT_EQ(problem->sinkUid, sdpa_bwd_uid::SINK);
+        EXPECT_EQ(problem->dsinkUid, NO_UID);
+    }
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK1DsinkOnAFloatGraphDeclinesAndASinkAloneAccepts)
+{
+    declined(withSinkAndDsink(fp32Spec(), F32),
+             "sink",
+             "no sink twin",
+             flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
+    EXPECT_TRUE(accepted(withSink(fp32Spec(), F32), flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS));
+    EXPECT_TRUE(accepted(fp32Spec(), flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS));
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK2SinkMustBeADeviceTensorOfTheServedShapeStrideAndAlignment)
+{
+    const auto edit = [](const std::function<void(SdpaBwdTensor&)>& change) {
+        return baseline().withEdit([change](SdpaBwdGraph& g) { change(addSink(g, F16)); });
+    };
+    declined(edit([](SdpaBwdTensor& t) { t.dims = {1, 4, 1, 1}; }),
+             "sink",
+             "are not [8] or [1,8,1,1]",
+             ACCEPT_DSINK);
+    declined(edit([](SdpaBwdTensor& t) { t.dims = {2, 8, 1, 1}; }),
+             "sink",
+             "are not [8] or [1,8,1,1]",
+             ACCEPT_DSINK);
+    declined(edit([](SdpaBwdTensor& t) { t.strides = {16, 2, 1, 1}; }),
+             "sink",
+             "head stride 2",
+             ACCEPT_DSINK);
+    declined(edit([](SdpaBwdTensor& t) { t.alignment = 8; }),
+             "sink",
+             "declares alignment 8",
+             ACCEPT_DSINK);
+    declined(
+        edit([](SdpaBwdTensor& t) { t.isVirtual = true; }), "sink", "is virtual", ACCEPT_DSINK);
+    declined(edit([](SdpaBwdTensor& t) { t.runtimePassByValue = true; }),
+             "sink",
+             "is pass-by-value",
+             ACCEPT_DSINK);
+    declined(edit([](SdpaBwdTensor& t) { t.raggedOffsetUid = 99; }),
+             "sink",
+             "ragged offset",
+             ACCEPT_DSINK);
+    // [Hq] is served as well as [1, Hq, 1, 1].
+    EXPECT_TRUE(accepted(edit([](SdpaBwdTensor& t) {
+                             t.dims = {8};
+                             t.strides = {1};
+                         }),
+                         ACCEPT_DSINK));
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK2DsinkIsHeldToTheSinkTensorRules)
+{
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addSink(g, F16);
+        addDsink(g, F16).alignment = 4;
+    }),
+             "sink",
+             "dSink (uid 30) declares alignment 4",
+             ACCEPT_DSINK);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK2SinkAndDsinkMultiplierWithoutAnOffsetTensorDeclines)
+{
+    for(const int64_t multiplier : {int64_t{0}, int64_t{8}, int64_t{-1}})
+    {
+        SCOPED_TRACE(multiplier);
+        const std::string reason = "has ragged_offset_multiplier " + std::to_string(multiplier)
+                                   + " but no ragged offset tensor";
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addSink(g, F16).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addSink(g, F16).raggedOffsetMultiplier = multiplier;
+            addDsink(g, F16);
+        }),
+                 "varlen",
+                 reason,
+                 ACCEPT_DSINK);
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addSink(g, F16);
+            addDsink(g, F16).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason,
+                 ACCEPT_DSINK);
+    }
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK3DsinkMustHaveTheSinksDtype)
+{
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addSink(g, F16);
+        addDsink(g, BF16);
+    }),
+             "sink",
+             "differs from the sink's",
+             ACCEPT_DSINK);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK3DsinkMustHaveTheSinksDims)
+{
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addSink(g, F16);
+        auto& dsink = addDsink(g, F16);
+        dsink.dims = {8};
+        dsink.strides = {1};
+    }),
+             "sink",
+             "differ from the sink's",
+             ACCEPT_DSINK);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK4DsinkWithoutSinkDeclines)
+{
+    declined(baseline().withEdit([](SdpaBwdGraph& g) { addDsink(g, F16); }),
+             "sink",
+             "without a sink_token",
+             ACCEPT_DSINK);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK5DsinkWithValueHeadDimBetween192And224Declines)
+{
+    const auto atDim = [](int64_t dim) {
+        SdpaBwdSpec spec;
+        spec.headDimQk = dim;
+        spec.headDimV = dim;
+        return spec;
+    };
+    declined(withSinkAndDsink(atDim(200)), "sink", "head_dim_v 200", ACCEPT_DSINK);
+    declined(withSinkAndDsink(atDim(224)), "sink", "head_dim_v 224", ACCEPT_DSINK);
+    EXPECT_TRUE(accepted(withSinkAndDsink(atDim(192)), ACCEPT_DSINK));
+    EXPECT_TRUE(accepted(withSinkAndDsink(atDim(232)), ACCEPT_DSINK));
+    // A sink alone needs no twin.
+    EXPECT_TRUE(accepted(withSink(atDim(200)), ACCEPT_DSINK));
+}
+
+TEST(TestFlydslSdpaBwdMatcher, ST5DsinkAndRngDumpAreOutputsSoTheyCannotShareAUid)
+{
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addSink(g, F16);
+        addDsink(g, F16);
+        g.attributes.dsinkUid = sdpa_bwd_uid::SINK;
+    }),
+             "operand",
+             "dSink (uid 29) shares its uid with sink",
+             ACCEPT_DSINK);
+    declined(
+        baseline().withEdit([](SdpaBwdGraph& g) { g.attributes.rngDumpUid = sdpa_bwd_uid::Q; }),
+        "operand",
+        "rng_dump (uid 1) shares its uid with Q",
+        ACCEPT_DSINK);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, DE1DeterministicAlgorithmAcceptsOnEveryEngine)
+{
+    const auto spec = baseline().withEdit(
+        [](SdpaBwdGraph& g) { g.attributes.isDeterministicAlgorithm = true; });
+    EXPECT_TRUE(accepted(spec));
+    EXPECT_TRUE(accepted(spec, flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS));
+}
+
+TEST(TestFlydslSdpaBwdMatcher, MT1MaxTotalSeqLenAcceptsAndIsIgnored)
+{
+    const auto spec = baseline().withEdit([](SdpaBwdGraph& g) {
+        g.attributes.maxTotalSeqLenQ = 1024;
+        g.attributes.maxTotalSeqLenKv = 2048;
+    });
+    const auto problem = accepted(spec);
+    ASSERT_TRUE(problem.has_value());
+    EXPECT_EQ(problem->seqLenQ, 16);
+    EXPECT_EQ(problem->seqLenKv, 16);
 }
 
 } // namespace

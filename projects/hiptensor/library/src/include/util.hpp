@@ -192,6 +192,51 @@ namespace hiptensor
         logger.logError("hiptensorPermute", msg);
     };
 
+    // The operator applied to a single operand must be a unary operator. Anything else, including
+    // a binary operator or a value outside hiptensorOperator_t, is rejected with
+    // HIPTENSOR_STATUS_INVALID_VALUE.
+    inline hiptensorStatus_t
+        checkUnaryOperator(char const* apiFuncName, hiptensorOperator_t op, char const* opName)
+    {
+        if(isUnaryOperator(op))
+        {
+            return HIPTENSOR_STATUS_SUCCESS;
+        }
+
+        char msg[256];
+        snprintf(msg,
+                 sizeof(msg),
+                 "%s (%s, %d) is not a unary operator",
+                 opName,
+                 opTypeToString(op).c_str(),
+                 static_cast<int>(op));
+        Logger::instance()->logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_INVALID_VALUE;
+    }
+
+    // The operator that combines two operands must be HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL,
+    // HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN. Anything else is rejected with
+    // HIPTENSOR_STATUS_INVALID_VALUE.
+    inline hiptensorStatus_t
+        checkBinaryOperator(char const* apiFuncName, hiptensorOperator_t op, char const* opName)
+    {
+        if(isBinaryOperator(op))
+        {
+            return HIPTENSOR_STATUS_SUCCESS;
+        }
+
+        char msg[256];
+        snprintf(msg,
+                 sizeof(msg),
+                 "%s (%s, %d) is not a binary operator; expected HIPTENSOR_OP_ADD, "
+                 "HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN",
+                 opName,
+                 opTypeToString(op).c_str(),
+                 static_cast<int>(op));
+        Logger::instance()->logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_INVALID_VALUE;
+    }
+
     // Read and environment variable and check if it's value evaluates to true or false.
     // "ON", "on" and "1" evaluates to true, any other value or the absense of the value
     // evaluates to false.
@@ -211,6 +256,42 @@ namespace hiptensor
         }
 
         return false;
+    }
+
+    // The scaling factors of an operation take the scalar type that its compute descriptor
+    // maps to, so no operation descriptor can be created without one. The integer descriptors
+    // are valid enumerators that have no scalar type yet, so they are not supported;
+    // HIPTENSOR_COMPUTE_DESC_NONE and values that are not enumerators are invalid.
+    inline hiptensorStatus_t checkComputeDescriptor(char const*                  apiFuncName,
+                                                    hiptensorComputeDescriptor_t descCompute)
+    {
+        if(convertToHipTensorDataType(descCompute))
+        {
+            return HIPTENSOR_STATUS_SUCCESS;
+        }
+
+        char msg[256];
+        switch(descCompute)
+        {
+        case HIPTENSOR_COMPUTE_DESC_8U:
+        case HIPTENSOR_COMPUTE_DESC_8I:
+        case HIPTENSOR_COMPUTE_DESC_32U:
+        case HIPTENSOR_COMPUTE_DESC_32I:
+            snprintf(msg,
+                     sizeof(msg),
+                     "Unsupported compute descriptor (0x%X): integer compute types are not "
+                     "supported",
+                     static_cast<unsigned int>(descCompute));
+            Logger::instance()->logError(apiFuncName, msg);
+            return HIPTENSOR_STATUS_NOT_SUPPORTED;
+        default:
+            snprintf(msg,
+                     sizeof(msg),
+                     "Invalid compute descriptor (0x%X): it has no scalar type",
+                     static_cast<unsigned int>(descCompute));
+            Logger::instance()->logError(apiFuncName, msg);
+            return HIPTENSOR_STATUS_INVALID_VALUE;
+        }
     }
 
     /** @name static_for
