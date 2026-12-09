@@ -10,14 +10,15 @@
 #include <limits>
 #include <optional>
 #include <ranges>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/permutation.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/permutation.hpp>
 
 namespace roc::hostnumerics {
 namespace detail {

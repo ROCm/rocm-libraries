@@ -193,15 +193,7 @@ TEST(TestSdpaBwdPlan, ExecutePlan)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
 
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
-    const SdpaBwdPlanBuilder<DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT>
-        builder;
+    const SdpaBwdPlanBuilder builder;
     const auto builtPlan = builder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
     builtPlan->execute(variantPack);
 
@@ -270,15 +262,7 @@ TEST(TestSdpaBwdPlan, ExecutePlanWithRuntimeScaleFromPack)
     const auto* nodeAttributes = graphWrapper.getNode(0).attributes_as_SdpaBackwardAttributes();
     ASSERT_TRUE(nodeAttributes->scale_tensor_uid().has_value());
 
-    const SdpaBwdPlanBuilder<DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT>
-        builder;
+    const SdpaBwdPlanBuilder builder;
     const auto builtPlan = builder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
     builtPlan->execute(variantPack);
 
@@ -306,15 +290,6 @@ TEST(TestSdpaBwdPlan, ExecutePlanWithRuntimeScaleFromPack)
 
 namespace
 {
-
-using SdpaBwdPlanBuilderFp32 = SdpaBwdPlanBuilder<DataType::FLOAT,
-                                                  DataType::FLOAT,
-                                                  DataType::FLOAT,
-                                                  DataType::FLOAT,
-                                                  DataType::FLOAT,
-                                                  DataType::FLOAT,
-                                                  DataType::FLOAT,
-                                                  DataType::FLOAT>;
 
 struct MaskSpelling
 {
@@ -354,7 +329,7 @@ void executeSdpaBwdPlan(SdpaBwdTensorBundle<float>& bundle, const MaskSpelling& 
     ASSERT_TRUE(err.is_good()) << err.get_message();
     const GraphWrapper wrapper(bin.data(), bin.size());
 
-    const SdpaBwdPlanBuilderFp32 builder;
+    const SdpaBwdPlanBuilder builder;
     builder.buildNodePlan(wrapper, wrapper.getNode(0))->execute(variantPack);
 }
 
@@ -462,7 +437,7 @@ TEST(TestSdpaBwdPlan, BothDeprecatedCausalMasksThrow)
     bothFlags.Finish(CreateGraph(bothFlags, graphT.get()));
     const GraphWrapper wrapper(bothFlags.GetBufferPointer(), bothFlags.GetSize());
 
-    const SdpaBwdPlanBuilderFp32 builder;
+    const SdpaBwdPlanBuilder builder;
     EXPECT_THROW(builder.buildNodePlan(wrapper, wrapper.getNode(0)), std::invalid_argument);
 }
 
@@ -484,7 +459,7 @@ std::vector<uint8_t> serializeSdpaBwdGraph(SdpaBwdTensorBundle<float, MaskT>& bu
     return serializedGraph;
 }
 
-// Runs the bundle's graph through the CPU reference executor (key -> registry -> plan).
+// Runs the bundle's graph through the CPU reference executor (registry -> plan).
 template <class MaskT>
 void executeSdpaBwd(SdpaBwdTensorBundle<float, MaskT>& bundle)
 {
@@ -566,7 +541,7 @@ TEST(TestSdpaBwdPlanMask, UnsupportedMaskDtypeHasNoPlan)
     }
     catch(const CpuReferenceNotApplicableError& e)
     {
-        EXPECT_NE(std::string(e.what()).find("mask=INT32"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("not applicable"), std::string::npos) << e.what();
     }
 }
 
@@ -1204,12 +1179,12 @@ TEST(TestSdpaBwdPlanMask, DanglingMaskUidIsNotApplicable)
     CpuReferenceGraphExecutor executor;
     EXPECT_FALSE(executor.isApplicable(graphBuilder.GetBufferPointer(), graphBuilder.GetSize()));
     EXPECT_THROW(executor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), {}),
-                 std::out_of_range);
+                 CpuReferenceNotApplicableError);
 }
 
-// A builder claims only graphs whose mask dtype is exactly its own, so the no-mask builder never
-// reads a mask buffer as its placeholder float type.
-TEST(TestSdpaBwdPlanMask, BuilderAcceptsOnlyMatchingMaskDtype)
+// The builder takes the mask dtype from the graph: FLOAT and HALF masks and no mask are
+// all applicable, while an INT32 mask is declined by the shared rule.
+TEST(TestSdpaBwdPlanMask, BuilderAcceptsEverySupportedMaskDtype)
 {
     using hipdnn_data_sdk::types::half;
 
@@ -1227,37 +1202,17 @@ TEST(TestSdpaBwdPlanMask, BuilderAcceptsOnlyMatchingMaskDtype)
     auto noMaskGraph = serializeSdpaBwdGraph(noMaskBundle);
     const GraphWrapper noMaskWrapper(noMaskGraph.data(), noMaskGraph.size());
 
-    const SdpaBwdPlanBuilder<DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::HALF>
-        halfMaskBuilder;
-    EXPECT_TRUE(
-        halfMaskBuilder.isApplicable(halfMaskWrapper.getNode(0), halfMaskWrapper.getTensorMap()));
-    EXPECT_FALSE(
-        halfMaskBuilder.isApplicable(floatMaskWrapper.getNode(0), floatMaskWrapper.getTensorMap()));
-    EXPECT_FALSE(
-        halfMaskBuilder.isApplicable(noMaskWrapper.getNode(0), noMaskWrapper.getTensorMap()));
+    SdpaBwdTensorBundle<float, int32_t> int32MaskBundle(MASK_QDIMS, MASK_KDIMS, MASK_VDIMS);
+    int32MaskBundle.maskTensor.emplace(std::vector<int64_t>{1, 2, 4, 6});
+    auto int32MaskGraph = serializeSdpaBwdGraph(int32MaskBundle);
+    const GraphWrapper int32MaskWrapper(int32MaskGraph.data(), int32MaskGraph.size());
 
-    const SdpaBwdPlanBuilder<DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT>
-        noMaskBuilder;
-    EXPECT_TRUE(noMaskBuilder.isApplicable(noMaskWrapper.getNode(0), noMaskWrapper.getTensorMap()));
+    const SdpaBwdPlanBuilder builder;
+    EXPECT_TRUE(builder.isApplicable(halfMaskWrapper.getNode(0), halfMaskWrapper.getTensorMap()));
+    EXPECT_TRUE(builder.isApplicable(floatMaskWrapper.getNode(0), floatMaskWrapper.getTensorMap()));
+    EXPECT_TRUE(builder.isApplicable(noMaskWrapper.getNode(0), noMaskWrapper.getTensorMap()));
     EXPECT_FALSE(
-        noMaskBuilder.isApplicable(halfMaskWrapper.getNode(0), halfMaskWrapper.getTensorMap()));
-    EXPECT_FALSE(
-        noMaskBuilder.isApplicable(floatMaskWrapper.getNode(0), floatMaskWrapper.getTensorMap()));
+        builder.isApplicable(int32MaskWrapper.getNode(0), int32MaskWrapper.getTensorMap()));
 }
 
 namespace

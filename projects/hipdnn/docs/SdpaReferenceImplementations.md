@@ -75,7 +75,7 @@ listed as an accepted hint (the last row).
 
 | Feature | Support (CPU and GPU) | Semantics |
 |---|---|---|
-| Q/K/V/O dtypes | FP32; FP16; BF16 (O the same, or FP32 for FP16/BF16 inputs); FP8 E4M3, E4M3 FNUZ, E5M2, E5M2 FNUZ inputs with BF16 output or output in the input's fp8 format | compute in FP32 |
+| Q/K/V/O dtypes | Q = K = V one of FP32, FP16, BF16, FP8 E4M3, E4M3 FNUZ, E5M2, E5M2 FNUZ (fp8 needs the Q/K/V descales); O any of those types, independent of Q (for example BF16 in, FP32 out, or fp8 out) | compute in FP32; one shared rule for both references: `SdpaRules.hpp` (`acceptsSdpaFwd`) |
 | Layout | any positive strides: BHSD, BSHD, interleaved K/V rows | |
 | GQA / MQA | `H_q` divisible by `H_k` and `H_v` (independent) | |
 | `D_qk != D_v` | Yes | |
@@ -100,7 +100,7 @@ listed as an accepted hint (the last row).
 
 | Feature | Support (CPU and GPU) |
 |---|---|
-| dtypes | FP32, FP16, BF16 (all tensors one dtype); bias FLOAT/HALF/BF16 |
+| dtypes | each of Q, K, V, O, dO, dQ, dK, dV independently FP32, FP16 or BF16 (fp8 is out: the backward node has no descale operands); bias FLOAT/HALF/BF16 and `dbias` the bias's dtype; rule `SdpaRules.hpp` (`acceptsSdpaBwd`) |
 | Q, K, V, O, dO, LSE (rank 3 or 4) to dQ, dK, dV | Yes; `D = rowsum(dO * O)`; P from the LSE (or recomputed when absent) |
 | GQA / MQA, `D_qk != D_v` | Yes (dK/dV accumulate over the query heads) |
 | Scale, band, padding, ALiBi | as forward |

@@ -11,14 +11,6 @@
 #include <limits>
 #include <memory>
 #include <ostream>
-#include <roc/hostnumerics/detail/prime.hpp>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/sampling.hpp>
-#include <roc/hostnumerics/scalar_type.hpp>
-#include <roc/hostnumerics/shape.hpp>
-#include <roc/hostnumerics/version.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -28,6 +20,15 @@
 #include <typeindex>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/detail/prime.hpp>
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/sampling.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/version.hpp>
 
 namespace roc::hostnumerics {
 void PrintTo(const Shape& shape, std::ostream* output) {

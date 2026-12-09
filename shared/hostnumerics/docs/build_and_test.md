@@ -13,7 +13,8 @@ Clang and `libomp`. Use a GCC-built package or select `libomp` in the consumer.
 
 The commands below use Ninja. The Python module requires Python 3.10 or newer
 with development headers and nanobind. CI uses nanobind 3.0.1. The Python test
-suite also requires NumPy. C++ tests require GoogleTest 1.12.1 or newer. See
+suite uses NumPy and `ml_dtypes` to check numerical results. C++ tests require
+GoogleTest 1.12.1 or newer. See
 [test dependencies](#test-dependencies) for installed and fetched dependency
 options.
 
@@ -30,7 +31,7 @@ outside the source tree:
 hostnumerics_venv="$PWD/../venvs/hostnumerics"
 hostnumerics_build="$PWD/../builds/hostnumerics"
 python3 -m venv "$hostnumerics_venv"
-"$hostnumerics_venv/bin/python" -m pip install nanobind==3.0.1 numpy
+"$hostnumerics_venv/bin/python" -m pip install nanobind==3.0.1 numpy ml_dtypes
 
 cmake -S shared/hostnumerics -B "$hostnumerics_build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
