@@ -1830,11 +1830,12 @@ def test_exit_bodies_schedule_the_two_cells_of_a_split_partition_together(monkey
 # as they were before the half-disjoint schedule (#15157). It is not "what
 # develop does now": develop has the half-disjoint kernel. 42f50b64e15 is the
 # last commit that generates the uniform kernel for an even tile.
-# halfDisjointLdsForWaveTile gives an odd MIWaveTile the uniform kernel. No MX
-# subtile kernel with an odd MIWaveTile validates today, so no real kernel
-# takes that side. The tests below FORCE it on even-tile kernels
-# (_force_uniform_side), which no real even-tile kernel gets, because those
-# are the kernels 42f50b64e15 builds and can be compared with.
+# halfDisjointLdsForWaveTile gives an odd MIWaveTile the uniform kernel; the
+# odd MXFP8 kernels that take that side are covered in
+# test_subtile_mxfp8_odd_wavetile_schedule.py. The tests below FORCE it on
+# even-tile kernels (_force_uniform_side), which no real even-tile kernel
+# gets, because those are the kernels 42f50b64e15 builds and can be compared
+# with.
 
 _LOOP_REGIONS = ("PRELOOP", "MAINLOOP_C0", "MAINLOOP_C1",
                  "NGLL_C0", "NLL_C0", "NGLL_C1", "NLL_C1")
@@ -1883,16 +1884,20 @@ _PRE_15157_LOOP_DIGESTS = {
 # side; it moves with every intended change to the half-disjoint kernel and
 # is pinned (to develop 4c9884839ab's kernel) so that work on the
 # uniform side cannot move it unnoticed.
+# The two StreamK kernels (and the persistent one with asserts below) are
+# pinned with the StreamK partials staging fix on both sides: the fix moves
+# the partials block only, and the "uniform" pins are what the pre-#15157
+# tree emits with that fix applied.
 _KERNEL_DIGESTS = {
     "2x6": {"uniform": "66094f38390b5158", "half-disjoint": "5ade2615dc9fe217"},
     "8x4": {"uniform": "17dc2927e2befb95", "half-disjoint": "fc28b8d70949cb73"},
     "8x10": {"uniform": "9c77abc5f2955719", "half-disjoint": "380f2a93212c46ac"},
-    "8x4-streamk": {"uniform": "15fbcc59f14eeadd", "half-disjoint": "87794ce7dcd6b260"},
-    "6x6-streamk": {"uniform": "2d9357a263e15f1c", "half-disjoint": "444c9e793b527720"},
+    "8x4-streamk": {"uniform": "b3d1bab04ca7ae77", "half-disjoint": "71181fa86ecfd209"},
+    "6x6-streamk": {"uniform": "46a0f3cf323a502b", "half-disjoint": "5df78a22311925dc"},
 }
 # The persistent 8x4 with asserts enabled: the uniform kernel has no StreamK epoch assert.
 _KERNEL_DIGESTS_WITH_ASSERTS = {
-    "uniform": "bf4d16e9d5913173", "half-disjoint": "1029da8c4d0c376d"}
+    "uniform": "89ab4e9e40cbf605", "half-disjoint": "ddba877167f93e11"}
 
 # MT128x96, MI wave tile 2x6: two partitions. The cohort schedule follows the frontier
 # barrier with the next epoch's reads and a second barrier.
