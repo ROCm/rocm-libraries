@@ -253,7 +253,8 @@ notices go depends on logging:
 Benchmarking
 ============
 
-These variables change how kernels are launched to make benchmark timings match a workload.
+These variables change how kernels are launched to make benchmark timings more representative
+of a workload.
 They do not change which kernel is selected or the result it computes. Each is read once, when the
 library first sets up a device, so set it before the first GEMM in the process. A process in a
 secure execution context ignores them.
@@ -266,12 +267,12 @@ secure execution context ignores them.
       - **Value**
 
     * - | ``HIPBLASLT_ICACHE_ROTATE_COPIES``
-        | Loads every code object this many more times, at other device addresses, and runs each
-          kernel launch from the next copy in turn. No launch then finds its code in the
-          instruction cache, as when a workload runs other kernels between its GEMMs.
-          ``hipblaslt-bench --icache_rotate`` sets it.
-        | Each copy takes device memory for every code object loaded. If a copy cannot be
-          loaded, the library warns and launches from the original code objects.
+        | Loads every code object the specified number of additional times at different device
+          addresses, and runs each kernel launch from the next copy in turn. This prevents kernel
+          launches from finding their code in the instruction cache, as when a workload runs other
+          kernels between its GEMMs. ``hipblaslt-bench --icache_rotate`` sets it.
+        | Each additional copy consumes device memory for every code object loaded. If a copy
+          cannot be loaded, the library warns and launches from the original code objects.
         | A GEMM that runs on the rocRoller backend fails with this variable set,
           since rocRoller loads its kernels itself.
       - | 0 or unset: Disabled (default)

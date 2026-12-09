@@ -735,7 +735,7 @@ try
          "Load every code object N more times and run each kernel launch from the next copy, "
          "so that no launch finds its code in the instruction cache, as in a workload that runs "
          "other kernels between GEMMs. Unlike --flush, no kernel runs between the GEMM launches. "
-         "Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 (default) leaves it as it is. "
+         "Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 (default) leaves the value as it is. "
          "Each copy takes device memory for every code object loaded.")
 
         ("dump_matrix",

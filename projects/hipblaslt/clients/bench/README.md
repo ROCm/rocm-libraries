@@ -87,7 +87,7 @@ cd hipBLASLt; cd build/release
 --splitk <value>           [Tuning parameter] Set split K for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
 --wgm <value>              [Tuning parameter] Set workgroup mapping for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
 --flush                    Flush icache
---icache_rotate <value>    Load every code object N more times and run each kernel launch from the next copy, so no launch finds its code in the instruction cache. Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 leaves it as it is. (Default value is: 0)
+--icache_rotate <value>    Load every code object N more times and run each kernel launch from the next copy, so no launch finds its code in the instruction cache. Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 leaves the value as it is. (Default value is: 0)
 --sm_count_target <value>  Target compute-unit (CU) count for the matmul kernel selection and persistent-grid sizing. 0 (default) means use all CUs the device exposes. Negative values are rejected. (Default value is: 0)
 --hybrid_assignment_policy <value>  Select the assignment policy for a Hybrid kernel: Default, DynamicWorkQueue, or Auto (case-sensitive). (Default value is: unset)
 --streamk_tile_scheduling <value>  Legacy alias for hybrid_assignment_policy: off|0, on|1, or auto|2 (case-insensitive). (Default value is: unset)
