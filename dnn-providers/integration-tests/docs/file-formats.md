@@ -1094,7 +1094,7 @@ execution_settings:
 | `.support.json` / `support.json` | `SupportClaims.cpp` at run time; `scripts/verify_support_claims.py` by hand | Required for new bundles (not for an expected-rejection bundle), but not enforced: a missing sidecar means "no claims" at run time and is not reported by the verifier. A sidecar that does not parse, and a broken claim, fail that bundle's test |
 | Golden `.bin` / `.dvc` | `IntegrationTestBundle.hpp`; `reference-data-scripts/verify_golden_bundles.py` | Falls back to a reference in `auto` mode, except one that the bundle metadata disables; fails in `golden` mode. A blob that is unreadable or has the wrong size fails the test that needs it, when that test runs |
 | Engine `.toml` | `TestSettings.hpp` | Binary exits 1 at startup |
-| `test_categories*.yaml` | `shared/ctest/parse_test_categories.py` | CMake **warning** at configure; that target's tier suites are not generated, so `ctest -L <tier>` runs fewer tests, with no other notice. Check the configure log or `ctest -N -L <tier>` |
+| `test_categories*.yaml` | `shared/ctest/parse_test_categories.py` | CMake **error** at configure when the parser rejects the YAML or its arguments (an invalid pattern, label or category, a YAML syntax error, an empty file or a top level that is not a mapping). An unreadable file or a Python failure stays a CMake **warning**: that target's tier suites are not generated, so `ctest -L <tier>` runs fewer tests, with no other notice. Check the configure log or `ctest -N -L <tier>` |
 
 The load problems that register a *failing* test are these: a tensor marked
 `is_runtime_pass_by_value` that still carries a baked `value`, malformed
