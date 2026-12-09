@@ -557,6 +557,11 @@ defaultInternalSupportParams = {
     # runs on; WGs launched past ProbeGrid then end.
     # Derived in Solution.py from EmitOccupancyProbe.
     "SupportOccupancyProbe": False,
+    # Kernel reads bit 29 of the first common kernarg dword (the gemm count) as "this
+    # call is a pure gemm" (beta 0, null bias/scaleAlphaVec, activation none) and then
+    # takes the pure-gemm store pass without loading the epilogue kernargs. The host
+    # sets the bit for single calls only. Derived in Solution.py.
+    "SupportPureGemmArgBit": False,
     # Use GG as G's backend
     "UseUniversalArgs": True,
     "UseSFC": False,
@@ -652,9 +657,10 @@ defaultBenchmarkCommonParameters = [
     {"1LDSBuffer": [0]},
     {"LDSSegmentInterleave": [0]},
     {"LDSSegmentBRotate": [0]},
+    {"MXScaleVgprInterleaveExtraVgpr": [False]},
     {"DepthU": [-1]},
     {"NonTemporalE": [0]},
-    {"NonTemporalGate": [0]},
+    {"NonTemporalGate": [-1]},
     {"NonTemporalD": [0]},
     {"NonTemporalC": [0]},
     {"NonTemporalA": [0]},

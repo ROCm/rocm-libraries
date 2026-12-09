@@ -77,18 +77,21 @@ inline hipdnn_plugin_sdk::ingestor::DeviceProperties deviceOf(const CensusEngine
     return properties;
 }
 
-/// Whether @p kernel is an MFMA pipeline's weight-transform helper (kernel_family 2). The
-/// dgrad helpers are loaded beside their instance and never matched, so no catalog the
-/// ranker sees holds one. A catalog whose kernels carry no kernel_family (the forward
-/// engines' implicit-GEMM kernels) ships none.
-inline bool isWeightTransformHelper(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+/// Whether @p kernel is a dgrad helper (kernel_family 2): an MFMA pipeline's weight
+/// transform, or the engine's table-upload kernel (direct_variant "table_upload", which an
+/// implicit-GEMM dispatch launches to write its record tables into the workspace). Helpers
+/// are loaded beside their instance and never matched, so no catalog the ranker sees holds
+/// one, and the ranker was trained without their direct_variants. A catalog whose kernels
+/// carry no kernel_family (the forward engines' implicit-GEMM kernels) ships none.
+inline bool isHelperKernel(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
 {
     return kernel.metadata.count("kernel_family") != 0
            && kernel.getIntMetadata("kernel_family") == 2;
 }
 
 /// Every selectable kernel the packed catalog ships, as the engine's catalog holds it (a
-/// field the descriptor omits takes the KMD default), by dtype.
+/// field the descriptor omits takes the KMD default), by dtype; helpers (isHelperKernel)
+/// are left out.
 inline std::map<std::string, std::vector<hipdnn_plugin_sdk::ingestor::KernelDefinition>>
     shippedKernelsByDtype(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
 {
@@ -111,7 +114,7 @@ inline std::map<std::string, std::vector<hipdnn_plugin_sdk::ingestor::KernelDefi
             }
             definition.priority = kernel.priority;
             definition.name = kernel.name;
-            if(isWeightTransformHelper(definition))
+            if(isHelperKernel(definition))
             {
                 continue;
             }

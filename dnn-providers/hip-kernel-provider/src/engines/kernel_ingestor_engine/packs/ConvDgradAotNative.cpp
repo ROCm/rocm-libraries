@@ -38,9 +38,9 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 
@@ -57,6 +57,10 @@
 /// equality on the geometry: a kernel serves a graph exactly when it has a plan there,
 /// and the dispatch runs that plan. Mirrors
 /// rocke/library/builders/common/convolution_backward_data.py.
+///
+/// Each engine also ships one HIP kernel of its own, ConvDgradTableUpload (kernel_family 2,
+/// direct_variant "table_upload", never matched): an implicit-GEMM dispatch launches it to
+/// write the plan's record tables into the caller's workspace (isTableUpload).
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
@@ -371,15 +375,30 @@ std::string archiveOf(const KernelDefinition& kernel)
         .generic_string();
 }
 
-/// Every helper kernel the engine has loaded, filed by HelperKey. The kernel prepare hook
-/// files each one when the engine's shared state is built, which precedes any match and
-/// any dispatch; the MFMA matcher and dispatch look their helpers up here, since no
-/// native hook sees the catalog. A key holding two different kernels is ambiguous and
-/// serves nothing.
+/// Where the table-upload kernel is looked up: the same archive and the same engine
+/// (its dispatch). It is no rocKE instance, so it has no pack, dtype or identity of its
+/// own to key on.
+struct TableUploadKey
+{
+    std::string archive;
+    DescriptorId dispatchId;
+
+    bool operator<(const TableUploadKey& other) const
+    {
+        return std::tie(archive, dispatchId) < std::tie(other.archive, other.dispatchId);
+    }
+};
+
+/// Every helper kernel the engine has loaded, filed by its key (HelperKey,
+/// TableUploadKey). The kernel prepare hook files each one when the engine's shared state
+/// is built, which precedes any match and any dispatch; the MFMA matcher and the dispatch
+/// look their helpers up here, since no native hook sees the catalog. A key holding two
+/// different kernels is ambiguous and serves nothing.
+template <typename Key>
 class HelperRegistry
 {
 public:
-    void add(HelperKey key, const KernelDefinition& kernel)
+    void add(Key key, const KernelDefinition& kernel)
     {
         const std::lock_guard<std::mutex> lock(_mutex);
         auto& entries = _helpers[std::move(key)];
@@ -394,7 +413,7 @@ public:
         entries.push_back(stripped(kernel));
     }
 
-    std::optional<KernelDefinition> find(const HelperKey& key) const
+    std::optional<KernelDefinition> find(const Key& key) const
     {
         const std::lock_guard<std::mutex> lock(_mutex);
         const auto it = _helpers.find(key);
@@ -415,12 +434,18 @@ private:
     }
 
     mutable std::mutex _mutex;
-    std::map<HelperKey, std::vector<KernelDefinition>> _helpers;
+    std::map<Key, std::vector<KernelDefinition>> _helpers;
 };
 
-HelperRegistry& helperRegistry()
+HelperRegistry<HelperKey>& helperRegistry()
 {
-    static HelperRegistry s_registry;
+    static HelperRegistry<HelperKey> s_registry;
+    return s_registry;
+}
+
+HelperRegistry<TableUploadKey>& tableUploadRegistry()
+{
+    static HelperRegistry<TableUploadKey> s_registry;
     return s_registry;
 }
 
@@ -479,6 +504,28 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
                                            reorganize ? instance.knobs.foldK32 : 0});
 }
 
+/// Whether @p kernel is @p target's table-upload kernel: packaged code whose metadata
+/// names the helper family and the "table_upload" variant. parseAotInstance knows no
+/// such variant, so it decodes as no instance and is never matched.
+bool isTableUpload(const KernelDefinition& kernel, const dgrad::Target& target)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* variant = metadata.stringField("direct_variant");
+    const auto* layout = metadata.stringField("layout");
+    return kernel.source.kind == KernelSourceKind::KPACK && variant != nullptr
+           && *variant == "table_upload" && layout != nullptr && *layout == "NHWC"
+           && metadata.intField("kernel_family")
+                  == std::optional<int64_t>(static_cast<int64_t>(dgrad::KernelFamily::HELPER))
+           && metadata.intField("wave_size") == std::optional<int64_t>(target.waveSize);
+}
+
+/// The table-upload kernel an implicit-GEMM dispatch of @p kernel launches: the one its
+/// engine ships in the same archive.
+std::optional<KernelDefinition> findTableUpload(const KernelDefinition& kernel)
+{
+    return tableUploadRegistry().find(TableUploadKey{archiveOf(kernel), kernel.dispatchId});
+}
+
 /// What an engine reads of one kernel on every graph, decoded from its metadata once: its dtype and its instance (nullopt for metadata no reviewed launch
 /// contract describes).
 struct AotPrepared
@@ -496,7 +543,8 @@ AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& targe
 /// The KernelPrepareFn registered under the kernel matcher's symbol: the SDK runs it once
 /// per kernel when the engine loads, so matching a graph reads AotPrepared instead of
 /// parsing some sixty metadata fields per kernel. It also files each helper kernel for
-/// the MFMA pipelines to find. Must not throw.
+/// the MFMA pipelines to find, and the table-upload kernel for implicit GEMM. Must not
+/// throw.
 template <const Engine& E>
 std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
@@ -508,6 +556,10 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
            && (prepared->dtype == "fp16" || prepared->dtype == "bf16"))
         {
             helperRegistry().add(helperKey(kernel, prepared->dtype, *instance->direct), kernel);
+        }
+        else if(!instance && isTableUpload(kernel, E.target))
+        {
+            tableUploadRegistry().add(TableUploadKey{archiveOf(kernel), kernel.dispatchId}, kernel);
         }
         return prepared;
     }
@@ -731,83 +783,76 @@ struct PreparedStep
     dgrad::Step step;
 };
 
-/// The plan's SUB_GEMM region, owned by the prepared plan: every implicit step's record
-/// table, uploaded once when the plan is prepared, as the rocKE sweep uploads it once
-/// before timing. A table depends on the problem and the instance only, so no launch
-/// re-uploads it, and the caller's workspace (which it may reuse between launches)
-/// never holds it.
-class DeviceTables
+namespace table_upload = hkp_conv_dgrad_table_upload;
+
+/// The signature of ConvDgradTableUpload (ConvDgradTableUploadContract.hpp): the
+/// destination, the word count and one chunk by value.
+const std::vector<KernelArgument>& tableUploadSignature()
 {
-public:
-    DeviceTables(int deviceOrdinal,
-                 const dgrad::Workspace& region,
-                 const std::vector<PreparedStep>& steps)
-        : _deviceOrdinal(deviceOrdinal)
-    {
-        // The table must land on the kernel's launch device: prepare() runs on whatever
-        // device happens to be current, which HandleDeviceResolver may resolve to a
-        // different one than the stream's (it prefers the stream's device over the
-        // current one), and kernelFor() admits another device of the same architecture.
-        const device::ScopedDevice scope(_deviceOrdinal);
-        if(!scope.bound())
-        {
-            checkHip(hipErrorInvalidDevice, "sub-GEMM table alloc: binding device");
-        }
-        checkHip(hipMalloc(&_data, static_cast<size_t>(region.bytes)), "sub-GEMM table alloc");
-        for(const auto& [code, step] : steps)
-        {
-            if(step.abi != dgrad::Abi::IMPLICIT)
-            {
-                continue;
-            }
-            const auto status = hipMemcpy(static_cast<char*>(_data) + step.tableOffset,
-                                          step.table.data(),
-                                          step.table.size() * sizeof(int32_t),
-                                          hipMemcpyHostToDevice);
-            if(status != hipSuccess)
-            {
-                static_cast<void>(hipFree(_data));
-                checkHip(status, "sub-GEMM table upload");
-            }
-        }
-    }
-    DeviceTables(const DeviceTables&) = delete;
-    DeviceTables& operator=(const DeviceTables&) = delete;
-    DeviceTables(DeviceTables&&) = delete;
-    DeviceTables& operator=(DeviceTables&&) = delete;
-    ~DeviceTables()
-    {
-        // Same device the allocation was made on: hipFree is bound to the allocating
-        // context, not whatever device happens to be current when this runs.
-        const device::ScopedDevice scope(_deviceOrdinal);
-        // A failure here (a device already reset) leaves nothing to release.
-        static_cast<void>(hipFree(_data));
-    }
+    static const std::vector<KernelArgument> s_signature{
+        {"global_buffer", static_cast<uint32_t>(sizeof(void*)), 0, "destination"},
+        {"by_value", static_cast<uint32_t>(sizeof(int32_t)), 8, "words"},
+        {"by_value", static_cast<uint32_t>(sizeof(table_upload::Chunk)), 12, "chunk"}};
+    return s_signature;
+}
 
-    char* data() const
-    {
-        return static_cast<char*>(_data);
-    }
+IngestorKernelCode loadTableUpload(const compilation::KpackKernelLoader& loader,
+                                   const MatchContext& context,
+                                   const KernelDefinition& kernel)
+{
+    auto code = buildIngestorKernelCode(loader, context, kernel, tableUploadSignature());
+    code.setBlockSize(static_cast<unsigned int>(table_upload::BLOCK_THREADS), 1, 1);
+    code.setGridSize(1, 1, 1);
+    code.setSharedMemBytes(0);
+    return code;
+}
 
-private:
-    void* _data = nullptr;
-    int _deviceOrdinal;
+/// One launch of the table-upload kernel: @c words words of @c chunk written at
+/// @c offset bytes into the SUB_GEMM region.
+struct TableChunk
+{
+    int64_t offset;
+    int32_t words;
+    table_upload::Chunk chunk;
 };
 
-/// The workspace the caller provides for @p plan: every region but SUB_GEMM, which the
-/// prepared plan owns (DeviceTables). An implicit-GEMM plan lays out SUB_GEMM alone, a
-/// direct plan never does, so no other region moves.
-int64_t callerWorkspaceBytes(const dgrad::Plan& plan)
+/// The plan's SUB_GEMM region as table-upload launches: every implicit step's record table
+/// at its tableOffset, cut into chunks the kernel takes by value. The region lives in the
+/// caller's workspace and launch() writes it there on the launch stream, ahead of the
+/// steps: a provider allocates nothing outside the caller's buffers, a device allocation
+/// or a blocking copy at plan build or destroy would invalidate another thread's
+/// global-mode stream capture, and a copy from host memory at launch waits on the host for
+/// the stream's earlier work. Empty when no step is implicit GEMM.
+std::vector<TableChunk> tableChunks(const dgrad::Plan& plan)
 {
-    int64_t end = 0;
-    for(const auto& region : plan.workspaces)
+    const auto region = plan.workspace(dgrad::Buffer::SUB_GEMM);
+    if(!region)
     {
-        if(region.name != dgrad::Buffer::SUB_GEMM)
+        return {};
+    }
+    std::vector<int32_t> image(static_cast<size_t>(region->bytes) / sizeof(int32_t));
+    for(const auto& step : plan.steps)
+    {
+        if(step.abi == dgrad::Abi::IMPLICIT)
         {
-            end = std::max(end, region.offset + region.bytes);
+            std::copy(step.table.begin(),
+                      step.table.end(),
+                      image.begin()
+                          + static_cast<std::ptrdiff_t>(step.tableOffset)
+                                / static_cast<std::ptrdiff_t>(sizeof(int32_t)));
         }
     }
-    return end;
+    std::vector<TableChunk> chunks;
+    for(size_t first = 0; first < image.size(); first += table_upload::CHUNK_WORDS)
+    {
+        const auto words
+            = std::min(image.size() - first, static_cast<size_t>(table_upload::CHUNK_WORDS));
+        TableChunk chunk{
+            static_cast<int64_t>(first * sizeof(int32_t)), static_cast<int32_t>(words), {}};
+        std::copy_n(image.begin() + static_cast<std::ptrdiff_t>(first), words, chunk.chunk.words);
+        chunks.push_back(chunk);
+    }
+    return chunks;
 }
 
 class PreparedConvDgrad : public PreparedDispatch
@@ -817,12 +862,14 @@ public:
                       std::array<int64_t, 3> bytes,
                       std::vector<PreparedStep> steps,
                       std::vector<dgrad::Workspace> workspaces,
-                      std::unique_ptr<DeviceTables> tables,
+                      std::optional<IngestorKernelCode> tableUpload,
+                      std::vector<TableChunk> tables,
                       bool zeroDx)
         : _binding(binding)
         , _bytes(bytes)
         , _steps(std::move(steps))
         , _workspaces(std::move(workspaces))
+        , _tableUpload(std::move(tableUpload))
         , _tables(std::move(tables))
         , _zeroDx(zeroDx)
     {
@@ -841,15 +888,20 @@ public:
     {
         return _steps;
     }
-    /// The caller-workspace regions (every one but SUB_GEMM).
+    /// The plan's regions of the caller's workspace, SUB_GEMM among them.
     const std::vector<dgrad::Workspace>& workspaces() const
     {
         return _workspaces;
     }
-    /// The SUB_GEMM region, or null when no step is implicit GEMM.
-    char* tables() const
+    /// The loaded table-upload kernel, present exactly when tables() is not empty.
+    const std::optional<IngestorKernelCode>& tableUpload() const
     {
-        return _tables ? _tables->data() : nullptr;
+        return _tableUpload;
+    }
+    /// The SUB_GEMM region's launches (tableChunks), empty when no step is implicit GEMM.
+    const std::vector<TableChunk>& tables() const
+    {
+        return _tables;
     }
     bool zeroDx() const
     {
@@ -862,7 +914,8 @@ private:
     // Holds every program/module and kernel view; owns no MatchContext data.
     std::vector<PreparedStep> _steps;
     std::vector<dgrad::Workspace> _workspaces;
-    std::unique_ptr<DeviceTables> _tables;
+    std::optional<IngestorKernelCode> _tableUpload;
+    std::vector<TableChunk> _tables;
     bool _zeroDx;
 };
 
@@ -883,17 +936,16 @@ public:
     {
     }
 
-    /// The plan's caller workspace: the MFMA pipelines' transposed (and reorganized)
-    /// weights; none for implicit GEMM (the prepared plan owns its record tables) or the
-    /// single-kernel direct pipelines. A kernel the graph does not admit needs none:
-    /// prepare() refuses it.
+    /// The plan's caller workspace: implicit GEMM's record tables (SUB_GEMM), the MFMA
+    /// pipelines' transposed (and reorganized) weights; none for the single-kernel direct
+    /// pipelines. A kernel the graph does not admit needs none: prepare() refuses it.
     size_t workspaceBytes(const MatchContext& context,
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel) const override
     {
         const auto matched = matchProblem(E, context);
         const auto plan = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
-        return plan ? static_cast<size_t>(callerWorkspaceBytes(*plan)) : 0;
+        return plan ? static_cast<size_t>(plan->workspaceBytes()) : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -912,6 +964,22 @@ public:
         requireBindings(E, bound, matched->binding);
         AotPrepared scratch;
         const auto& prepared = preparedOf<E>(kernel, scratch);
+        // Read before the loop below moves each step (and its table) away.
+        auto tables = tableChunks(*plan);
+        std::optional<IngestorKernelCode> tableUpload;
+        if(!tables.empty())
+        {
+            const auto helper = findTableUpload(kernel);
+            if(!helper)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    engineMessage(E,
+                                  "implicit-GEMM instance has no table-upload kernel in its "
+                                  "engine"));
+            }
+            tableUpload = loadTableUpload(_loader, context, *helper);
+        }
         // This pack ships prebuilt code objects only; aotKernelPlan already refused every
         // other source kind. Each step loads its own kernel under its ABI's signature.
         std::vector<PreparedStep> steps;
@@ -932,21 +1000,11 @@ public:
             }
             steps.push_back({loadKernel(_loader, context, *helper, step), std::move(step)});
         }
-        std::unique_ptr<DeviceTables> tables;
-        std::vector<dgrad::Workspace> workspaces;
-        for(const auto& region : plan->workspaces)
-        {
-            if(region.name == dgrad::Buffer::SUB_GEMM)
-            {
-                tables = std::make_unique<DeviceTables>(context.deviceId, region, steps);
-                continue;
-            }
-            workspaces.push_back(region);
-        }
         return std::make_unique<PreparedConvDgrad>(matched->binding,
                                                    matched->geometry.tensorBytes,
                                                    std::move(steps),
-                                                   std::move(workspaces),
+                                                   std::move(plan->workspaces),
+                                                   std::move(tableUpload),
                                                    std::move(tables),
                                                    plan->zeroDx);
     }
@@ -1000,7 +1058,7 @@ public:
                 engineMessage(E, "requires a workspace aligned to 16 bytes"));
         }
         // Each buffer a step can bind, with its size: the graph tensors and the regions
-        // of the caller's workspace (SUB_GEMM is the prepared plan's own).
+        // of the caller's workspace.
         const auto region = [&](dgrad::Buffer name) -> std::pair<char*, int64_t> {
             switch(name)
             {
@@ -1032,12 +1090,28 @@ public:
             // filter misses a residue): _dx_fully_written.
             checkHip(hipMemsetAsync(dx, 0, static_cast<size_t>(bytes[2]), stream), "dX zero-fill");
         }
+        // Every launch writes the record tables: the caller may reuse its workspace for
+        // anything between launches. Each chunk reaches the device as kernel arguments,
+        // which the launch copies, so nothing here waits on the host and a graph captured
+        // from this launch holds no reference to host memory.
+        char* tables = nullptr;
+        if(const auto& chunks = dgradPrepared.tables(); !chunks.empty())
+        {
+            tables = region(dgrad::Buffer::SUB_GEMM).first;
+            const auto& upload = dgradPrepared.tableUpload()->kernelForStream(stream);
+            for(const auto& chunk : chunks)
+            {
+                void* destination = tables + chunk.offset;
+                std::array<void*, 3> params{static_cast<void*>(&destination),
+                                            const_cast<int32_t*>(&chunk.words),
+                                            const_cast<table_upload::Chunk*>(&chunk.chunk)};
+                upload.launchWithParams(stream, params.data());
+            }
+        }
         for(const auto& [code, step] : dgradPrepared.steps())
         {
-            // The step's record table, already on the device (DeviceTables).
-            void* table = step.abi == dgrad::Abi::IMPLICIT
-                              ? dgradPrepared.tables() + step.tableOffset
-                              : nullptr;
+            // The step's record table, uploaded above.
+            void* table = step.abi == dgrad::Abi::IMPLICIT ? tables + step.tableOffset : nullptr;
             // The operands, each through the step's view of it where it has one.
             std::array<void*, 3> pointers{};
             std::array<int32_t, 3> sizes{};

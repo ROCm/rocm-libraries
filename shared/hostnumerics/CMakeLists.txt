@@ -24,6 +24,7 @@ configure_file(
 
 # Scalar, layout and Tensor APIs, including the generic physical-layout descriptor.
 add_library(hostnumerics-core STATIC
+    src/periodic_initialization.cpp
     src/reshape_permutation.cpp
     src/storage_size.cpp
     src/tensor.cpp
@@ -54,6 +55,7 @@ target_sources(hostnumerics-core
             include/roc/hostnumerics/reshape_permutation.hpp
             include/roc/hostnumerics/storage_size.hpp
             include/roc/hostnumerics/tensor.hpp
+            include/roc/hostnumerics/periodic_initialization.hpp
 )
 
 set_target_properties(hostnumerics-core

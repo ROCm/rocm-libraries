@@ -286,7 +286,14 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
     }
     assert names == sorted(
         [f"{slug(arch)}.{kind}.json" for kind in ("kmd", "udd", "ued", "uhd")]
-        + ["kernel_dtype_matches_graph.umd.json", "artifacts.dvc", ".gitignore"]
+        + [
+            f"{slug(arch)}_table_upload.kdp.json",
+            "ConvDgradTableUpload.cpp",
+            "ConvDgradTableUploadContract.hpp",
+            "kernel_dtype_matches_graph.umd.json",
+            "artifacts.dvc",
+            ".gitignore",
+        ]
         + (["heuristics.dvc"] if ships_a_ranker(arch) else [])
     )
     matcher = json.loads((folder / "kernel_dtype_matches_graph.umd.json").read_text())

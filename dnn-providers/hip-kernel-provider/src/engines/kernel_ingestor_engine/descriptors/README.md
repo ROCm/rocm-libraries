@@ -28,7 +28,14 @@ The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_u
 `gfx942_conv_dgrad_aot` and `gfx942_conv_fwd_aot` KDPs are stored in DVC (see
 [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare gfx950,
 gfx942 or gfx1250 only; `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`
-KDPs are in git and declare the gfx11 and gfx12 RDNA targets. Each bundle packs for a build that has
+KDPs are in git and declare the gfx11 and gfx12 RDNA targets. Every conv dgrad bundle also
+carries a small KDP in git, `<arch>_conv_dgrad_aot_table_upload.kdp.json`. It holds one
+`hip` kernel built from the bundle's own `ConvDgradTableUpload.cpp`, which
+writes an implicit-GEMM plan's record tables into the caller's workspace. The kernel and its
+launch contract (`ConvDgradTableUploadContract.hpp`) are copied into every dgrad bundle, so
+that each bundle packs on its own (the UHD pipeline packs one engine's folder alone); the
+copies must stay byte-identical (`test_conv_dgrad_table_upload_copies.py`), and
+`packs/ConvDgradAotNative.cpp` includes the gfx950 copy. Each bundle packs for a build that has
 rocKE enabled (`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, which keeps the `rocKE/` folder in the
 walk) and whose GPU targets include an arch its KDP declares; for the DVC-backed bundles
 the KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s heuristic model is
