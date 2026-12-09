@@ -3856,6 +3856,47 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                     )
                     self.assertIn("getelementptr i8, ptr addrspace(1)", on_ir)
 
+    def test_scalar_dma_offset_prefetch_headroom_preflight(self):
+        from kernels.gfx950.attention_dense import (
+            Gfx950AttentionDenseSpec,
+            supports_attention_dense,
+        )
+
+        for skv, ragged in ((16_777_152, False), (16_777_215, True)):
+            spec_on = Gfx950AttentionDenseSpec(
+                batch=1,
+                seqlen_q=128,
+                seqlen_kv=skv,
+                num_query_heads=1,
+                num_kv_heads=1,
+                head_size=64,
+                block_m=128,
+                block_n=64,
+                dtype="bf16",
+                causal=False,
+                ragged=ragged,
+                scalar_dma_offset=True,
+            )
+            ok, reason = supports_attention_dense(spec_on)
+            self.assertFalse(ok)
+            self.assertIn("scalar_dma_offset", reason)
+            spec_off = Gfx950AttentionDenseSpec(
+                batch=1,
+                seqlen_q=128,
+                seqlen_kv=skv,
+                num_query_heads=1,
+                num_kv_heads=1,
+                head_size=64,
+                block_m=128,
+                block_n=64,
+                dtype="bf16",
+                causal=False,
+                ragged=ragged,
+                scalar_dma_offset=False,
+            )
+            ok_off, _ = supports_attention_dense(spec_off)
+            self.assertTrue(ok_off)
+
         # Incompatible loaders must be rejected at spec construction rather than
         # silently ignored.
         incompatible = (

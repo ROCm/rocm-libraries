@@ -628,6 +628,21 @@ bool rocke_gfx950_supports_attention_dense(const rocke_gfx950_attention_dense_sp
                                       reason,
                                       cap))
         return false;
+    if(s->scalar_dma_offset)
+    {
+        const int64_t kv_elem_bytes = rocke_gfx950_attention_dense_kv_elem_bytes(s);
+        const int64_t kv_row_bytes = (int64_t)b.num_kv_heads * b.head_size * kv_elem_bytes;
+        const int64_t kv_bytes = (int64_t)b.batch * b.seqlen_kv * kv_row_bytes;
+        const int64_t prefetch_bytes = (int64_t)2 * b.block_n * kv_row_bytes;
+        if(kv_bytes + prefetch_bytes >= ROCKE_ATTENTION_DENSE_INT32_LIMIT)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "K/V extent + prefetch headroom (%lld + %lld B) reaches the 32-bit "
+                            "scalar_dma_offset soff_bytes limit (%lld B)",
+                            (long long)kv_bytes,
+                            (long long)prefetch_bytes,
+                            (long long)ROCKE_ATTENTION_DENSE_INT32_LIMIT);
+    }
     bool bm_ok = false;
     for(const auto& geometry : ROCKE_DENSE_TILE_GEOMETRIES)
         bm_ok = bm_ok || b.block_m == geometry.block_m;
