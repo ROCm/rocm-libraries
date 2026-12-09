@@ -17,6 +17,13 @@
 namespace hipdnn_gpu_ref
 {
 
+// True for the data types createGpuAllCloseValidator() accepts.
+bool hasGpuAllCloseValidator(hipdnn_frontend::DataType dataType);
+
+// True for the data types whose failed device allClose comparison may be graded again on
+// the host: the floating-point types with a device validator.
+bool mayRegradeOnHostAfterDeviceFailure(hipdnn_frontend::DataType dataType);
+
 // Factory function to create a GPU allClose validator for the given data type.
 // Mirrors the createAllCloseValidator() API from CpuFpReferenceValidation.hpp.
 std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation>

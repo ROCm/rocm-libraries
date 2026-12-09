@@ -51,6 +51,9 @@ constexpr int64_t K_UID_B = 4; // unnamed
 constexpr int64_t K_UID_INT = 6; // named "counts", INT32
 // Not wired to a node: a dense [B, H, S, 1] row statistic for the live-row tests.
 constexpr int64_t K_UID_STATS = 7; // named "stats"
+// Not wired to a node: outputs of types the device validators do not cover.
+constexpr int64_t K_UID_BOOL = 8; // named "flags", BOOLEAN
+constexpr int64_t K_UID_FP8 = 9; // named "q8", FP8_E4M3
 
 // The batchnorm graph the other bundle tests use, with uid 5 given a name so both
 // label paths are reachable: uid 5 reports its name, uid 4 falls back to its uid.
@@ -74,7 +77,11 @@ const std::string K_GRAPH
       R"({"name": "counts", "uid": 6, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
       R"("data_type": "int32", "virtual": false}, )"
       R"({"name": "stats", "uid": 7, "strides": [12, 4, 1, 1], "dims": [2, 3, 4, 1], )"
-      R"("data_type": "float", "virtual": false}], "io_data_type": "float", )"
+      R"("data_type": "float", "virtual": false}, )"
+      R"({"name": "flags", "uid": 8, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
+      R"("data_type": "boolean", "virtual": false}, )"
+      R"({"name": "q8", "uid": 9, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
+      R"("data_type": "fp8_e4m3", "virtual": false}], "io_data_type": "float", )"
       R"("compute_data_type": "float", "intermediate_data_type": "float", "name": ""})";
 // Built the same way the bundle loader builds one, so these tests walk a real
 // flatbuffer graph rather than a hand-rolled attribute map.
@@ -776,6 +783,74 @@ TEST_P(TestOutputComparisonSite, UnwrittenIntegerOutputFailsEvenWhenBothSidesMat
         compareTensor(K_UID_INT, attrs, *expected, *actual, exact(), GetParam(), "b").has_value());
 }
 
+// The device has no allclose validator for BOOLEAN or FP8, so the device site grades these
+// on the host. No device is touched.
+static void expectGradedOnTheHostAtTheDeviceSite(int64_t uid, const char* typeName)
+{
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(uid);
+
+    auto expected = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    auto matching = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    auto differing = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    expected->fillTensorWithValue(1.0f);
+    matching->fillTensorWithValue(1.0f);
+    differing->fillTensorWithValue(0.0f);
+
+    std::optional<hipdnn_integration_tests::bundle::TensorMismatch> mismatch;
+    ASSERT_NO_THROW(mismatch = compareTensor(
+                        uid, attrs, *expected, *matching, exact(), ValidationSite::DEVICE, "b"));
+    EXPECT_FALSE(mismatch.has_value());
+
+    ASSERT_NO_THROW(mismatch = compareTensor(
+                        uid, attrs, *expected, *differing, exact(), ValidationSite::DEVICE, "b"));
+    ASSERT_TRUE(mismatch.has_value());
+    const std::string note = std::string("Graded on the host: the device has no allclose "
+                                         "validator for ")
+                             + typeName;
+    EXPECT_EQ(mismatch->report.rfind(note, 0), 0u) << mismatch->report;
+}
+
+TEST(TestOutputComparison, BooleanOutputAtTheDeviceSiteIsGradedOnTheHost)
+{
+    expectGradedOnTheHostAtTheDeviceSite(K_UID_BOOL, "BOOLEAN");
+}
+
+TEST(TestOutputComparison, Fp8OutputAtTheDeviceSiteIsGradedOnTheHost)
+{
+    expectGradedOnTheHostAtTheDeviceSite(K_UID_FP8, "FP8_E4M3");
+}
+
+// RMS is an explicit override: it keeps its own report where the device has no validator
+// and is not graded on the host.
+TEST(TestOutputComparison, RmsOnABooleanOutputAtTheDeviceSiteStillRefuses)
+{
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_BOOL);
+
+    auto expected = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    auto actual = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    expected->fillTensorWithValue(1.0f);
+    actual->fillTensorWithValue(1.0f);
+
+    std::optional<hipdnn_integration_tests::bundle::TensorMismatch> mismatch;
+    ASSERT_NO_THROW(mismatch = compareTensor(K_UID_BOOL,
+                                             attrs,
+                                             *expected,
+                                             *actual,
+                                             ComparisonTolerance::rms(K_RMS_THRESHOLD),
+                                             ValidationSite::DEVICE,
+                                             "b"));
+    ASSERT_TRUE(mismatch.has_value());
+    EXPECT_NE(mismatch->report.find("BOOLEAN"), std::string::npos);
+    EXPECT_NE(mismatch->report.find("validator_overrides"), std::string::npos);
+    EXPECT_EQ(mismatch->report.find("Graded on the host"), std::string::npos);
+}
+
 // A ValidatorKind with no case in makeValidator must not be graded by whichever branch
 // happens to fall through. Silently comparing a tensor with a validator nobody chose is
 // the failure mode this whole mechanism exists to prevent, so the unhandled kind is
@@ -930,6 +1005,48 @@ TEST(TestGpuOutputComparison, DeviceSiteStillRejectsWhatTheHostRejects)
                                "b")
                      .has_value())
         << "atol still decides the finite elements";
+}
+
+// A failed integer comparison keeps the device verdict: INT32_MIN differs from 0, which the
+// host integer validator would accept.
+TEST(TestGpuOutputComparison, DeviceIntegerFailureIsNotRegradedOnTheHost)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_INT);
+
+    auto expected = intTensor(attrs, 0);
+    auto actual = intTensor(attrs, std::numeric_limits<int32_t>::min());
+
+    const auto mismatch
+        = compareTensor(K_UID_INT, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "b");
+    ASSERT_TRUE(mismatch.has_value());
+    EXPECT_EQ(mismatch->report.find("Graded on the host"), std::string::npos) << mismatch->report;
+}
+
+TEST(TestGpuOutputComparison, DeviceFailureReportSaysTheHostDecided)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
+
+    auto expected = floatTensor(attrs, 3.5f);
+    auto actual = floatTensor(attrs, 3.5f);
+    ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*expected, 3.5f));
+    ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*actual, 9.25f));
+
+    const auto mismatch
+        = compareTensor(K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "b");
+    ASSERT_TRUE(mismatch.has_value());
+    EXPECT_EQ(mismatch->report.rfind("Graded on the host after the device comparison failed.", 0),
+              0u)
+        << mismatch->report;
 }
 
 // The host grading at the device site reads the values the engine and the reference left

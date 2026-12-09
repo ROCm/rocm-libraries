@@ -611,11 +611,15 @@ host validator only in a C++ graph test. A comparison that resolves to the
 device therefore fails that tensor
 ([details](file-formats.md#per-engine-test-config--configengine_nametoml)). In a
 bundle test, the `allclose` comparison of a floating-point output treats two
-infinities of the same sign as equal on the host; on the device this applies
-only to `FLOAT`, `HALF`, `BFLOAT16` and `DOUBLE` (an FP8 output is graded
-host-only, same as a C++ graph test), and a `DOUBLE` output that fails the
-device check only on double-precision drift is re-graded by the host's float
-arithmetic, as it already is at the host site. The
+infinities of the same sign as equal on the host. On the device this applies
+to `FLOAT`, `HALF`, `BFLOAT16` and `DOUBLE`. A floating-point device comparison
+that fails is graded again on the host, and the host result is final. A failed
+integer comparison keeps its device result. A default `allclose` output of a type
+with no device validator (`BOOLEAN`, FP8) is graded on the host only. A failure
+report that the host decided starts with a line that says so. The `rms` override
+is not graded again on the host. A `DOUBLE` output that fails the device check
+only on double-precision drift is re-graded by the host's float arithmetic, as it
+already is at the host site. The C++ graph tests do not fall back to the host. The
 comparison of a ragged output, or of an output with `live_rows`, runs on the
 host under `auto` and `cpu`. The
 `hipdnn_golden_data_tests` binary replaces the retired `golden-check` mode.

@@ -69,8 +69,10 @@ using ExpectedTensorLookup = std::function<hipdnn_data_sdk::utilities::ITensor&(
 /// are both -inf and are both right. makeValidator() has no device implementation of it.
 ///
 /// compareTensor() grades a floating-point ALLCLOSE tensor as
-/// ALLCLOSE_MATCHING_INFINITIES on the host, and a FLOAT, HALF, BFLOAT16 or DOUBLE one
-/// also on the device.
+/// ALLCLOSE_MATCHING_INFINITIES on the host. At the device site, an ALLCLOSE tensor
+/// whose data type has a device validator is graded on the device first. A floating-point
+/// tensor that fails there is graded on the host. A tensor whose data type has no device
+/// validator is graded on the host. The device verdict of an integer tensor stands.
 ///
 /// Nothing selects RMS or ALLCLOSE_MATCHING_INFINITIES on its own: only an engine's
 /// TOML config can, via a [[validator_overrides]] entry naming the tensor.
@@ -125,10 +127,13 @@ using ToleranceLookup = std::function<ComparisonTolerance(
 /// host, whichever site made the pass/fail call.
 ///
 /// A floating-point tensor graded by ALLCLOSE or ALLCLOSE_MATCHING_INFINITIES matches
-/// same-signed infinities on the host (see ValidatorKind). At the device site, a FLOAT,
-/// HALF, BFLOAT16 or DOUBLE tensor graded by either kind follows the same rule: a tensor
-/// that fails the device allclose is graded again on the host. A ragged tensor at the
-/// device site is reported as not comparable.
+/// same-signed infinities on the host (see ValidatorKind). At the device site, an
+/// ALLCLOSE tensor passes if the device allclose passes. A failed floating-point tensor,
+/// and an ALLCLOSE tensor whose data type has no device validator, are graded on the
+/// host; the host verdict is final, and a failure report then starts with a line that
+/// says the host decided. A failed integer tensor keeps its device verdict. RMS, and an
+/// ALLCLOSE_MATCHING_INFINITIES tensor that is not floating-point, keep their own
+/// device-site reports. A ragged tensor at the device site is reported as not comparable.
 std::optional<TensorMismatch>
     compareTensor(int64_t uid,
                   const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs,

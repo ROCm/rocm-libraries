@@ -9,6 +9,37 @@
 namespace hipdnn_gpu_ref
 {
 
+bool hasGpuAllCloseValidator(hipdnn_frontend::DataType dataType)
+{
+    switch(dataType)
+    {
+    case hipdnn_frontend::DataType::FLOAT:
+    case hipdnn_frontend::DataType::HALF:
+    case hipdnn_frontend::DataType::BFLOAT16:
+    case hipdnn_frontend::DataType::DOUBLE:
+    case hipdnn_frontend::DataType::INT8:
+    case hipdnn_frontend::DataType::UINT8:
+    case hipdnn_frontend::DataType::INT32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool mayRegradeOnHostAfterDeviceFailure(hipdnn_frontend::DataType dataType)
+{
+    switch(dataType)
+    {
+    case hipdnn_frontend::DataType::FLOAT:
+    case hipdnn_frontend::DataType::HALF:
+    case hipdnn_frontend::DataType::BFLOAT16:
+    case hipdnn_frontend::DataType::DOUBLE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation> createGpuAllCloseValidator(
     hipdnn_frontend::DataType dataType, float absoluteTolerance, float relativeTolerance)
 {

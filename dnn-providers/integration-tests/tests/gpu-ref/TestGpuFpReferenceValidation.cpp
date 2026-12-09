@@ -477,6 +477,50 @@ TEST(TestGpuValidatorFactory, ThrowsOnUnsupportedType)
                  std::runtime_error);
 }
 
+TEST(TestGpuValidatorFactory, HasGpuAllCloseValidatorMatchesTheFactory)
+{
+    using hipdnn_frontend::DataType;
+    for(const auto type : {DataType::FLOAT,
+                           DataType::HALF,
+                           DataType::BFLOAT16,
+                           DataType::DOUBLE,
+                           DataType::INT8,
+                           DataType::UINT8,
+                           DataType::INT32})
+    {
+        EXPECT_TRUE(hasGpuAllCloseValidator(type));
+        EXPECT_NE(createGpuAllCloseValidator(type), nullptr);
+    }
+    for(const auto type : {DataType::BOOLEAN,
+                           DataType::FP8_E4M3,
+                           DataType::FP8_E5M2,
+                           DataType::FP8_E4M3_FNUZ,
+                           DataType::FP8_E5M2_FNUZ})
+    {
+        EXPECT_FALSE(hasGpuAllCloseValidator(type));
+        EXPECT_THROW(createGpuAllCloseValidator(type), std::runtime_error);
+    }
+}
+
+TEST(TestGpuValidatorFactory, OnlyFloatingPointTypesMayBeRegradedOnTheHostAfterAFailure)
+{
+    using hipdnn_frontend::DataType;
+    for(const auto type : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16, DataType::DOUBLE})
+    {
+        EXPECT_TRUE(mayRegradeOnHostAfterDeviceFailure(type));
+    }
+    for(const auto type : {DataType::INT8,
+                           DataType::UINT8,
+                           DataType::INT32,
+                           DataType::INT64,
+                           DataType::BOOLEAN,
+                           DataType::FP8_E4M3,
+                           DataType::FP8_E5M2})
+    {
+        EXPECT_FALSE(mayRegradeOnHostAfterDeviceFailure(type));
+    }
+}
+
 TEST(TestGpuValidatorFactory, TemplatedCreatesFloat)
 {
     const auto validator = createGpuAllCloseValidator<float>();

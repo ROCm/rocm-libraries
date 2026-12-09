@@ -116,35 +116,65 @@ bool isFloatingPoint(hipdnn_flatbuffers_sdk::data_objects::DataType dataType)
     }
 }
 
-// The floating-point data types that have a device allclose validator.
-bool hasDeviceAllClose(hipdnn_flatbuffers_sdk::data_objects::DataType dataType)
+// Grades an allclose tensor at the device site. A type without a device validator is graded
+// on the host. A floating-point tensor that fails on the device is graded again on the
+// host, where same-signed infinities match; the host verdict is final. The device verdict
+// of any other type stands.
+std::optional<TensorMismatch>
+    gradeOnDeviceThenHost(int64_t uid,
+                          hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
+                          const std::string& label,
+                          hipdnn_data_sdk::utilities::ITensor& expected,
+                          hipdnn_data_sdk::utilities::ITensor& actual,
+                          const ComparisonTolerance& tolerance,
+                          const std::string& contextLine)
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    return dataType == DataType::FLOAT || dataType == DataType::HALF
-           || dataType == DataType::BFLOAT16 || dataType == DataType::DOUBLE;
-}
-
-// Grades a floating-point allclose tensor at the device site so that same-signed
-// infinities match, as on the host. The device validator fails every infinity, so a
-// tensor that fails on the device is graded again on the host.
-bool deviceAllCloseMatchingInfinities(hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
-                                      const std::string& label,
-                                      hipdnn_data_sdk::utilities::ITensor& expected,
-                                      hipdnn_data_sdk::utilities::ITensor& actual,
-                                      ComparisonTolerance tolerance)
-{
-    tolerance.kind = ValidatorKind::ALLCLOSE;
-    if(makeValidator(dataType, label, tolerance, ValidationSite::DEVICE)
-           .validator->allClose(expected, actual))
+    const auto frontendType = hipdnn_test_sdk::utilities::sdkToFrontendDataType(dataType);
+    const bool deviceCan = hipdnn_gpu_ref::hasGpuAllCloseValidator(frontendType);
+    if(deviceCan)
     {
-        return true;
+        ComparisonTolerance deviceTolerance = tolerance;
+        deviceTolerance.kind = ValidatorKind::ALLCLOSE;
+        if(makeValidator(dataType, label, deviceTolerance, ValidationSite::DEVICE)
+               .validator->allClose(expected, actual))
+        {
+            return std::nullopt;
+        }
+        if(!hipdnn_gpu_ref::mayRegradeOnHostAfterDeviceFailure(frontendType))
+        {
+            return TensorMismatch{
+                uid,
+                label,
+                formatMismatchReport(
+                    uid, label, dataType, expected, actual, tolerance, contextLine)};
+        }
     }
 
     expected.rawHostData();
     actual.rawHostData();
-    tolerance.kind = ValidatorKind::ALLCLOSE_MATCHING_INFINITIES;
-    return makeValidator(dataType, label, tolerance, ValidationSite::HOST)
-        .validator->allClose(expected, actual);
+    ComparisonTolerance hostTolerance = tolerance;
+    hostTolerance.kind = isFloatingPoint(dataType) ? ValidatorKind::ALLCLOSE_MATCHING_INFINITIES
+                                                   : ValidatorKind::ALLCLOSE;
+    auto selection = makeValidator(dataType, label, hostTolerance, ValidationSite::HOST);
+    if(selection.validator == nullptr)
+    {
+        return TensorMismatch{uid, label, std::move(selection.error)};
+    }
+    if(selection.validator->allClose(expected, actual))
+    {
+        return std::nullopt;
+    }
+
+    const std::string note
+        = deviceCan
+              ? "Graded on the host after the device comparison failed.\n"
+              : std::string("Graded on the host: the device has no allclose validator for ")
+                    + hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(dataType) + ".\n";
+    return TensorMismatch{
+        uid,
+        label,
+        note
+            + formatMismatchReport(uid, label, dataType, expected, actual, tolerance, contextLine)};
 }
 
 } // namespace
@@ -308,18 +338,13 @@ std::optional<TensorMismatch>
             tolerance.kind = ValidatorKind::ALLCLOSE_MATCHING_INFINITIES;
         }
     }
-    else if(hasDeviceAllClose(dataType)
-            && (tolerance.kind == ValidatorKind::ALLCLOSE
-                || tolerance.kind == ValidatorKind::ALLCLOSE_MATCHING_INFINITIES))
+    else if(tolerance.kind == ValidatorKind::ALLCLOSE
+            || (tolerance.kind == ValidatorKind::ALLCLOSE_MATCHING_INFINITIES
+                && hipdnn_gpu_ref::mayRegradeOnHostAfterDeviceFailure(
+                    hipdnn_test_sdk::utilities::sdkToFrontendDataType(dataType))))
     {
-        if(deviceAllCloseMatchingInfinities(dataType, label, expected, actual, tolerance))
-        {
-            return std::nullopt;
-        }
-        return TensorMismatch{
-            uid,
-            label,
-            formatMismatchReport(uid, label, dataType, expected, actual, tolerance, contextLine)};
+        return gradeOnDeviceThenHost(
+            uid, dataType, label, expected, actual, tolerance, contextLine);
     }
 
     auto selection = makeValidator(dataType, label, tolerance, site);
