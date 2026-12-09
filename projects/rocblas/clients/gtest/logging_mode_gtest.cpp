@@ -72,6 +72,15 @@ namespace
                     testing_kernel_select_non_hipblaslt(arg);
                 else if(!strcmp(arg.function, "kernel_select_check_only"))
                     testing_kernel_select_check_only(arg);
+                else if(!strcmp(arg.function, "kernel_select_hipblaslt_grouped"))
+                    testing_kernel_select_hipblaslt_grouped_sgemm(arg);
+                else
+                    FAIL() << "Internal error: Test called with unknown function: " << arg.function;
+            }
+            else if constexpr(std::is_same_v<T, rocblas_double_complex>)
+            {
+                if(!strcmp(arg.function, "kernel_select_hipblaslt_grouped"))
+                    testing_kernel_select_hipblaslt_grouped_zgemm(arg);
                 else
                     FAIL() << "Internal error: Test called with unknown function: " << arg.function;
             }
