@@ -346,7 +346,9 @@ Linux, Linux with StinkyTofu built shared, Linux with StinkyTofu built static, a
 uses the [`pip-install-test`](../../../.github/actions/pip-install-test/action.yml) action, which
 does a `pip install` of the rocisa package into a fresh virtual environment and then runs `pytest`
 on [`rocisa/test/`](rocisa/test/). The two StinkyTofu jobs set `ROCISA_PLUGIN_TEST_MODE`, so a plugin
-test whose prerequisite was not built fails instead of skipping. The lane runs on changes under
+test whose prerequisite was not built fails instead of skipping. The static job still skips the two
+tests that load the example plugin with `dlopen`, by design: a static StinkyTofu build produces no
+such plugin. The lane runs on changes under
 `rocisa/**` and `shared/stinkytofu/**` (see
 [`component_ci.py`](../../../.github/scripts/component_ci.py)).
 
