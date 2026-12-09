@@ -825,6 +825,7 @@ public:
                         converged    = false;
 
                         RETURN_IF_HIP_ERROR(rocsparse::on_device(p_iter, nmaxiter_, stream));
+                        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
                         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
                     }
                     else
@@ -867,7 +868,8 @@ public:
 
             RETURN_IF_HIP_ERROR(
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
-
+            // The copy reads the caller's nmaxiter or a local: finish it before returning.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
             return rocsparse_status_success;
         }
     };
