@@ -269,7 +269,9 @@ globalParameters["CMakeCFlags"] = ""  # pass flags to cmake
 globalParameters["AsanBuild"] = False  # build with asan
 #globalParameters["SaveTemps"] = False  # Generate intermediate results of hip kernels
 globalParameters["KeepBuildTmp"] = False  # If true, do not remove artifacts in build_tmp
-globalParameters["OutputLoopIR"] = False  # If true, also dump the LoopModel θ-IR to a sibling ir/ dir
+# If true, also dump a LoopModel kernel's θ-IR and GIR to a sibling ir/ dir, and the GIR view of the
+# frame of a kernel the GIR frame recorder describes (Components/GirFrame/LegacyDump.girText).
+globalParameters["OutputLoopIR"] = False
 globalParameters["LoopModelIRVerify"] = False  # Set True for verifying LoopModel IR.
 globalParameters["LoopModelIRVerifyOnly"] = False  # Verify LoopModel IR without emitting assembly.
 globalParameters["GIRScheduleDumpPath"] = ""  # Directory for editable per-kernel GIR schedules.
