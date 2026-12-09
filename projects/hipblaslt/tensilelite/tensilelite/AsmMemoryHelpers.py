@@ -20,6 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+from rocisa import rocIsa
 from rocisa.code import Module
 from rocisa.container import DSModifiers, EXEC, MemTokenData, sgpr, vgpr
 from rocisa.instruction import \
@@ -168,7 +169,7 @@ def isLdsNoopAtomicIsa(kernel):
     """Whether the kernel's ISA takes the LDS no-op atomic (ldsNoopAtomic): ISA 12.5, the gfx125x targets. Every
     placement of the no-op atomic checks it: the TDM store and the TDM load of C of a TDMStoreInst kernel, and the
     placements of isTensorLoadNoopAtomic."""
-    return tuple(kernel["ISA"][:2]) == (12, 5)
+    return bool(rocIsa.getInstance().getArchCaps()["NeedsLdsNoopAtomic"])
 
 def isTensorLoadNoopAtomic(kernel):
     """Whether each wave runs the LDS no-op atomic ahead of tensor loads into LDS, before the persistent loop and at the
