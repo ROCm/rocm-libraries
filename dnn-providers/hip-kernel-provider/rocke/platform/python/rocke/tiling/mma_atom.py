@@ -216,6 +216,18 @@ class AccToOperand:
         """One operand from the cast elements of one step (`vec_pack`)."""
         return b.vec_pack(elems, dtype)
 
+    def build(
+        self, b: Any, step: int, value: Callable[[int, int], Any], dtype: Any
+    ) -> Any:
+        """The operand of K step `step`. For each element in `plan` order: `value(tile, reg)` makes the
+        f32 value (the kernel computes it here, for example `exp2` and the row-sum add), then the atom
+        casts it with `cast_f32_to`. One `vec_pack` closes the step. This keeps the control order
+        `value, cast, value, cast, ... pack`."""
+        elems = []
+        for t, r in self.plan[step]:
+            elems.append(b.cast_f32_to(value(t, r), dtype))
+        return self.pack(b, elems, dtype)
+
     def __call__(self, b: Any, tiles: List[List[Any]], dtype: Any) -> List[Any]:
         """All operands: per step, `cast_f32_to` of each element in `plan` order, then `vec_pack`.
         `tiles[t][r]` is the f32 value of register `r` of tile `t`. A kernel that makes each value just

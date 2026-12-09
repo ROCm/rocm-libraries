@@ -565,4 +565,56 @@ class Elementwise:
         return b.vec_pack(self.values(b, vec, n), F32)
 
 
-__all__ += ["BiasActivation", "Elementwise"]
+@dataclass(frozen=True)
+class GroupStore:
+    """Store scaled accumulators as `per_lane` consecutive rows per global store (AICK-3607, F8).
+
+    The accumulator layout `acc` has `groups` groups of `per_lane` consecutive rows per lane (4 groups
+    of 4 at row stride 8 in the 32 x 32 atom). For each accumulator `i` (an `atom` rows block),
+    each group, and each chunk of `width` rows, the atom emits `fmul(acc, scale)`, `cast_f32_to`, one
+    `vec_pack`, and one `global_store_vN(width)` at element index `base + row`. The attention
+    kernels store `O^T` this way: row = head dim, so `width` dims are contiguous in memory.
+
+    **width** divides `per_lane` (4: one 8-byte store of f16). **base** is the element index of the
+    lane's query row (IR value). `parts` is `acc.lane_parts(b, lane)`.
+    """
+
+    acc: AccLayout
+    dtype: Any
+    width: int = 4
+
+    def __post_init__(self) -> None:
+        if self.acc.per_lane % self.width:
+            raise ValueError(
+                f"width {self.width} does not divide {self.acc.per_lane} rows"
+            )
+
+    def emit(
+        self, b: Any, ptr: Any, base: Any, parts: dict, accs: Sequence[Any], scale: Any
+    ) -> None:
+        from ..core.ir import type_bytes
+
+        a, c = self.acc, b.const_i32
+        row0 = a.coords(b, parts, 0)[0]  # the lane's first row in the atom
+        for i, vec in enumerate(accs):
+            for g in range(a.groups):
+                for k in range(0, a.per_lane, self.width):
+                    off = c(i * a.atom + g * a.group_stride + k)
+                    addr = b.add(base, b.add(off, row0))
+                    vals = [
+                        b.cast_f32_to(
+                            b.fmul(b.vec_extract(vec, g * a.per_lane + j), scale),
+                            self.dtype,
+                        )
+                        for j in range(k, k + self.width)
+                    ]
+                    b.global_store_vN(
+                        ptr,
+                        addr,
+                        b.vec_pack(vals, self.dtype),
+                        self.width,
+                        align=type_bytes(self.dtype) * self.width,
+                    )
+
+
+__all__ += ["BiasActivation", "Elementwise", "GroupStore"]

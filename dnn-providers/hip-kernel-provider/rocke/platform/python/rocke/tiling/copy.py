@@ -123,6 +123,15 @@ class G2R(_CopyAtom):
             rsrc, voffset, soffset, dtype, _elems(self.width, dtype)
         )
 
+    def emit_global(
+        self, b: Any, ptr: Any, index: Any, dtype: Any, align: int | None = None
+    ) -> Any:
+        """The flat form: `global_load_dwordx{1,2,4}` at element `index` of `ptr` (no buffer
+        resource, no bounds clamp). The attention kernels load Q this way."""
+        return b.global_load_vN(
+            ptr, index, dtype, _elems(self.width, dtype), align=align
+        )
+
 
 @dataclass(frozen=True)
 class R2L(_CopyAtom):

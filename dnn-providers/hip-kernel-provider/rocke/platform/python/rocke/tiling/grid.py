@@ -213,18 +213,24 @@ class HeadTileMap:
         block = self.blocks - 1 - z if self.reverse else z
         return block, head, x
 
-    def emit(self, b: Any) -> Tuple[Any, Any, Any]:
-        """`(block, head, batch)` as IR values from the block ids."""
+    def emit(self, b: Any, runtime: Optional[dict] = None) -> Tuple[Any, Any, Any]:
+        """`(block, head, batch)` as IR values from the block ids.
+
+        **runtime** replaces the build-time extents by IR values when the kernel takes the shape as
+        kernel parameters: keys `heads_kv`, `gqa`, `blocks` (any subset). The fields of the map then
+        give the launch grid only."""
+        rt = runtime or {}
         x, y, z = b.block_id_x(), b.block_id_y(), b.block_id_z()
         if self.order == "qb_minor":
             return x, y, z
         c = b.const_i32
-        head = b.add(
-            b.mul(b.mod(y, c(self.heads_kv)), c(self.gqa)), b.div(y, c(self.heads_kv))
-        )
-        block = b.sub(b.sub(c(self.blocks), c(1)), z) if self.reverse else z
+        hkv = rt.get("heads_kv", c(self.heads_kv))
+        gqa = rt.get("gqa", c(self.gqa))
+        blocks = rt.get("blocks", c(self.blocks))
+        head = b.add(b.mul(b.mod(y, hkv), gqa), b.div(y, hkv))
+        block = b.sub(b.sub(blocks, c(1)), z) if self.reverse else z
         return block, head, x
 
-    def kv_head(self, b: Any, head: Any) -> Any:
-        """The kv head of query head `head`: `head / gqa`."""
-        return b.div(head, b.const_i32(self.gqa))
+    def kv_head(self, b: Any, head: Any, gqa: Any = None) -> Any:
+        """The kv head of query head `head`: `head / gqa` (`gqa`: an IR value, default the constant)."""
+        return b.div(head, b.const_i32(self.gqa) if gqa is None else gqa)
