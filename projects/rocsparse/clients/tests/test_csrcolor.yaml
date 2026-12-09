@@ -40,7 +40,7 @@ Tests:
   baseB: [rocsparse_index_base_zero]
   direction: [rocsparse_direction_row]
   matrix: [rocsparse_matrix_random]
-  percentage: [25, 50, 100]
+  percentage: [0, 25, 50, 100]
 
 - name: csrcolor
   category: pre_checkin
@@ -51,7 +51,7 @@ Tests:
   baseB: [rocsparse_index_base_zero]
   direction: [rocsparse_direction_row]
   matrix: [rocsparse_matrix_random]
-  percentage: [25, 50, 100]
+  percentage: [0, 25, 50, 100]
 
 - name: csrcolor_file
   category: pre_checkin
