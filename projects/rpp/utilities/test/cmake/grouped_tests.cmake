@@ -25,8 +25,8 @@ SOFTWARE.
 # Registers one CTest test per GTest suite (i.e. per RPP operator) instead of one per case, since
 # per-case registration spends most of its time on process start and RPP/HIP handle setup.
 #
-# Like gtest_discover_tests' POST_BUILD mode, the built binary is asked for its suite list and a
-# CTest include file is generated from it.
+# Like gtest_discover_tests' PRE_TEST mode, the built binary is asked for its suite list when CTest
+# runs, and a CTest include file is generated from it.
 
 set(RPP_GROUPED_TESTS_IMPL "${CMAKE_CURRENT_LIST_DIR}/grouped_tests_impl.cmake"
     CACHE INTERNAL "Script that turns --gtest_list_tests output into add_test() calls")
@@ -46,26 +46,23 @@ function(rpp_discover_grouped_tests TARGET)
     set(_testsFile "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_grouped_tests.cmake")
     set(_includeFile "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_grouped_include.cmake")
 
-    add_custom_command(
-        TARGET ${TARGET} POST_BUILD
-        BYPRODUCTS "${_testsFile}"
-        COMMAND ${CMAKE_COMMAND}
-                -D "TEST_EXECUTABLE=$<TARGET_FILE:${TARGET}>"
-                -D "TEST_OUTPUT_FILE=${_testsFile}"
-                -D "TEST_WORKING_DIRECTORY=${_arg_WORKING_DIRECTORY}"
-                -D "TEST_TIMEOUT=${_arg_TIMEOUT}"
-                -P "${RPP_GROUPED_TESTS_IMPL}"
-        VERBATIM
-        COMMENT "Discovering GTest suites in ${TARGET}")
-
-    # Indirection so that configuring before the first build still yields a CTest file. The
-    # placeholder test fails loudly rather than reporting an empty, all-green run.
-    file(WRITE "${_includeFile}"
-        "if(EXISTS \"${_testsFile}\")\n"
-        "  include(\"${_testsFile}\")\n"
-        "else()\n"
+    # Listing runs when CTest loads the include file, not at build time. The placeholder test fails
+    # loudly rather than reporting an empty, all-green run.
+    set(_exe "$<TARGET_FILE:${TARGET}>")
+    string(CONCAT _content
+        "if(NOT EXISTS \"${_exe}\")\n"
         "  add_test(${TARGET}_NOT_BUILT ${TARGET}_NOT_BUILT)\n"
-        "endif()\n")
+        "  return()\n"
+        "endif()\n"
+        "if(NOT EXISTS \"${_testsFile}\" OR \"${_exe}\" IS_NEWER_THAN \"${_testsFile}\")\n"
+        "  set(TEST_EXECUTABLE \"${_exe}\")\n"
+        "  set(TEST_OUTPUT_FILE \"${_testsFile}\")\n"
+        "  set(TEST_WORKING_DIRECTORY \"${_arg_WORKING_DIRECTORY}\")\n"
+        "  set(TEST_TIMEOUT \"${_arg_TIMEOUT}\")\n"
+        "  include(\"${RPP_GROUPED_TESTS_IMPL}\")\n"
+        "endif()\n"
+        "include(\"${_testsFile}\")\n")
+    file(GENERATE OUTPUT "${_includeFile}" CONTENT "${_content}")
 
     set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_includeFile}")
 endfunction()

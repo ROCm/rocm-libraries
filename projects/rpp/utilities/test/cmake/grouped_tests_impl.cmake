@@ -22,10 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ]]
 
-# Script-mode half of rpp_discover_grouped_tests(). Run as a POST_BUILD step with
-# TEST_EXECUTABLE / TEST_OUTPUT_FILE / TEST_WORKING_DIRECTORY / TEST_TIMEOUT defined.
-
-cmake_minimum_required(VERSION 3.14)
+# CTest-time half of rpp_discover_grouped_tests(). Included from the generated CTest include file
+# with TEST_EXECUTABLE / TEST_OUTPUT_FILE / TEST_WORKING_DIRECTORY / TEST_TIMEOUT defined.
 
 foreach(_required TEST_EXECUTABLE TEST_OUTPUT_FILE TEST_WORKING_DIRECTORY TEST_TIMEOUT)
     if(NOT DEFINED ${_required})
@@ -107,12 +105,8 @@ foreach(_suite IN LISTS _suites)
         "    SKIP_REGULAR_EXPRESSION [==[no cases ran \\(]==])\n")
 endforeach()
 
-# Write through a temporary so an unchanged suite list leaves the timestamp alone; CTest re-reads
-# TEST_INCLUDE_FILES on every run, and touching it on every build would churn needlessly.
-file(WRITE "${TEST_OUTPUT_FILE}.tmp" "${_content}")
-execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${TEST_OUTPUT_FILE}.tmp" "${TEST_OUTPUT_FILE}")
-file(REMOVE "${TEST_OUTPUT_FILE}.tmp")
+# Written unconditionally: the include file compares this file's timestamp with the executable's.
+file(WRITE "${TEST_OUTPUT_FILE}" "${_content}")
 
 list(LENGTH _suites _suiteCount)
 message(STATUS "Registered ${_suiteCount} CTest tests, one per GTest suite")
