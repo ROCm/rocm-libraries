@@ -9,7 +9,7 @@ include_guard(GLOBAL)
 # GPU targets that enable TF32 support in CK.
 set(MIOPEN_CK_ENABLE_TF32_TARGETS gfx942 gfx950)
 # GPU targets where CK is built with OCP FP8 (CK headers default to FNUZ).
-set(MIOPEN_CK_USE_OCP_FP8_TARGETS gfx12 gfx950)
+set(MIOPEN_CK_USE_OCP_FP8_TARGETS gfx117 gfx12 gfx950)
 
 # Returns TRUE in out_var if arch_value matches any entry in the given target list.
 function(_miopen_arch_matches arch_value target_list out_var)

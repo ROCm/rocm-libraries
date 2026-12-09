@@ -32,6 +32,7 @@ Documentation for rocFFT is available at
 
 ### Resolved issues
 
+* Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
 * Fixed `rocfft_execute` failures for very large batched transforms (for example, 512x512x512 with
   batch 128) whose Stockham FFT kernel launch exceeded 2^32 work items in one grid dimension.
 
