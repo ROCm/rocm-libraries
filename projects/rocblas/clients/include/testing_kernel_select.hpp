@@ -427,13 +427,13 @@ inline void testing_kernel_select_gemv(const Arguments& arg)
 #endif
 }
 
-// With hipBLASLt off, Tensile runs the GEMM and its kernel name is reported.
-// Skipped where Tensile is unavailable, e.g. archs in ROCBLAS_TENSILE_ARCH_SKIPLIST.
-inline void testing_kernel_select_tensile(const Arguments& arg)
+// With hipBLASLt off, Tensile runs the GEMM and its kernel name is reported. On archs in
+// ROCBLAS_TENSILE_ARCH_SKIPLIST, Tensile has no library and the source kernels run instead.
+inline void testing_kernel_select_non_hipblaslt(const Arguments& arg)
 {
-    if(!rocblas_client_tensile_available())
-        GTEST_SKIP() << "Tensile is not built in or skips this GPU architecture";
-
+#ifndef BUILD_WITH_TENSILE
+    GTEST_SKIP() << "Tensile is not built in";
+#else
     using namespace kernel_select;
     gemm_data<float> g(arg, c_dim, c_dim, c_dim);
 
@@ -444,16 +444,22 @@ inline void testing_kernel_select_tensile(const Arguments& arg)
 
     expect_schema(t);
     ASSERT_EQ(t.lines.size(), size_t(1)) << t.text;
-    EXPECT_TRUE(contains(t.lines[0], "# source=tensile kernel=Cijk_")) << t.lines[0];
-    EXPECT_TRUE(contains(t.lines[0], " fallback_from=none ")) << t.lines[0];
+    const std::string& line = t.lines[0];
+    EXPECT_TRUE(
+        (contains(line, "# source=tensile kernel=Cijk_") && contains(line, " fallback_from=none "))
+        || contains(line,
+                    "# source=source kernel=rocblas_gemm_source_solution_64 "
+                    "fallback_from=tensile "))
+        << line;
+#endif
 }
 
 // check_solution_index validates a solution without launching it, so nothing is logged.
 inline void testing_kernel_select_check_only(const Arguments& arg)
 {
-    if(!rocblas_client_tensile_available())
-        GTEST_SKIP() << "Tensile is not built in or skips this GPU architecture";
-
+#ifndef BUILD_WITH_TENSILE
+    GTEST_SKIP() << "Tensile is not built in";
+#else
     using namespace kernel_select;
     gemm_data<float> g(arg, c_dim, c_dim, c_dim);
 
@@ -467,4 +473,5 @@ inline void testing_kernel_select_check_only(const Arguments& arg)
     });
 
     EXPECT_TRUE(t.lines.empty()) << t.text;
+#endif
 }
