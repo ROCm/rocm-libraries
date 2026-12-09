@@ -117,6 +117,10 @@ namespace
         const auto wide = maf2_1PowerOfTwoScaleBytes(0.0, 1e300, scales);
         EXPECT_EQ(wide.size(), 255u);
         EXPECT_EQ(wide.back(), 254);
+        // UE4M3 has a zero scale, whose log2 is -inf: refused rather than converted to int.
+        EXPECT_THROW(
+            maf2_1PowerOfTwoScaleBytes(0.0, 1.0, sortedFiniteScales<ocp_e2m1_mxfp4_e4m3>()),
+            std::invalid_argument);
     }
 
     // FP4 E2M1 magnitudes 0, 0.5, 1, 1.5, 2, 3, 4, 6 are codes 0..7; ties go to the even code.
@@ -192,7 +196,15 @@ namespace
     // (40 = 2*16 + 8).
     TYPED_TEST(Maf2_1Test, MatchesSerialThreadLayout)
     {
-        const int saved = omp_get_max_threads();
+        // Restore the thread count even when an ASSERT returns early.
+        struct RestoreThreads
+        {
+            int n;
+            ~RestoreThreads()
+            {
+                omp_set_num_threads(n);
+            }
+        } restore{omp_get_max_threads()};
         for(int threads : {1, 7, 32})
         {
             omp_set_num_threads(threads);
@@ -208,8 +220,9 @@ namespace
             const uint8_t  signBit    = signBitOf<TypeParam>();
             const auto     magnitudes = sortedNonNegativeCodes<TypeParam>(one, signBit);
             const auto     table      = sortedFiniteScales<TypeParam>();
-            const auto     pow2       = maf2_1PowerOfTwoScaleBytes(0.0, 1.0, table);
             constexpr bool isE8M0     = scale_info_t<TypeParam>::mantissaBits == 0;
+            const auto     pow2
+                = isE8M0 ? maf2_1PowerOfTwoScaleBytes(0.0, 1.0, table) : std::vector<uint8_t>{};
 
             std::vector<uint8_t> scales(numBlocks);
             std::vector<uint8_t> data(40 * 37);
@@ -219,7 +232,8 @@ namespace
                 std::mt19937                           g(seed + t);
                 std::uniform_real_distribution<double> dataDist(-1.0, 1.0);
                 std::uniform_real_distribution<double> scaleDist(0.0, 1.0);
-                std::uniform_int_distribution<size_t>  pow2Dist(0, pow2.size() - 1);
+                std::uniform_int_distribution<size_t>  pow2Dist(0,
+                                                               pow2.empty() ? 0 : pow2.size() - 1);
                 const index_t                          b0 = t * q + std::min<index_t>(t, r);
                 const index_t b1 = b0 + q + (static_cast<index_t>(t) < r ? 1 : 0);
                 for(index_t s = b0; s < b1; ++s)
@@ -247,7 +261,6 @@ namespace
                 EXPECT_EQ(dgen.getDataBytes(), data) << "threads=" << threads;
             }
         }
-        omp_set_num_threads(saved);
     }
 
     // Each scale byte's probability: for E8M0, 1/128 for each of 2^-127 .. 2^0; otherwise the

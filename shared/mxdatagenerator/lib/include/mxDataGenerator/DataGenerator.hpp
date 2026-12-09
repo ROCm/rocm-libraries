@@ -770,10 +770,14 @@ namespace DGen
     // Scale bytes a Maf2_1 power-of-two (E8M0) scale is drawn from, uniformly: 2^e for every
     // integer e from round(log2(max(lo, smallest scale))) to round(log2(hi)), clamped to the
     // format's exponents ([0, 1] gives 2^-127 .. 2^0 for E8M0). `scales` is
-    // sortedFiniteScales<DTYPE>().
+    // sortedFiniteScales<DTYPE>() of a power-of-two scale format; tables holding a zero scale
+    // (UE4M3, UE5M3) are refused.
     inline std::vector<uint8_t> maf2_1PowerOfTwoScaleBytes(
         double lo, double hi, std::vector<std::pair<double, uint8_t>> const& scales)
     {
+        if(scales.empty() || !(scales.front().first > 0.0))
+            throw std::invalid_argument("maf2_1PowerOfTwoScaleBytes: needs a power-of-two scale "
+                                        "table with no zero scale");
         const int formatMin = static_cast<int>(std::log2(scales.front().first));
         const int formatMax = static_cast<int>(std::log2(scales.back().first));
         auto      exponent  = [&](double v) {
