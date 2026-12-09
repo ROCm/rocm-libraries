@@ -682,7 +682,8 @@ namespace
                              size_t                             max_workspace_bytes,
                              rocblaslt_matmul_algo*             algo)
     {
-        // What getSolutionsFromIndex returns for this index.
+        // The index alone: this algo only launches, and getUidFromAlgo looks up
+        // the UID of an algo that records none.
         *algo = rocblaslt_matmul_algo{};
         rocblaslt::algo::setSolution(*algo, index);
         rocblaslt::algo::setMaxWorkspaceBytes(*algo, max_workspace_bytes);
@@ -3831,6 +3832,31 @@ rocblaslt_status rocblaslt_matmul_get_algos_from_index_cpp(
     return rocblaslt_status_success;
 }
 
+rocblaslt_status rocblaslt_matmul_get_algos_from_uid_cpp(
+    rocblaslt_handle                                handle,
+    const std::vector<uint64_t>&                    solutionUid,
+    std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults)
+{
+    if(handle == nullptr)
+    {
+        log_error(__func__, "invalid pointer");
+        return rocblaslt_status_invalid_handle;
+    }
+    try
+    {
+        size_t           maxWorkspaceSize = std::numeric_limits<size_t>::max();
+        rocblaslt_status status
+            = getSolutionsFromUid(handle, solutionUid, heuristicResults, maxWorkspaceSize);
+
+        log_api(__func__, "returnAlgoCount", heuristicResults.size());
+        return status;
+    }
+    catch(const rocblaslt_status& status)
+    {
+        return status;
+    }
+}
+
 rocblaslt_status rocblaslt_is_algo_supported_cpp(rocblaslt_handle              handle,
                                                  rocblaslt::RocGemmType        gemmType,
                                                  std::shared_ptr<void>         gemmData,
@@ -4450,6 +4476,13 @@ extern "C" HIPBLASLT_EXPORT size_t hipblaslt_tuning_candidates_for_test(void*  h
 extern "C" HIPBLASLT_EXPORT int hipblaslt_tuning_last_launch_for_test()
 {
     return tuningLastLaunchedIndexForTest();
+}
+
+// The SolutionUID stored in the algo the calling thread last re-selected for
+// an adaptive launch hint, or 0, cleared by reading.
+extern "C" HIPBLASLT_EXPORT uint64_t hipblaslt_adaptive_last_reselected_uid_for_test()
+{
+    return adaptiveLastReselectedUidForTest();
 }
 
 // The tallies tests assert on, so they need not scrape log output:

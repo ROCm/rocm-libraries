@@ -23,6 +23,8 @@
 
 #include "rocblaslt-types.h"
 
+#include <Tensile/LocalKernelIndex.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -94,6 +96,17 @@ namespace rocblaslt::algo
     {
         setBuildIndex(algo, index);
         setUid(algo, solutionUid);
+    }
+
+    /**
+     * The UID to store for the Tensile solution at `index`: `solutionUid` for
+     * a solution of the shipped library, 0 for a negative index or a JIT or
+     * local kernel. A JIT or local kernel exists only in the process that
+     * made it, so no UID of another build can name it.
+     */
+    constexpr uint64_t storableUid(int32_t index, uint64_t solutionUid)
+    {
+        return (index < 0 || index >= TensileLite::JitKernelIndexBase) ? 0 : solutionUid;
     }
 
     /**

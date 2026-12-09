@@ -220,6 +220,19 @@ rocblaslt_status
                           std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
                           size_t                                          maxWorkSpaceBytes);
 
+/**
+ * Resolve each SolutionUID through the installed library's UID map and append
+ * one heuristic result per UID found. Results for the UIDs found are appended even
+ * when others are unknown. Returns rocblaslt_status_invalid_value when any UID is
+ * unknown, which includes zero, a JIT or local-kernel solution, and any UID when
+ * the library has no UID map.
+ */
+rocblaslt_status
+    getSolutionsFromUid(rocblaslt_handle                                handle,
+                        const std::vector<uint64_t>&                    solutionUid,
+                        std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
+                        size_t                                          maxWorkSpaceBytes);
+
 rocblaslt_status isSolutionSupported(rocblaslt_handle             handle,
                                      RocblasltContractionProblem& prob,
                                      std::shared_ptr<void>        gemmData,
@@ -387,6 +400,22 @@ int tuning_cache_replay(rocblaslt_handle                    handle,
  * or -1, clearing it.
  */
 int tuningLastLaunchedIndexForTest();
+
+/**
+ * The SolutionUID stored in the algo this thread last re-selected for an
+ * adaptive launch hint, clearing it.
+ *
+ * Args:
+ *     None.
+ *
+ * Returns:
+ *     uint64_t. The stored UID, or 0 when nothing was re-selected since the
+ *     last call or the re-selected algo stores none.
+ *
+ * Raises:
+ *     None.
+ */
+uint64_t adaptiveLastReselectedUidForTest();
 
 /**
  * Make later tuning attempts go wrong at one stage: 1 fails setup, 2 fails

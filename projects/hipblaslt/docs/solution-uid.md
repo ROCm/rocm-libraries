@@ -149,6 +149,36 @@ for the life of the process. Registered local kernels and JIT kernels are not
 in the map, so a lookup never returns them; a local kernel that reuses a
 shipped UID resolves to the shipped solution.
 
+The public extension API exposes this lookup. `hipblaslt_ext::getUidFromAlgo`
+returns the UID of an algo, and `hipblaslt_ext::getAlgosFromUid` returns the
+algos of a list of UIDs, so a caller can store a UID and resolve it in a later
+build. That holds for a UID stored in the logic YAML; a UID assigned at build
+time, for a file that stores none, can change on rebuild.
+
+An algo holds both. Bytes 0-3 are the solution index in this build of the
+library, which is what every call that takes an algo runs, and they name
+another solution, or none, in another build. Bytes 8-15 hold the UID, and bit 1
+of byte 4 says they do. The algos that the heuristic, `getAllAlgos`,
+`getAlgosFromIndex` and `getAlgosFromUid` return store the UID of their
+solution, and `getUidFromAlgo` returns it without a lookup. For an algo that
+stores none, such as one from an earlier build or one built by writing only
+bytes 0-3, `getUidFromAlgo` looks the UID up from the index. To keep a
+solution across builds, keep its UID and get the algo again with
+`getAlgosFromUid`, not the algo's bytes. A JIT kernel, a registered local
+kernel and a rocRoller algo store no UID. `getIndexFromAlgo`,
+`getAlgosFromIndex` and everything else that takes an algo work as before.
+
+A UID the library does not know (zero, or a JIT or local
+kernel) has no result and makes the call return `HIPBLAS_STATUS_INVALID_VALUE`;
+the results of the UIDs that were found are still returned. When no UID map is
+loaded, because the library has none (a library built with
+`HIPBLASLT_ENABLE_LAZY_LOAD=OFF` never has one) or it failed to load, no UID
+can be found, and the call returns `HIPBLAS_STATUS_NOT_SUPPORTED` with no
+results; an empty list checks for that. Each result has a `workspaceSize` of 0
+and its algo sets no workspace limit, since no problem is given; use the size
+`matmulIsAlgoSupported` returns. The first call reads the architecture's UID
+map, which has one entry per shipped solution.
+
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
 whatever UID the source solution had. Geko's `merge_solutions`, which a tune

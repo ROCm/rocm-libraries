@@ -1241,7 +1241,13 @@ namespace hipblaslt_ext
      *  algo    The algorithm.
      *
      *  \retval uint64_t The solution UID of a solution in the installed library,
-     * or 0 when there is none. 0 is returned for a non-TensileLite algorithm,
+     * which \ref getAlgosFromUid resolves back to the solution,
+     * or 0 when there is none. The algos that the heuristic, \ref getAllAlgos,
+     * \ref getAlgosFromIndex and \ref getAlgosFromUid return store the UID,
+     * and it is returned without a lookup. For an algo that stores none, such as
+     * one from an earlier build or one built by writing only the solution
+     * index, the UID is looked up from the index, which can load a library
+     * file the first time. 0 is returned for a non-TensileLite algorithm,
      * for prebuilt metadata with no UID, for an index this library does not have,
      * for a JIT kernel or a kernel registered with hipblasLtLocalKernelRegister
      * (neither is in the library's UID map), and when the Tensile host failed to
@@ -1300,6 +1306,55 @@ namespace hipblaslt_ext
         getAlgosFromIndex(hipblasLtHandle_t                              handle,
                           std::vector<int>&                              algoIndex,
                           std::vector<hipblasLtMatmulHeuristicResult_t>& heuristicResults);
+
+    /*! \ingroup library_module
+     *  \brief Retrieve the algorithms of the given solution UIDs.
+     *
+     *  \details
+     *  Resolves each SolutionUID, as returned by \ref getUidFromAlgo, to the
+     * solution it names in the installed library. Unlike an index, a UID that
+     * is persisted in the logic YAML names the same solution in every build, so
+     * it can be stored and used across library versions. Use matmulIsAlgoSupported()
+     * to check whether the algorithm supports the problem before executing
+     * hipblasLtMatmul().
+     *
+     *  ``heuristicResults`` is cleared first. One result is appended for each UID
+     * found, in the order of ``algoUid``; a UID the library does not know has no
+     * result, so the results do not line up with ``algoUid`` position by position.
+     * A UID listed more than once gets one result each time.
+     * Zero is never a stored UID. JIT kernels and kernels registered with
+     * hipblasLtLocalKernelRegister are not in the UID map, so they are never
+     * returned.
+     *
+     *  No problem is given, so each result has a ``workspaceSize`` and a
+     * ``wavesCount`` of 0, and its algo sets no workspace limit. Use the workspace
+     * size that matmulIsAlgoSupported() returns for the problem. The first call
+     * reads the architecture's UID map, which has one entry per shipped solution,
+     * and each UID found loads the library file that holds its solution if no
+     * earlier call has.
+     *
+     *  @param[in]
+     *  handle                  Pointer to the allocated hipBLASLt handle for the
+     * hipBLASLt context. See \ref hipblasLtHandle_t.
+     *  @param[in]
+     *  algoUid                 The solution UIDs.
+     *  @param[out]
+     *  heuristicResults        The algorithm heuristic vector.
+     *
+     *  \retval HIPBLAS_STATUS_SUCCESS           If every UID was found.
+     *  \retval HIPBLAS_STATUS_INVALID_VALUE     If the UID map is loaded and any UID
+     * is not in it. The results for the UIDs that were found are still returned.
+     *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     If no UID map is loaded, because the
+     * library has none (a library built without lazy loading never has one) or it
+     * failed to load. No UID can be found in this process, so an empty ``algoUid``
+     * checks whether UID lookup is available.
+     *  \retval HIPBLAS_STATUS_NOT_INITIALIZED   If ``handle`` is null.
+     */
+    HIPBLASLT_EXPORT
+    hipblasStatus_t
+        getAlgosFromUid(hipblasLtHandle_t                              handle,
+                        const std::vector<uint64_t>&                   algoUid,
+                        std::vector<hipblasLtMatmulHeuristicResult_t>& heuristicResults);
 
     /*! \ingroup library_module
      *  \brief Check whether the algorithm supports the problem for the hipBLASLt API.
