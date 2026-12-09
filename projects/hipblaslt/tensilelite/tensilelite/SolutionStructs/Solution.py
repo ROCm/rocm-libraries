@@ -349,6 +349,23 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   return True
 
 
+def mxScaleOverOneLoad(state, scalePeriodK):
+  """Name of the first MX scale tensor ("MXSA" / "MXSB") that one subtile scale load cannot bring in, or None.
+
+  The subtile path fetches a scale tensor with a single 16-byte load per thread
+  and scale epoch (SubtileScaleEmit.emitScaleGRLoad), and the LDS scale region
+  is sized to exactly that (SubtileLdsLayout._mxScaleRegionSize).  One epoch of
+  scalePeriodK K needs scalePeriodK / MXBlock bytes per row, for the macro tile
+  rounded up to whole 32-row swizzle groups.
+  """
+  bytesLoaded = state["NumThreads"] * 16
+  for tc, macroTile in (("A", state["MacroTile0"]), ("B", state["MacroTile1"])):
+    mxBlock = state["ProblemType"]["MXBlock%s" % tc]
+    if mxBlock and bytesLoaded < (scalePeriodK // mxBlock) * roundUpToNearestMultiple(macroTile, 32):
+      return "MXS%s" % tc
+  return None
+
+
 def _validateMX2DTdmMSplit(state, printRejectionReason):
   """Reject a 2D MX wave-separated TDM M-split that drops scale rows.
 
@@ -1831,18 +1848,20 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason, f"No subtile geometry for dtype {dtype}")
           return
 
-      bytesLoaded = state["NumThreads"] * 16
       # One scale GR epoch covers the scale period: the fixed 256-K HostPreSwizzle
       # scale swizzle tile in the dual-period path, else the loop DepthU.
-      scalePeriodKForLoad = 256 if dualPeriodMXFP8 else state["DepthU"]
-      if state["ProblemType"]["MXBlockA"]:
-        numBytesMXSA = (scalePeriodKForLoad // state["ProblemType"]["MXBlockA"]) * roundUpToNearestMultiple(state["MacroTile0"], 32)
-        if bytesLoaded < numBytesMXSA:
-          reject(state, printRejectionReason, "Unable to load MXSA scales using one load per wave")
-      if state["ProblemType"]["MXBlockB"]:
-        numBytesMXSB = (scalePeriodKForLoad // state["ProblemType"]["MXBlockB"]) * roundUpToNearestMultiple(state["MacroTile1"], 32)
-        if bytesLoaded < numBytesMXSB:
-          reject(state, printRejectionReason, "Unable to load MXSB scales using one load per wave")
+      # dualPeriodMXFP8 is still the candidate flag here: it does not know the
+      # DepthU, and the dual-period path is only taken when the DepthU divides
+      # the swizzle tile at least twice (depthUIteration).  A candidate with a
+      # larger DepthU loads DepthU K of scales per epoch like every other
+      # kernel; sizing it at 256 K let through kernels whose scale read reaches
+      # past what the one load brought in (wrong results, no error).
+      depthUForLoad = state["DepthU"]
+      dualPeriodForLoad = (dualPeriodMXFP8 and depthUForLoad > 0
+                           and 256 % depthUForLoad == 0 and 256 // depthUForLoad >= 2)
+      overTc = mxScaleOverOneLoad(state, 256 if dualPeriodForLoad else depthUForLoad)
+      if overTc:
+        reject(state, printRejectionReason, "Unable to load %s scales using one load per wave" % overTc)
 
       for tc in ("MXSA", "MXSB"):
         if state["ProblemType"]["MXBlock" + tc[-1]]:

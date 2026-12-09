@@ -1971,6 +1971,33 @@ def test_scale_fix_order_is_not_checked_for_even_kernels(gp_gfx950, gfx950_iim, 
 
 
 # ---------------------------------------------------------------------------
+# One scale load per wave and epoch: the validator sizes it with the scale
+# period the kernel really has (DepthU, or 256 K only on the dual-period path).
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("mi,depth_u,valid", [
+    ([16, 16, 128, 1, 1, 3, 1, 1, 1], 1024, False),   # 2 groups x 1024 bytes > 1024 loaded
+    ([16, 16, 128, 1, 1, 1, 3, 1, 1], 1024, False),
+    ([16, 16, 128, 1, 1, 5, 1, 1, 1], 512, False),    # 3 groups x 512 bytes
+    ([16, 16, 128, 1, 1, 1, 5, 1, 1], 512, False),
+    ([16, 16, 128, 1, 1, 6, 1, 1, 1], 512, False),    # the same for an even tile
+    ([16, 16, 128, 1, 1, 3, 1, 1, 1], 512, True),     # 2 x 512 = 1024: fits
+    ([16, 16, 128, 1, 1, 5, 1, 1, 1], 256, True),
+    ([16, 16, 128, 1, 1, 2, 2, 1, 1], 1024, True),    # one group
+    ([16, 16, 128, 1, 1, 5, 5, 1, 1], 128, True),     # dual-period: 3 groups x 256 bytes
+    ([16, 16, 128, 1, 1, 7, 7, 1, 1], 128, True),     # 4 x 256 = 1024
+    ([16, 16, 128, 1, 1, 9, 1, 1, 1], 128, False),    # 5 x 256
+])
+def test_scale_load_capacity_uses_the_real_scale_period(gp_gfx950, gfx950_iim, assembler, capsys, mi, depth_u, valid):
+    params = _make_params(gfx950_iim, mi, depth_u)
+    from tensilelite.SolutionStructs.Solution import Solution
+    sol = Solution(params, True, True, False, assembler, gfx950_iim)
+    out = capsys.readouterr().out
+    assert bool(sol["Valid"]) == valid, out[-400:]
+    if not valid:
+        assert re.search(r"Unable to load MXS[AB] scales using one load per wave", out)
+
+
+# ---------------------------------------------------------------------------
 # Tile start of the global reads (computeLoadSrd)
 # ---------------------------------------------------------------------------
 _TILE_START_RE = re.compile(
