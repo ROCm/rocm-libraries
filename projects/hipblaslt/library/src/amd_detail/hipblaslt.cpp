@@ -369,7 +369,7 @@ struct hipblasLtExperimentalFusionDescriptor
 
     // HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX parameters.
     std::vector<void*> a2a_peer_b_ptrs;
-    void*              a2a_gather_buffer = nullptr;
+    void*              a2a_staging_buffer = nullptr;
 };
 
 namespace
@@ -603,7 +603,7 @@ namespace
             }
         }
 
-        if(desc->a2a_gather_buffer == nullptr)
+        if(desc->a2a_staging_buffer == nullptr)
         {
             log_error(__func__, "all-to-all prologue is missing its staging buffer");
             return HIPBLAS_STATUS_INVALID_VALUE;
@@ -717,7 +717,7 @@ bool rocblaslt_resolve_fusion(const hipblasLtExperimentalFusionDescriptor* epilo
     out.a2aRecvPtrs       = desc->a2a_recv_ptrs.empty() ? nullptr : desc->a2a_recv_ptrs.data();
     out.a2aPeerBPtrs      = desc->a2a_peer_b_ptrs.empty() ? nullptr : desc->a2a_peer_b_ptrs.data();
     out.a2aPeerBCount     = desc->a2a_peer_b_ptrs.size();
-    out.a2aGatherBuffer   = desc->a2a_gather_buffer;
+    out.a2aStagingBuffer  = desc->a2a_staging_buffer;
     out.a2aExtent         = desc->a2a_extent;
     out.a2aCompletionMode = desc->a2a_completion;
     out.commChannel       = desc->comm_channel;
@@ -1338,7 +1338,7 @@ try
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }
-        desc->a2a_gather_buffer = buffer;
+        desc->a2a_staging_buffer = buffer;
         break;
     }
     default:

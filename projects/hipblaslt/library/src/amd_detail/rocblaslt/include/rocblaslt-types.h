@@ -808,13 +808,13 @@ struct RocblasltFusionInfo
         A2AGemm,
     };
 
-    Mode                                     mode            = Mode::Disabled;
-    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues   = nullptr;
-    void* const*                             a2aRecvPtrs     = nullptr;
-    void* const*                             a2aPeerBPtrs    = nullptr;
-    size_t                                   a2aPeerBCount   = 0;
-    void*                                    a2aGatherBuffer = nullptr;
-    int64_t                                  a2aExtent       = 0;
+    Mode                                     mode             = Mode::Disabled;
+    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues    = nullptr;
+    void* const*                             a2aRecvPtrs      = nullptr;
+    void* const*                             a2aPeerBPtrs     = nullptr;
+    size_t                                   a2aPeerBCount    = 0;
+    void*                                    a2aStagingBuffer = nullptr;
+    int64_t                                  a2aExtent        = 0;
     hipblasLtExperimentalA2ACompletionMode_t a2aCompletionMode
         = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
     uint32_t commChannel = 0;

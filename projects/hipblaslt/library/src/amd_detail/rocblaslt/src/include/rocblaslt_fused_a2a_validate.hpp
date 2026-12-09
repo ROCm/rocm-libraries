@@ -11,7 +11,7 @@ inline rocblaslt_status validate_a2a_gemm(const _rocblaslt_handle*           han
 {
     const int64_t world = handle->device_comm_world;
     if(info.a2aPeerBPtrs == nullptr || info.a2aPeerBCount != (size_t)world
-       || info.a2aGatherBuffer == nullptr)
+       || info.a2aStagingBuffer == nullptr)
         return rocblaslt_status_invalid_value;
 
     const int64_t k = problem.k;

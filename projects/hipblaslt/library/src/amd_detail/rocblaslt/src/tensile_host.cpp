@@ -760,7 +760,7 @@ namespace
         for(size_t j = 0; j < world && j < info.a2aPeerBCount; ++j)
             table[j] = info.a2aPeerBPtrs[j];
         if(prob.fused_a2a_rank < world)
-            table[prob.fused_a2a_rank] = info.a2aGatherBuffer;
+            table[prob.fused_a2a_rank] = info.a2aStagingBuffer;
         return table;
     }
 
