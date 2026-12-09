@@ -10,8 +10,13 @@ the plan records it as a finding. This test fails on any change, so each one is 
 
     ROCKE_UPDATE_ATOM_API=1 pytest tests/helpers/tiling/test_atom_api_frozen.py
 
-An addition must be listed in `atom_api_additions.json` (per work package); write the list with
-`ROCKE_UPDATE_ATOM_API_ADDITIONS=1`. `ROCKE_ATOM_API_ALLOW_ADDITIONS=1` skips that check.
+An addition must be listed in `atom_api_additions.json` (per work package); write the new ones
+under work package `<WP>` with `ROCKE_UPDATE_ATOM_API_ADDITIONS=<WP>`. `ROCKE_ATOM_API_ALLOW_ADDITIONS=1`
+skips that check.
+
+Version 2 (user decision Q1, 2026-12-07): a change to an existing entry is allowed when
+`atom_api_v2_changes.json` lists it (key -> work package and reason). The snapshot stays the WP7 one,
+so the change list is the full record of the changes since the freeze.
 """
 
 from __future__ import annotations
@@ -38,6 +43,8 @@ MODULES = [
 SNAPSHOT = pathlib.Path(__file__).with_name("atom_api_wp7.json")
 # Additions after the freeze, by work package (the plan records each one as a finding).
 ADDITIONS = pathlib.Path(__file__).with_name("atom_api_additions.json")
+# Version 2 changes to entries of the WP7 snapshot: key -> "<WP>: <reason>".
+CHANGES = pathlib.Path(__file__).with_name("atom_api_v2_changes.json")
 
 
 def _sig(obj) -> str:
@@ -123,10 +130,22 @@ def test_the_atom_api_is_frozen():
     removed = sorted(k for k in frozen if k not in now)
     changed = sorted(k for k in frozen if k in now and frozen[k] != now[k])
     added = sorted(k for k in now if k not in frozen)
-    assert not removed and not changed, {"removed": removed, "changed": changed}
-    if os.environ.get("ROCKE_UPDATE_ATOM_API_ADDITIONS"):
-        ADDITIONS.write_text(json.dumps({"WP8": added}, indent=1) + "\n")
-    recorded = {k for keys in json.loads(ADDITIONS.read_text()).values() for k in keys}
+    listed = json.loads(CHANGES.read_text()) if CHANGES.exists() else {}
+    unlisted = [k for k in changed if k not in listed]
+    assert not removed and not unlisted, {
+        "removed": removed,
+        "changed, not listed": unlisted,
+    }
+    stale = sorted(k for k in listed if k not in changed)
+    assert not stale, {"listed as changed, but equal to the snapshot": stale}
+    book = json.loads(ADDITIONS.read_text())
+    recorded = {k for keys in book.values() for k in keys}
+    package = os.environ.get("ROCKE_UPDATE_ATOM_API_ADDITIONS")
+    if package:
+        new = [k for k in added if k not in recorded]
+        book[package] = sorted(set(book.get(package, [])) | set(new))
+        ADDITIONS.write_text(json.dumps(book, indent=1) + "\n")
+        recorded |= set(new)
     unrecorded = [k for k in added if k not in recorded]
     if not os.environ.get("ROCKE_ATOM_API_ALLOW_ADDITIONS"):
         assert not unrecorded, {"added, not recorded": unrecorded}

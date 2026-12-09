@@ -51,12 +51,79 @@ def cast(b: Any, value: Any, dtype: Any) -> Any:
 
 @dataclass(frozen=True)
 class AccLayout:
-    """The accumulators of one wave: `m_sub x n_sub` atoms of `atom x atom`, `per_lane` M values per lane."""
+    """The accumulators of one wave: `m_sub x n_sub` atoms of `atom x atom`, `per_lane` M values per lane.
+
+    **encoding** is the C layout of one atom (a `WarpDistributionEncoding`). `for_atom` sets it from
+    an `MmaAtom`. With it, `coords` and `coords_int` give `(row, col)` of each accumulator register in
+    the atom for any atom shape (for example the 32 x 32 attention scores). The GEMM kernels build
+    `AccLayout(m_sub, n_sub)` without it (16 x 16, `lane_coords`).
+    """
 
     m_sub: int
     n_sub: int
     atom: int = 16
     per_lane: int = 4
+    encoding: Any = None
+
+    @classmethod
+    def for_atom(cls, mma: Any, m_sub: int = 1, n_sub: int = 1) -> "AccLayout":
+        """The layout of `m_sub x n_sub` atoms of the `MmaAtom` `mma`. The encoding is the C layout
+        of one atom of `mma` (`TileMma.c_layout`)."""
+        from .mma_atom import MmaAtom
+
+        m, n, _k = mma.shape
+        if m != n:
+            raise ValueError(f"AccLayout needs a square atom, got {m} x {n}")
+        one = mma
+        if tuple(mma.warp) != (m, n):
+            one = MmaAtom(mma.target, mma.a, mma.b, mma.c, mma.shape, (m, n))
+        enc = one.tile_mma.c_layout
+        per_lane = enc.bucket_length(*_last_register_bucket(enc))
+        return cls(m_sub, n_sub, atom=m, per_lane=per_lane, encoding=enc)
+
+    def _enc(self):
+        if self.encoding is None:
+            raise ValueError(
+                "this AccLayout has no encoding: build it with AccLayout.for_atom"
+            )
+        return self.encoding
+
+    @property
+    def regs(self) -> int:
+        """Accumulator registers per lane for one atom (16 for 32 x 32, 4 for 16 x 16)."""
+        return self.atom * self.atom // 64
+
+    @property
+    def groups(self) -> int:
+        """Groups of `per_lane` consecutive rows per lane in one atom (4 for 32 x 32)."""
+        return self.regs // self.per_lane
+
+    @property
+    def group_stride(self) -> int:
+        """Row distance between two groups of one lane (8 for 32 x 32, 0 with one group)."""
+        if self.groups == 1:
+            return 0
+        return self.coords_int(0, self.per_lane)[0] - self.coords_int(0, 0)[0]
+
+    def coords_int(self, lane: int, reg: int) -> tuple:
+        """Host form of `coords`: `(row, col)` in the atom of register `reg` of lane `lane`."""
+        from .register_mapper import RegisterMapper
+
+        r, c = RegisterMapper(self._enc()).matrix_coordinates(lane, reg)[:2]
+        return int(r), int(c)
+
+    def lane_parts(self, b: Any, lane: Any) -> dict:
+        """The lane terms of the coordinates (`lane % 32` and `lane // 32` for 32 x 32). Emit them
+        once and pass them to `coords`: then each register adds only constants."""
+        from .emit import emit_lane_contributors
+
+        return emit_lane_contributors(b, self._enc(), lane)
+
+    def coords(self, b: Any, parts: dict, reg: int) -> tuple:
+        """`(row, col)` in the atom of register `reg`, as IR values. `parts` comes from `lane_parts`."""
+        from .emit import emit_coordinates_for_register
+
+        return emit_coordinates_for_register(b, self._enc(), parts, reg)
 
     def lane_coords(self, b: Any, lane: Any):
         """`(n in atom, M group)` of lane `lane`: `lane % atom` and `lane // atom`. The first M of the
@@ -74,6 +141,11 @@ class AccLayout:
                 f"the epilogue clips whole {self.atom} x {self.atom} atoms: M and N must be "
                 f"multiples of {self.atom}, got M={M}, N={N}"
             )
+
+
+def _last_register_bucket(enc: Any) -> tuple:
+    """The innermost register bucket: consecutive registers walk it first."""
+    return enc.register_to_rh_major[-1], enc.register_to_rh_minor[-1]
 
 
 def _guarded(b: Any, conds: Sequence[Any], body: Callable[[], None]) -> None:

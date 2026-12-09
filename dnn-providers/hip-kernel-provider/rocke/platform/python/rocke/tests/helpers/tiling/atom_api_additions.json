@@ -43,5 +43,16 @@
   "epilogue.BiasActivation.<field>dtype",
   "epilogue.BiasActivation.<field>row_perm",
   "epilogue.BiasActivation.apply"
+ ],
+ "F8": [
+  "epilogue.AccLayout.<field>encoding",
+  "epilogue.AccLayout.coords",
+  "epilogue.AccLayout.coords_int",
+  "epilogue.AccLayout.for_atom",
+  "epilogue.AccLayout.group_stride",
+  "epilogue.AccLayout.groups",
+  "epilogue.AccLayout.lane_parts",
+  "epilogue.AccLayout.regs",
+  "lds_tile.LdsTile.pitch"
  ]
 }
