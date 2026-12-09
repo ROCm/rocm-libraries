@@ -554,16 +554,23 @@ class LocalReadMFMA(LocalRead):
                 # accumulation is Inf with the product's sign (not NaN). A constant +1.0
                 # would give the cross-terms one input's sign each, so -Inf x -Inf would sum
                 # to -Inf and +Inf x -Inf to NaN.
-                # Redirect BOTH masked results to scratch regs so the original fp32
-                # inputs (va, vb) survive for pack4LowBitsStep1, which computes
-                # low = fp32(original) - fp32(highBF16). srcPk0 reuses the packed dst
-                # reg; srcPk1 needs its own scratch, otherwise the second v_cndmask
-                # writes back onto vb in place and the later low-bit subtraction reads
-                # the clobbered value (breaking Inf preservation for that element).
+                # A masked result must not overwrite an input that pack4LowBitsStep1
+                # still reads: it computes low = fp32(original) - fp32(highBF16), and an
+                # Inf input must reach it as Inf, not as copysign(1.0, x). So srcPk0
+                # reuses the packed dst reg, and srcPk1 gets its own scratch instead of
+                # writing back onto vb.
+                # dstPk can be the same register as va. On the temp-reg path
+                # (useDirect32XEmulation off), getTransposeXorTIndex doesn't remap the
+                # source, so in the first pack2HiBits call of each group of 8, dstPk is
+                # va, and the first v_cndmask and the cvt both overwrite it. That's safe
+                # because initTmpVregForPack already copied the group's first four fp32
+                # inputs to temp regs, and on that path pack4LowBitsStep1 reads those
+                # copies, not va. In every other call, dstPk and va are different regs.
+                # Because srcPk0 can be va, copysign(1.0, va) is built in the scratch,
+                # not in srcPk0: the first v_cndmask must still read the original va.
                 # copysign(1.0, x) for an Inf x is x AND 0xbf800000 (the bits of -1.0, an
-                # inline constant); for any other x the AND result isn't selected.
-                # The scratch also holds that value for va until the first v_cndmask has
-                # read it, and v_and_b32 leaves VCC alone.
+                # inline constant); for any other x the AND result isn't selected, and
+                # v_and_b32 leaves VCC alone.
                 srcPk0 = dstPk # reuse dst reg to reduce vgpr usage
                 tmpSrcPk1 = writer.vgprPool.checkOut(1, "tf32 inf srcPk1 scratch")
                 srcPk1 = vgpr(tmpSrcPk1)
