@@ -13236,17 +13236,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     """True if the kernel needs a second accumulator for its WMMAs.
 
     Complex kernels pass each pair's sum through it. Single-tile kernels
-    alternate it in their unrolled loops (see wmmaAccRingPossible).
+    alternate it in their unrolled loops (see wmmaAccRingPossible) or write
+    their filler WMMAs to it (see wmmaFillerInBodyNeeded). UseLoopModel kernels
+    emit their WMMAs elsewhere and get none.
     """
     if not (self.states.asmCaps["HasWMMA_V3"]
             and kernel["EnableMatrixInstruction"]
-            and not kernel.get("UseSubtileImpl", False)):
+            and not kernel.get("UseSubtileImpl", False)
+            and not kernel.get("UseLoopModel", False)):
       return False
     if kernel["ProblemType"]["DataType"].isComplex():
       return True
     if tuple(kernel["MIWaveTile"]) != (1, 1) or kernel["UseF32XEmulation"]:
       return False
-    return self.wmmaAccRingPossible(kernel)
+    return self.wmmaAccRingPossible(kernel) or self.wmmaFillerInBodyNeeded(kernel)
 
   def wmmaAccRingPossible(self, kernel) -> bool:
     """True if the unrolled loops of a single-tile kernel can alternate two accumulators.
@@ -13258,6 +13261,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 and not kernel["ProblemType"]["DataType"].isComplex()
                 and (kernel["LoopIters"] * kernel["InnerUnroll"]) % 2 == 0
                 and not kernel["UseCustomMainLoopSchedule"])
+
+  def wmmaFillerInBodyNeeded(self, kernel) -> bool:
+    """True if a sparse single-tile kernel needs filler WMMAs in its unrolled loops.
+
+    SWMMAC cannot pass its sum on, so a filler goes between consecutive SWMMACs
+    of a body. Bodies with LoopIters 2, InnerUnroll 1, PrefetchLocalRead 1 and
+    no ExpandPointerSwap are exempt: their operand reads fall between the two.
+    """
+    if not (kernel["ProblemType"]["Sparse"]
+            and kernel["LoopIters"] * kernel["InnerUnroll"] >= 2):
+      return False
+    return not (kernel["LoopIters"] == 2 and kernel["InnerUnroll"] == 1
+                and kernel["PrefetchLocalRead"] == 1
+                and not kernel["ExpandPointerSwap"])
 
   def wmmaTailEntryFillerNeeded(self, kernel) -> bool:
     """True if a ring kernel needs a filler WMMA in front of its tail loop.
