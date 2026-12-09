@@ -150,7 +150,7 @@ Tests:
   M: [0, 1, 2, 3, 5, 33]
   N: [0, 2, 3, 4, 40]
   alpha_beta: *alpha_beta_range_quick
-  transA: [rocsparse_operation_none, rocsparse_operation_transpose]
+  transA: *all_rocsparse_operation
   baseA: *all_rocsparse_index_base
   matrix: [rocsparse_matrix_random]
   matrix_type: [rocsparse_matrix_type_general]

@@ -32,6 +32,10 @@
 // with a poison value beforehand, so a read of y shows up in the result.
 // Floating-point types get a NaN; integral types get the bit pattern 0x5a5a5a5a.
 //
+// Only CSR uses the starting block ids: rocsparse_v2_spmv does not pass them
+// to the CSC analysis, which always runs without them. The CSC cases therefore
+// run the same launch layout with and without starting block ids.
+//
 // The nnz-per-thread granularity is chosen from the matrix (see
 // nnzsplit_nnz_per_thread): 1 for small or sparse matrices, 8 when the longest
 // row is much longer than the mean, and 4 or 8 for large matrices by density.
@@ -1070,7 +1074,9 @@ namespace
             }
         }
 
-        // Runs v1, v2 and v2 with starting block ids on host scalars.
+        // Runs v1, v2 and v2 with starting block ids on host scalars. For a
+        // CSC case v2+ids only requests the ids; the CSC analysis ignores
+        // them, so it runs the same layout as v2.
         template <typename F>
         void each_mode(F&& f)
         {
