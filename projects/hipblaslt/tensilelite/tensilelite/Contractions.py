@@ -24,12 +24,13 @@
 
 from .ExecutionPolicy import isPersistent, isStreamK, isPersistentDataParallel, normalize_execution_policy
 
-from typing import Dict
+from typing import Dict, Optional, Sequence
 
 from .Activation import ActivationType
 from . import Hardware
 from . import Properties
 from .Common import state, state_key_ordering, IsaInfo
+from .Common.Constants import SDMA_COPY_FIELD_BITS_GFX9, SDMA_COPY_FIELD_BITS_GFX1250
 from .Common.Architectures import gfxToIsa
 from .Common.DataType import DataType
 from .Common.GlobalParameters import internalParameters
@@ -806,7 +807,9 @@ class ProblemPredicate(Properties.Predicate):
         fusedA2A = state['ProblemType'].get('FusedA2A')
         fusedGemm = state['ProblemType'].get('FusedGemmA2A')
         if fusedA2A == 'GemmA2A' or fusedGemm is True:
-            rv += [cls('GemmA2AShape', value=state['MacroTile0'])]
+            fieldBits = SDMA_COPY_FIELD_BITS_GFX1250 if tuple(state['ISA'][:2]) == (12, 5) \
+                else SDMA_COPY_FIELD_BITS_GFX9
+            rv += [cls('GemmA2AShape', value=[state['MacroTile0'], *fieldBits])]
 
         # A rocRoller custom kernel is a pre-assembled object captured at one tile.
         # It carries no generated edge handling in M and no partial-k-tile drain, so
@@ -899,12 +902,14 @@ class ProblemPredicate(Properties.Predicate):
                 rv += [cls(bound["tag"], index=bound["index"], value=bound["value"])]
 
         if state.get('ReuseAcrossPersistent', 0):
-            # A stays in VGPRs for the whole persistent loop, so the kernel is only
-            # correct where every tile a workgroup visits reads the same A. K is the
-            # only dim needing a predicate for that: the entry guard handles M by
-            # comparing (M-tile, batch), A does not depend on N, and a partial
-            # M-tile is safe because row m of C depends only on row m of A and the
-            # edge store masks the rows past M.
+            # The resident operand stays in VGPRs for the whole persistent loop, so
+            # the kernel is only correct where every tile a workgroup visits reads
+            # the same one. K is the only dim needing a predicate for that: the
+            # entry guard handles M by comparing (M-tile, batch) for a resident A,
+            # and N by comparing (N-tile, batch) for a resident B; A does not depend
+            # on N nor B on M; and a partial tile is safe because row m of C depends
+            # only on row m of A, column n only on column n of B, and the edge store
+            # masks what lies past M and N.
             #
             # K is a range: the loop runs ceil(K / DepthU) resident k-tiles, a
             # partial last one included because TDM clamps it at K, so any K up to
@@ -1034,6 +1039,7 @@ class SizeMapping:
                  'streamKAtomic',
                  'synchronizerSizePerWG',
                  'TDMInst',
+                 'TDMFuse',
                  'temporalHintA',
                  'temporalHintB',
                  'temporalHintD',
@@ -1157,6 +1163,7 @@ class SizeMapping:
                    streamKAtomic            = d['StreamKAtomic'] if 'StreamKAtomic' in d else 0,
                    synchronizerSizePerWG    = synchronizerSizePerWG,
                    TDMInst                  = int(d.get('TDMInst', 0)),
+                   TDMFuse                  = int(d.get('TDMFuse', 0)),
                    temporalHintA            = d.get('TemporalHintA', 0),
                    temporalHintB            = d.get('TemporalHintB', 0),
                    temporalHintD            = d.get('TemporalHintD', 0),
@@ -1218,6 +1225,7 @@ class InternalArgsSupport:
                    arrivalFixup = isp.get('SupportStreamKArrivalFixup', False),
                    dynamicUnevenParts = isp.get('SupportStreamKDynamicUnevenParts', False),
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
+                   pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
                    useUniversalArgs = isp['UseUniversalArgs'],
                    useSFC = useSFC)
 
@@ -1231,6 +1239,8 @@ class InternalArgsSupport:
             rv['arrivalFixup'] = True
         if getattr(self, 'dynamicUnevenParts', False):
             rv['dynamicUnevenParts'] = True
+        if getattr(self, 'pureGemmArgBit', False):
+            rv['pureGemmArgBit'] = True
         return rv
 
     def __init__(self, **kwargs):
@@ -1307,11 +1317,28 @@ class Solution:
         return rv
 
     @classmethod
-    def RecordFromOriginalState(cls, d, srcName="", deviceInfo=None):
+    def RecordFromOriginalState(
+        cls, d: dict, srcName: str = "", deviceInfo: Optional[Sequence] = None
+    ) -> "Solution":
         """The library record FromOriginalState writes, without the OriginalSolution.
 
         Fills in d['ISA'] and d['CUCount'] as FromOriginalState does, so the
-        OriginalSolution built from d afterwards sees the same state.
+        OriginalSolution built from d afterwards sees the same state. A state
+        without a SolutionUID gets one drawn for this build, and
+        ``solutionUidStored`` records which of the two the record holds.
+
+        Args:
+            d: Solution state from a logic file. Updated in place.
+            srcName: Logic file the state came from, used in error messages.
+            deviceInfo: Device entry of the logic file; element 1 names the
+                architecture when ``d`` has no ISA.
+
+        Returns:
+            The library record for ``d``.
+
+        Raises:
+            ValueError: If the stored SolutionUID is malformed.
+            KeyError: If ``d`` lacks a key the record needs, such as ProblemType.
         """
         rv = cls()
 
@@ -1342,6 +1369,7 @@ class Solution:
             rv.solutionUid = read_solution_uid(d)
         except (TypeError, ValueError) as error:
             raise ValueError(f"{srcName}: bad SolutionUID: {error}") from error
+        rv.solutionUidStored = "SolutionUID" in d
 
         info = cls.ReadOriginalInfo(d)
         rv.libraryLogicIndex = int(info.get("SolutionIndex", -1))

@@ -239,16 +239,35 @@ void testing_her2(const Arguments& arg)
         CHECK_HIPBLAS_ERROR(hipblasGetStream(handle, &stream));
         CHECK_HIPBLAS_ERROR(hipblasSetPointerMode(handle, HIPBLAS_POINTER_MODE_DEVICE));
 
+        size_t                    flush_batch_count = hipblas_flush_batch_count(arg, dx, dy, dA);
+        device_rotating_buffer<T> dx_rot(dx, dx.nmemb(), flush_batch_count);
+        device_rotating_buffer<T> dy_rot(dy, dy.nmemb(), flush_batch_count);
+        device_rotating_buffer<T> dA_rot(dA, dA.nmemb(), flush_batch_count);
+        CHECK_DEVICE_ALLOCATION(dx_rot.memcheck());
+        CHECK_DEVICE_ALLOCATION(dy_rot.memcheck());
+        CHECK_DEVICE_ALLOCATION(dA_rot.memcheck());
+
         int runs = arg.cold_iters + arg.iters;
         for(int iter = 0; iter < runs; iter++)
         {
+            size_t flush_index = (iter + 1) % flush_batch_count;
             if(iter == arg.cold_iters)
             {
                 getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
             }
 
-            DAPI_DISPATCH(hipblasHer2Fn, (handle, uplo, N, d_alpha, dx, incx, dy, incy, dA, lda));
+            DAPI_DISPATCH(hipblasHer2Fn,
+                          (handle,
+                           uplo,
+                           N,
+                           d_alpha,
+                           dx_rot[flush_index],
+                           incx,
+                           dy_rot[flush_index],
+                           incy,
+                           dA_rot[flush_index],
+                           lda));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
         getFrequencyMonitor().stop();
