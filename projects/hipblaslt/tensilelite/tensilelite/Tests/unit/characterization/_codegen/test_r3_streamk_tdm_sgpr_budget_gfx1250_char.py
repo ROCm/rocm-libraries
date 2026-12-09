@@ -525,6 +525,9 @@ _BROTATE = {"LDSSegmentInterleave": 1, "LDSSegmentBRotate": 1, "VectorWidthB": 2
 # segment-aligned. The TDMIterateMode1 layout is one, so this case is that one plus the
 # interleave and its swap masks (PairedTDMSwap, PairedTDMScaleSwap).
 _PAIRED = dict(_ITERATE, VectorWidthA=4, TDMIterateMode=1, LDSSegmentInterleave=1)
+# The config disables shadow init. Turning it back on keeps SrdD and SrdC live through
+# the main loop, eight SGPRs, under the paired swap masks.
+_SHADOW_INIT = {"ForceDisableShadowInit": False}
 
 _BUDGET_FEATURES = {
     "none": _feature({}, {}),
@@ -542,6 +545,13 @@ _BUDGET_FEATURES = {
     "PairedInterleave": _feature(
         _PAIRED, {"TDMIterateMode": 1, "LDSSegmentInterleave": 1, "pairedBuffers": True}
     ),
+    "PairedInterleave-shadowinit": _feature(
+        dict(_PAIRED, **_SHADOW_INIT),
+        dict(_SHADOW_INIT, TDMIterateMode=1, LDSSegmentInterleave=1, pairedBuffers=True),
+    ),
+    "LDSSegmentBRotate-mx-shadowinit": _feature(
+        dict(_BROTATE, **_SHADOW_INIT), dict(_SHADOW_INIT, LDSSegmentBRotate=1)
+    ),
     "Cluster2x1": _feature({"ClusterDim": [2, 1]}, {"ClusterDim": [2, 1]}),
     "PrefetchAcrossPersistent": _feature(
         {"PrefetchAcrossPersistent": 1}, {"PrefetchAcrossPersistent": 1}
@@ -557,9 +567,16 @@ _BUDGET_CASES = [
 
 # (mode, carrier, feature) -> why code generation runs out of SGPRs today. No Solution rule
 # refuses these: a tuning sweep drops the kernel and a library build stops on it. Quote the
-# peak measured when the entry is written; the test reports the current one. Every case
-# fits today: the tightest is StreamK PrefetchGL2SAddr on the tight carrier at 103 of 106.
-_BUDGET_OVERFLOWS = {}
+# peak measured when the entry is written; the test reports the current one.
+_BUDGET_OVERFLOWS = {
+    ("streamk", "alone", "PairedInterleave-shadowinit"): (
+        "108 of 106: runtime StaggerU is live here (StaggerUIter, four WrapU pairs and four "
+        "GlobalReadIncs), TDMIterateMode 1 adds tdmAGroup2, shadow init keeps SrdD and SrdC "
+        "and pairing adds the two swap masks, all defined before the grid arguments are "
+        "released. The same kernel fits at 101 on the gl2 carrier, where StaggerU is off, "
+        "and at 100 as DataParallel."
+    ),
+}
 
 # (mode, carrier, feature) -> the rejection validation gives (a substring of it). All of
 # them are features that exclude PrefetchAcrossPersistent, which the tight carrier has; the
@@ -571,12 +588,21 @@ for _mode in _BUDGET_MODES:
     _BUDGET_REJECTS.update({
         (_mode, "tight", "LDSSegmentBRotate-mx"): "LDSSegmentBRotate: PrefetchAcrossPersistent not supported",
         (_mode, "tight", "LDSSegmentBRotate-nomx"): "LDSSegmentBRotate: PrefetchAcrossPersistent not supported",
+        (_mode, "tight", "LDSSegmentBRotate-mx-shadowinit"):
+            "LDSSegmentBRotate: PrefetchAcrossPersistent not supported",
         (_mode, "tight", "TDMStoreInst"): "TDMStoreInst does not support PrefetchAcrossPersistent",
     })
 
-# (mode, carrier, feature) -> why validation resolves the feature off. None does today:
-# paired LDS buffers keep their pairing with PrefetchAcrossPersistent.
-_BUDGET_FALLBACKS = {}
+# (mode, carrier, feature) -> why validation resolves the feature off. Paired LDS buffers
+# keep their pairing with PrefetchAcrossPersistent, except on an MX kernel with shadow init.
+_BUDGET_FALLBACKS = {
+    (_mode, "tight", "PairedInterleave-shadowinit"): (
+        "a PrefetchAcrossPersistent MX kernel with shadow init skips pairing "
+        "(persistent_keeps_unpaired): the swap masks stay live across the tile handoff, "
+        "and paired the StreamK kernel needs 107 of 106"
+    )
+    for _mode in _BUDGET_MODES
+}
 
 
 def _budget_config(mode, carrier, feature):
