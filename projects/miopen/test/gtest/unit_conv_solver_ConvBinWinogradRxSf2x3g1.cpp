@@ -26,6 +26,12 @@
 
 #include "unit_conv_solver.hpp"
 
+#include "conv_common.hpp"
+#include "cpu_conv.hpp"
+#include "tensor_holder.hpp"
+#include "verify.hpp"
+#include "workspace.hpp"
+
 namespace {
 
 auto GetConvTestCasesHalfFwd()
@@ -370,3 +376,138 @@ INSTANTIATE_TEST_SUITE_P(
     CPU_UnitTestConvSolverTransposedBinWinogradRxSf2x3g1DevApplicabilityFwd_FP32,
     testing::Combine(testing::Values(GetTestParamsFloat()),
                      testing::Values(GetConvTestCasesNHWCFloat()[0])));
+
+namespace {
+
+enum class ActivationPadding
+{
+    None,
+    Input,
+    Output,
+};
+
+using GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32 = testing::TestWithParam<ActivationPadding>;
+
+TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32, MatchesCpuReference)
+{
+    if(!IsTestSupportedByDevice(GetTestParamsFloat().supported_devs) || get_handle_xnack())
+        GTEST_SKIP();
+
+    const auto activation = [](bool padded) {
+        const std::vector<std::size_t> lengths{2, 64, 6, 8};
+        if(padded)
+        {
+            const std::vector<std::size_t> strides{6 * 8 * 72, 1, 8 * 72, 72};
+            return miopen::TensorDescriptor{miopenFloat, miopenTensorNHWC, lengths, strides};
+        }
+        return miopen::TensorDescriptor{miopenFloat, miopenTensorNHWC, lengths};
+    };
+
+    const miopen::ConvolutionDescriptor conv{{1, 1}, {1, 1}, {1, 1}};
+    auto weights = tensor<float>{miopenTensorNHWC, 64, 64, 3, 3};
+    weights.generate([](auto k, auto c, auto h, auto w) {
+        return (static_cast<int>((3 * k + 5 * c + 7 * h + 11 * w) % 19) - 9) * 0.125f;
+    });
+
+    const auto make_problem = [&](ActivationPadding padding) {
+        return miopen::conv::ProblemDescription{activation(padding == ActivationPadding::Input),
+                                                weights.desc,
+                                                activation(padding == ActivationPadding::Output),
+                                                conv,
+                                                miopen::conv::Direction::Forward};
+    };
+
+    auto& handle       = get_handle();
+    const auto problem = make_problem(GetParam());
+    auto ctx           = miopen::ExecutionContext{&handle};
+    problem.SetupFloats(ctx);
+    problem.SetupComputeType(ctx);
+    const auto solver = miopen::solver::conv::TransposedConvBinWinogradRxSf2x3g1{};
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+    const auto solution = solver.GetSolution(ctx, problem);
+    ASSERT_TRUE(solution.Succeeded());
+    ASSERT_TRUE(solution.invoker_factory);
+    const auto invoker =
+        handle.PrepareInvoker(*solution.invoker_factory, solution.construction_params);
+
+    Workspace workspace;
+    workspace.resize(solver.GetWorkspaceSize(ctx, problem));
+    const auto weights_dev = handle.Write(weights.data);
+
+    const auto run = [&](ActivationPadding padding) {
+        SCOPED_TRACE(static_cast<int>(padding));
+        const auto runtime_problem = make_problem(padding);
+        auto input                  = tensor<float>{runtime_problem.GetIn()};
+        auto reference              = tensor<float>{runtime_problem.GetOut()};
+        constexpr float sentinel   = -8192.0f;
+        constexpr std::size_t guard = 8;
+        input.data.assign(input.data.size() + guard, sentinel);
+        reference.data.assign(reference.data.size() + guard, sentinel);
+
+        miopen::ford(2, 64, 6, 8)([&](auto n, auto c, auto h, auto w) {
+            input(n, c, h, w) =
+                (static_cast<int>((13 * n + 11 * c + 7 * h + 3 * w) % 23) - 11) * 0.125f;
+        });
+
+        const auto input_dev  = handle.Write(input.data);
+        const auto output_dev = handle.Write(reference.data);
+        cpu_convolution_forward(conv.GetSpatialDimension(),
+                                input,
+                                weights,
+                                reference,
+                                conv.GetConvPads(),
+                                conv.GetConvStrides(),
+                                conv.GetConvDilations(),
+                                conv.GetGroupCount());
+
+        const miopen::ConvFwdTensors tensors{input.desc,
+                                            input_dev.get(),
+                                            weights.desc,
+                                            weights_dev.get(),
+                                            reference.desc,
+                                            output_dev.get()};
+        const miopen::conv::DataInvokeParams params{
+            tensors, workspace.ptr(), workspace.size(), conv.attribute.gfx90aFp16alt.GetFwd()};
+        invoker(handle, params);
+        handle.Finish();
+
+        EXPECT_EQ(handle.Read<float>(input_dev, input.data.size()), input.data);
+        const auto result = handle.Read<float>(output_dev, reference.data.size());
+        std::vector<float> expected_values, actual_values;
+        for(std::size_t i = 0; i < reference.data.size(); ++i)
+        {
+            if(reference.data[i] == sentinel)
+            {
+                EXPECT_EQ(result[i], sentinel) << "Output padding or guard overwritten at " << i;
+            }
+            else
+            {
+                expected_values.push_back(reference.data[i]);
+                actual_values.push_back(result[i]);
+            }
+        }
+        ASSERT_EQ(expected_values.size(), reference.desc.GetElementSize());
+        EXPECT_LT(miopen::rms_range(expected_values, actual_values),
+                  80 * std::numeric_limits<float>::epsilon());
+    };
+
+    run(GetParam());
+    // Exercise invoker reuse in both directions without depending on the cache-key representation.
+    if(GetParam() == ActivationPadding::None)
+    {
+        run(ActivationPadding::Input);
+        run(ActivationPadding::Output);
+    }
+    else
+    {
+        run(ActivationPadding::None);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32,
+                         testing::Values(ActivationPadding::None,
+                                         ActivationPadding::Input,
+                                         ActivationPadding::Output));
+
+} // namespace

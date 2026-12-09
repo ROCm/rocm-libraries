@@ -36,16 +36,15 @@ struct TransposeProblem
     const char* layout;
     std::string target_layout;
 
-    TensorDescriptor GetOutputDescriptor() const
+    TensorDescriptor GetPackedDescriptor(const std::string& packed_layout) const
     {
-        const auto labels    = tensor_layout_get_default(input.GetNumDims());
-        auto derived_strides = std::vector<size_t>{};
-        auto target          = target_layout;
-        if(strlen(layout) < 5)
-            target = ReplaceString(target, "D", "");
-        tensor_layout_to_strides(input.GetLengths(), labels, target, derived_strides);
-        return {input.GetType(), input.GetLengths(), derived_strides};
+        const auto labels = tensor_layout_get_default(input.GetNumDims());
+        auto strides      = std::vector<std::size_t>{};
+        tensor_layout_to_strides(input.GetLengths(), labels, packed_layout, strides);
+        return {input.GetType(), input.GetLengths(), strides};
     }
+
+    TensorDescriptor GetOutputDescriptor() const { return GetPackedDescriptor(target_layout); }
 };
 
 using OldStyleTransposeProblem = std::tuple<const ExecutionContext*, const TransposeProblem*>;
@@ -914,7 +913,7 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
     /// Default: return params as AnyInvokeParams (pass-through).
     static AnyInvokeParams ConvertForInnerSolver(const InvokeParams& params) { return params; }
 
-    static std::vector<AnyTransposePseudoSolver> GetTransposeSolvers()
+    static std::vector<AnyTransposePseudoSolver> GetPackedTransposeSolvers()
     {
         return {BatchedNchw2NhwcTransposeSolver{},
                 BatchedNhwc2NchwTransposeSolver{},
@@ -922,8 +921,7 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                 BatchedNdhwc2NcdhwTransposeSolver{},
                 TiledTransposeSolver<16, 16, 256>{},
                 VectorizedTransposeSolver<4, 64>{},
-                VectorizedTransposeSolver<2, 64>{},
-                UniversalTransposeSolver{}};
+                VectorizedTransposeSolver<2, 64>{}};
     }
 
     static const AnyTransposePseudoSolver*
@@ -941,8 +939,7 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
     // Check applicability for transposing solvers that wraps an inner solver
     bool IsApplicable(const ExecutionContext& ctx, const Problem& problem) const override
     {
-        const auto transpose_solvers = Derived::GetTransposeSolvers();
-        auto any_difference          = false;
+        auto any_difference = false;
 
         for(auto transpose : Derived::GetTransposes(problem))
         {
@@ -954,10 +951,6 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                 continue;
 
             any_difference = true;
-
-            const auto transpose_problem = TransposeProblem{descriptor, layout.c_str(), to};
-            if(FindApplicableSolver(transpose_problem, transpose_solvers) == nullptr)
-                return false;
         }
 
         if(!any_difference)
@@ -1016,7 +1009,7 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
         // NOLINTNEXTLINE (bugprone-unchecked-optional-access)
         auto old_factory             = sln.invoker_factory.value();
         const auto old_kernels_end   = sln.construction_params.size();
-        const auto transpose_solvers = Derived::GetTransposeSolvers();
+        const auto transpose_solvers = Derived::GetPackedTransposeSolvers();
 
         std::vector<std::tuple<TransposeDescriptor, InvokerFactory>> in_transpose_ifs,
             out_transpose_ifs;
@@ -1040,29 +1033,56 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                 continue;
             }
 
-            const auto transpose_problem = TransposeProblem{src_descriptor, layout.c_str(), to};
-            const auto* solver = FindApplicableSolver(transpose_problem, transpose_solvers);
-            if(solver == nullptr)
-                MIOPEN_THROW("No applicable transpose solver found for layout transformation: " +
-                             std::string(layout) + " -> " + std::string(to));
-
-            auto transpose_sln = (*solver)->GetSolution(ctx, transpose_problem);
-
-            const auto kernels_begin = sln.construction_params.size();
-            sln.construction_params.insert(sln.construction_params.end(),
-                                           transpose_sln.construction_params.begin(),
-                                           transpose_sln.construction_params.end());
-            const auto kernels_end         = sln.construction_params.size();
-            const auto raw_invoker_factory = transpose_sln.invoker_factory;
-
-            auto transpose_invoker_factory = [kernels_begin, kernels_end, raw_invoker_factory](
-                                                 const std::vector<Kernel>& kernels) {
-                auto segment = std::vector<Kernel>{};
-                segment.reserve(kernels_end - kernels_begin);
-                for(auto i = kernels_begin; i < kernels_end; ++i)
-                    segment.push_back(kernels[i]);
-                return (*raw_invoker_factory)(segment);
+            const auto add_transpose = [&](const ConvSolution& transpose_sln) {
+                const auto kernels_begin = sln.construction_params.size();
+                sln.construction_params.insert(sln.construction_params.end(),
+                                               transpose_sln.construction_params.begin(),
+                                               transpose_sln.construction_params.end());
+                const auto kernels_end = sln.construction_params.size();
+                return [kernels_begin, kernels_end, factory = transpose_sln.invoker_factory.value()](
+                           const std::vector<Kernel>& kernels) {
+                    return factory({kernels.begin() + kernels_begin, kernels.begin() + kernels_end});
+                };
             };
+
+            const auto transpose_problem = TransposeProblem{src_descriptor, layout.c_str(), to};
+            InvokerFactory transpose_invoker_factory =
+                add_transpose(UniversalTransposeSolver{}.GetSolution(ctx, transpose_problem));
+
+            const auto labels = tensor_layout_get_default(src_descriptor.GetNumDims());
+            if(!labels.empty() &&
+               std::is_permutation(labels.begin(), labels.end(), layout.begin(), layout.end()) &&
+               std::is_permutation(labels.begin(), labels.end(), to.begin(), to.end()))
+            {
+                const auto packed_src = transpose_problem.GetPackedDescriptor(layout);
+                const auto packed_problem = TransposeProblem{packed_src, layout.c_str(), to};
+                if(const auto* solver = FindApplicableSolver(packed_problem, transpose_solvers))
+                {
+                    const auto packed_factory =
+                        add_transpose((*solver)->GetSolution(ctx, packed_problem));
+                    // Cached convolution invokers can be reused with different strides. Select
+                    // the packed-only kernel using both descriptors in the actual copy direction.
+                    auto out_strides = packed_problem.GetOutputDescriptor().GetStrides();
+                    transpose_invoker_factory =
+                        [universal_factory = std::move(transpose_invoker_factory),
+                         packed_factory,
+                         in_strides = packed_src.GetStrides(),
+                         out_strides = std::move(out_strides)](const std::vector<Kernel>& kernels) {
+                            return [universal = universal_factory(kernels),
+                                    packed = packed_factory(kernels),
+                                    in_strides,
+                                    out_strides](const Handle& handle,
+                                                 const AnyInvokeParams& any_params) {
+                                const auto& params = any_params.CastTo<TransposeInvokeParams>();
+                                if(params.in_desc.GetStrides() == in_strides &&
+                                   params.out_desc.GetStrides() == out_strides)
+                                    packed(handle, any_params);
+                                else
+                                    universal(handle, any_params);
+                            };
+                        };
+                }
+            }
 
             (transpose.is_input ? in_transpose_ifs : out_transpose_ifs)
                 .emplace_back(transpose, std::move(transpose_invoker_factory));
