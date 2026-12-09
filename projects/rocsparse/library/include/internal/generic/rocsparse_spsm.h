@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -144,6 +144,9 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p matA, \p matB, \p matC, \p descr, or
 *               \p buffer_size pointer is invalid.
+*  \retval      rocsparse_status_invalid_size a size computed from the dimensions of \p matA, \p matB, or \p matC is not representable,
+*               or the solve grid exceeds the device grid.x limit. The check happens before any write to \p matC or the
+*               temporary buffer.
 *  \retval      rocsparse_status_not_implemented \p trans_A, \p trans_B, \p compute_type, \p stage, or \p alg is
 *               currently not supported.
 *

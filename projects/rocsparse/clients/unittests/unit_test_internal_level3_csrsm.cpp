@@ -61,6 +61,7 @@
 #include "unit_test_utils.hpp"
 
 #include "csrsm_device.h"
+#include "csrsm_sizes.hpp"
 
 // ScopedMaxGridSizeX: shrinks handle->properties.maxGridSize[0], the limit
 // get_grid_size_x clamps the csrsm solve grid against.
@@ -620,4 +621,55 @@ TEST(internal_level3_csrsm, solve_rejects_m_above_dispatch_limit)
         EXPECT_EQ(res.last_error, hipSuccess);
         EXPECT_EQ(res.B, B);
     }
+}
+
+// The checked size helpers used by the csrsm, spsm and sptrsm size computations. A
+// failing helper must leave its output argument exactly as it was on entry, so no
+// caller can ever read a partial value.
+TEST(internal_level3_csrsm, checked_helpers_leave_output_unchanged_on_failure)
+{
+    size_t total = 5;
+    EXPECT_EQ(rocsparse::csrsm_add_bytes(total, std::numeric_limits<size_t>::max()),
+              rocsparse_status_invalid_size);
+    EXPECT_EQ(total, size_t{5});
+
+    // 2^61 * 8 bytes = 2^64 does not fit in size_t.
+    size_t bytes = 99;
+    EXPECT_EQ(rocsparse::csrsm_dense_bytes(1, int64_t{1} << 61, 1, 8, bytes),
+              rocsparse_status_invalid_size);
+    EXPECT_EQ(bytes, size_t{99});
+
+    // ceil(INT64_MAX / 1024) * 4194303 does not fit in int64_t.
+    int64_t num_blocks = 7;
+    EXPECT_EQ(rocsparse::csrsm_num_blocks_checked(
+                  4194303, std::numeric_limits<int64_t>::max(), 1024, num_blocks),
+              rocsparse_status_invalid_size);
+    EXPECT_EQ(num_blocks, int64_t{7});
+
+    // 512 * 2^53 panels-by-rows * 2 batches = 2^64 ints does not fit in int64_t.
+    int64_t count = 7;
+    EXPECT_EQ(
+        rocsparse::csrsm_done_array_count(512, std::numeric_limits<int64_t>::max(), 1024, 2, count),
+        rocsparse_status_invalid_size);
+    EXPECT_EQ(count, int64_t{7});
+}
+
+// On representable inputs the checked helpers return the values of the formulas
+// they guard, so the checked path and the launch path cannot disagree.
+TEST(internal_level3_csrsm, checked_helpers_agree_with_the_unchecked_formulas)
+{
+    // 3 * 4 * 2 * 8 = 192 bytes, rounded up to the 256-byte workspace granularity.
+    size_t bytes = 0;
+    EXPECT_EQ(rocsparse::csrsm_dense_bytes(3, 4, 2, 8, bytes), rocsparse_status_success);
+    EXPECT_EQ(bytes, size_t{256});
+
+    int64_t num_blocks = 0;
+    EXPECT_EQ(rocsparse::csrsm_num_blocks_checked(10, 65, 64, num_blocks),
+              rocsparse_status_success);
+    EXPECT_EQ(num_blocks, rocsparse::csrsm_num_blocks(10, 65, 64));
+
+    // done_array: m * narrays * batch_count with narrays = ceil(65 / 64) = 2.
+    int64_t count = 0;
+    EXPECT_EQ(rocsparse::csrsm_done_array_count(10, 65, 64, 3, count), rocsparse_status_success);
+    EXPECT_EQ(count, int64_t{10} * 2 * 3);
 }

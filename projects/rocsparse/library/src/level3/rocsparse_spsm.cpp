@@ -32,6 +32,7 @@
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 
+#include "csrsm_sizes.hpp"
 #include "rocsparse_coosm.hpp"
 #include "rocsparse_cscsm.hpp"
 #include "rocsparse_csrsm.hpp"
@@ -190,10 +191,19 @@ namespace rocsparse
             }
             }
 
+            // The copy of B into Z is sized for every order: with row-major C, Z is the
+            // caller's C, so the copy is a write and must be checked before it runs.
+            // Only column-major C places the copy in the temporary buffer.
+            size_t b_copy_nbytes{};
+            RETURN_IF_ROCSPARSE_ERROR(
+                rocsparse::csrsm_dense_bytes(matB->rows,
+                                             matB->cols,
+                                             1,
+                                             rocsparse::datatype_sizeof(matB->data_type),
+                                             b_copy_nbytes));
             if(is_C_column_order)
             {
-                *buffer_size += rocsparse::align_size(rocsparse::datatype_sizeof(matB->data_type)
-                                                      * matB->rows * matB->cols);
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_bytes(*buffer_size, b_copy_nbytes));
             }
             return rocsparse_status_success;
         }
@@ -203,9 +213,14 @@ namespace rocsparse
             void* csrsm_buffer = temp_buffer;
             if(is_C_column_order)
             {
-                csrsm_buffer = reinterpret_cast<char*>(temp_buffer)
-                               + rocsparse::align_size(rocsparse::datatype_sizeof(matB->data_type)
-                                                       * matB->rows * matB->cols);
+                size_t b_copy_nbytes{};
+                RETURN_IF_ROCSPARSE_ERROR(
+                    rocsparse::csrsm_dense_bytes(matB->rows,
+                                                 matB->cols,
+                                                 1,
+                                                 rocsparse::datatype_sizeof(matB->data_type),
+                                                 b_copy_nbytes));
+                csrsm_buffer = reinterpret_cast<char*>(temp_buffer) + b_copy_nbytes;
             }
 
             const auto nrhs = matC->cols;
@@ -316,6 +331,21 @@ namespace rocsparse
         case rocsparse_spsm_stage_compute:
         {
 
+            // Validate every size the compute path forms before the first write to
+            // temp_buffer, B, or C. The buffer-size stage runs the same checks.
+            size_t required_buffer_size{};
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsm(handle,
+                                                      trans_A,
+                                                      trans_B,
+                                                      alpha_pointer,
+                                                      matA,
+                                                      matB,
+                                                      matC,
+                                                      alg,
+                                                      rocsparse_spsm_stage_buffer_size,
+                                                      &required_buffer_size,
+                                                      nullptr));
+
             const bool is_B_row_order    = (matB->order == rocsparse_order_row);
             const bool is_B_op_transpose = (trans_B != rocsparse_operation_none);
 
@@ -324,13 +354,30 @@ namespace rocsparse
             size_t           matsm_buffer_size_in_bytes = std::numeric_limits<size_t>::max();
             if(is_C_column_order)
             {
-                const size_t nbytes = rocsparse::align_size(
-                    rocsparse::datatype_sizeof(matB->data_type) * matB->rows * matB->cols);
+                size_t nbytes{};
+                RETURN_IF_ROCSPARSE_ERROR(
+                    rocsparse::csrsm_dense_bytes(matB->rows,
+                                                 matB->cols,
+                                                 1,
+                                                 rocsparse::datatype_sizeof(matB->data_type),
+                                                 nbytes));
                 matsm_buffer = reinterpret_cast<char*>(temp_buffer) + nbytes;
                 matsm_buffer_size_in_bytes -= nbytes;
             }
 
             const auto nrhs = matC->cols;
+
+            // The copies below write into C (row-major) or the temporary buffer, so the
+            // solve grid is checked first.
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_check_grid(handle, matA->rows, nrhs));
+
+            // Batch stride of Z, formed with the checked product. It is only used when B is
+            // batched.
+            int64_t Z_batch_stride = 0;
+            if(matB->batch_stride != 0)
+            {
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(matA->rows, nrhs, Z_batch_stride));
+            }
 
             _rocsparse_dnmat_descr Z_st{true,
                                         matA->rows,
@@ -342,7 +389,7 @@ namespace rocsparse
                                         rocsparse_order_row,
                                         matB->batch_count,
 
-                                        (matB->batch_stride == 0) ? 0 : (matA->rows * nrhs)};
+                                        Z_batch_stride};
 
             rocsparse_dnmat_descr Z = (is_C_column_order) ? &Z_st : matC;
 

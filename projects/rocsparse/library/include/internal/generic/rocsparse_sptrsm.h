@@ -64,6 +64,7 @@ extern "C" {
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval rocsparse_status_invalid_value the \p sptrsm_stage value is invalid.
 *  \retval rocsparse_status_invalid_pointer \p A, \p X, \p Y, \p sptrsm_descr, or \p buffer_size_in_bytes pointer is invalid.
+*  \retval rocsparse_status_invalid_size a size computed from the dimensions of \p A, \p X, or \p Y is not representable.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_sptrsm_buffer_size(rocsparse_handle            handle,
@@ -173,6 +174,7 @@ rocsparse_status rocsparse_sptrsm_buffer_size(rocsparse_handle            handle
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval      rocsparse_status_invalid_pointer \p A, X, \p Y, \p sptrsm_descr, or
 *               \p buffer_size pointer is invalid.
+*  \retval      rocsparse_status_invalid_size a size computed from the dimensions of \p A, X, or \p Y is not representable, or the solve grid exceeds the device grid.x limit.
 *  \retval      rocsparse_status_not_implemented the configuration of the descriptor \p sptrsm_descr is currently not supported.
 *  \par Example
 *  \snippet example_rocsparse_sptrsm.cpp doc example

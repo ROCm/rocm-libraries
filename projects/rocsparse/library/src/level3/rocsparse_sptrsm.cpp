@@ -26,12 +26,14 @@
 
 #include "../conversion/rocsparse_convert_array.hpp"
 #include "../conversion/rocsparse_convert_scalar.hpp"
+#include "csrsm_sizes.hpp"
 #include "rocsparse_common.h"
 #include "rocsparse_coosm.hpp"
 #include "rocsparse_csrsm.hpp"
 
 #include "rocsparse_cscsm.hpp"
 
+#include "rocsparse_sptrsm_buffer_size.hpp"
 #include "rocsparse_sptrsm_descr.hpp"
 
 #include "../level2/rocsparse_diagonal_solve.hpp"
@@ -129,6 +131,11 @@ namespace rocsparse
         //
         // Preprocess.
         //
+        int64_t local_Z_batch_stride = 0;
+        if(X->batch_stride != 0)
+        {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(A->rows, Y->cols, local_Z_batch_stride));
+        }
         _rocsparse_dnmat_descr local_Z{true,
                                        A->rows,
                                        nrhs,
@@ -138,7 +145,7 @@ namespace rocsparse
                                        X->data_type,
                                        rocsparse_order_row,
                                        X->batch_count,
-                                       (X->batch_stride == 0) ? 0 : (A->rows * Y->cols)};
+                                       local_Z_batch_stride};
 
         const bool is_Y_column_order = (Y->order == rocsparse_order_column);
 
@@ -415,6 +422,14 @@ namespace rocsparse
             }
         }
 
+        //
+        // Validate every size the compute path forms before the first write to Y or the
+        // temporary buffer. The buffer-size stage runs the same checks.
+        //
+        size_t required_buffer_size{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::sptrsm_buffer_size(
+            handle, sptrsm_descr, A, X, Y, rocsparse_sptrsm_stage_compute, &required_buffer_size));
+
         _rocsparse_dnmat_descr Z_st{true,
                                     Y->rows,
                                     Y->cols,
@@ -427,12 +442,21 @@ namespace rocsparse
 
                                     (Y->batch_stride == 0) ? 0 : (Y->rows * Y->cols)};
 
+        // The copies below write into Y or the temporary buffer, so the solve grid is
+        // checked first.
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_check_grid(handle, A->rows, Y->cols));
+
         rocsparse_dnmat_descr Z = (Y_is_column_order) ? &Z_st : Y;
 
         if(Y_is_column_order)
         {
-            const size_t nbytes = rocsparse::align_size(rocsparse::datatype_sizeof(Z->data_type)
-                                                        * Z->rows * Z->cols * Z->batch_count);
+            size_t nbytes{};
+            RETURN_IF_ROCSPARSE_ERROR(
+                rocsparse::csrsm_dense_bytes(Z->rows,
+                                             Z->cols,
+                                             Z->batch_count,
+                                             rocsparse::datatype_sizeof(Z->data_type),
+                                             nbytes));
             RETURN_IF_ROCSPARSE_ERROR((nbytes <= buffer_size_in_bytes)
                                           ? rocsparse_status_success
                                           : rocsparse_status_invalid_size);

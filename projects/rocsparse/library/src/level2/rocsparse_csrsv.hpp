@@ -62,6 +62,25 @@ namespace rocsparse
         return rocsparse_status_success;
     }
 
+    // Total workspace of the analysis and of the solve, accumulated with the checked helpers. The
+    // buffer-size queries and the analysis and solve paths all form their sizes with these, so a
+    // total that is not representable is rejected before the first write.
+    rocsparse_status csrsv_analysis_workspace_bytes(rocsparse_handle    handle,
+                                                    rocsparse_operation trans,
+                                                    int64_t             m,
+                                                    int64_t             nnz,
+                                                    rocsparse_indextype row_type,
+                                                    rocsparse_indextype col_type,
+                                                    size_t&             buffer_size);
+
+    rocsparse_status csrsv_solve_workspace_bytes(rocsparse_operation trans,
+                                                 int64_t             m,
+                                                 int64_t             batch_count,
+                                                 int64_t             matrix_batch_count,
+                                                 int64_t             nnz,
+                                                 rocsparse_datatype  data_type,
+                                                 size_t&             buffer_size);
+
     rocsparse_status csrsv_analysis(rocsparse_handle            handle,
                                     rocsparse_operation         trans,
                                     rocsparse_const_spmat_descr A,

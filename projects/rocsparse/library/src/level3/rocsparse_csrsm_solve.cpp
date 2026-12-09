@@ -33,6 +33,7 @@
 #include "../level1/rocsparse_gthr.hpp"
 #include "../level2/rocsparse_csrsv.hpp"
 #include "csrsm_device.h"
+#include "csrsm_sizes.hpp"
 
 #include "internal/level3/rocsparse_csrsm.h"
 #include "rocsparse_csrsm.hpp"
@@ -128,12 +129,7 @@ namespace rocsparse
 
         const int64_t m = A->rows;
 
-        int32_t blockdim = 512;
-        while(nrhs <= blockdim && blockdim > 32)
-        {
-            blockdim >>= 1;
-        }
-        blockdim <<= 1;
+        const int32_t blockdim = rocsparse::csrsm_blockdim(nrhs);
 
         const auto alpha_scalar = reinterpret_cast<const T*>(alpha->const_values);
 
@@ -379,6 +375,31 @@ rocsparse_status rocsparse::spmat_transpose_update_values(rocsparse_handle      
     return rocsparse_status_success;
 }
 
+rocsparse_status rocsparse::csrsm_check_grid(rocsparse_handle handle, int64_t M, int64_t nrhs)
+{
+    // A single right-hand side runs through csrsv_solve, which has its own limits.
+    if(M == 0 || nrhs <= 1)
+    {
+        return rocsparse_status_success;
+    }
+
+    // A block is pinned to one row for its whole life, so the grid must hold at
+    // least one RHS panel: M blocks. get_grid_size_x is the launch limit for this
+    // block size, (2^32 - 1) / blockdim at most, which binds well below
+    // maxGridSize[0]: M > 4194303 once nrhs > 512. Launching past it would fail
+    // without an error unless ROCSPARSE_DEBUG_KERNEL_LAUNCH is set, so reject the
+    // size before anything is written.
+    const int32_t blockdim = rocsparse::csrsm_blockdim(nrhs);
+    if(static_cast<int64_t>(rocsparse::get_grid_size_x(handle, M, blockdim)) < M)
+    {
+        RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+            rocsparse_status_invalid_size,
+            "csrsm_solve: m exceeds the largest grid.x supported for this number of "
+            "right hand sides.");
+    }
+    return rocsparse_status_success;
+}
+
 rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
                                           const int64_t               nrhs,
                                           rocsparse_operation         op_A,
@@ -452,6 +473,16 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
 
         rocsparse_dnvec_descr b = &b_st;
 
+        // Size and check the y workspace before the first write, which may be the
+        // conjugation of B below. y holds M elements per batch, the same count the
+        // buffer-size stage reserves.
+        size_t y_nbytes{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_dense_bytes(
+            M, 1, B->batch_count, rocsparse::datatype_sizeof(B->data_type), y_nbytes));
+        RETURN_IF_ROCSPARSE_ERROR((y_nbytes <= buffer_size_in_bytes)
+                                      ? rocsparse_status_success
+                                      : rocsparse_status_invalid_size);
+
         if(op_B == rocsparse_operation_conjugate_transpose)
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dnvec_conjugate(handle, b, p_error));
@@ -468,11 +499,8 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
 
         rocsparse_dnvec_descr y = &y_st;
 
-        // y->size because y_inc = 1;
-        const size_t nbytes = rocsparse::align_size(rocsparse::datatype_sizeof(B->data_type)
-                                                    * y->size * y->batch_count);
-        buf += nbytes;
-        buffer_size_in_bytes -= nbytes;
+        buf += y_nbytes;
+        buffer_size_in_bytes -= y_nbytes;
 
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_solve(handle,
                                                          op_A,
@@ -496,50 +524,50 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
     const auto A_batch_count = (A->batch_stride > 0) ? A->batch_count : 1;
 
     // Stream
-    int32_t blockdim = 512;
-    while(nrhs <= blockdim && blockdim > 32)
-    {
-        blockdim >>= 1;
-    }
-    blockdim <<= 1;
+    int32_t blockdim = rocsparse::csrsm_blockdim(nrhs);
 
-    // A block is pinned to one row for its whole life, so the grid must hold at
-    // least one RHS panel: M blocks. get_grid_size_x is the launch limit for this
-    // block size, (2^32 - 1) / blockdim at most, which binds well below
-    // maxGridSize[0]: M > 4194303 once nrhs > 512. Launching past it would fail
-    // without an error unless ROCSPARSE_DEBUG_KERNEL_LAUNCH is set, so reject the
-    // size before anything is written to B or the temporary buffer.
-    if(static_cast<int64_t>(rocsparse::get_grid_size_x(handle, M, blockdim)) < M)
-    {
-        RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
-            rocsparse_status_invalid_size,
-            "csrsm_solve: m exceeds the largest grid.x supported for this number of "
-            "right hand sides.");
-    }
+    // Reject a grid the solve cannot launch before anything is written to B or the
+    // temporary buffer.
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_check_grid(handle, M, nrhs));
 
-    const int64_t narrays = (nrhs - 1) / blockdim + 1;
+    // The grid is ceil(nrhs / blockdim) * M blocks. Reject a count that does not fit
+    // in 64 bits before the launch clamps it, since a wrapped count would launch
+    // the wrong grid. Every size below is formed with the checked helpers for the
+    // same reason.
+    int64_t num_blocks{};
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_num_blocks_checked(M, nrhs, blockdim, num_blocks));
+
     //
     // Buffer
     // header: 256
     // done_array: sizeof(int32_t) * M * narrays * B->batch_count
     //
-    size_t nbytes = 256 + rocsparse::align_size(sizeof(int32_t) * M * narrays * B->batch_count);
+    int64_t done_count{};
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::csrsm_done_array_count(M, nrhs, blockdim, B->batch_count, done_count));
+
+    size_t nbytes = 256;
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::csrsm_add_aligned_bytes(nbytes, done_count, sizeof(int32_t)));
 
     if(case_transpose_A)
     {
-        nbytes += rocsparse::align_size(rocsparse::datatype_sizeof(A->data_type) * A->nnz
-                                        * A_batch_count);
+        int64_t At_count{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(A->nnz, A_batch_count, At_count));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_aligned_bytes(
+            nbytes, At_count, rocsparse::datatype_sizeof(A->data_type)));
     }
 
     if(case_transform_B)
     {
-        nbytes += rocsparse::align_size(rocsparse::datatype_sizeof(B->data_type) * (A->rows * nrhs)
-                                        * B->batch_count);
+        int64_t Bt_count{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(A->rows, nrhs, Bt_count));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(Bt_count, B->batch_count, Bt_count));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_aligned_bytes(
+            nbytes, Bt_count, rocsparse::datatype_sizeof(B->data_type)));
     }
     RETURN_IF_ROCSPARSE_ERROR((nbytes <= buffer_size_in_bytes) ? rocsparse_status_success
                                                                : rocsparse_status_invalid_size);
-
-    // rocsparse::align_size(rocsparse::datatype_sizeof(B->data_type) * y->size * y->batch_count);
 
     auto buf = reinterpret_cast<char*>(buffer);
     buf += 256;
@@ -550,9 +578,12 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
     // Because of this, we might need a larger done_array compared
     // to csrsv.
 
-    const size_t  done_array_nbytes = sizeof(int32_t) * M * narrays * B->batch_count;
-    int32_t*      done_array        = reinterpret_cast<int32_t*>(buf);
-    const int64_t done_array_stride = M * narrays;
+    size_t done_array_nbytes{};
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::csrsm_bytes(done_count, sizeof(int32_t), done_array_nbytes));
+    int32_t* done_array = reinterpret_cast<int32_t*>(buf);
+    // One done_array row per block of the grid: M * narrays, the checked num_blocks.
+    const int64_t done_array_stride = num_blocks;
     RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(done_array, 0, done_array_nbytes, handle->stream));
     buf += rocsparse::align_size(done_array_nbytes);
 
@@ -573,9 +604,15 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
     if(case_transform_B)
     {
         Bt = &Bt_st;
-        const size_t Bt_nbytes
-            = rocsparse::datatype_sizeof(Bt->data_type) * Bt->rows * Bt->cols * Bt->batch_count;
-        buf += rocsparse::align_size(Bt_nbytes);
+        // Same size the buffer-size stage reserved, formed with the checked helper.
+        size_t Bt_nbytes{};
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::csrsm_dense_bytes(Bt->rows,
+                                         Bt->cols,
+                                         Bt->batch_count,
+                                         rocsparse::datatype_sizeof(Bt->data_type),
+                                         Bt_nbytes));
+        buf += Bt_nbytes;
     }
 
     rocsparse::trm_info_t* trm_info = csrsm_info->get(op_A, A->descr->fill_mode);
