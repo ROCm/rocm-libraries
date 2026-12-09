@@ -425,8 +425,8 @@ def dense_slab_bytes(
 
 def dense_kv_elem_bytes(spec: DenseProblem) -> int:
     """Bytes per stored K/V element of ``spec``: its ``kv_elem_bytes`` where it has
-    one (1 on the gfx950 fp8 K/V-cache spec), else :data:`DENSE_ELEM_BYTES`. Q and
-    O are always :data:`DENSE_ELEM_BYTES`."""
+    one (1 on the gfx942 and gfx950 fp8 K/V-cache specs), else
+    :data:`DENSE_ELEM_BYTES`. Q and O are always :data:`DENSE_ELEM_BYTES`."""
     return int(getattr(spec, "kv_elem_bytes", DENSE_ELEM_BYTES))
 
 
