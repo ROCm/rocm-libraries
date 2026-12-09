@@ -21,7 +21,7 @@ from collections import Counter
 from typing import Any
 
 from .. import addressing
-from ..correctness import VERDICT
+from ..correctness import VERDICT, numerical_verdict
 
 #: The statistic a repeat is judged by, lowest kept.
 BEST_STATISTIC = "avgTimeMs"
@@ -36,7 +36,7 @@ SLOT_REFERENCE = "slot_reference"
 WORKSPACE_PREFIX = "ws."
 
 #: The prefix of a published row's configuration fields (`kernel.<field>`).
-PUBLISHED_PREFIX = "kernel."
+PUBLISHED_PREFIX = addressing.KERNEL_PREFIX
 
 #: Every field `measurement_key`, `measurement_error` and `best_per_shape` read, besides the
 #: `PUBLISHED_PREFIX` fields: a row narrowed to these is kept or removed exactly as the whole
@@ -168,8 +168,6 @@ def _false(value: Any) -> bool:
 def measurement_error(row: dict) -> str | None:
     """Why `row` cannot be a label, or None when it can: checked wrong (§13.2), not measured
     (`is_valid`), not run (`succeeded`), errored, or no finite positive `avgTimeMs`."""
-    from ..correctness import VERDICT, numerical_verdict
-
     if numerical_verdict(row.get(VERDICT)) is False:
         return "numerically_wrong"
     if "is_valid" in row and _false(row["is_valid"]):

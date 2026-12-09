@@ -220,9 +220,7 @@ def _decision_rows(
         for name in frame.columns
         if name in wanted or str(name).startswith(PUBLISHED_PREFIX)
     ]
-    part = frame.iloc[positions]
-    columns = [_values(part[name]) for name in names]
-    return positions.tolist(), [dict(zip(names, row)) for row in zip(*columns)]
+    return positions.tolist(), _records(frame[names].iloc[positions])
 
 
 def _rows_at(frame: pd.DataFrame, positions: list[int]) -> pd.DataFrame:
