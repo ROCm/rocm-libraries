@@ -30,6 +30,7 @@ rocBLAS documentation is available at
 * Fix incorrect results and GPU memory faults from `rocblas_syrk_ex` with `f32_r` compute when `n` is greater than 46340. The kernel that copies the triangle of `C` the operation must preserve computed its packed index in a 32-bit `int`, which overflows at that order. The index is now 64-bit. `syrk`, `herk`, and `herk_ex` do not reach this kernel for those sizes.
 * Fix incorrect results from complex Level 3 `trsm` (`ctrsm`, `ztrsm`), including batched and strided-batched forms, when `transA` is conjugate transpose. The block forward and backward substitution kernels conjugated the off-diagonal of `A` but inverted the diagonal without conjugating it.
 * Fix a leak of hipBLASLt matrix layouts, matmul descriptor, and preference on each `gemm_ex` solution query (`rocblas_gemm_flags_check_solution_index`) routed to hipBLASLt.
+* Fix `std::abs` of `rocblas_float_complex` and `rocblas_double_complex` values with a NaN or infinite part. It returned 0 for NaN + 0i, and NaN for an infinite part when the other part was infinite or NaN, such as Inf + Inf i. As in C99 `hypot`, it now returns infinity if either part is infinite, and otherwise NaN if either part is NaN.
 
 ## (Unreleased) rocBLAS 5.9.0
 

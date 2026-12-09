@@ -188,6 +188,24 @@ namespace
                 exact_zeros++;
         }
         EXPECT_LT(exact_zeros, 2);
+
+        // std::abs follows the C99 hypot rules: an infinite part gives infinity even if the
+        // other part is NaN, and otherwise a NaN part gives NaN
+        R       nan     = std::numeric_limits<R>::quiet_NaN();
+        const R parts[] = {0, 2, inf, -inf, nan};
+        for(R re : parts)
+        {
+            for(R im : parts)
+            {
+                R a = std::abs(T(re, im));
+                if(std::isinf(re) || std::isinf(im))
+                    EXPECT_EQ(a, inf) << "abs(" << re << ", " << im << ")";
+                else if(std::isnan(re) || std::isnan(im))
+                    EXPECT_TRUE(std::isnan(a)) << "abs(" << re << ", " << im << ") = " << a;
+                else
+                    EXPECT_EQ(a, std::hypot(re, im)) << "abs(" << re << ", " << im << ")";
+            }
+        }
     };
 
     // By default, arbitrary type combinations are invalid.
