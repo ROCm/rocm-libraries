@@ -94,8 +94,11 @@ miopenStatus_t TranslateHipdnnError(const fe::Error& error)
     // Not a switch: hipDNN owns this enum and MIOpen compiles with -Wswitch-enum
     // -Werror, so any value it gains later would break the build here instead of
     // landing on the catch-all, which is already the right answer for it.
+    // Engine filters (such as deterministic mode) report GRAPH_EXECUTION_PLAN_CREATION_FAILED
+    // when no engine qualifies.
     if(code == fe::ErrorCode::GRAPH_NOT_SUPPORTED ||
-       code == fe::ErrorCode::UNSUPPORTED_GRAPH_FORMAT)
+       code == fe::ErrorCode::UNSUPPORTED_GRAPH_FORMAT ||
+       code == fe::ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED)
         return miopenStatusUnsupportedOp;
 
     if(code == fe::ErrorCode::INVALID_VALUE || code == fe::ErrorCode::ATTRIBUTE_NOT_SET ||

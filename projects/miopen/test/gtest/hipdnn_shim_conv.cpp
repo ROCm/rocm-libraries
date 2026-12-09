@@ -1313,9 +1313,9 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
         const char* reason;
     };
     for(const AttributeCase& attribute_case :
-        {AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC,
-                       1,
-                       "non-default MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC"},
+        {AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
+                       0,
+                       "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL"},
          AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
                        1,
                        "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL"},
