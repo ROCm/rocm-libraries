@@ -382,44 +382,34 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
 #endif
     }
 
-    // Read-write materialization barrier per dword: forces packed FP32->BF16/FP16 score conversions
-    // to complete before PV starts so FP32 score registers die early and conversion VALUs cannot
-    // sink into PV right before v_wmma + ds_load.
+    // Read-write materialization barrier per 32-bit VGPR: forces packed FP32->BF16/FP16 score
+    // conversions to complete before PV starts so FP32 score registers die early and conversion
+    // VALUs cannot sink into PV right before v_wmma + ds_load. Keep native 2x16-bit vector pairs
+    // rather than bit_casting to float so newer compilers (ROCm 10.2 / clang 24) preserve packed
+    // v_cvt_pk_f16_f32 / v_cvt_pk_bf16_f32 instead of splitting conversions into scalar lanes.
     template <typename Buffer>
     CK_TILE_DEVICE static void MaterializeFragment(Buffer& buffer)
     {
 #if defined(__HIP_DEVICE_COMPILE__)
         static_assert(sizeof(Buffer) % 4 == 0);
         constexpr index_t kDwords = sizeof(Buffer) / 4;
-        if constexpr((kDwords & (kDwords - 1)) == 0)
+        using Elem                = remove_cvref_t<decltype(buffer[number<0>{}])>;
+        if constexpr(sizeof(Elem) == 2)
         {
-            using Dwords  = ext_vector_t<float, kDwords>;
-            Dwords dwords = bit_cast<Dwords>(buffer);
-#pragma unroll
-            for(index_t i = 0; i < kDwords; ++i)
-            {
-                float dword = dwords[i];
-                asm volatile("" : "+v"(dword));
-                dwords[i] = dword;
-            }
-            buffer = bit_cast<Buffer>(dwords);
+            using Pair = ext_vector_t<Elem, 2>;
+            static_for<0, kDwords, 1>{}([&](auto i) {
+                Pair pair = buffer.template get_as<Pair>(i);
+                asm volatile("" : "+v"(pair));
+                buffer.template set_as<Pair>(i, pair);
+            });
         }
         else
         {
-            static_assert(kDwords == 48);
-            detail::FmhaTdmDwords48 dwords = bit_cast<detail::FmhaTdmDwords48>(buffer);
-#pragma unroll
-            for(index_t i = 0; i < 16; ++i)
-            {
-                float d0 = dwords.c0[i];
-                float d1 = dwords.c1[i];
-                float d2 = dwords.c2[i];
-                asm volatile("" : "+v"(d0), "+v"(d1), "+v"(d2));
-                dwords.c0[i] = d0;
-                dwords.c1[i] = d1;
-                dwords.c2[i] = d2;
-            }
-            buffer = bit_cast<Buffer>(dwords);
+            static_for<0, kDwords, 1>{}([&](auto i) {
+                float dword = buffer.template get_as<float>(i);
+                asm volatile("" : "+v"(dword));
+                buffer.template set_as<float>(i, dword);
+            });
         }
 #else
         (void)buffer;
