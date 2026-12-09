@@ -704,12 +704,16 @@ struct FmhaFwdKernel
     // - max_seqlen_q: a batch's queries past it are left out (0: none are).
     struct FmhaFwdGdpaKargs
     {
-        int32_t activation                 = 3;
+        int32_t activation = 3;
+        // (A workgroup on a run of batches, kBatchRuns: the call's batches, and below how many
+        // of them a workgroup takes; the grid then counts runs.)
+        int32_t batches                    = 0;
         const int32_t* head_activation_ptr = nullptr;
         const int32_t* kv_batch_ptr        = nullptr;
         const int32_t* seqstart_o_ptr      = nullptr;
         bool seqstart_pairs                = false;
         bool broadcast_q                   = false;
+        int16_t batch_run                  = 1;
         int32_t max_seqlen_q               = 0;
         // P = act(scale_s S) * out_scale
         float out_scale = 1.f;
@@ -722,6 +726,16 @@ struct FmhaFwdKernel
         int32_t mask_type         = 0;
     };
     static constexpr bool kHasGdpaKargs = detail::selectable_activation_v<FmhaPipeline>;
+    // (the run-time copy of a kernel with K and V resident, group mode)
+    static constexpr ck_tile::index_t kBatchRunKeys = [] {
+        if constexpr(requires { FmhaPipeline::kBatchRunKeys; })
+            return kIsGroupMode ? FmhaPipeline::kBatchRunKeys : ck_tile::index_t{0};
+        else
+            return ck_tile::index_t{0};
+    }();
+    static constexpr bool kBatchRuns = kBatchRunKeys > 0;
+    // batches a workgroup's run may hold
+    static constexpr ck_tile::index_t kBatchRunMax = 16;
     // GDPA's Q encoding tables (the kernels' run-time copy): query row i takes Q[i] + the sum
     // over the tables of table[bucket[i]], added in fp32 and rounded to Q's type once (with
     // the fused norms: the block's x, which its layer norm and its residual take). Table t (null:
@@ -2925,8 +2939,17 @@ struct FmhaFwdKernel
     }
 
     // (kDefaultCall: the copy of a GDPA kernel's default call, see operator())
-    template <bool kDefaultCall = true>
-    CK_TILE_DEVICE void run_(Kargs kargs, bool_constant<kDefaultCall> = {}) const
+    // (A workgroup on a run of batches, FmhaFwdBatchRunKernel: run_batch, the batch to take, of
+    // the run's up to run_last; staged_keys, the key batch the last one left staged, -1 none,
+    // -2 before the run's first batch; run_next, where the batch past the ones taken goes.)
+    template <bool kDefaultCall = true, bool kBatchRun = false>
+    CK_TILE_DEVICE void run_(Kargs kargs,
+                             bool_constant<kDefaultCall>           = {},
+                             bool_constant<kBatchRun>              = {},
+                             [[maybe_unused]] index_t run_batch    = -1,
+                             [[maybe_unused]] index_t* staged_keys = nullptr,
+                             [[maybe_unused]] index_t run_last     = 0,
+                             [[maybe_unused]] index_t* run_next    = nullptr) const
     {
         if constexpr(detail::is_persistent_v<FmhaPipeline>)
         {
@@ -3795,7 +3818,16 @@ struct FmhaFwdKernel
             constexpr bool kPrefillLdsPath = PrefillCase || kPipelineName == "qr_tdm_fp8_sched" ||
                                              kPipelineName == "qr_tdm_sched";
             // divide problem
-            const auto [i_tile_m, i_tile_n, i_nhead_split, i_batch] = GetTileIndex(kargs);
+            const auto [i_tile_m, i_tile_n, i_nhead_split, i_batch_grid] = GetTileIndex(kargs);
+            // (a run of batches: the grid's batch is the run)
+            const index_t i_batch = [&]() -> index_t {
+                if constexpr(kBatchRun)
+                    return run_batch;
+                else
+                    return i_batch_grid;
+            }();
+            // (the batch whose keys this one takes)
+            [[maybe_unused]] index_t key_batch = i_batch;
             // Split-KV: the head index runs nhead * num_splits, split fastest.
             const index_t num_splits = NumSplits(kargs);
             const index_t i_split    = kSplitKV ? i_nhead_split % num_splits : 0;
@@ -3844,13 +3876,54 @@ struct FmhaFwdKernel
                     const index_t q_batch = kargs.broadcast_q ? 0 : i_batch;
                     const index_t k_batch =
                         kargs.kv_batch_ptr != nullptr ? kargs.kv_batch_ptr[i_batch] : i_batch;
+                    key_batch       = k_batch;
                     query_start     = kargs.seqstart_q_ptr[q_batch * step];
                     key_start       = kargs.seqstart_k_ptr[k_batch * step];
                     mapped_seqlen_q = kargs.seqstart_q_ptr[q_batch * step + 1] - query_start;
                     mapped_seqlen_k = kargs.seqstart_k_ptr[k_batch * step + 1] - key_start;
+                    // A run of batches: the ones after this on the same keys join it, their
+                    // queries one batch's (rows a workgroup takes at once; none of them longer
+                    // than max_seqlen_q). Not with a mask (a batch's windows are its own), an
+                    // O placement, (start, end) pairs or a broadcast Q.
+                    [[maybe_unused]] bool merged = false;
+                    if constexpr(kBatchRun)
+                    {
+                        if(run_next != nullptr && kargs.seqstart_o_ptr == nullptr &&
+                           !kargs.seqstart_pairs && !kargs.broadcast_q &&
+                           kargs.window_size_left < 0 && kargs.window_size_right < 0)
+                        {
+                            const index_t longest = kargs.max_seqlen_q;
+                            index_t end           = i_batch + 1;
+                            bool joins            = longest <= 0 || mapped_seqlen_q <= longest;
+                            while(joins && end < run_last)
+                            {
+                                const index_t batch_rows =
+                                    kargs.seqstart_q_ptr[end + 1] - kargs.seqstart_q_ptr[end];
+                                const index_t rows = kargs.seqstart_q_ptr[end + 1] -
+                                                     static_cast<index_t>(query_start);
+                                joins = kargs.kv_batch_ptr[end] == k_batch && rows <= kGridM0 &&
+                                        (longest <= 0 || batch_rows <= longest);
+                                if(joins)
+                                {
+                                    mapped_seqlen_q = rows;
+                                    merged          = true;
+                                    ++end;
+                                }
+                            }
+                            *run_next = end;
+                        }
+                    }
                     window_seqlen_q = mapped_seqlen_q;
-                    if(kargs.max_seqlen_q > 0)
-                        mapped_seqlen_q = ck_tile::min(mapped_seqlen_q, kargs.max_seqlen_q);
+                    if constexpr(kBatchRun)
+                    {
+                        if(kargs.max_seqlen_q > 0 && !merged)
+                            mapped_seqlen_q = ck_tile::min(mapped_seqlen_q, kargs.max_seqlen_q);
+                    }
+                    else
+                    {
+                        if(kargs.max_seqlen_q > 0)
+                            mapped_seqlen_q = ck_tile::min(mapped_seqlen_q, kargs.max_seqlen_q);
+                    }
                     out_start = kargs.seqstart_o_ptr != nullptr
                                     ? kargs.seqstart_o_ptr[i_batch * step]
                                     : query_start;
@@ -4970,6 +5043,17 @@ struct FmhaFwdKernel
                 const index_t num_q_tiles = ck_tile::min(
                     FmhaPipeline::kQTilesPerBlock,
                     ck_tile::integer_divide_ceil(kargs.seqlen_q - i_m0, FmhaPipeline::kM0));
+                // A run of batches: the keys stay staged from a batch to the next one on
+                // them (keys that fit the LDS whole: a longer batch restages as it goes).
+                [[maybe_unused]] bool keys_staged = false;
+                [[maybe_unused]] bool later_batch = false;
+                if constexpr(kBatchRun)
+                {
+                    const bool whole = kargs.seqlen_k <= kBatchRunKeys;
+                    keys_staged      = whole && *staged_keys == key_batch;
+                    later_batch      = *staged_keys != -2;
+                    *staged_keys     = whole ? key_batch : -1;
+                }
                 FmhaPipeline{}.RunQTiles(
                     bool_constant<kDefaultCall>{},
                     q_dram_window,
@@ -5011,7 +5095,10 @@ struct FmhaFwdKernel
                                   kIsGroupMode
                                       ? q_row_base
                                       : static_cast<long_index_t>(i_batch) * kargs.seqlen_q,
-                                  !kDefaultCall));
+                                  !kDefaultCall),
+                    bool_constant<kBatchRun>{},
+                    keys_staged,
+                    later_batch);
                 return;
             }
 
@@ -5231,6 +5318,42 @@ struct FmhaFwdRunTimeKernel : FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>
     {
         if constexpr(Base::kIsAvailable)
             Base::run_(std::move(kargs), bool_constant<false>{});
+    }
+};
+
+// FmhaFwdRunTimeKernel for a call whose batches share keys (kv_batch_ptr), K and V resident
+// (FmhaFwdKernel::kBatchRuns): a workgroup takes a run of kargs.batch_run consecutive batches
+// (the grid's batch is the run). GDPA's query rows do not depend on one another, so batches in a
+// row on the same keys are one batch of their queries: the workgroup takes each such stretch of
+// its run at once (run_ finds its end), the keys staged once and its teams the stretch's query
+// tiles. A copy of its own, so that the calls without the map keep FmhaFwdRunTimeKernel as it
+// is.
+template <typename FmhaPipeline_, typename EpiloguePipeline_>
+struct FmhaFwdBatchRunKernel : FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>
+{
+    using Base  = FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>;
+    using Kargs = typename Base::Kargs;
+    CK_TILE_DEVICE void operator()(Kargs kargs) const
+    {
+        if constexpr(Base::kIsAvailable && Base::kBatchRuns)
+        {
+            [[maybe_unused]] const auto [run_tile_m, run_tile_n, run_head, run] =
+                Base::GetTileIndex(kargs);
+            const index_t per_run = kargs.batch_run;
+            const index_t first   = run * per_run;
+            const index_t last    = ck_tile::min(first + per_run, index_t{kargs.batches});
+            index_t staged        = -2;
+            index_t b             = first;
+            while(b < last)
+            {
+                index_t next = b + 1;
+                Base::run_(
+                    kargs, bool_constant<false>{}, bool_constant<true>{}, b, &staged, last, &next);
+                b = next;
+            }
+        }
+        else
+            ignore = kargs;
     }
 };
 

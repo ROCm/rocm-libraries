@@ -48,6 +48,10 @@ struct gdpa_fwd_problem
     // Q encoding tables (gdpa_fwd_args::q_encoding_ptr): this many, of random rows and
     // buckets, every other one with a row a head
     int q_encodings = 0;
+    // Batches on shared keys (gdpa_fwd_args::kv_batch_ptr, group mode): n > 0, every n
+    // batches in a row take one batch of keys; n < 0, batch b takes key batch b modulo the
+    // key batches (ceil(batch / |n|) of them), so no two in a row share; 0: a batch its own.
+    int kv_share = 0;
 };
 
 struct gdpa_fwd_run_config
@@ -119,7 +123,13 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     const auto seqlen_k_arg =
         (p.seqlen_k.size() == 1 && p.seqlen_k[0] < 0) ? p.seqlen_q : p.seqlen_k;
     const auto seqlens_q = expand_seqlens(p.seqlen_q, p.batch, p.mode);
-    const auto seqlens_k = expand_seqlens(seqlen_k_arg, p.batch, p.mode);
+    // (batches on shared keys: the key batches, and each batch's)
+    const int kv_share    = p.mode == mode_enum::group ? std::abs(p.kv_share) : 0;
+    const int key_batches = kv_share > 0 ? (p.batch + kv_share - 1) / kv_share : p.batch;
+    std::vector<int32_t> kv_batch(std::max(p.batch, 0));
+    for(int b = 0; b < p.batch; ++b)
+        kv_batch[b] = kv_share == 0 ? b : (p.kv_share > 0 ? b / kv_share : b % key_batches);
+    const auto seqlens_k = expand_seqlens(seqlen_k_arg, key_batches, p.mode);
     if(p.batch <= 0 || p.nhead_q <= 0 || nhead_k <= 0 || p.nhead_q % nhead_k != 0 || !seqlens_q ||
        !seqlens_k || p.hdim <= 0 || gdpa_fwd_activation_id(p.activation) < 0 ||
        (!p.head_activations.empty() && static_cast<int>(p.head_activations.size()) != p.nhead_q) ||
@@ -154,6 +164,9 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     v_buf.ToDevice(v.data());
     seqstart_q_buf.ToDevice(seqstart_q.data());
     seqstart_k_buf.ToDevice(seqstart_k.data());
+    ck_tile::DeviceMem kv_batch_buf(std::max<size_t>(kv_batch.size(), 1) * sizeof(int32_t));
+    if(kv_share > 0)
+        kv_batch_buf.ToDevice(kv_batch.data());
     o_buf.SetBytePattern(0xff); // NaN: rows the kernel leaves unwritten fail the check
 
     // the norms' weights and bias [nhead_q * d] (around 1 and 0); the residual, Q
@@ -206,15 +219,18 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     gdpa_fwd_traits traits{d, d, prec, group, ck_tile::BlockAttentionActivationEnum::FAST_GELU};
     traits.fused_prenorm = p.prenorm;
     gdpa_fwd_args args{};
-    args.q_ptr                = q_buf.GetDeviceBuffer();
-    args.k_ptr                = k_buf.GetDeviceBuffer();
-    args.v_ptr                = v_buf.GetDeviceBuffer();
-    args.o_ptr                = o_buf.GetDeviceBuffer();
-    args.seqstart_q_ptr       = group ? seqstart_q_buf.GetDeviceBuffer() : nullptr;
-    args.seqstart_k_ptr       = group ? seqstart_k_buf.GetDeviceBuffer() : nullptr;
-    args.seqlen_q             = group ? rows_q : max_seqlen_q;
-    args.seqlen_k             = group ? rows_k : max_seqlen_k;
-    args.batch                = p.batch;
+    args.q_ptr          = q_buf.GetDeviceBuffer();
+    args.k_ptr          = k_buf.GetDeviceBuffer();
+    args.v_ptr          = v_buf.GetDeviceBuffer();
+    args.o_ptr          = o_buf.GetDeviceBuffer();
+    args.seqstart_q_ptr = group ? seqstart_q_buf.GetDeviceBuffer() : nullptr;
+    args.seqstart_k_ptr = group ? seqstart_k_buf.GetDeviceBuffer() : nullptr;
+    args.seqlen_q       = group ? rows_q : max_seqlen_q;
+    args.seqlen_k       = group ? rows_k : max_seqlen_k;
+    args.batch          = p.batch;
+    args.key_batches    = kv_share > 0 ? key_batches : 0;
+    args.kv_batch_ptr =
+        kv_share > 0 ? static_cast<const int32_t*>(kv_batch_buf.GetDeviceBuffer()) : nullptr;
     args.max_seqlen_q         = max_seqlen_q;
     args.max_seqlen_k         = max_seqlen_k;
     args.hdim_q               = d;
@@ -292,7 +308,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
               << ", scale_s:" << p.scale << ", mask:" << p.mask << ", act:" << p.activation
               << ", prenorm:" << p.prenorm << ", norm_weights:" << p.norm_weights
               << ", prenorm_residual:" << p.prenorm_residual << ", q_enc:" << p.q_encodings
-              << std::flush;
+              << ", kv_share:" << p.kv_share << std::flush;
 
     // one untimed run for the check (it prints the instance's name at log level 1), then the
     // timed ones
@@ -311,7 +327,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
 
     double qk_pairs = 0;
     for(int b = 0; b < p.batch; ++b)
-        qk_pairs += static_cast<double>((*seqlens_q)[b]) * (*seqlens_k)[b];
+        qk_pairs += static_cast<double>((*seqlens_q)[b]) * (*seqlens_k)[kv_batch[b]];
     const double flop  = 4.0 * qk_pairs * p.nhead_q * d;
     const double bytes = static_cast<double>(q.size() + k.size() + v.size() + o.size()) * sizeof(T);
     if(c.repeat > 0)
@@ -356,13 +372,29 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                                               2 * p.norm_eps,
                                               ln_w.empty() ? nullptr : ln_w.data(),
                                               ln_b.empty() ? nullptr : ln_b.data());
+    // (batches on shared keys: the reference takes each batch's keys laid out for it)
+    std::vector<T> k_of_batches, v_of_batches;
+    std::vector<int32_t> seqstart_k_of_batches{0};
+    if(kv_share > 0)
+    {
+        const size_t row = static_cast<size_t>(nhead_k) * d;
+        for(int b = 0; b < p.batch; ++b)
+        {
+            const size_t first = static_cast<size_t>(seqstart_k[kv_batch[b]]) * row;
+            const size_t last  = static_cast<size_t>(seqstart_k[kv_batch[b] + 1]) * row;
+            k_of_batches.insert(k_of_batches.end(), k.begin() + first, k.begin() + last);
+            v_of_batches.insert(v_of_batches.end(), v.begin() + first, v.begin() + last);
+            seqstart_k_of_batches.push_back(seqstart_k_of_batches.back() +
+                                            (*seqlens_k)[kv_batch[b]]);
+        }
+    }
     std::vector<float> ref(o.size());
     ck_tile::reference_gdpa(q.data(),
-                            k.data(),
-                            v.data(),
+                            kv_share > 0 ? k_of_batches.data() : k.data(),
+                            kv_share > 0 ? v_of_batches.data() : v.data(),
                             ref.data(),
                             seqstart_q,
-                            seqstart_k,
+                            kv_share > 0 ? seqstart_k_of_batches : seqstart_k,
                             p.nhead_q,
                             nhead_k,
                             d,

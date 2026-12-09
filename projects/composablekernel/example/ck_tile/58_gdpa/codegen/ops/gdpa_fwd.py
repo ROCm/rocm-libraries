@@ -202,7 +202,7 @@ using gdpa_epilogue = ck_tile::LdsShuffle2DEpilogue<
 using gdpa_kernel = ck_tile::FmhaFwdKernel<gdpa_pipeline, gdpa_epilogue>;
 // (the same kernel for the calls that are not the default one: FmhaFwdKernel::IsDefaultCall)
 using gdpa_run_time_kernel = ck_tile::FmhaFwdRunTimeKernel<gdpa_pipeline, gdpa_epilogue>;
-
+{F_batch_run_kernel}
 using trait = {F_trait};
 
 template<>
@@ -243,7 +243,7 @@ float gdpa_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, gdpa_fwd_a
         return ck_tile::launch_kernel(
             s, ck_tile::make_kernel<kBlockPerCu, {F_arch.tag}>(kernel, grids, blocks, 0, kargs));
     }};
-    return k_::IsDefaultCall(kargs) ? launch(k_{{}}) : launch(gdpa_run_time_kernel{{}});
+{F_batch_run_launch}    return k_::IsDefaultCall(kargs) ? launch(k_{{}}) : launch(gdpa_run_time_kernel{{}});
 }}
 
 #endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
@@ -442,6 +442,10 @@ class GdpaFwdKernel:
             GFX125_GDPA_PRENORM_STAGED
         )
 
+    @property
+    def batch_runs(self) -> bool:
+        return self.path == "resident" and self.is_group
+
     def render(self) -> str:
         bm0, bn0, bk0, bn1, bk1, bk0max = GDPA_BLOCK_TILE
         return _KERNEL_TEMPLATE.format(
@@ -478,6 +482,22 @@ class GdpaFwdKernel:
             F_policy=self.policy,
             F_trait=self.trait(),
             F_name=self.name,
+            # (batches on shared keys, K and V resident, group mode: a third copy of the
+            # kernel, in which a workgroup takes a run of batches)
+            F_batch_run_kernel=(
+                "// (... and for a call whose batches share keys: a workgroup a run of batches)\n"
+                "using gdpa_batch_run_kernel = "
+                "ck_tile::FmhaFwdBatchRunKernel<gdpa_pipeline, gdpa_epilogue>;\n"
+                if self.batch_runs
+                else ""
+            ),
+            F_batch_run_launch=(
+                "    static_assert(k_::kBatchRuns);\n"
+                "    if(kargs.batch_run > 1)\n"
+                "        return launch(gdpa_batch_run_kernel{});\n"
+                if self.batch_runs
+                else ""
+            ),
         )
 
 

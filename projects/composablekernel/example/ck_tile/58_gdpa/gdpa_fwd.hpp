@@ -158,7 +158,10 @@ struct gdpa_fwd_args
     //   pairs are: batch b's first row is seqstart_o_ptr[2 b].
     // A batch's queries past max_seqlen_q are left out: their rows of O are not written.
     // Batch mode has none of these (gdpa_fwd() takes no such call).
-    const int32_t* kv_batch_ptr   = nullptr;
+    const int32_t* kv_batch_ptr = nullptr;
+    // (the key batches kv_batch_ptr points into, if known: fewer than the batches, a
+    // workgroup takes the batches in a row on the same keys at once; 0: not known)
+    ck_tile::index_t key_batches  = 0;
     const int32_t* seqstart_o_ptr = nullptr;
     bool seqstart_pairs           = false;
     bool broadcast_q              = false;
@@ -380,7 +383,35 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
     }
 
     // (the stream kernel orders its tiles itself: no uniform_seqlens hint, no padded-seqlen_k grid)
-    const dim3 grids = Kernel::GridSize(args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v);
+    // Several batches on one set of keys (kv_batch_ptr), K and V resident: a workgroup takes a
+    // run of consecutive batches and those in a row on the same keys at once, the keys staged
+    // once (FmhaFwdBatchRunKernel). The run is a few times the batches a key batch has on
+    // average (key_batches: without it, or with a key batch each, a workgroup a batch as ever),
+    // and leaves the grid its workgroups (the dispatch's two a CU).
+    ck_tile::index_t grid_batches = args.batch;
+    if constexpr(Kernel::kBatchRuns)
+    {
+        if(args.kv_batch_ptr != nullptr && args.key_batches > 0 && args.key_batches < args.batch)
+        {
+            const ck_tile::long_index_t workgroups =
+                static_cast<ck_tile::long_index_t>(args.batch) * args.nhead_q *
+                ck_tile::integer_divide_ceil(ck_tile::max(args.max_seqlen_q, 1), Kernel::kGridM0);
+            const ck_tile::index_t shared =
+                ck_tile::integer_divide_ceil(args.batch, args.key_batches);
+            ck_tile::index_t run = 2;
+            while(run < 2 * shared && run < Kernel::kBatchRunMax)
+                run *= 2;
+            while(run > 1 && workgroups / run < 2 * Kernel::NumCus())
+                run /= 2;
+            if(run > 1)
+            {
+                kargs.batch_run = static_cast<int16_t>(run);
+                kargs.batches   = args.batch;
+                grid_batches    = ck_tile::integer_divide_ceil(args.batch, run);
+            }
+        }
+    }
+    const dim3 grids = Kernel::GridSize(grid_batches, args.nhead_q, args.max_seqlen_q, args.hdim_v);
     return ck_tile::make_tuple(kargs, grids);
 }
 

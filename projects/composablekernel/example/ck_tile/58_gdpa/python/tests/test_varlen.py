@@ -347,6 +347,39 @@ def test_gdpa_batches_share_keys():
     assert rel_l2(out, ref) < tolerance(torch.bfloat16)
 
 
+@pytest.mark.parametrize("max_seqlen_q", [48, 30])
+def test_gdpa_batches_in_a_row_on_the_same_keys(max_seqlen_q):
+    # many batches, a few in a row on each batch of keys (a grid the kernel with K and V
+    # resident takes): those batches' queries are taken at once, with the result of each
+    # batch on its keys alone; a batch longer than max_seqlen_q keeps its cut
+    torch.random.manual_seed(0)
+    runs = [5, 1, 16, 3, 9, 2, 20, 7] * 12
+    to_kb = [kb for kb, n in enumerate(runs) for _ in range(n)]
+    q_lens = [(7 * b) % 48 + (b % 3 == 0) for b in range(len(to_kb))]
+    kb_lens = [40 + (5 * kb) % 60 for kb in range(len(runs))]
+    q, k, v = jagged(q_lens, kb_lens, 3, 3, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(kb_lens, "cuda")
+    ints = lambda x: torch.tensor(x, dtype=torch.int32, device="cuda")
+    out = gdpa_varlen_func(
+        q, k, v, qo, ko, max_seqlen_q, 100, scale=1 / 16, ad_to_request_offset=ints(to_kb)
+    )
+    kos = [0] + torch.tensor(kb_lens).cumsum(0).tolist()
+    k2 = torch.cat([k[kos[b] : kos[b + 1]] for b in to_kb])
+    v2 = torch.cat([v[kos[b] : kos[b + 1]] for b in to_kb])
+    ref = gdpa_ref(q, k2, v2, q_lens, [kb_lens[b] for b in to_kb], 1 / 16)
+    qos = [0] + torch.tensor(q_lens).cumsum(0).tolist()
+    kept = torch.cat(
+        [torch.arange(qos[b], qos[b] + min(q_lens[b], max_seqlen_q)) for b in range(len(q_lens))]
+    ).cuda()
+    assert rel_l2(out[kept], ref[kept]) < tolerance(torch.bfloat16)
+    # (the same batches one at a time: the keys of each given as its own batch)
+    one = gdpa_varlen_func(
+        q, k2, v2, qo, offsets([kb_lens[b] for b in to_kb], "cuda"), max_seqlen_q, 100,
+        scale=1 / 16,
+    )
+    assert rel_l2(out[kept], one[kept]) < tolerance(torch.bfloat16)
+
+
 def test_gdpa_broadcast_q_and_output_offset():
     # one batch of queries against every batch of keys; the output's batches where
     # output_offset says

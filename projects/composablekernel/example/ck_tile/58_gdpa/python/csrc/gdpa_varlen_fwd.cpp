@@ -292,7 +292,12 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     args.rms_norm_eps     = rms_norm_eps;
     args.layernorm_eps    = layernorm_eps;
     if(ad_to_request_offset.has_value())
+    {
         args.kv_batch_ptr = static_cast<const int32_t*>(ad_to_request_offset->data_ptr());
+        // (the key batches, from the offsets' shape: with fewer of them than batches the
+        // kernel takes the batches in a row on the same keys at once)
+        args.key_batches = batches_of(cu_seqlens_k);
+    }
     if(output_offset.has_value())
         args.seqstart_o_ptr = static_cast<const int32_t*>(output_offset->data_ptr());
     args.out_scale         = out_scale;
