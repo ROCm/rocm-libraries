@@ -30,11 +30,6 @@ if(NOT GDPA_FWD_INSTANCE_FILTER STREQUAL "")
   message(STATUS "CK Tile GDPA FWD instance filter: ${GDPA_FWD_INSTANCE_FILTER}")
 endif()
 
-set(GDPA_FWD_NORMS "prenorm" CACHE STRING
-  "the norm structures the GDPA fused-norm instances are generated for: prenorm, all")
-set_property(CACHE GDPA_FWD_NORMS PROPERTY STRINGS prenorm all)
-list(APPEND GDPA_FWD_CODE_GEN_COMMON_ARGS --norms ${GDPA_FWD_NORMS})
-
 execute_process(
   COMMAND ${Python3_EXECUTABLE} ${GDPA_FWD_CODE_GEN_COMMON_ARGS}
   --list_blobs ${CMAKE_CURRENT_BINARY_DIR}/gdpa_fwd_blob_list.txt

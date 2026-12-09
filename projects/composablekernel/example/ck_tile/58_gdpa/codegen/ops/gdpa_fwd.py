@@ -68,10 +68,6 @@ GFX125_GDPA_MEGA = (
     f"(a.nhead_q <= {GFX125_GDPA_MEGA_GROUP_HEADS} || a.norm_scratch_ptr != nullptr)"
 )
 GFX125_GDPA_MEGA_STAGED = f"a.max_seqlen_k <= {GFX125_GDPA_MEGA_STAGED_KEYS}"
-GFX125_GDPA_MEGA_AFFINE = (
-    "(a.rms_norm_weight_ptr != nullptr || a.layernorm_weight_ptr != nullptr || "
-    "a.layernorm_bias_ptr != nullptr || a.norm_residual_ptr != nullptr)"
-)
 # The residual past the RMS norm is Q, in Q's layout: a kQKept instance takes it from the Q
 # rows it keeps in LDS instead of reading it.
 GFX125_GDPA_MEGA_Q_KEPT = (
@@ -79,43 +75,15 @@ GFX125_GDPA_MEGA_Q_KEPT = (
     "a.stride_q == a.stride_o && a.nhead_stride_q == a.nhead_stride_o && "
     "(t.is_group_mode || a.batch_stride_q == a.batch_stride_o))"
 )
-# The norm structures the mega instances are generated for (generate.py --norms), each
-# ((q residual, layer norm) ..., (affine, stream, kept) ...):
-# - "prenorm": the pre-norm block y = RMSNorm(GDPA(LN(x), K, V) + LN(x)), and x + y. Two
-#   instances: the keys staged (up to GFX125_GDPA_MEGA_STAGED_KEYS, no x), and Q kept in LDS
-#   (the rest). They take the norms' weights and bias or none.
-# - "all": every combination of the RMS norm with the Q residual, the layer norm, the norms'
-#   arguments and a residual tensor of its own.
-# A call of another structure has no instance (ck_tile_gdpa then runs the norms as PyTorch
-# operators around the attention's kernel).
-GDPA_MEGA_NORM_SETS = {
-    "prenorm": (((True, True),), ((True, False, False), (True, True, True))),
-    "all": (
-        ((False, False), (True, False), (False, True), (True, True)),
-        (
-            (False, False, False),
-            (False, True, False),
-            (True, False, False),
-            (True, True, False),
-            (True, True, True),
-        ),
-    ),
-}
-GDPA_MEGA_NORMS, GDPA_MEGA_VARIANTS = GDPA_MEGA_NORM_SETS["prenorm"]
-
-
-def set_mega_norms(name: str) -> None:
-    """The mega instances' norm structures: a name of GDPA_MEGA_NORM_SETS."""
-    global GDPA_MEGA_NORMS, GDPA_MEGA_VARIANTS
-    GDPA_MEGA_NORMS, GDPA_MEGA_VARIANTS = GDPA_MEGA_NORM_SETS[name]
-
-
-def _mega_affine() -> str:
-    """The call gives a norm argument: what tells the instances with their code from those
-    without, where both are generated."""
-    if any(not affine for affine, _, _ in GDPA_MEGA_VARIANTS):
-        return GFX125_GDPA_MEGA_AFFINE
-    return "true"
+# The mega instances: the pre-norm block y = RMSNorm(GDPA(LN(x), K, V) + LN(x)), and x + y
+# (the layer norm, the Q residual and the RMS norm together), with the norms' weights and
+# bias or none. Two instances: the keys staged (up to GFX125_GDPA_MEGA_STAGED_KEYS, no x),
+# and Q kept in LDS (the rest). A call of another combination of the norms has no instance
+# (ck_tile_gdpa then runs the norms as PyTorch operators around the attention's kernel).
+# (q residual, layer norm)
+GDPA_MEGA_NORMS = ((True, True),)
+# (affine, stream, kept)
+GDPA_MEGA_VARIANTS = ((True, False, False), (True, True, True))
 
 
 def _mega_kept() -> str:
@@ -124,16 +92,14 @@ def _mega_kept() -> str:
     registers)."""
     return (
         f"({GFX125_GDPA_MEGA_Q_KEPT} || "
-        f"({_mega_affine()} && a.norm_residual_ptr == nullptr && "
-        f"!({GFX125_GDPA_MEGA_STAGED})))"
+        f"(a.norm_residual_ptr == nullptr && !({GFX125_GDPA_MEGA_STAGED})))"
     )
 
 _PATHS = {
     # path: (kBlockPerCu, policy, extra dispatch constraint); resident first
     "mega": (
         GFX125_GDPA_MEGA_OCCUPANCY,
-        "ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy<{q_residual}, {layernorm}, "
-        "{affine}, {stream}, {kept}>",
+        "ck_tile::BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy<{kept}>",
         CppConstraint(GFX125_GDPA_MEGA),
     ),
     "resident": (
@@ -405,13 +371,7 @@ class GdpaFwdKernel:
 
     @property
     def policy(self) -> str:
-        return _PATHS[self.path][1].format(
-            q_residual=BOOL_MAP[self.q_residual],
-            layernorm=BOOL_MAP[self.layernorm],
-            affine=BOOL_MAP[self.affine],
-            stream=BOOL_MAP[self.stream],
-            kept=BOOL_MAP[self.kept],
-        )
+        return _PATHS[self.path][1].format(kept=BOOL_MAP[self.kept])
 
     @property
     def is_group(self) -> bool:
@@ -481,7 +441,6 @@ class GdpaFwdKernel:
         """The mega instance of a call: with weights or without, keys staged or streaming."""
         if not self.is_mega:
             return CppConstraint()
-        affine = _mega_affine() if self.affine else f"!{GFX125_GDPA_MEGA_AFFINE}"
         staged = (
             f"!({GFX125_GDPA_MEGA_STAGED})" if self.stream else GFX125_GDPA_MEGA_STAGED
         )
@@ -489,13 +448,7 @@ class GdpaFwdKernel:
         # kQKept instance)
         if self.kept:
             return CppConstraint(_mega_kept())
-        if self.affine:
-            return (
-                CppConstraint(affine)
-                & CppConstraint(staged)
-                & CppConstraint(f"!{_mega_kept()}")
-            )
-        return CppConstraint(affine) & CppConstraint(staged)
+        return CppConstraint(staged) & CppConstraint(f"!{_mega_kept()}")
 
     def render(self) -> str:
         bm0, bn0, bk0, bn1, bk1, bk0max = GDPA_BLOCK_TILE

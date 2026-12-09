@@ -21,11 +21,6 @@ sys.path.insert(0, str(_GDPA_DIR))
 
 from codegen.ops import gdpa_fwd  # noqa: E402
 
-# These tests are of every norm structure the generator has ("all"); the default set, the
-# pre-norm block alone, has tests of its own (TestInventory.test_prenorm_inventory,
-# TestDispatch.test_prenorm_set).
-gdpa_fwd.set_mega_norms("all")
-
 _TILE = "b128x32x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32"
 
 # The instances: batch mode has unpadded ones only, which take any length.
@@ -34,16 +29,9 @@ _EXPECTED_BLOBS = sorted(
     for dtype in ("fp16", "bf16")
     for mode, pad in (("batch", "npad"), ("group", "pssk"))
     for path in (
-        *(
-            f"o1_mega{norms}{args}{keys}"
-            for norms in ("", "_qres", "_ln", "_qres_ln")
-            for args in ("", "_affine")
-            for keys in ("", "_stream")
-        ),
-        *(
-            f"o1_mega{norms}_affine_stream_resq"
-            for norms in ("", "_qres", "_ln", "_qres_ln")
-        ),
+        # the fused norms, the pre-norm block: the keys staged, and Q kept in LDS
+        "o1_mega_qres_ln_affine",
+        "o1_mega_qres_ln_affine_stream_resq",
         "o1_resident",
         "qloop",
     )
@@ -66,25 +54,6 @@ class TestInventory(unittest.TestCase):
     def test_inventory(self):
         kernels = gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None)
         self.assertEqual(sorted(k.filename for k in kernels), _EXPECTED_BLOBS)
-
-    def test_prenorm_inventory(self):
-        # the default set: the pre-norm block's two instances (the keys staged, Q kept)
-        gdpa_fwd.set_mega_norms("prenorm")
-        try:
-            kernels = gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None)
-        finally:
-            gdpa_fwd.set_mega_norms("all")
-        self.assertEqual(
-            sorted(k.filename for k in kernels),
-            sorted(
-                b
-                for b in _EXPECTED_BLOBS
-                if "_mega_" not in b
-                or "_o1_mega_qres_ln_affine_npad_" in b
-                or "_o1_mega_qres_ln_affine_pssk_" in b
-                or "_o1_mega_qres_ln_affine_stream_resq_" in b
-            ),
-        )
 
     def test_no_instances_without_gfx125(self):
         self.assertEqual(gdpa_fwd.get_gdpa_fwd_blobs(["gfx942"], None), [])
@@ -132,12 +101,8 @@ class TestConstraints(unittest.TestCase):
                 else (
                     "GdpaQLoopPolicy"
                     if not mega
-                    else "GdpaMegaPolicy<{}, {}, {}, {}, {}>".format(
-                        "true" if "_qres" in k.filename else "false",
-                        "true" if "_ln_" in k.filename else "false",
-                        "true" if "_affine" in k.filename else "false",
-                        "true" if "_stream" in k.filename else "false",
-                        "true" if "_resq" in k.filename else "false",
+                    else "GdpaMegaPolicy<{}>".format(
+                        "true" if "_resq" in k.filename else "false"
                     )
                 )
             )
@@ -263,30 +228,22 @@ class TestDispatch(unittest.TestCase):
         (d / "hip" / "hip_runtime.h").write_text(_HOST_HIP_STUB)
         (d / "gdpa_fwd.hpp").write_text(_HOST_GDPA_STUB)
         (d / "main.cpp").write_text(_HOST_MAIN)
-        # a dispatcher a set of norm structures: every one, and the default
-        cls._exes = {}
-        for norm_set in ("all", "prenorm"):
-            gdpa_fwd.set_mega_norms(norm_set)
-            try:
-                api = gdpa_fwd.render_api(gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None))
-            finally:
-                gdpa_fwd.set_mega_norms("all")
-            (d / f"gdpa_fwd_api_{norm_set}.cpp").write_text(api)
-            cls._exes[norm_set] = d / f"dispatch_{norm_set}"
-            subprocess.run(
-                [
-                    _HOST_CXX,
-                    "-std=c++17",
-                    "-I",
-                    str(d),
-                    str(d / "main.cpp"),
-                    str(d / f"gdpa_fwd_api_{norm_set}.cpp"),
-                    "-o",
-                    str(cls._exes[norm_set]),
-                ],
-                check=True,
-            )
-        cls._exe = cls._exes["all"]
+        api = gdpa_fwd.render_api(gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None))
+        (d / "gdpa_fwd_api.cpp").write_text(api)
+        cls._exe = d / "dispatch"
+        subprocess.run(
+            [
+                _HOST_CXX,
+                "-std=c++17",
+                "-I",
+                str(d),
+                str(d / "main.cpp"),
+                str(d / "gdpa_fwd_api.cpp"),
+                "-o",
+                str(cls._exe),
+            ],
+            check=True,
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -307,12 +264,11 @@ class TestDispatch(unittest.TestCase):
         num_cus=256,
         device="gfx1250",
         norms=0,
-        norm_set="all",
     ):
         env = dict(os.environ, GDPA_TEST_NUM_CUS=str(num_cus), GDPA_TEST_DEVICE=device)
         out = subprocess.run(
             [
-                str(self._exes[norm_set]),
+                str(self._exe),
                 dtype,
                 str(hdim),
                 str(group),
@@ -389,13 +345,13 @@ class TestDispatch(unittest.TestCase):
         self.assertEqual(self.select(batch=128, nhead=2, seqlen_q=12289)[2], "resident")
         self.assertEqual(self.select(batch=256, nhead=2, num_cus=257)[2], "qloop")
 
-    def test_prenorm_set(self):
-        # The default set: the layer norm, the Q residual and the RMS norm (7), with the norms'
+    def test_norms_select_mega(self):
+        # The fused norms: the layer norm, the Q residual and the RMS norm (7), with the norms'
         # arguments or none. The keys staged up to 128; Q kept for a residual that is Q
         # (64 + 128) and for streaming keys. A residual tensor of its own (64) needs the keys
         # staged; any other combination of the norms has no instance.
         def sel(**kw):
-            r = self.select(norm_set="prenorm", **kw)
+            r = self.select(**kw)
             return None if r is None else r[2]
 
         staged, kept = "mega_qres_ln_affine", "mega_qres_ln_affine_stream_resq"
@@ -408,78 +364,12 @@ class TestDispatch(unittest.TestCase):
         self.assertIsNone(sel(norms=7 + 8 + 64, seqlen_k=300))
         for norms in (1, 3, 5, 1 + 8, 3 + 8 + 64 + 128):
             self.assertIsNone(sel(norms=norms), norms)
-        # one to three heads in the workgroup, as with every structure
+        # one to three heads in the workgroup; more are a cluster of workgroups, which needs
+        # the caller's scratch for the rows' sums (norm_scratch_ptr: none here)
         self.assertEqual(sel(norms=7, nhead=2), kept)
         self.assertIsNone(sel(norms=7, nhead=6, nhead_k=3))
         # without the norms: the plain kernels
         self.assertEqual(sel(), "resident")
-
-    def test_norms_select_mega(self):
-        # the RMS norm (1), with the Q residual (2) and the layer norm (4): the mega kernel
-        # of that combination on any grid; up to 128 keys a batch staged, more streaming
-        for norms, path in (
-            (1, "mega"),
-            (3, "mega_qres"),
-            (5, "mega_ln"),
-            (7, "mega_qres_ln"),
-        ):
-            self.assertEqual(
-                self.select(norms=norms, seqlen_k=128),
-                ("GdpaFwdBf16", True, path, True, True),
-            )
-            self.assertEqual(
-                self.select(norms=norms, seqlen_k=129)[2], path + "_stream"
-            )
-            self.assertEqual(
-                self.select(norms=norms, batch=1, seqlen_k=1000)[2], path + "_stream"
-            )
-            self.assertEqual(
-                self.select(norms=norms, group=0, dtype="fp16", seqlen_k=1)[2], path
-            )
-            # one to three heads in the workgroup; more are a cluster of workgroups, which
-            # needs the caller's scratch for the rows' sums (norm_scratch_ptr: none here)
-            self.assertEqual(self.select(norms=norms, nhead=2)[2], path + "_stream")
-            self.assertEqual(self.select(norms=norms, nhead=1, nhead_k=1)[2], path + "_stream")
-            self.assertIsNone(self.select(norms=norms, nhead=6, nhead_k=3))
-        self.assertEqual(self.select(norms=1, nhead_k=1, seqlen_k=64)[2], "mega")
-        # the Q residual and the layer norm come with the RMS norm only
-        for norms in (2, 4, 6):
-            self.assertIsNone(self.select(norms=norms))
-        # ... and the norms' arguments with their norm: the RMS norm's weight (8) and the
-        # residual (64), the layer norm's weight (16) and bias (32)
-        # (the instances with the arguments' code: any of them given)
-        self.assertEqual(self.select(norms=1 + 8 + 64)[2], "mega_affine_stream")
-        self.assertEqual(self.select(norms=1 + 64, seqlen_k=100)[2], "mega_affine")
-        self.assertEqual(self.select(norms=3 + 8, seqlen_k=100)[2], "mega_qres_affine")
-        self.assertEqual(
-            self.select(norms=7 + 8 + 16 + 32 + 64)[2], "mega_qres_ln_affine_stream"
-        )
-        self.assertEqual(self.select(norms=5 + 32, seqlen_k=128)[2], "mega_ln_affine")
-        # a residual that is Q, in Q's layout: the instance that keeps Q, whatever the keys
-        for seqlen_k in (1, 128, 129, 1000):
-            self.assertEqual(
-                self.select(norms=1 + 64 + 128, seqlen_k=seqlen_k)[2],
-                "mega_affine_stream_resq",
-            )
-        self.assertEqual(
-            self.select(norms=7 + 8 + 16 + 32 + 64 + 128, seqlen_k=100)[2],
-            "mega_qres_ln_affine_stream_resq",
-        )
-        # ... as do arguments without a residual on streaming keys
-        self.assertEqual(
-            self.select(norms=1 + 8, seqlen_k=300)[2], "mega_affine_stream_resq"
-        )
-        self.assertEqual(
-            self.select(norms=7 + 8 + 16 + 32, seqlen_k=129)[2],
-            "mega_qres_ln_affine_stream_resq",
-        )
-        # (Q's pointer without the residual, or another row stride: not that instance)
-        self.assertEqual(self.select(norms=1 + 8 + 128, seqlen_k=100)[2], "mega_affine")
-        self.assertEqual(
-            self.select(norms=1 + 64 + 128 + 256, seqlen_k=100)[2], "mega_affine"
-        )
-        for norms in (8, 64, 16, 32, 1 + 16, 1 + 32, 3 + 16):
-            self.assertIsNone(self.select(norms=norms), norms)
 
     def test_unsupported_select_nothing(self):
         self.assertIsNone(self.select(hdim=64))
