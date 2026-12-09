@@ -11,6 +11,47 @@
 #include <nlohmann/detail/macro_scope.hpp>
 #include <nlohmann/json.hpp>
 
+#include <initializer_list>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+// The first entry is the writer's fallback, not a default for unrecognized input.
+#define HIPDNN_JSON_SERIALIZE_ENUM(EnumType, ...)                                            \
+    inline constexpr std::initializer_list<std::pair<EnumType, std::string_view>>            \
+        EnumType##JsonNames = __VA_ARGS__;                                                   \
+    template <typename BasicJsonType>                                                        \
+    inline void to_json(BasicJsonType& json, const EnumType& value)                          \
+    {                                                                                        \
+        for(const auto& [entry, name] : EnumType##JsonNames)                                 \
+        {                                                                                    \
+            if(entry == value)                                                               \
+            {                                                                                \
+                json = name;                                                                 \
+                return;                                                                      \
+            }                                                                                \
+        }                                                                                    \
+        json = EnumType##JsonNames.begin()->second;                                          \
+    }                                                                                        \
+    template <typename BasicJsonType>                                                        \
+    inline void from_json(const BasicJsonType& json, EnumType& value)                        \
+    {                                                                                        \
+        const auto* text = json.template get_ptr<const typename BasicJsonType::string_t*>(); \
+        if(text != nullptr)                                                                  \
+        {                                                                                    \
+            const std::string_view wireName{text->data(), text->size()};                     \
+            for(const auto& [entry, name] : EnumType##JsonNames)                             \
+            {                                                                                \
+                if(wireName == name)                                                         \
+                {                                                                            \
+                    value = entry;                                                           \
+                    return;                                                                  \
+                }                                                                            \
+            }                                                                                \
+        }                                                                                    \
+        throw std::invalid_argument("Invalid JSON value for " #EnumType);                    \
+    }
+
 // NOLINTBEGIN(readability-identifier-naming)
 
 // When implicit conversions are defined, the explicit conversion function is disabled in the nlohmann json library.
@@ -58,7 +99,7 @@ void to_json(nlohmann::json& vectorList, const Vector<T>* vec)
         return;
     }
 
-    for(auto v : *vec)
+    for(const auto v : *vec)
     {
         vectorList.push_back(v);
     }
@@ -90,58 +131,58 @@ inline const char* safeStr(const String* s)
 
 namespace hipdnn_flatbuffers_sdk::data_objects
 {
-NLOHMANN_JSON_SERIALIZE_ENUM(DataType,
-                             {
-                                 {DataType::UNSET, "unset"},
-                                 {DataType::FLOAT, "float"},
-                                 {DataType::HALF, "half"},
-                                 {DataType::BFLOAT16, "bfloat16"},
-                                 {DataType::DOUBLE, "double"},
-                                 {DataType::UINT8, "uint8"},
-                                 {DataType::INT32, "int32"},
-                                 {DataType::INT8, "int8"},
-                                 {DataType::FP8_E4M3, "fp8_e4m3"},
-                                 {DataType::FP8_E5M2, "fp8_e5m2"},
-                                 {DataType::FP8_E8M0, "fp8_e8m0"},
-                                 {DataType::FP4_E2M1, "fp4_e2m1"},
-                                 {DataType::INT4, "int4"},
-                                 {DataType::FP6_E2M3, "fp6_e2m3"},
-                                 {DataType::FP6_E3M2, "fp6_e3m2"},
-                                 {DataType::INT64, "int64"},
-                                 {DataType::BOOLEAN, "boolean"},
-                                 {DataType::FP8_E4M3_FNUZ, "fp8_e4m3_fnuz"},
-                                 {DataType::FP8_E5M2_FNUZ, "fp8_e5m2_fnuz"},
-                             }
+HIPDNN_JSON_SERIALIZE_ENUM(DataType,
+                           {
+                               {DataType::UNSET, "unset"},
+                               {DataType::FLOAT, "float"},
+                               {DataType::HALF, "half"},
+                               {DataType::BFLOAT16, "bfloat16"},
+                               {DataType::DOUBLE, "double"},
+                               {DataType::UINT8, "uint8"},
+                               {DataType::INT32, "int32"},
+                               {DataType::INT8, "int8"},
+                               {DataType::FP8_E4M3, "fp8_e4m3"},
+                               {DataType::FP8_E5M2, "fp8_e5m2"},
+                               {DataType::FP8_E8M0, "fp8_e8m0"},
+                               {DataType::FP4_E2M1, "fp4_e2m1"},
+                               {DataType::INT4, "int4"},
+                               {DataType::FP6_E2M3, "fp6_e2m3"},
+                               {DataType::FP6_E3M2, "fp6_e3m2"},
+                               {DataType::INT64, "int64"},
+                               {DataType::BOOLEAN, "boolean"},
+                               {DataType::FP8_E4M3_FNUZ, "fp8_e4m3_fnuz"},
+                               {DataType::FP8_E5M2_FNUZ, "fp8_e5m2_fnuz"},
+                           }
 
 )
 
-NLOHMANN_JSON_SERIALIZE_ENUM(TensorValue,
-                             {
-                                 {TensorValue::NONE, "NONE"},
-                                 {TensorValue::Float32Value, "Float32Value"},
-                                 {TensorValue::Float16Value, "Float16Value"},
-                                 {TensorValue::BFloat16Value, "BFloat16Value"},
-                                 {TensorValue::Float8Value, "Float8Value"},
-                                 {TensorValue::Int32Value, "Int32Value"},
-                                 {TensorValue::Int64Value, "Int64Value"},
-                                 {TensorValue::Float64Value, "Float64Value"},
-                                 {TensorValue::BoolValue, "BoolValue"},
-                             }
+HIPDNN_JSON_SERIALIZE_ENUM(TensorValue,
+                           {
+                               {TensorValue::NONE, "NONE"},
+                               {TensorValue::Float32Value, "Float32Value"},
+                               {TensorValue::Float16Value, "Float16Value"},
+                               {TensorValue::BFloat16Value, "BFloat16Value"},
+                               {TensorValue::Float8Value, "Float8Value"},
+                               {TensorValue::Int32Value, "Int32Value"},
+                               {TensorValue::Int64Value, "Int64Value"},
+                               {TensorValue::Float64Value, "Float64Value"},
+                               {TensorValue::BoolValue, "BoolValue"},
+                           }
 
 )
 
-NLOHMANN_JSON_SERIALIZE_ENUM(ResampleMode,
-                             {{ResampleMode::NOT_SET, "not_set"},
-                              {ResampleMode::MAXPOOL, "maxpool"},
-                              {ResampleMode::AVGPOOL_EXCLUDE_PADDING, "avgpool_exclude_padding"},
-                              {ResampleMode::AVGPOOL_INCLUDE_PADDING, "avgpool_include_padding"}})
+HIPDNN_JSON_SERIALIZE_ENUM(ResampleMode,
+                           {{ResampleMode::NOT_SET, "not_set"},
+                            {ResampleMode::MAXPOOL, "maxpool"},
+                            {ResampleMode::AVGPOOL_EXCLUDE_PADDING, "avgpool_exclude_padding"},
+                            {ResampleMode::AVGPOOL_INCLUDE_PADDING, "avgpool_include_padding"}})
 
-NLOHMANN_JSON_SERIALIZE_ENUM(PaddingMode,
-                             {{PaddingMode::PADDING_NOT_SET, "padding_not_set"},
-                              {PaddingMode::NEG_INF_PAD, "neg_inf_pad"},
-                              {PaddingMode::ZERO_PAD, "zero_pad"}})
+HIPDNN_JSON_SERIALIZE_ENUM(PaddingMode,
+                           {{PaddingMode::PADDING_NOT_SET, "padding_not_set"},
+                            {PaddingMode::NEG_INF_PAD, "neg_inf_pad"},
+                            {PaddingMode::ZERO_PAD, "zero_pad"}})
 
-NLOHMANN_JSON_SERIALIZE_ENUM(GateDomain, {{GateDomain::LOG, "log"}, {GateDomain::LINEAR, "linear"}})
+HIPDNN_JSON_SERIALIZE_ENUM(GateDomain, {{GateDomain::LOG, "log"}, {GateDomain::LINEAR, "linear"}})
 }
 
 namespace hipdnn_flatbuffers_sdk::json
@@ -167,22 +208,20 @@ inline auto toVector(flatbuffers::FlatBufferBuilder& builder, const nlohmann::js
     return ret;
 }
 
-// Strict GateDomain parser. NLOHMANN_JSON_SERIALIZE_ENUM maps unknown strings to the
-// first entry (LOG), which would silently read a linear-domain gate as ln(alpha).
+// Preserve the field-specific diagnostic used by the gate-domain readers.
 inline data_objects::GateDomain parseGateDomain(const nlohmann::json& entry)
 {
-    if(entry == "log")
+    try
     {
-        return data_objects::GateDomain::LOG;
+        return entry.get<data_objects::GateDomain>();
     }
-    if(entry == "linear")
+    catch(const std::invalid_argument&)
     {
-        return data_objects::GateDomain::LINEAR;
+        throw std::runtime_error(
+            "hipdnn_flatbuffers_sdk::json::parseGateDomain(): gate_domain must be \"log\" or "
+            "\"linear\", got "
+            + entry.dump());
     }
-    throw std::runtime_error(
-        "hipdnn_flatbuffers_sdk::json::parseGateDomain(): gate_domain must be \"log\" or "
-        "\"linear\", got "
-        + entry.dump());
 }
 
 }

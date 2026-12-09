@@ -1,0 +1,44 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Integration test configuration for hipkernel:RmsNormBwd, the kernel ingestor's engine
+# for RMSnorm backward and activation backward + RMSnorm backward.
+# Filters use GTest-style globs: * matches any sequence of characters
+# The entries are the RMSnorm backward entries of the retired HIP_MLOPS_ENGINE's
+# config, which ran the same kernels.
+# The first matching skip entry wins.
+
+[meta]
+version = 1
+
+# RMSNormBackward Pure-Bfp16 (dy/x/dx all bf16) fails CPU-reference tolerance
+# at the suite's large-reduction shapes (x:[4096,128,1,1], x:[5,256,14,14],
+# x:[16,3,8,14,14]) — smaller shapes in the same suites pass reliably. The
+# GPU kernel is not the source: RMSNormBackward reduces in a fixed order with
+# no atomics, and TestHipMlopsDeterminism repeats all three shapes in pure
+# bf16 bitwise-identically. The original fixture traced the failures to the
+# test data: inv_rms is filled independently of x rather than computed
+# from it, which is ill-conditioned in bf16 over long reductions. The
+# bundles' seeds are fixed, but these inputs are filled on the device unless
+# HIPDNN_TEST_HOST_INPUT_FILL=1, and the two fills differ, so which cases
+# fail depends on the fill path; the filters below skip the whole shapes.
+# Revisit once the test data derives inv_rms from x.
+#
+# The C++ fixtures this originally covered (Smoke/IntegrationGpuRMSNormBackward*PureBfp16)
+# were retired in favor of the bundle suites
+# (integration-test-bundles/{full,comprehensive}/RMSNormBackward/{Default,Variant2}),
+# which cover the same shapes and hit the same failures — e.g.
+# quick_RMSNormBackward_Default.4096_128_1_1_bfp16_{nchw,nhwc}_* failed on gfx94X
+# in CI once the quick tier ran bundles (PR #11240). Shape coverage by tier: the
+# 4096 shape is in full and comprehensive, the other two are comprehensive only.
+# Filters below are scoped to the three known-failing shapes (leading "*" matches
+# any tier prefix; the variant is wildcarded so Default and Variant2 are both
+# covered) rather than a blanket "*bfp16*", since smaller-shape bfp16 bundle
+# cases pass reliably and should keep running.
+[[test_skips]]
+filters = [
+    "*RMSNormBackward_*.4096_128_1_1_bfp16_*",
+    "*RMSNormBackward_*.5_256_14_14_bfp16_*",
+    "*RMSNormBackward_*.16_3_8_14_14_bfp16_*",
+]
+reason = "RMSNormBackward Pure-Bfp16 misses tolerance at large reduction shapes: inv_rms is filled independently of x, ill-conditioned in bf16"
