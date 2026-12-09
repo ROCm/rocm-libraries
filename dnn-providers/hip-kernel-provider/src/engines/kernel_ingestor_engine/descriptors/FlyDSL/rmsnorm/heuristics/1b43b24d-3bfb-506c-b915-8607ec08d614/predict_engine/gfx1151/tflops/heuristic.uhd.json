@@ -71,7 +71,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/d9f9ef37d5a9dee05e8624d2d1dd724ba0ad6a696de0ba88bfe81f273ead027a",
+    "selector_revision": "generic-untuned-v1/164d3edb914ac5c04d480b34c2f3f1007d149a0a821dc94cd19890243db51c08",
     "feature_semantics_revision": 1
   },
   "objective": "max",

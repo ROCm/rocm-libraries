@@ -442,7 +442,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/d50a620157afd588a40e89a19229e8d6188aafbd15791b447e8840fa00604946",
+    "selector_revision": "generic-untuned-v1/4cce094fa54fbf187c068d8279285cb6fd51393685960fbc7a3c66bbaab2564b",
     "feature_semantics_revision": 1
   },
   "objective": "max",

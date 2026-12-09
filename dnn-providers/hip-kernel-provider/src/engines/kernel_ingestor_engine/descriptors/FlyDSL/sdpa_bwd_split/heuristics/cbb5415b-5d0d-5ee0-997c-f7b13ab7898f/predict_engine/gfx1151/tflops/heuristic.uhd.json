@@ -900,7 +900,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/19918476935f9950d871e15aa36dcbef8f3e25eb44b14d1dae6eb6edf61d4fb1",
+    "selector_revision": "generic-untuned-v1/f90e6802d76149de3e34029b81fce9895726c7092a266d63f242d1dc8b858953",
     "feature_semantics_revision": 1
   },
   "objective": "max",

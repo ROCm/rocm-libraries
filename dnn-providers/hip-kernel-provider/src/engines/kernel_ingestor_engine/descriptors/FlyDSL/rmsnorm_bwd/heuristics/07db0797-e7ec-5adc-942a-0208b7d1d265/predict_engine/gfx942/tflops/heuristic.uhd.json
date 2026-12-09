@@ -104,7 +104,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/347240ee1a78353f92caa034c1b19aa2078592357262ab8f0fe352e848ad1c81",
+    "selector_revision": "generic-untuned-v1/90e1b02bc43100c3a884ff269957a0fe5af687a0efcee6ad07d98ede6685b2ee",
     "feature_semantics_revision": 1
   },
   "objective": "max",

@@ -230,12 +230,12 @@ isolated FlyDSL 0.5.0 toolchain, alongside the independently enabled
 
 The head-padding and RNG-dump helpers have their own gfx1250 objects. These
 are not `gfx12-generic` objects, and neither this target nor
-`gfx1250-strict` is added to that family. The other backward targets retain
-their original 0.3.4 toolchain. See [COVERAGE.md §10](COVERAGE.md#10-sdpa-forward-on-gfx1250)
+`gfx1250-strict` is added to that family. The other targets use FlyDSL 0.6.0.
+See [COVERAGE.md §10](COVERAGE.md#10-sdpa-forward-on-gfx1250)
 for the feature boundaries and [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
 for regeneration.
 
-**SDPA backward** (**gfx950**: split and merged, 2,700 object files; **gfx942** and **gfx90a**:
+**SDPA backward** (**gfx950**: split and merged, 2,699 object files; **gfx942** and **gfx90a**:
 split only, 509 each; **gfx11-generic**: split only, 533; **gfx12-generic**: split only, 674;
 **gfx1250**: locally generated split only): two engines over one graph
 matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
@@ -400,12 +400,14 @@ provider tree; everything else is relative to this directory.
 | `generators/_flydsl_env.py` | the pins: wheel version, upstream commits, ROCm recording |
 | `generators/_codeobject.py` | reads and verifies a compiled object (target, ELF generic machine), shared by every generator |
 | `generators/arch_families.json`, `_arch_families.py` | the generic targets and their member arches; read by the generators and `CMakeLists.txt` |
-| `generators/_generic_targets.py` | the FlyDSL 0.3.4 shim that lets MLIR lower for a generic target |
+| `generators/_generic_targets.py` | the FlyDSL 0.6.0 shim that lets MLIR lower for a generic target |
 | `generators/gen_<op>.py` | compile one op's (one engine's) rows into objects + manifest + `<target>.SOURCE.md`: `gen_rmsnorm`, `gen_rmsnorm_bwd`, `gen_sdpa_rdna`, `gen_sdpa_rdna_decode`, `gen_sdpa_aiw`, `gen_sdpa_cdna`, `gen_sdpa_cdna_dualwave`, `gen_sdpa_cdna_decode`, `gen_sdpa_bwd_prep`, `gen_sdpa_bwd_dkdv`, `gen_sdpa_bwd_dq`, `gen_sdpa_bwd_merged`, `gen_sdpa_bwd_dbias_reduce`, `gen_sdpa_bwd_dsink_reduce`, `gen_sdpa_bwd_tailzero` |
 | `generators/_parallel.py` | compiles a generator's objects in a pool of worker processes (`FLYDSL_GEN_JOBS`) |
 | `generators/_sdpa_rdna_build.py`, `_sdpa_cdna_build.py`, `_sdpa_bwd_cdna_build.py`, `_sdpa_bwd_rdna_build.py` | what each architecture's SDPA generators share |
-| `generators/_sdpa_bwd_nondet.py`, `tests/data/sdpa_bwd_nondeterministic.csv` | the list of SDPA backward rows whose build is nondeterministic, its loader and its merge command; the policy is in the `_sdpa_bwd_cdna_build.py` docstring (REGEN.md) |
+| `generators/_sdpa_bwd_nondet.py`, `tests/data/sdpa_bwd_nondeterministic.csv` | nondeterministic SDPA backward row registry (0 rows under FlyDSL 0.6.0) and loader |
 | `gen_descriptors.py` | derives descriptors from the objects and binds the trained models installed under `heuristics/`; `--check` re-verifies |
+| `tools/sdpa_bwd_refresh_tables.py` | refreshes all 5 backward reference CSVs, `sdpa_bwd_pin_functions.csv`, `sdpa_bwd_nondeterministic.csv`, and `--reference-dir` from 2× `sdpa_bwd_pin_build.py` sweeps |
+| `tools/flydsl_binary_diff.py` | compares regenerated trees by `.text` machine code + `amdhsa` metadata and assigns T0/T1/T2 verification tiers |
 | `tools/diff_upstream.py` | vendored sources vs. their upstream checkouts, black-normalized |
 | `tools/check_shards.py` | after the pack: every member's shard ships exactly the checked-in objects |
 
@@ -473,8 +475,8 @@ Each link is checkable by a command, and [REGEN.md](REGEN.md) gives each command
 upstream FlyDSL @ 89ad52fbbb9e, AITER @ 8253efc40595
    │  tools/diff_upstream.py          — vendored copy == upstream, but for recorded modifications
 kernels_src/
-   │  gen_<op>.py (flydsl 0.3.4)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,150/3,150 gfx950,
-   │                                    958/958 gfx942, 966/966 gfx90a (SDPA backward rows that ship a pin: REGEN.md)
+   │  gen_<op>.py (flydsl 0.6.0)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,149/3,149 gfx950,
+   │                                    958/958 gfx942, 966/966 gfx90a (all 4,904 backward pins 100% deterministic)
 <content>/<op>/<arch>/*.hsaco + manifest.json
    │  gen_descriptors.py --check      — objects match manifest SHA256 and target; descriptors agree
 <content>/<op>/**/*.json (KDPs of inline hsaco UKDs)
