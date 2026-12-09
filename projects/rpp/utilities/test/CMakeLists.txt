@@ -82,17 +82,29 @@ target_compile_options(rpp_tests PRIVATE -Wall -Wextra -Werror)
 # src/main.cpp provides main() (it installs the suite's own reporter), so gtest_main is not used.
 target_link_libraries(rpp_tests PRIVATE ${RPP_TEST_LINK_LIB} GTest::gtest)
 
-# librpp needs the ROCm/LLVM OpenMP package. CONFIG REQUIRED fails the configure
-# when FindOpenMP would have selected libgomp. rocm_openmp_build_rpath embeds
-# openmp_LIB_INSTALL_DIR so POST_BUILD --gtest_list_tests can load libomp.
-if(NOT COMMAND rocm_find_openmp)
-    if(NOT DEFINED ROCM_LIBRARIES_ROOT)
-        get_filename_component(ROCM_LIBRARIES_ROOT
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../../../" ABSOLUTE)
+# In-tree builds reuse the OpenMP that rpp found (same compiler, same targets).
+# A standalone build links an installed librpp that needs ROCm's libomp, so it
+# requires the openmp-config.cmake package and checks that it sits under the
+# same prefix as the installed rpp.
+if(NOT TARGET rpp)
+    if(NOT COMMAND rocm_find_openmp)
+        if(NOT DEFINED ROCM_LIBRARIES_ROOT)
+            get_filename_component(ROCM_LIBRARIES_ROOT
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../../../" ABSOLUTE)
+        endif()
+        include("${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
     endif()
-    include("${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_find_openmp.cmake")
+    rocm_find_openmp(CONFIG REQUIRED COMPONENTS CXX)
+
+    get_filename_component(_rpp_prefix "${rpp_DIR}/../../.." REALPATH)
+    get_filename_component(_omp_dir "${openmp_LIB_INSTALL_DIR}" REALPATH)
+    file(RELATIVE_PATH _omp_rel "${_rpp_prefix}" "${_omp_dir}")
+    if(_omp_rel MATCHES "^\\.\\./")
+        message(WARNING
+            "rpp_tests: OpenMP at ${_omp_dir} is outside the rpp install prefix "
+            "${_rpp_prefix}; librpp may have been built against a different libomp.")
+    endif()
 endif()
-rocm_find_openmp(CONFIG REQUIRED COMPONENTS CXX)
 
 # Bare -fopenmp selects libomp on Clang and pulls -lgomp on g++. The flag still
 # lives on OpenMP::omp and reaches OpenMP::OpenMP_CXX through

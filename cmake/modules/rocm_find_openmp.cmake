@@ -45,7 +45,7 @@ function(rocm_find_openmp)
     # FindOpenMP already created OpenMP::OpenMP_CXX. CONFIG mode will not run again.
     if(_do_search AND _config_only AND TARGET OpenMP::OpenMP_CXX AND NOT OpenMP_CONFIG)
         message(FATAL_ERROR
-            "rocm_find_openmp(CONFIG): OpenMP was already found via FindOpenMP. "
+            "rocm_find_openmp(CONFIG): OpenMP was already found via FindOpenMP Module mode. "
             "Call rocm_find_openmp(CONFIG ...) before any MODULE search.")
     endif()
 
@@ -68,9 +68,18 @@ function(rocm_find_openmp)
                 set(ROCM_PATH "/opt/rocm")
             endif()
         endif()
-        set(_llvm_prefixes "${ROCM_PATH}/lib/llvm" "${ROCM_PATH}/llvm")
+        # Handle empty ROCM_PATH (TheRock passes -DROCM_PATH=) do not turn it into
+        # /lib/llvm
+        set(_llvm_prefixes)
+        if(ROCM_PATH)
+            list(APPEND _llvm_prefixes "${ROCM_PATH}/lib/llvm" "${ROCM_PATH}/llvm")
+        endif()
         if(HIP_CLANG_ROOT)
             list(PREPEND _llvm_prefixes "${HIP_CLANG_ROOT}")
+        endif()
+        set(_hints_arg)
+        if(_llvm_prefixes)
+            set(_hints_arg HINTS ${_llvm_prefixes})
         endif()
 
         if(NOT _module_only)
@@ -78,7 +87,7 @@ function(rocm_find_openmp)
             if(_config_only AND _OMP_REQUIRED)
                 set(_config_req REQUIRED)
             endif()
-            find_package(OpenMP CONFIG ${_config_req} ${_find_args} HINTS ${_llvm_prefixes})
+            find_package(OpenMP CONFIG ${_config_req} ${_find_args} ${_hints_arg})
             if(OpenMP_CONFIG AND openmp_LIB_INSTALL_DIR AND TARGET OpenMP::OpenMP_CXX)
                 set(_config_found TRUE)
                 message(STATUS "Found OpenMP config at ${OpenMP_CONFIG}")
@@ -116,14 +125,30 @@ function(rocm_find_openmp)
     endforeach()
 endfunction()
 
-# Embed the CONFIG package's lib dir so an in-tree binary can load libomp.
+# Make libomp loadable by an in-tree binary.
+#  - CONFIG: embed openmp_LIB_INSTALL_DIR in BUILD_RPATH (stripped on install).
+#  - FindOpenMP with a found libomp/libiomp5: embed that file's directory in
+#    BUILD_RPATH (stripped on install). CMake does not do this itself when the
+#    directory is on the compiler's implicit link path, as with ROCm's clang.
+#  - Otherwise (libgomp, a static libomp, or a compiler with no OpenMP library
+#    on its link line): nothing is added. No runtime path is needed or known.
 function(rocm_openmp_build_rpath target)
     if(NOT TARGET "${target}")
         message(FATAL_ERROR "rocm_openmp_build_rpath: no such target '${target}'")
     endif()
-    if(NOT openmp_LIB_INSTALL_DIR)
-        message(FATAL_ERROR
-            "rocm_openmp_build_rpath(${target}): OpenMP CONFIG did not set openmp_LIB_INSTALL_DIR")
+    if(openmp_LIB_INSTALL_DIR)
+        set_property(TARGET "${target}" APPEND PROPERTY BUILD_RPATH "${openmp_LIB_INSTALL_DIR}")
+    else()
+        set(_omp_dir)
+        foreach(_lib IN LISTS OpenMP_CXX_LIBRARIES)
+            get_filename_component(_name "${_lib}" NAME)
+            if(_name MATCHES "^lib(omp|iomp5)\\.(so|dylib)")
+                get_filename_component(_omp_dir "${_lib}" DIRECTORY)
+                break()
+            endif()
+        endforeach()
+        if(_omp_dir)
+            set_property(TARGET "${target}" APPEND PROPERTY BUILD_RPATH "${_omp_dir}")
+        endif()
     endif()
-    set_property(TARGET "${target}" APPEND PROPERTY BUILD_RPATH "${openmp_LIB_INSTALL_DIR}")
 endfunction()
