@@ -122,11 +122,13 @@ namespace rocsparse
                         }
 
                         {
+                            // A non-finite entry makes the residual infinite, not ignored.
                             auto tmp = std::abs(val_[k] - sum);
-                            if(!std::isinf(tmp) && !std::isnan(tmp))
+                            if(std::isinf(tmp) || std::isnan(tmp))
                             {
-                                nrm = (nrm > tmp) ? nrm : tmp;
+                                tmp = std::numeric_limits<decltype(tmp)>::infinity();
                             }
+                            nrm = (nrm > tmp) ? nrm : tmp;
                         }
                     }
                 }
@@ -1011,7 +1013,10 @@ public:
 
                 if(stopping_criteria)
                 {
-                    if(std::isinf(nrm_indicator) || std::isnan(nrm_indicator))
+                    // An overflowing residual entry is not a breakdown: keep iterating.
+                    const bool residual_overflow = compute_nrm_residual && std::isinf(nrm_residual);
+                    if(std::isnan(nrm_indicator)
+                       || (std::isinf(nrm_indicator) && !residual_overflow))
                     {
 
                         nmaxiter_[0] = iter + 1;

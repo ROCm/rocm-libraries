@@ -1588,3 +1588,21 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
 }
+
+// An overflowing residual entry can't let the stopping test pass: in float, starting from
+// A = 1e20 [[2, -1], [-1, 2]], L(1,0) U(0,1) of the start overflows, which must not stop
+// the iteration with the start factor; the next sweeps give L(1,0) = -0.5.
+TEST_F(PrecondItilu0, sync_split_overflowing_residual_does_not_converge)
+{
+    csr_matrix<float> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {2.0e20f, -1.0e20f, -1.0e20f, 2.0e20f};
+    itilu0_run<float> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, stopping, 20));
+    const auto out = r.compute(handle, 1.0e-6f);
+    ASSERT_EQ(out.compute_status, rocsparse_status_success);
+    EXPECT_GT(out.nmaxiter, 1);
+    EXPECT_NEAR(to_host(r.dilu)[2], -0.5f, 1.0e-6f);
+}
