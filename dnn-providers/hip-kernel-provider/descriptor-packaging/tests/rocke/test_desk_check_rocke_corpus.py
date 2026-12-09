@@ -51,6 +51,27 @@ _MATCHER_FIELDS = ("batch", "head_size")
 _ROCKE_EXAMPLE = [root / "rocKE" for root in _EXAMPLES]
 
 
+def _kernel_kinds(kdp):
+    """The authored source kinds of every kernel of one bundle."""
+    kinds = set()
+    for kernel in _kernels(_read(kdp)):
+        sources = kernel.get("sources") or {None: kernel["kernel_source"]}
+        kinds.update(source["kind"] for source in sources.values())
+    return kinds
+
+
+def _rocke_bundles(rocke_root):
+    """The bundles under `rocke_root` whose kernels rocKE produces. An engine's
+    folder may also carry a helper bundle another producer compiles (the conv
+    dgrad table-upload kernel is `hip`), which has no rocKE spec to check."""
+    bundles = [
+        kdp for kdp in _require_bundles(rocke_root) if _kernel_kinds(kdp) == {"rocke"}
+    ]
+    if not bundles:
+        pytest.skip(f"{rocke_root} carries no rocKE-produced bundle")
+    return bundles
+
+
 def _kernels(shipped_kdp):
     return shipped_kdp["kernelDescriptors"]
 
@@ -362,7 +383,7 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
     bundle -- data_types.fbs:6-26), and a raw string compare false-positives on
     every rocKE kernel that ships."""
     checked = 0
-    for kdp in _require_bundles(rocke_root):
+    for kdp in _rocke_bundles(rocke_root):
         kernels = _kernels(_read(kdp))
         # A multi-launch kernel (RFC 0017 section 15.1) has `sources`, not `kernel_source`;
         # every launch of one kernel carries the variant's spec, so the first one serves.
@@ -390,7 +411,7 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
 def test_real_rocke_example_passes_out_of_the_box(rocke_root):
     """The CLI, run exactly as an agent runs it at RUNBOOK §4's host boundary,
     against the real rocKE bundles this repository ships."""
-    for kdp in _require_bundles(rocke_root):
+    for kdp in _rocke_bundles(rocke_root):
         proc = _run_cli(str(kdp))
         assert proc.returncode == 0, str(kdp) + proc.stdout + proc.stderr
         assert "metadata/authored-spec drift: none" in proc.stdout, kdp

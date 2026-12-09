@@ -4,10 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <roc/hostnumerics/storage_size.hpp>
 #include <stdexcept>
 #include <string>
 #include <variant>
+
+#include <roc/hostnumerics/storage_size.hpp>
 
 namespace roc::hostnumerics {
 std::string detail::message(const StorageFailure& failure) {
