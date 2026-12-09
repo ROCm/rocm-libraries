@@ -539,7 +539,9 @@ TEST_F(PrecondGeneric, spilu0_numeric_boost_unset)
 }
 
 // Issue #15948: a four-byte boost tolerance is read as a float, whatever the bytes after
-// it hold. Diagonal [0.25, 4, 9], tolerance 0.5f, boost value 5: the first pivot is boosted.
+// it hold. Diagonal [0.25, 4, 9], tolerance 0.5f, boost value 5: only the first pivot is
+// boosted. Read as a double with the guard 0x40400000, the tolerance would be about 32 and
+// boost all three; with the zero guard, it would be tiny and boost none.
 TEST_F(PrecondGeneric, spilu0_four_byte_boost_tolerance_ignores_the_next_bytes)
 {
     struct alignas(8) padded_float
@@ -599,7 +601,7 @@ TEST_F(PrecondGeneric, spilu0_four_byte_boost_tolerance_ignores_the_next_bytes)
 
     for(const bool device : {false, true})
     {
-        for(const uint32_t guard : {0u, 0x3fe00000u})
+        for(const uint32_t guard : {0u, 0x40400000u})
         {
             SCOPED_TRACE(::testing::Message()
                          << (device ? "device" : "host") << " guard 0x" << std::hex << guard);
@@ -624,7 +626,7 @@ TEST_F(PrecondGeneric, spilu0_four_byte_boost_tolerance_ignores_the_next_bytes)
                     handle, descr, A, A, rocsparse_spilu0_stage_compute, bytes, work.ptr, nullptr),
                 rocsparse_status_success);
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-            EXPECT_EQ(to_host(dval)[0], 5.0f);
+            EXPECT_EQ(to_host(dval), (std::vector<float>{5.0f, 4.0f, 9.0f}));
         }
     }
     EXPECT_EQ(rocsparse_set_pointer_mode(handle, rocsparse_pointer_mode_host),
