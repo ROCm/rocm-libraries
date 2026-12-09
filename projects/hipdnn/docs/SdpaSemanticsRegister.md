@@ -459,8 +459,10 @@ batch when `seq_len_q/kv` are set).
   tensor's declared alignment (16 bytes by default), matching `cudnn-frontend` develop (`docs/operations/Attention.md`,
   after v1.33.0). The engines never read the table values on the host, so none of this is checked; a violation is
   undefined (wrong results without an error, or a fault). For head-major packed Q/K/V/O, the caller must also keep
-  `head_stride >= total_tokens * seq_stride` (since total tokens live on device, this is not checked on the host,
-  mirroring the head-major LSE precondition). When a packed operand has no per-batch length tensor
+  `head_stride >= total_tokens * seq_stride` (since total tokens live on device, the full bound is not checked on the
+  host, mirroring the head-major LSE precondition; when `B > 1` and `S == 1`, the host overlap check steps `SEQ_AXIS`
+  as extent 2, so `H > 1` operands still require `head_stride >= D + seq_stride`, or `head_stride >= 1 + seq_stride`
+  for packed LSE, even if runtime `total_tokens <= 1`). When a packed operand has no per-batch length tensor
   head-pad copy keeps the caller's token table and sizes its workspace for `B * S` tokens; the caller must keep
   `ragged_offset[b] + len[b] <= B * S` (in tokens) for every batch `b` (out-of-range origins are undefined behavior).
   The FlyDSL SDPA backward engines serve any
