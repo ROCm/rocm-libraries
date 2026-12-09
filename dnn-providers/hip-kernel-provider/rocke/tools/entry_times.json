@@ -154,13 +154,15 @@
         "rocke_library_gfx950_dense_builder_pytest",
         "rocke_library_gpu_pytest",
         "rocke_library_mla_pytest",
-        "rocke_library_sdpa_pytest",
         "rocke_native_golden_ll",
         "rocke_optimization_barrier_hip_pair",
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other",
         "rocke_pytest_runtime_tools",
         "rocke_reference_common_pytest"
+      ],
+      "Linux CI container on the build host (the entry is host-only) at e11083dc999, 2026-12-08: three runs of the four standard shards with pytest --durations=0 --durations-min=0; the same runs at 6e28469255f took 27.7 s against its gfx942 CI time of 28.4 s": [
+        "rocke_library_sdpa_pytest"
       ]
     },
     "seconds": {
@@ -249,7 +251,7 @@
       "rocke_library_gpu_pytest": 475.74,
       "rocke_library_host_pytest": 5.8,
       "rocke_library_mla_pytest": 12.92,
-      "rocke_library_sdpa_pytest": 28.38,
+      "rocke_library_sdpa_pytest": 26.18,
       "rocke_loop_carried_descriptor": 0.0,
       "rocke_lower_serialized_ir_hip": 0.0,
       "rocke_lower_serialized_ir_text": 0.01,
@@ -807,8 +809,8 @@
         "test_mla_prefill_gfx942_golden.py::test_mla_prefill_gfx942_ir_matches_golden": 2.2
       },
       "rocke_library_sdpa_pytest": {
-        "sdpa/test_dense_sdpa_case_table.py::test_the_table_admits_cases_on_both_arches[gfx942-15]": 6.14,
-        "sdpa/test_sdpa_family_entry_points.py::test_combos_are_exactly_the_gate_admitted_families[gfx950]": 1.5
+        "sdpa/test_dense_sdpa_case_table.py::test_the_table_admits_cases_on_both_arches[gfx942-15]": 6.0,
+        "sdpa/test_sdpa_family_entry_points.py::test_combos_are_exactly_the_gate_admitted_families[gfx950]": 1.47
       },
       "rocke_platform_gpu_pytest": {
         "core/test_lshr.py::test_gpu_matches_a_logical_shift[hipcc]": 2.82,
@@ -898,7 +900,7 @@
       "rocke_library_gpu_pytest": 3747,
       "rocke_library_host_pytest": 62,
       "rocke_library_mla_pytest": 280,
-      "rocke_library_sdpa_pytest": 5616,
+      "rocke_library_sdpa_pytest": 5618,
       "rocke_native_golden_ll": 65,
       "rocke_optimization_barrier_hip_pair": 18,
       "rocke_oracle_free_pytest": 4,
