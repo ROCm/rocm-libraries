@@ -1,8 +1,8 @@
 {
  "modules": {
-  "std.reduce": "08c47f3e6552cbfaf6184a88df589aea",
-  "std.shuffle": "63c2e9e566938bccc12c974b36b0fcdc",
-  "std.target": "fa28814f0b67f45137ec5e1ccff5f7a1"
+  "std.reduce": "9ca326a5ee3493d05375d4e4a962d120",
+  "std.shuffle": "28607ecfc2e3079fad1e747672087daf",
+  "std.target": "5eb66c3b624322e7e7b8756cd764af57"
  },
  "std_version": "1.1.0"
 }

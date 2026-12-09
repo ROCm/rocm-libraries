@@ -2,9 +2,9 @@
  "modules": {
   "std.index": "5f06a91ea4dfd66ba55baa245c3a13bb",
   "std.sched": "eb62989e158627c28466d24a6e163fb2",
-  "std.shuffle": "63c2e9e566938bccc12c974b36b0fcdc",
-  "std.target": "fa28814f0b67f45137ec5e1ccff5f7a1",
-  "std.wmma": "60825e625ed18b7e2ce712f3792f8a2e"
+  "std.shuffle": "28607ecfc2e3079fad1e747672087daf",
+  "std.target": "5eb66c3b624322e7e7b8756cd764af57",
+  "std.wmma": "b6082b3e30596826dc3275845f551e36"
  },
  "std_version": "1.1.0"
 }

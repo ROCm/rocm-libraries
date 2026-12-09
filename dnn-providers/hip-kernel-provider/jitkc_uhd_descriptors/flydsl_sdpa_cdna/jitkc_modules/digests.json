@@ -1,14 +1,14 @@
 {
  "modules": {
-  "std.buffer": "f27b7870dd6ffa6c2bc9ec72c3d3c67c",
+  "std.buffer": "d4f56e8f46c1c890d09a7c2986f9be00",
   "std.convert": "d260ed95eda4c1c0fce41ca1833e4430",
   "std.lds": "8ad7a9b586422c89e9d6a401a5a4a2d9",
   "std.math": "6e0bd0aa4757c4285052a27adf1f53f8",
   "std.mfma": "be438f6bf077a259571e12d1620db2a9",
   "std.rng": "2516c26e6fe21ee8aa9dfa28a3e9d798",
   "std.sched": "eb62989e158627c28466d24a6e163fb2",
-  "std.shuffle": "63c2e9e566938bccc12c974b36b0fcdc",
-  "std.target": "fa28814f0b67f45137ec5e1ccff5f7a1",
+  "std.shuffle": "28607ecfc2e3079fad1e747672087daf",
+  "std.target": "5eb66c3b624322e7e7b8756cd764af57",
   "std.types": "17afc1fa93f098edb09c8f1fb8b6c3dd"
  },
  "std_version": "1.1.0"

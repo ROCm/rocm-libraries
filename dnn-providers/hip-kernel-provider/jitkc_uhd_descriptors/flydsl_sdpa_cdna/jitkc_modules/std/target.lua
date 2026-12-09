@@ -30,17 +30,19 @@
 --   fp8_format           "fnuz" (gfx942) | "ocp" (gfx950, gfx12, gfx1250) | "" (none)
 --   has_fdot2            v_dot2_f32_f16 (llvm.amdgcn.fdot2): gfx908/90a/942/950 and RDNA
 --   buffer_rsrc_word3    the compiler's default resource flags (target.buffer_rsrc_word3)
+--   buffer_whole_vector_range  a buffer load's range check covers its whole vector: one straddling num_records
+--                        reads all zeros (gfx1250, SOURCED kb/gpu/gfx1250.md); elsewhere each dword is checked
 -- Labels per fact: kb/gpu/gfx942.md, gfx950.md, gfx1151.md, matrix-instructions.md (VERIFIED or SOURCED
 -- there), and src/core/intrinsics.cpp (what the compiler admits; a fact here never admits an intrinsic
 -- the table refuses).
 -- Hardware verification of std itself: VERIFIED(hw) = a std self-test or a std-built kernel passed on
 -- that GPU; COMPILED = compiles there, never run; SOURCED = from documents only.
--- Do not use for: facts the compiler already exposes (wave_size, lds_bytes, has_wmma, has_mfma); read
--- `target` for those.
+-- Do not use for: facts the compiler already exposes (wave_size, lds_bytes, has_wmma, has_mfma,
+-- has_packed_fp32: v_pk_fma_f32 and the other packed f32 ops); read `target` for those.
 -- Targets: the target table except gfx906 and gfx9-4-generic (no facts yet: an error, like an unknown target).
 
 local M = {}
-M.VERSION = 2
+M.VERSION = 3
 
 local function base_name()
   local n = target.name
@@ -101,6 +103,7 @@ function M.facts()
     fp8_format = n == "gfx942" and "fnuz" or ((n == "gfx950" or g == 12) and "ocp" or ""),
     has_fdot2 = n == "gfx908" or n == "gfx90a" or n == "gfx942" or n == "gfx950" or target.is_rdna,
     buffer_rsrc_word3 = target.buffer_rsrc_word3,
+    buffer_whole_vector_range = n == "gfx1250",
   }
   return cache
 end

@@ -31,7 +31,7 @@
 -- (nil -> jitkc.barrier(), "lds" -> jitkc.barrier("lds")).
 -- Every result is a value every thread of the group holds. Identity (for masked lanes) defaults to
 -- 0.0; pass opts.identity for max / min.
--- Targets: all; "dpp" is RDNA (falls back to "swizzle" elsewhere). VERIFIED(hw) gfx1151 (wave32);
+-- Targets: all; "dpp" is RDNA and gfx1250 (falls back to "swizzle" elsewhere). VERIFIED(hw) gfx1151 (wave32);
 -- wave64 by the std self-test on gfx942 / gfx950 hardware.
 -- Do not use when: the value is not 32 bits (peer moves are 32-bit), or the reduction crosses
 -- workgroups (std.xwg).
@@ -68,9 +68,11 @@ end
 local function peer(x, m, o)
   local WS = target.wave_size
   local how = o.peer or "auto"
-  if how == "auto" then how = target.is_rdna and "dpp" or "swizzle" end
+  -- DPP row moves where std.target says the target has them: RDNA and gfx1250 (gfx12 ISA heritage)
+  local rows = target.is_rdna or target.wmma_layout == "gfx1250"   -- std.target's has_dpp_row_xmask
+  if how == "auto" then how = rows and "dpp" or "swizzle" end
   if how == "dpp" then
-    if not target.is_rdna then how = "swizzle"
+    if not rows then how = "swizzle"
     elseif m < 16 then return shuffle.dpp(x, shuffle.DPP.row_xmask(m))
     elseif m == 16 and WS == 32 then return shuffle.xor16(x)
     else how = "bpermute" end
