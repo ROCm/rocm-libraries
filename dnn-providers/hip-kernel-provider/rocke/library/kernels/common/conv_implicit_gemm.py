@@ -1969,8 +1969,8 @@ def _build_implicit_gemm_conv_impl(
         hi = b_.add(hi0, b_.mul(y, p_dH))
         wi = b_.add(wi0, b_.mul(x, p_dW))
         ok = b_.land(
-            b_.land(b_.cmp_ge(hi, c0), b_.cmp_lt(hi, p_Hi)),
-            b_.land(b_.cmp_ge(wi, c0), b_.cmp_lt(wi, p_Wi)),
+            b_.cmp_ult(hi, p_Hi),
+            b_.cmp_ult(wi, p_Wi),
         )
         ok = b_.land(ok, b_.cmp_lt(y, p_Y))
         off = b_.add(b_.add(b_.add(base, b_.mul(y, a_ystep)), b_.mul(x, a_xstep)), c)

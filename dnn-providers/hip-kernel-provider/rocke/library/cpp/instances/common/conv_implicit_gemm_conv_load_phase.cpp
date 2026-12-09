@@ -463,12 +463,8 @@ static rocke_value_t* conv_a_offset_split(rocke_conv_build_ctx_t* ctx,
     rocke_value_t* hi = rocke_b_add(b, hi0, y_dh);
     rocke_value_t* x_dw = rocke_b_mul(b, x, ctx->p_dW);
     rocke_value_t* wi = rocke_b_add(b, wi0, x_dw);
-    rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, ctx->c0);
-    rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, ctx->p_Hi);
-    rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
-    rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, ctx->c0);
-    rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, ctx->p_Wi);
-    rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+    rocke_value_t* hi_ok = rocke_b_cmp_ult(b, hi, ctx->p_Hi);
+    rocke_value_t* wi_ok = rocke_b_cmp_ult(b, wi, ctx->p_Wi);
     rocke_value_t* ok = rocke_b_land(b, hi_ok, wi_ok);
     rocke_value_t* y_ok = rocke_b_cmp_lt(b, y, ctx->p_Y);
     ok = rocke_b_land(b, ok, y_ok);
