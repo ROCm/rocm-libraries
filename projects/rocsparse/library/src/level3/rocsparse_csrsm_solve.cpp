@@ -34,6 +34,7 @@
 #include "../level2/rocsparse_csrsv.hpp"
 #include "csrsm_device.h"
 #include "csrsm_sizes.hpp"
+#include "rocsparse_checked_size.hpp"
 
 #include "internal/level3/rocsparse_csrsm.h"
 #include "rocsparse_csrsm.hpp"
@@ -476,9 +477,11 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
         // Size and check the y workspace before the first write, which may be the
         // conjugation of B below. y holds M elements per batch, the same count the
         // buffer-size stage reserves.
-        size_t y_nbytes{};
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_dense_bytes(
-            M, 1, B->batch_count, rocsparse::datatype_sizeof(B->data_type), y_nbytes));
+        size_t  y_nbytes{};
+        int64_t y_elements{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(M, 1, B->batch_count, y_elements));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(
+            y_elements, rocsparse::datatype_sizeof(B->data_type), y_nbytes));
         RETURN_IF_ROCSPARSE_ERROR((y_nbytes <= buffer_size_in_bytes)
                                       ? rocsparse_status_success
                                       : rocsparse_status_invalid_size);
@@ -548,22 +551,21 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
 
     size_t nbytes = 256;
     RETURN_IF_ROCSPARSE_ERROR(
-        rocsparse::csrsm_add_aligned_bytes(nbytes, done_count, sizeof(int32_t)));
+        rocsparse::add_aligned_byte_count(nbytes, done_count, sizeof(int32_t)));
 
     if(case_transpose_A)
     {
         int64_t At_count{};
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(A->nnz, A_batch_count, At_count));
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_aligned_bytes(
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(A->nnz, A_batch_count, At_count));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_aligned_byte_count(
             nbytes, At_count, rocsparse::datatype_sizeof(A->data_type)));
     }
 
     if(case_transform_B)
     {
         int64_t Bt_count{};
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(A->rows, nrhs, Bt_count));
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(Bt_count, B->batch_count, Bt_count));
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_aligned_bytes(
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(A->rows, nrhs, B->batch_count, Bt_count));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_aligned_byte_count(
             nbytes, Bt_count, rocsparse::datatype_sizeof(B->data_type)));
     }
     RETURN_IF_ROCSPARSE_ERROR((nbytes <= buffer_size_in_bytes) ? rocsparse_status_success
@@ -580,7 +582,7 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
 
     size_t done_array_nbytes{};
     RETURN_IF_ROCSPARSE_ERROR(
-        rocsparse::csrsm_bytes(done_count, sizeof(int32_t), done_array_nbytes));
+        rocsparse::byte_count(done_count, sizeof(int32_t), done_array_nbytes));
     int32_t* done_array = reinterpret_cast<int32_t*>(buf);
     // One done_array row per block of the grid: M * narrays, the checked num_blocks.
     const int64_t done_array_stride = num_blocks;
@@ -589,6 +591,13 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
 
     rocsparse_dnmat_descr Bt{};
     rocsparse_spmat_descr At{};
+
+    // The batch stride of the transformed B, rows * nrhs. A stride of 0 is kept as is.
+    int64_t Bt_batch_stride = 0;
+    if(B->batch_stride != 0)
+    {
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(A->rows, nrhs, Bt_batch_stride));
+    }
 
     _rocsparse_dnmat_descr Bt_st{true,
                                  A->rows,
@@ -599,19 +608,18 @@ rocsparse_status rocsparse::csrsm_compute(rocsparse_handle            handle,
                                  B->data_type,
                                  rocsparse_order_row,
                                  B->batch_count,
-                                 (B->batch_stride == 0) ? 0 : (A->rows * nrhs)};
+                                 Bt_batch_stride};
 
     if(case_transform_B)
     {
         Bt = &Bt_st;
         // Same size the buffer-size stage reserved, formed with the checked helper.
-        size_t Bt_nbytes{};
+        size_t  Bt_nbytes{};
+        int64_t Bt_elements{};
         RETURN_IF_ROCSPARSE_ERROR(
-            rocsparse::csrsm_dense_bytes(Bt->rows,
-                                         Bt->cols,
-                                         Bt->batch_count,
-                                         rocsparse::datatype_sizeof(Bt->data_type),
-                                         Bt_nbytes));
+            rocsparse::mul_count(Bt->rows, Bt->cols, Bt->batch_count, Bt_elements));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(
+            Bt_elements, rocsparse::datatype_sizeof(Bt->data_type), Bt_nbytes));
         buf += Bt_nbytes;
     }
 

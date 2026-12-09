@@ -55,7 +55,7 @@ namespace rocsparse
 
     //
     // Overflow-checked grid and done_array sizes of the csrsm family. The generic
-    // checked size helpers (csrsm_mul, csrsm_aligned_bytes, csrsm_add_bytes, ...) are
+    // checked size helpers (mul_count, aligned_byte_count, add_byte_count, ...) are
     // in rocsparse_checked_size.hpp; the csrsm grid formula is shared with the solve.
     //
 
@@ -74,7 +74,7 @@ namespace rocsparse
         // Taking it from the shared formula keeps the expression in one place.
         const int64_t narrays = rocsparse::csrsm_num_blocks(1, nrhs, blockdim);
         int64_t       product{};
-        if(!csrsm_checked_mul(narrays, m, product))
+        if(!rocsparse::check_mul_for_overflow(narrays, m, product))
         {
             return rocsparse_status_invalid_size;
         }
@@ -91,8 +91,8 @@ namespace rocsparse
         const int64_t narrays = rocsparse::csrsm_num_blocks(1, nrhs, blockdim);
         int64_t       per_batch{};
         int64_t       total{};
-        if(m < 0 || batch_count < 0 || !csrsm_checked_mul(m, narrays, per_batch)
-           || !csrsm_checked_mul(per_batch, batch_count, total))
+        if(!rocsparse::check_mul_for_overflow(m, narrays, per_batch)
+           || !rocsparse::check_mul_for_overflow(per_batch, batch_count, total))
         {
             return rocsparse_status_invalid_size;
         }

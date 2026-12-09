@@ -108,9 +108,9 @@ rocsparse_status rocsparse_trm_transpose_buffer_size(int64_t             m,
     const size_t sizeof_J = rocsparse::indextype_sizeof(csr_col_ind_indextype);
     size_t       work1_bytes{};
     size_t       work2_bytes{};
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_aligned_bytes(nnz, sizeof_J, work1_bytes));
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_aligned_bytes(nnz, sizeof_I, work2_bytes));
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_bytes(work1_bytes, work2_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(nnz, sizeof_J, work1_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(nnz, sizeof_I, work2_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_byte_count(work1_bytes, work2_bytes));
     p_buffer_size[0] = work1_bytes;
     return rocsparse_status_success;
 }
@@ -138,10 +138,10 @@ static rocsparse_status rocsparse_trm_transpose(rocsparse_handle          handle
     size_t tmp_work2_size{};
     size_t csrt_perm_size_in_bytes{};
     size_t csrt_col_ind_size_in_bytes{};
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_aligned_bytes(nnz, sizeof_J, tmp_work1_size));
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_aligned_bytes(nnz, sizeof_I, tmp_work2_size));
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_bytes(nnz, sizeof_I, csrt_perm_size_in_bytes));
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_bytes(nnz, sizeof_J, csrt_col_ind_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(nnz, sizeof_J, tmp_work1_size));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(nnz, sizeof_I, tmp_work2_size));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::byte_count(nnz, sizeof_I, csrt_perm_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::byte_count(nnz, sizeof_J, csrt_col_ind_size_in_bytes));
 
     hipStream_t stream = handle->stream;
     // TODO: this need to be changed.
@@ -156,13 +156,13 @@ static rocsparse_status rocsparse_trm_transpose(rocsparse_handle          handle
     // m + 1 entries of the transposed row pointer, formed with the checked helpers before the
     // allocation below.
     int64_t m_plus_one{};
-    if(!rocsparse::csrsm_checked_add(m, static_cast<int64_t>(1), m_plus_one))
+    if(!rocsparse::check_add_for_overflow(m, static_cast<int64_t>(1), m_plus_one))
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_size);
     }
     size_t csrt_row_ptr_size_in_bytes{};
     RETURN_IF_ROCSPARSE_ERROR(
-        rocsparse::csrsm_bytes(m_plus_one, sizeof_I, csrt_row_ptr_size_in_bytes));
+        rocsparse::byte_count(m_plus_one, sizeof_I, csrt_row_ptr_size_in_bytes));
     void** ref_csrt_row_ptr = info->get_ref_transposed_row_ptr();
 
     RETURN_IF_HIP_ERROR(
@@ -344,15 +344,15 @@ rocsparse_status rocsparse::gtrm_analysis(rocsparse_handle          handle,
     size_t diag_ind_size_in_bytes{};
     size_t row_map_size_in_bytes{};
     RETURN_IF_ROCSPARSE_ERROR(
-        rocsparse::csrsm_aligned_bytes(m, sizeof(int32_t), done_array_size_in_bytes));
+        rocsparse::aligned_byte_count(m, sizeof(int32_t), done_array_size_in_bytes));
     zero_size_in_bytes = 256;
     RETURN_IF_ROCSPARSE_ERROR(
-        rocsparse::csrsm_add_bytes(zero_size_in_bytes, done_array_size_in_bytes));
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_aligned_bytes(m, sizeof_J, workspace_size_in_bytes));
+        rocsparse::add_byte_count(zero_size_in_bytes, done_array_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(m, sizeof_J, workspace_size_in_bytes));
     RETURN_IF_ROCSPARSE_ERROR(
-        rocsparse::csrsm_aligned_bytes(m, sizeof(int32_t), workspace2_size_in_bytes));
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_bytes(m, sizeof_I, diag_ind_size_in_bytes));
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_bytes(m, sizeof_J, row_map_size_in_bytes));
+        rocsparse::aligned_byte_count(m, sizeof(int32_t), workspace2_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::byte_count(m, sizeof_I, diag_ind_size_in_bytes));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::byte_count(m, sizeof_J, row_map_size_in_bytes));
 
     if(trans != rocsparse_operation_none)
     {

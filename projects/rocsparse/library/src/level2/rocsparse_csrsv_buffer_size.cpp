@@ -50,13 +50,13 @@ rocsparse_status rocsparse::csrsv_analysis_workspace_bytes(rocsparse_handle    h
     buffer_size = 256;
 
     // rocsparse_int done_array[m]
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_aligned_bytes(buffer_size, m, sizeof(int32_t)));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_aligned_byte_count(buffer_size, m, sizeof(int32_t)));
 
     // rocsparse_int workspace
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_aligned_bytes(buffer_size, m, sizeof_J));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_aligned_byte_count(buffer_size, m, sizeof_J));
 
     // rocsparse_int workspace2
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_aligned_bytes(buffer_size, m, sizeof(int32_t)));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_aligned_byte_count(buffer_size, m, sizeof(int32_t)));
 
     uint32_t startbit = 0;
     uint32_t endbit   = rocsparse::clz(m);
@@ -70,7 +70,7 @@ rocsparse_status rocsparse::csrsv_analysis_workspace_bytes(rocsparse_handle    h
         (calculate_rocprim_size(handle, m, startbit, endbit, &rocprim_size, true)));
 
     // rocprim buffer
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_bytes(buffer_size, rocprim_size));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_byte_count(buffer_size, rocprim_size));
 
     // On transposed case, we might need more temporary storage for transposing
     if(trans == rocsparse_operation_transpose || trans == rocsparse_operation_conjugate_transpose)
@@ -83,13 +83,11 @@ rocsparse_status rocsparse::csrsv_analysis_workspace_bytes(rocsparse_handle    h
             (calculate_size(handle, nnz, startbit, endbit, &transpose_size, true)));
         // rocPRIM does not support in-place sorting, so we need an additional buffer
         // rocsparse_int max_nnz
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_bytes(transpose_size, 256));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_byte_count(transpose_size, 256));
         RETURN_IF_ROCSPARSE_ERROR(
-            rocsparse::csrsm_add_aligned_bytes(transpose_size, m, sizeof(int32_t)));
-        RETURN_IF_ROCSPARSE_ERROR(
-            rocsparse::csrsm_add_aligned_bytes(transpose_size, nnz, sizeof_J));
-        RETURN_IF_ROCSPARSE_ERROR(
-            rocsparse::csrsm_add_aligned_bytes(transpose_size, nnz, sizeof_I));
+            rocsparse::add_aligned_byte_count(transpose_size, m, sizeof(int32_t)));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_aligned_byte_count(transpose_size, nnz, sizeof_J));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_aligned_byte_count(transpose_size, nnz, sizeof_I));
         buffer_size = rocsparse::max(buffer_size, transpose_size);
     }
 
@@ -136,18 +134,18 @@ rocsparse_status rocsparse::csrsv_solve_workspace_bytes(rocsparse_operation tran
 
     // rocsparse_int done_array[m]
     int64_t done_count{};
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(m, batch_count, done_count));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(m, batch_count, done_count));
     RETURN_IF_ROCSPARSE_ERROR(
-        rocsparse::csrsm_add_aligned_bytes(buffer_size, done_count, sizeof(int32_t)));
+        rocsparse::add_aligned_byte_count(buffer_size, done_count, sizeof(int32_t)));
 
     // On transposed case, we might need more temporary storage for transposing
     if(trans != rocsparse_operation_none)
     {
         const size_t sizeof_T = rocsparse::datatype_sizeof(data_type);
         int64_t      transpose_count{};
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(matrix_batch_count, nnz, transpose_count));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(matrix_batch_count, nnz, transpose_count));
         RETURN_IF_ROCSPARSE_ERROR(
-            rocsparse::csrsm_add_aligned_bytes(buffer_size, transpose_count, sizeof_T));
+            rocsparse::add_aligned_byte_count(buffer_size, transpose_count, sizeof_T));
     }
     return rocsparse_status_success;
 }

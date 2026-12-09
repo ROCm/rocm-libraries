@@ -122,13 +122,13 @@ namespace rocsparse
             /* Add BSR buffer instead */
             int64_t bsr_block_elements{};
             RETURN_IF_ROCSPARSE_ERROR(
-                rocsparse::csrsm_mul(block_dim, block_dim, bsr_block_elements));
+                rocsparse::mul_count(block_dim, block_dim, bsr_block_elements));
             int64_t bsr_elements{};
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(nnzb, bsr_block_elements, bsr_elements));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(nnzb, bsr_block_elements, bsr_elements));
             size_t bsr_bytes{};
             RETURN_IF_ROCSPARSE_ERROR(
-                rocsparse::csrsm_aligned_bytes(bsr_elements, sizeof(T), bsr_bytes));
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_add_bytes(*buffer_size, bsr_bytes));
+                rocsparse::aligned_byte_count(bsr_elements, sizeof(T), bsr_bytes));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_byte_count(*buffer_size, bsr_bytes));
         }
 
         return rocsparse_status_success;

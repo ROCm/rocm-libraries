@@ -62,9 +62,14 @@ namespace rocsparse
         return rocsparse_status_success;
     }
 
-    // Total workspace of the analysis and of the solve, accumulated with the checked helpers. The
-    // buffer-size queries and the analysis and solve paths all form their sizes with these, so a
-    // total that is not representable is rejected before the first write.
+    // csrsv_*_workspace_bytes form the total workspace size in bytes from plain dimensions, with
+    // the overflow-checked helpers, and take no descriptors. csrsv_*_buffer_size (above) are the
+    // descriptor entry points of the buffer-size query: they check the matrix descriptor of A and
+    // pass its dimensions (and the batch count of y) to csrsv_*_workspace_bytes.
+    // csrsv_analysis (through gtrm_analysis) and csrsv_solve call csrsv_*_workspace_bytes
+    // directly, since they already know the dimensions. A total that is not representable is
+    // therefore rejected before the first write. They form the sizes of the individual regions of
+    // the layout again with the same helpers: keep those in step with the total.
     rocsparse_status csrsv_analysis_workspace_bytes(rocsparse_handle    handle,
                                                     rocsparse_operation trans,
                                                     int64_t             m,

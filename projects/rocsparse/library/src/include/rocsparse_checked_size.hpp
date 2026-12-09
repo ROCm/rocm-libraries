@@ -32,23 +32,35 @@
 namespace rocsparse
 {
     //
-    // Overflow-checked size arithmetic for the triangular solve family (csrsm, csrsv,
-    // sptrsm, spsm).
+    // Overflow-checked size arithmetic. It is used, for example, by the triangular
+    // solve family (csrsm, csrsv, bsrsv, sptrsm, spsm).
     //
     // Workspace and grid sizes are products of 64-bit extents. Forming them with plain
     // operators wraps silently (and signed overflow is undefined behavior), so a wrapped
     // size can under-allocate a workspace. Every such size is formed with the helpers
-    // below, which return rocsparse_status_invalid_size instead of a wrapped value.
+    // below. The primitives report an overflow by returning false. The status helpers
+    // built on them return rocsparse_status_invalid_size instead of a wrapped value.
+    //
+    // The helpers check overflow only. They do not check the sign of an extent: that is
+    // a different failure, and it is checked separately by the argument validation of the
+    // caller. Every extent passed to a helper below must be non-negative. A negative
+    // extent is not detected and does not fail uniformly: the product of two negative
+    // extents is positive and succeeds, and a negative count with an element size of 1
+    // converts to a huge size_t and succeeds as well.
     //
     // Each helper computes into a local and assigns its output only on success, so a
     // failing call leaves its output argument exactly as it was on entry.
     //
-    // This header depends only on rocsparse_common.hpp, so the csrsv sources can use it
+    // This header depends only on rocsparse_common.hpp, so any source can use it
     // without depending on the csrsm sources.
     //
 
+    //
+    // Primitives. They return true when the result is representable in T and was
+    // written to out, and false on overflow.
+    //
     template <typename T>
-    inline bool csrsm_checked_mul(T a, T b, T& out)
+    inline bool check_mul_for_overflow(T a, T b, T& out)
     {
         T product{};
         if(__builtin_mul_overflow(a, b, &product))
@@ -59,8 +71,22 @@ namespace rocsparse
         return true;
     }
 
+    // out = a * b * c, checking the product after each multiplication.
     template <typename T>
-    inline bool csrsm_checked_add(T a, T b, T& out)
+    inline bool check_mul_for_overflow(T a, T b, T c, T& out)
+    {
+        T product{};
+        if(!rocsparse::check_mul_for_overflow(a, b, product)
+           || !rocsparse::check_mul_for_overflow(product, c, product))
+        {
+            return false;
+        }
+        out = product;
+        return true;
+    }
+
+    template <typename T>
+    inline bool check_add_for_overflow(T a, T b, T& out)
     {
         T sum{};
         if(__builtin_add_overflow(a, b, &sum))
@@ -71,84 +97,79 @@ namespace rocsparse
         return true;
     }
 
-    // out = a * b for non-negative extents.
-    inline rocsparse_status csrsm_mul(int64_t a, int64_t b, int64_t& out)
+    // out = size rounded up to a multiple of VALUE, the rounding of
+    // rocsparse::align_size<VALUE> (rocsparse_utility.hpp) with an overflow check. A
+    // size of 0 gives 0. A size above SIZE_MAX - (VALUE - 1) is rejected: it is exactly
+    // the sizes for which align_size<VALUE> wraps around to 0.
+    template <uint32_t VALUE = 256>
+    inline bool check_align_for_overflow(size_t size, size_t& out)
     {
-        int64_t product{};
-        if(a < 0 || b < 0 || !csrsm_checked_mul(a, b, product))
+        static_assert(VALUE > 0, "the alignment must be positive");
+        size_t rounded{};
+        if(!rocsparse::check_add_for_overflow(size, static_cast<size_t>(VALUE - 1), rounded))
         {
-            return rocsparse_status_invalid_size;
+            return false;
         }
-        out = product;
-        return rocsparse_status_success;
+        out = (rounded / VALUE) * VALUE;
+        return true;
     }
 
-    // bytes = count * elem_size, for a non-negative count.
-    inline rocsparse_status csrsm_bytes(int64_t count, size_t elem_size, size_t& bytes)
+    //
+    // Status helpers built on the primitives. They return rocsparse_status_invalid_size
+    // when the result is not representable.
+    //
+
+    // out = a * b.
+    inline rocsparse_status mul_count(int64_t a, int64_t b, int64_t& out)
     {
-        size_t product{};
-        if(count < 0 || !csrsm_checked_mul(static_cast<size_t>(count), elem_size, product))
-        {
-            return rocsparse_status_invalid_size;
-        }
-        bytes = product;
-        return rocsparse_status_success;
+        return rocsparse::check_mul_for_overflow(a, b, out) ? rocsparse_status_success
+                                                            : rocsparse_status_invalid_size;
+    }
+
+    // out = a * b * c, for example rows * cols * batch_count.
+    inline rocsparse_status mul_count(int64_t a, int64_t b, int64_t c, int64_t& out)
+    {
+        return rocsparse::check_mul_for_overflow(a, b, c, out) ? rocsparse_status_success
+                                                               : rocsparse_status_invalid_size;
+    }
+
+    // bytes = count * elem_size.
+    inline rocsparse_status byte_count(int64_t count, size_t elem_size, size_t& bytes)
+    {
+        return rocsparse::check_mul_for_overflow(static_cast<size_t>(count), elem_size, bytes)
+                   ? rocsparse_status_success
+                   : rocsparse_status_invalid_size;
     }
 
     // bytes = count * elem_size rounded up to a multiple of 256, the granularity
     // of the workspace layout.
-    inline rocsparse_status csrsm_aligned_bytes(int64_t count, size_t elem_size, size_t& bytes)
+    inline rocsparse_status aligned_byte_count(int64_t count, size_t elem_size, size_t& bytes)
     {
         size_t product{};
-        size_t rounded{};
-        if(csrsm_bytes(count, elem_size, product) != rocsparse_status_success
-           || !csrsm_checked_add(product, static_cast<size_t>(255), rounded))
+        if(rocsparse::byte_count(count, elem_size, product) != rocsparse_status_success
+           || !rocsparse::check_align_for_overflow(product, bytes))
         {
             return rocsparse_status_invalid_size;
         }
-        bytes = (rounded / 256) * 256;
         return rocsparse_status_success;
-    }
-
-    // bytes = 256-aligned storage of a dense rows x cols matrix, or of batch_count
-    // such matrices, with elem_size bytes per element. Use batch_count = 1 for a
-    // single matrix.
-    inline rocsparse_status csrsm_dense_bytes(
-        int64_t rows, int64_t cols, int64_t batch_count, size_t elem_size, size_t& bytes)
-    {
-        int64_t count{};
-        int64_t total{};
-        if(csrsm_mul(rows, cols, count) != rocsparse_status_success
-           || csrsm_mul(count, batch_count, total) != rocsparse_status_success)
-        {
-            return rocsparse_status_invalid_size;
-        }
-        return csrsm_aligned_bytes(total, elem_size, bytes);
     }
 
     // total += bytes, rejecting a sum that does not fit in size_t.
-    inline rocsparse_status csrsm_add_bytes(size_t& total, size_t bytes)
+    inline rocsparse_status add_byte_count(size_t& total, size_t bytes)
     {
-        size_t sum{};
-        if(!csrsm_checked_add(total, bytes, sum))
-        {
-            return rocsparse_status_invalid_size;
-        }
-        total = sum;
-        return rocsparse_status_success;
+        return rocsparse::check_add_for_overflow(total, bytes, total)
+                   ? rocsparse_status_success
+                   : rocsparse_status_invalid_size;
     }
 
     // total += aligned bytes of count elements of elem_size bytes.
-    inline rocsparse_status csrsm_add_aligned_bytes(size_t& total, int64_t count, size_t elem_size)
+    inline rocsparse_status add_aligned_byte_count(size_t& total, int64_t count, size_t elem_size)
     {
         size_t bytes{};
-        size_t sum{};
-        if(csrsm_aligned_bytes(count, elem_size, bytes) != rocsparse_status_success
-           || !csrsm_checked_add(total, bytes, sum))
+        if(rocsparse::aligned_byte_count(count, elem_size, bytes) != rocsparse_status_success)
         {
             return rocsparse_status_invalid_size;
         }
-        total = sum;
-        return rocsparse_status_success;
+        return rocsparse::add_byte_count(total, bytes);
     }
 }

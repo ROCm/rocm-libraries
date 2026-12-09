@@ -623,22 +623,11 @@ TEST(internal_level3_csrsm, solve_rejects_m_above_dispatch_limit)
     }
 }
 
-// The checked size helpers used by the csrsm, spsm and sptrsm size computations. A
-// failing helper must leave its output argument exactly as it was on entry, so no
-// caller can ever read a partial value.
+// The csrsm grid and done_array sizes. A failing helper must leave its output argument
+// exactly as it was on entry, so no caller can ever read a partial value. The general
+// helpers they are built on are tested in unit_test_internal_util_checked_size.cpp.
 TEST(internal_level3_csrsm, checked_helpers_leave_output_unchanged_on_failure)
 {
-    size_t total = 5;
-    EXPECT_EQ(rocsparse::csrsm_add_bytes(total, std::numeric_limits<size_t>::max()),
-              rocsparse_status_invalid_size);
-    EXPECT_EQ(total, size_t{5});
-
-    // 2^61 * 8 bytes = 2^64 does not fit in size_t.
-    size_t bytes = 99;
-    EXPECT_EQ(rocsparse::csrsm_dense_bytes(1, int64_t{1} << 61, 1, 8, bytes),
-              rocsparse_status_invalid_size);
-    EXPECT_EQ(bytes, size_t{99});
-
     // ceil(INT64_MAX / 1024) * 4194303 does not fit in int64_t.
     int64_t num_blocks = 7;
     EXPECT_EQ(rocsparse::csrsm_num_blocks_checked(
@@ -658,11 +647,6 @@ TEST(internal_level3_csrsm, checked_helpers_leave_output_unchanged_on_failure)
 // they guard, so the checked path and the launch path cannot disagree.
 TEST(internal_level3_csrsm, checked_helpers_agree_with_the_unchecked_formulas)
 {
-    // 3 * 4 * 2 * 8 = 192 bytes, rounded up to the 256-byte workspace granularity.
-    size_t bytes = 0;
-    EXPECT_EQ(rocsparse::csrsm_dense_bytes(3, 4, 2, 8, bytes), rocsparse_status_success);
-    EXPECT_EQ(bytes, size_t{256});
-
     int64_t num_blocks = 0;
     EXPECT_EQ(rocsparse::csrsm_num_blocks_checked(10, 65, 64, num_blocks),
               rocsparse_status_success);

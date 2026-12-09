@@ -81,9 +81,9 @@ rocsparse_status rocsparse::csrsv_solve(rocsparse_handle            handle,
     //
     int64_t done_count{};
     size_t  done_array_size_in_bytes{};
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(A->rows, batch_count, done_count));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(A->rows, batch_count, done_count));
     RETURN_IF_ROCSPARSE_ERROR(
-        rocsparse::csrsm_aligned_bytes(done_count, sizeof(int32_t), done_array_size_in_bytes));
+        rocsparse::aligned_byte_count(done_count, sizeof(int32_t), done_array_size_in_bytes));
 
     // Total workspace, formed by the same helper that csrsv_solve_buffer_size uses. The sum is
     // checked as a whole, so a total that is not representable is rejected before the first write.

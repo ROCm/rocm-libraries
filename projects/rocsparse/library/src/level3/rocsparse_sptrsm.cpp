@@ -27,6 +27,7 @@
 #include "../conversion/rocsparse_convert_array.hpp"
 #include "../conversion/rocsparse_convert_scalar.hpp"
 #include "csrsm_sizes.hpp"
+#include "rocsparse_checked_size.hpp"
 #include "rocsparse_common.h"
 #include "rocsparse_coosm.hpp"
 #include "rocsparse_csrsm.hpp"
@@ -134,7 +135,7 @@ namespace rocsparse
         int64_t local_Z_batch_stride = 0;
         if(X->batch_stride != 0)
         {
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_mul(A->rows, Y->cols, local_Z_batch_stride));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(A->rows, Y->cols, local_Z_batch_stride));
         }
         _rocsparse_dnmat_descr local_Z{true,
                                        A->rows,
@@ -450,13 +451,12 @@ namespace rocsparse
 
         if(Y_is_column_order)
         {
-            size_t nbytes{};
+            size_t  nbytes{};
+            int64_t nelements{};
             RETURN_IF_ROCSPARSE_ERROR(
-                rocsparse::csrsm_dense_bytes(Z->rows,
-                                             Z->cols,
-                                             Z->batch_count,
-                                             rocsparse::datatype_sizeof(Z->data_type),
-                                             nbytes));
+                rocsparse::mul_count(Z->rows, Z->cols, Z->batch_count, nelements));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(
+                nelements, rocsparse::datatype_sizeof(Z->data_type), nbytes));
             RETURN_IF_ROCSPARSE_ERROR((nbytes <= buffer_size_in_bytes)
                                           ? rocsparse_status_success
                                           : rocsparse_status_invalid_size);
