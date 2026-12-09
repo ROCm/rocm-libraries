@@ -319,8 +319,8 @@ namespace hiptensor
     {
         // Whether the problem's mode groups fit the kernels, grouped as normalizeTensorModes groups
         // them (by mode, whatever the extent): 1 to MaxNumDimsM output modes of A (M), 1 to
-        // MaxNumDimsN other output modes with at least one of B (N), and at most MaxNumDimsK
-        // modes of A that are also modes of B (K).
+        // MaxNumDimsN other output modes of B (N), and at most MaxNumDimsK modes of A that are
+        // also modes of B (K). An output mode that neither input carries has no group.
         bool fitsModeGroups(ContractionProblem const& problem)
         {
             auto isModeOf = [](std::vector<int32_t> const& modes, int32_t mode) {
@@ -329,7 +329,6 @@ namespace hiptensor
             std::size_t numM = 0;
             std::size_t numN = 0;
             std::size_t numK = 0;
-            bool        hasN = false;
             for(auto mode : problem.eModes)
             {
                 if(isModeOf(problem.aModes, mode))
@@ -338,8 +337,11 @@ namespace hiptensor
                 }
                 else
                 {
+                    if(!isModeOf(problem.bModes, mode))
+                    {
+                        return false;
+                    }
                     numN++;
-                    hasN = hasN || isModeOf(problem.bModes, mode);
                 }
             }
             for(auto mode : problem.aModes)
@@ -349,7 +351,7 @@ namespace hiptensor
                     numK++;
                 }
             }
-            return numM > 0 && numM <= MaxNumDimsM && hasN && numN <= MaxNumDimsN
+            return numM > 0 && numM <= MaxNumDimsM && numN > 0 && numN <= MaxNumDimsN
                    && numK <= MaxNumDimsK;
         }
     } // namespace

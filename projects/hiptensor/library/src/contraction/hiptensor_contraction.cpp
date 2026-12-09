@@ -832,6 +832,9 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
 
     candidates = toContractionSolutionVec(solutionQ.solutions());
 
+    // Measure timing for solution selection, filtering the candidates included
+    SelectionTimer selectionTimer;
+
     // Only the kernels that can run the problem within the workspace limit are candidates, so
     // that no other is selected, taken from the Plan Cache or tried by Plan Cache autotuning.
     auto problem = contractionProblem(*desc);
@@ -846,9 +849,6 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
         return status;
     }
     pref->mCandidates.assign(candidates.begin(), candidates.end());
-
-    // Measure timing for solution selection
-    SelectionTimer selectionTimer;
 
     // Launch selection algorithm
     hiptensor::ContractionSolution* winner = nullptr;
@@ -1498,6 +1498,9 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
 
     auto candidates = toContractionSolutionVec(solutionQ.solutions());
 
+    // Measure timing for solution selection, filtering the candidates included
+    SelectionTimer selectionTimer;
+
     // The winner runs both steps (see hiptensorContractTrinary), so only the kernels that can
     // run both within the workspace left after T are candidates.
     auto problems = trinaryContractionProblems(*desc, modeT, intermediateDesc);
@@ -1517,8 +1520,6 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
     // The winner is chosen using the step 2 problem shape (T * C -> E
     // with bias D).  The same kernel is reused for step 1 at execution
     // time with different alpha/beta and tensor arguments.
-    SelectionTimer selectionTimer;
-
     hiptensor::ContractionSolution* winner = nullptr;
     auto                            result = HIPTENSOR_STATUS_INTERNAL_ERROR;
 
