@@ -257,6 +257,38 @@ With `HIPBLASLT_TUNING_FILE` set, `--algo_method all`, `index` and `uid` use the
 heuristic, as before, and the bench warns that the method and the solution it
 names are not used.
 
+The bench command that hipBLASLt logs (`HIPBLASLT_LOG_MASK` bit 5) names the
+solution with `--algo_method uid --solution_uid <UID>`. A solution the library
+cannot look up by UID, such as a JIT kernel, a kernel registered with
+`hipblasLtLocalKernelRegister`, or any solution of a library without a UID map,
+is logged with `--algo_method index --solution_index <n>` instead, because
+`--solution_uid 0` would try every solution. The UID logged is the one the algo
+stores, checked against the UID map; only an algo that stores none has its UID
+looked up from the index. For a TensileLite solution, the profile and extended
+profile lines keep `solution_index` and add `solution_uid`, which is `0u0`
+whenever the bench line names the index, including for a solution whose UID this
+build cannot look up. A rocRoller solution is logged as before: its bench line
+names `--solution_index`, its extended profile line has `solution_index` and no
+`solution_uid`, and its profile line has neither, so a script that reads the logs
+of both backends must allow for a missing `solution_uid`. The first logged GEMM,
+and the first tuning-file row with a UID, read
+the architecture's UID map, which has one entry per shipped solution and then
+stays loaded; before, only `getAlgosFromUid` read it.
+`samples/06_hipblaslt_gemm_get_algo_by_uid_ext` saves the UID of a heuristic
+result and finds the solution again by that UID.
+
+Tuning files have an optional `solution_uid` column, which `hipblaslt-bench`
+and the online tuner write next to `solution_index`. On replay, a row's UID is
+looked up first, so the row keeps its solution after a rebuild moves the index,
+as long as that solution still has the recorded kernel name. A row without a
+UID, with a UID the running library does not know, or whose UID's solution has
+another name, is resolved by index and kept only while the index still names
+the recorded kernel, as before; the message for a row that fails both says what
+its UID named. An empty cell is a row without a UID, also as the last cell of a
+row that ends in a comma, and a cell that is not a
+UID makes the row invalid; the load logs how many rows it dropped for that. A reader that does not know the column ignores it, so
+the column takes no new schema version.
+
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
 whatever UID the source solution had. Geko's `merge_solutions`, which a tune

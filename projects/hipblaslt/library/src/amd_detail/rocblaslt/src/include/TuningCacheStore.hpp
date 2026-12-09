@@ -88,6 +88,11 @@ namespace TensileLite
      *
      * Each later schema takes the next number, and kCurrentTuningSchemaVersion
      * names the one this build writes.
+     *
+     * solution_uid is optional in every schema and takes no number of its own:
+     * readers pair cells by column name, so a reader without it still reads
+     * a row that has it, and a row without it, or with it empty, has no UID. A
+     * reader that knows the column refuses a row whose cell is not a UID.
      */
     enum class TuningSchemaVersion : uint32_t
     {
@@ -364,10 +369,16 @@ namespace TensileLite
      * in files written now, solution_name in some older files, and neither in
      * the oldest, which are trusted only when they were written by the running
      * build.
+     *
+     * A SolutionUID names the same solution in every build that has it, so
+     * replay looks a row's UID up first, still requiring the recorded name to
+     * match the solution it finds, and falls back to the index and name when
+     * the running library does not know the UID or the name differs.
      */
     struct TunedEntry
     {
         int32_t                    solutionIndex = -1;
+        uint64_t                   solutionUid   = 0; // 0: the row records none
         std::optional<std::string> kernelName;
         std::optional<std::string> solutionName;
 
@@ -407,14 +418,14 @@ namespace TensileLite
         std::optional<TuningSearch> search;
 
         /**
-         * Two rows refer to the same algorithm only when the index and both names
-         * agree. Two rows can share an index while naming different kernels,
-         * and only one of them can still be valid.
+         * Two rows refer to the same algorithm only when the index, the UID and
+         * both names agree. Two rows can share an index while naming different
+         * kernels, and only one of them can still be valid.
          */
         bool sameIdentity(const TunedEntry& other) const
         {
-            return solutionIndex == other.solutionIndex && kernelName == other.kernelName
-                   && solutionName == other.solutionName;
+            return solutionIndex == other.solutionIndex && solutionUid == other.solutionUid
+                   && kernelName == other.kernelName && solutionName == other.solutionName;
         }
     };
 
@@ -701,6 +712,10 @@ namespace TensileLite
         // Rows without a kernel or solution name that were left out because
         // they were not written by the running build.
         uint64_t skippedUnnamed = 0;
+
+        // Rows left out because their solution_uid cell is not a SolutionUID.
+        // Such a row is refused rather than replayed on its index.
+        uint64_t skippedBadUid = 0;
 
         // The file's "Git Version:" line, or empty when it has none.
         std::string fileBuildStamp;

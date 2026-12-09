@@ -14,6 +14,7 @@
 // process, so each case starts from hipblaslt_tuning_reset_for_test().
 
 #include "client_process.hpp"
+#include "solution_uid.hpp"
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
@@ -118,10 +119,17 @@ namespace
         }
     };
 
+    /** A UID as hipblaslt-bench writes it in a tuning row. */
+    std::string uidText(uint64_t uid)
+    {
+        return hipblaslt_client::format_solution_uid(uid);
+    }
+
     struct Identity
     {
         int         index = -1;
         std::string kernelName;
+        uint64_t    uid = 0; // 0 when the solution has none
     };
 
     /**
@@ -158,6 +166,7 @@ namespace
                     Identity id;
                     id.index      = hipblaslt_ext::getIndexFromAlgo(heuristic[i].algo);
                     id.kernelName = hipblaslt_ext::getKernelNameFromAlgo(handle, heuristic[i].algo);
+                    id.uid        = hipblaslt_ext::getUidFromAlgo(handle, heuristic[i].algo);
                     if(id.kernelName.empty())
                         continue;
 
@@ -618,6 +627,8 @@ namespace
         std::optional<std::string> kernelName;
         // a_type, b_type, c_type and compute_type, in the file's spelling.
         std::string types = "f16_r,f16_r,f16_r,f32_r";
+        // The solution_uid cell, or no column.
+        std::optional<std::string> solutionUid;
     };
 
     /** A row's header and value lines in hipblaslt-bench's layout, without line ends. */
@@ -632,7 +643,18 @@ namespace
             header += ",kernel_name";
             value << "," << *row.kernelName;
         }
+        if(row.solutionUid)
+        {
+            header += ",solution_uid";
+            value << "," << *row.solutionUid;
+        }
         return {header, value.str()};
+    }
+
+    /** A row that names `named` by its UID and kernel but records `index`. */
+    Row uidRow(const Identity& named, int index)
+    {
+        return {index, named.kernelName, "f16_r,f16_r,f16_r,f32_r", uidText(named.uid)};
     }
 
     /** A version line, then `body` exactly as given. An empty stamp writes no version line. */
@@ -742,6 +764,17 @@ namespace
             return m_identities.size() >= count;
         }
 
+        /** haveSolutions, where each of the first `count` also has a UID. */
+        bool haveSolutionsWithUids(size_t count)
+        {
+            if(!haveSolutions(count))
+                return false;
+            for(size_t i = 0; i < count; i++)
+                if(m_identities[i].uid == 0)
+                    return false;
+            return true;
+        }
+
         static constexpr const char* kTuningVariables[] = {"HIPBLASLT_TUNING_OVERRIDE_FILE",
                                                            "HIPBLASLT_TUNING_MODE",
                                                            "HIPBLASLT_TUNING_CACHE_PATH"};
@@ -818,6 +851,136 @@ namespace
         int selected = -1;
         ASSERT_TRUE(runGemm(&selected));
         EXPECT_EQ(selected, recorded.index);
+    }
+
+    // A rebuild can give a solution another index. A row that records the
+    // solution's UID still finds it, on both APIs, and its name is checked
+    // against that solution rather than against what the old index names now.
+    TEST_F(TuningCache_pre_checkin, UidEntryReplaysAfterItsIndexMoved)
+    {
+        if(!haveSolutions(3) || !haveSolutionsWithUids(2))
+            GTEST_SKIP() << "the heuristic offers too few solutions with a UID for this problem";
+
+        const auto& recorded = m_identities[1];
+        ASSERT_TRUE(
+            writeTuningFile(m_path, "not-this-build", {uidRow(recorded, m_identities[2].index)}));
+        useTuningFile();
+
+        int selected = -1;
+        ASSERT_TRUE(runGemm(&selected));
+        EXPECT_EQ(selected, recorded.index) << "replay did not follow the row's UID";
+
+        int extSelected = -1;
+        ASSERT_TRUE(extHeuristicIndex(&extSelected));
+        EXPECT_EQ(extSelected, recorded.index) << "the C++ API did not follow the row's UID";
+        EXPECT_EQ(counters().invalidated, 0u);
+    }
+
+    TEST_F(TuningCache_pre_checkin, CacheModeReplaysAUidEntryAfterItsIndexMoved)
+    {
+        if(!haveSolutions(3) || !haveSolutionsWithUids(2))
+            GTEST_SKIP() << "the heuristic offers too few solutions with a UID for this problem";
+
+        const auto& recorded = m_identities[1];
+        ASSERT_TRUE(writeTuningFile(m_path, m_stamp, {uidRow(recorded, m_identities[2].index)}));
+        useCache(m_path);
+
+        int selected = -1;
+        ASSERT_TRUE(runGemm(&selected));
+        EXPECT_EQ(selected, recorded.index);
+
+        int launched = -1;
+        ASSERT_TRUE(launchGemm(AlgoFrom::Null, -1, &launched, true));
+        EXPECT_EQ(launched, recorded.index) << "a matmul with no algo ignored the row's UID";
+
+        const auto c = counters();
+        EXPECT_GE(c.hits, 1u);
+        EXPECT_EQ(c.invalidated, 0u);
+    }
+
+    // A UID this library does not know leaves the row to its index, exactly as
+    // a row without one: replayed while the index still names the kernel.
+    TEST_F(TuningCache_pre_checkin, UnknownUidFallsBackToTheIndex)
+    {
+        if(!haveSolutions(2))
+            GTEST_SKIP() << "the heuristic offers one solution for this problem";
+
+        const auto& recorded = m_identities[1];
+        ASSERT_TRUE(writeTuningFile(m_path,
+                                    m_stamp,
+                                    {{recorded.index,
+                                      recorded.kernelName,
+                                      "f16_r,f16_r,f16_r,f32_r",
+                                      uidText(UINT64_MAX)}}));
+        useTuningFile();
+
+        int selected = -1;
+        ASSERT_TRUE(runGemm(&selected));
+        EXPECT_EQ(selected, recorded.index);
+    }
+
+    // ...and refused when the index no longer names it.
+    TEST_F(TuningCache_pre_checkin, UnknownUidWithAMovedIndexIsRejected)
+    {
+        if(!haveSolutions(3))
+            GTEST_SKIP() << "the heuristic offers fewer than three solutions for this problem";
+
+        const auto& recorded = m_identities[1];
+        ASSERT_TRUE(writeTuningFile(m_path,
+                                    m_stamp,
+                                    {{m_identities[2].index,
+                                      recorded.kernelName,
+                                      "f16_r,f16_r,f16_r,f32_r",
+                                      uidText(UINT64_MAX)}}));
+        useCache(m_path);
+
+        int selected = -1;
+        ASSERT_TRUE(runGemm(&selected));
+        EXPECT_EQ(selected, m_identities[0].index) << "did not fall back to default selection";
+        EXPECT_EQ(counters().invalidated, 1u);
+    }
+
+    // A UID that names a solution with another name than the row records is
+    // not trusted on its own: the row falls back to its index, and is replayed
+    // only if the index still names the recorded kernel.
+    TEST_F(TuningCache_pre_checkin, UidOfAnotherKernelFallsBackToTheIndex)
+    {
+        if(!haveSolutionsWithUids(3))
+            GTEST_SKIP() << "the heuristic offers too few solutions with a UID for this problem";
+
+        const auto& recorded = m_identities[1];
+        ASSERT_TRUE(writeTuningFile(m_path,
+                                    m_stamp,
+                                    {{recorded.index,
+                                      recorded.kernelName,
+                                      "f16_r,f16_r,f16_r,f32_r",
+                                      uidText(m_identities[2].uid)}}));
+        useTuningFile();
+
+        int selected = -1;
+        ASSERT_TRUE(runGemm(&selected));
+        EXPECT_EQ(selected, recorded.index);
+        EXPECT_EQ(counters().invalidated, 0u);
+    }
+
+    TEST_F(TuningCache_pre_checkin, UidEntryWhoseNameMatchesNeitherSolutionIsRejected)
+    {
+        if(!haveSolutionsWithUids(2))
+            GTEST_SKIP() << "the heuristic offers too few solutions with a UID for this problem";
+
+        const auto& recorded = m_identities[1];
+        ASSERT_TRUE(writeTuningFile(m_path,
+                                    m_stamp,
+                                    {{recorded.index,
+                                      std::string("NotARealKernel"),
+                                      "f16_r,f16_r,f16_r,f32_r",
+                                      uidText(recorded.uid)}}));
+        useCache(m_path);
+
+        int selected = -1;
+        ASSERT_TRUE(runGemm(&selected));
+        EXPECT_EQ(selected, m_identities[0].index) << "did not fall back to default selection";
+        EXPECT_EQ(counters().invalidated, 1u);
     }
 
     // A row without a name has nothing to be checked against, so it is used

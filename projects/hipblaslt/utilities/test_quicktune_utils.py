@@ -38,7 +38,8 @@ qt = _load_quicktune_utils()
 
 # The columns hipblaslt-bench prints: ``us`` follows the rate columns, and the
 # run adds more after it. A tuning run (HIPBLASLT_TUNING_FILE) ends the row
-# with ``solution_index`` and ``kernel_name``.
+# with ``solution_index``, ``kernel_name`` and ``solution_uid``, which is empty
+# for a solution without a UID.
 _BASELINE_HEADER = (
     "[0]:transA,transB,batch_count,m,n,k,alpha,beta,hipblaslt-Gflops,hipblaslt-GB/s,us,"
     "rotating_buffer,flush,use_gpu_timer"
@@ -46,11 +47,13 @@ _BASELINE_HEADER = (
 _BASELINE_ROW = "N,N,1,16,16,16,(1,0),0,100.0,10.0,3.5,0,0,0"
 _TUNING_HEADER = (
     "[0]:transA,transB,batch_count,m,n,k,alpha,beta,hipblaslt-Gflops,hipblaslt-GB/s,us,"
-    "batch,samples,hot_iters,mean_us,min_us,cv,rel_iqr,status,solution_index,kernel_name"
+    "batch,samples,hot_iters,mean_us,min_us,cv,rel_iqr,status,solution_index,kernel_name,"
+    "solution_uid"
 )
 # The us and solution_index values of a captured tuning row.
 _TUNING_ROW = (
-    "N,N,1,16,16,16,(1,0),0,100.0,10.0,5.74693,1,20,10,5.8,5.7,0.01,0.01,converged,268217,k"
+    "N,N,1,16,16,16,(1,0),0,100.0,10.0,5.74693,1,20,10,5.8,5.7,0.01,0.01,converged,268217,k,"
+    "0u3E"
 )
 
 
@@ -213,6 +216,7 @@ def test_read_latency_us_reads_the_us_column_by_name() -> None:
         AssertionError: If another column is read.
     """
     assert qt.read_latency_us(_TUNING_HEADER, _TUNING_ROW) == 5.74693
+    assert qt.read_latency_us(_TUNING_HEADER, _TUNING_ROW[: -len("0u3E")]) == 5.74693
     assert qt.read_latency_us(_BASELINE_HEADER, _BASELINE_ROW) == 3.5
 
 

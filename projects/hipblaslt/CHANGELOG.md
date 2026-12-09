@@ -31,6 +31,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * `hipblaslt_ext::getAlgosFromUid`, which returns the algos of a list of SolutionUIDs, the inverse of `getUidFromAlgo`. A UID the library does not know has no result and makes the call return `HIPBLAS_STATUS_INVALID_VALUE`; the results for the UIDs that were found are still returned. When no UID map is loaded, the call returns `HIPBLAS_STATUS_NOT_SUPPORTED`.
 * The algos that `hipblasLtMatmulAlgoGetHeuristic`, `getAllAlgos`, `getAlgosFromIndex` and `getAlgosFromUid` return store their solution's SolutionUID in bytes 8-15, which were reserved, and set bit 1 of byte 4 to say so. `getUidFromAlgo` returns the stored UID without a lookup, and looks the UID up from the solution index only for an algo that stores none. Bytes 0-3 still hold the solution index, which is what the library runs, and `sizeof(hipblasLtMatmulAlgo_t)` is unchanged.
 * `hipblaslt-bench --algo_method uid --solution_uid <UID>`, which runs the solution with a given `0u` base62 SolutionUID, and `--solution_uid 0` to search every solution that has a UID, as `--solution_index -1` does. The bench warns when `--solution_uid` or `--solution_index` is given with an `--algo_method` that does not read it, and rejects either, or `--algo_method uid` or `index`, with `--yaml` or `--data`, whose file supplies the arguments. `solution_uid` is also a field of the client YAML test data and takes the same text.
+* `samples/06_hipblaslt_gemm_get_algo_by_uid_ext`, which saves the SolutionUID of a heuristic result with `getUidFromAlgo` and finds the solution again with `getAlgosFromUid`.
 
 ### Experimental
 
@@ -44,6 +45,8 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 
 ### Changed
 
+* The `hipblaslt-bench` command that hipBLASLt logs (`HIPBLASLT_LOG_MASK` bit 5) selects the solution with `--algo_method uid --solution_uid <UID>`; a solution without a UID, such as a JIT or locally registered kernel, is still logged with `--algo_method index --solution_index`. The UID logged is the one the algo stores; only an algo that stores none has it looked up. The profile and extended profile log lines of a TensileLite solution add a `solution_uid` field next to `solution_index`; rocRoller log lines are unchanged.
+* Tuning files written by `hipblaslt-bench` and the online tuner have a `solution_uid` column. Replay looks the UID up first, so a row keeps its solution after a library rebuild moves the solution index, as long as that solution still has the recorded kernel name; a row without a UID, with one the library does not know, or whose UID names a solution with another name, is validated by index and kernel name as before. An empty `solution_uid` cell, also the last cell of a row, means no UID; a cell that is not a UID makes the row invalid, and the load logs how many rows it dropped for that.
 * The `FusedGemmA2A` TensileLite problem-type parameter and solution predicate are now `FusedA2A` (`Disabled`, `GemmA2A` or `A2AGemm`), and the `tensilelite-client` option `--fused-gemm-a2a=1` is now `--fused-a2a=GemmA2A`. Device libraries and client configuration files from before this change must be regenerated.
 * `tensilelite-client` now moves each remote peer's SDMA queue off KFD's recommended engine by default (`--fused-a2a-sdma-rotate`, default `-1`), in both fused modes. Remote peer queues need an even xGMI SDMA engine from KFD, and a nonzero rotation also needs 14 xGMI SDMA engines; on other nodes pass `--fused-a2a-sdma-rotate=0`.
 * The value of the `GemmA2AShape` solution predicate is now `[MacroTile0, pitch bits, width bits]` instead of `MacroTile0`: the size limits of a `FusedA2A: GemmA2A` solution follow the SDMA copy command of its architecture. Device libraries with such solutions from before this change must be regenerated.
@@ -99,6 +102,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 ### Upcoming changes
 
 * `hipblaslt_ext::getIndexFromAlgo` and `hipblaslt_ext::getAlgosFromIndex(std::vector<int>&)` will be deprecated in the next release. A solution index is specific to one build of the library; use `getUidFromAlgo` and `getAlgosFromUid`, whose SolutionUID stays the same across builds.
+* PyTorch TunableOp stores the `solution_index` of each tuned GEMM and selects the solution again by that index, which names another solution in another build of the library. That path is deprecated in the next release with the index APIs above; for a TensileLite solution, the hipBLASLt bench and profile logs and tuning files now also record the `solution_uid`, which selects the same solution across builds.
 
 ## hipBLASLt 1.5.0 for ROCm 10.2.0
 
