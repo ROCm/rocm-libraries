@@ -46,14 +46,6 @@ void checkNormalizationActivationModeSupported(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
             normalizationName + " fused activation does not support Leaky ReLU.");
     }
-    if(attributes.relu_lower_clip().has_value() && attributes.relu_lower_clip().value() != 0.0f
-       && !attributes.relu_upper_clip().has_value())
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            normalizationName
-                + " fused activation does not support standard ReLU with a non-zero lower_clip.");
-    }
 }
 
 // --- Tensor Descriptor Implementation ---

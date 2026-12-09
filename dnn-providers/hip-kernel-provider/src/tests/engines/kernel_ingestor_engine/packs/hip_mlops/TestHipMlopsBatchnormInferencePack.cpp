@@ -60,6 +60,7 @@ enum class Activation
     NONE,
     RELU,
     CLIPPED_RELU,
+    LOWER_CLIP_ONLY,
     SIGMOID,
     LEAKY_RELU,
 };
@@ -75,6 +76,7 @@ struct BatchnormGraph
     bool channelLast = false;
     float epsilon = 1e-2f;
     Activation activation = Activation::NONE;
+    float lowerClip = 0.0f;
     bool overrideShape = false;
     bool xVirtual = false;
     bool meanVirtual = false;
@@ -177,6 +179,10 @@ flatbuffers::FlatBufferBuilder buildBatchnormGraph(const BatchnormGraph& spec)
         if(spec.activation == Activation::CLIPPED_RELU)
         {
             activation.add_relu_upper_clip(CLIP);
+        }
+        if(spec.activation == Activation::LOWER_CLIP_ONLY)
+        {
+            activation.add_relu_lower_clip(spec.lowerClip);
         }
         if(spec.activation == Activation::LEAKY_RELU)
         {
@@ -600,6 +606,86 @@ TEST(TestHipMlopsBatchnormInferenceDevice, FusedFormsApplyTheActivation)
             checkInference(spec);
         }
     }
+}
+
+TEST(TestHipMlopsBatchnormInferenceDevice, SameShapePlansLaunchWithTheirOwnLowerClips)
+{
+    SKIP_IF_NO_DEVICES();
+
+    BatchnormGraph firstSpec;
+    firstSpec.activation = Activation::LOWER_CLIP_ONLY;
+    firstSpec.lowerClip = -0.5f;
+    auto secondSpec = firstSpec;
+    secondSpec.lowerClip = 1.5f;
+    const auto firstBuilder = buildBatchnormGraph(firstSpec);
+    const auto secondBuilder = buildBatchnormGraph(secondSpec);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper firstGraph(
+        firstBuilder.GetBufferPointer(), firstBuilder.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper secondGraph(
+        secondBuilder.GetBufferPointer(), secondBuilder.GetSize());
+    const batchnorm::BatchnormFwdInferenceParams firstParams(
+        *firstGraph.getNode(0).attributes_as_BatchnormInferenceAttributes(),
+        *firstGraph.getNode(1).attributes_as_PointwiseAttributes(),
+        firstGraph.getTensorMap());
+    const batchnorm::BatchnormFwdInferenceParams secondParams(
+        *secondGraph.getNode(0).attributes_as_BatchnormInferenceAttributes(),
+        *secondGraph.getNode(1).attributes_as_PointwiseAttributes(),
+        secondGraph.getTensorMap());
+    const auto device
+        = hip_kernel_provider::kernel_ingestor_engine::testing::currentDeviceProperties();
+    const auto options = [&](const batchnorm::BatchnormFwdInferenceParams& params) {
+        return std::vector<std::string>(batchnorm::buildBatchnormFwdInferenceKernel(
+                                            params,
+                                            device.gcnArchName,
+                                            device.multiProcessorCount,
+                                            device.warpSize,
+                                            batchnorm::defaultBatchnormFwdInferenceConfig(params))
+                                            .options);
+    };
+    EXPECT_EQ(options(firstParams), options(secondParams));
+
+    hip_kernel_provider::core::Container container;
+    auto& engineManager = container.getEngineManager();
+    Handle handle;
+    const auto engineId
+        = hipdnn_data_sdk::utilities::engineNameToId(std::string(BATCHNORM_INFERENCE_ENGINE.name));
+    const hipdnn_test_sdk::utilities::MockEngineConfig config;
+    EXPECT_CALL(config, isValid()).WillRepeatedly(::testing::Return(false));
+    EXPECT_CALL(config, engineId()).WillRepeatedly(::testing::Return(engineId));
+    Context firstContext;
+    Context secondContext;
+    ASSERT_NO_THROW(
+        engineManager.initializeExecutionContext(handle, firstGraph, config, firstContext));
+    ASSERT_NO_THROW(
+        engineManager.initializeExecutionContext(handle, secondGraph, config, secondContext));
+    ASSERT_TRUE(firstContext.hasValidPlan());
+    ASSERT_TRUE(secondContext.hasValidPlan());
+    ASSERT_EQ(firstContext.plan().getWorkspaceSize(handle), 0U);
+    ASSERT_EQ(secondContext.plan().getWorkspaceSize(handle), 0U);
+
+    const size_t count = elementCount(firstSpec.dims);
+    const auto channels = static_cast<size_t>(firstSpec.dims[1]);
+    const DeviceBuffer<float> x(count, std::vector<float>(count, -1.0f));
+    const DeviceBuffer<float> y(count);
+    const DeviceBuffer<float> mean(channels, std::vector<float>(channels, 0.0f));
+    const DeviceBuffer<float> invVariance(channels, std::vector<float>(channels, 1.0f));
+    const DeviceBuffer<float> scale(channels, std::vector<float>(channels, 1.0f));
+    const DeviceBuffer<float> bias(channels, std::vector<float>(channels, 0.0f));
+    const std::vector<hipdnnPluginDeviceBuffer_t> buffers = {{X_UID, x.get()},
+                                                             {ACTIVATION_OUT_UID, y.get()},
+                                                             {MEAN_UID, mean.get()},
+                                                             {VARIANCE_UID, invVariance.get()},
+                                                             {SCALE_UID, scale.get()},
+                                                             {BIAS_UID, bias.get()}};
+    const auto execute = [&](Context& context, float expected) {
+        ASSERT_NO_THROW(context.plan().execute(
+            handle, buffers.data(), static_cast<uint32_t>(buffers.size()), nullptr));
+        ASSERT_EQ(hipSuccess, hipStreamSynchronize(handle.getStream()));
+        expectNear(y.read(), std::vector<float>(count, expected));
+    };
+    execute(firstContext, firstSpec.lowerClip);
+    execute(secondContext, secondSpec.lowerClip);
+    execute(firstContext, firstSpec.lowerClip);
 }
 
 TEST(TestHipMlopsBatchnormInferenceDevice, ThreeAndFiveDimensionalInputsMatchTheReference)
