@@ -51,26 +51,27 @@ template<unsigned int BlockSize,
          typename SizeOut,
          class OffsetIterator,
          typename Decomposer,
-         bool UseThreadCounter  = true,
-         bool UseNativeOperator = true,
-         bool KillNegativeZeros = false,
-         class BaseType         = device_topk_air_impl<BlockSize,
-                                                       ItemsPerThread,
-                                                       RadixBits,
-                                                       CandidateBufferCoefficient,
-                                                       ThreadCounterLimit,
-                                                       SelectMin,
-                                                       Adaptive,
-                                                       KeysInputIterator,
-                                                       KeysOutputIterator,
-                                                       ValuesInputIterator,
-                                                       ValuesOutputIterator,
-                                                       SizeIn,
-                                                       SizeOut,
-                                                       Decomposer,
-                                                       UseThreadCounter,
-                                                       UseNativeOperator,
-                                                       KillNegativeZeros>>
+         bool UseThreadCounter     = true,
+         bool UseNativeOperator    = true,
+         bool KillNegativeZeros    = false,
+         class BaseType            = device_topk_air_impl<BlockSize,
+                                                          ItemsPerThread,
+                                                          RadixBits,
+                                                          CandidateBufferCoefficient,
+                                                          ThreadCounterLimit,
+                                                          SelectMin,
+                                                          Adaptive,
+                                                          KeysInputIterator,
+                                                          KeysOutputIterator,
+                                                          ValuesInputIterator,
+                                                          ValuesOutputIterator,
+                                                          SizeIn,
+                                                          SizeOut,
+                                                          Decomposer,
+                                                          UseThreadCounter,
+                                                          UseNativeOperator,
+                                                          KillNegativeZeros>,
+         unsigned int MaxSharedMem = 16384>
 struct device_segmented_topk_air_impl : BaseType
 {
     using key_in_t =
@@ -149,8 +150,8 @@ struct device_segmented_topk_air_impl : BaseType
 
         histogram_t<num_buckets>
                 block_local_histogram; // Initialize in each Iteration -> init value 0
-        SizeIn  N;
-        SizeOut K;
+        SizeIn  N; // Does not need initializing
+        SizeOut K; // Does not need initializing
     };
 
     struct adaptive_storage_type
@@ -159,7 +160,7 @@ struct device_segmented_topk_air_impl : BaseType
 
         SizeOut output_pos; // Initialize at Iteration 0 -> init value 0
         SizeOut last_output_pos; // Initialize at Iteration 0 -> init value 0
-        typename BaseType::digits_array chosen_bins; // Initialize at Iteration 0 -> init value 0
+        typename BaseType::digits_array chosen_bins; // Auto initialized
         unsigned int                    stopped_at; // Initialize at Iteration 0 -> init value 0
 
         histogram_t<num_buckets>
@@ -535,8 +536,7 @@ choose_pivot_bin(
         SizeIn* in_buf = nullptr;
         if constexpr(Adaptive)
         {
-            const auto adaptive_offset = begin_offset / candidate_buffer_coefficient;
-            in_buf = ((cur_iteration % 2) ? in_idx_buf : out_idx_buf) + adaptive_offset;
+            in_buf = (cur_iteration % 2) ? in_idx_buf : out_idx_buf;
         }
         const auto last_chosed_bin = chosen_bins.get(last_iteration);
 
@@ -653,11 +653,39 @@ choose_pivot_bin(
         {
             if(K > 0)
             {
-                // TODO: Rise an error here
+                // TODO: Raise an error here
             }
             return;
         }
-        const auto   segment_size = end_offset - begin_offset;
+        const auto segment_size = end_offset - begin_offset;
+
+        constexpr size_t candidates_smem
+            = (Adaptive && sizeof(storage_type) < static_cast<size_t>(MaxSharedMem))
+                  ? (static_cast<size_t>(MaxSharedMem) - sizeof(storage_type)) / sizeof(SizeIn)
+                  : 1;
+
+        ROCPRIM_SHARED_MEMORY
+        SizeIn shared_idx_buf[candidates_smem];
+
+        // Determine whether we will be using shared or global memory for this segment:
+        // candidate buffers' are of size segment_size / candidate_buffer_coefficient, which
+        // may not fit into the available shared memory
+        if constexpr(Adaptive)
+        {
+            const auto candidate_buffer_size
+                = ceiling_div(segment_size, candidate_buffer_coefficient);
+            if(static_cast<size_t>(candidate_buffer_size) * 2 <= candidates_smem)
+            {
+                in_idx_buf  = shared_idx_buf;
+                out_idx_buf = shared_idx_buf + candidate_buffer_size;
+            }
+            else
+            {
+                const auto adaptive_offset = begin_offset / candidate_buffer_coefficient;
+                in_idx_buf += adaptive_offset;
+                out_idx_buf += adaptive_offset;
+            }
+        }
 
         ROCPRIM_SHARED_MEMORY
         storage_type storage;
@@ -716,9 +744,8 @@ choose_pivot_bin(
 
                 if constexpr(Adaptive)
                 {
-                    const auto adaptive_offset = begin_offset / candidate_buffer_coefficient;
-                    in_buf  = ((Iteration % 2) ? in_idx_buf : out_idx_buf) + adaptive_offset;
-                    out_buf = ((Iteration % 2) ? out_idx_buf : in_idx_buf) + adaptive_offset;
+                    in_buf  = ((Iteration % 2) ? in_idx_buf : out_idx_buf);
+                    out_buf = ((Iteration % 2) ? out_idx_buf : in_idx_buf);
                 }
 
                 // Captured structured bindings not allowed atm
@@ -853,6 +880,8 @@ choose_pivot_bin(
 
         if constexpr(Adaptive)
         {
+            // For adaptive, we use global mem candidates buffers in_idx_buf and out_idx_buf as
+            // fallback if they don't fit in shared memory for a given segment
             ROCPRIM_RETURN_ON_ERROR(detail::temp_storage::partition(
                 temporary_storage,
                 storage_size,
