@@ -32,6 +32,7 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <Tensile/PropertyMatching.hpp>
@@ -192,8 +193,30 @@ namespace TensileLite
     private:
         struct SizeIndependentRows
         {
+            SizeIndependentRows() = default;
+            SizeIndependentRows(SizeIndependentRows const&) {}
+            SizeIndependentRows& operator=(SizeIndependentRows const&)
+            {
+                builtFor.reset();
+                rows.reset();
+                return *this;
+            }
+            SizeIndependentRows(SizeIndependentRows&& other) noexcept
+            {
+                other.builtFor.reset();
+                other.rows.reset();
+            }
+            SizeIndependentRows& operator=(SizeIndependentRows&& other) noexcept
+            {
+                builtFor.reset();
+                rows.reset();
+                other.builtFor.reset();
+                other.rows.reset();
+                return *this;
+            }
+
             std::mutex                                  mutex;
-            std::shared_ptr<Table>                      builtFor;
+            std::weak_ptr<Table>                        builtFor;
             std::shared_ptr<std::vector<Element> const> rows;
         };
 
@@ -205,8 +228,9 @@ namespace TensileLite
         /// change after loading.
         std::shared_ptr<std::vector<Element> const> sizeIndependentRows() const
         {
-            std::lock_guard<std::mutex> lock(m_sizeIndependentRows->mutex);
-            if(m_sizeIndependentRows->builtFor != table)
+            std::lock_guard<std::mutex> lock(m_sizeIndependentRows.mutex);
+            auto                        builtFor = m_sizeIndependentRows.builtFor.lock();
+            if(!builtFor || builtFor != table)
             {
                 using Single    = SingleSolutionLibrary<MyProblem, MySolution>;
                 using BlobCache = SolutionBlobCache<MySolution>;
@@ -242,13 +266,12 @@ namespace TensileLite
                         rows->push_back(row);
                     }
                 }
-                m_sizeIndependentRows->rows     = std::move(rows);
-                m_sizeIndependentRows->builtFor = table;
+                m_sizeIndependentRows.rows     = std::move(rows);
+                m_sizeIndependentRows.builtFor = table;
             }
-            return m_sizeIndependentRows->rows;
+            return m_sizeIndependentRows.rows;
         }
 
-        std::shared_ptr<SizeIndependentRows> m_sizeIndependentRows
-            = std::make_shared<SizeIndependentRows>();
+        mutable SizeIndependentRows m_sizeIndependentRows;
     };
 } // namespace TensileLite

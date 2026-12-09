@@ -42,6 +42,17 @@ namespace
                                                   std::shared_ptr<ContractionSolution>,
                                                   Matching::Equality<Key>>;
 
+    struct GetAllCountingTable : public Table
+    {
+        mutable std::atomic<int> getAllCalls{0};
+
+        std::vector<std::shared_ptr<ContractionLibrary>> GetAll() const override
+        {
+            ++getAllCalls;
+            return Table::GetAll();
+        }
+    };
+
     using SearchCounts = std::map<int, std::atomic<int>>;
 
     // A leaf for one solution, as the loader builds one per table entry. Leaves for the same
@@ -76,7 +87,7 @@ namespace
             auto bound   = std::make_shared<Contraction::BoundSize>();
             freeA->index = freeB->index = batch->index = bound->index = 0;
 
-            table             = std::make_shared<Table>();
+            table             = std::make_shared<GetAllCountingTable>();
             table->properties = {freeA, freeB, batch, bound};
             int64_t size      = 64;
             for(int index : indices)
@@ -111,7 +122,7 @@ namespace
                 entry.second = 0;
         }
 
-        std::shared_ptr<Table>                              table;
+        std::shared_ptr<GetAllCountingTable>                table;
         std::map<int, std::shared_ptr<ContractionSolution>> solutions;
         SearchCounts                                        searches;
     };
@@ -351,4 +362,63 @@ TEST(GetAllAlgosSearch, smoke_DeduplicatesByResolvedTargetNotBareIndex)
         EXPECT_EQ(parsesA.load(), 2);
         EXPECT_EQ(cacheA->materializedCount(), 2u);
     }
+}
+
+// Copies keep independent row caches instead of thrashing each other, and a moved-from library
+// remains usable when given a new table.
+TEST(GetAllAlgosSearch, smoke_CopiedAndMovedLibrariesKeepIndependentCaches)
+{
+    CountingTable                     first({7, 7});
+    CountingTable                     second({11, 11});
+    ContractionProblemMatchingLibrary a;
+    a.table = first.table;
+
+    ContractionProblemMatchingLibrary b = a;
+    b.table                             = second.table;
+    for(int i = 0; i < 3; ++i)
+    {
+        EXPECT_EQ(a.findAllSolutions(
+                      makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY),
+                  solutionsOf(first, {7}));
+        EXPECT_EQ(b.findAllSolutions(
+                      makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY),
+                  solutionsOf(second, {11}));
+    }
+    EXPECT_EQ(first.table->getAllCalls.load(), 1);
+    EXPECT_EQ(second.table->getAllCalls.load(), 1);
+
+    ContractionProblemMatchingLibrary c = std::move(a);
+    EXPECT_EQ(
+        c.findAllSolutions(makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY),
+        solutionsOf(first, {7}));
+    a.table = second.table;
+    EXPECT_EQ(
+        a.findAllSolutions(makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY),
+        solutionsOf(second, {11}));
+
+    b       = std::move(c);
+    c.table = first.table;
+    EXPECT_EQ(
+        c.findAllSolutions(makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY),
+        solutionsOf(first, {7}));
+}
+
+// Replacing library.table releases the old table immediately instead of pinning it in the cache.
+TEST(GetAllAlgosSearch, smoke_ReplacedTableIsNotPinnedByCache)
+{
+    CountingTable                     first({7, 9, 7});
+    CountingTable                     second({11, 11});
+    std::weak_ptr<Table>              oldTable = first.table;
+    ContractionProblemMatchingLibrary library;
+    library.table = first.table;
+    library.findAllSolutions(makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
+
+    first.table.reset();
+    library.table = second.table;
+    EXPECT_TRUE(oldTable.expired());
+
+    auto solutions = library.findAllSolutions(
+        makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
+    EXPECT_EQ(solutions, solutionsOf(second, {11}));
+    EXPECT_EQ(second.counts(), (std::map<int, int>{{11, 1}}));
 }
