@@ -3757,8 +3757,7 @@ Tests:
   gpu_arch: ['90?']
 
 - name: gemm_ex_hpl_low_precision_out
-  # HPL data with half and bfloat16 outputs: the exact check, which accepts a rounded or a
-  # truncated output, applies to them (the accumulation tolerance is for wider outputs only)
+  # HPL data with half and bfloat16 outputs: the tolerance accepts a rounded or a truncated output
   category: pre_checkin
   function: gemm_ex
   matrix_size:
