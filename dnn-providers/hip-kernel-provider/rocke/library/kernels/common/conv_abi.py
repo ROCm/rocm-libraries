@@ -358,7 +358,9 @@ def conv_arg_names(
     )
 
 
-def conv_direct_arg_names(*, direction: str = "fwd") -> List[ArgSpec]:
+def conv_direct_arg_names(
+    *, direction: str = "fwd", runtime_pad: bool = False
+) -> List[ArgSpec]:
     """Direct grouped convolution: ``A`` (NHWC), ``B`` (KRSC), ``D`` (NHWK).
 
     Direct conv splits its parameters differently from implicit GEMM. The
@@ -391,6 +393,8 @@ def conv_direct_arg_names(*, direction: str = "fwd") -> List[ArgSpec]:
             f"direct conv has no {direction!r} kernel; "
             f"expected 'fwd', 'dgrad' or 'wgrad'"
         )
+    if runtime_pad and direction != "fwd":
+        raise ValueError("runtime_pad is a forward-only direct ABI")
     out: List[ArgSpec] = [
         ("A", "a"),
         ("B", "b"),
@@ -439,6 +443,9 @@ def conv_direct_arg_names(*, direction: str = "fwd") -> List[ArgSpec]:
             ("p_D_stride_ho", "i32"),  # Wo*total_k
             ("p_D_stride_wo", "i32"),  # total_k
         ]
+    if runtime_pad:
+        # The padding the kernel would otherwise bake into its input origin.
+        out += [("p_pH", "i32"), ("p_pW", "i32")]
     return out
 
 
@@ -523,7 +530,7 @@ def conv_direct_output_dtype(dtype: str, direction: str = "fwd") -> str:
 
 
 def conv_direct_args_signature(
-    dtype: str = "fp16", *, direction: str = "fwd"
+    dtype: str = "fp16", *, direction: str = "fwd", runtime_pad: bool = False
 ) -> List[Dict[str, Any]]:
     """Direct grouped-conv AOT launch signature.
 
@@ -531,7 +538,7 @@ def conv_direct_args_signature(
     ``D`` carries :func:`conv_direct_output_dtype`.
     """
     return _conv_signature(
-        conv_direct_arg_names(direction=direction),
+        conv_direct_arg_names(direction=direction, runtime_pad=runtime_pad),
         dtype,
         dtype,
         conv_direct_output_dtype(dtype, direction),
