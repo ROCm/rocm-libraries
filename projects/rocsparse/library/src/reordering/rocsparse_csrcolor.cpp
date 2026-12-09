@@ -41,12 +41,16 @@ namespace rocsparse
         J tx  = hipThreadIdx_x;
         J col = hipBlockIdx_x;
 
+        colors += col * m;
+        // The last tile holds only the remaining vertices.
+        m = (size - col * m < m) ? size - col * m : m;
+
         J m_full = (m / NB_X) * NB_X;
         J res    = static_cast<J>(0);
 
         __shared__ J sdata[NB_X];
 
-        colors += col * m + ((tx < m) ? tx : 0);
+        colors += (tx < m) ? tx : 0;
         for(J i = 0; i < m_full; i += NB_X)
         {
             res += (colors[i] == s_uncolored_value) ? 1 : 0;
