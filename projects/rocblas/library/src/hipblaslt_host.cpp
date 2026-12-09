@@ -535,8 +535,7 @@ namespace
             // workspace, so the heuristic path must be checked the same way the
             // explicit-solution-index path already is.
             workspace_size = 0;
-            if(gemm.isAlgoSupported(heuristicResult.algo, workspace_size)
-               != HIPBLAS_STATUS_SUCCESS)
+            if(gemm.isAlgoSupported(heuristicResult.algo, workspace_size) != HIPBLAS_STATUS_SUCCESS)
             {
                 if(!solution_query)
                 {
