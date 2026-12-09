@@ -1068,6 +1068,87 @@ namespace
         EXPECT_EQ(seen.size(), size_t{32});
     }
 
+    // An empty row is a structural pivot whatever its neighbors hold: with lower fill,
+    // row_ptr = [0, 2, 2] and col_ind = [0, 1], A(0, 1) must not pass for the diagonal of
+    // row 1, before or after its value changes from 0 to 3.
+    TEST_F(L2DeviceCsritsv, structural_pivot_survives_an_off_diagonal_value_change)
+    {
+        mat_descr descr;
+        mat_info  info;
+        ASSERT_TRUE(descr.d && info.d);
+        ASSERT_EQ(rocsparse_set_mat_fill_mode(descr.d, rocsparse_fill_mode_lower),
+                  rocsparse_status_success);
+        const std::vector<float>     y0(2, 0.25f);
+        device_vector<rocsparse_int> dptr(std::vector<rocsparse_int>{0, 2, 2});
+        device_vector<rocsparse_int> dind(std::vector<rocsparse_int>{0, 1});
+        device_vector<float>         dval(std::vector<float>{2.0f, 0.0f});
+        device_vector<float>         db(std::vector<float>{2.0f, 6.0f});
+        device_vector<float>         dy(y0);
+        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && db.ptr && dy.ptr);
+
+        const auto trans = rocsparse_operation_none;
+        size_t     bytes = 0;
+        ASSERT_EQ(rocsparse_scsritsv_buffer_size(
+                      handle, trans, 2, 2, descr.d, dval, dptr, dind, info.d, &bytes),
+                  rocsparse_status_success);
+        ASSERT_GT(bytes, size_t{0});
+        device_vector<char> dbuf(bytes);
+        ASSERT_TRUE(dbuf.ptr);
+        ASSERT_EQ(rocsparse_scsritsv_analysis(handle,
+                                              trans,
+                                              2,
+                                              2,
+                                              descr.d,
+                                              dval,
+                                              dptr,
+                                              dind,
+                                              info.d,
+                                              rocsparse_analysis_policy_force,
+                                              rocsparse_solve_policy_auto,
+                                              dbuf),
+                  rocsparse_status_success);
+        rocsparse_int pivot = 123;
+        EXPECT_EQ(rocsparse_csritsv_zero_pivot(handle, descr.d, info.d, &pivot),
+                  rocsparse_status_zero_pivot);
+        EXPECT_EQ(pivot, 1);
+
+        for(const float off_diagonal : {0.0f, 3.0f})
+        {
+            SCOPED_TRACE(::testing::Message() << "A(0, 1) = " << off_diagonal);
+            const std::vector<float> val{2.0f, off_diagonal};
+            ASSERT_EQ(hipMemcpy(dval.ptr, val.data(), sizeof(float) * 2, hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMemcpy(dy.ptr, y0.data(), sizeof(float) * 2, hipMemcpyHostToDevice),
+                      hipSuccess);
+            rocsparse_int iterations = 5;
+            const float   alpha      = 1.0f;
+            ASSERT_EQ(rocsparse_scsritsv_solve_ex(handle,
+                                                  &iterations,
+                                                  0,
+                                                  nullptr,
+                                                  nullptr,
+                                                  trans,
+                                                  2,
+                                                  2,
+                                                  &alpha,
+                                                  descr.d,
+                                                  dval,
+                                                  dptr,
+                                                  dind,
+                                                  info.d,
+                                                  db,
+                                                  dy,
+                                                  rocsparse_solve_policy_auto,
+                                                  dbuf),
+                      rocsparse_status_success);
+            EXPECT_EQ(to_host(dy), y0);
+            pivot = 123;
+            EXPECT_EQ(rocsparse_csritsv_zero_pivot(handle, descr.d, info.d, &pivot),
+                      rocsparse_status_zero_pivot);
+            EXPECT_EQ(pivot, 1);
+        }
+    }
+
     // A missing diagonal entry (row 1) is a structural pivot for every index width: the
     // solve must not update the output, as with 32-bit indices.
     template <typename I, typename J>
