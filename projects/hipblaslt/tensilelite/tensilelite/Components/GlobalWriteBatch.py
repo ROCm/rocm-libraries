@@ -45,7 +45,7 @@ from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
 from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultiply
 
 from ..Common import DataDirection, SemanticVersion, isSubtileMultiDU, \
-    isMxf4SubtilePath, plsinStoreScope
+    isMxf4SubtilePath, lsuPublishedVgprs, plsinStoreScope
 from ..Common.DataType import DataType
 from ..Common.Utilities import storeCachelineAlignEnabled  # also imported from here by other modules
 from ..Component import GlobalWriteComponents
@@ -1681,9 +1681,17 @@ class GlobalWriteBatchWriter:
     # MFMAs to hide the ds_bpermute latency. In weave mode the reads are popped PER PAIR
     # (into each pair's Phase1) at the paired-store site instead, in the same element
     # order so the AGPR->ValuC routing is byte-identical.
+    # The subtile LocalSplitU epilogue sums the groups back into the
+    # accumulators before the store (Subtile/SubtileLsu.emitLsuTileReduction)
+    # unless it publishes to VGPRs, in which case it leaves its result in
+    # ValuC exactly as the classic epilogue does -- which is what every
+    # "LocalSplitU == 1" below is really asking about.
+    _accHoldsResult = (self.kernel["LocalSplitU"] == 1
+                       or (self.kernel["UseSubtileImpl"]
+                           and not lsuPublishedVgprs(self.parentWriter)))
     _weaveMode = (self.parentWriter.states.subtileFusedWeave
                   and self.codeAccVgprRead is not None
-                  and self.kernel["LocalSplitU"] == 1)
+                  and _accHoldsResult)
     # Store-site dispatch runs in _emitNonatomicAdd (separate method); expose the
     # decision there so per-pair accvgpr pops match the skipped up-front block.
     self._weaveMode = _weaveMode
@@ -1706,10 +1714,9 @@ class GlobalWriteBatchWriter:
     # Weave mode emits the accvgpr reads per-pair in the _emit16bitSubtilePairedStore
     # path below, so it must not pop them here. It implies LocalSplitU == 1, which
     # already excludes the LocalSplitU > 1 arm.
-    if not _weaveMode and self.codeAccVgprRead is not None and (self.kernel["LocalSplitU"] == 1 or self.kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+    if not _weaveMode and self.codeAccVgprRead is not None and (_accHoldsResult or self.kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
       regsPerScalar = self.parentWriter.states.bpeCinternal // self.parentWriter.states.bpr # register per scalar
-      #TODOBS: Need to change this, for LSU>1 + subtile impl case
-      if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1:
+      if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1 and not self.kernel["UseSubtileImpl"]:
         tmpStartVgprValuC = self.parentWriter.states.c.startVgprValu
         self.parentWriter.states.c.startVgprValu = 0
         module.add(RegSet("v", "vgprValuC", 0))
@@ -5784,7 +5791,18 @@ class GlobalWriteBatchWriter:
     #         + wg0*MT0*bpe                         [M-WG base]
     #         + waveId0*waveM_stride*bpe            [M-wave offset, if miwg0>1]
     #         + waveId1*waveN_stride*StrideD1J*bpe  [N-wave offset, if miwg1>1]
+    #         + lsuGroup*sliceCols*StrideD1J*bpe     [LocalSplitU slice, if split]
     # The SRD already encodes wg1*MT1*StrideD1J*bpe (N-WG offset).
+    #
+    # This address is built from the lane rather than from the coord1
+    # ComputeStoreVgprs produces, so the LocalSplitU terms it carries have to
+    # be repeated here: the group index sits above waveId1 and must not leak
+    # into it, and under a split store the group also owns only its own slice
+    # of its wave's columns.
+    from ..Components.Subtile.SubtileLsu import (lsuGroupCount, lsuStoreSliceCols,
+                                                 wavesPerLsuGroup)
+    lsuGroups = lsuGroupCount(self.kernel) if self.kernel["UseSubtileImpl"] else 1
+    lsuSliceCols = lsuStoreSliceCols(self.kernel) if self.kernel["UseSubtileImpl"] else 0
     tmpS = tmpInrSgpr
     mt0bpe = self.kernel["MacroTile0"] * bpe
 
@@ -5842,6 +5860,9 @@ class GlobalWriteBatchWriter:
                                    comment=f"waveId1 = waveId / {miwg0}"))
       else:
         raise NotImplementedError(f"Non-power-of-2 MIWaveGroup[0]={miwg0} not supported in orphan store")
+      if lsuGroups > 1:
+        module.add(VAndB32(dst=vgpr(vPack+3), src0=miwg1 - 1, src1=vgpr(vPack+3),
+                           comment=f"waveId1 &= {miwg1-1}, dropping the LocalSplitU group bits"))
       module.add(SMovB32(dst=sgpr(tmpS), src=waveN_stride_bpe,
                          comment=f"waveN_stride_bpe={waveN_stride_bpe}"))
       module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(tmpS),
@@ -5850,6 +5871,20 @@ class GlobalWriteBatchWriter:
                            comment=f"wave_N_off = waveId1 * {waveN_stride_bpe} * StrideD1J"))
       module.add(VAddU32(dst=vgpr(vPack+2), src0=vgpr(vPack+2), src1=vgpr(vPack+3),
                          comment="vaddr += wave_N_off"))
+
+    # Add the LocalSplitU slice offset: lsuGroup * sliceCols * StrideD1J * bpe.
+    if lsuSliceCols:
+      groupShift = int(log2(ws * wavesPerLsuGroup(self.kernel)))
+      module.add(VLShiftRightB32(dst=vgpr(vPack+3), shiftHex=groupShift, src=vgpr("Serial"),
+                                 comment=f"LSU group id = Serial >> {groupShift}"))
+      module.add(SMovB32(dst=sgpr(tmpS), src=lsuSliceCols * bpe,
+                         comment=f"sliceCols*bpe={lsuSliceCols * bpe}"))
+      module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(tmpS),
+                           comment=f"lsuGroup * {lsuSliceCols * bpe}"))
+      module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(strideD1J),
+                           comment=f"lsu_slice_off = lsuGroup * {lsuSliceCols * bpe} * StrideD1J"))
+      module.add(VAddU32(dst=vgpr(vPack+2), src0=vgpr(vPack+2), src1=vgpr(vPack+3),
+                         comment="vaddr += lsu_slice_off"))
 
     # Pack all 4 16bit values (consecutive M-rows at fixed N-col) into 2 dwords.
     # vc=0 → M-row+0 (lo16 of dword0), vc=1 → M-row+1 (hi16 of dword0)
