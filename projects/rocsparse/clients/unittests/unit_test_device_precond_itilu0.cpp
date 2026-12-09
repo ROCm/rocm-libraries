@@ -1594,3 +1594,30 @@ TEST_F(PrecondItilu0, sync_split_returns_the_last_sweep)
     check(double{}, 1, 2);
     check(double{}, 2, 1);
 }
+
+// A residual-only stop returns the factor whose residual it measured. From the start
+// [[0.01, 0], [0, 10]] on A = [[1, 0], [1, 10]], the first check accepts the residual 0.1
+// at tol = 0.2, while the factor after that sweep (L(1,0) = 100, D(0) = 1) has residual 9.9.
+TEST_F(PrecondItilu0, sync_split_residual_stop_returns_the_checked_factor)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 1, 3};
+    a.ind = {0, 0, 1};
+    a.val = {1.0, 1.0, 10.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(
+        r.prepare(handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_residual, 2));
+    upload(r.dilu, std::vector<double>{0.01, 0.0, 10.0});
+    ASSERT_TRUE(r.dilu.ptr);
+    const auto out = r.compute(handle, 0.2);
+    ASSERT_EQ(out.compute_status, rocsparse_status_success);
+    EXPECT_EQ(out.nmaxiter, 1);
+
+    // D(0), L(1,0), D(1): LU = [[D(0), 0], [L(1,0) D(0), D(1)]] on the pattern of A.
+    const std::vector<double> f = to_host(r.dilu);
+    const double              residual
+        = std::max({std::abs(1.0 - f[0]), std::abs(1.0 - f[1] * f[0]), std::abs(10.0 - f[2])})
+          / 10.0;
+    EXPECT_LE(residual, 0.2);
+}

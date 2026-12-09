@@ -994,6 +994,16 @@ public:
                         {
                             nmaxiter_[0] = iter + 1;
                             converged    = true;
+                            if(!compute_nrm_corr)
+                            {
+                                // The residual was measured before this sweep.
+                                swap_unknowns(layout_x_next.lval,
+                                              lval_,
+                                              layout_x_next.uval,
+                                              uval_,
+                                              layout_x_next.dval,
+                                              dval_);
+                            }
                             break;
                         }
                     }
@@ -1014,6 +1024,16 @@ public:
                         {
                             nmaxiter_[0] = iter + 1;
                             converged    = true;
+                            if(!compute_nrm_corr)
+                            {
+                                // The residual was measured before this sweep.
+                                swap_unknowns(layout_x_next.lval,
+                                              lval_,
+                                              layout_x_next.uval,
+                                              uval_,
+                                              layout_x_next.dval,
+                                              dval_);
+                            }
                             break;
                         }
                     }
