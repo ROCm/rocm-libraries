@@ -1087,8 +1087,7 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     }
 
     /* fp64 is limited to the 16x16x4 MFMA atom, the mem / compv3 / compv4
-     * pipelines, DirectToLDS without pad_k and the matmul-only default /
-     * cshuffle epilogues. */
+     * pipelines and the matmul-only default / cshuffle epilogues. */
     if(strcmp(a_name, "fp64") == 0)
     {
         if(!(atom_m == 16 && atom_n == 16 && atom_k == 4))
@@ -1115,10 +1114,6 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("fp64 GEMM does not support fused epilogues on %s", arch);
         }
-        if(spec->trait.direct_to_lds && spec->trait.pad_k)
-        {
-            CK_GEMM_REJECT("fp64 GEMM does not support direct_to_lds with pad_k on %s", arch);
-        }
     }
 
     /* DirectToLDS: the emitter bakes a fixed per-lane chunk width into the
@@ -1131,6 +1126,14 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     {
         int dtl_max_dwords = rocke_archtarget_async_lds_max_dwords(target);
         int dtl_halves;
+        /* The direct-to-LDS loader copies whole tile_k rows and has no K mask:
+         * refuse pad_k rather than emit a kernel that ignores it. */
+        if(spec->trait.pad_k)
+        {
+            CK_GEMM_REJECT("pad_k=True, expected False with direct_to_lds: the direct-to-LDS "
+                           "loader has no K mask (use direct_to_lds=False for a K that is not "
+                           "a multiple of tile_k)");
+        }
         if(dtl_max_dwords < 1)
         {
             CK_GEMM_REJECT("direct_to_lds: %s has no DRAM->LDS DMA instruction", arch);
@@ -1183,9 +1186,9 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
      * live-interval start, so A lands at offset 0 and the C tile -- live only
      * after the last A/B read -- reuses it. Charging the sum over-counted by a
      * whole C tile and rejected specs the emitter builds and runs fine.
-     * Counted as max only where gemm.cshuffle_lds_aliased is set (gfx1250,
-     * where it has run on silicon); the other targets keep the sum until they
-     * have been run with it.
+     * Counted as max only where the arch data sets gemm.cshuffle_lds_aliased,
+     * which it does once the aliased GEMM has run on that arch; the other
+     * targets keep the sum.
      * cshuffle_no_alias (C marked exclusive) and persistent (the grid-stride
      * tile loop makes A/B and C interfere) really are additive. */
     if(c_bytes != 0 && rocke_ati_gemm_caps(target)->cshuffle_lds_aliased

@@ -1354,6 +1354,10 @@ namespace TensileLite
                          bool                padScaleTensorFreeDim = true,
                          int                 mxBlockFree           = 1);
 
+        /// Scales per row of an MX scale tensor: K in blocks of mxBlock, padded as
+        /// setMXScaleA and setMXScaleB pad the bound dimension.
+        static size_t mxScaleKBlocks(size_t k, int mxBlock, bool padScaleTensorFreeDim);
+
         rocisa::DataType mxTypeA() const
         {
             return m_mxTypeA;

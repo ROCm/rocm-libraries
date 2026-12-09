@@ -183,31 +183,36 @@ class TestEstimateOccupancyDetail(unittest.TestCase):
         self.assertEqual(det["limited_by"], "LDS")
         self.assertEqual(det["waves_per_simd"], 4)  # (163840//80000=2 wg) * 8 / 4
 
-    @arch_specific(
-        ("gfx942",),
-        reason="gfx942 keeps separate VGPR and AGPR pools; gfx950 combines them",
-    )
-    def test_agpr_limited_separate_pool(self):
-        # gfx942 (CDNA3) keeps separate VGPR/AGPR pools -> heavy accumulator use
-        # starves waves before VGPR does.
-        self._patch(vgpr=64, agpr=200, lds_bytes=2048, max_flat_workgroup_size=256)
-        det = occupancy.estimate_occupancy_detail(b"x", "gfx942")
-        self.assertEqual(det["limited_by"], "AGPR")
+    def test_combined_file_counts_the_agprs_once(self):
+        # The notes of a real code object: a 44-VGPR, 132-AGPR kernel built by llc
+        # for each of these arches records .vgpr_count 176 and .agpr_count 132
+        # (tests/benchmark/test_occupancy_targets.py rebuilds it). VGPRs and AGPRs
+        # share one 512-entry file there, so 512 // 176 gives 2 waves per SIMD, as
+        # the compiler reports; a separate 256-entry AGPR pool would give 1.
+        self._patch(vgpr=176, agpr=132, lds_bytes=24576, max_flat_workgroup_size=256)
+        for arch in ("gfx90a", "gfx942", "gfx950"):
+            with self.subTest(arch=arch):
+                det = occupancy.estimate_occupancy_detail(b"x", arch)
+                self.assertEqual(det["waves_per_simd"], 2)
+                self.assertEqual(det["limited_by"], "VGPR+AGPR")
 
     @arch_specific(
-        ("gfx950",), reason="gfx950 shares one VGPR+AGPR register file; gfx942 does not"
+        ("gfx908",), reason="gfx908 is the one target with a separate AGPR file"
     )
-    def test_gfx950_combined_reg_pool(self):
-        # gfx950 (CDNA4): VGPR+AGPR share one file, so the SUM sets the wave count.
-        # Calibrated vs gfx950 hardware MeanOccupancyPerCU: an AGPR-heavy kernel (44 VGPR +
-        # 132 AGPR) measured ~7 waves/CU. 512 // align_up(176,8)=176 -> 2/SIMD
-        # (8/CU); a separate 256-AGPR pool would wrongly give 1/SIMD (4/CU).
-        # The notes here carry the architectural VGPR count (44); a real code
-        # object's .vgpr_count (176) already includes the AGPRs.
-        self._patch(vgpr=44, agpr=132, lds_bytes=24576, max_flat_workgroup_size=256)
-        det = occupancy.estimate_occupancy_detail(b"x", "gfx950")
+    def test_separate_agpr_file_binds_when_it_holds_the_larger_count(self):
+        # The notes of real gfx908 code objects, whose .vgpr_count is the larger of
+        # the VGPR and AGPR counts: 1 VGPR + 200 AGPRs records 200 and 200 (the
+        # AGPR file binds, 256 // 200 = 1 wave); 100 VGPRs + 20 AGPRs records 100
+        # and 20 (the VGPR file binds, 256 // 100 = 2 waves). Both wave counts are
+        # the compiler's occupancy report.
+        self._patch(vgpr=200, agpr=200, lds_bytes=2048, max_flat_workgroup_size=256)
+        det = occupancy.estimate_occupancy_detail(b"x", "gfx908")
+        self.assertEqual(det["waves_per_simd"], 1)
+        self.assertEqual(det["limited_by"], "AGPR")
+        self._patch(vgpr=100, agpr=20, lds_bytes=2048, max_flat_workgroup_size=256)
+        det = occupancy.estimate_occupancy_detail(b"x", "gfx908")
         self.assertEqual(det["waves_per_simd"], 2)
-        self.assertEqual(det["limited_by"], "VGPR+AGPR")
+        self.assertEqual(det["limited_by"], "VGPR")
 
     @arch_specific(
         ("gfx950",), reason="expected waves come from the 163840 B LDS per CU of gfx950"
