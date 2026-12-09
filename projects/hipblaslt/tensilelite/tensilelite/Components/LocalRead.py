@@ -1940,7 +1940,7 @@ class LocalReadMFMA(LocalRead):
                                     # Previously a single ds_read could be used to load all inputs for mfma
                                     # For emulated TF32, 2x ds_read is required along with a different mfma layout
                                     # so we need to adjust the offsets accordingly for the second ds_read.
-                                    if tuple(kernel["ISA"][:2]) == (12, 5):
+                                    if writer.states.asmCaps["HasWMMA_V3"]:
                                         # gfx1250 WMMA V3: shared offset formula with BF16/Half (see calcGfx1250LdsOffset)
                                         offset_val = calcGfx1250LdsOffset()
                                     else:
@@ -1961,7 +1961,7 @@ class LocalReadMFMA(LocalRead):
                                         incOffset = rIdx * numElementPerRead * UnrollStride + incOffset
                                         offset_val = (incOffset + offset_val + tP["localReadOffset"]) * tP["bpeDS"]
                                 # For wmma_v3, the maximum number of bytes per read is 16 bytes in 4 vgprs, which happens in the case of fp16/bf16/fp8/bf8/fp6/bf6/f4.
-                                elif tuple(kernel["ISA"][:2]) == (12, 5) \
+                                elif writer.states.asmCaps["HasWMMA_V3"] \
                                         and (kernel["ProblemType"][MacDataType].is8bitFloat() or kernel["ProblemType"][MacDataType].isBFloat16() \
                                             or kernel["ProblemType"][MacDataType].isHalf() or kernel["ProblemType"][MacDataType].isFloat4() \
                                                 or kernel["ProblemType"][MacDataType].is6bitFloat() or kernel["ProblemType"][MacDataType].isInt8()):
