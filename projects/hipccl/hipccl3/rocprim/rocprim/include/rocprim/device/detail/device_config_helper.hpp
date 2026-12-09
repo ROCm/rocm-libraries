@@ -1621,9 +1621,15 @@ namespace detail
 template<class Key, class Value, class SizeIn>
 constexpr segmented_topk_air_config_params segmented_topk_air_config_params_base()
 {
-    // TODO: calculate default config based on item_scale
+    constexpr bool         with_values  = std::is_same_v<Value, empty_type>;
+    constexpr unsigned int item_size    = sizeof(Key) + (!with_values ? sizeof(Value) : 0);
+    constexpr unsigned int scale_factor = sizeof(int) + (!with_values ? sizeof(int) : 0);
+    constexpr unsigned int item_scale
+        = ::rocprim::detail::ceiling_div<unsigned int>(item_size, scale_factor);
+
     return segmented_topk_air_config_params{
-        {256, 4}
+        {limit_block_size<256u, sizeof(SizeIn) * 2, ROCPRIM_WARP_SIZE_64>::value,
+         ::rocprim::max(1u, 10u / item_scale)}
     };
 };
 
