@@ -98,76 +98,9 @@ int run_bench_test(Arguments&         arg,
             return 0;
     }
 
-    // adjust dimension for GEMM routines
-    size_t gemmNum = arg.grouped_gemm == 0 ? 1 : arg.grouped_gemm;
-    for(size_t i = 0; i < gemmNum; i++)
-    {
-        int64_t min_lda = arg.transA == 'N' ? arg.M[i] : arg.K[i];
-        int64_t min_ldb = arg.transB == 'N' ? arg.K[i] : arg.N[i];
-        int64_t min_ldc = arg.M[i];
-        int64_t min_ldd = arg.M[i];
-        int64_t min_lde = arg.M[i];
-        if(arg.lda[i] < min_lda)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: lda < min_lda, set lda = " << min_lda << std::endl;
-            arg.lda[i] = min_lda;
-        }
-        if(arg.ldb[i] < min_ldb)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: ldb < min_ldb, set ldb = " << min_ldb << std::endl;
-            arg.ldb[i] = min_ldb;
-        }
-        if(arg.ldc[i] < min_ldc)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: ldc < min_ldc, set ldc = " << min_ldc << std::endl;
-            arg.ldc[i] = min_ldc;
-        }
-        if(arg.ldd[i] < min_ldd)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: ldd < min_ldd, set ldd = " << min_ldc << std::endl;
-            arg.ldd[i] = min_ldd;
-        }
-        if(arg.lde[i] < min_lde)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: lde < min_lde, set lde = " << min_lde << std::endl;
-            arg.lde[i] = min_lde;
-        }
-        int64_t min_stride_a = arg.lda[i] * (arg.transA == 'N' ? arg.K[i] : arg.M[i]);
-        int64_t min_stride_b = arg.ldb[i] * (arg.transB == 'N' ? arg.N[i] : arg.K[i]);
-        int64_t min_stride_c = arg.ldc[i] * arg.N[i];
-        int64_t min_stride_d = arg.ldd[i] * arg.N[i];
-        int64_t min_stride_e = arg.lde[i] * arg.N[i];
-        if(!any_stride && arg.stride_a[i] < min_stride_a)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_a < min_stride_a, set stride_a = "
-            //               << min_stride_a << std::endl;
-            arg.stride_a[i] = min_stride_a;
-        }
-        if(!any_stride && arg.stride_b[i] < min_stride_b)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_b < min_stride_b, set stride_b = "
-            //               << min_stride_b << std::endl;
-            arg.stride_b[i] = min_stride_b;
-        }
-        if(!any_stride && arg.stride_c[i] < min_stride_c)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_c < min_stride_c, set stride_c = "
-            //               << min_stride_c << std::endl;
-            arg.stride_c[i] = min_stride_c;
-        }
-        if(!any_stride && arg.stride_d[i] < min_stride_d)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_d < min_stride_d, set stride_d = "
-            //               << min_stride_d << std::endl;
-            arg.stride_d[i] = min_stride_d;
-        }
-        if(!any_stride && arg.stride_e[i] < min_stride_e)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_e < min_stride_e, set stride_e = "
-            //               << min_stride_e << std::endl;
-            arg.stride_e[i] = min_stride_e;
-        }
-    }
+    // Leading dimensions and strides below packed storage are raised;
+    // --any_stride keeps the given strides.
+    arg.raise_to_packed_layout(!any_stride);
 
     // Check for F8 OCP data types and convert to NANOO
     {
@@ -738,8 +671,10 @@ try
          "once per partition (SPX: correct results, only for checking them, not for speed). The time "
          "is the full span, first launch to last partition done. Data placement follows "
          "--part_place_a/b/c/d: shared (one copy in the first partition's buffers, which the other "
-         "partitions read over peer access) or replicated (a copy per partition). Needs plain GEMM "
-         "and the heuristic solution selection; 1 = off.")
+         "partitions read over peer access) or replicated (a copy per partition); the epilogue "
+         "tensors follow A (scaleA), B (scaleB), D (aux, a bias gradient) or C (the others), and "
+         "amaxD is one per partition, reduced to the largest. Needs the heuristic solution "
+         "selection; a split PartitionedGemm cannot slice is skipped. 1 = off.")
 
         ("split_dim",
          value<std::string>(&split_dim_str)->default_value("N"),
@@ -767,7 +702,7 @@ try
 
         ("print_kernel_info",
          value<bool>(&arg.print_kernel_info)->default_value(false),
-         "Print solution, kernel name and solution index.")
+         "Print solution, kernel name, solution index and SolutionUID.")
 
         ("rotating",
          value<int32_t>(&arg.rotating)->default_value(tuningEnv ? 512 : 0),
@@ -815,10 +750,9 @@ try
 
         ("streamk_tile_scheduling",
          value<std::string>(&hipblaslt_bench_options::streamk_tile_scheduling_mode_str())->default_value(""),
-         "Legacy alias for hybrid_assignment_policy via the "
-         "HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT extension attribute. "
+         "Legacy alias for hybrid_assignment_policy for API methods c, mix, and cpp. "
          "Accepts off|0, on|1, auto|2 (case-insensitive). When omitted the bench "
-         "leaves the attribute unset so the library default applies.")
+         "leaves the mode unset so the library default applies.")
 
         ("hybrid_assignment_policy",
          value<std::string>(&hipblaslt_bench_options::hybrid_assignment_policy_str())->default_value(""),

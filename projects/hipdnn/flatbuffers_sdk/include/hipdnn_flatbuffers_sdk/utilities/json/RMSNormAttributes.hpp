@@ -6,6 +6,9 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/rmsnorm_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/json/Common.hpp>
 
+#include <algorithm>
+#include <iterator>
+#include <stdexcept>
 #include <string_view>
 
 namespace hipdnn_flatbuffers_sdk
@@ -63,7 +66,7 @@ inline auto to<data_objects::RMSNormAttributes>(flatbuffers::FlatBufferBuilder& 
 {
     namespace keys = hipdnn_flatbuffers_sdk::rmsnorm_json_keys;
 
-    auto& inputs = entry[keys::INPUTS];
+    const auto& inputs = entry.at(keys::INPUTS);
 
     flatbuffers::Optional<int64_t> invRmsUid = flatbuffers::nullopt;
     if(entry.contains(keys::OUTPUTS) && entry[keys::OUTPUTS].contains(keys::INV_RMS_TENSOR_UID))
@@ -80,15 +83,16 @@ inline auto to<data_objects::RMSNormAttributes>(flatbuffers::FlatBufferBuilder& 
     auto forwardPhase = data_objects::NormFwdPhase::NOT_SET;
     if(entry.contains(keys::FORWARD_PHASE))
     {
-        auto phaseStr = entry[keys::FORWARD_PHASE].get<std::string>();
-        if(phaseStr == "INFERENCE")
+        const auto* name = entry.at(keys::FORWARD_PHASE).get_ptr<const nlohmann::json::string_t*>();
+        const auto& phases = data_objects::EnumValuesNormFwdPhase();
+        const auto* match = std::find_if(std::begin(phases), std::end(phases), [name](auto phase) {
+            return name != nullptr && *name == data_objects::EnumNameNormFwdPhase(phase);
+        });
+        if(match == std::end(phases))
         {
-            forwardPhase = data_objects::NormFwdPhase::INFERENCE;
+            throw std::invalid_argument("Invalid RMSNorm forward_phase");
         }
-        else if(phaseStr == "TRAINING")
-        {
-            forwardPhase = data_objects::NormFwdPhase::TRAINING;
-        }
+        forwardPhase = *match;
     }
 
     return data_objects::CreateRMSNormAttributes(

@@ -320,7 +320,13 @@ const std::vector<PassInfo> availablePasses = {
               hasPassArg(args, "sharedOrderCountFollowers"),
               hasPassArg(args, "xdlCountFromNextWmma"), hasPassArg(args, "ignoreWaitHide")});
      }},
-    {"InsertCoexecHazardPass", [](const auto&) { return createInsertCoexecHazardPass(); }},
+    // InsertCoexecHazardPass accepts:
+    //   checkInPlaceAccumulation — enable the opt-in in-place WMMA accumulation check
+    {"InsertCoexecHazardPass",
+     [](const std::vector<std::string>& args) {
+         return createInsertCoexecHazardPass(
+             /*checkInPlaceAccumulation=*/hasPassArg(args, "checkInPlaceAccumulation"));
+     }},
     {"RegionClonePass",
      [](const auto&) {
          return createRegionClonePass({CloneSpec{"InitCIterWmma", "label_LoopBeginL"}});
