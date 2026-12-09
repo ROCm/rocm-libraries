@@ -16,6 +16,7 @@ rotation and control-flow facts while instruction modifiers supply the accesses.
 | `GirFrameContractImportPass` | `src/transforms/asm/GirFrameContractImportPass.cpp` |
 | `GirFrameAnalysis` | `src/analysis/asm/GirFrameAnalysis.cpp` |
 | `GirFrameHazardAnalysis` | same file, `GirFrameHazardAnalysis::run` |
+| Split-fence window constraints | same file, `buildGirFenceWindowConstraints` |
 | Same-trip scheduling edges | `src/transforms/asm/dag/RegionDAG.cpp`, `addGirFrameHazardEdges` |
 | Per-ring barrier window reconcile | `src/transforms/asm/dag/CDNA5.hpp` |
 | `GirFencePlacementPass` | `src/transforms/asm/GirFencePlacementPass.cpp` |
@@ -216,6 +217,10 @@ Three ordering rules live here:
   of an `s_barrier_signal -1` / `s_barrier_wait -1` pair satisfy `isBarrier`, so
   returning the later one would place a drain *between* the halves — the wave
   would announce completion before its own writes had landed.
+- **The pair must be complete before the query point.** If scheduling puts the
+  hazard consumer between signal and wait, that signal has not synchronized the
+  workgroup and cannot own the hazard. The preceding completed fence remains
+  the owner.
 - **Predecessors are examined in program order.** `frames.edges` is hashed on
   the block address, so predecessor lists are explicitly sorted before choosing
   the nearest preceding fence.
@@ -310,6 +315,13 @@ An edge means the consumer is not in the ready set until the producer has
 issued. The ready queue may choose among other legal nodes, but it cannot invert
 this pair. A pair split across scheduling regions is already ordered by region
 sequence; an in-region edge that would form a cycle is a frame-model error.
+
+`buildGirFenceWindowConstraints` also resolves alternate-frame WAR paths on the
+incoming order. It classifies ring aliases, non-neighbor paths, loop wraps,
+exact-owner precedence, and mixed-direction ambiguity once in GIR analysis.
+`pinGirFenceWindows` then filters those endpoints to the current scheduling
+region and applies them to both halves of a split fence before ready-queue
+planning. The DAG applicator does not read `GirActionData`.
 
 The same integration chains all physical pieces of one GIR fence action in
 their emitted order. `validateGirFrameHazardOrder` checks the incoming order and
