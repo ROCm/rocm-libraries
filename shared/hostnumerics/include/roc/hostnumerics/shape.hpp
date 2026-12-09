@@ -117,6 +117,19 @@ class Shape {
         return m_elementCount;
     }
 
+    // The product of the extents, or std::nullopt if it does not fit size_t.
+    // Descriptor translators use it to reject an extent list without throwing.
+    static std::optional<size_t> getElementCount(std::span<const size_t> dimensions) noexcept {
+        if (std::find(dimensions.begin(), dimensions.end(), size_t{0}) != dimensions.end())
+            return 0;
+        size_t count = 1;
+        for (size_t extent : dimensions) {
+            if (count > std::numeric_limits<size_t>::max() / extent) return std::nullopt;
+            count *= extent;
+        }
+        return count;
+    }
+
     // Select dimensions in the supplied order; repetition is allowed.
     Shape fromDimensions(std::span<const size_t> axes) const {
         validateDimensions(axes);
@@ -290,17 +303,6 @@ class Shape {
             result[axis] = index % m_dimensions[axis];
             index /= m_dimensions[axis];
         }
-    }
-
-    static std::optional<size_t> getElementCount(std::span<const size_t> dimensions) noexcept {
-        if (std::find(dimensions.begin(), dimensions.end(), size_t{0}) != dimensions.end())
-            return 0;
-        size_t count = 1;
-        for (size_t extent : dimensions) {
-            if (count > std::numeric_limits<size_t>::max() / extent) return std::nullopt;
-            count *= extent;
-        }
-        return count;
     }
 
     std::vector<size_t> m_dimensions;
