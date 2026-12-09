@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -245,4 +246,178 @@ TEST(TestModelRunnerEngineConfig, EveryEngineTomlInTheTreeLoads)
         EXPECT_NO_THROW(static_cast<void>(hipdnn_integration_tests::TestSettings(file)))
             << file.string();
     }
+}
+
+namespace
+{
+
+// The load error text of an engine TOML with `body`; empty when it loads.
+std::string loadError(const std::string& body)
+{
+    try
+    {
+        static_cast<void>(load(body));
+    }
+    catch(const std::runtime_error& e)
+    {
+        return e.what();
+    }
+    return "";
+}
+
+} // namespace
+
+TEST(TestModelRunnerEngineConfig, ToleranceRuleAppliesToTheCasesItsWhenSelects)
+{
+    const mr::EngineConfig equal = load(R"(
+[[tolerance_overrides]]
+reason = "bf16 sums differ"
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+)");
+    const auto hit = equal.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux");
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_FLOAT_EQ(hit->atol, 0.25F);
+    EXPECT_FLOAT_EQ(hit->rtol, 0.125F);
+    EXPECT_FALSE(equal.findTolerance("n", makeCase(1, 0, 0), "gfx942", "linux").has_value());
+
+    const mr::EngineConfig notEqual = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { head_dim = "!= d128" }
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(notEqual.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(notEqual.findTolerance("n", makeCase(0, 1, 0), "gfx942", "linux").has_value());
+
+    const mr::EngineConfig list = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = ["bf16", "fp32"] }
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(list.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(list.findTolerance("n", makeCase(1, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_TRUE(list.findTolerance("n", makeCase(2, 0, 0), "gfx942", "linux").has_value());
+
+    const mr::EngineConfig otherOp = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+op = "other_op"
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+
+[[tolerance_overrides]]
+reason = "r"
+op = "unit_op"
+when = { dtype = "fp16" }
+atol = 0.5
+rtol = 0.125
+)");
+    EXPECT_FALSE(otherOp.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    const auto own = otherOp.findTolerance("n", makeCase(1, 0, 0), "gfx942", "linux");
+    ASSERT_TRUE(own.has_value());
+    EXPECT_FLOAT_EQ(own->atol, 0.5F);
+}
+
+TEST(TestModelRunnerEngineConfig, ToleranceRuleScopeAndOrder)
+{
+    const mr::EngineConfig archs = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+archs = ["gfx94"]
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(archs.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(archs.findTolerance("n", makeCase(0, 0, 0), "gfx1100", "linux").has_value());
+
+    const mr::EngineConfig platforms = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+platforms = ["windows"]
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(platforms.findTolerance("n", makeCase(0, 0, 0), "gfx942", "windows").has_value());
+    EXPECT_FALSE(platforms.findTolerance("n", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+
+    const char* const globEntry = R"(
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.25
+rtol = 0.125
+)";
+    const char* const whenEntry = R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.125
+)";
+    const mr::EngineConfig globFirst = load(std::string(globEntry) + whenEntry);
+    const auto laterWhen = globFirst.findTolerance("Alpha", makeCase(0, 0, 0), "gfx942", "linux");
+    ASSERT_TRUE(laterWhen.has_value());
+    EXPECT_FLOAT_EQ(laterWhen->atol, 0.5F);
+    const mr::EngineConfig whenFirst = load(std::string(whenEntry) + globEntry);
+    const auto laterGlob = whenFirst.findTolerance("Alpha", makeCase(0, 0, 0), "gfx942", "linux");
+    ASSERT_TRUE(laterGlob.has_value());
+    EXPECT_FLOAT_EQ(laterGlob->atol, 0.25F);
+
+    const mr::EngineConfig both = load(R"(
+[[tolerance_overrides]]
+reason = "r"
+filters = ["*Alpha*"]
+when = { dtype = "bf16" }
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_TRUE(both.findTolerance("Alpha", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(both.findTolerance("Beta", makeCase(0, 0, 0), "gfx942", "linux").has_value());
+    EXPECT_FALSE(both.findTolerance("Alpha", makeCase(1, 0, 0), "gfx942", "linux").has_value());
+}
+
+TEST(TestModelRunnerEngineConfig, ToleranceRuleWithAnUnknownAxisMatchesNothingAndWarns)
+{
+    std::ostringstream warnings;
+    const mr::EngineConfig config = load(R"(
+[[tolerance_overrides]]
+ticket = "T-CONV"
+reason = "a setting of another operation"
+when = { conv_mode = "cross_correlation" }
+atol = 0.25
+rtol = 0.125
+)",
+                                         warnings);
+    EXPECT_FALSE(config.findTolerance("n", makeCase(0, 1, 0), "gfx942", "linux").has_value());
+    EXPECT_NE(warnings.str().find("conv_mode"), std::string::npos);
+    EXPECT_NE(warnings.str().find("[[tolerance_overrides]] T-CONV"), std::string::npos);
+    const std::string warningText = warnings.str();
+    EXPECT_EQ(std::count(warningText.begin(), warningText.end(), '\n'), 1);
+
+    const std::string withTicket = loadError(R"(
+[[tolerance_overrides]]
+ticket = "T-VALUE"
+reason = "some reason"
+when = { dtype = "int8" }
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_NE(withTicket.find("T-VALUE"), std::string::npos) << withTicket;
+    EXPECT_NE(withTicket.find("int8"), std::string::npos) << withTicket;
+
+    const std::string withReason = loadError(R"(
+[[tolerance_overrides]]
+reason = "only a reason"
+when = { dtype = "int8" }
+atol = 0.25
+rtol = 0.125
+)");
+    EXPECT_NE(withReason.find("only a reason"), std::string::npos) << withReason;
 }

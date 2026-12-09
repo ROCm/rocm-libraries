@@ -967,10 +967,18 @@ summation_order = 9.0   # optional; replaces the base coefficient of float conv-
 | Table | Rules |
 |---|---|
 | `[meta]` | `version = 1` is required. A missing or unsupported version is a load error. The harness never ignores it silently. |
-| `[[tolerance_overrides]]` | `filters`, `atol` and `rtol` are all required. **Later entries win** when several match. |
+| `[[tolerance_overrides]]` | `atol` and `rtol` are required, and so is `filters` unless `when` is present. **Later entries win** when several match. Model runner keys: see below the table. |
 | `[[validator_overrides]]` | Applies when a `filters` glob matches the test **and** a `tensors` glob matches the output tensor's label (its name, or `uid=N` when unnamed). `validator` is `allclose`, `allclose_matching_infinities` or `rms`. `rms_threshold` is required and positive for `rms`, and forbidden for the other two. **Later entries win.** Allclose is the default everywhere. Only this table changes it. Use it for outputs where per-element comparison is the wrong question, not to get more tolerance. See the validators below. |
 | `[[test_skips]]` | `filters` and `reason` are required. **The first matching entry wins** — this is the opposite order from the two tables above. `archs` is a substring match against the raw `gcnArchName` (so `gfx11` covers `gfx1100` and `gfx1151`). `platforms` is `linux` / `windows`. The skip message is `[arch <current gcnArchName>] <reason>`. |
 | `[conv_fwd_tolerance.float]` | One key, `summation_order`: a finite positive number that replaces the base coefficient (4) of the summation-order terms of the dynamic tolerance of a float convolution-forward output. No other output type and no other key load. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by bundle tests only. See [Tolerances](tolerances.md#float-outputs). |
+
+A `[[tolerance_overrides]]` entry can also carry `when` (setting ids, as for `[[defect_skips]]`),
+`archs`, `platforms` and `op`. The model runner applies it only to the cases that hold all of
+them, together with `filters` when both are present. `ticket` is optional, and an entry with
+`when` needs a non-empty `reason`. The bundle and C++ graph harnesses have no case settings:
+they ignore every entry that has one of these four keys, even with an empty value. A selector
+that is present must be an array (`when`: a table). See
+[Model Runner](model-runner.md#engine-toml).
 
 `filters` are globs that match the full GTest name. This is the same string that
 `--gtest_filter` matches, but the syntax is not `--gtest_filter` syntax: `:` does

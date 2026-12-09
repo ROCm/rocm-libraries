@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <ostream>
 #include <stdexcept>
+#include <utility>
 
 #include <hipdnn_test_sdk/utilities/ArchMatch.hpp>
 
@@ -37,6 +38,78 @@ bool skipTermsHold(const std::vector<SkipTerm>& terms, const Case& c)
 
 } // namespace detail
 
+namespace
+{
+
+// Turns the 'when' terms of one entry into axis lookups on `model`. `entry` names the entry in
+// messages. A key that is not an axis of the model writes one line to `warnings` and sets
+// `scope.appliesToModel` to false; a value that the axis does not hold throws.
+detail::ResolvedScope resolveScope(const std::string& entry,
+                                   const std::vector<std::string>& archs,
+                                   const std::vector<std::string>& platforms,
+                                   const std::vector<DefectSkipCondition>& when,
+                                   const Model& model,
+                                   std::ostream& warnings)
+{
+    detail::ResolvedScope scope;
+    scope.archs = archs;
+    scope.platforms = platforms;
+    for(const DefectSkipCondition& condition : when)
+    {
+        const int axis = model.axisIndex(condition.key);
+        if(axis < 0)
+        {
+            warnings << "hipdnn_model_runner_tests: " << entry << ": '" << condition.key
+                     << "' is not a setting of " << model.operation
+                     << "; the entry matches no case\n";
+            scope.appliesToModel = false;
+            break;
+        }
+        const Axis& ax = model.axes[static_cast<std::size_t>(axis)];
+        detail::SkipTerm term;
+        term.axis = axis;
+        term.negated = condition.negated;
+        term.marked.assign(ax.values.size(), false);
+        for(const std::string& id : condition.values)
+        {
+            const auto it = std::find_if(
+                ax.values.begin(), ax.values.end(), [&](const AxisValue& v) { return v.id == id; });
+            if(it == ax.values.end())
+            {
+                throw std::runtime_error(entry + ": setting '" + condition.key + "' has no value '"
+                                         + id + "'");
+            }
+            term.marked[static_cast<std::size_t>(it - ax.values.begin())] = true;
+        }
+        scope.terms.push_back(std::move(term));
+    }
+    return scope;
+}
+
+bool scopeHolds(const detail::ResolvedScope& scope,
+                const Case& c,
+                const std::string& arch,
+                const std::string& platform)
+{
+    if(!scope.appliesToModel)
+    {
+        return false;
+    }
+    const bool archMatches
+        = scope.archs.empty()
+          || std::any_of(scope.archs.begin(), scope.archs.end(), [&](const std::string& a) {
+                 return hipdnn_test_sdk::utilities::archMatches(
+                     arch, a, hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING);
+             });
+    const bool platformMatches
+        = scope.platforms.empty()
+          || std::find(scope.platforms.begin(), scope.platforms.end(), platform)
+                 != scope.platforms.end();
+    return archMatches && platformMatches && detail::skipTermsHold(scope.terms, c);
+}
+
+} // namespace
+
 EngineConfig::EngineConfig(const std::filesystem::path& toml,
                            const Model& model,
                            const std::string& op,
@@ -57,39 +130,32 @@ EngineConfig::EngineConfig(const std::filesystem::path& toml,
         }
         detail::ResolvedSkip skip;
         skip.hit = {entry.ticket, entry.cause, entry.reason};
-        skip.archs = entry.archs;
-        skip.platforms = entry.platforms;
-        for(const DefectSkipCondition& condition : entry.when)
-        {
-            const int axis = model.axisIndex(condition.key);
-            if(axis < 0)
-            {
-                warnings << "hipdnn_model_runner_tests: [[defect_skips]] " << entry.ticket << ": '"
-                         << condition.key << "' is not a setting of " << model.operation
-                         << "; the entry matches no case\n";
-                skip.appliesToModel = false;
-                break;
-            }
-            const Axis& ax = model.axes[static_cast<std::size_t>(axis)];
-            detail::SkipTerm term;
-            term.axis = axis;
-            term.negated = condition.negated;
-            term.marked.assign(ax.values.size(), false);
-            for(const std::string& id : condition.values)
-            {
-                const auto it = std::find_if(ax.values.begin(),
-                                             ax.values.end(),
-                                             [&](const AxisValue& v) { return v.id == id; });
-                if(it == ax.values.end())
-                {
-                    throw std::runtime_error("[[defect_skips]] " + entry.ticket + ": setting '"
-                                             + condition.key + "' has no value '" + id + "'");
-                }
-                term.marked[static_cast<std::size_t>(it - ax.values.begin())] = true;
-            }
-            skip.terms.push_back(std::move(term));
-        }
+        skip.scope = resolveScope("[[defect_skips]] " + entry.ticket,
+                                  entry.archs,
+                                  entry.platforms,
+                                  entry.when,
+                                  model,
+                                  warnings);
         _skips.push_back(std::move(skip));
+    }
+    for(const ToleranceRule& entry : settings.toleranceRules())
+    {
+        const bool forThisOp = entry.op.empty() || entry.op == op;
+        if(!forThisOp)
+        {
+            continue;
+        }
+        detail::ResolvedTolerance rule;
+        rule.filters = entry.filters;
+        rule.hit = {entry.atol, entry.rtol};
+        rule.scope = resolveScope("[[tolerance_overrides]] "
+                                      + (entry.ticket.empty() ? entry.reason : entry.ticket),
+                                  entry.archs,
+                                  entry.platforms,
+                                  entry.when,
+                                  model,
+                                  warnings);
+        _tolerances.push_back(std::move(rule));
     }
 }
 
@@ -104,26 +170,33 @@ std::optional<SkipHit> EngineConfig::findSkip(const Case& c,
 {
     for(const detail::ResolvedSkip& skip : _skips)
     {
-        if(!skip.appliesToModel)
-        {
-            continue;
-        }
-        const bool archMatches
-            = skip.archs.empty()
-              || std::any_of(skip.archs.begin(), skip.archs.end(), [&](const std::string& a) {
-                     return hipdnn_test_sdk::utilities::archMatches(
-                         arch, a, hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING);
-                 });
-        const bool platformMatches
-            = skip.platforms.empty()
-              || std::find(skip.platforms.begin(), skip.platforms.end(), platform)
-                     != skip.platforms.end();
-        if(archMatches && platformMatches && detail::skipTermsHold(skip.terms, c))
+        if(scopeHolds(skip.scope, c, arch, platform))
         {
             return skip.hit;
         }
     }
     return std::nullopt;
+}
+
+std::optional<ToleranceHit> EngineConfig::findTolerance(const std::string& testName,
+                                                        const Case& c,
+                                                        const std::string& arch,
+                                                        const std::string& platform) const
+{
+    std::optional<ToleranceHit> result;
+    for(const detail::ResolvedTolerance& rule : _tolerances)
+    {
+        const bool nameMatches
+            = rule.filters.empty()
+              || std::any_of(rule.filters.begin(), rule.filters.end(), [&](const std::string& f) {
+                     return globMatch(f, testName);
+                 });
+        if(nameMatches && scopeHolds(rule.scope, c, arch, platform))
+        {
+            result = rule.hit;
+        }
+    }
+    return result;
 }
 
 } // namespace hipdnn_integration_tests::model_runner

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "model-runner/EngineConfig.hpp"
 #include "model-runner/Fuzz.hpp"
 #include "model-runner/GraphTemplate.hpp"
 #include "model-runner/Model.hpp"
@@ -103,8 +104,10 @@ struct CaseOutcome
 class CaseExecutor
 {
 public:
-    // Throws std::runtime_error when the plugin, the engine or the TOML cannot be loaded.
+    // `config` must outlive the executor. Throws std::runtime_error when the plugin, the engine
+    // or the TOML cannot be loaded.
     CaseExecutor(const Model& model,
+                 const EngineConfig& config,
                  const std::filesystem::path& modelDir,
                  ExecutorOptions options);
     ~CaseExecutor();
@@ -114,7 +117,8 @@ public:
     CaseExecutor(CaseExecutor&&) = delete;
     CaseExecutor& operator=(CaseExecutor&&) = delete;
 
-    // `name` is the case name; the TOML tolerance and validator filters match it.
+    // `name` is the case name; the TOML tolerance and validator filters match it. The tolerance
+    // entries of the EngineConfig are matched on `c`, the architecture and the platform.
     CaseOutcome run(const Case& c, std::uint64_t key, const std::string& name);
 
     // The GPU architecture name of device 0, for example gfx942.
@@ -123,6 +127,7 @@ public:
 private:
     struct State;
     const Model& _model;
+    const EngineConfig& _config;
     std::unique_ptr<State> _state;
 };
 

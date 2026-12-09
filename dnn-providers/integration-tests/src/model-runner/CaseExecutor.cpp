@@ -349,9 +349,11 @@ std::uint32_t caseDataSeed(std::uint64_t key, std::uint64_t dataSeed)
 }
 
 CaseExecutor::CaseExecutor(const Model& model,
+                           const EngineConfig& config,
                            const std::filesystem::path& modelDir,
                            ExecutorOptions options)
     : _model(model)
+    , _config(config)
     , _state(std::make_unique<State>(GraphTemplate::load(modelDir / "model.graph-template.json")))
 {
     State& s = *_state;
@@ -760,6 +762,12 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
                   return output != engineOutputs.end() ? output->second.get() : nullptr;
               });
         const TestSettings* settings = s.settings.get();
+        std::optional<ToleranceOverride> toleranceOverride;
+        if(const auto rule
+           = _config.findTolerance(name, c, s.arch, hipdnn_integration_tests::currentPlatform()))
+        {
+            toleranceOverride = ToleranceOverride{rule->atol, rule->rtol};
+        }
         // A half, bfloat16 or float output of a convolution-forward graph gets a tolerance computed
         // from the graph and the input fill recipes.
         const auto momentsFor = [&](int64_t uid) -> std::optional<tolerance::InputMoments> {
@@ -803,14 +811,20 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
                     {
                         return gradingForTensor(name,
                                                 label,
-                                                settings,
+                                                findTomlValidatorOverride(settings, name, label),
+                                                toleranceOverride,
                                                 static_cast<float>(dynamic->atol),
                                                 static_cast<float>(dynamic->rtol));
                     }
                 }
             }
             const auto value = tolerance::defaultTolerance(wrapper, dataType);
-            return gradingForTensor(name, label, settings, value.atol, value.rtol);
+            return gradingForTensor(name,
+                                    label,
+                                    findTomlValidatorOverride(settings, name, label),
+                                    toleranceOverride,
+                                    value.atol,
+                                    value.rtol);
         };
         const auto expectedFor = [&](int64_t uid) -> hipdnn_data_sdk::utilities::ITensor& {
             return *refOutputs.at(uid);

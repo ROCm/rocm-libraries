@@ -641,7 +641,7 @@ public:
         , _config(config)
         , _records(records)
         , _trackLedgerDelta(trackLedgerDelta)
-        , _executor(model, dir, options.executor)
+        , _executor(model, config, dir, options.executor)
         , _platform(hipdnn_integration_tests::currentPlatform())
         , _ledger(mr::Ledger::load(
               dir / "ledger.support.json", options.executor.engine, _executor.gpuArch()))

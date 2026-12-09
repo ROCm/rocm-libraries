@@ -1221,4 +1221,193 @@ summation_order = 9.0
     EXPECT_TRUE(settings.convFwdSummationOrder("float").has_value());
 }
 
+namespace
+{
+
+// The load error text of a settings file with `body` after the meta table; empty when it loads.
+std::string toleranceLoadError(const std::string& body)
+{
+    const TempTomlFile file("[meta]\nversion = 1\n" + body);
+    try
+    {
+        const TestSettings settings(file.path());
+    }
+    catch(const std::runtime_error& e)
+    {
+        return e.what();
+    }
+    return "";
+}
+
+} // namespace
+
+TEST(TestSettingsToleranceRules, ToleranceOverrideWithWhenNeedsNoFilters)
+{
+    const TempTomlFile withoutTicket(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+reason = "wider bound"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)");
+    const TestSettings loaded(withoutTicket.path());
+    ASSERT_EQ(loaded.toleranceRules().size(), 1U);
+    const auto& rule = loaded.toleranceRules()[0];
+    EXPECT_TRUE(rule.filters.empty());
+    EXPECT_TRUE(rule.ticket.empty());
+    EXPECT_EQ(rule.reason, "wider bound");
+    ASSERT_EQ(rule.when.size(), 1U);
+    EXPECT_EQ(rule.when[0].key, "dtype");
+    EXPECT_FLOAT_EQ(rule.atol, 0.5F);
+    EXPECT_FLOAT_EQ(rule.rtol, 0.25F);
+
+    const TempTomlFile withTicket(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+ticket = "T-1"
+reason = "wider bound"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)");
+    const TestSettings ticketed(withTicket.path());
+    ASSERT_EQ(ticketed.toleranceRules().size(), 1U);
+    EXPECT_EQ(ticketed.toleranceRules()[0].ticket, "T-1");
+
+    const std::string neither = toleranceLoadError(R"(
+[[tolerance_overrides]]
+reason = "r"
+atol = 0.5
+rtol = 0.25
+)");
+    EXPECT_NE(neither.find("filters"), std::string::npos) << neither;
+    EXPECT_NE(neither.find("when"), std::string::npos) << neither;
+
+    const TempTomlFile plain(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+atol = 0.5
+rtol = 0.25
+)");
+    const TestSettings plainSettings(plain.path());
+    ASSERT_EQ(plainSettings.toleranceRules().size(), 1U);
+    EXPECT_TRUE(plainSettings.toleranceRules()[0].when.empty());
+    EXPECT_TRUE(plainSettings.toleranceRules()[0].reason.empty());
+}
+
+TEST(TestSettingsToleranceRules, ToleranceOverrideWithWhenNeedsAReason)
+{
+    const std::string missing = toleranceLoadError(R"(
+[[tolerance_overrides]]
+ticket = "T-1"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)");
+    EXPECT_NE(missing.find("[[tolerance_overrides]] entry with 'when' missing 'reason'"),
+              std::string::npos)
+        << missing;
+
+    const std::string empty = toleranceLoadError(R"(
+[[tolerance_overrides]]
+ticket = "T-1"
+reason = ""
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)");
+    EXPECT_NE(empty.find("[[tolerance_overrides]] entry with 'when' missing 'reason'"),
+              std::string::npos)
+        << empty;
+}
+
+TEST(TestSettingsToleranceRules, NameLookupIgnoresRunnerEntries)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+atol = 1.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 2.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+archs = ["gfx942"]
+atol = 3.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+op = "sdpa_fwd"
+atol = 4.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+platforms = ["linux"]
+atol = 5.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*"]
+reason = "r"
+when = {}
+atol = 6.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*"]
+archs = []
+atol = 7.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*"]
+platforms = []
+atol = 8.0
+rtol = 0.5
+)");
+    const TestSettings settings(file.path());
+    EXPECT_EQ(settings.toleranceRules().size(), 8U);
+    const auto found = settings.findToleranceOverride("MyNameTest");
+    ASSERT_TRUE(found.has_value());
+    EXPECT_FLOAT_EQ(found->atol, 1.0F);
+}
+
+TEST(TestSettingsToleranceRules, SelectorThatIsNotAnArrayIsALoadError)
+{
+    const char* const keys[]
+        = {"filters = \"*Alpha*\"", "archs = \"gfx942\"", "platforms = \"linux\""};
+    for(const char* key : keys)
+    {
+        const std::string error = toleranceLoadError(std::string(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)") + key + "\n");
+        const std::string name = std::string(key).substr(0, std::string(key).find(' '));
+        EXPECT_NE(error.find("'" + name + "'"), std::string::npos) << key << ": " << error;
+        EXPECT_NE(error.find("array"), std::string::npos) << key << ": " << error;
+    }
+}
+
 // NOLINTEND(readability-identifier-naming)

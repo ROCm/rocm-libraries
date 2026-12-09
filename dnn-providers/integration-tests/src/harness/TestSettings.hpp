@@ -81,6 +81,24 @@ struct DefectSkip
     std::vector<DefectSkipCondition> when;
 };
 
+// A [[tolerance_overrides]] entry with the keys the model runner matches on besides 'filters'.
+struct ToleranceRule
+{
+    std::vector<std::string> filters;
+    float atol = 0.0F;
+    float rtol = 0.0F;
+    std::string ticket;
+    // The operation the entry applies to. Empty: every operation.
+    std::string op;
+    // True when the entry has an 'op', 'when', 'archs' or 'platforms' key, even an empty one:
+    // only the model runner applies it.
+    bool runnerOnly = false;
+    std::string reason;
+    std::vector<std::string> archs;
+    std::vector<std::string> platforms;
+    std::vector<DefectSkipCondition> when;
+};
+
 // Loads a per-engine TOML settings file for integration tests.
 // Currently supports tolerance overrides, validator overrides and arch-scoped
 // test skips; additional settings (knobs, support matrix, etc.) will be added
@@ -157,7 +175,13 @@ struct DefectSkip
 //
 // Filters use GTest-style globs (globMatch with * wildcards).
 // For tolerance_overrides, later entries take precedence over earlier
-// ones when multiple filters match.
+// ones when multiple entries match. An entry matches the case name through
+// 'filters' (any glob). The model runner also reads 'when', 'op', 'archs' and 'platforms'
+// of an entry, which limit it to the cases that hold every 'when' term (same syntax as
+// [[defect_skips]]) on an operation, architecture and platform. An entry with 'when'
+// needs a non-empty 'reason' and may omit 'filters'; 'ticket' is optional. The bundle and
+// C++ graph harnesses have no case settings and ignore an entry with 'op', 'when', 'archs'
+// or 'platforms'.
 // For validator_overrides, an entry applies when a 'filters' glob matches the
 // gtest-formatted test name AND a 'tensors' glob matches the output tensor's
 // label (its name, or "uid=N" when the graph did not name it). Later entries
@@ -252,6 +276,10 @@ public:
 
         for(const auto& entry : _overrides)
         {
+            if(entry.runnerOnly)
+            {
+                continue;
+            }
             for(const auto& filter : entry.filters)
             {
                 if(globMatch(filter, testNameStr))
@@ -399,14 +427,13 @@ public:
         return _defectSkips;
     }
 
-private:
-    struct OverrideEntry
+    // The [[tolerance_overrides]] entries in file order, for the model runner.
+    const std::vector<ToleranceRule>& toleranceRules() const
     {
-        std::vector<std::string> filters;
-        float atol;
-        float rtol;
-    };
+        return _overrides;
+    }
 
+private:
     struct ValidatorEntry
     {
         std::vector<std::string> filters;
@@ -492,7 +519,41 @@ private:
         return result;
     }
 
-    static OverrideEntry parseToleranceOverride(const toml::node& node)
+    // Like parseStringArray, but a key that is present and not an array is a load error, so a
+    // selector cannot be dropped silently.
+    static std::vector<std::string>
+        parseSelectorArray(const toml::table& entry, std::string_view key, const char* sectionName)
+    {
+        if(entry.contains(key) && !entry[key].is_array())
+        {
+            throw std::runtime_error(std::string(sectionName) + " entry '" + std::string(key)
+                                     + "' must be an array of strings");
+        }
+        return parseStringArray(entry, key, sectionName);
+    }
+
+    // The terms of the 'when' table of `entry`; empty when it has none.
+    static std::vector<DefectSkipCondition> parseWhenTable(const toml::table& entry,
+                                                           const char* section)
+    {
+        std::vector<DefectSkipCondition> terms;
+        if(!entry.contains("when"))
+        {
+            return terms;
+        }
+        const auto* whenTable = entry["when"].as_table();
+        if(whenTable == nullptr)
+        {
+            throw std::runtime_error(std::string(section) + " entry 'when' is not a table");
+        }
+        for(const auto& [key, value] : *whenTable)
+        {
+            terms.push_back(parseDefectSkipCondition(key.str(), value, section));
+        }
+        return terms;
+    }
+
+    static ToleranceRule parseToleranceOverride(const toml::node& node)
     {
         static constexpr const char* K_SECTION = "TestSettings: [[tolerance_overrides]]";
 
@@ -502,12 +563,41 @@ private:
             throw std::runtime_error(std::string(K_SECTION) + " entry is not a table");
         }
 
-        OverrideEntry parsed;
-        parsed.filters = parseStringArray(*table, "filters", K_SECTION);
-        if(parsed.filters.empty())
+        ToleranceRule parsed;
+        const bool hasWhen = table->contains("when");
+        parsed.runnerOnly = hasWhen || table->contains("op") || table->contains("archs")
+                            || table->contains("platforms");
+        parsed.filters = parseSelectorArray(*table, "filters", K_SECTION);
+        if(parsed.filters.empty() && !hasWhen)
         {
-            throw std::runtime_error(std::string(K_SECTION) + " entry missing 'filters' array");
+            throw std::runtime_error(std::string(K_SECTION) + " entry needs 'filters' or 'when'");
         }
+
+        const auto optionalString = [&](std::string_view key) {
+            std::string result;
+            if(table->contains(key))
+            {
+                const auto value = (*table)[key].value<std::string>();
+                if(!(*table)[key].is_string() || !value.has_value())
+                {
+                    throw std::runtime_error(std::string(K_SECTION) + " entry '" + std::string(key)
+                                             + "' must be a string");
+                }
+                result = *value;
+            }
+            return result;
+        };
+        parsed.ticket = optionalString("ticket");
+        parsed.op = optionalString("op");
+        parsed.reason = optionalString("reason");
+        if(hasWhen && parsed.reason.empty())
+        {
+            throw std::runtime_error(std::string(K_SECTION)
+                                     + " entry with 'when' missing 'reason'");
+        }
+        parsed.archs = parseSelectorArray(*table, "archs", K_SECTION);
+        parsed.platforms = parseSelectorArray(*table, "platforms", K_SECTION);
+        parsed.when = parseWhenTable(*table, K_SECTION);
 
         auto atol = (*table)["atol"].value<double>();
         if(!atol.has_value())
@@ -828,22 +918,11 @@ private:
         }
         parsed.archs = parseStringArray(*table, "archs", K_SECTION);
         parsed.platforms = parseStringArray(*table, "platforms", K_SECTION);
-        if(const auto when = (*table)["when"])
-        {
-            const auto* whenTable = when.as_table();
-            if(whenTable == nullptr)
-            {
-                throw std::runtime_error(std::string(K_SECTION) + " entry 'when' is not a table");
-            }
-            for(const auto& [key, value] : *whenTable)
-            {
-                parsed.when.push_back(parseDefectSkipCondition(key.str(), value, K_SECTION));
-            }
-        }
+        parsed.when = parseWhenTable(*table, K_SECTION);
         return parsed;
     }
 
-    std::vector<OverrideEntry> _overrides;
+    std::vector<ToleranceRule> _overrides;
     std::vector<ValidatorEntry> _validatorOverrides;
     std::vector<SkipEntry> _skips;
     std::optional<double> _floatSummationOrder;

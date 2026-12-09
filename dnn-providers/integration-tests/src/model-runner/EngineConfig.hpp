@@ -22,6 +22,13 @@ struct SkipHit
     std::string reason;
 };
 
+// The tolerance of a [[tolerance_overrides]] entry that matched a case.
+struct ToleranceHit
+{
+    float atol = 0.0F;
+    float rtol = 0.0F;
+};
+
 namespace detail
 {
 
@@ -32,14 +39,27 @@ struct SkipTerm
     std::vector<bool> marked;
 };
 
-struct ResolvedSkip
+// Where an entry applies: architecture and platform lists and the resolved 'when' terms.
+struct ResolvedScope
 {
-    SkipHit hit;
     std::vector<std::string> archs;
     std::vector<std::string> platforms;
     std::vector<SkipTerm> terms;
     // False when a 'when' key is not an axis of the model; the entry then matches no case.
     bool appliesToModel = true;
+};
+
+struct ResolvedSkip
+{
+    SkipHit hit;
+    ResolvedScope scope;
+};
+
+struct ResolvedTolerance
+{
+    std::vector<std::string> filters;
+    ToleranceHit hit;
+    ResolvedScope scope;
 };
 
 } // namespace detail
@@ -52,9 +72,10 @@ public:
     // No TOML: the plain base and no skips.
     EngineConfig() = default;
 
-    // Reads [model_runner.<op>] and [[defect_skips]] of `toml`. A 'when' key that is not an axis
-    // of the model makes its entry match no case, and `warnings` gets one line for it. Throws
-    // std::runtime_error for a load error, an unknown base or a value that the axis does not hold.
+    // Reads [model_runner.<op>], [[defect_skips]] and [[tolerance_overrides]] of `toml`. A
+    // 'when' key that is not an axis of the model makes its entry match no case, and `warnings`
+    // gets one line for it. Throws std::runtime_error for a load error, an unknown base or a
+    // value that the axis does not hold.
     EngineConfig(const std::filesystem::path& toml,
                  const Model& model,
                  const std::string& op,
@@ -67,9 +88,18 @@ public:
     std::optional<SkipHit>
         findSkip(const Case& c, const std::string& arch, const std::string& platform) const;
 
+    // The last [[tolerance_overrides]] entry, in file order, that applies to the operation, holds
+    // for the case on this architecture and platform, and either has no 'filters' or has one
+    // that globs `testName`.
+    std::optional<ToleranceHit> findTolerance(const std::string& testName,
+                                              const Case& c,
+                                              const std::string& arch,
+                                              const std::string& platform) const;
+
 private:
     std::string _base;
     std::vector<detail::ResolvedSkip> _skips;
+    std::vector<detail::ResolvedTolerance> _tolerances;
 };
 
 namespace detail

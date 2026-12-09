@@ -227,8 +227,28 @@ when = { head_dim_qk = "d192", dtype_q = ["bf16", "fp16"], bias = "!= absent" }
 ```
 
 A `when` value is a value id of the model, `"= <id>"`, `"!= <id>"`, or a list of ids. Every
-term must match. The first matching entry wins. The runner does not read `[[test_skips]]`; those entries apply to
-the bundle tests only.
+term must match. The first matching entry wins. The runner does not read `[[test_skips]]`;
+those entries apply to the bundle tests only.
+
+A `[[tolerance_overrides]]` entry can name cases by their settings in the same way. It takes
+`when`, `archs`, `platforms` and `op` like a defect skip, and `filters` is then optional:
+
+```toml
+[[tolerance_overrides]]
+reason = "bf16 output sums differ from the reference"   # required with 'when'
+ticket = "ALMIOPEN-1234"     # optional
+when = { dtype_io = "bf16", scale_source = "unset" }
+atol = 2.5e-2
+rtol = 1.6e-2
+```
+
+An entry matches a case when its `op`, `archs`, `platforms`, `when` and `filters` all hold; a
+missing key holds for every case. The last matching entry in the file wins, whether it has
+`when` or only `filters`, and it replaces the default or dynamic tolerance as a whole. A
+`when` key that is not a setting of the operation gives a warning and the entry matches no
+case. The bundle tests and the C++ graph tests have no case settings: they ignore an entry
+that has `op`, `when`, `archs` or `platforms`, even with an empty value. A selector that is
+present must be an array (`when`: a table); anything else is a load error.
 
 ## Ledger
 
