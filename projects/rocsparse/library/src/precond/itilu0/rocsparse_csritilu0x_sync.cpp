@@ -237,7 +237,8 @@ namespace rocsparse
                            T* __restrict__ uval_,
                            const rocsparse_index_base ubase_,
                            const T* __restrict__ dval0_,
-                           T* __restrict__ dval_)
+                           T* __restrict__ dval_,
+                           J* __restrict__ rejected_)
     {
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
         static_assert(BLOCKSIZE > 0, "BLOCKSIZE must be positive.");
@@ -288,6 +289,10 @@ namespace rocsparse
                         //
                         auto       ss     = std::abs(s);
                         const bool finite = !std::isinf(ss) && !std::isnan(ss);
+                        if(!finite)
+                        {
+                            *rejected_ = 1;
+                        }
                         if(in_L)
                         {
                             for(J h = i; h < nl; ++h)
@@ -752,6 +757,7 @@ public:
                 = (compute_nrm_residual) ? setup.info.nrm_residual : nullptr;
             floating_data_t<T>* p_nrm_corr = (compute_nrm_corr) ? setup.info.nrm_corr : nullptr;
             J*                  p_iter     = setup.info.iter;
+            J*                  p_rejected = setup.info.rejected;
             floating_data_t<T>* log_mxcorr = (compute_nrm_corr) ? setup.log_mxcorr : nullptr;
             floating_data_t<T>* log_mxresidual
                 = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
@@ -804,7 +810,8 @@ public:
                         layout_x_next.uval,
                         ubase_,
                         dval_,
-                        layout_x_next.dval);
+                        layout_x_next.dval,
+                        p_rejected);
                     //
                     // Copy (before stopping criteria).
                     //
@@ -871,6 +878,7 @@ public:
                 //
                 // CALCULATE CORRECTION.
                 //
+                RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(p_rejected, 0, sizeof(J), stream));
                 rocsparse::kernel_correction_dispatch<BLOCKSIZE, T, I, J>(m_,
                                                                           mean,
                                                                           handle_->wavefront_size,
@@ -895,7 +903,8 @@ public:
                                                                           layout_x_next.uval,
                                                                           ubase_,
                                                                           dval_,
-                                                                          layout_x_next.dval);
+                                                                          layout_x_next.dval,
+                                                                          p_rejected);
                 if(compute_nrm_corr)
                 {
                     //
@@ -941,8 +950,10 @@ public:
                                                         hipMemcpyDeviceToDevice));
 
                 floating_data_t<T> nrm_indicator;
+                J                  rejected = 0;
                 if(stopping_criteria || verbose)
                 {
+                    RETURN_IF_HIP_ERROR(rocsparse::on_host(&rejected, p_rejected, stream));
                     if(compute_nrm_corr)
                     {
                         //
@@ -1016,8 +1027,9 @@ public:
                         RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
                         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
                     }
-                    else
+                    else if(rejected == 0)
                     {
+                        // A sweep that rejected an update can't show convergence.
                         if((nrm_indicator <= tol_))
                         {
                             nmaxiter_[0] = iter + 1;
@@ -1026,6 +1038,7 @@ public:
                         }
                     }
 
+                    if(rejected == 0)
                     {
                         //
                         // To avoid some stagnation.
