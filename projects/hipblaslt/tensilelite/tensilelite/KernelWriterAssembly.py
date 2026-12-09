@@ -30226,8 +30226,10 @@ class KernelWriterAssembly(KernelWriter):
 
     if tdmSharedScaleSetActive(kernel):
       # Fold wrap into the shared-set owner (tdmSharedSetOrder), not the argument pair's first member.
-      return self._hoistTdmSharedScaleWrapUSel(
-          kernel, tdmSharedSetOrder(kernel, tcA, tcB)[0])
+      mod.add(self._hoistTdmSharedScaleWrapUSel(
+          kernel, tdmSharedSetOrder(kernel, tcA, tcB)[0]))
+      mod.add(self._releaseFoldedScaleStaggerSgprs(kernel))
+      return mod
     if self.tdmPairOnEveryWave(kernel, tPA, tPB):
       # Each set wraps by its own tensor's WrapU; there is no choice to fold.
       return mod
@@ -30260,6 +30262,46 @@ class KernelWriterAssembly(KernelWriter):
                 src0=scaleWrap if carriedOnScc1 else ownerWrap,
                 src1=ownerWrap if carriedOnScc1 else scaleWrap,
                 comment=comment))
+    return mod
+
+  def _releaseFoldedScaleStaggerSgprs(self, kernel) -> Module:
+    """Return each folded scale's WrapU and GlobalReadIncs SGPRs to the pool once the fold is done.
+
+    _hoistTdmSharedScaleWrapUSel has just copied WrapU{tc} into the shared-set owner's
+    WrapU on the waves that carry tc, and tdmSetupIncrementWaveSeparated did the same for
+    its increment (tdmABIncs). From here on the unroll loop steps the shared set by the
+    owner's registers only, so the scale's own pair and increment have one reader left:
+    removeStaggerAB, which rebases each tensor for the K tail. A kernel that emits no
+    removeStaggerAB (no tail loop, one summation loop) therefore holds three dead SGPRs
+    across the whole tile, through the store-address setup where the pool peaks.
+
+    Both are recomputed by the next tile's calculateStagger before they are read again,
+    and the UNDEF makes any reader this misses fail to assemble instead of reading a
+    reused register.
+
+    Limited to persistent kernels, where the budget is short; PrefetchAcrossPersistent
+    checkpoints WrapU{tc} as borrowed stagger state and ReuseAcrossPersistent emits the
+    compute section twice, so both keep the registers.
+    """
+    mod = Module("ReleaseFoldedScaleStaggerSgprs")
+    if not isPersistent(kernel) or not kernel["NoTailLoop"] or self.states.actualSummationLoops != 1:
+      return mod
+    if kernel["PrefetchAcrossPersistent"] or kernel["ReuseAcrossPersistent"]:
+      return mod
+    names = []
+    for tc in ("MXSA", "MXSB"):
+      # The same members _hoistTdmSharedScaleWrapUSel folds.
+      if not kernel["ProblemType"][f"MXBlock{tc[-1]}"] or tc in tdmStashedMembers(kernel):
+        continue
+      names.append(f"WrapU{tc}")
+      if getattr(self.states, tc.lower()).numSgprGlobalReadIncs > 0:
+        names.append(f"GlobalReadIncs{tc}")
+    for name in names:
+      # undefineSgpr leaves the name in self.sgprs, so a second emit of this module
+      # would check in whatever now sits in that slot.
+      reg = self.sgprPool.getPool()[self.sgprs[name]] if name in self.sgprs else None
+      if reg is not None and reg.status == RegisterPool.Status.InUse and reg.tag == name:
+        mod.add(self.undefineSgpr(name))
     return mod
 
   def tdmIncrementABWaveSperated(self, kernel, tPA, tPB, loopIdx=None, prefetchIndex=0,
