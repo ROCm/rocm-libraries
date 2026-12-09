@@ -175,7 +175,7 @@ namespace rocblaslt
 
         // A controller that still holds a probe whose free HIP refused, such as one
         // whose setup failed after the allocation, would lose it here, so the
-        // library keeps it for the next hipblasLtCreate or hipblasLtDestroy. Any
+        // library keeps it for a later hipblasLtCreate or hipblasLtDestroy. Any
         // other failed free leaks the probe. Either way it's logged, best-effort. A
         // handle kept after a refusal keeps its controller instead.
         Controller::~Controller()

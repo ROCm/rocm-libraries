@@ -1098,14 +1098,19 @@ namespace
 
     // The library reads HIPBLASLT_ADAPTIVE_SM_COUNT once per process, so the cases
     // for the adaptive SM controller's pinned probe buffer run in a copy of this
-    // binary with it set. main() clears it everywhere else.
+    // binary with it set. main() clears it everywhere else. Outside the throwing-log
+    // run the copy also drops inherited logging variables, so the adaptive SM log
+    // goes to stderr, where FailedSetupFreeIsLogged reads it.
     TEST(HandleFaults_AdaptiveSm, ProbeCasesPassInChild)
     {
         if(!outsideAdaptiveChild())
             GTEST_SKIP() << "already running with HIPBLASLT_ADAPTIVE_SM_COUNT=1";
+        std::vector<std::string> dropped = {"HIPBLASLT_ADAPTIVE_SM_"};
+        if(std::getenv(kLogChildMarker) == nullptr)
+            dropped.push_back("HIPBLASLT_LOG_");
         EXPECT_TRUE(passesInChild(
             {std::string(kAdaptiveChildMarker) + "=1", "HIPBLASLT_ADAPTIVE_SM_COUNT=1"},
-            {"HIPBLASLT_ADAPTIVE_SM_"},
+            dropped,
             "HandleFaults_AdaptiveSmProbe.*"))
             << "the adaptive SM probe cases failed; their output is above";
     }
@@ -1287,8 +1292,9 @@ namespace
     }
 
     // Controller setup fails after the probe allocation, and the probe's free
-    // fails for a reason other than a capture. The handle is still created, the
-    // probe leaks, and the leak is logged.
+    // fails for a reason other than a capture. The handle is still created, and
+    // the probe leaks, logged as a leak: it isn't kept, so destroying the handle
+    // (which retries kept buffers) leaves it allocated.
     TEST(HandleFaults_AdaptiveSmProbe, FailedSetupFreeIsLogged)
     {
         if(outsideAdaptiveChild())
@@ -1302,13 +1308,23 @@ namespace
         const std::string log    = captureStderr([&] { status = hipblasLtCreate(&handle); });
         EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(state.injected, 2);
-        EXPECT_EQ(state.host.size(), 1u) << "expected one pinned host buffer, the probe";
+        void* const probe = state.host.size() == 1 ? state.host[0] : nullptr;
+        EXPECT_NE(probe, nullptr) << "expected one pinned host buffer, the probe";
         if(std::getenv(kLogChildMarker) == nullptr)
+        {
             EXPECT_NE(log.find("probe hipHostFree failed"), std::string::npos)
                 << "the leaked probe wasn't logged; stderr was:\n"
                 << log;
+            EXPECT_NE(log.find("the probe leaks"), std::string::npos)
+                << "the probe should be logged as leaked; stderr was:\n"
+                << log;
+        }
         if(status == HIPBLAS_STATUS_SUCCESS)
             EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(std::count(state.live.begin(), state.live.end(), probe), 1)
+            << "the leaked probe should still be allocated";
+        EXPECT_EQ(std::count(state.hostFreed.begin(), state.hostFreed.end(), probe), 0)
+            << "the leaked probe was kept and retried";
         releaseLive();
     }
 

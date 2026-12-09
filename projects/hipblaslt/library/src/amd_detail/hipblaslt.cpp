@@ -748,11 +748,12 @@ namespace
 {
     // Buffers whose free HIP refused because a stream capture was in progress, at a
     // point where no handle can own them: the rollback hipFree in hipblasLtCreate,
-    // and the adaptive SM controller's probe when its setup fails. HIP accepts the
-    // same free once the capture ends, so the next hipblasLtCreate or
-    // hipblasLtDestroy retries them. The slots
-    // are a fixed array of lock-free atomics, so keeping or retrying a buffer never
-    // allocates, locks or throws, and no failure can lose a buffer already kept.
+    // and the handle's setup frees of its optional buffers (check-numerics flag,
+    // mirror, adaptive SM probe). HIP accepts the same free once the capture ends,
+    // so each later hipblasLtCreate, and hipblasLtDestroy of a non-null handle,
+    // makes one best-effort pass over them. The slots are a fixed array of
+    // lock-free atomics, so keeping or retrying a buffer never allocates, locks or
+    // throws, and no failure can lose a buffer already kept.
     // They need no cleanup: nothing may call hipFree at unload, when HIP may
     // already be shut down. hipblaslt.h and the fault helper rely on the capacity.
     constexpr size_t c_pendingRollbackSlots = 32;
