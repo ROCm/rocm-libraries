@@ -201,10 +201,12 @@ tile's knob space holds them: every (tile x knob) configuration is listed by
 `dispatch_gdn_decode_bases`) and pinnable by its `spec_id` plus `tuning_knobs`
 and/or `tuning_id`. On single-wave `fuse_conv` tiles each knob set at each
 `waves_per_eu` value is also listed in the `row_loads` order auto does not
-choose there. Adding a spec knob (such as `row_loads` or `state_saddr`) changes
-every `config_key` and every result's `spec_hash`, `compile_key` and
-`selection_key` (`auto`'s included; its kernel name and IR are unchanged, so it
-costs one recompile): re-sweep any `tuning_id` recorded before it. A knob that changes no code on another shape
+choose there. Adding `row_loads` changed every `config_key` and every result's
+`spec_hash`, `compile_key` and `selection_key` (`auto`'s included; its kernel
+name and IR are unchanged, so it costs one recompile): re-sweep a `tuning_id`
+recorded before `row_loads`. Default-off `state_saddr` (`False`) is omitted from
+`GdnDecodeSpace.defaults()` and `GdnDecodeTunedSpec.identity()`, so stored pins
+and compile keys stay unchanged (`state_saddr=True` stays distinct). A knob that changes no code on another shape
 (one that shape does not read, or a `row_loads` that restates auto's order
 there) is dropped from `tuning_knobs`; a stored `tuning_id` replays only where
 none of its knobs is dropped. The sweep levels and pin rules are in

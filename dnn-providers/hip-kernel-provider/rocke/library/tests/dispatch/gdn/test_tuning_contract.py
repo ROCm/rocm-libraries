@@ -628,6 +628,10 @@ def test_state_saddr_is_discoverable_and_pinnable():
         assert dict(pinned.spec.knobs) == {"state_saddr": True}, req
         assert pinned.spec.kernel_spec.state_saddr is True
         assert pinned.spec.kernel_spec.state_saddr_on is True
+        assert pinned.spec.config_key != auto.spec.config_key, req
+        assert pinned.kernel_id.spec_hash != auto.kernel_id.spec_hash, req
+        assert pinned.kernel_id.compile_key != auto.kernel_id.compile_key, req
+        assert pinned.spec.identity().get("state_saddr") is True, req
         assert dispatch_gdn_decode(pinned.request).spec == pinned.spec
         listed = [
             r.spec
@@ -635,6 +639,98 @@ def test_state_saddr_is_discoverable_and_pinnable():
             if r.candidate.spec_id == spec_id
         ]
         assert pinned.spec in listed, req
+
+
+# Stored ``origin/develop`` GDN/KDA pins recorded before ``state_saddr``
+# existed: ``(req, expected_tuning_id, expected_spec_hash)``.
+_PRE_STATE_SADDR_PINS = (
+    (
+        _req(),
+        "nw2_wtk16_bpv8_wpe0@8f4ae5f26e036e83",
+        "7da588c368f90901",
+    ),
+    (
+        _req(gate_kind="kda", state_dtype="f32"),
+        "kda_nw1_wtk16_bpv16_wpe0@609358d8d46d77ba",
+        "b401617a02fb3f4b",
+    ),
+    (
+        _req(heads=16, state_dtype="f32", **_FUSED),
+        "nw8_wtk16_bpv1_wpe4@dd013011f08f87e7",
+        "4bd7bfa834c5452f",
+    ),
+    (
+        _req(gate_kind="kda", state_dtype="f32", **_FUSED),
+        "kda_nw4_wtk8_bpv1_wpe0@f5a4ad8382264dbc",
+        "0ff132bc562b9e91",
+    ),
+    (
+        _req(spec_id="nw2_wtk16_bpv8"),
+        "nw2_wtk16_bpv8_wpe0@b8f1d65300e2477a",
+        "fc5637b56d3ed0c7",
+    ),
+    (
+        _req(
+            gate_kind="kda",
+            state_dtype="f32",
+            spec_id="kda_nw4_wtk16_bpv1",
+            tuning_knobs={
+                "dpp_reduce": True,
+                "state_load_hint": "streaming",
+                "waves_per_eu": 4,
+            },
+            **_FUSED,
+        ),
+        "kda_nw4_wtk16_bpv1_wpe4@5c445a62ec310f44",
+        "e4e9fa9ce1270da6",
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "req,expected_tid,expected_spec_hash",
+    _PRE_STATE_SADDR_PINS,
+    ids=[tid.split("@", 1)[0] for _, tid, _ in _PRE_STATE_SADDR_PINS],
+)
+def test_state_saddr_off_preserves_stored_develop_pins_and_identities(
+    req, expected_tid, expected_spec_hash
+):
+    """Default-off ``state_saddr=False`` is omitted from both
+    ``GdnDecodeSpace.defaults()`` and ``GdnDecodeTunedSpec.identity()``, so
+    every stored ``origin/develop`` pin keeps its ``config_key``,
+    ``tuning_id``, ``spec_hash`` and ``compile_key`` and replays directly."""
+    got = dispatch_gdn_decode(req)
+    assert got.spec.kernel_spec.state_saddr is False
+    assert "state_saddr" not in rules._SPEC_DEFAULTS
+    assert "state_saddr" not in got.spec.identity()
+    assert got.spec.tuning_id == expected_tid
+    assert got.spec.config_key == expected_tid.rsplit("@", 1)[1]
+    assert got.kernel_id.spec_hash == expected_spec_hash
+    assert (
+        got.kernel_id.compile_key == f"{ARCH}:rocke-gdn-decode/v1:{expected_spec_hash}"
+    )
+    # Stored (spec_id, tuning_id, knobs) and bare (spec_id, tuning_id) pins
+    # from origin/develop replay identically.
+    replayed_both = dispatch_gdn_decode(
+        replace(
+            req,
+            spec_id=got.candidate.spec_id,
+            tuning_id=expected_tid,
+            tuning_knobs=got.spec.knobs,
+        )
+    )
+    replayed_bare = dispatch_gdn_decode(
+        replace(
+            req,
+            spec_id=got.candidate.spec_id,
+            tuning_id=expected_tid,
+            tuning_knobs=(),
+        )
+    )
+    assert replayed_both.spec == got.spec
+    assert replayed_bare.spec == got.spec
+    assert replayed_both.kernel_id.spec_hash == expected_spec_hash
+    assert replayed_bare.kernel_id.spec_hash == expected_spec_hash
 
 
 def test_resolve_cache_does_not_alias_int_and_float_waves_per_eu():

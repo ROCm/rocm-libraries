@@ -553,11 +553,14 @@ that restates auto's order) is dropped rather than refused, and the result's exp
 (`dropped tuning_knobs that change no code here [...]`); a value outside its knob's axis is refused. So `tuning_knobs` alone (`tuning_id`
 `auto`) carry a configuration across shapes. A stored `tuning_id` does not: it names the knob set
 that was canonical where it was recorded, and where scope drops one of those knobs the pin is
-refused, naming the dropped knobs. Adding `state_saddr` (like `row_loads` before it) changed every `config_key`, since the key
+refused, naming the dropped knobs. Adding `row_loads` changed every `config_key`, since the key
 fingerprints every knob default, and the field is part of every result's `spec_hash`,
 `compile_key` and `selection_key`, `auto`'s included (kernel name and IR are unchanged, so `auto`
 selects the same kernels, but a cached build under the old key is rebuilt once): a `tuning_id`
-recorded before it is refused as stale and must be re-swept. A bare `spec_id` pin (no `tuning_id`, no knobs) runs the
+recorded before `row_loads` is refused as stale and must be re-swept. Default-off `state_saddr`
+(`False`) is omitted from both `GdnDecodeSpace.defaults()` and `GdnDecodeTunedSpec.identity()`,
+so stored `config_key`, `tuning_id`, `spec_hash`, `compile_key` and `selection_key` values
+recorded before `state_saddr` existed stay unchanged (`state_saddr=True` stays distinct in both). A bare `spec_id` pin (no `tuning_id`, no knobs) runs the
 tile's base configuration: every knob at its default (flags off, hints `default`, `waves_per_eu`
 `0`).
 
