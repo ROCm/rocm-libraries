@@ -239,6 +239,22 @@ namespace rocsparse
         }
     }
 
+    // |a - b| / scale, scaling before subtracting so that two large entries don't overflow.
+    template <typename T>
+    ROCSPARSE_DEVICE_ILF floating_data_t<T>
+                         scaled_distance(const T a, const T b, const floating_data_t<T> scale)
+    {
+        const floating_data_t<T> dr = rocsparse::real(a) / scale - rocsparse::real(b) / scale;
+        if constexpr(std::is_same_v<T, floating_data_t<T>>)
+        {
+            return std::abs(dr);
+        }
+        else
+        {
+            return std::hypot(dr, rocsparse::imag(a) / scale - rocsparse::imag(b) / scale);
+        }
+    }
+
     template <int BLOCKSIZE, int WFSIZE, typename T, typename I, typename J>
     // Async (in-place) sweep: see note above kernel_correction_no_norm; lval_/uval_/dval_
     // are exchanged across threads and therefore must not be __restrict__.
@@ -270,10 +286,11 @@ namespace rocsparse
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
         static_assert(BLOCKSIZE > 0, "BLOCKSIZE must be positive.");
         static_assert(BLOCKSIZE % WFSIZE == 0, "BLOCKSIZE must be a multiple of WFSIZE.");
-        floating_data_t<T> nrm          = 0;
-        floating_data_t<T> corr         = 0;
-        const bool         compute_nrm  = (nrm_ != nullptr);
-        const bool         compute_corr = (nrm_corr_ != nullptr);
+        floating_data_t<T>       nrm          = 0;
+        floating_data_t<T>       corr         = 0;
+        const bool               compute_nrm  = (nrm_ != nullptr);
+        const bool               compute_corr = (nrm_corr_ != nullptr);
+        const floating_data_t<T> nrm0         = (compute_corr) ? nrm0_[0] : floating_data_t<T>(1);
         __shared__ floating_data_t<T> sdata[BLOCKSIZE / WFSIZE];
 
         static constexpr uint32_t nid = BLOCKSIZE / WFSIZE;
@@ -370,8 +387,8 @@ namespace rocsparse
                                     {
                                         if(compute_corr)
                                         {
-                                            corr = rocsparse::max(corr,
-                                                                  std::abs(s - lval_[lshift + h]));
+                                            corr = rocsparse::max(
+                                                corr, scaled_distance(s, lval_[lshift + h], nrm0));
                                         }
                                         lval_[lshift + h] = s;
                                         break;
@@ -386,8 +403,8 @@ namespace rocsparse
                                     {
                                         if(compute_corr)
                                         {
-                                            corr = rocsparse::max(corr,
-                                                                  std::abs(s - uval_[ushift + h]));
+                                            corr = rocsparse::max(
+                                                corr, scaled_distance(s, uval_[ushift + h], nrm0));
                                         }
                                         uval_[ushift + h] = s;
                                         break;
@@ -398,7 +415,8 @@ namespace rocsparse
                             {
                                 if(compute_corr)
                                 {
-                                    corr = rocsparse::max(corr, std::abs(s - dval_[col]));
+                                    corr = rocsparse::max(corr,
+                                                          scaled_distance(s, dval_[col], nrm0));
                                 }
                                 dval_[col] = s;
                             }
@@ -435,7 +453,7 @@ namespace rocsparse
             rocsparse::blockreduce_max<BLOCKSIZE / WFSIZE>(hipThreadIdx_x, sdata);
             if(hipThreadIdx_x == 0)
             {
-                rocsparse::atomic_max(nrm_corr_, sdata[0] / nrm0_[0]);
+                rocsparse::atomic_max(nrm_corr_, sdata[0]);
             }
         }
     }

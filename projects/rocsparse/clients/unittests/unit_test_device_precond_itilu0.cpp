@@ -1694,6 +1694,16 @@ TEST_F(PrecondItilu0, async_split_correction_history_without_residual)
         start[k + 1] = 3.0f;
         cases.push_back({"band upper", a, start, 0.5f});
     }
+    {
+        // L(1,0) goes from +2^127 to -2^127: the difference of the two overflows a float,
+        // their difference over max|A| = 2^127 does not.
+        csr_matrix<float> a;
+        a.n   = 2;
+        a.ptr = {0, 1, 3};
+        a.ind = {0, 0, 1};
+        a.val = {-1.0f, std::ldexp(1.0f, 127), 1.0f};
+        cases.push_back({"no overflow", a, a.val, 2.0f});
+    }
 
     for(const int fill : {0xa7, 0x5a})
         for(const auto& c : cases)
