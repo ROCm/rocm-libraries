@@ -1238,9 +1238,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                                     {0, n0},
                                     like.get_tile_distribution());
         };
+        // (a slice read a slice ahead of its use)
+        auto sum_ahead = load_tile(slice_window(number<0>{}));
         static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
-            auto window = slice_window(s);
-            auto q      = TileAsFloat(load_tile(window), true);
+            const auto q_raw = sum_ahead;
+            if constexpr(s + 1 < kN1 / kNormSliceN)
+                sum_ahead = load_tile(slice_window(number<s + 1>{}));
+            auto q = TileAsFloat(q_raw, true);
             // (a slice has the tile's rows)
             SweepRowPairs(q, [&](index_t i_row, const FloatPair& pair) {
                 pair_sum(i_row) += pair;
@@ -1514,9 +1518,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         };
 
         const auto f_sum = [](auto e0, auto e1) { return e0 + e1; };
+        // (a slice read a slice ahead of its use)
+        auto x_ahead = load_tile(slice_window(number<0>{}));
         static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
-            auto window = slice_window(s);
-            set_slice(s, TileAsFloat(load_tile(window), true));
+            const auto x_slice = x_ahead;
+            if constexpr(s + 1 < kN1 / kNormSliceN)
+                x_ahead = load_tile(slice_window(number<s + 1>{}));
+            set_slice(s, TileAsFloat(x_slice, true));
         });
         // this team's head of a row: its sum and sum of squares, then its mean and the squares
         // about it (HeadMoments; a second pass where a row asks)
