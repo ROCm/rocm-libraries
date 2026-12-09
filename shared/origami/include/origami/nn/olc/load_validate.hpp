@@ -25,7 +25,7 @@ ORIGAMI_EXPORT build_identity_t build_identity();
 // one-line reason in @p detail.
 namespace origami::nn::olc::detail {
 
-/// arch, dtype, feature schema hash, Origami source hash (status incompatible).
+/// arch, dtype, feature schema hash (status incompatible).
 bool validate_stamps(const ensemble_t&       model,
                      const deployment_t&     target,
                      const build_identity_t& identity,

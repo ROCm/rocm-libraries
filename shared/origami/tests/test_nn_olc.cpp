@@ -197,7 +197,7 @@ TEST_CASE("NN: load_olc_model loads an ORIOLC model for its deployment", "[nn][o
   REQUIRE_FALSE(origami::nn::model_info(handle).has_value());
 }
 
-TEST_CASE("NN: load_olc_model refuses a model of other sources or another library", "[nn][olc]") {
+TEST_CASE("NN: load_olc_model refuses a model of another schema or another library", "[nn][olc]") {
   if (!olc_fixtures_available())
     FAIL("OLC fixtures not found at " << olc_test_data());
   const auto b = olc_model("olc_model_bf16.orr");
@@ -205,11 +205,11 @@ TEST_CASE("NN: load_olc_model refuses a model of other sources or another librar
   std::string detail;
 
   auto other = b.identity;
-  other.origami_source_hash = "sha256:other";
+  other.feature_schema_hash = "sha256:other";
   REQUIRE(origami::nn::load_olc_model(b.path, b.target, other, &status, &detail) ==
           origami::nn::invalid_handle);
   REQUIRE(status == olc::status_t::incompatible);
-  REQUIRE(detail.find("origami source") != std::string::npos);
+  REQUIRE(detail.find("feature schema") != std::string::npos);
 
   auto no_library            = b.target;
   no_library.library_kernels = nullptr;

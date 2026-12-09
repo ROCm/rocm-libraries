@@ -292,14 +292,14 @@ TEST_CASE("OLC library: loading and create()", "[nn][olc]") {
     CHECK(detail.find("RETRAIN-REQUIRED") != std::string::npos);
     CHECK(detail.find("lds_mode {0,0,0,0}") != std::string::npos);
   }
-  SECTION("arch, dtype and source checks come first") {
+  SECTION("arch, dtype and schema checks come first") {
     const auto lib = canonical_manifest(train);
     CHECK_FALSE(corrector_t::create(model, {"gfx942", "bf16", &lib}, id, st, detail));
     CHECK_FALSE(corrector_t::create(model, {"gfx950", "tf32", &lib}, id, st, detail));
     auto other                = id;
-    other.origami_source_hash = "sha256:other";
+    other.feature_schema_hash = "sha256:other";
     CHECK_FALSE(corrector_t::create(model, {"gfx950", "bf16", &lib}, other, st, detail));
-    CHECK(detail.find("origami source mismatch") != std::string::npos);
+    CHECK(detail.find("feature schema mismatch") != std::string::npos);
   }
   SECTION("malformed or foreign manifests") {
     auto bad = [&](const std::string& t, status_t want) {

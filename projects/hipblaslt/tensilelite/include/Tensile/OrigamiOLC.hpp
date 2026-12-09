@@ -57,7 +57,7 @@ namespace TensileLite
      *
      * Off unless HIPBLASLT_ORIGAMI_OLC=1. A prediction row's model is the one origami_nn_index
      * in its library directory maps the row's logic stem to (backend olc), loaded when the row
-     * is deserialized, once per model file, and used only if its stamps match this build and
+     * is deserialized, once per model file, and used only if it matches this build (feature schema) and
      * its manifest diff accepts that library (libraryManifest): kernels may be
      * removed, and added when their gated structural values were seen in training. Dtype
      * classes: "bf16" (A and B BFloat16), "tf32" (A/B/C/D Float with F32XdlMathOp XFloat32,

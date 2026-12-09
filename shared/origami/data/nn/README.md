@@ -51,7 +51,6 @@ The six models are tracked (2.2–3.2 MB each, 16 MB together; `*.orr binary` in
 `shared/origami/.gitattributes`). An OLC model loads only through `origami::nn::load_olc_model`,
 which checks it against the build and the kernel library it serves.
 
-Each model is stamped with the Origami sources it was trained against, and a build whose sources
-differ refuses it. `origami-tests "[shipped]"` fails when that would happen and says whether to
-re-stamp (`shared/origami/tools/origami_olc_restamp.py`) or retrain; see "Shipped OLC
-models" in `shared/origami/README.md`. Retraining happens outside this repository (OrigamiML).
+`origami-tests "[shipped]"` compares the features the models read with the ones they were
+validated with, bit for bit, and fails when an Origami change alters them: the models must then
+be retrained; see "Shipped OLC models" in `shared/origami/README.md`. Retraining happens outside this repository (OrigamiML).

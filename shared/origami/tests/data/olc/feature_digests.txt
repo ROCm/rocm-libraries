@@ -1,8 +1,7 @@
 # OLC features the shipped models (data/nn/olc) were validated with:
 # per parity sample and column, sha256 of the column as the model reads it
 # (test_olc.cpp, feature_digests). Recorded by origami-tests "[shipped]" with
-# ORIGAMI_OLC_RECORD_FEATURE_DIGESTS=<this file> when the models are retrained;
-# a re-stamp leaves it unchanged.
+# ORIGAMI_OLC_RECORD_FEATURE_DIGESTS=<this file> when the models are retrained.
 feature_schema_hash	sha256:6806e39b1dd4d533f408a9296d214183831b3318686b3c48f6e6131864d43b33
 parity_reference_v5.csv	c_ldstr_a	e64559907829ebb8c0fa6becb1ccc2677f19d64cef6856e64fecec965e3f367a
 parity_reference_v5.csv	c_ldstr_b	360d579dbd14759b41afdf7fb5e80c0101e15150ae401d59f92a1e32d129f7cb

@@ -467,18 +467,17 @@ TEST_CASE("OLC: compatibility checks", "[nn][olc]") {
     i.feature_schema_hash = "sha256:other";
     rejects(tg, i, "feature schema");
   }
-  SECTION("uncommitted tree with identical sources is accepted") {
+  SECTION("the Origami commit and source hash are provenance, not checked") {
+    REQUIRE(detail.find("(sources identical)") != std::string::npos);
     auto i           = id;
     i.origami_commit = "b926a6d757d2b617a0f8aaeab514dfcf35237979";
     REQUIRE(corrector_t::create(m, tg, i, st, detail));
     REQUIRE(st == status_t::ok);
-    REQUIRE(detail.find("differs") != std::string::npos);
-  }
-  SECTION("same commit, different source hash is rejected") {
-    auto i                = id;
+    REQUIRE(detail.find("(sources identical)") != std::string::npos);
     i.origami_source_hash = "sha256:other";
-    REQUIRE(i.origami_commit == m->head_string("origami_commit"));
-    rejects(tg, i, "origami source");
+    REQUIRE(corrector_t::create(m, tg, i, st, detail));
+    REQUIRE(st == status_t::ok);
+    REQUIRE(detail.find("(sources differ)") != std::string::npos);
   }
   SECTION("arch mismatch") {
     auto t = tg;
@@ -674,9 +673,9 @@ TEST_CASE("OLC: TF32 model slot, stamps and dtype gating", "[nn][olc]") {
   }
   SECTION("TF32 model keeps its own stamps") {
     auto i2                = id;
-    i2.origami_source_hash = "sha256:other";
+    i2.feature_schema_hash = "sha256:other";
     REQUIRE_FALSE(corrector_t::create(mt, tf32_slot, i2, st, detail));
-    REQUIRE(detail.find("origami source") != std::string::npos);
+    REQUIRE(detail.find("feature schema") != std::string::npos);
     REQUIRE_FALSE(
         corrector_t::create(mt, {"gfx942", "tf32", &mt->library_manifest()}, id, st, detail));
     REQUIRE(detail.find("arch") != std::string::npos);
@@ -737,9 +736,9 @@ TEST_CASE("OLC: FP8 model slot, stamps and dtype gating", "[nn][olc]") {
     REQUIRE_FALSE(corrector_t::create(mb, fp8_slot, id, st, detail));
     REQUIRE(detail.find("dtype mismatch") != std::string::npos);
     auto i2                = id;
-    i2.origami_source_hash = "sha256:other";
+    i2.feature_schema_hash = "sha256:other";
     REQUIRE_FALSE(corrector_t::create(mf, fp8_slot, i2, st, detail));
-    REQUIRE(detail.find("origami source") != std::string::npos);
+    REQUIRE(detail.find("feature schema") != std::string::npos);
   }
   SECTION("dtype gating: F8BS only") {
     const auto bf = corrector_t::create(mf, fp8_slot, id, st, detail);
@@ -1271,8 +1270,7 @@ void write_digests(const fs::path& path, const digests_t& d) {
   f << "# OLC features the shipped models (data/nn/olc) were validated with:\n"
        "# per parity sample and column, sha256 of the column as the model reads it\n"
        "# (test_olc.cpp, feature_digests). Recorded by origami-tests \"[shipped]\" with\n"
-       "# ORIGAMI_OLC_RECORD_FEATURE_DIGESTS=<this file> when the models are retrained;\n"
-       "# a re-stamp leaves it unchanged.\n"
+       "# ORIGAMI_OLC_RECORD_FEATURE_DIGESTS=<this file> when the models are retrained.\n"
     << "feature_schema_hash\t" << features::schema().hash << "\n";
   for (const auto& [key, hash] : d) f << key << "\t" << hash << "\n";
   REQUIRE(f.good());
@@ -1322,10 +1320,11 @@ std::string list_changed(const std::vector<std::string>& changed) {
 }  // namespace
 
 // Every shipped model (data/nn/olc/<arch>/*.orr) must pass the checks this build of Origami
-// makes on its own: readable file, arch, dtype, feature schema and Origami source hash (the kernel
-// library is checked by tensilelite-tests' OrigamiOLCLibrary.ShippedModelsAcceptBuiltLibrary).
-// On a source-hash mismatch the parity samples' features decide what the fix is: bit-identical,
-// re-stamp; changed, retrain.
+// makes on its own: readable file, arch, dtype and feature schema (the kernel library is checked
+// by tensilelite-tests' OrigamiOLCLibrary.ShippedModelsAcceptBuiltLibrary). And the features
+// the models read must be the ones they were validated with: on the parity samples, bit for
+// bit. A change to the Origami sources that leaves them alone needs nothing; one that changes
+// them needs a retrain.
 TEST_CASE("OLC: shipped models load in this build", "[nn][olc][shipped]") {
   if (!fs::is_directory(kShipped)) FAIL("no shipped OLC models at " << kShipped);
   require_data();
@@ -1334,12 +1333,8 @@ TEST_CASE("OLC: shipped models load in this build", "[nn][olc][shipped]") {
     WARN("recorded the feature digests in " << record);
   }
 
-  const auto build = build_identity();
-  struct stale_t {
-    std::string model, stamp;
-  };
-  std::vector<stale_t> stale;
-  std::size_t          models = 0;
+  const auto build   = build_identity();
+  std::size_t models = 0;
   std::vector<fs::path> arch_dirs;
   for (const auto& e : fs::directory_iterator(kShipped))
     if (e.is_directory()) arch_dirs.push_back(e.path());
@@ -1379,69 +1374,31 @@ TEST_CASE("OLC: shipped models load in this build", "[nn][olc][shipped]") {
         FAIL_CHECK("trained on feature schema " << m->head_string("feature_schema_hash")
                    << ", this build computes " << build.feature_schema_hash
                    << " (features/gemm_olc): the model must be retrained");
-      // Everything else corrector_t::create checks, the source stamp aside.
-      auto id                = build;
-      id.origami_source_hash = m->head_string("origami_source_hash");
+      // Everything else corrector_t::create checks.
       const deployment_t own{arch, dtype, &m->library_manifest()};
-      CHECK(corrector_t::create(m, own, id, st, detail));
+      CHECK(corrector_t::create(m, own, build, st, detail));
       INFO(detail);
       CHECK(st == status_t::ok);
-      if (m->head_string("origami_source_hash") != build.origami_source_hash)
-        stale.push_back({path.string(), m->head_string("origami_source_hash")});
     }
   }
   REQUIRE(models > 0);
 
   const auto changed = changed_digests();
-  const auto which   = list_changed(changed);
-
-  if (stale.empty()) {
-    // The stamps match. Digests that differ here are a platform's libm or an extractor change the
-    // feature-parity test bounds; only where they match does the re-stamp decision below hold.
-    if (!changed.empty())
-      WARN("feature digests differ from " << kDigests.string() << " on " << changed.size()
-                                          << " columns:" << which);
-    return;
-  }
-
-  std::ostringstream msg;
-  msg << "OLC: the Origami sources changed. This build's source hash is "
-      << build.origami_source_hash << "; " << stale.size() << " shipped model(s) are stamped for "
-      << "other sources and every build of this tree would refuse them (hipBLASLt falls back to "
-      << "stock Origami ranking):";
-  for (const auto& s : stale) msg << "\n      " << s.model << " (stamped " << s.stamp << ")";
-  if (changed.empty()) {
-    msg << "\n\nThe model features on the parity samples are BIT-IDENTICAL to the ones the models "
-           "were validated with (pred_cycles and all "
-        << features::schema().columns.size() << " columns of " << std::size(kParitySamples)
-        << " samples), so the models are still valid: only their stamp is out of date. Re-stamp "
-           "them, re-run this test and commit the models with your change:\n\n"
-        << "    python3 shared/origami/tools/origami_olc_restamp.py --tests "
-        << test_executable().string() << "\n"
-        << "    origami-tests \"[shipped]\"\n"
-        << "    git add shared/origami/data/nn/olc\n\n"
-        << "(shared/origami/README.md, \"Shipped OLC models\")";
-  } else {
-    msg << "\n\nThe model features CHANGED on the parity samples (" << changed.size()
-        << " column(s) differ from " << kDigests.filename().string() << "):" << which
-        << "\n\nThe shipped models were trained on the old features and must be RETRAINED for "
-           "this change (OrigamiML, the OLC training pipeline, outside this "
-           "repository); a re-stamp would ship a model that no longer matches its inputs. "
-           "Contact the OLC owners (@ROCm/origami-reviewers; models: Ali Yazdani, "
-           "@aliry95amd) before landing the change. Docs: shared/origami/README.md, \"Shipped "
-           "OLC models\", and shared/origami/data/nn/README.md.";
-  }
-  FAIL(msg.str());
-}
-
-// Run by tools/origami_olc_restamp.py before it re-stamps: the model features this build
-// computes on the parity samples must equal, bit for bit, the ones the shipped models were
-// validated with. Hidden, since another platform's libm may differ in the last bit.
-TEST_CASE("OLC: features equal the recorded digests", "[.][digests]") {
-  require_data();
-  std::cout << "origami_source_hash " << build_identity().origami_source_hash << std::endl;
-  const auto changed = changed_digests();
-  INFO(changed.size() << " column(s) differ from " << kDigests.string() << ":"
-                      << list_changed(changed));
-  REQUIRE(changed.empty());
+  if (changed.empty()) return;
+  const auto which = list_changed(changed);
+#if defined(__linux__) && defined(__x86_64__)
+  FAIL("OLC: the model features CHANGED on the parity samples ("
+       << changed.size() << " column(s) differ from " << kDigests.filename().string()
+       << "):" << which
+       << "\n\nThe shipped models were trained on the old features and must be RETRAINED for "
+          "this change (OrigamiML, the OLC training pipeline, outside this repository). "
+          "Contact the OLC owners (@ROCm/origami-reviewers; models: Ali Yazdani, @aliry95amd) "
+          "before landing the change. Docs: shared/origami/README.md, \"Shipped OLC models\", "
+          "and shared/origami/data/nn/README.md.");
+#else
+  // The digests were recorded on Linux x86-64; another platform's libm may differ in the last
+  // bit. The feature-parity test bounds the features here.
+  WARN("feature digests differ from " << kDigests.string() << " on " << changed.size()
+                                      << " columns:" << which);
+#endif
 }

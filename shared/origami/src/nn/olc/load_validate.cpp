@@ -79,9 +79,9 @@ bool validate_stamps(const ensemble_t&       m,
       !v5_model_on_this_schema)
     return mismatch("feature schema", m.head_string("feature_schema_hash"),
                     identity.feature_schema_hash);
-  if (m.head_string("origami_source_hash") != identity.origami_source_hash)
-    return mismatch("origami source", m.head_string("origami_source_hash"),
-                    identity.origami_source_hash);
+  // The Origami sources the model was trained against are provenance (corrector_t::create
+  // reports them): what the model reads is the features, and the shipped-models test compares
+  // those with the recorded ones.
   return true;
 }
 
@@ -178,11 +178,10 @@ std::shared_ptr<const corrector_t> corrector_t::create(std::shared_ptr<const ens
     b->range_checks_.push_back({&rg, dim});
   }
   status = status_t::ok;
-  // The commit is provenance only: the source hash decides, so a build from an uncommitted
-  // tree with identical sources is accepted.
-  const std::string& trained = m.head_string("origami_commit");
-  detail = "origami commit: model " + trained + ", build " + identity.origami_commit;
-  if (trained != identity.origami_commit) detail += " (differs; sources identical)";
+  // Provenance only: a model is accepted whatever sources this build has.
+  const bool same_sources = m.head_string("origami_source_hash") == identity.origami_source_hash;
+  detail = "origami commit: model " + m.head_string("origami_commit") + ", build " +
+           identity.origami_commit + (same_sources ? " (sources identical)" : " (sources differ)");
   detail += "; kernel library " + diff.summary();
   return b;
 }

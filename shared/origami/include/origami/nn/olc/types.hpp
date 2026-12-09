@@ -23,10 +23,10 @@
  * origami_cycles * exp(yhat), keeping Origami's order on ties. It never ranks by yhat alone, so
  * it runs after the analytical ranking (inference_mode_t::analytical_rerank).
  *
- * A model is tied to one Origami source state, one feature schema and its training kernel
- * library, by manifest diff: the library in use may drop kernels and add kernels of known
- * structure (library_stamp.hpp). corrector_t::create refuses anything else. Every per-call failure
- * returns Origami's order unchanged with a reason.
+ * A model is tied to one feature schema and its training kernel library, by manifest diff: the
+ * library in use may drop kernels and add kernels of known structure (library_stamp.hpp).
+ * corrector_t::create refuses anything else. Every per-call failure returns Origami's order
+ * unchanged with a reason.
  */
 namespace origami::nn::olc {
 
@@ -51,9 +51,10 @@ struct feature_schema_t {
   std::vector<std::string> columns;
 };
 
-/// What this build of Origami is. A model must carry the same stamps.
+/// What this build of Origami is. A model must carry the same feature schema; the commit and
+/// source hash are provenance (logged, not checked).
 struct build_identity_t {
-  std::string origami_commit;       ///< last commit touching the model sources (logged, not checked)
+  std::string origami_commit;       ///< last commit touching the model sources
   std::string origami_source_hash;  ///< sha256 over the model sources (configure time)
   std::string feature_schema_id;
   std::string feature_schema_hash;

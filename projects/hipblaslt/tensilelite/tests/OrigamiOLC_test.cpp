@@ -483,7 +483,7 @@ TEST(OrigamiOLCRow, FindTopSolutionsReRanksWithTheModel)
 
 // Every shipped OLC model (shared/origami/data/nn/olc/<arch>/*.orr; installed tests:
 // the copies next to the library) must load the way hipBLASLt loads it with
-// HIPBLASLT_ORIGAMI_OLC=1 (OrigamiOLC::loadForLogic): this build's Origami stamps, and the
+// HIPBLASLT_ORIGAMI_OLC=1 (OrigamiOLC::loadForLogic): this build's feature schema, and the
 // manifest diff against the kernel library this build made. A library change the model was not
 // trained for (RETRAIN-REQUIRED) fails here. Each library-directory copy must be the shipped file.
 TEST(OrigamiOLCLibrary, ShippedModelsAcceptBuiltLibrary)
@@ -543,9 +543,7 @@ TEST(OrigamiOLCLibrary, ShippedModelsAcceptBuiltLibrary)
 
             const auto handle = origami::nn::load_olc_model(
                 model.string(), olc::deployment_t{arch, dtype, &library}, &status, &detail);
-            EXPECT_TRUE(handle >= 0)
-                << "refused (" << olc::to_string(status) << "): " << detail
-                << " (origami-tests \"[shipped]\" says how to fix a stamp mismatch)";
+            EXPECT_TRUE(handle >= 0) << "refused (" << olc::to_string(status) << "): " << detail;
             const double ms
                 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
                       .count();
