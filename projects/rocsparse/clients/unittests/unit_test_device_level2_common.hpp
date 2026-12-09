@@ -817,12 +817,6 @@ namespace level2
         return std::vector<T>(n, nan_of<T>());
     }
 
-    template <typename T>
-    inline bool any_nan(const std::vector<T>& v)
-    {
-        return std::any_of(v.begin(), v.end(), [](const T& x) { return has_nan(x); });
-    }
-
     // Fails when any element is NaN; reports the count and the first position.
     template <typename T>
     inline void expect_no_nan(const std::vector<T>& got, const char* what)

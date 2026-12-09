@@ -194,7 +194,18 @@ namespace
         // An explicit check: a NaN that leaked through beta * y would also fail
         // expect_near, but this names the defect.
         if(c.nan_y)
+        {
             expect_no_nan(got, "csrmv y with beta == 0");
+            // An empty row of A has nothing to round: its y must be exactly 0.
+            if(!c.csc && c.trans == rocsparse_operation_none)
+            {
+                int32_t bad = 0;
+                for(int32_t i = 0; i < A.m; ++i)
+                    if(A.ptr[i + 1] == A.ptr[i] && !(got[i] == T{}))
+                        ++bad;
+                EXPECT_EQ(bad, 0) << "empty rows of y that are not exactly 0";
+            }
+        }
         EXPECT_TRUE(expect_near(want, got, "csrmv y"));
     }
 
@@ -332,6 +343,24 @@ namespace
         // row). The rows stay well below the long row path.
         nan_sweep(make_csr_by_length<float>(2000, 1511, 1, [](int32_t) { return 30; }), csr_algs);
         nan_sweep(make_csr_by_length<float>(3000, 1013, 0, [](int32_t i) { return 20 + (i % 40); }),
+                  csr_algs);
+    }
+
+    TEST_F(L2DeviceCsrmvBetaZero, leading_and_trailing_empty_rows_overwrite_nan_y)
+    {
+        // 20000 empty rows, 3000 rows of 1 to 64 entries, then 20000 empty rows. The
+        // adaptive analysis leaves such long empty runs out of its row blocks, so their
+        // y is written by the partial scaling of y and not by the product kernel.
+        constexpr int32_t empty = 20000;
+        constexpr int32_t body  = 3000;
+        nan_sweep(make_csr_by_length<float>(empty + body + empty,
+                                            4096,
+                                            0,
+                                            [](int32_t i) {
+                                                if(i < empty || i >= empty + body)
+                                                    return 0;
+                                                return 1 + ((i - empty) * 13) % 64;
+                                            }),
                   csr_algs);
     }
 

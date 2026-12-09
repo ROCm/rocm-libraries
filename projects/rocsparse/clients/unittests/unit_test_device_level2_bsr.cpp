@@ -399,14 +399,32 @@ namespace
         EXPECT_TRUE(expect_near(want, to_host(dy), "bsrxmv y"));
     }
 
+    // Options of check_bsrmv. `nan_y` starts y as NaN for a beta == 0 product, which
+    // must overwrite y without reading it. With `known_nan_y`, a y that comes back NaN
+    // in every entry (a kernel computing beta * y for every row) sets it instead of
+    // failing; any other result is checked as usual.
+    struct bsrmv_opts
+    {
+        int32_t mb          = 6;
+        int32_t nb_extra    = 3; // block columns beyond bpr
+        bool    nan_y       = false;
+        bool*   known_nan_y = nullptr;
+    };
+
     template <typename T>
-    void
-        check_bsrmv(rocsparse_handle handle, const xmv_case& c, T alpha, T beta, bool with_analysis)
+    void check_bsrmv(rocsparse_handle  handle,
+                     const xmv_case&   c,
+                     T                 alpha,
+                     T                 beta,
+                     bool              with_analysis,
+                     const bsrmv_opts& o = {})
     {
         SCOPED_TRACE(describe("bsrmv", c.bd, c.bd, c.bpr, static_cast<int>(c.dir), c.base));
+        if(o.nan_y)
+            ASSERT_TRUE(beta == T{});
 
-        const int32_t        mb   = 6;
-        const int32_t        nb   = c.bpr + 3;
+        const int32_t        mb   = o.mb;
+        const int32_t        nb   = c.bpr + o.nb_extra;
         const host_bsr<T>    A    = make_bsr<T>(mb, nb, c.bpr, c.bd, c.bd, c.dir, c.base);
         const std::vector<T> x    = make_vector<T>(static_cast<size_t>(nb) * c.bd, 4);
         const std::vector<T> y0   = make_vector<T>(static_cast<size_t>(mb) * c.bd, 6);
@@ -417,7 +435,7 @@ namespace
         ASSERT_EQ(rocsparse_set_mat_index_base(descr, to_base(c.base)), rocsparse_status_success);
         device_vector<rocsparse_int> dptr(convert_vector<rocsparse_int>(A.ptr)),
             dind(convert_vector<rocsparse_int>(A.ind));
-        device_vector<T> dval(A.val), dx(x), dy(y0);
+        device_vector<T> dval(A.val), dx(x), dy(o.nan_y ? make_nan_vector<T>(y0.size()) : y0);
         device_vector<T> dalpha(std::vector<T>(1, alpha)), dbeta(std::vector<T>(1, beta));
         ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dx.ptr && dy.ptr && dalpha.ptr
                     && dbeta.ptr);
@@ -460,16 +478,23 @@ namespace
                            pbeta,
                            dy),
                   rocsparse_status_success);
-        EXPECT_TRUE(expect_near(want, to_host(dy), "bsrmv y"));
+        const std::vector<T> got = to_host(dy);
         if(with_analysis)
             EXPECT_EQ(rocsparse_bsrmv_clear(handle, info), rocsparse_status_success);
+        if(o.known_nan_y != nullptr
+           && std::all_of(got.begin(), got.end(), [](const T& v) { return has_nan(v); }))
+        {
+            *o.known_nan_y = true;
+            return;
+        }
+        if(o.nan_y)
+            expect_no_nan(got, "bsrmv y with beta == 0");
+        EXPECT_TRUE(expect_near(want, got, "bsrmv y"));
     }
 
     // bsrmv with the scalars that the kernels special-case: alpha == 0 (the matrix
-    // must not matter, y = beta * y) and beta == 0 (y must be overwritten, so a NaN
-    // already in y must not survive). With `known_nan_y`, a y that comes back NaN in
-    // every entry (a kernel computing beta * y for every row) sets it instead of
-    // failing; any other result is checked as usual.
+    // must not matter, y = beta * y) and beta == 0 (y must be overwritten, see
+    // bsrmv_opts::nan_y), on 7 block rows of 3 blocks each over 9 block columns.
     template <typename T>
     void check_bsrmv_scalars(rocsparse_handle    handle,
                              int32_t             bd,
@@ -481,61 +506,22 @@ namespace
                              bool                device_mode,
                              bool*               known_nan_y = nullptr)
     {
-        const int32_t mb  = 7;
-        const int32_t nb  = 9;
-        const int32_t bpr = 3;
         SCOPED_TRACE(::testing::Message()
-                     << describe("bsrmv scalars", bd, bd, bpr, static_cast<int>(dir), base)
-                     << " alpha=" << alpha << " beta=" << beta << (nan_y ? " nan_y" : "")
-                     << (device_mode ? " device" : " host"));
-
-        const host_bsr<T> A  = make_bsr<T>(mb, nb, bpr, bd, bd, dir, base);
-        const size_t      ys = static_cast<size_t>(mb) * bd;
-
-        const std::vector<T> x   = make_vector<T>(static_cast<size_t>(nb) * bd, 4);
-        const std::vector<T> yin = make_vector<T>(ys, 6);
-        const std::vector<T> y0  = nan_y ? make_nan_vector<T>(ys) : yin;
-        const std::vector<T> want
-            = bsr_gemv(A, all_rows(mb), {}, alpha, x, beta, nan_y ? std::vector<T>(ys, T{}) : yin);
-
-        mat_descr descr;
-        ASSERT_NE(descr.d, nullptr);
-        ASSERT_EQ(rocsparse_set_mat_index_base(descr, to_base(base)), rocsparse_status_success);
-        device_vector<rocsparse_int> dptr(convert_vector<rocsparse_int>(A.ptr)),
-            dind(convert_vector<rocsparse_int>(A.ind));
-        device_vector<T> dval(A.val), dx(x), dy(y0);
-        device_vector<T> dalpha(std::vector<T>(1, alpha)), dbeta(std::vector<T>(1, beta));
-        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dx.ptr && dy.ptr && dalpha.ptr
-                    && dbeta.ptr);
-
-        scoped_pointer_mode mode(handle, device_mode);
-        ASSERT_EQ(bsrmv<T>(handle,
-                           dir,
-                           rocsparse_operation_none,
-                           mb,
-                           nb,
-                           A.nnzb(),
-                           device_mode ? dalpha.ptr : &alpha,
-                           descr,
-                           dval,
-                           dptr,
-                           dind,
-                           bd,
-                           nullptr,
-                           dx,
-                           device_mode ? dbeta.ptr : &beta,
-                           dy),
-                  rocsparse_status_success);
-        const std::vector<T> got = to_host(dy);
-        if(known_nan_y != nullptr
-           && std::all_of(got.begin(), got.end(), [](const T& v) { return has_nan(v); }))
-        {
-            *known_nan_y = true;
-            return;
-        }
-        if(nan_y)
-            expect_no_nan(got, "bsrmv y with beta == 0");
-        EXPECT_TRUE(expect_near(want, got, "bsrmv y"));
+                     << "bsrmv scalars alpha=" << alpha << " beta=" << beta
+                     << (nan_y ? " nan_y" : "") << (device_mode ? " device" : " host"));
+        xmv_case c;
+        c.bd     = bd;
+        c.bpr    = 3;
+        c.dir    = dir;
+        c.masked = false;
+        c.device = device_mode;
+        c.base   = base;
+        bsrmv_opts o;
+        o.mb          = 7;
+        o.nb_extra    = 6;
+        o.nan_y       = nan_y;
+        o.known_nan_y = known_nan_y;
+        check_bsrmv<T>(handle, c, alpha, beta, false, o);
     }
 
     class L2DeviceBsrxmv : public rocsparse_ut::HandleTest

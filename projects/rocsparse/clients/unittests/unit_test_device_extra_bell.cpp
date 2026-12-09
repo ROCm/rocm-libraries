@@ -713,12 +713,20 @@ namespace
         const int64_t ldb = min_ld(Bs, order_B) + 1;
         const int64_t ldc = min_ld(C0, order_C) + 2;
 
-        // up_idx adds the base, so the -1 padding slot becomes base - 1 as the
-        // library expects for a one-based matrix.
-        DevBuf<I> dind = up_idx<I>(ind, static_cast<int64_t>(base));
+        // Padding stays -1 at either index base; only stored block columns are shifted.
+        for(int64_t& bc : ind)
+            if(bc >= 0)
+                bc += static_cast<int64_t>(base);
+        DevBuf<I> dind = up_idx<I>(ind);
         DevBuf<T> dval = up_val<T>(val);
-        DevBuf<T> dB   = up_raw<T>(store_dense<T>(Bs, order_B, ldb));
-        DevBuf<T> dC   = up_raw<T>(store_dense<T>(C0, order_C, ldc));
+        // B follows a NaN guard that covers block column -2: a one-based -1 padding slot
+        // taken for a stored block reads the guard, and its zero block turns C into NaN.
+        const int64_t        guard = 2 * bd * ldb;
+        const std::vector<T> hB    = store_dense<T>(Bs, order_B, ldb);
+        std::vector<T>       hBg(static_cast<size_t>(guard), rocsparse_ut::nan_of<T>());
+        hBg.insert(hBg.end(), hB.begin(), hB.end());
+        DevBuf<T> dB = up_raw<T>(hBg);
+        DevBuf<T> dC = up_raw<T>(store_dense<T>(C0, order_C, ldc));
         ASSERT_TRUE(dind.ptr && dval.ptr && dB.ptr && dC.ptr);
 
         SpmatH sp;
@@ -735,8 +743,9 @@ namespace
                                               dt),
                   rocsparse_status_success);
         DnmatH mB, mC;
-        ASSERT_EQ(rocsparse_create_dnmat_descr(&mB.p, Bs.rows, Bs.cols, ldb, dB.ptr, dt, order_B),
-                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_create_dnmat_descr(&mB.p, Bs.rows, Bs.cols, ldb, dB.ptr + guard, dt, order_B),
+            rocsparse_status_success);
         ASSERT_EQ(rocsparse_create_dnmat_descr(&mC.p, m, n, ldc, dC.ptr, dt, order_C),
                   rocsparse_status_success);
 
@@ -770,7 +779,9 @@ namespace
 
         const Dense want = axpby(to_c<T>(alpha.h), matmul(A, Bl), to_c<T>(beta.h), C0);
         expect_dense_equal<T>(dC.host(), want, order_C, ldc, "C");
-        expect_dense_equal<T>(dB.host(), Bs, order_B, ldb, "B");
+        const std::vector<T> gotB = dB.host();
+        expect_dense_equal<T>(
+            std::vector<T>(gotB.begin() + guard, gotB.end()), Bs, order_B, ldb, "B");
     }
 }
 

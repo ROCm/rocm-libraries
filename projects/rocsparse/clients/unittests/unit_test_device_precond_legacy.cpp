@@ -601,11 +601,12 @@ namespace
         return v;
     }
 
-    // The csric0 kernels accumulate the inner product of two rows of L as
+    // Before AISPARSE-903 was fixed, the csric0 kernels accumulated the inner product of
+    // two rows of L as
     //   sum_k L(j,k) * conj(L(i,k))
     // where the Cholesky update of L(i,j) needs sum_k L(i,k) * conj(L(j,k)): the conjugate
-    // sits on the wrong factor (AISPARSE-903). The two agree whenever every product is
-    // real, which is the case when the entries of each column of L share a phase.
+    // sat on the wrong factor. The two agree whenever every product is real, which is the
+    // case when the entries of each column of L share a phase.
     //
     // Same-phase factor (column 0 along 1 + i, column 1 along 1 + i, column 2 real):
     //   L = | 2                  |
@@ -630,73 +631,12 @@ namespace
     //       | 1+i   2        |
     //       | 1-i   1+2i  3  |
     // Cholesky: L(2,1) = (A(2,1) - L(2,0) conj(L(1,0))) / L(1,1) = (2+2i + 2i) / 2 = 1 + 2i,
-    // L(2,2) = sqrt(16 - 2 - 5) = 3. The mirrored sum of the library gives
+    // L(2,2) = sqrt(16 - 2 - 5) = 3. The mirrored sum of AISPARSE-903 (now fixed) gave
     // L(2,1) = (2+2i - 2i) / 2 = 1 and L(2,2) = sqrt(16 - 2 - 1) = sqrt(13).
     std::vector<std::vector<std::complex<double>>> general_phase_factor()
     {
         using c = std::complex<double>;
         return {{c(2, 0)}, {c(1, 1), c(2, 0)}, {c(1, -1), c(1, 2), c(3, 0)}};
-    }
-
-    // The factor the library's recurrence (conjugate on the dependency row) produces.
-    template <typename T>
-    std::vector<T> mirrored_ic0(const csr_matrix<T>& a)
-    {
-        std::vector<std::complex<double>> v(a.val.size());
-        for(size_t i = 0; i < v.size(); ++i)
-            v[i] = to_cd(a.val[i]);
-        for(int32_t i = 0; i < a.n; ++i)
-        {
-            const int32_t begin = a.ptr[i];
-            const int32_t diag  = a.ptr[i + 1] - 1;
-            for(int32_t j = begin; j < diag; ++j)
-            {
-                const int32_t        c = a.ind[j];
-                std::complex<double> s = 0.0;
-                for(int32_t p = begin; p < j; ++p)
-                    for(int32_t q = a.ptr[c]; q < a.ptr[c + 1] - 1; ++q)
-                        if(a.ind[q] == a.ind[p])
-                            s += v[q] * std::conj(v[p]);
-                v[j] = (v[j] - s) / v[a.ptr[c + 1] - 1];
-            }
-            std::complex<double> d = v[diag];
-            for(int32_t j = begin; j < diag; ++j)
-                d -= v[j] * std::conj(v[j]);
-            v[diag] = std::sqrt(d.real());
-        }
-        std::vector<T> out(v.size());
-        for(size_t i = 0; i < v.size(); ++i)
-            out[i] = from_cd<T>(v[i]);
-        return out;
-    }
-
-    template <typename T>
-    bool all_close(const std::vector<T>& got, const std::vector<T>& want, double tol)
-    {
-        if(got.size() != want.size())
-            return false;
-        for(size_t i = 0; i < got.size(); ++i)
-            if(!(std::abs(to_cd(got[i]) - to_cd(want[i])) <= tol))
-                return false;
-        return true;
-    }
-
-    // The csric0 result is the mirrored factor of AISPARSE-903 and not the Cholesky factor.
-    template <typename T>
-    bool is_mirrored_factor(const std::vector<T>& got,
-                            const std::vector<T>& mirrored,
-                            const std::vector<T>& want)
-    {
-        return all_close(got, mirrored, 1.0e-5) && !all_close(got, want, 1.0e-5);
-    }
-
-    template <typename T>
-    std::string show(const std::vector<T>& v)
-    {
-        std::string s;
-        for(const auto& x : v)
-            s += " (" + std::to_string(re(x)) + ", " + std::to_string(im(x)) + ")";
-        return s;
     }
 }
 
@@ -727,38 +667,23 @@ TEST_F(PrecondLegacy, csric0_hermitian_same_phase_columns)
 }
 
 // Hermitian positive definite complex input with a non-real inner product (see
-// general_phase_factor). The factor must be the Cholesky factor of A; the library's
-// mirrored recurrence (AISPARSE-903) produces a different lower triangle, which does
-// not reproduce A, conj(A) or A^T. While the library behaves that way the test is
-// skipped after recording both factors; it fails on any other wrong result. Measured on
-// gfx1201 (cfloat and cdouble, the clean library): L(2,1) = (1, 0) and L(2,2) =
-// (3.605551, 0) where the Cholesky factor has (1, 2) and (3, 0); the other entries agree.
+// general_phase_factor). The factor must be the Cholesky factor of A and reproduce A on
+// the pattern. The mirrored recurrence of AISPARSE-903 (now fixed) gave a different lower
+// triangle, L(2,1) = 1 and L(2,2) = sqrt(13) instead of 1 + 2i and 3, which reproduces
+// neither A, conj(A) nor A^T.
 TEST_F(PrecondLegacy, csric0_hermitian_general_phase)
 {
     for_all_types([&](auto tag) {
         using T = decltype(tag);
         if constexpr(is_cplx<T>)
         {
-            const auto a        = hermitian_from_factor<T>(general_phase_factor());
-            const auto want     = factor_values<T>(general_phase_factor());
-            const auto mirrored = mirrored_ic0(a);
-            // A NaN in an otherwise mirrored factor is a different wrong result: it must not
-            // be taken for the known defect and skipped.
-            auto mirrored_with_nan = mirrored;
-            mirrored_with_nan[0]   = nan_of<T>();
-            ASSERT_TRUE(is_mirrored_factor(mirrored, mirrored, want));
-            ASSERT_FALSE(is_mirrored_factor(mirrored_with_nan, mirrored, want));
+            const auto a    = hermitian_from_factor<T>(general_phase_factor());
+            const auto want = factor_values<T>(general_phase_factor());
             csr_out<T> out;
             run_csr<Kind::ic, T>(
                 handle, a, rocsparse_index_base_zero, -1.0, boost_request{}, false, out);
             ASSERT_EQ(out.compute_status, rocsparse_status_success);
             EXPECT_EQ(out.singular_pivot, -1);
-            if(is_mirrored_factor(out.values, mirrored, want))
-            {
-                GTEST_SKIP() << "csric0 conjugates the dependency row instead of the current "
-                                "one (AISPARSE-903); got"
-                             << show(out.values) << " want" << show(want);
-            }
             expect_close(out.values, want, tolerance<T>());
             expect_small_residual(ic_pattern_residual(a, out.values), a);
         }
