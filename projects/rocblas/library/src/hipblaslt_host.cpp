@@ -527,25 +527,25 @@ namespace
         {
             heuristicResult = heuristicResults[0];
 
-            if(algo == rocblas_gemm_algo_solution_index && solution_index > 0)
+            // isAlgoSupported re-derives the workspace requirement from the full
+            // problem (every GEMM in a grouped GEMM), rather than trusting
+            // heuristicResult.workspaceSize, which for grouped GEMM only reflects
+            // gemms[0] (see getBestSolutions()'s grouped-GEMM branch in hipBLASLt).
+            // initialize(..., useUserArgs=false) requires the summed per-GEMM
+            // workspace, so the heuristic path must be checked the same way the
+            // explicit-solution-index path already is.
+            workspace_size = 0;
+            if(gemm.isAlgoSupported(heuristicResult.algo, workspace_size)
+               != HIPBLAS_STATUS_SUCCESS)
             {
-                workspace_size = 0;
-                if(gemm.isAlgoSupported(heuristicResult.algo, workspace_size)
-                   != HIPBLAS_STATUS_SUCCESS)
+                if(!solution_query)
                 {
-                    if(!solution_query)
-                    {
-                        rocblas_internal_ostream msg;
-                        print_if_verbose(msg << "rocBLAS warning: hipBLASLt algo not supported.");
-                        return rocblas_status_invalid_value;
-                    }
-                    else
-                        query_failure = true;
+                    rocblas_internal_ostream msg;
+                    print_if_verbose(msg << "rocBLAS warning: hipBLASLt algo not supported.");
+                    return rocblas_status_invalid_value;
                 }
-            }
-            else
-            {
-                workspace_size = heuristicResult.workspaceSize;
+                else
+                    query_failure = true;
             }
 
             workspace_size += extra_malloc;
@@ -567,8 +567,6 @@ namespace
         if(query_failure)
             return rocblas_status_invalid_value;
 
-        // Pass the GEMM workspace size to initialize(), excluding user arguments.
-        gemm.setMaxWorkspaceBytes(workspace_size - extra_malloc);
         return rocblas_status_success;
     }
 
@@ -908,6 +906,11 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
 
         void* d_workspace = prob.handle->gsu_workspace;
 
+        // Use the size of the buffer gsu_malloc_by_size actually allocated, which
+        // can differ from workspace_size if the handle was already holding a
+        // larger GSU workspace from a prior call.
+        gemm.setMaxWorkspaceBytes(prob.handle->gsu_workspace_size);
+
         if(gemm.initialize(heuristicResult.algo, d_workspace, false) != HIPBLAS_STATUS_SUCCESS)
         {
             rocblas_internal_ostream msg;
@@ -955,6 +958,13 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
             return rocblas_status_memory_error;
         }
         void* d_workspace = prob.handle->gsu_workspace;
+
+        // Use the size of the buffer gsu_malloc_by_size actually allocated, which
+        // can differ from workspace_size if the handle was already holding a
+        // larger GSU workspace from a prior call. userArgsSize is reserved at the
+        // tail of the buffer for the host kernel args (see d_userArgs below) and
+        // must stay excluded from what initialize() is allowed to use for GEMMs.
+        gemm.setMaxWorkspaceBytes(prob.handle->gsu_workspace_size - userArgsSize);
 
         if(gemm.initialize(heuristicResult.algo, d_workspace, false) != HIPBLAS_STATUS_SUCCESS)
         {
