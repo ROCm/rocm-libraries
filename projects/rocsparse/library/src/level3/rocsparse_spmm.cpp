@@ -655,16 +655,13 @@ namespace rocsparse
                                mat_C,
                                (trans_A == rocsparse_operation_none && mat_C->rows != mat_A->rows),
                                rocsparse_status_invalid_size);
-            // The product addresses whole blocks. A partial last block row or
-            // column is a valid descriptor, but this routine would drop that
-            // row and read past B, so reject it before any stage runs.
-            ROCSPARSE_CHECKARG(
-                4,
-                mat_A,
-                ((mat_A->rows % mat_A->block_dim) != 0 || (mat_A->cols % mat_A->block_dim) != 0),
-                rocsparse_status_not_implemented);
-            ROCSPARSE_CHECKARG(
-                7, mat_C, ((mat_C->rows % mat_A->block_dim) != 0), rocsparse_status_invalid_size);
+            // The kernels write a partial last block row of C, but read whole block
+            // columns of B. A partial last block column is a valid descriptor, but
+            // this routine would read past B, so reject it before any stage runs.
+            ROCSPARSE_CHECKARG(4,
+                               mat_A,
+                               ((mat_A->cols % mat_A->block_dim) != 0),
+                               rocsparse_status_not_implemented);
 
             rocsparse_bellmm_alg bellmm_alg;
             RETURN_IF_ROCSPARSE_ERROR((rocsparse::spmm_alg2bellmm_alg(alg, bellmm_alg)));
@@ -677,7 +674,7 @@ namespace rocsparse
                     handle,
                     trans_A,
                     trans_B,
-                    (mat_C->rows / mat_A->block_dim),
+                    mat_C->rows,
                     mat_C->cols,
 
                     (trans_A == rocsparse_operation_none) ? (mat_A->cols / mat_A->block_dim)
@@ -712,7 +709,7 @@ namespace rocsparse
                     handle,
                     trans_A,
                     trans_B,
-                    (mat_C->rows / mat_A->block_dim),
+                    mat_C->rows,
                     mat_C->cols,
 
                     (trans_A == rocsparse_operation_none) ? (mat_A->cols / mat_A->block_dim)
@@ -746,7 +743,7 @@ namespace rocsparse
                 RETURN_IF_ROCSPARSE_ERROR((rocsparse::bellmm(handle,
                                                              trans_A,
                                                              trans_B,
-                                                             (mat_C->rows / mat_A->block_dim),
+                                                             mat_C->rows,
                                                              mat_C->cols,
 
                                                              (trans_A == rocsparse_operation_none)
@@ -966,6 +963,13 @@ try
     {
         break;
     }
+    }
+
+    if(mat_A->format == rocsparse_format_bsr)
+    {
+        ROCSPARSE_CHECKARG(4, mat_A, mat_A->batch_count != 1, rocsparse_status_not_implemented);
+        ROCSPARSE_CHECKARG(5, mat_B, mat_B->batch_count != 1, rocsparse_status_not_implemented);
+        ROCSPARSE_CHECKARG(7, mat_C, mat_C->batch_count != 1, rocsparse_status_not_implemented);
     }
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spmm(handle,

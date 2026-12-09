@@ -488,7 +488,7 @@ There are three classes of question the agent is expected to ask the user. Every
 
 **Class C: work model (mandatory for `backend` or `full` mode; skip only when `grep -n "NodeAttributes::<Op>Attributes" $HIPDNN_SRC/plugin_sdk/include/hipdnn_plugin_sdk/heuristics/EngineFeatures.hpp` already shows a `logicalFlops` case or a `NO_COUNTING_CONVENTION` entry).** UHD heuristics publish the op's logical FLOPs and its operands; see `docs/AddingNewOperations.md`, "Work Model (FLOPs)" and "Operand Features". Derive a proposal first: the convention in RFC 0019 §6.8 (logical work, not executed work), the formulas of analogous ops in `EngineFeatures.hpp`, and the op's reference implementation. Then confirm both answers with `AskUserQuestion`:
 
-- "FLOPs of one `<Op>` node. I propose `<formula, e.g. 2 * x.numel>` (`<source: analogous op / reference>`). Confirm, give the formula, or answer 'no counting convention' with the reason (only when the graph does not describe the work at all, e.g. 'opaque custom op')."
+- "FLOPs of one `<Op>` node. I propose `<formula, e.g. 2 * x.numel>` (`<source: analogous op / reference>`). Confirm, give the formula, or answer 'no counting convention' with the reason (only when neither the graph describes the work nor a declared attribute can carry it; an opaque custom op declares its work in `declared_flops`)."
   - Formula → insert `node_flops_overload.txt` with the formula in place of the TODO stub, the `logicalFlops` case, and the `work_model_test_case.txt` entry with the hand-computed expected value for its test shapes.
   - No counting convention → only the `NO_COUNTING_CONVENTION` entry from `logical_flops_case.txt`, with the reason as its comment. Graphs holding the op get no `graph.flops` and no `tflops` metric; say so in the report.
 - "Which operands' **contents**, not shapes, decide how much work the op does (valid lengths, page tables, block masks, routing offsets)? I propose `<list or none>`. An operand read densely whatever its values (an additive bias, a dropout seed) does not count."
@@ -536,7 +536,7 @@ Before building, do a quick self-check:
 - CMake lists include all new source/test files
 
 **Work-model oracle** (local, before the build). Each check must pass; fix the cause, do not skip it:
-- `node_operands_generated.h` is regenerated for the current schemas: from the repository root, `pre-commit run node-operands-hipdnn --all-files` passes. The hook rewrites `$HIPDNN_SRC/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/node_operands_generated.h`; a "files were modified by this hook" failure means it was stale, so keep the rewrite and run the hook again until it passes. Do the same for `cache-key-hipdnn` (`cachekey_generated.h`). Without `pre-commit`, run `python $HIPDNN_SRC/scripts/gen_node_operands.py` and `python $HIPDNN_SRC/scripts/gen_cache_key.py`.
+- `node_operands_generated.h` is regenerated for the current schemas: from the repository root, `pre-commit run node-operands-hipdnn --all-files` passes. The hook rewrites two headers, the visitor `$HIPDNN_SRC/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/node_operands_generated.h` and the tools operand table `$HIPDNN_SRC/tools/common/include/hipdnn_tools/node_operand_table_generated.h`; a "files were modified by this hook" failure means it was stale, so keep the rewrite and run the hook again until it passes. Do the same for `cache-key-hipdnn` (`cachekey_generated.h`). Without `pre-commit`, run `python $HIPDNN_SRC/scripts/gen_node_operands.py` and `python $HIPDNN_SRC/scripts/gen_cache_key.py`.
 - The regenerated header visits the new op, and its `visit()` passes `true` as the last `visitor.tensor(...)` argument for exactly the agreed work-data-dependent operands:
   ```bash
   grep -n "<Op>Attributes" $HIPDNN_SRC/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/node_operands_generated.h
@@ -556,7 +556,7 @@ ninja 2>&1 | tail -100
 ```
 
 If the build fails, **read the errors and fix them**. Common issues:
-- **`node_operands_generated.h is stale: rerun scripts/gen_node_operands.py`** (`static_assert`) → the schema changed after the header was generated. Run the `node-operands-hipdnn` hook and commit the header.
+- **`node_operands_generated.h is stale: rerun scripts/gen_node_operands.py`** (`static_assert`) → the schema changed after the header was generated. Run the `node-operands-hipdnn` hook and commit both headers (the visitor header and the tools operand table).
 - **Missing converter function in `Types.hpp`** → insert from `mode_frontend_plumbing_<field>.txt`. Includes both `toBackend<Foo>Mode` and `fromHipdnn<Foo>Mode` — the unpacker calls the inverse.
 - **Missing `#include`** → add it.
 - **Wrong attribute name (missing or extra `_EXT` suffix)** → check `HipdnnBackendAttributeName.h` against the YAML's `attr_suffix` per field. Re-derive per the cuDNN parity rule in Step 3a.

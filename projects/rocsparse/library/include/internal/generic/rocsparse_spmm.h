@@ -222,12 +222,12 @@ extern "C" {
 *  Currently, only \p trans_A == \ref rocsparse_operation_none is supported for the COO and blocked ELL formats.
 *
 *  \note
-*  For the blocked ELL format, the rows and columns of \p mat_A must be multiples of the block size, and
-*  \p mat_C must have the rows of \p mat_A. A descriptor whose last block row or column is partial is
-*  valid, and \ref rocsparse_dense_to_sparse creates one from a dense matrix whose dimensions are not
-*  multiples of the block size, but \p rocsparse_spmm returns \ref rocsparse_status_not_implemented for
-*  it. To multiply such a matrix, pad the dense matrix with zeros to whole blocks before the
-*  conversion, and pad \f$B\f$ and \f$C\f$ to match.
+*  For the blocked ELL format, the columns of \p mat_A must be a multiple of the block size, and
+*  \p mat_C must have the rows of \p mat_A. A partial last block row is supported. A descriptor whose
+*  last block column is partial is valid, and \ref rocsparse_dense_to_sparse creates one from a dense
+*  matrix whose column count is not a multiple of the block size, but \p rocsparse_spmm returns
+*  \ref rocsparse_status_not_implemented for it. To multiply such a matrix, pad the dense matrix with
+*  zero columns to whole blocks before the conversion, and pad the rows of \f$B\f$ to match.
 *
 *  \note
 *  Only the \ref rocsparse_spmm_stage_buffer_size stage and the \ref rocsparse_spmm_stage_compute stage
@@ -271,11 +271,17 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p mat_A, \p mat_B, \p mat_C, \p beta, or
 *               \p buffer_size pointer is invalid.
 *  \retval      rocsparse_status_invalid_size for a blocked ELL \p mat_A, the rows of \p mat_C
-*               differ from the rows of \p mat_A when \p trans_A is \ref rocsparse_operation_none,
-*               or are not a multiple of the block size.
+*               differ from the rows of \p mat_A when \p trans_A is \ref rocsparse_operation_none.
 *  \retval      rocsparse_status_not_implemented \p trans_A, \p trans_B, \p compute_type, or \p alg is
-*               currently not supported, or a blocked ELL \p mat_A has rows or columns that are
-*               not a multiple of the block size.
+*               currently not supported, a blocked ELL \p mat_A has columns that are not a
+*               multiple of the block size, or \p mat_A is a BSR matrix and the batch count
+*               of \p mat_A, \p mat_B, or \p mat_C is not 1.
+*  \retval      rocsparse_status_invalid_value for a blocked ELL \p mat_A with \p trans_A ==
+*               \ref rocsparse_operation_none and otherwise valid arguments, the batch count of
+*               \p mat_A, \p mat_B, or \p mat_C is not 1. Only the \ref rocsparse_spmm_stage_compute
+*               stage returns this status, including for an empty product, and it leaves \p mat_C
+*               unchanged. The \ref rocsparse_spmm_stage_buffer_size and
+*               \ref rocsparse_spmm_stage_preprocess stages still succeed.
 *  \par Example
 *  This example performs sparse matrix-dense matrix multiplication, \f$C := \alpha \cdot A \cdot B + \beta \cdot C\f$
 *  \snippet example_rocsparse_spmm.cpp doc example

@@ -4,13 +4,21 @@ Documentation for hipSPARSE is available at
 [https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/](https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/).
 
 
-## (Unreleased) hipSPARSE
+## (Unreleased) hipSPARSE 4.10.0
 
 ### Changed
 * `hipsparseDenseToSparse` and `hipsparseSparseToDense` now return `HIPSPARSE_STATUS_INVALID_VALUE` when the dense and sparse dimensions differ, for every format. A BSR descriptor, whose `mb` and `nb` count blocks, is compared as `mb * rowBlockDim` by `nb * colBlockDim`. A blocked ELL descriptor whose rows or columns were rounded up past the dense size is rejected.
 * `hipsparseCreateBlockedEll` and `hipsparseCreateConstBlockedEll` now return `HIPSPARSE_STATUS_INVALID_VALUE` when `ellCols` is not a multiple of the block size, so a width that used to succeed with a partial last block now fails. They also return it when `rows * ellCols` does not fit in `int64_t`. They accept an `ellCols` up to `cols` rounded up to a multiple of the block size.
 * `hipsparseDenseToSparse_bufferSize` now returns `HIPSPARSE_STATUS_NOT_SUPPORTED` when the sparse matrix is not in CSR, CSC, COO, or blocked ELL format, as `hipsparseDenseToSparse_analysis` and `hipsparseDenseToSparse_convert` already did. It previously returned success without setting the buffer size. For blocked ELL, it returns `HIPSPARSE_STATUS_INVALID_VALUE` when the block-row workspace does not fit in `size_t`.
-* `hipsparseSpMM` returns `HIPSPARSE_STATUS_NOT_SUPPORTED` when the blocked ELL rows or columns are not a multiple of the block size. To multiply such a matrix, pad the dense matrix with zeros to whole blocks before `hipsparseDenseToSparse_convert`, and pad the dense operands of `hipsparseSpMM` to match. `hipsparseSpMM` returns `HIPSPARSE_STATUS_INVALID_VALUE` when the result rows differ from the blocked ELL rows of a non-transposed product, or are not a multiple of the block size.
+* `hipsparseSpMM` returns `HIPSPARSE_STATUS_NOT_SUPPORTED` when the blocked ELL columns are not a multiple of the block size. To multiply such a matrix, pad the dense matrix with zero columns to whole blocks before `hipsparseDenseToSparse_convert`, and pad the rows of B to match. `hipsparseSpMM` returns `HIPSPARSE_STATUS_INVALID_VALUE` when the result rows differ from the blocked ELL rows of a non-transposed product.
+
+### Resolved issues
+* Fixed `hipsparseXgebsr2gebsc` on AMD GPUs writing through a null `bscColPtr` when the matrix has block rows and block columns but no stored blocks (`mb > 0`, `nb > 0`, `nnzb == 0`). It now returns `HIPSPARSE_STATUS_SUCCESS` without writing, as it already did for `mb == 0` or `nb == 0` and as cuSPARSE does. The documentation now states that the array arguments may be null when `mb`, `nb`, or `nnzb` is zero.
+* Fixed `hipsparse.h` not compiling as C99, C11, or C17 with `-pedantic-errors`, or as C++11 or C++14 with Clang and `-pedantic-errors`. Using a deprecated function or enumerator still warns with its message. The documentation now marks `HIPSPARSE_ORDER_COLUMN` and `hipsparseSpSM_solve` as deprecated, and the `HIPSPARSE_ORDER_COLUMN` message now says it will be removed in a future release.
+
+## (Unreleased) hipSPARSE 4.9.0
+
+### Changed
 * Build dependency and test-data handling has changed:
   * ROCmCMakeBuildTools 0.11.0 or later is now required. By default, CMake configuration fails when it isn't found instead of downloading rocm-cmake from GitHub. Configure with `-DALLOW_FETCH_DEPS=ON` to download rocm-cmake 0.14.0 from ROCm 7.2.4 instead. The deprecated `ROCM` package fallback was removed.
   * GoogleTest must be installed before building the clients. Alternatively, set `FETCHCONTENT_SOURCE_DIR_GOOGLETEST` to a googletest source tree, or configure with `-DALLOW_FETCH_DEPS=ON` to download GoogleTest 1.15.2. Both options build GoogleTest statically and don't install it.
@@ -21,6 +29,7 @@ Documentation for hipSPARSE is available at
 * Removed the no-op `deps` CMake project and the unused `deps/external-gtest.cmake`.
 
 ### Resolved issues
+* Fixed `hipsparseGetVersion`, which crashed when `version` was a null pointer. It now returns `HIPSPARSE_STATUS_INVALID_VALUE`.
 * Fixed missing documentation in IDEs, clangd and libclang-based binding generators. Every S/D/C/Z variant of a routine family now carries the family's documentation instead of only the first variant. Documentation for generic API functions and the `hipsparseStatus_t` and `hipsparseCsr2CscAlg_t` types is now attached to their declarations. Corrected the documentation of `hipsparseXgtsv2_bufferSizeExt`, `hipsparseXgebsr2gebsc_bufferSize`, `hipsparseXgebsr2gebsc`, `hipsparseXpruneDense2csr_bufferSizeExt`, `hipsparseXcsric02`, `hipsparseXbsric02`, `hipsparseXcsrsv2_solve`, and `hipsparseXgpsvInterleavedBatch`.
 * Fixed an integer overflow in `hipsparseXcsr2hyb` when processing matrices whose padded ELL part exceeds `INT32_MAX` (~2.1 billion) elements. The overflow caused the ELL element count to wrap to an incorrect value, resulting in undersized ELL device allocations and out-of-bounds device writes during CSR-to-HYB conversion.
 * Fixed `hipsparseSpGEMM_workEstimation`, `hipsparseSpGEMM_compute`, and the `hipsparseSpGEMMreuse` routines, which returned the untransposed product when `opA` or `opB` was not `HIPSPARSE_OPERATION_NON_TRANSPOSE`. They now return `HIPSPARSE_STATUS_NOT_SUPPORTED`, which matches the documentation.

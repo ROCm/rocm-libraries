@@ -1674,9 +1674,17 @@ def test_aot_dgrad_builds_tilde_and_stride1_binaries(monkeypatch):
     family = "wmma" if target.wave_size == 32 else "mma"
     jobs = list(aj._dgrad_jobs(_ARCH, "fp16", target.wave_size, family, target, 64))
     patch = [j for j in jobs if j.identity.patch]
-    tilde = [j for j in jobs if j.identity.stride_h == 0 and not j.identity.patch]
+    # The split-K (atomic dX) variants are tilde binaries too, built next to
+    # some of the split_k = 1 ones (see test_aot_dgrad_split_k_variants).
+    split = [j for j in jobs if j.identity.split_k > 1]
+    tilde = [
+        j
+        for j in jobs
+        if j.identity.stride_h == 0 and not j.identity.patch and j.identity.split_k == 1
+    ]
     unit = [j for j in jobs if j.identity.stride_h == 1]
-    assert tilde and len(tilde) + len(unit) + len(patch) == len(jobs)
+    assert all(j.identity.stride_h == 0 for j in split)
+    assert tilde and len(tilde) + len(unit) + len(patch) + len(split) == len(jobs)
     # One stride-1 binary per tilde one outside the wavelet pipeline, and it
     # is the tap-outer one.
     assert all(j.identity.tap_outer_k for j in unit)
@@ -2801,3 +2809,21 @@ def test_cache_applies_runtime_launch_limits(tmp_path):
     ok, why = cache.supports_problem(replace(split_k_dgrad, dtype_d="bf16"), odd_cpg)
     assert not ok and "even channels-per-group" in why
     assert cache.supports_problem(replace(split_k_dgrad, dtype_d="fp32"), odd_cpg)[0]
+
+
+@pytest.mark.parametrize(
+    "direction, output, pointer",
+    [
+        ("fwd", "bf16", "ptr<bf16, global>"),
+        ("dgrad", "bf16", "ptr<bf16, global>"),
+        ("wgrad", "fp32", "ptr<f32, global>"),
+    ],
+)
+def test_direct_output_dtype_is_fp32_only_for_wgrad(direction, output, pointer):
+    """The direct kernels write their io dtype, except wgrad's dW, which
+    accumulates through fp32 atomics; the launch signature's D says the same."""
+    from kernels.common.conv_abi import conv_direct_output_dtype
+
+    assert conv_direct_output_dtype("bf16", direction) == output
+    signature = conv_direct_args_signature("bf16", direction=direction)
+    assert [arg["type"] for arg in signature if arg["name"] == "D"] == [pointer]

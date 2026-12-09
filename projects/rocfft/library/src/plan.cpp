@@ -177,27 +177,6 @@ const data_set_t& rocfft_plan_description_t::undistributed_layout_for(io_data_la
     return io == io_data_label::INPUT ? input_layout : output_layout;
 }
 
-bool rocfft_plan_description_t::multiple_devices_in_rank(const rocfft_field_t& field)
-{
-    // map ranks to a set of distinct devices
-    std::map<int, std::set<int>> rank_devices;
-
-    // collect information on bricks in the field
-    for(const auto& brick : field.get_bricks())
-    {
-        auto& devices = rank_devices[brick.location.comm_rank];
-        devices.insert(brick.location.device);
-    }
-
-    // any rank needs to have multiple devices to return true
-    for(const auto& rank_device : rank_devices)
-    {
-        if(rank_device.second.size() > 1)
-            return true;
-    }
-    return false;
-}
-
 size_t rocfft_plan_t::AddMultiPlanItem(std::unique_ptr<MultiPlanItem>&& item,
                                        const std::vector<size_t>&       antecedents)
 {
@@ -317,8 +296,6 @@ try
     for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
     {
         // object's I/O members to (re)set
-        auto& desc_io_array_type
-            = io == io_data_label::INPUT ? description->inArrayType : description->outArrayType;
         auto& desc_io_offsets
             = io == io_data_label::INPUT ? description->inOffset : description->outOffset;
         auto& desc_io_layout
@@ -335,17 +312,18 @@ try
         // Set/Reset description's members
         // -------------------------------
         // array type
-        desc_io_array_type = user_io_array_type;
+        desc_io_layout.array_type = user_io_array_type;
         // offsets
         desc_io_offsets[0] = desc_io_offsets[1] = 0; // default if unspecified
         if(user_io_offsets != nullptr)
         {
             desc_io_offsets[0] = user_io_offsets[0];
-            if(array_type_is_planar(desc_io_array_type))
+            if(array_type_is_planar(user_io_array_type))
                 desc_io_offsets[1] = user_io_offsets[1];
         }
         // layout parameters: implicit default strides (resp. distances) to be determined
-        // at plan creation if strides are unspecified here (resp. distances are 0)
+        // at plan creation if strides are unspecified here (resp. distances are 0).
+        // NB: clear() leaves the array type (and precision) untouched.
         desc_io_layout.clear();
         if(user_io_strides)
         {
@@ -625,11 +603,11 @@ std::string rocfft_bench_command(const rocfft_plan& plan)
     params.placement      = fft_result_placement_from_rocfft_result_placement(plan->placement);
     params.transform_type = fft_transform_type_from_rocfft_transform_type(plan->transformType);
     params.precision      = fft_precision_from_rocfft_precision(plan->precision);
-    params.itype          = fft_array_type_from_rocfft_array_type(plan->desc.inArrayType);
-    params.otype          = fft_array_type_from_rocfft_array_type(plan->desc.outArrayType);
-    params.idist          = plan->desc.input_layout.distance();
-    params.odist          = plan->desc.output_layout.distance();
-    params.scale_factor   = plan->desc.storeOps.scale_factor;
+    params.itype = fft_array_type_from_rocfft_array_type(plan->desc.input_layout.get_array_type());
+    params.otype = fft_array_type_from_rocfft_array_type(plan->desc.output_layout.get_array_type());
+    params.idist = plan->desc.input_layout.distance();
+    params.odist = plan->desc.output_layout.distance();
+    params.scale_factor = plan->desc.storeOps.scale_factor;
 
     // reverse-copy lengths and strides (col-major to row-major)
     const auto lengths  = plan->get_user_facing_lengths();
@@ -696,8 +674,8 @@ NodeMetaData
                            || (transformType == rocfft_transform_type_real_forward))
                                       ? -1
                                       : 1;
-    root_plan.inArrayType       = desc.inArrayType;
-    root_plan.outArrayType      = desc.outArrayType;
+    root_plan.inArrayType       = desc.input_layout.get_array_type();
+    root_plan.outArrayType      = desc.output_layout.get_array_type();
     root_plan.rootTransformType = transformType;
     // root plan's data layouts and placement may be different than the calling plan's
     std::optional<data_set_t> root_plan_input_layout, root_plan_output_layout;
@@ -771,16 +749,12 @@ NodeMetaData
                     // in-place is not allowed or it can't be done or it would require a larger buffer
                     // than what's safe to expect from user. Pack results contiguously in a temporary
                     // buffer and work out of place.
-                    root_plan_other_io_layout = data_set_t::default_full_range(
-                        other(io) == io_data_label::INPUT ? desc.input_layout.lengths()
-                                                          : desc.output_layout.lengths(),
-                        desc.batch());
-                    root_plan.placement = rocfft_placement_notinplace;
-                    const auto tmp_size
-                        = root_plan_other_io_layout->buffer_element_count()
-                          * element_size(precision,
-                                         other(io) == io_data_label::INPUT ? desc.inArrayType
-                                                                           : desc.outArrayType);
+                    const auto& other_io_layout = other(io) == io_data_label::INPUT
+                                                      ? desc.input_layout
+                                                      : desc.output_layout;
+                    root_plan_other_io_layout   = other_io_layout.get_packed_data_set();
+                    root_plan.placement         = rocfft_placement_notinplace;
+                    const auto tmp_size         = root_plan_other_io_layout->buffer_size_bytes();
                     root_plan_other_io_buffer
                         = tempBuffers.emplace(desc.get_current_location(), tmp_size);
                 }
@@ -794,20 +768,14 @@ NodeMetaData
         // from the current location. Temporary buffers on current device are used for input
         // and output of the execution plan. In-place default layout operations are
         // used to minimize the library's memory footprint.
-        root_plan.placement = rocfft_placement_inplace;
-        root_plan_input_layout
-            = data_set_t::default_full_range(desc.input_layout.lengths(),
-                                             desc.input_layout.batch(),
-                                             transformType == rocfft_transform_type_real_forward);
-        root_plan_output_layout
-            = data_set_t::default_full_range(desc.output_layout.lengths(),
-                                             desc.output_layout.batch(),
-                                             transformType == rocfft_transform_type_real_inverse);
+        root_plan.placement    = rocfft_placement_inplace;
+        root_plan_input_layout = desc.input_layout.get_packed_data_set(
+            transformType == rocfft_transform_type_real_forward);
+        root_plan_output_layout = desc.output_layout.get_packed_data_set(
+            transformType == rocfft_transform_type_real_inverse);
 
-        const auto tmp_size    = std::max(root_plan_input_layout->buffer_element_count()
-                                           * element_size(precision, desc.inArrayType),
-                                       root_plan_output_layout->buffer_element_count()
-                                           * element_size(precision, desc.outArrayType));
+        const auto tmp_size    = std::max(root_plan_input_layout->buffer_size_bytes(),
+                                       root_plan_output_layout->buffer_size_bytes());
         root_plan.input_buffer = root_plan.output_buffer
             = tempBuffers.emplace(desc.get_current_location(), tmp_size);
     }
@@ -1111,6 +1079,7 @@ void rocfft_field_t::reorder_length_axes(const std::vector<size_t>& new_order)
 rocfft_status
     rocfft_plan_description_t::finalize_and_validate_for(rocfft_transform_type   dft_type,
                                                          rocfft_result_placement placement,
+                                                         rocfft_precision        precision,
                                                          const size_t*           user_lengths,
                                                          const size_t            len_rank,
                                                          const size_t number_of_transforms)
@@ -1155,6 +1124,7 @@ rocfft_status
                                    {number_of_transforms},
                                    current_distances /* default distances if empty */,
                                    is_real_domain && placement == rocfft_placement_inplace);
+        io_layout.set_precision(precision);
     }
     // -------------------------------------------
     //   Finalize and validate I/O fields if any
@@ -1202,8 +1172,16 @@ rocfft_status
                 // single_dev_ifield and/or single_dev_ofield serve that purpose.
                 auto& single_dev_io_field
                     = io == io_data_label::INPUT ? single_dev_ifield : single_dev_ofield;
+                // Like user-defined bricks, this brick does not carry the array type nor the
+                // precision of expected_full_range (bricks get those in AIFFT-563).
+                // expected_full_range has no embedding (cleared by full_range_reset).
                 std::vector<rocfft_brick_t> single_dev_io_field_bricks(
-                    1, {expected_full_range, get_current_location()});
+                    1,
+                    {data_set_t(expected_full_range.lower(),
+                                expected_full_range.upper(),
+                                expected_full_range.strides_and_distances(),
+                                expected_full_range.get_batch_rank()),
+                     get_current_location()});
                 single_dev_io_field
                     = std::make_optional<rocfft_field_t>(std::move(single_dev_io_field_bricks));
             }
@@ -1321,7 +1299,8 @@ rocfft_status
     // -----------------------------------------
     for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
     {
-        auto&      io_array_type = io == io_data_label::INPUT ? inArrayType : outArrayType;
+        auto& io_array_type
+            = io == io_data_label::INPUT ? input_layout.array_type : output_layout.array_type;
         const bool is_real_domain
             = (dft_type == rocfft_transform_type_real_forward && io == io_data_label::INPUT)
               || (dft_type == rocfft_transform_type_real_inverse && io == io_data_label::OUTPUT);
@@ -1378,7 +1357,8 @@ rocfft_status
         if(!io_fields.empty())
             continue; // offsets are ignored if fields are used
         const auto& io_offsets    = io == io_data_label::INPUT ? inOffset : outOffset;
-        const auto  io_array_type = io == io_data_label::INPUT ? inArrayType : outArrayType;
+        const auto  io_array_type = io == io_data_label::INPUT ? input_layout.get_array_type()
+                                                               : output_layout.get_array_type();
         if(io_offsets[0] != 0 || (array_type_is_planar(io_array_type) && io_offsets[1] != 0))
         {
             if(LOG_PLAN_ENABLED())
@@ -1401,15 +1381,16 @@ rocfft_status
         case rocfft_transform_type_complex_forward:
         case rocfft_transform_type_complex_inverse:
             // We need same array type for input and output
-            if(inArrayType != outArrayType)
+            if(input_layout.get_array_type() != output_layout.get_array_type())
                 return rocfft_status_invalid_array_type;
             break;
         case rocfft_transform_type_real_forward:
         case rocfft_transform_type_real_inverse:
         {
             // Hermitian array must be interleaved
-            const auto hermitian_array_type
-                = dft_type == rocfft_transform_type_real_forward ? outArrayType : inArrayType;
+            const auto hermitian_array_type = dft_type == rocfft_transform_type_real_forward
+                                                  ? output_layout.get_array_type()
+                                                  : input_layout.get_array_type();
             if(!array_type_is_interleaved(hermitian_array_type))
                 return rocfft_status_invalid_array_type;
         }
@@ -1487,7 +1468,10 @@ rocfft_status
             if(!expected_out_layout)
                 throw std::runtime_error(
                     "Undistributed input layout is incompatible with in-place operations.");
-            if(*expected_out_layout != out_layout)
+            // Compare axes only: a lone brick's layout does not carry the array type and
+            // precision that description layouts carry (until AIFFT-563), and in-place
+            // array type consistency is validated above.
+            if(!expected_out_layout->has_same_axes_as(out_layout))
                 throw std::runtime_error("Undistributed input and output layout are not compatible "
                                          "for single-device in-place transforms.");
             // Check offsets if they're not to be ignored
@@ -1497,7 +1481,8 @@ rocfft_status
                    || dft_type == rocfft_transform_type_complex_inverse)
                 {
                     if(inOffset[0] != outOffset[0]
-                       || (array_type_is_planar(inArrayType) && inOffset[1] != outOffset[1]))
+                       || (array_type_is_planar(input_layout.get_array_type())
+                           && inOffset[1] != outOffset[1]))
                         throw std::runtime_error("Identical offsets are required for single-device "
                                                  "in-place complex transforms.");
                 }
@@ -1772,7 +1757,7 @@ std::vector<size_t>
     const auto& input_bricks    = desc.get_field_for(io_data_label::INPUT).get_bricks();
     const auto  local_comm_rank = desc.get_local_comm_rank();
     const auto  input_buffers   = GatherUserBuffers(BufferPtr::user_input, input_bricks);
-    const auto  input_elem_size = element_size(precision, desc.inArrayType);
+    const auto  input_elem_size = element_size(precision, desc.input_layout.get_array_type());
     // data layout to be observed by the final results of the data-gathering steps
     const auto single_dev_input_layout = exec_plan_metadata.layout_for(io_data_label::INPUT);
 
@@ -1793,7 +1778,7 @@ std::vector<size_t>
         // All inputs may and can be copied directly into the execution plan's input buffer
         gather_node              = std::make_unique<CommGather>(local_comm_rank,
                                                    precision,
-                                                   desc.inArrayType,
+                                                   desc.input_layout.get_array_type(),
                                                    exec_plan_location,
                                                    exec_plan_metadata.input_buffer);
         gather_node->description = "Gather input data of " + std::to_string(input_bricks.size())
@@ -1820,8 +1805,11 @@ std::vector<size_t>
             single_dev_input_layout.lengths(), single_dev_input_layout.batch());
         const auto packing_temp_buffer = tempBuffers.emplace(
             exec_plan_location, packed_layout.logical_count() * input_elem_size);
-        gather_node = std::make_unique<CommGather>(
-            local_comm_rank, precision, desc.inArrayType, exec_plan_location, packing_temp_buffer);
+        gather_node = std::make_unique<CommGather>(local_comm_rank,
+                                                   precision,
+                                                   desc.input_layout.get_array_type(),
+                                                   exec_plan_location,
+                                                   packing_temp_buffer);
 
         gather_node->description = "Gather contiguously-packed input data chunks for "
                                    + std::to_string(input_bricks.size()) + " bricks";
@@ -1861,7 +1849,7 @@ std::vector<size_t>
                                     ibrick.location,
                                     ibrick.layout.lengths_and_batches(),
                                     precision,
-                                    desc.inArrayType,
+                                    desc.input_layout.get_array_type(),
                                     input_buffers[b_idx],
                                     0 /* : offsetIn */,
                                     ibrick.layout.strides_and_distances(),
@@ -1888,7 +1876,7 @@ std::vector<size_t>
                                                  exec_plan_location,
                                                  ibrick.layout.lengths_and_batches(),
                                                  precision,
-                                                 desc.inArrayType,
+                                                 desc.input_layout.get_array_type(),
                                                  packing_temp_buffer,
                                                  packed_offset,
                                                  ibrick.layout.contiguous_strides_and_distances(),
@@ -1926,7 +1914,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
     const auto output_buffers = GatherUserBuffers(
         placement == rocfft_placement_inplace ? BufferPtr::user_input : BufferPtr::user_output,
         output_bricks);
-    const auto output_elem_size = element_size(precision, desc.outArrayType);
+    const auto output_elem_size = element_size(precision, desc.output_layout.get_array_type());
     // data layout of the results to be scattered
     const auto single_dev_output_layout = exec_plan_metadata.layout_for(io_data_label::OUTPUT);
 
@@ -1946,8 +1934,10 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
     {
         // All outputs are continuous chunks of the execution plan's output buffer and the
         // chunks may be transferred directly
-        scatter_node = std::make_unique<CommScatter>(
-            precision, desc.outArrayType, exec_plan_location, exec_plan_metadata.output_buffer);
+        scatter_node              = std::make_unique<CommScatter>(precision,
+                                                     desc.output_layout.get_array_type(),
+                                                     exec_plan_location,
+                                                     exec_plan_metadata.output_buffer);
         scatter_node->description = "Scatter single-device plan's output buffer directly to "
                                     + std::to_string(output_bricks.size()) + " bricks";
         for(size_t b_idx = 0; b_idx < output_bricks.size(); ++b_idx)
@@ -1972,8 +1962,10 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
             single_dev_output_layout.lengths(), single_dev_output_layout.batch());
         const auto packing_temp_buffer = tempBuffers.emplace(
             exec_plan_location, packed_layout.logical_count() * output_elem_size);
-        scatter_node = std::make_unique<CommScatter>(
-            precision, desc.outArrayType, exec_plan_location, packing_temp_buffer);
+        scatter_node              = std::make_unique<CommScatter>(precision,
+                                                     desc.output_layout.get_array_type(),
+                                                     exec_plan_location,
+                                                     packing_temp_buffer);
         scatter_node->description = "Scatter contiguously-packed output data chunks for "
                                     + std::to_string(output_bricks.size()) + " bricks";
         // save the raw pointer as scatter_node will be moved below
@@ -1996,7 +1988,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
                                 exec_plan_location,
                                 obrick.layout.lengths_and_batches(),
                                 precision,
-                                desc.outArrayType,
+                                desc.output_layout.get_array_type(),
                                 exec_plan_metadata.output_buffer,
                                 obrick.layout.offset_in(single_dev_output_layout),
                                 single_dev_output_layout.strides_and_distances(),
@@ -2040,7 +2032,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
                                                  obrick.location,
                                                  obrick.layout.lengths_and_batches(),
                                                  precision,
-                                                 desc.outArrayType,
+                                                 desc.output_layout.get_array_type(),
                                                  local_packed_chunk,
                                                  0 /* : offsetIn */,
                                                  obrick.layout.contiguous_strides_and_distances(),
@@ -2541,21 +2533,23 @@ std::vector<size_t> rocfft_plan_t::GlobalTranspose(const field_view_t&        in
             + ROCFFT_CURRENT_FUNCTION);
 
 #ifdef ROCFFT_RCCL_ENABLE
-    // single-process multi-device transposes prefer RCCL when a
-    // communicator is available; on any failure (e.g. mismatch
-    // between brick devices and the RCCL device set) fall through
-    // to the P2P / A2A paths below.
-    if(rccl && desc.get_local_comm_size() == 1)
+    // prefer RCCL when a communicator is available; on any failure
+    // (e.g. mismatch between brick locations and the RCCL communicator's locations) fall
+    // through to the P2P / A2A paths below.
+    if(rccl)
     {
         // GlobalTransposeRCCL appends to multiPlan as it builds,
         // on failure roll back to this size so the fallback path does not
         // run alongside orphaned RCCL items
         const size_t multiPlanRollback = multiPlan.size();
         // orphaned temp buffers would still be counted in the work size
-        const size_t tempBuffersRollback = tempBuffers.size();
+        const size_t        tempBuffersRollback = tempBuffers.size();
+        std::vector<size_t> ret;
+        int                 rccl_ok = 0;
         try
         {
-            return GlobalTransposeRCCL(input, output, antecedents);
+            ret     = GlobalTransposeRCCL(input, output, antecedents);
+            rccl_ok = 1;
         }
         catch(const std::exception& e)
         {
@@ -2572,6 +2566,21 @@ std::vector<size_t> rocfft_plan_t::GlobalTranspose(const field_view_t&        in
                        "falling back to P2P/A2A"
                     << std::endl;
         }
+#ifdef ROCFFT_MPI_ENABLE
+        // all ranks must pick the same path, else RCCL and MPI peers wait on each other
+        if(desc.get_local_comm_size() > 1)
+        {
+            if(MPI_Allreduce(MPI_IN_PLACE, &rccl_ok, 1, MPI_INT, MPI_MIN, desc.mpi_comm)
+               != MPI_SUCCESS)
+                throw std::runtime_error("MPI_Allreduce failed in " + ROCFFT_CURRENT_FUNCTION);
+            if(!rccl_ok && LOG_PLAN_ENABLED())
+                *LogSingleton::GetInstance().GetPlanOS()
+                    << "GlobalTransposeRCCL failed on some ranks, falling back to P2P/A2A"
+                    << std::endl;
+        }
+#endif
+        if(rccl_ok)
+            return ret;
 
         // discard any partially-built RCCL items before falling back
         multiPlan.resize(multiPlanRollback);
@@ -2580,27 +2589,18 @@ std::vector<size_t> rocfft_plan_t::GlobalTranspose(const field_view_t&        in
     }
 #endif
 
-    // All-to-all transpose is preferred as it's faster. This requires
-    // that each rank have a single base pointer to send/receive with
-    // offsets for every other rank.
-    // That's only feasible if each rank has data on just one device
-    // (since we can hipMalloc a single buffer per device and have
-    // offsets into it).
-
-    // Fall back to point-to-point transfers if all-to-all is not
-    // possible.
-
-    if(rocfft_plan_description_t::multiple_devices_in_rank(input.field)
-       || rocfft_plan_description_t::multiple_devices_in_rank(output.field))
-    {
-        return GlobalTransposeP2P(input, output, antecedents);
-    }
-    else
+    // GlobalTransposeA2A keeps a single send/recv slot per peer rank and throws on ranks
+    // with nothing to send or receive: each rank must own exactly one brick on either side
+    const auto comm_size = static_cast<size_t>(desc.get_local_comm_size());
+    if(comm_size > 1 && input.field.num_bricks() == comm_size
+       && output.field.num_bricks() == comm_size && input.field.ranks().size() == comm_size
+       && output.field.ranks().size() == comm_size)
     {
         // GlobalTransposeA2A will use MPI_Ialltoall when possible,
         // falling back to MPI_Ialltoallv otherwise
         return GlobalTransposeA2A(input, output, antecedents);
     }
+    return GlobalTransposeP2P(input, output, antecedents);
 }
 
 #ifdef ROCFFT_RCCL_ENABLE
@@ -2632,9 +2632,9 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
     // compute all input/output brick intersections and check alltoall eligibility.
     // alltoall eligibility requires:
     //   (a) same brick count on input and output (>= 2),
-    //   (b) one brick per device on both sides (no duplicates),
-    //   (c) input and output cover the same set of devices,
-    //   (d) the RCCL communicator covers exactly that device set,
+    //   (b) one brick per location on both sides (no duplicates),
+    //   (c) input and output cover the same set of locations,
+    //   (d) the RCCL communicator covers exactly that location set,
     //   (e) the intersection pattern is a complete N x N exchange with
     //       a uniform per-pair element count.
     struct IntersectionInfo
@@ -2645,19 +2645,18 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
     };
     std::vector<IntersectionInfo> intersections;
 
-    std::set<int> in_devices, out_devices;
+    std::set<rocfft_location_t> in_locs, out_locs;
     for(const auto& brick : input.field.get_bricks())
-        in_devices.insert(brick.location.device);
+        in_locs.insert(brick.location);
     for(const auto& brick : output.field.get_bricks())
-        out_devices.insert(brick.location.device);
+        out_locs.insert(brick.location);
 
-    const auto          rccl_devs_vec = rccl.get_devices();
-    const std::set<int> rccl_devices(rccl_devs_vec.begin(), rccl_devs_vec.end());
+    const auto                        rccl_locs_vec = rccl.get_locations();
+    const std::set<rocfft_location_t> rccl_locs(rccl_locs_vec.begin(), rccl_locs_vec.end());
 
     bool alltoall_eligible = (nbricks_in == nbricks_out) && (nbricks_in >= 2)
-                             && (in_devices.size() == nbricks_in)
-                             && (out_devices.size() == nbricks_in) && (in_devices == out_devices)
-                             && (rccl_devices == in_devices);
+                             && (in_locs.size() == nbricks_in) && (out_locs.size() == nbricks_in)
+                             && (in_locs == out_locs) && (rccl_locs == in_locs);
 
     size_t uniform_count      = 0;
     size_t cross_device_count = 0;
@@ -2696,7 +2695,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
         alltoall_eligible = false;
 
     // two RCCL collective strategies are supported:
-    // 1. ncclAllToAll with disjoint per-device send/recv buffers.
+    // 1. ncclAlltoAll with disjoint per-device send/recv buffers.
     //    used when the transpose pattern is alltoall_eligible.
     // 2. grouped ncclSend/ncclRecv with per-transfer pack/recv
     //    buffers.  used whenever the pattern is not alltoall_eligible:
@@ -2724,7 +2723,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
     if(LOG_PLAN_ENABLED())
     {
         if(use_alltoall)
-            log_plan("RCCL backend: using ncclAllToAll (disjoint buffers, "
+            log_plan("RCCL backend: using ncclAlltoAll (disjoint buffers, "
                      "uniform count_per_rank="
                      + std::to_string(uniform_count) + ", nbricks_in=" + std::to_string(nbricks_in)
                      + ")\n");
@@ -2767,22 +2766,21 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
 
     if(use_alltoall)
     {
-        // a2aSendBufs / a2aRecvBufs are indexed by RCCL rank: entry r
-        // lives on rccl_devs_vec[r], which is the device owning rank r.
+        // a2aSendBufs / a2aRecvBufs are indexed by NCCL rank: entry r
+        // lives on rccl_locs_vec[r]. Remote ranks get placeholder leases.
         //   a2aSendBufs[r]: slot[dst_rank] at offset dst_rank * uniform_count
-        //                   (written by pack kernels, read by ncclAllToAll)
         //   a2aRecvBufs[r]: slot[src_rank] at offset src_rank * uniform_count
-        //                   (written by ncclAllToAll, read by unpack kernels)
-        const size_t           nranks = rccl_devs_vec.size();
+        const size_t           nranks = rccl_locs_vec.size();
         std::vector<BufferPtr> a2aSendBufs;
         std::vector<BufferPtr> a2aRecvBufs;
         a2aSendBufs.reserve(nranks);
         a2aRecvBufs.reserve(nranks);
         for(size_t r = 0; r < nranks; ++r)
         {
-            const rocfft_location_t loc{local_comm_rank, rccl_devs_vec[r]};
-            a2aSendBufs.emplace_back(tempBuffers.emplace(loc, nranks * uniform_count * elem_size));
-            a2aRecvBufs.emplace_back(tempBuffers.emplace(loc, nranks * uniform_count * elem_size));
+            a2aSendBufs.emplace_back(
+                tempBuffers.emplace(rccl_locs_vec[r], nranks * uniform_count * elem_size));
+            a2aRecvBufs.emplace_back(
+                tempBuffers.emplace(rccl_locs_vec[r], nranks * uniform_count * elem_size));
         }
 
         std::vector<size_t> packItems;
@@ -2794,8 +2792,8 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
             if(inBrick.location == outBrick.location)
                 continue;
 
-            const int src_rank = rccl.get_rank(inBrick.location.device);
-            const int dst_rank = rccl.get_rank(outBrick.location.device);
+            const int src_rank = rccl.get_rank(inBrick.location);
+            const int dst_rank = rccl.get_rank(outBrick.location);
 
             auto packIdx
                 = AddMultiPlanItem(transpose_brick(local_comm_rank,
@@ -2809,7 +2807,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
                                                    a2aSendBufs[src_rank],
                                                    dst_rank * uniform_count,
                                                    info.intersection.strides_and_distances(),
-                                                   "pack for ncclAllToAll"),
+                                                   "pack for ncclAlltoAll"),
                                    deps_reading_input(info.inBrickIdx));
             multiPlan[packIdx]->group = itemGroup;
             packItems.push_back(packIdx);
@@ -2827,7 +2825,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
         auto rcclAllToAll = std::make_unique<CommRCCLAllToAll>(
             rccl, precision, input.array_type, uniform_count, std::move(agents));
         rcclAllToAll->group       = itemGroup;
-        rcclAllToAll->description = "RCCL ncclAllToAll";
+        rcclAllToAll->description = "RCCL ncclAlltoAll";
 
         auto a2aIdx              = AddMultiPlanItem(std::move(rcclAllToAll), packItems);
         multiPlan[a2aIdx]->group = itemGroup;
@@ -2839,8 +2837,8 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
             if(inBrick.location == outBrick.location)
                 continue;
 
-            const int src_rank = rccl.get_rank(inBrick.location.device);
-            const int dst_rank = rccl.get_rank(outBrick.location.device);
+            const int src_rank = rccl.get_rank(inBrick.location);
+            const int dst_rank = rccl.get_rank(outBrick.location);
 
             auto unpackIdx
                 = AddMultiPlanItem(transpose_brick(local_comm_rank,
@@ -2854,7 +2852,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
                                                    output.buffers[info.outBrickIdx],
                                                    info.intersection.offset_in(outBrick.layout),
                                                    outBrick.layout.strides_and_distances(),
-                                                   "unpack from ncclAllToAll"),
+                                                   "unpack from ncclAlltoAll"),
                                    {a2aIdx});
             multiPlan[unpackIdx]->group = itemGroup;
             ret.push_back(unpackIdx);
@@ -2862,21 +2860,20 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
     }
     else
     {
-        // grouped send/recv path (general case).  every brick must live
-        // on a device known to the RCCL communicator; rccl.get_rank()
+        // grouped send/recv path (general case). every brick must live
+        // on a location known to the RCCL communicator; rccl.get_rank()
         // called inside CommRCCLGrouped at execute time would throw
-        // otherwise.  validate up front so any mismatch is a clear
-        // plan-creation-time error rather than a deferred crash.
-        auto validate_brick_device = [&](const rocfft_brick_t& brick, const char* which) {
-            if(rccl_devices.count(brick.location.device) == 0)
+        // otherwise.
+        auto validate_brick_location = [&](const rocfft_brick_t& brick, const char* which) {
+            if(rccl_locs.count(brick.location) == 0)
                 throw std::runtime_error(std::string("GlobalTransposeRCCL grouped: ") + which
-                                         + " brick device " + std::to_string(brick.location.device)
+                                         + " brick location " + brick.location.str()
                                          + " is not in the RCCL communicator");
         };
         for(const auto& brick : input.field.get_bricks())
-            validate_brick_device(brick, "input");
+            validate_brick_location(brick, "input");
         for(const auto& brick : output.field.get_bricks())
-            validate_brick_device(brick, "output");
+            validate_brick_location(brick, "output");
 
         auto rcclGrouped   = std::make_unique<CommRCCLGrouped>(rccl, precision, input.array_type);
         rcclGrouped->group = itemGroup;
@@ -2917,7 +2914,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
             packItems.push_back(packIdx);
 
             // send pack -> peer that owns outBrick; recv into recv buffer
-            // from peer that owns inBrick.  brick devices were validated
+            // from peer that owns inBrick. brick locations were validated
             // against the RCCL communicator above.
             rcclGrouped->AddTransfer<rccl_op::send>(
                 outBrick.location, inBrick.location, pack, 0 /* offset */, count, local_comm_rank);
@@ -3666,7 +3663,7 @@ rocfft_plan_t::field_view_t rocfft_plan_t::make_user_field_view() const
     if constexpr(io == io_data_label::INPUT)
     {
         buffers    = GatherUserBuffers(BufferPtr::user_input, field.get_bricks());
-        array_type = desc.inArrayType;
+        array_type = desc.input_layout.get_array_type();
     }
     else
     {
@@ -3680,7 +3677,7 @@ rocfft_plan_t::field_view_t rocfft_plan_t::make_user_field_view() const
         }
         else
             buffers = GatherUserBuffers(BufferPtr::user_output, field.get_bricks());
-        array_type = desc.outArrayType;
+        array_type = desc.output_layout.get_array_type();
     }
     return field_view_t(field, buffers, array_type, this->precision, group_name);
 }
@@ -3783,35 +3780,73 @@ void rocfft_plan_t::InitRCCLCommunicator() noexcept
     // any failure here leaves rccl empty so the caller falls back to the P2P / A2A paths
     try
     {
-        // RCCL path is currently single-process multi-GPU, one comm spans the
-        // local devices and the grouped send/recv path uses device ids as
-        // NCCL peer ranks
         if(desc.inFields.empty() || desc.outFields.empty())
-            return;
-        if(desc.get_local_comm_size() != 1)
             return;
 
         const auto local_comm_rank = desc.get_local_comm_rank();
+        const auto local_comm_size = desc.get_local_comm_size();
 
-        std::set<int> device_set;
+        std::set<int> local_devices;
         for(const auto& brick : desc.inFields.front().get_bricks())
         {
             if(brick.location.comm_rank == local_comm_rank)
-                device_set.insert(brick.location.device);
+                local_devices.insert(brick.location.device);
         }
         for(const auto& brick : desc.outFields.front().get_bricks())
         {
             if(brick.location.comm_rank == local_comm_rank)
-                device_set.insert(brick.location.device);
+                local_devices.insert(brick.location.device);
         }
 
-        // include the device active at plan creation so it always
-        // participates in the communicator
-        device_set.insert(rocfft_scoped_device::current_device());
-        rccl = rocfft_rccl_comm_t::create(device_set);
+        const bool env_disabled = (rocfft_getenv("ROCFFT_RCCL_DISABLE") == "1");
+
+        if(local_comm_size == 1)
+        {
+            if(env_disabled)
+                return;
+            // single-process: include the device active at plan creation
+            // so it always participates in the communicator
+            local_devices.insert(rocfft_scoped_device::current_device());
+            rccl = rocfft_rccl_comm_t::create(local_devices);
+            return;
+        }
+
+#ifdef ROCFFT_MPI_ENABLE
+        if(desc.comm_type != rocfft_comm_mpi || !desc.mpi_comm)
+            return;
+
+        MPI_Comm comm     = desc.mpi_comm;
+        int      disabled = env_disabled ? 1 : 0;
+        if(MPI_Allreduce(MPI_IN_PLACE, &disabled, 1, MPI_INT, MPI_MAX, comm) != MPI_SUCCESS)
+            return;
+        if(disabled)
+            return;
+
+        // phase 1: every rank's bricks must use exactly one device
+        // (extra unused GPUs on the rank are ignored). this allgather
+        // is the collective gate so no rank enters ncclCommInitRank alone.
+        int              local_n = static_cast<int>(local_devices.size());
+        std::vector<int> all_n(static_cast<size_t>(local_comm_size));
+        if(MPI_Allgather(&local_n, 1, MPI_INT, all_n.data(), 1, MPI_INT, comm) != MPI_SUCCESS)
+            return;
+        if(std::any_of(all_n.begin(), all_n.end(), [](int n) { return n != 1; }))
+            return;
+
+        const int        local_dev = *local_devices.begin();
+        std::vector<int> all_dev(static_cast<size_t>(local_comm_size));
+        if(MPI_Allgather(&local_dev, 1, MPI_INT, all_dev.data(), 1, MPI_INT, comm) != MPI_SUCCESS)
+            return;
+
+        std::set<rocfft_location_t> comm_locations;
+        for(int r = 0; r < local_comm_size; ++r)
+            comm_locations.emplace(r, all_dev[static_cast<size_t>(r)]);
+
+        rccl = rocfft_rccl_comm_t::create(comm, local_comm_rank, comm_locations);
+#endif
     }
     catch(const std::exception& e)
     {
+        rccl = {};
         if(LOG_PLAN_ENABLED())
             *LogSingleton::GetInstance().GetPlanOS()
                 << "InitRCCLCommunicator failed, proceeding without RCCL: " << e.what()
@@ -3819,6 +3854,7 @@ void rocfft_plan_t::InitRCCLCommunicator() noexcept
     }
     catch(...)
     {
+        rccl = {};
         if(LOG_PLAN_ENABLED())
             *LogSingleton::GetInstance().GetPlanOS()
                 << "InitRCCLCommunicator failed with unknown exception, proceeding without RCCL"
@@ -3900,7 +3936,7 @@ try
     if(contiguousInputDims.empty() || contiguousOutputDims.empty())
         return false;
 
-    const auto elem_size = element_size(precision, desc.inArrayType);
+    const auto elem_size = element_size(precision, desc.input_layout.get_array_type());
 
     // Past this point any failure must throw (not return false) so that mutated plan's
     // members are cleared (in a catch block) before attempting an alternative strategy.
@@ -4995,7 +5031,7 @@ static rocfft_status rocfft_plan_create_internal(rocfft_plan                   p
             plan->desc = *description;
         }
         const auto rcfft = plan->desc.finalize_and_validate_for(
-            transform_type, placement, lengths, dimensions, number_of_transforms);
+            transform_type, placement, precision, lengths, dimensions, number_of_transforms);
         if(rcfft != rocfft_status_success)
             return rcfft;
 
@@ -5174,7 +5210,7 @@ try
     rocfft_cout << std::endl;
 
     rocfft_cout << "input array type: ";
-    switch(plan->desc.inArrayType)
+    switch(plan->desc.input_layout.get_array_type())
     {
     case rocfft_array_type_complex_interleaved:
         rocfft_cout << "complex interleaved";
@@ -5198,7 +5234,7 @@ try
     rocfft_cout << std::endl;
 
     rocfft_cout << "output array type: ";
-    switch(plan->desc.outArrayType)
+    switch(plan->desc.output_layout.get_array_type())
     {
     case rocfft_array_type_complex_interleaved:
         rocfft_cout << "complex interleaved";
@@ -5233,14 +5269,14 @@ try
     rocfft_cout << std::endl;
 
     rocfft_cout << "input offset: " << plan->desc.inOffset[0];
-    if((plan->desc.inArrayType == rocfft_array_type_complex_planar)
-       || (plan->desc.inArrayType == rocfft_array_type_hermitian_planar))
+    if((plan->desc.input_layout.get_array_type() == rocfft_array_type_complex_planar)
+       || (plan->desc.input_layout.get_array_type() == rocfft_array_type_hermitian_planar))
         rocfft_cout << ", " << plan->desc.inOffset[1];
     rocfft_cout << std::endl;
 
     rocfft_cout << "output offset: " << plan->desc.outOffset[0];
-    if((plan->desc.outArrayType == rocfft_array_type_complex_planar)
-       || (plan->desc.outArrayType == rocfft_array_type_hermitian_planar))
+    if((plan->desc.output_layout.get_array_type() == rocfft_array_type_complex_planar)
+       || (plan->desc.output_layout.get_array_type() == rocfft_array_type_hermitian_planar))
         rocfft_cout << ", " << plan->desc.outOffset[1];
     rocfft_cout << std::endl;
     rocfft_cout << std::endl;

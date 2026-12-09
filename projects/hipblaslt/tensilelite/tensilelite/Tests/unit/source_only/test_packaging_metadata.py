@@ -5,6 +5,7 @@
 
 import configparser
 import re
+import runpy
 import subprocess
 import sys
 import zipfile
@@ -16,6 +17,7 @@ from packaging.requirements import Requirement
 pytestmark = pytest.mark.unit
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[4]
+_STAGER = _PROJECT_ROOT / "scripts/stage_release_source.py"
 
 
 def test_ci_bootstrap_requirements_include_invoke():
@@ -31,8 +33,15 @@ def test_ci_bootstrap_requirements_include_invoke():
     ), "Math CI's source-build bootstrap must install Invoke unconditionally"
 
 
+def _isolated_source(tmp_path):
+    destination = tmp_path / "source"
+    runpy.run_path(str(_STAGER))["stage_source"](_PROJECT_ROOT, destination)
+    return destination
+
+
 def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatch):
     """rocisa is currently provisioned from source, not resolved by pip."""
+    source_root = _isolated_source(tmp_path)
     # The build reads no ROCm installation; these must not change the version.
     monkeypatch.setenv("ROCM_VERSION", "7.2.4")
     monkeypatch.setenv("ROCM_PATH", str(tmp_path / "no-rocm-here"))
@@ -50,7 +59,7 @@ def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatc
             str(tmp_path),
             ".",
         ],
-        cwd=_PROJECT_ROOT,
+        cwd=source_root,
         check=True,
         capture_output=True,
         text=True,
@@ -58,6 +67,7 @@ def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatc
 
     wheel = next(tmp_path.glob("*.whl"))
     with zipfile.ZipFile(wheel) as archive:
+        archived_names = set(archive.namelist())
         metadata = archive.read(
             next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         ).decode("utf-8")
@@ -65,11 +75,7 @@ def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatc
             next(name for name in archive.namelist() if name.endswith(".dist-info/entry_points.txt"))
         ).decode("utf-8")
 
-    component_version = re.search(
-        r'^__version__ = "([^"]+)"$',
-        (_PROJECT_ROOT / "tensilelite/__init__.py").read_text(encoding="utf-8"),
-        re.MULTILINE,
-    ).group(1)
+    component_version = (source_root / "VERSION").read_text(encoding="utf-8").strip()
     version = re.search(r"^Version: (.+)$", metadata, re.MULTILINE).group(1)
     # A source build is a development build: labelled with the commit when git
     # knows it, unlabelled otherwise. It never claims a ROCm release.
@@ -95,7 +101,10 @@ def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatc
         "TensileGetPath": "tensilelite:PrintTensileRoot",
         "TensileBenchmarkCluster": "tensilelite.benchmark_cluster:main",
         "TensileRetuneLibrary": "tensilelite.retune_library:main",
+        "tensilelite-configure-client": "tensilelite_configure_client:main",
     }
+    assert "_tensilelite_client_binding.py" in archived_names
+    assert "tensilelite_configure_client.py" in archived_names
 
 
 def test_removed_source_autobuild_option_is_not_referenced():

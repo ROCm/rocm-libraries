@@ -23,6 +23,8 @@ FLYDSL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FLYDSL))
 import gen_descriptors as gd  # noqa: E402
 
+pytestmark = pytest.mark.quick
+
 ARCH = "gfx950"
 
 # The merged KMD fields, in manifest order, with their metadata type tokens.
@@ -112,7 +114,7 @@ def documents(tmp_path, monkeypatch):
     monkeypatch.setattr(gd, "verify_generic", lambda *args: None)
     _write_manifest(tmp_path, "sdpa_bwd_merged", MERGED_KNOBS, "fmha_bwd_merged")
     _write_manifest(tmp_path, "sdpa_cdna", SIBLING_KNOBS, "sdpa_cdna_kernel")
-    folders = gd.build_documents(gd.collect(tmp_path, ARCH), ARCH)
+    folders = gd.build_documents(gd.collect(tmp_path, ARCH), ARCH, tmp_path)
     return folders
 
 
@@ -150,10 +152,14 @@ def test_op_level_documents_have_a_sibling_ops_shape(documents):
         *(n.replace(sibling, merged) for n in documents[Path(sibling)]),
         "flydsl_sdpa_bwd_merged_reduce.udd.json",
     }
+    # `numerical_notes` is excluded from the ued key set: merged is a claimed
+    # DETERMINISTIC_OP and the sibling is not, so only merged's ued authors the key.
+    # Per-engine presence is pinned by test_only_proven_engines_declare_numerical_notes
+    # in test_knob_classification.py.
     for suffix in ("ued", "uhd"):
-        assert set(_doc(documents, merged, suffix)) == set(
+        assert set(_doc(documents, merged, suffix)) - {"numerical_notes"} == set(
             _doc(documents, sibling, suffix)
-        )
+        ) - {"numerical_notes"}
 
     uhd = _doc(documents, merged, "uhd")
     assert uhd["adapter"] == "native"
@@ -161,10 +167,8 @@ def test_op_level_documents_have_a_sibling_ops_shape(documents):
     ued = _doc(documents, merged, "ued")
     assert ued["name"] == "hipkernel:flydsl_sdpa_bwd_merged"
     assert ued["sort_kernel_catalog"] == {"default": uhd["id"]}
-    # The backward engines read ragged operands and offset multipliers, so they declare the
-    # schema of the last of them: 1.4.0 (K_RAGGED_OFFSET_MULTIPLIER_MIN_VERSION), so a
-    # literal, not the generator's table.
-    assert ued["sdk_version"] == "1.4.0"
+    # Pin the schema for backward extensions independently of the generator's table.
+    assert ued["sdk_version"] == "1.7.0"
 
 
 def test_kernel_metadata_carries_every_manifest_knob(documents):
@@ -408,7 +412,9 @@ def test_a_value_head_dq_row_ships_in_the_dq_u2_pack_and_the_standard_row_in_the
     assert [gd.extra_pack(e) for e in ops["sdpa_bwd_dq"]] == [None, "u2"]
     pack = gd._arch_documents(
         ops["sdpa_bwd_dq"],
-        gd.OpDescriptors("sdpa_bwd_dq", gd._fields_for_op(ops["sdpa_bwd_dq"])),
+        gd.OpDescriptors(
+            "sdpa_bwd_dq", gd._fields_for_op(ops["sdpa_bwd_dq"]), ued="split-engine-id"
+        ),
         ARCH,
     )
     assert sorted(pack) == ["flydsl_sdpa_bwd_dq.kdp.json", f"{ARCH}.dq_u2.kdp.json"]
