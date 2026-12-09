@@ -1017,8 +1017,11 @@ def test_dense_swa_sinks_numeric_vs_fp32_reference(
     )
 
 
+# One binary over every shape and head config: rough gfx942 CI seconds, so the
+# CI shards and their workers place it by cost (rocke.tests.ctest_shard).
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_cost(5)
 def test_one_sliding_window_binary_serves_every_shape_and_head_config():
     """The sliding-window twin of :func:`test_one_binary_serves_every_head_config`.
 

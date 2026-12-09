@@ -299,6 +299,36 @@ D128_DECODE_PINNED = [
     _case("b4_kv_far", [(1, 232)] * 4, 16, 2, 128, 16, "_4wgqa", pinned=True),
 ]
 
+# Rough gfx942 CI seconds of the two 64-sequence decode cases; the others take
+# about a second. The CI shards and their workers share these heavy keys
+# (rocke.tests.ctest_shard).
+_DECODE_PINNED_SHARD_COSTS = {"h64_4": 8, "h32_8_w128": 9}
+
+
+def _decode_pinned_params() -> list:
+    """``D128_DECODE_PINNED`` as parameters, each heavy case with its shard cost.
+    A cost for a case id the list does not have (a renamed case) is refused, so
+    a cost cannot silently drop."""
+    case_ids = {case["id"] for case in D128_DECODE_PINNED}
+    unknown = sorted(set(_DECODE_PINNED_SHARD_COSTS) - case_ids)
+    if unknown:
+        raise ValueError(
+            f"_decode_pinned_params failed - _DECODE_PINNED_SHARD_COSTS ids={unknown}, "
+            "expected ids of D128_DECODE_PINNED"
+        )
+    return [
+        pytest.param(
+            case,
+            id=case["id"],
+            marks=(
+                [pytest.mark.rocke_shard_cost(_DECODE_PINNED_SHARD_COSTS[case["id"]])]
+                if case["id"] in _DECODE_PINNED_SHARD_COSTS
+                else []
+            ),
+        )
+        for case in D128_DECODE_PINNED
+    ]
+
 
 @pytest.fixture(scope="module")
 def results(request):
@@ -324,7 +354,7 @@ def test_d128_swa_reads_in_bounds(case, results):
     _check(results, case)
 
 
-@pytest.mark.parametrize("case", D128_DECODE_PINNED, ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", _decode_pinned_params())
 def test_d128_decode_pinned_reads_in_bounds(case, results):
     _check(results, case)
 

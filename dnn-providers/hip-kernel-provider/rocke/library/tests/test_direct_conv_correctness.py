@@ -1778,6 +1778,9 @@ def _run_nongrouped_spec(
 class TestDirectConvNongroupedCorrectness(unittest.TestCase):
     """Correctness sweep for the non-grouped (groups == 1) direct-conv family."""
 
+    # Every non-grouped case: rough gfx942 CI seconds, so the CI shards and
+    # their workers place it by cost (rocke.tests.ctest_shard).
+    @pytest.mark.rocke_shard_cost(4)
     def test_nongrouped(self):
         for case in _NG_CASES:
             with self.subTest(case=case.id):
