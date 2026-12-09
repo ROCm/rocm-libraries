@@ -28,6 +28,7 @@ from tensilelite.Components.WorkAssignment import StaticGrid, DynamicWorkQueue, 
 from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
 from tensilelite.Common.RequiredParameters import getRequiredParametersMin
 from tensilelite.Common.Types import IsaInfo, IsaVersion, SemanticVersion
+from tensilelite.Common.Utilities import persistentSpatialCluster
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.Contractions import SizeMapping
 from tensilelite.SolutionStructs.Solution import (
@@ -1167,6 +1168,33 @@ def test_classic_pap_tags_its_loads_with_the_bank_they_write(plr, read_token, te
 
     assert len(tags) == 2 and set(tags) == {written}
     assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(tensor_token)
+
+
+@pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
+def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
+    """A DataParallel spatial cluster orders the group behind its cluster
+    handoff (drain, barrier, cluster sync), so the group keeps the tensor
+    token: a bank tag would make the planner and the cluster barrier pass add
+    a second barrier and cluster sync."""
+    writer = _ClassicPapWriter()
+    writer.states.numItersPLR = plr
+    # Outside a cluster the group would be tagged with bank 0 for both PLRs.
+    writer.states.ldsReadTokenIdx = 0 if plr == 0 else 1
+    writer.states.ldsTensorTokenIdx = 1
+    tags = []
+
+    def global_read_do(kernel, offset, tensor_parameters):
+        tags.append(writer.states.ldsTensorTokenIdx)
+        return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
+
+    writer.globalReadDo = global_read_do
+    tpa, tpb = _tensor_parameters()
+    kernel = _classic_kernel(TileProcessingStrategy="DataParallel", ClusterDim=[2, 2])
+    assert persistentSpatialCluster(kernel)
+    writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb)
+
+    assert len(tags) == 2 and set(tags) == {1}
+    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(1)
 
 
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):

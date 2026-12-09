@@ -12368,19 +12368,30 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   def _papWriteToken(self, kernel):
     """Token of the LDS bank a PAP group writes.
 
-    The group refills the bank the trip before it (the previous NLL, the last
-    RAP k-tile or HalfPLR loop copy) read; the reads after it use the other
-    bank. With PLR0 the read token still names that bank at the issue, since
-    the next trip swaps it at the start of its body. With PLR >= 1 the read-ahead
-    has already swapped it to the bank read next, so the group writes the other
-    one. ldsTensorTokenIdx is no guide: no load advances it in the NLLs.
+    The group refills the bank the trip before it read: the NGLL with PGR2,
+    the last main-loop iteration with PGR1, the last RAP k-tile, or the
+    HalfPLR loop copy. The reads after it use the other bank. With
+    numItersPLR == 0 the read token still names that bank at the issue, since
+    the next trip swaps it at the start of its body. With numItersPLR >= 1 the
+    read-ahead has already swapped it to the bank read next, so the group
+    writes the other one. ldsTensorTokenIdx is no guide: no load advances it
+    in the NLLs.
     The token barrier planner drops the barrier ahead of the issue and rebuilds
     barriers from the tags alone, so a tag naming the other bank hides the other
     waves' reads of this one from it.
     The HalfPLR body, shared by every loop copy, has no single static bank; each
     entry follows its copy's own TDM issue and the barrier ahead of it, after
     which the copy reads only the other bank.
+    A spatial cluster keeps ldsTensorTokenIdx: persistentClusterPrefetchHandoff
+    already drains the reads, barriers and syncs the cluster ahead of the
+    group, and a bank tag would make the planner and the cluster barrier pass
+    add a second barrier and cluster sync of their own.
+    The decoupled-wave token mode tags from ldsTensorTokenIdxA/B, which this
+    does not touch; PAP rejects it.
     """
+    assert not self.states.dcpTokenGate, "PAP write tag: decoupled-wave tokens are not supported"
+    if persistentSpatialCluster(kernel):
+      return self.states.ldsTensorTokenIdx
     if self.states.numItersPLR == 0:
       return self.states.ldsReadTokenIdx
     return self._nextLdsToken(self.states.ldsReadTokenIdx)

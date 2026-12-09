@@ -8,7 +8,8 @@ not the one the loop's last TDM issue filled for the last NLL. Its
 tensor_load_to_lds must be tagged with that bank and come after an
 s_wait_dscnt 0 and a barrier that follow the last LDS read before it.
 test_classic_pap_tags_its_loads_with_the_bank_they_write covers the tag for
-every PLR. CPU-only emitted asm.
+every PLR. A spatial cluster keeps its tensor token behind the cluster
+handoff. CPU-only emitted asm.
 """
 
 import re
@@ -45,3 +46,16 @@ def test_plr0_pap_group_issues_after_the_reads_of_its_bank(_gp_gfx1250, gfx1250_
     assert wait, "no s_wait_dscnt 0 after the last LDS read before the PAP group"
     assert find(lambda c: c.startswith("s_barrier_wait"), wait[0], issue), \
         "no barrier between the last LDS read and the PAP group"
+
+
+def test_cluster_pap_group_syncs_once_behind_the_cluster_handoff(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """A PLR0 spatial-cluster PAP group keeps its tensor token: the cluster
+    handoff's barrier and cluster sync are the only ones ahead of its issue."""
+    _, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1, ClusterDim=[2, 2],
+                       ForceDisableShadowInit=True, ClusterLocalRead=0,
+                       **dict(_NO_MX_EMIT, PrefetchLocalRead=0))
+    assert asm, "rejected or not emitted: %r" % capsys.readouterr().out
+    block = asm[asm.index("Do not prefetch a reservation twice"):asm.index("label_PersistentSkipPrefetch:")]
+    block = block[:block.rindex("tensor_load_to_lds")]
+    assert re.findall(r"s_barrier_(?:signal|wait) -[13]", block) == [
+        "s_barrier_signal -1", "s_barrier_wait -1", "s_barrier_signal -3", "s_barrier_wait -3"]
