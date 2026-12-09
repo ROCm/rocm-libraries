@@ -34,6 +34,38 @@
 
 namespace hiptensor
 {
+    bool ContractionModeGroups::fitKernels() const
+    {
+        return numM >= 1 && numM <= std::size_t(MaxNumDimsM) && numN >= 1
+               && numN <= std::size_t(MaxNumDimsN) && numK <= std::size_t(MaxNumDimsK);
+    }
+
+    ContractionModeGroups contractionModeGroups(std::vector<int32_t> const& modesA,
+                                                std::vector<int32_t> const& modesB,
+                                                std::vector<int32_t> const& modesD)
+    {
+        auto contains = [](std::vector<int32_t> const& modes, int32_t mode) {
+            return std::find(modes.cbegin(), modes.cend(), mode) != modes.cend();
+        };
+        ContractionModeGroups groups;
+        for(auto mode : modesD)
+        {
+            if(contains(modesA, mode))
+            {
+                groups.numM++;
+            }
+            else if(contains(modesB, mode))
+            {
+                groups.numN++;
+            }
+        }
+        for(auto mode : modesA)
+        {
+            groups.numK += contains(modesB, mode) ? 1 : 0;
+        }
+        return groups;
+    }
+
     std::optional<std::array<std::vector<std::size_t>, 8>>
         normalizeTensorModes(std::vector<std::size_t> const& a_ms_ks_lengths,
                              std::vector<std::size_t> const& a_ms_ks_strides,
@@ -62,28 +94,16 @@ namespace hiptensor
         auto contains = [](std::vector<int32_t> const& modes, int32_t mode) {
             return std::find(modes.cbegin(), modes.cend(), mode) != modes.cend();
         };
-        int numM = 0, numN = 0, numK = 0;
         for(std::size_t i = 0; i < e_ms_ns_modes.size(); i++)
         {
             auto mode = e_ms_ns_modes[i];
-            if(contains(a_ms_ks_modes, mode))
-            {
-                numM++;
-            }
-            else if(contains(b_ns_ks_modes, mode))
-            {
-                numN++;
-            }
-            else if(e_ms_ns_lengths[i] != 1)
+            if(!contains(a_ms_ks_modes, mode) && !contains(b_ns_ks_modes, mode)
+               && e_ms_ns_lengths[i] != 1)
             {
                 return std::nullopt;
             }
         }
-        for(auto mode : a_ms_ks_modes)
-        {
-            numK += contains(b_ns_ks_modes, mode) ? 1 : 0;
-        }
-        if(numM < 1 || numM > MaxNumDimsM || numN < 1 || numN > MaxNumDimsN || numK > MaxNumDimsK)
+        if(!contractionModeGroups(a_ms_ks_modes, b_ns_ks_modes, e_ms_ns_modes).fitKernels())
         {
             return std::nullopt;
         }

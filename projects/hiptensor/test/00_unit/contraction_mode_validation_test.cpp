@@ -43,6 +43,7 @@
 #include "api_test_helpers.hpp"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #define SKIP_ON_ARCH_MISMATCH(status)                                                  \
@@ -240,6 +241,49 @@ TEST_F(ContractionModeValidationTest, RepeatedModeReturnsNotSupported)
     SKIP_ON_ARCH_MISMATCH(status);
     EXPECT_EQ(status, HIPTENSOR_STATUS_NOT_SUPPORTED);
     EXPECT_EQ(mOpDesc, nullptr);
+}
+
+// The modes are often small numbers, as in D{0,1} = A{0,2,2} * B{2,1}: the error message names
+// mode 2 by its value (a mode printed as a character would show a control character, or end the
+// message for 0).
+TEST_F(ContractionModeValidationTest, ErrorMessageNamesNumericModes)
+{
+    static std::string sErrors;
+    struct ErrorLog
+    {
+        ErrorLog()
+        {
+            sErrors.clear();
+            hiptensorLoggerSetCallback([](int32_t, const char*, const char* msg) {
+                sErrors += msg;
+                sErrors += '\n';
+            });
+            hiptensorLoggerSetMask(HIPTENSOR_LOG_LEVEL_ERROR);
+        }
+        ~ErrorLog()
+        {
+            hiptensorLoggerSetMask(HIPTENSOR_LOG_LEVEL_OFF);
+            hiptensorLoggerSetCallback(nullptr);
+        }
+    } errorLog;
+
+    auto A = operand({0, 2, 2}, {2, 3, 3});
+    auto B = operand({2, 1}, {3, 4});
+    auto D = operand({0, 1}, {2, 4});
+
+    auto status = createContraction(A, B, nullptr, D);
+    SKIP_ON_ARCH_MISMATCH(status);
+    EXPECT_EQ(status, HIPTENSOR_STATUS_NOT_SUPPORTED);
+    EXPECT_NE(sErrors.find("mode 2 is repeated within A"), std::string::npos) << sErrors;
+
+    // Mode 0 of D has extent 2 in D but 3 in A.
+    auto A0 = operand({0, 2}, {3, 3});
+    auto B0 = operand({2, 1}, {3, 4});
+    auto D0 = operand({0, 1}, {2, 4});
+    sErrors.clear();
+    status = createContraction(A0, B0, nullptr, D0);
+    EXPECT_EQ(status, HIPTENSOR_STATUS_INVALID_VALUE);
+    EXPECT_NE(sErrors.find("Mode 0 has a different extent"), std::string::npos) << sErrors;
 }
 
 // Mode 'p' is carried by A only and has extent 2, so it would be summed away before the
