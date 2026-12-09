@@ -34,8 +34,11 @@ def _cmake_quote(value):
     text = str(value)
     for level in range(10):
         marker = "=" * level
-        if f"]{marker}]" not in text:
-            return f"[{marker}[{text}]{marker}]"
+        closing = f"]{marker}]"
+        # CMake ends the argument at the first closing bracket, which can begin
+        # inside the value itself, e.g. when the value ends in "]".
+        if (text + closing).find(closing) == len(text):
+            return f"[{marker}[{text}{closing}"
     raise ValueError("Unable to quote CMake argument")
 
 
