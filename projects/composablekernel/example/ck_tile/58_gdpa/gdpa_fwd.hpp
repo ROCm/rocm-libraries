@@ -139,9 +139,10 @@ struct gdpa_fwd_args
     // A mask, as fmha_fwd_args has it: with mask_type 1 (top-left) or 2 (bottom-right; mask_enum,
     // ck_tile::GenericAttentionMaskEnum), query i of a batch takes its keys j with
     //   i + shift - window_size_left <= j <= i + shift + window_size_right,
-    // a bound below 0 being none; shift 0 from the top-left, the batch's seqlen_k - seqlen_q
-    // from the bottom-right (the windows aligned at the batch's last query and key). Causal
-    // attention is window_size_right 0 with no left bound. mask_type 0: every key.
+    // a bound below 0 (or of gdpa_fwd_window_none or more) being none; shift 0 from the
+    // top-left, the batch's seqlen_k - seqlen_q from the bottom-right (the windows aligned at
+    // the batch's last query and key, those of its queries max_seqlen_q leaves out counted).
+    // Causal attention is window_size_right 0 with no left bound. mask_type 0: every key.
     ck_tile::index_t mask_type         = 0;
     ck_tile::index_t window_size_left  = -1;
     ck_tile::index_t window_size_right = -1;
@@ -153,8 +154,10 @@ struct gdpa_fwd_args
     //   batches share one set of keys (seqstart_k_ptr then has the key batches);
     // - broadcast_q: every batch's queries are batch 0's (seqstart_q_ptr has that one batch);
     // - seqstart_o_ptr [batch]: batch b's first row of O (null: its queries' first row; needed
-    //   with broadcast_q).
-    // A batch's queries past max_seqlen_q are left out.
+    //   with broadcast_q on more than one batch). With seqstart_pairs it is laid out as the
+    //   pairs are: batch b's first row is seqstart_o_ptr[2 b].
+    // A batch's queries past max_seqlen_q are left out: their rows of O are not written.
+    // Batch mode has none of these (gdpa_fwd() takes no such call).
     const int32_t* kv_batch_ptr   = nullptr;
     const int32_t* seqstart_o_ptr = nullptr;
     bool seqstart_pairs           = false;
@@ -183,6 +186,10 @@ struct gdpa_fwd_args
     // set to the selected instance's name when not null
     std::string* selected_kernel_name = nullptr;
 };
+
+// A window size from which gdpa_fwd_args::window_size_left / window_size_right are no bound
+// (a batch has fewer rows).
+inline constexpr ck_tile::index_t gdpa_fwd_window_none = 0x40000000;
 
 // The floats gdpa_fwd_args::norm_scratch_ptr holds for the fused norms on nhead_q query heads
 // of query_rows rows (group mode: the packed total; batch mode: batch * seqlen_q). 0: none
@@ -329,8 +336,13 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
         kargs.head_activation_ptr = args.head_activation_ptr;
         kargs.out_scale           = args.out_scale;
         kargs.mask_type           = args.mask_type;
-        kargs.window_size_left    = args.mask_type != 0 ? args.window_size_left : -1;
-        kargs.window_size_right   = args.mask_type != 0 ? args.window_size_right : -1;
+        // (a bound of gdpa_fwd_window_none or more is past any batch: none, as the kernels'
+        // own; their row arithmetic stays within 32 bits)
+        const auto window = [&](ck_tile::index_t size) -> int32_t {
+            return args.mask_type != 0 && size < gdpa_fwd_window_none ? size : -1;
+        };
+        kargs.window_size_left  = window(args.window_size_left);
+        kargs.window_size_right = window(args.window_size_right);
         if constexpr(Kernel::kIsGroupMode)
         {
             kargs.kv_batch_ptr   = args.kv_batch_ptr;

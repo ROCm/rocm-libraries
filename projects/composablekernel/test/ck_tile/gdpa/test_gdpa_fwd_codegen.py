@@ -55,6 +55,15 @@ class TestInventory(unittest.TestCase):
         kernels = gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None)
         self.assertEqual(sorted(k.filename for k in kernels), _EXPECTED_BLOBS)
 
+    def test_python_build_check_builds_a_kernel(self):
+        # (script/check_python_build.sh builds the extension with the instances its filter
+        # selects: one at least)
+        script = (_GDPA_DIR / "script" / "check_python_build.sh").read_text()
+        m = re.search(r'(?:^FILTER="|GDPA_FWD_INSTANCE_FILTER=)(gdpa_fwd[^"]*)"', script, re.M)
+        self.assertIsNotNone(m)
+        kernels = gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], m.group(1))
+        self.assertGreater(len(kernels), 0)
+
     def test_no_instances_without_gfx125(self):
         self.assertEqual(gdpa_fwd.get_gdpa_fwd_blobs(["gfx942"], None), [])
 
@@ -176,6 +185,9 @@ struct gdpa_fwd_args {
     static constexpr int kQEncodings = 5;
     const void* q_encoding_ptr[kQEncodings] = {};
     const int* q_encoding_bucket_ptr[kQEncodings] = {};
+    float out_scale = 1;
+    const int32_t* kv_batch_ptr = nullptr; const int32_t* seqstart_o_ptr = nullptr;
+    bool seqstart_pairs = false; bool broadcast_q = false;
 };
 template <ck_tile::index_t HDim_, typename DataType_, bool kIsGroupMode_, ck_tile::index_t kBlockPerCu_,
           bool kPadS_, bool kPadSK_, ck_tile::BlockAttentionActivationEnum Activation_,
@@ -194,7 +206,9 @@ int main(int argc, char** argv) {
     // dtype hdim group activation batch nhead max_seqlen_q max_seqlen_k o_misalign nhead_k
     // norms (1: the pre-norm block; arguments: 8: an RMS norm weight,
     // 16: a layer norm weight, 32: a layer norm bias, 64: the block's residual, Q,
-    // 256: Q at another row stride than O, 512: a Q encoding table, 1024: its buckets)
+    // 256: Q at another row stride than O, 512: a Q encoding table, 1024: its buckets,
+    // 2048: an out_scale of 0, 4096: a key batch a batch, 8192: the batches' rows of O,
+    // 16384: (start, end) pairs, 32768: one batch of queries for every batch)
     gdpa_fwd_traits t{std::atoi(argv[2]), std::atoi(argv[2]), argv[1], std::atoi(argv[3]) != 0,
                       static_cast<ck_tile::BlockAttentionActivationEnum>(std::atoi(argv[4]))};
     const int norms = std::atoi(argv[11]);
@@ -215,6 +229,12 @@ int main(int argc, char** argv) {
     static int buckets[4];
     if(norms & 512) a.q_encoding_ptr[1] = o;
     if(norms & 1024) a.q_encoding_bucket_ptr[1] = buckets;
+    static int32_t ints[4];
+    if(norms & 2048) a.out_scale = 0;
+    if(norms & 4096) a.kv_batch_ptr = ints;
+    if(norms & 8192) a.seqstart_o_ptr = ints;
+    if(norms & 16384) a.seqstart_pairs = true;
+    if(norms & 32768) a.broadcast_q = true;
     if(gdpa_fwd(t, a, ck_tile::stream_config{}) < 0) std::printf("none\\n");
     return 0;
 }
@@ -382,6 +402,23 @@ class TestDispatch(unittest.TestCase):
         self.assertEqual(self.select(norms=1 + 512 + 1024, seqlen_k=128)[2], "prenorm")
         self.assertEqual(self.select(norms=1 + 512 + 1024, seqlen_k=129)[2], "prenorm_qkept")
         self.assertIsNone(self.select(norms=1 + 512))
+
+    def test_out_scale_next_to_0_takes_no_prenorm_kernel(self):
+        # (the pre-norm kernels that start O at Q' over the scales would overflow)
+        for seqlen_k in (128, 129):
+            self.assertIsNone(self.select(norms=1 + 2048, seqlen_k=seqlen_k))
+            self.assertIsNotNone(self.select(norms=1, seqlen_k=seqlen_k))
+        self.assertEqual(self.select(norms=2048)[2], "resident")
+
+    def test_batch_maps_are_group_mode_s(self):
+        # a key batch a batch (4096), the batches' rows of O (8192), (start, end) pairs
+        # (16384), one batch of queries for every batch (32768)
+        for maps in (4096, 8192, 16384, 32768 + 8192):
+            self.assertIsNone(self.select(group=0, norms=maps), maps)
+            self.assertEqual(self.select(norms=maps)[2], "resident", maps)
+        # one batch of queries for several batches needs their rows of O
+        self.assertIsNone(self.select(norms=32768))
+        self.assertIsNotNone(self.select(norms=32768, batch=1))
 
     def test_unsupported_select_nothing(self):
         self.assertIsNone(self.select(hdim=64))

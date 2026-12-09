@@ -321,9 +321,19 @@ float gdpa_fwd([[maybe_unused]] gdpa_fwd_traits t, [[maybe_unused]] gdpa_fwd_arg
        a.max_seqlen_q < 0 || a.max_seqlen_k < 0) {
         return -1;
     }
-    // the Q residual on a scale next to 0: the kernels that start O at Q' / (scale / 2)
-    // would overflow
-    if(t.fused_prenorm && std::fabs(a.scale_s) < 1e-12f) {
+    // the Q residual on scales next to 0: the kernels that start O at
+    // Q' / (scale_s * out_scale / 2) would overflow
+    if(t.fused_prenorm &&
+       (std::fabs(a.scale_s) < 1e-12f || std::fabs(a.scale_s * a.out_scale) < 1e-12f)) {
+        return -1;
+    }
+    // which rows a batch takes is group mode's; there one batch of queries for several
+    // batches needs the batches' rows of O
+    if(!t.is_group_mode && (a.kv_batch_ptr != nullptr || a.seqstart_o_ptr != nullptr ||
+                            a.seqstart_pairs || a.broadcast_q)) {
+        return -1;
+    }
+    if(a.broadcast_q && a.batch > 1 && a.seqstart_o_ptr == nullptr) {
         return -1;
     }
     // the Q encoding tables: each with its buckets

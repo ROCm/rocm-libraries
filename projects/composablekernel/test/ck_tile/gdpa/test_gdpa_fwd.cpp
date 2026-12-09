@@ -365,6 +365,16 @@ INSTANTIATE_TEST_SUITE_P(Masks,
                                           testing::Values(1.f),
                                           testing::Values(3),
                                           testing::Values(100, 300, 900)));
+// a window bound past any batch is none (the kernels' row arithmetic stays within 32 bits)
+INSTANTIATE_TEST_SUITE_P(HugeWindows,
+                         GdpaFwdRunTime,
+                         testing::Combine(testing::Values("bf16"),
+                                          testing::Bool(),
+                                          testing::Values("fast_gelu"),
+                                          testing::Values("b:64,2147483647", "t:2147483647,5"),
+                                          testing::Values(1.f),
+                                          testing::Values(3),
+                                          testing::Values(900)));
 // ... with a scale past the activation
 INSTANTIATE_TEST_SUITE_P(OutScale,
                          GdpaFwdRunTime,

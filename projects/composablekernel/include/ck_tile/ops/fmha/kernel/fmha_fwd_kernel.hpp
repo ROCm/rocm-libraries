@@ -679,7 +679,8 @@ struct FmhaFwdKernel
     // - kv_batch_ptr: batch b's keys are those of key batch kv_batch_ptr[b] (several batches
     //   on one set of keys);
     // - broadcast_q: every batch's queries are batch 0's;
-    // - seqstart_o_ptr: batch b's first row of O (null: its queries' first row);
+    // - seqstart_o_ptr: batch b's first row of O (null: its queries' first row), with
+    //   seqstart_pairs laid out as the pairs are (seqstart_o_ptr[2 b]);
     // - max_seqlen_q: a batch's queries past it are left out (0: none are).
     struct FmhaFwdGdpaKargs
     {
@@ -2135,12 +2136,15 @@ struct FmhaFwdKernel
     // The GDPA pre-norm kernel's norm arguments of head i_nhead (FmhaFwdGdpaNormKargs), for
     // the rows from i_m0 on of the (batch, head) whose O is at o_ptr; general: not the
     // default call's kernel; row_base: the
-    // batch's first row as norm_scratch_ptr counts the rows.
+    // batch's first row as norm_scratch_ptr counts the rows; window_seqlen_q: the batch's
+    // queries, those past max_seqlen_q too (a mask from the bottom-right is aligned at the
+    // batch's last query, whether or not it is left out).
     CK_TILE_DEVICE static auto RowNormArgs([[maybe_unused]] const Kargs& kargs,
                                            [[maybe_unused]] index_t i_nhead,
                                            [[maybe_unused]] const ODataType* o_ptr,
                                            [[maybe_unused]] index_t i_m0,
                                            [[maybe_unused]] long_index_t row_base,
+                                           [[maybe_unused]] index_t window_seqlen_q,
                                            [[maybe_unused]] bool general)
     {
         typename FmhaPipeline::NormArgs norm{};
@@ -2155,7 +2159,7 @@ struct FmhaFwdKernel
                 norm.window_shift =
                     kargs.mask_type ==
                             static_cast<int32_t>(GenericAttentionMaskEnum::MASK_FROM_BOTTOM_RIGHT)
-                        ? kargs.seqlen_k - kargs.seqlen_q
+                        ? kargs.seqlen_k - window_seqlen_q
                         : 0;
                 norm.activation = kargs.head_activation_ptr != nullptr
                                       ? kargs.head_activation_ptr[i_nhead]
@@ -3728,6 +3732,8 @@ struct FmhaFwdKernel
             [[maybe_unused]] long_index_t row_base = 0;
             // (the batch's first row among Q's rows: the GDPA Q encodings' buckets)
             [[maybe_unused]] long_index_t q_row_base = 0;
+            // (the batch's queries before max_seqlen_q cuts them: GDPA's mask, RowNormArgs)
+            [[maybe_unused]] index_t window_seqlen_q = 0;
             // (qr_tdm_pingpong's dropout)
             [[maybe_unused]] long_index_t batch_offset_randval = 0;
             // index_t kv_l2p_offset =
@@ -3755,10 +3761,12 @@ struct FmhaFwdKernel
                     key_start       = kargs.seqstart_k_ptr[k_batch * step];
                     mapped_seqlen_q = kargs.seqstart_q_ptr[q_batch * step + 1] - query_start;
                     mapped_seqlen_k = kargs.seqstart_k_ptr[k_batch * step + 1] - key_start;
+                    window_seqlen_q = mapped_seqlen_q;
                     if(kargs.max_seqlen_q > 0)
                         mapped_seqlen_q = ck_tile::min(mapped_seqlen_q, kargs.max_seqlen_q);
-                    out_start = kargs.seqstart_o_ptr != nullptr ? kargs.seqstart_o_ptr[i_batch]
-                                                                : query_start;
+                    out_start = kargs.seqstart_o_ptr != nullptr
+                                    ? kargs.seqstart_o_ptr[i_batch * step]
+                                    : query_start;
                 }
                 row_base   = out_start;
                 q_row_base = query_start;
@@ -4890,6 +4898,7 @@ struct FmhaFwdKernel
                                 i_m0,
                                 kIsGroupMode ? row_base
                                              : static_cast<long_index_t>(i_batch) * kargs.seqlen_q,
+                                kIsGroupMode ? window_seqlen_q : kargs.seqlen_q,
                                 !kDefaultCall),
                     QEncodingArgs(kargs,
                                   i_nhead,
