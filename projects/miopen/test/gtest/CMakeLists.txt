@@ -373,7 +373,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
     ${PROJECT_SOURCE_DIR}/src/private/routing.cpp
     ${PROJECT_SOURCE_DIR}/src/private/hipdnn_graph.cpp
     ${PROJECT_SOURCE_DIR}/src/private/hipdnn_types.cpp)
-  target_link_libraries(miopen_gtest_common PRIVATE hipdnn_frontend_dynamic)
+  target_link_libraries(miopen_gtest_common PUBLIC hipdnn_frontend_dynamic)
 endif()
 if(WIN32)
   # Refer to https://en.cppreference.com/w/cpp/language/types for details.
