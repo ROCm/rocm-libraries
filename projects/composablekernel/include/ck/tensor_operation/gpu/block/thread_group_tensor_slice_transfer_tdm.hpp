@@ -8,7 +8,6 @@
 #include "ck/tensor_description/tensor_descriptor_helper.hpp"
 #include "ck/tensor_description/cluster_descriptor.hpp"
 #include "ck/utility/math.hpp"
-#include <utility>
 
 namespace ck {
 
@@ -299,12 +298,21 @@ struct ThreadGroupTensorSliceTransfer_TDM_Plain
 // elements of a row are contiguous in memory (for the conv A matrix: channel stride 1 and C %
 // KPerBlock == 0, checked on the host by the device op).
 //
-// As for the other transfers, every lane holds a tensor coordinate (here of one A row per slot:
-// lane l of a wave owns the rows slot * wave_size + l), moved with the tensor descriptor by
-// MoveSrcSliceWindow. PrecomputeIdx turns the coordinates into the row indices: element offset, and
-// validity (coordinate_has_valid_offset_assuming_visible_index_is_valid), which the compiler turns
-// into a lane mask driving a single v_cndmask. It is called for the next K step so that Load can
-// issue the instructions as soon as possible.
+// Unlike the plain transfer, the dimensions of the tensor are not updated when the window moves:
+// the validity of a row is given by the descriptor (padding, GEMM padding) from the coordinate of
+// its first element, and the instruction does not clip the elements of a row (the tensor dimension
+// is the tile width). So the validity must not change inside the KPerBlock contiguous elements of
+// a row: all of them are valid or none of them is. This holds for the convolution matrices
+// because the validity depends on the pixel and on the filter tap, which is constant inside a
+// channel tile (C % KPerBlock == 0). A descriptor whose valid range along the contiguous dimension
+// ends in the middle of a tile would read past the end of the data.
+//
+// As for the other transfers, every lane holds a tensor coordinate (here of one row per slot: lane
+// l of a wave owns the row slot * wave_size + l), moved with the tensor descriptor by
+// MoveSrcSliceWindow. PrecomputeIdx turns the coordinates into the row indices: the element offset
+// of the row, or the out of bounds index if the coordinate is not valid
+// (coordinate_has_valid_offset_assuming_visible_index_is_valid). It is called for the next K step
+// so that Load can issue the instructions as soon as possible.
 template <typename ThreadGroup,
           typename BlockSliceLengths,
           typename ThreadClusterArrangeOrder,
@@ -367,7 +375,8 @@ struct ThreadGroupTensorSliceTransfer_TDM_Gather
     // the compiler would spill them to VGPR lanes (v_writelane / v_readlane around every
     // tensor_load), so they stay in VGPRs and the v_readlane is done by Load for the gather being
     // issued.
-    static constexpr bool KeepIdxInSgpr = NumInst * 8 <= 16; // 8 dwords of indices per instruction
+    // 8 dwords of indices per instruction
+    static constexpr bool KeepIdxInSgpr = NumInst * 8 <= 16;
 
     __device__ constexpr ThreadGroupTensorSliceTransfer_TDM_Gather(
         const SrcDesc& src_desc,
@@ -437,28 +446,7 @@ struct ThreadGroupTensorSliceTransfer_TDM_Gather
             // the row pitch is one element, a row index is the element offset of the row. Indices
             // >= tensor_dim1 are out of bounds; valid ones are < 2^31 (the descriptors are smaller
             // than 2GB), invalid ones are 0xFFFFFFFF.
-            if constexpr(KeepIdxInSgpr)
-            {
-                src_buf.TdmGatherCopyToLds(dst_buf,
-                                           0,
-                                           dst_offset,
-                                           static_cast<uint32_t>(KPerBlock),
-                                           0x7FFFFFFFu,
-                                           1,
-                                           static_cast<uint16_t>(KPerBlock),
-                                           row_idx_[q],
-                                           tdm_config);
-            }
-            else
-            {
-                // the row indices of this gather go from the VGPR (lane l of slot s holds A row s *
-                // WaveSize + l) to the SGPRs of the descriptor only now, so only the 8 words of the
-                // gather being issued are live
-                constexpr index_t slot  = (q * RowsPerInst) / RowsPerSlot;
-                constexpr index_t lane0 = (q * RowsPerInst) % RowsPerSlot;
-                uint32_t row_idx[8];
-                static_for<0, 8, 1>{}(
-                    [&](auto t) { row_idx[t] = __builtin_amdgcn_readlane(idx_[slot], lane0 + t); });
+            const auto gather = [&](const uint32_t(&row_idx)[8]) {
                 src_buf.TdmGatherCopyToLds(dst_buf,
                                            0,
                                            dst_offset,
@@ -468,6 +456,23 @@ struct ThreadGroupTensorSliceTransfer_TDM_Gather
                                            static_cast<uint16_t>(KPerBlock),
                                            row_idx,
                                            tdm_config);
+            };
+
+            if constexpr(KeepIdxInSgpr)
+            {
+                gather(row_idx_[q]);
+            }
+            else
+            {
+                // the row indices of this gather go from the VGPR (lane l of slot s holds row s *
+                // WaveSize + l) to the SGPRs of the descriptor only now, so only the 8 words of the
+                // gather being issued are live
+                constexpr index_t slot  = (q * RowsPerInst) / RowsPerSlot;
+                constexpr index_t lane0 = (q * RowsPerInst) % RowsPerSlot;
+                uint32_t row_idx[8];
+                static_for<0, 8, 1>{}(
+                    [&](auto t) { row_idx[t] = __builtin_amdgcn_readlane(idx_[slot], lane0 + t); });
+                gather(row_idx);
             }
         });
     }
@@ -481,13 +486,16 @@ struct ThreadGroupTensorSliceTransfer_TDM_Gather
 
     private:
     index_t dst_row_origin_;
-    SrcCoord src_coord_[NumSlot]; // per lane coordinate of the A row (slot * WaveSize + lane), at
-                                  // the current K tile
-    // row indices of the current K tile
-    uint32_t idx_[NumSlot]; // per lane element offset (or 0xFFFFFFFF) of A row (slot * WaveSize +
-                            // lane), kept in VGPRs
-    uint32_t row_idx_[KeepIdxInSgpr ? NumInst : 1]
-                     [8]; // the same indices in SGPRs, see KeepIdxInSgpr
+
+    // per lane coordinate of the row (slot * WaveSize + lane), at the current K tile
+    SrcCoord src_coord_[NumSlot];
+
+    // row indices of the current K tile:
+    // per lane element offset (or 0xFFFFFFFF) of the row (slot * WaveSize + lane), kept in VGPRs
+    uint32_t idx_[NumSlot];
+
+    // the same indices in SGPRs, see KeepIdxInSgpr
+    uint32_t row_idx_[KeepIdxInSgpr ? NumInst : 1][8];
 };
 
 } // namespace detail
