@@ -1554,7 +1554,14 @@ def mainLoop(writer, kernel):
   # PrefetchLocalRead=1 on a pgr=0 kernel would double-buffer operands that used
   # to share one set, which overflows the VGPR budget on wide tiles
   # (e.g. BBS MT496x64 MIWaveTile [31,1] needs 256).
-  schedulerPlr = 0 if kernel.get("_DualPeriodMXFP8") else -1
+  #
+  # PrefetchLocalRead of two or more selects that lookahead distance; Solution
+  # only lets it through for a kernel the deeper schedule is built for.
+  solutionPlr = kernel["PrefetchLocalRead"]
+  if kernel.get("_DualPeriodMXFP8"):
+    schedulerPlr = 0
+  else:
+    schedulerPlr = solutionPlr if solutionPlr >= 2 else -1
 
   M = tiA.localMMATileGrid[0]
   N = tiB.localMMATileGrid[0]
@@ -1599,7 +1606,7 @@ def mainLoop(writer, kernel):
 
   vgprBudget = writer.states.regCaps["MaxVgpr"]
   vgprUsed = writer.vgprPool.size() - writer.vgprPool.available()
-  singlePartition = ((pgr == 0) or (schedulerPlr == 0)) \
+  singlePartition = ((pgr == 0) or (schedulerPlr in (0, 2, 3))) \
       and not schedulerPartitionPrefetch
   if forcedPartition is not None:
       candidates = [forcedPartition]

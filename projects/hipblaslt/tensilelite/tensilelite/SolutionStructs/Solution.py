@@ -1162,6 +1162,33 @@ def subtileNumSubIterK(state, dualPeriodMXFP8: bool) -> int:
     return max(forTensor('A'), forTensor('B'))
 
 
+def subtileDeepPlrRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
+    """Why a subtile solution cannot read local data two or three chunks ahead (PrefetchLocalRead >= 2), or None.
+
+    The deeper schedule (Subtile/LogicalScheduler lrLookahead) is built for one
+    shape of kernel only: MXFP8 on gfx950, TN, a single DepthU per K iteration
+    and a single partition. A solution outside it is refused here rather than
+    silently scheduled with a lookahead of one, as a PrefetchLocalRead of 2 used
+    to be.
+    """
+    pt = state["ProblemType"]
+    if state["PrefetchLocalRead"] > 3:
+        return "UseSubtileImpl=1 supports PrefetchLocalRead 0 to 3, got %d" % state["PrefetchLocalRead"]
+    if state["ISA"] != (9, 5, 0):
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 is implemented for gfx950 only"
+    if not (pt["MXBlockA"] and pt["MXBlockB"] and pt["DataTypeA"].is8bitFloat() and pt["DataTypeB"].is8bitFloat()):
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires MXFP8 (block-scaled fp8 A and B)"
+    if not (pt["TransposeA"] and not pt["TransposeB"]):
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires a TN layout"
+    if dualPeriodMXFP8:
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 is not supported with the dual-period MXFP8 schedule"
+    if multiDU:
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires a single DepthU per K iteration (no multi-DU)"
+    if state["PrefetchGlobalRead"] == 0:
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires PrefetchGlobalRead 1 or 2"
+    return None
+
+
 def _defaultVectorWidth(regPerElem):
   """Starting auto VectorWidth: elements per dword, halved to a power of two.
 
@@ -6020,6 +6047,12 @@ class Solution(collections.abc.Mapping):
         state["_DepthUMXSB"] = state["_ScalePeriodUB"] // state["ProblemType"]["MXBlockB"]
       state["_DepthUMetadata"] = depthUM# internal
 
+      if state.get("UseSubtileImpl") and state["PrefetchLocalRead"] >= 2:
+        refusal = subtileDeepPlrRefusal(state, dualPeriodMXFP8, depthUA < depthU or depthUB < depthU)
+        if refusal:
+          reject(state, printRejectionReason, refusal)
+          return
+
       # Subtile only: this is a rule about the subtile tile geometry, and the
       # classic path has its own LocalSplitU K handling. Scoped here rather
       # than inside a shared block because the surrounding code in this
@@ -9570,9 +9603,12 @@ class Solution(collections.abc.Mapping):
 
     # Since we use PLR >= LoopIters for allocating numberOfIters vgprBuffer for a while
     # we need to support both PLR >= LoopIters and CLR parameter for solutions in rocBLAS
+    # A subtile solution reads ahead by its own scheduler, which clamps the lookahead to the K steps it has, so a PLR of
+    # 2 or more is kept rather than turned into 0 here.
+    subtileDeepPlr = state.get("UseSubtileImpl") and state["PrefetchLocalRead"] >= 2
     if state["ClusterLocalRead"] and state["PrefetchLocalRead"] >= state["LoopIters"] \
             and not state["_ScheduleIterAlg"] == 2 and not state["ForceUnrollSubIter"] \
-            and not state.get("_DualPeriodMXFP8") \
+            and not state.get("_DualPeriodMXFP8") and not subtileDeepPlr \
             and not state.get("UseLoopModel", False):
       # Reject configuration: DTV enabled on one side is incompatible with PLR = 0
       if state["DirectToVgprA"] ^ state["DirectToVgprB"]:
