@@ -113,6 +113,7 @@ class _SKWriter:
             unrollIdx=0,
             indexChars=["I", "J", "K", "L", "M"],
             persistentConstVgprs={},
+            papIssueInLastTrip=False,
             a=SimpleNamespace(tileInfo=SimpleNamespace(depthUBytes=256)),
             b=SimpleNamespace(tileInfo=SimpleNamespace(depthUBytes=256)),
         )

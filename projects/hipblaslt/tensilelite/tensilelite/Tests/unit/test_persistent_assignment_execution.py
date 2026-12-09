@@ -50,7 +50,8 @@ class _Writer(PersistentKernelState):
         self.labels = _Labels()
         self.states = SimpleNamespace(kernel=kernel, currentTileWork=tile_work,
                                       archCaps={"WorkGroupIdFromTTM": False},
-                                      rapInPapNextTilePrefetch=False, unrollIdx=0)
+                                      rapInPapNextTilePrefetch=False, papIssueInLastTrip=False,
+                                      unrollIdx=0)
         self.sgprPool = RegisterPool(0, RegisterType.Sgpr, defaultPreventOverflow=False, printRP=False)
         self.vgprPool = RegisterPool(0, RegisterType.Vgpr, defaultPreventOverflow=False, printRP=False)
         # Keep launch arguments and result-export registers out of emitter temporaries.

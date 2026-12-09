@@ -7,7 +7,8 @@ from contextlib import contextmanager
 from copy import deepcopy
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import SAndB32, SOrB32, SXorB32, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCmpLeU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
+from rocisa.instruction import SAndB32, SOrB32, SXorB32, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCmpLeU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative, \
+  SAddU32, SAddCU32, SSubU32, SSubBU32, SAddI32
 from ..ExecutionPolicy import isPersistent
 from math import ceil, log2
 from ..Component import Component
@@ -374,6 +375,80 @@ class PersistentKernelState:
       return not (kernel.get("UseSubtileImpl") or kernel["UseCustomMainLoopSchedule"]
                   or kernel["ReuseAcrossPersistent"])
 
+    def halfPlrPapIssuesInLastTrip(self, kernel):
+      """Whether the HalfPLR PAP block leaves its first-PGR loads to the last trip.
+
+      The last trip issues silenced loads; when the block issued its own loads
+      before them, the last trip's tensor wait (s_wait_tensorcnt 0) also waited
+      for the next tile's group. The block instead refreshes the descriptors and
+      undoes the last trip's swap and increment ahead of time, and the last trip
+      keeps them enabled once PAP primed: its loads are the next tile's first
+      group. Needs PGR2, whose trips swap and increment before they load (a PGR1
+      trip loads first, so the undo would move its loads a step back into the
+      bank being read), the plain last-trip increment (no StaggerU wrap), no
+      stashed TDM members, and no zero-iteration skip of a K range
+      (papZeroIterGuard: that test would have nothing to gate in the last trip,
+      e.g. an empty tail-folded StreamK unit). Tail folding's K dim step is
+      undone with the increment (papUndoLastTripAdvance).
+
+      Only DataParallel spatial-cluster kernels qualify: their block takes the
+      split cluster handoff (papSplitsClusterHandoff), and StreamK spatial
+      clusters refuse PAP. Every other TDM PAP kernel also carries StaggerU code
+      (KernelWriter drops it for workgroup clusters).
+      """
+      from .TDMFuse import tdmStashedMembers
+      if not self.halfPlrPapMasksLastTripOutOfLine(kernel):
+        return False
+      if not persistentSpatialCluster(kernel) or isStreamKSpatialCluster(kernel):
+        return False
+      if not (kernel["enableTDMA"] and kernel["enableTDMB"] and kernel["SuppressNoLoadLoop"]):
+        return False
+      if kernel["PrefetchGlobalRead"] != 2:
+        return False
+      if self.states.staggerUCode or tdmStashedMembers(kernel):
+        return False
+      return not self.papZeroIterGuard(kernel)
+
+    # The last trip's advance: an add/sub on a descriptor field (address, tail folding's
+    # K dim) by an operand built from loop-invariant registers, or the extract / reduce /
+    # clamp at zero / insert of a dim1 K dim (tailFoldScaleKDim). Inverting each add/sub
+    # and replaying the rest is exact: the integer fields are modular, and the clamp sees
+    # the refreshed K dim (>= 0) plus the step, so max(K + step - step, 0) == K.
+    _PAP_UNDO_INVERSE = {"SAddU32": SSubU32, "SAddCU32": SSubBU32, "SSubU32": SAddU32,
+                         "SSubBU32": SAddCU32, "SSubI32": SAddI32}
+    _PAP_UNDO_REPLAY = {"TextBlock", "SLShiftLeftB32", "SLShiftRightB32", "SLShiftLeftB64", "SLShiftRightB64",
+                        "SMovB32", "SMaxI32", "SAndB32", "SOrB64", "SCSelectB32", "SCmpEQU32", "SCmpLgU32",
+                        "SCmpLtU32", "SCmpGeU32", "SBitcmp1B32", "VReadfirstlaneB32"}
+
+    def papUndoLastTripAdvance(self, kernel, tPA, tPB):
+      """Undo the last trip's descriptor swap and increment (and tail folding's K dim step),
+      which run before its loads."""
+      module = Module("PAP: undo the last trip's descriptor advance")
+      pairs = list(self.papTdmRefreshPairs(kernel, tPA, tPB))
+      if kernel["ProblemType"]["MXBlockA"] and kernel["ProblemType"]["MXBlockB"]:
+        pairs += self.papTdmRefreshPairs(kernel, tPA["MX"], tPB["MX"])
+      for pairA, pairB in pairs:
+        for tP in (pairA, pairB):
+          # Two buffers: the swap is its own inverse.
+          module.add(self.tdmSwapLdsOffset(kernel, tP))
+        for item in self.tdmIncrementABWaveSperated(kernel, pairA, pairB).flatitems():
+          name = type(item).__name__
+          if name in self._PAP_UNDO_INVERSE:
+            # Only descriptor fields (and the dim1 K dim's extracted copy, SSubI32) accumulate.
+            assert name == "SSubI32" or ("tdm" in str(item.dst) and "Group" in str(item.dst)), \
+              "PAP: %s on %s is not a descriptor step" % (name, item.dst)
+            # The inverse keeps the operand order, so it undoes only dst = dst +/- step.
+            assert str(item.srcs[0]) == str(item.dst), \
+              "PAP: %s on %s is not in place" % (name, item.dst)
+            item = self._PAP_UNDO_INVERSE[name](
+              dst=item.dst, src0=item.srcs[0], src1=item.srcs[1], comment="PAP: undo the last trip's increment")
+          elif name == "TextBlock":
+            continue
+          else:
+            assert name in self._PAP_UNDO_REPLAY, "PAP: cannot undo %s in the last trip's advance" % name
+          module.add(item)
+      return module
+
     def callHalfPlrPrefetchAcrossPersistentOrExit(self, kernel, loopCopy, exitLabel):
       """One hoistable test per trip: LoopCounter <= 1 leaves the loop body for an
       out-of-line stub that exits at zero, else runs PAP and returns."""
@@ -459,8 +534,12 @@ class PersistentKernelState:
               labelName=self.halfPlrPrefetchAcrossPersistentLabel().getLabelName(),
               comment="join shared HalfPLR PAP body"))
         module.add(self.halfPlrPrefetchAcrossPersistentLabel())
-        module.add(self.prefetchAcrossPersistent(
-            kernel, tensorParametersA, tensorParametersB, skipBarrier=False))
+        self.states.papIssueInLastTrip = self.halfPlrPapIssuesInLastTrip(kernel)
+        try:
+          module.add(self.prefetchAcrossPersistent(
+              kernel, tensorParametersA, tensorParametersB, skipBarrier=False))
+        finally:
+          self.states.papIssueInLastTrip = False
         module.add(self.papMaskLastTripIncrements(kernel, tensorParametersA, tensorParametersB))
 
         returnIds = sorted(returnLabels)
@@ -871,7 +950,8 @@ class PersistentLoop(Component):
         splitClusterHandoff = self.papSplitsClusterHandoff(writer, kernel, subtile, issueAfterSync)
         if splitClusterHandoff:
             # Release the bank now; the acquire goes in front of the issue, so the
-            # peers' arrivals overlap the next-tile setup.
+            # peers' arrivals overlap the next-tile setup. With the last-trip issue
+            # the block issues nothing and keeps both.
             module.add(assignment.persistentClusterPrefetchRelease(writer, kernel))
         elif persistentSpatialCluster(kernel):
             module.add(assignment.persistentClusterPrefetchHandoff(writer, kernel))
@@ -885,14 +965,18 @@ class PersistentLoop(Component):
                 issue = writer.states.papDeferredIssue
             finally:
                 writer.states.papDeferredIssue = None
-            assert writer._countTensorLoads(issue) > 0, "PAP cluster acquire: no tensor load held back"
+            assert writer._countTensorLoads(issue) > 0 or writer.states.papIssueInLastTrip, \
+                "PAP cluster acquire: no tensor load held back"
             assert not writer.papZeroIterGuard(kernel), \
                 "PAP cluster acquire: a K range's zero-iteration latch has no consumer here"
             module.add(assignment.persistentClusterPrefetchAcquire(writer, kernel))
             module.add(issue)
+            module.add(self.papLastTripIssue(writer, kernel, tPA, tPB))
             module.add(skip)
             return module
         assert issueAfterSync is None or not subtile, "subtile PAP has no TDM group to hold back"
+        # The last-trip issue only applies to DataParallel spatial clusters, which split the handoff.
+        assert not writer.states.papIssueInLastTrip, "PAP last-trip issue without the split cluster handoff"
         if issueAfterSync is None:
             module.add(self.prefetchBody(writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule))
             module.add(skip)
@@ -908,6 +992,13 @@ class PersistentLoop(Component):
         # setupPrefetchAcrossPersistentLoads latched the zero-iteration skip exactly when this holds.
         module.add(self.deferredIssue(writer, kernel, issueAfterSync, issue, writer.papZeroIterGuard(kernel), skip))
         return module
+
+    @staticmethod
+    def papLastTripIssue(writer, kernel, tPA, tPB):
+        """After the bank is recorded: undo the last trip's advance so its loads are PAP's."""
+        if not writer.states.papIssueInLastTrip:
+            return Module("PAP issues its own loads")
+        return writer.papUndoLastTripAdvance(kernel, tPA, tPB)
 
     @staticmethod
     def papSplitsClusterHandoff(writer, kernel, subtile, issueAfterSync=None):

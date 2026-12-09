@@ -15429,6 +15429,12 @@ class KernelWriterAssembly(KernelWriter):
             if kernel["NumWaves"] > 1:
               for name in self.tdmLastIterDisableSgprs(kernel):
                 imod.header.add(SCMovB32(dst=sgpr(name), src=0, comment=""))
+              if self.halfPlrPapIssuesInLastTrip(kernel):
+                # Only the HalfPLR PAP block primes inside the loop, right before the last trip.
+                imod.header.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0,
+                                            comment="PAP primed: the last trip issues the next tile's first group"))
+                for name in self.tdmLastIterDisableSgprs(kernel):
+                  imod.header.add(SCMovB32(dst=sgpr(name), src=1, comment="PAP: keep the refreshed descriptor enabled"))
             else:
               imod.header.add(SCMovB32(dst=sgpr("tdmAGroup0+0"), src=0, comment=""))
               imod.header.add(SCMovB32(dst=sgpr("tdmBGroup0+0"), src=0, comment=""))
