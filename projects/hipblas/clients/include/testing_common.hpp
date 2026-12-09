@@ -43,6 +43,7 @@
 #include "device_strided_batch_matrix.hpp"
 #include "device_strided_batch_vector.hpp"
 #include "device_vector.hpp"
+#include "flush.hpp"
 #include "hipblas_init.hpp"
 #include "hipblas_matrix.hpp"
 #include "hipblas_test.hpp"

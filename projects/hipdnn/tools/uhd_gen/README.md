@@ -857,96 +857,103 @@ that does learns the corpus rather than the cost; each is listed in `omitted_pro
 Strides, `dropout_p`/`dropout_probability` and `virtual` are kept. An authored recipe
 (`--features`, `--feature-signature`) is never filtered.
 
-**Search.** `generate --feature-search` replaces the proposal with a search on the training
-rows (never the evaluation slice). It is scored for one metric's label and for the `--adapter`
-model, and every metric of the run shares the recipe it finds, so it takes one `--metric` and
-`--adapter tree_data` or `mlp_data` (not `linear_data`, which fits a per-problem slowdown the
-search does not score). `generate` and `feature-search` take the same `--adapter` spellings,
-`--max-candidates` and `--adapter-pass-budget` (a negative budget is refused), and `--seed`
-means the same in both: the first of three validation seeds, `--seed`, `--seed + 1` and
-`--seed + 2`. The search replaces the proposal's dimension-to-tile pairs with its own grid and
-tier templates, so `--dim-tile` is refused with it. The same search runs on any rows, to read
-what it chooses:
+**Search.** `generate --feature-search` searches what to add to the proposal on the training
+rows (never the evaluation slice), and keeps the proposal unless the addition wins on graphs
+the selection never saw. It is scored for one metric's label and for the `--adapter` model, and
+every metric of the run shares the recipe it finds, so it takes one `--metric` and `--adapter
+tree_data` or `mlp_data` (not `linear_data`, which fits a per-problem slowdown the search does
+not score). `generate` and `feature-search` take the same `--adapter`, `--max-candidates`,
+`--num-boost-round` and `--seed` spellings. The same search runs on any rows, to read what it
+chooses:
 
 ```bash
 python -m uhd_gen feature-search --input train.csv --target tflops \
-    --descriptor-tree ./descriptors --engine hipkernel:my_engine --output-dir ./search
+    --descriptor-tree ./descriptors --engine hipkernel:my_engine --knobs block_m block_n \
+    --output-dir ./search
 ```
 
-The candidates are the published columns every row binds, and the optional features (see
-"Optional features are read through a default") some rows leave unbound (constant columns drop
-out, and an expression offered twice is one candidate; columns that merely have equal values on
-the rows, as the query and key head counts do on a corpus of equal-head attention, are all kept
-and listed under `candidates.equal_candidates` in the report, because the rows cannot say they
-are one quantity: the backward elimination removes the redundant one), and
-`jsonexpr` expressions over them. The rows that leave an optional column unbound stay in the
-search's rows and take the column's default: every candidate over it, the base column and each
-padding, ratio, stride-order, grid and tier expression, reads it as
-`{"value_or_default": ["$<name>", <default>]}`, so the recipe passes the optional-read lint
-that `train` and `promote` apply (which optional names need the guard follows the run's
-metric, as `hipdnn_uhd_features --lint` decides: a `tflops` model keeps the work features
-bare; `uhd_gen feature-search`, which names no metric, guards them too). The fill
-`d / (ceil_div(d, m) * m)` of an optional dim is read as 1 where the dim is unbound: its default
-pads to 0, which the evaluator's `/` declines on. An optional column
-that holds strings cannot take a default and is left out (`omitted_proposals` reason
-`optional_categorical`). The expressions are: padding (`ceil_div(d, m) * m`, `d / (ceil_div(d, m) * m)`, `d % m`, for
-m in 8..128), ratios of dims of different tensor roles, stride order
-(`{">": ["$q.strides[1]", "$q.strides[2]"]}`: head-major or token-major, for each adjacent pair
-before a tensor's innermost stride; raw strides stay candidates), grid counts
-(`ceil_div(d, t)` of one non-innermost axis of a tensor times the extents of its other
-non-innermost axes, `t` one of the catalog's tile-like integer fields (`block_*`, `tile_*`;
-64 and 128 when it has none), also divided by `$device.cu_count` when that field varies;
-the innermost axis is the one with stride 1, else the last) and, given catalog values, `d` rounded up to each catalog field's tiers
-(`--catalog-values file.json` with `{"field": [values...]}`, or the metadata of the engine's KDP
-kernels in `--descriptor-tree`, which `generate` always reads). More than `--max-candidates`
-(2000, also a `generate` flag) candidates are refused, not sampled. The search is backward elimination scored by
-LightGBM on the log target with 5-fold validation by problem, repeated over three seeds (each seed
-deals the folds anew): each round
-drops the least important 15% (permutation importance; near-duplicate clusters, |corr| > 0.999,
-leave together), it stops after two rounds worse than the best by more than
-`max(spread, 0.002)` or at 8 features, and keeps the smallest round within that tolerance of the
-best. A prune then refits without each feature, weakest first, and removes it unless the score
-rises by more than `max(spread, 0.002)`, until every feature left costs more than that.
+The **baseline** is the recipe the run would use without the search: `generate`'s proposal
+(dimension-to-tile pairs from `--dim-tile` included), or for `feature-search` every published
+column past the exclusion rules plus the presence flags (`--baseline recipe.json` names another).
+The search never removes a baseline feature, and scores the baseline as `train` reads it: every
+optional feature a valid graph may leave unbound through its default (for `generate`, as the
+run's metric decides; `feature-search` guards them all), so rows that leave one unbound are
+scored, not refused. Under `generate`, `omitted_proposals` lists the proposal's omissions (with
+`--dim-tile`, a grid divided by a `$device.cu_count` that does not vary included): the search
+reads no column the proposal does not, and the recipe keeps every proposal entry.
 
-Folds hold whole graphs: by default a graph is its `benchmark`, so one measured on two boards is
-never on both sides of a split. `feature-search --group-by` names the columns that together
-identify a graph, in any order; `--group-by benchmark device` makes each board's measurements of
-a benchmark a graph of its own.
+The **candidates** it may add are `jsonexpr` expressions over the published columns every row
+binds and the optional features (see "Optional features are read through a default") some rows
+leave unbound (constant columns drop out, and an expression offered twice is one candidate;
+columns that merely have equal values on the rows are all kept and listed under
+`candidates.equal_candidates`). The rows that leave an optional column unbound stay in and take
+the column's default: every candidate over it reads it as `{"value_or_default": ["$<name>",
+<default>]}`, so the recipe passes the optional-read lint `train` and `promote` apply (which
+optional names need the guard follows the run's metric, as `hipdnn_uhd_features --lint`
+decides; `uhd_gen feature-search`, which names no metric, guards them all). The fill
+`d / (ceil_div(d, m) * m)` of an optional dim is read as 1 where the dim is unbound. An optional
+column that holds strings cannot take a default, so no candidate reads it (standalone
+`feature-search` lists it under `exclusions` with the reason `optional_categorical`). The
+templates are: padding (`ceil_div(d, m) * m`,
+`d / (ceil_div(d, m) * m)`, `d % m`, for m in 8..128), ratios of dims of different tensor roles,
+stride order (`{">": ["$q.strides[1]", "$q.strides[2]"]}`, for each adjacent pair before a
+tensor's innermost stride), grid counts (`ceil_div(d, t)` of one non-innermost axis times the
+extents of the tensor's other non-innermost axes, `t` one of the catalog's tile-like integer
+fields, `block_*` or `tile_*`, else 64 and 128; also divided by `$device.cu_count` when that
+varies), tiers (`d` rounded up to each catalog field's values, given `--catalog-values
+file.json` or the KDP kernels of `--descriptor-tree`, which `generate` always reads) and, for a
+catalog ranker, **tiles**: a problem extent against a kernel field the recipe may read (an
+integer field of at least 1 with two or more values above 1, such as `bm`): the tile count
+`ceil_div(e, $kernel.bm)` and the fill `e / (ceil_div(e, $kernel.bm) * $kernel.bm)`, where an
+extent `e` is a tensor dim or a tensor's product of all its dims but one (a convolution's GEMM
+view). These order one problem's configurations, which the raw dims and fields give a tree only
+as a sawtooth. `generate` offers the shipping UED's knobs; `feature-search --knobs` names them
+(none by default). More than `--max-candidates` (2000) candidates are refused, not sampled.
 
-With `--adapter mlp_data` (`generate` passes its own adapter and `--mlp-hidden/--mlp-epochs/
---mlp-max-rows`; `feature-search` takes the adapter but no `--mlp-*` option, so its pass fits
-the defaults; `--adapter` is `tree_data` by default, which runs no MLP pass) a forward pass
-follows, scored by the MLP trainer the model
-will be fitted with (one ensemble member, early stopping on whole graphs) on paired per-fold
-differences. Its folds are one layout of the graphs for every seed (a seed varies the MLP, not
-which graphs are held out), so folds 0-1 (discovery), 2-3 (confirm) and 4 (removal) are disjoint
-sets of graphs. The seeds of a fold score the same graphs, so they are averaged and the standard
-error is taken over the folds. Up to `--adapter-pass-budget` (60, also a `generate` flag) tier,
-grid, pad and ratio features the prune did not keep, best LightGBM gain first (on the rows outside
-the discovery folds) and dealt out across those templates, are tried one at a time: a feature is
-picked if the held-out error on folds 0-1 falls by more than `max(2 standard errors, 0.002)`,
-added only if folds 2-3 agree by more than one standard error (and 0.002), and removed again if
-fold 4, one fold with no spread to estimate, finds it costs no more than 0.002. The LightGBM prune
-can remove what the MLP uses, so the set before the prune (plus the added features) is scored
-too, on folds 2-4, and replaces the pruned set only if it wins by the pick's margin; the report
-records both scores and the choice, and the removal-cost guarantee holds for the pruned set. The report lists every
-candidate's MLP delta and standard error.
-Every recipe entry is checked against `hipdnn_uhd_features` on every row, the rows with unbound
-optional columns included, before it is written. The
-same rows and seeds give the same recipe.
+The **score** is the loss the shipped model is judged by: for a catalog ranker the mean top-1
+regret within each problem (a graph on a device, the row ranked first by the prediction as
+`evaluate` ranks it), for an engine estimate (and `feature-search --loss relative_error`) the
+mean absolute relative error of the predicted metric. Every model fits the log of the target,
+and losses are averaged per graph, so a graph measured on two boards counts once. The training
+graphs are dealt into 5 folds by `--seed`; fold 4 is the **gate** and takes no part in the
+selection. A gain has a standard error only over at least two graphs the loss scores (for a
+catalog ranker, a graph with a problem of two rows), so with fewer in the selection folds or
+in the gate fold (a search over 5 to 9 graphs has one gate graph) the recipe is the baseline,
+the decision says which, and the report records `scored_graphs`:
+
+1. One LightGBM fit (`train`'s parameters, `--num-boost-round` rounds) on folds 0-3 with the
+   baseline and every candidate ranks the candidates by gain; those with none are dropped. For a
+   catalog ranker the fit reads the label less its problem's mean, so the ranking follows what
+   orders one problem's configurations rather than what tells big problems from small ones.
+2. Cross-validation over folds 0-3 scores the baseline and the baseline plus the top 4, 8, 16,
+   32, 64 and 128 of the ranking. The best prefix goes on only if its gain over the baseline
+   exceeds one standard error (over graphs, paired).
+3. The `--adapter` model (LightGBM, or the MLP ensemble the run trains, with its
+   `--mlp-hidden/--mlp-epochs/--mlp-max-rows/--mlp-members`: one network's seed moves the
+   regret about as much as a recipe does) is fitted on folds 0-3 with the baseline and with that
+   prefix, and both are scored on the gate fold; this is repeated with a second seed. The prefix
+   is added only if, with each recipe's per-graph losses averaged over the two refits, it beats
+   the baseline by more than two standard errors, and each refit gains by more than one of its
+   own standard errors (the standard error over graphs holds a fit fixed, and an MLP's early stop
+   moves every graph at once: one refit can carry the whole average); otherwise the recipe is the
+   baseline.
+
+A search therefore never ships a recipe that scored worse than the baseline on its own gate.
+Every added entry is checked against `hipdnn_uhd_features` on every row before it is written,
+and the same rows and seed give the same recipe. Folds hold whole graphs: by default a graph is
+its `benchmark`; `feature-search --group-by` names the columns that together identify one.
 
 The output directory (`feature_search/` beside the model for `generate`, whose
-`generation_manifest.json` records the report path and a summary under `feature_search`)
-holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
-candidate counts per template, the candidates whose values are equal on the rows, the
-exclusions, every round (features kept, score and spread),
-the prune's steps, the adapter pass, the final features with each one's removal cost (the MLP's
-for a feature the adapter pass added), and what was dropped and why; and a Markdown summary.
+`generation_manifest.json` records a summary under `feature_search`: the report's `schema`
+(`uhd_gen.feature_search/2`), the decision, the selected prefix, the gate and the features
+added) holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
+candidate counts per template, the exclusions, the gain ranking, every ladder step's
+cross-validated loss, gain and standard error, the gate's losses, gain and standard error, and
+the decision; and a Markdown summary.
 
 **Overriding.** `--features` or `--feature-signature` is taken as written and skips the
 search. To choose a subset of what the search found, edit `recipe.json` and pass it back as
-`--feature-signature recipe.json`. `--feature-search` together with either, or with
-`--dim-tile`, is an error.
+`--feature-signature recipe.json`. `--feature-search` together with either is an error.
 
 ### Reproducible generation
 
@@ -1929,10 +1936,10 @@ Every phase begins with a start line at `done=0`. `done` counts `unit`s finished
 `total` (`?` when no sound bound is known) and never falls within a phase. The same stage,
 unit and total can repeat in consecutive phases (a `train` phase per metric `generate` trains
 and per `--group-by-feature` group), so a reader detects a new phase by its start line. A
-phase that stops early (early stopping, an elimination that converges) ends below `total`; a
-phase that fails prints no end line. Stdout and every file written are the same as without
-these lines, and a stderr that is closed or whose reader went away stops the lines, never the
-command.
+phase that stops early (early stopping, a feature search where fewer candidates gain than it
+offers) ends below `total`; a phase that fails prints no end line. Stdout and every file
+written are the same as without these lines, and a stderr that is closed or whose reader went
+away stops the lines, never the command.
 
 The fields are fixed: none is renamed, reordered or given a new meaning, and none is
 appended. A format that needs to change gets a new prefix instead of `UHD_PROGRESS`.
@@ -1940,14 +1947,15 @@ appended. A format that needs to change gets a new prefix instead of `UHD_PROGRE
 | Phase | Unit | Counts |
 |-------|------|--------|
 | `models` | `model` | models `generate` has trained and scored, of one per metric |
-| `feature-search` | `round` | backward-elimination rounds scored, of an upper bound from the correlated clusters, `DROP_FRACTION` and the floor (the one-at-a-time prune that follows prints no lines) |
-| `feature-pass` | `candidate` | derived features the `mlp_data` adapter pass has tried, of those it chose to try |
+| `feature-search` | `fit` | LightGBM fits that select what to add: the ranking fit, then a fit per selection fold for the baseline and each ladder prefix, of that count for a ranking of every candidate offered (`0` when there is none, or too few scored graphs) |
+| `feature-pass` | `fit` | the gate's fits of the run's adapter (`tree_data` or the `mlp_data` ensemble), of two recipes a repeat; printed only when cross-validation selects a prefix for the gate |
 | `train` | `cv-round`, then `round` | LightGBM: cross-validated boosting rounds of `--num-boost-round`, then the final fit's rounds of those cross-validation chose; with `--group-by-feature`, once for the whole model and once per group |
 | `train` | `epoch` | `mlp_data`: epochs of `--mlp-members` × `--mlp-epochs`; a member that stops early counts its remaining epochs |
 | `evaluate` | `problem` | held-out problems scored, by every role including `predict_engine` |
 
 `linear_data` and the non-LightGBM model families print no `train` lines. The fits a feature
-search scores sets with print none either; the search reports its own phases.
+search scores recipes with print none either; the search reports its own phases. Building and
+evaluating a feature search's candidates, before its first fit, prints no lines.
 
 ## Testing
 

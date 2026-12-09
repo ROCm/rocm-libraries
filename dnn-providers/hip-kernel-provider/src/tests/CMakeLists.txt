@@ -77,6 +77,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
               "${_hip_mlops_dir}/include/batchnorm/ReductionFunctions.hpp"
               "${_hip_mlops_dir}/include/batchnorm/StaticUnroll.hpp"
               "${_hip_mlops_dir}/include/types/VectorTypes.hpp"
+              "${_hip_mlops_dir}/include/common/FixedWidthTypes.hpp"
+              "${_hip_mlops_dir}/include/common/TypeTraits.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelActivation.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelMath.hpp"
         KEYS kernels/ResampleFwd.cpp
@@ -94,6 +96,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
              ReductionFunctions.hpp
              StaticUnroll.hpp
              VectorTypes.hpp
+             FixedWidthTypes.hpp
+             TypeTraits.hpp
              HipKernelActivation.hpp
              HipKernelMath.hpp
     )
@@ -588,7 +592,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryKernelDeclaresTheMergedSignature
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
-                RefusesPlanSerialization
+                ReportsThePlanSerializationNote
                 DeclaresItsNumericalNotes
         )
     endif()
@@ -618,7 +622,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryServedRowsSlotCatalogsHaveUniqueEnrolledKnobTuples
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
-                RefusesPlanSerialization
+                ReportsThePlanSerializationNote
                 TheChunkContractKeepsAnAlignedBiasOffDirectRowsWithAStagedAlternative
                 PrepVecTailIsOneOnTheCdna9RowsAndTheKmdDefaultElsewhere
                 EveryProbeGraphIsServedByTheRowsTheModelNames

@@ -91,6 +91,14 @@ def test_generation_is_deterministic(files):
     assert again == files
 
 
+# Hand-authored expected-rejection bundles kept outside generate_sdpa_bwd_bundles.py
+# until sdpa_bwd_plan.py / generate_sdpa_bwd_bundles.py supports ragged-tensor and
+# ragged_offset_multiplier sweeps. Planned to migrate into the generator in a follow-up.
+_HAND_AUTHORED_BUNDLES = {
+    Path("standard/SdpaBackward/RaggedOneRowStride"),
+}
+
+
 def test_checked_in_sweeps_are_generated(files):
     """The tree holds exactly what the generator writes: no hand edits, no
     stale topology directory."""
@@ -101,14 +109,23 @@ def test_checked_in_sweeps_are_generated(files):
             path.read_text(encoding="utf-8") == text
         ), f"{rel} differs from the generator output; rerun the generator"
     owned = {"graph.template.json", "sweep.json", "support.json"}
+    for bundle_dir in _HAND_AUTHORED_BUNDLES:
+        for name in owned:
+            assert (BUNDLES / bundle_dir / name).is_file(), (
+                f"allow-listed hand-authored bundle missing {bundle_dir / name}; "
+                "remove it from _HAND_AUTHORED_BUNDLES if retired"
+            )
+    allow_listed = {
+        bundle_dir / name for bundle_dir in _HAND_AUTHORED_BUNDLES for name in owned
+    }
     on_disk = {
         p.relative_to(BUNDLES)
         for p in BUNDLES.glob("*/SdpaBackward/*/*")
         if p.name in owned
     }
-    assert on_disk == set(
+    assert on_disk - allow_listed == set(
         files
-    ), f"stale generator files: {sorted(on_disk - set(files))}"
+    ), f"stale generator files: {sorted(on_disk - allow_listed - set(files))}"
 
 
 @pytest.mark.parametrize("toml", [ENGINE_TOML, FLYDSL_TOML], ids=lambda p: p.name)

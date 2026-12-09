@@ -29,7 +29,6 @@
 
 #include "rocblaslt.h"
 #include "rocblaslt_adaptive_sm_controller.hpp"
-#include <hipblaslt/hipblaslt-opt-in-features.h>
 //#include "rocblaslt_ostream.hpp"
 #include <atomic>
 #include <fstream>
@@ -303,8 +302,7 @@ struct _rocblaslt_handle
     // off or its setup failed.
     std::unique_ptr<rocblaslt::adaptive_sm::Controller> adaptive_sm;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    // Device communicator, registered once by hipblasLtSetDeviceComm. Every rank
+    // Device communicator, registered once by hipblasLtExperimentalSetDeviceComm_v2. Every rank
     // registers on its own handle; the W handles form one communicator, of which
     // this is the local view. A world of zero is the absent one: registration
     // rejects a world below one and publishes it only once it has succeeded, so
@@ -317,8 +315,10 @@ struct _rocblaslt_handle
     // device_comm_peer_flags[j] is rank j's region as addressed from this
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
-    void* device_comm_peer_flags[HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
-#endif
+    void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
+    bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 };
 
 /********************************************************************************
@@ -454,13 +454,11 @@ struct _rocblaslt_matmul_desc
     bool                    grouped_hints_set = false;
     std::shared_ptr<void>   grouped_launch;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // Fused epilogue attached via ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE. Non-owning:
     // the descriptor is the caller's and must outlive every matmul using this desc.
-    const struct hipblasLtFusionDescriptor* fused_epilogue = nullptr;
+    const struct hipblasLtExperimentalFusionDescriptor* fused_epilogue = nullptr;
     // Attached via ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE; non-owning, as above.
-    const struct hipblasLtFusionDescriptor* fused_prologue = nullptr;
-#endif
+    const struct hipblasLtExperimentalFusionDescriptor* fused_prologue = nullptr;
 
     /* FP64/FP32 emulation settings attached via HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR.
      * Non-owning: the caller's hipblasLtEmulationDesc_t must outlive every matmul
@@ -506,15 +504,12 @@ struct _rocblaslt_matmul_desc
         this->grouped_hints           = src.grouped_hints;
         this->grouped_hints_set       = src.grouped_hints_set;
         this->grouped_launch.reset();
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         this->fused_epilogue          = src.fused_epilogue;
         this->fused_prologue          = src.fused_prologue;
-#endif
         this->emulation_desc              = src.emulation_desc;
     }
 };
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 // Returns false unless desc requests a fused all-to-all.
 inline bool rocblaslt_resolve_fused_a2a(const _rocblaslt_matmul_desc& desc,
                                         RocblasltFusionInfo&          out)
@@ -522,7 +517,6 @@ inline bool rocblaslt_resolve_fused_a2a(const _rocblaslt_matmul_desc& desc,
     return rocblaslt_resolve_fusion(desc.fused_epilogue, desc.fused_prologue, out)
            && out.mode != RocblasltFusionInfo::Mode::Disabled;
 }
-#endif
 
 /********************************************************************************
  * \brief rocblaslt_matmul_preference holds the description of the matrix

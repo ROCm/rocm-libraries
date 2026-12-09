@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_PARAMS = {
+TREE_PARAMS = {
     "objective": "regression",
     "metric": "rmse",
     "num_leaves": 127,
@@ -153,7 +153,7 @@ def train_model(
     y = score_transform.forward(target)
 
     if params is None:
-        params = dict(_DEFAULT_PARAMS)
+        params = dict(TREE_PARAMS)
 
     train_data = lgb.Dataset(
         X, label=y, feature_name=[f"f{index}" for index in range(X.shape[1])]

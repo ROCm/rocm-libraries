@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 """`UHD_PROGRESS` lines: what a scheduler or pipeline reading stderr can rely on."""
 import io
-import random
 
 import pytest
 
@@ -30,7 +29,7 @@ def test_a_line_parses_as_its_consumer_reads_it():
         "ts": "1700000000",
     }
     assert (
-        PATTERN.match(progress_line("feature-search", 0, None, "round", 1))["total"]
+        PATTERN.match(progress_line("feature-search", 0, None, "fit", 1))["total"]
         == "?"
     )
 
@@ -222,43 +221,24 @@ def test_an_mlp_fit_reports_epochs_of_every_member(monkeypatch, capsys):
     assert 300 + second in done
 
 
-def _eliminate(sizes: list[int], floor: int, rng: random.Random) -> int:
-    """The rounds search_features scores when importances order the clusters at random and
-    no round ends the search early: the most a search over `sizes` can take."""
-    from uhd_gen.feature_search import _leaving
+def test_the_selection_never_fits_more_than_its_reported_total():
+    """Whichever candidates gain, from none to every one offered: the ranking fit, then a
+    cross-validation (a fit per selection fold) of the baseline and of each ladder prefix.
+    The bound is reached when every candidate gains."""
+    from uhd_gen.feature_search import (
+        FOLDS,
+        GATE_FOLDS,
+        LADDER,
+        _ladder,
+        selection_fits_bound,
+    )
 
-    active, rounds = list(range(len(sizes))), 0
-    while True:
-        rounds += 1
-        features = sum(sizes[index] for index in active)
-        if features <= floor:
-            return rounds
-        order = rng.sample(active, len(active))
-        places = _leaving([sizes[index] for index in order], features, floor)
-        if not places:
-            return rounds
-        leaving = {order[position] for position in places}
-        active = [index for index in active if index not in leaving]
-
-
-def test_the_elimination_never_takes_more_rounds_than_its_reported_total():
-    from uhd_gen.feature_search import elimination_rounds_bound
-
-    rng = random.Random(0)
-    for _ in range(3000):
-        sizes = [rng.choice((1, 1, 1, 2, 3, 7)) for _ in range(rng.randint(1, 60))]
-        floor = rng.randint(0, 12)
-        bound = elimination_rounds_bound(sizes, floor)
-        for _ in range(3):
-            assert _eliminate(sizes, floor, rng) <= bound, (sizes, floor)
-
-
-def test_the_bound_is_the_round_count_when_every_feature_leaves_alone():
-    """Uncorrelated features leave on a schedule no importance can change."""
-    from uhd_gen.feature_search import elimination_rounds_bound
-
-    for features, floor in ((1, 8), (8, 8), (9, 8), (60, 8), (400, 8), (30, 0)):
-        sizes = [1] * features
-        assert elimination_rounds_bound(sizes, floor) == _eliminate(
-            sizes, floor, random.Random(1)
-        )
+    per_fold = FOLDS - len(GATE_FOLDS)
+    assert selection_fits_bound(0) == 0
+    for offered in range(1, 2 * max(LADDER) + 2):
+        bound = selection_fits_bound(offered)
+        fits = [
+            1 + (per_fold * (1 + len(_ladder(ranked))) if ranked else 0)
+            for ranked in range(offered + 1)
+        ]
+        assert max(fits) == fits[-1] == bound, offered
