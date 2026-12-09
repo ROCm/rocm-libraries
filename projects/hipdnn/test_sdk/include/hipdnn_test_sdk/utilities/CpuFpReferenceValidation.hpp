@@ -204,11 +204,18 @@ public:
                 }
             }
 
-            T absDiff = static_cast<T>(hipdnn_data_sdk::types::abs(implValue - refValue));
-
             // Integer values must be equal
-            if(absDiff > 0)
+            if(refValue != implValue)
             {
+                unsigned long long absDiff = 1;
+                if constexpr(!std::is_same_v<T, bool>)
+                {
+                    using U = std::make_unsigned_t<T>;
+                    const U high = static_cast<U>(refValue < implValue ? implValue : refValue);
+                    const U low = static_cast<U>(refValue < implValue ? refValue : implValue);
+                    absDiff = static_cast<U>(high - low);
+                }
+
                 // Log error and mark as failed
                 HIPDNN_SDK_LOG_ERROR("Validation failed for integer values at indices "
                                      << StreamVec(indices) << ": reference value = " << refValue
