@@ -4,12 +4,12 @@
 # Multi-Arch CI ASAN for rocm-libraries
 #
 # Opt-in host-asan presubmit and on-demand ASAN builds. A pull request runs
-# only when it carries the `ci:host-asan` label, and then builds and tests
-# host-asan (host-only instrumentation) for the projects it changes. On
-# gfx950, TheRock gates tests to submodule bumps on pull requests, so that
-# family is build-only here unless the PR also carries `ci:gfx950`. A
-# `ci:gfx<family>` label adds a family to both build and test, so `ci:gfx90a`
-# adds gfx90a (not in the default families, and it has no sandbox runner).
+# only when it carries the `ci:host-asan` label, and then builds host-asan
+# (host-only instrumentation) for gfx90a. The default family is gfx90a, which
+# has no sandbox runner, so it uses its normal runner. TheRock gates gfx90a
+# tests to the nightly unless the PR carries `ci:gfx90a`, so add that label to
+# also test the projects the PR changes. A `ci:gfx<family>` label adds another
+# family to both build and test, e.g. `ci:gfx950`.
 # workflow_dispatch runs host-asan by default; pick `build_variant: asan` for
 # full device-side instrumentation. `ci:asan` does not escalate a pull request.
 #
@@ -41,7 +41,7 @@ on:
         default: host-asan
       linux_amdgpu_families:
         type: string
-        description: "Comma-separated Linux GPU families to build and test, ex: gfx94X,gfx120X. Use 'none' to skip Linux or 'all' for every family. Empty uses gfx94X,gfx950."
+        description: "Comma-separated Linux GPU families to build and test, ex: gfx94X,gfx120X. Use 'none' to skip Linux or 'all' for every family. Empty uses gfx90a."
         default: ""
       pr_labels:
         type: string
@@ -79,7 +79,7 @@ jobs:
     uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
-      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X,gfx950' }}
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
       # Pull requests run only with this label; without it setup skips the run.
       pull_request_opt_in_label: "ci:host-asan"
       run_rocm_tests: true

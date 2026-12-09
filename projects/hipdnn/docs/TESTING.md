@@ -124,7 +124,7 @@ Labels on a PR change what CI runs. Required GitHub checks are configured outsid
 |-------|--------|
 | `test:<component>` (for example `test:hipdnn`) | Restricts the test components to the listed ones |
 | `ci:skip` | Skips CI |
-| `ci:host-asan` | Enables the PR ASAN workflow, which builds and tests host-ASAN binaries for the changed components on gfx94X and gfx950 (gfx950 tests need `ci:gfx950`; `ci:gfx90a` adds gfx90a with tests). `ci:asan` no longer selects full ASAN on a PR |
+| `ci:host-asan` | Enables the PR ASAN workflow, which builds host-ASAN binaries for gfx90a (tests for the changed components need `ci:gfx90a`; `ci:gfx950` adds gfx950 with tests). `ci:asan` no longer selects full ASAN on a PR |
 | `ci:gfx*`, `ci:build:gfx*`, `ci:test:gfx*`, `ci:run-all-archs`, `ci:platform:linux`, `ci:platform:windows` | Selects GPU families and platforms |
 | `ci:cpu-test-only` | Disables the GPU test runner for all families |
 | `test_filter:<tier>` | No effect on the PR workflow: its tier is `standard` (or `quick` on a fallback) |
