@@ -612,9 +612,10 @@ device therefore fails that tensor
 ([details](file-formats.md#per-engine-test-config--configengine_nametoml)). In a
 bundle test, the `allclose` comparison of a floating-point output treats two
 infinities of the same sign as equal on the host. On the device this applies
-to `FLOAT`, `HALF`, `BFLOAT16` and `DOUBLE`. A floating-point device comparison
-that fails is graded again on the host, and the host result is final. A failed
-integer comparison keeps its device result. A default `allclose` output of a type
+to `FLOAT`, `HALF`, `BFLOAT16` and `DOUBLE`. A device comparison of any type
+with a device validator (those four and `INT8`, `UINT8`, `INT32`) that fails is
+graded again on the host, which compares integers exactly, and the host result is
+final. A default `allclose` output of a type
 with no device validator (`BOOLEAN`, FP8) is graded on the host only. A failure
 report that the host decided starts with a line that says so. The `rms` override
 is not graded again on the host. A `DOUBLE` output that fails the device check

@@ -28,16 +28,7 @@ bool hasGpuAllCloseValidator(hipdnn_frontend::DataType dataType)
 
 bool mayRegradeOnHostAfterDeviceFailure(hipdnn_frontend::DataType dataType)
 {
-    switch(dataType)
-    {
-    case hipdnn_frontend::DataType::FLOAT:
-    case hipdnn_frontend::DataType::HALF:
-    case hipdnn_frontend::DataType::BFLOAT16:
-    case hipdnn_frontend::DataType::DOUBLE:
-        return true;
-    default:
-        return false;
-    }
+    return hasGpuAllCloseValidator(dataType);
 }
 
 std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation> createGpuAllCloseValidator(

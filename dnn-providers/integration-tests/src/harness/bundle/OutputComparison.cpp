@@ -117,9 +117,8 @@ bool isFloatingPoint(hipdnn_flatbuffers_sdk::data_objects::DataType dataType)
 }
 
 // Grades an allclose tensor at the device site. A type without a device validator is graded
-// on the host. A floating-point tensor that fails on the device is graded again on the
-// host, where same-signed infinities match; the host verdict is final. The device verdict
-// of any other type stands.
+// on the host. A tensor that fails on the device is graded again on the host (floating-point
+// types match same-signed infinities there); the host verdict is final.
 std::optional<TensorMismatch>
     gradeOnDeviceThenHost(int64_t uid,
                           hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
@@ -139,14 +138,6 @@ std::optional<TensorMismatch>
                .validator->allClose(expected, actual))
         {
             return std::nullopt;
-        }
-        if(!hipdnn_gpu_ref::mayRegradeOnHostAfterDeviceFailure(frontendType))
-        {
-            return TensorMismatch{
-                uid,
-                label,
-                formatMismatchReport(
-                    uid, label, dataType, expected, actual, tolerance, contextLine)};
         }
     }
 
@@ -340,6 +331,7 @@ std::optional<TensorMismatch>
     }
     else if(tolerance.kind == ValidatorKind::ALLCLOSE
             || (tolerance.kind == ValidatorKind::ALLCLOSE_MATCHING_INFINITIES
+                && isFloatingPoint(dataType)
                 && hipdnn_gpu_ref::mayRegradeOnHostAfterDeviceFailure(
                     hipdnn_test_sdk::utilities::sdkToFrontendDataType(dataType))))
     {

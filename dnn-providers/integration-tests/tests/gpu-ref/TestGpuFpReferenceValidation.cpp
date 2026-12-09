@@ -502,20 +502,25 @@ TEST(TestGpuValidatorFactory, HasGpuAllCloseValidatorMatchesTheFactory)
     }
 }
 
-TEST(TestGpuValidatorFactory, OnlyFloatingPointTypesMayBeRegradedOnTheHostAfterAFailure)
+TEST(TestGpuValidatorFactory, EveryTypeWithADeviceValidatorMayBeRegradedOnTheHostAfterAFailure)
 {
     using hipdnn_frontend::DataType;
-    for(const auto type : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16, DataType::DOUBLE})
+    for(const auto type : {DataType::FLOAT,
+                           DataType::HALF,
+                           DataType::BFLOAT16,
+                           DataType::DOUBLE,
+                           DataType::INT8,
+                           DataType::UINT8,
+                           DataType::INT32})
     {
         EXPECT_TRUE(mayRegradeOnHostAfterDeviceFailure(type));
     }
-    for(const auto type : {DataType::INT8,
-                           DataType::UINT8,
-                           DataType::INT32,
-                           DataType::INT64,
+    for(const auto type : {DataType::INT64,
                            DataType::BOOLEAN,
                            DataType::FP8_E4M3,
-                           DataType::FP8_E5M2})
+                           DataType::FP8_E5M2,
+                           DataType::FP8_E4M3_FNUZ,
+                           DataType::FP8_E5M2_FNUZ})
     {
         EXPECT_FALSE(mayRegradeOnHostAfterDeviceFailure(type));
     }

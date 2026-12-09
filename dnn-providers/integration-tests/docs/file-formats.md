@@ -992,14 +992,15 @@ The two non-default validators:
   outputs whose correct value is infinite on both sides, such as the log-sum-exp
   of a fully masked SDPA row. In a bundle test, the `allclose` comparison of a
   floating-point output also matches same-signed infinities on the host. On the
-  device, a float, half, bfloat16 or double output follows the same rule: a
-  tensor that fails the device check is graded again on the host -- including a
+  device, every type that has a device validator (float, half, bfloat16,
+  double, int8, uint8 and int32) is handled alike: a tensor that fails the
+  device check is graded again on the host -- including a
   double output that fails the device check only on double-precision drift,
   which the host's float arithmetic then re-grades. This applies to the default
-  `allclose` comparison and to this override on a floating-point output. A default
+  `allclose` comparison and to this override on a floating-point output. The host
+  compares integers exactly. A default
   `allclose` output of a type with no device validator (`BOOLEAN` and the FP8
-  types) is graded on the host only. A failed integer output keeps its device
-  result. The `rms` override is not graded again, and this override on a
+  types) is graded on the host only. The `rms` override is not graded again, and this override on a
   non-floating-point output is refused on the device. The host result is final,
   and a failure report that the host decided starts with a line that says so. In a C++
   graph test, this validator is **host-only**. A tensor that it selects fails

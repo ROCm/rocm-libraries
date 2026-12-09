@@ -70,9 +70,9 @@ using ExpectedTensorLookup = std::function<hipdnn_data_sdk::utilities::ITensor&(
 ///
 /// compareTensor() grades a floating-point ALLCLOSE tensor as
 /// ALLCLOSE_MATCHING_INFINITIES on the host. At the device site, an ALLCLOSE tensor
-/// whose data type has a device validator is graded on the device first. A floating-point
-/// tensor that fails there is graded on the host. A tensor whose data type has no device
-/// validator is graded on the host. The device verdict of an integer tensor stands.
+/// whose data type has a device validator is graded on the device first. A tensor that
+/// fails there is graded on the host (integers exactly). A tensor whose data type has no
+/// device validator is graded on the host.
 ///
 /// Nothing selects RMS or ALLCLOSE_MATCHING_INFINITIES on its own: only an engine's
 /// TOML config can, via a [[validator_overrides]] entry naming the tensor.
@@ -128,10 +128,10 @@ using ToleranceLookup = std::function<ComparisonTolerance(
 ///
 /// A floating-point tensor graded by ALLCLOSE or ALLCLOSE_MATCHING_INFINITIES matches
 /// same-signed infinities on the host (see ValidatorKind). At the device site, an
-/// ALLCLOSE tensor passes if the device allclose passes. A failed floating-point tensor,
-/// and an ALLCLOSE tensor whose data type has no device validator, are graded on the
-/// host; the host verdict is final, and a failure report then starts with a line that
-/// says the host decided. A failed integer tensor keeps its device verdict. RMS, and an
+/// ALLCLOSE tensor passes if the device allclose passes. A failed tensor of a type with a
+/// device validator, and an ALLCLOSE tensor whose data type has no device validator, are
+/// graded on the host (integers exactly); the host verdict is final, and a failure report
+/// then starts with a line that says the host decided. RMS, and an
 /// ALLCLOSE_MATCHING_INFINITIES tensor that is not floating-point, keep their own
 /// device-site reports. A ragged tensor at the device site is reported as not comparable.
 std::optional<TensorMismatch>

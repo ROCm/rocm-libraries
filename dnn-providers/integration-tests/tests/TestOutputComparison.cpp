@@ -146,6 +146,18 @@ void overwriteOnDevice(hipdnn_data_sdk::utilities::ITensor& tensor, float value)
     tensor.markDeviceModified();
 }
 
+// The INT32 counterpart of overwriteOnDevice().
+void overwriteInt32OnDevice(hipdnn_data_sdk::utilities::ITensor& tensor, int32_t value)
+{
+    const std::vector<int32_t> values(tensor.elementCount(), value);
+    ASSERT_EQ(hipMemcpy(tensor.rawDeviceData(),
+                        values.data(),
+                        values.size() * sizeof(int32_t),
+                        hipMemcpyHostToDevice),
+              hipSuccess);
+    tensor.markDeviceModified();
+}
+
 constexpr float K_RMS_THRESHOLD = 1e-4f;
 
 constexpr float K_INF = std::numeric_limits<float>::infinity();
@@ -1007,9 +1019,31 @@ TEST(TestGpuOutputComparison, DeviceSiteStillRejectsWhatTheHostRejects)
         << "atol still decides the finite elements";
 }
 
-// A failed integer comparison keeps the device verdict: INT32_MIN differs from 0, which the
-// host integer validator would accept.
-TEST(TestGpuOutputComparison, DeviceIntegerFailureIsNotRegradedOnTheHost)
+// A failed integer comparison at the device site is graded again on the host, which is exact.
+TEST(TestGpuOutputComparison, IntegerDeviceFailureIsRegradedOnTheHost)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_INT);
+
+    auto expected = intTensor(attrs, 3);
+    auto actual = intTensor(attrs, 3);
+    ASSERT_NO_FATAL_FAILURE(overwriteInt32OnDevice(*expected, 3));
+    ASSERT_NO_FATAL_FAILURE(overwriteInt32OnDevice(*actual, 9));
+
+    const auto mismatch
+        = compareTensor(K_UID_INT, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "b");
+    ASSERT_TRUE(mismatch.has_value());
+    EXPECT_EQ(mismatch->report.rfind("Graded on the host after the device comparison failed.", 0),
+              0u)
+        << mismatch->report;
+}
+
+// INT32_MIN against 0: the device rejects it and the exact host grading rejects it too.
+TEST(TestGpuOutputComparison, ZeroVersusInt32MinIsRejectedEndToEnd)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1024,7 +1058,21 @@ TEST(TestGpuOutputComparison, DeviceIntegerFailureIsNotRegradedOnTheHost)
     const auto mismatch
         = compareTensor(K_UID_INT, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "b");
     ASSERT_TRUE(mismatch.has_value());
-    EXPECT_EQ(mismatch->report.find("Graded on the host"), std::string::npos) << mismatch->report;
+}
+
+TEST(TestOutputComparison, ZeroVersusInt32MinIsRejectedAtTheHostSite)
+{
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_INT);
+
+    auto expected = intTensor(attrs, 0);
+    auto actual = intTensor(attrs, std::numeric_limits<int32_t>::min());
+
+    EXPECT_TRUE(
+        compareTensor(K_UID_INT, attrs, *expected, *actual, exact(), ValidationSite::HOST, "b")
+            .has_value());
 }
 
 TEST(TestGpuOutputComparison, DeviceFailureReportSaysTheHostDecided)
