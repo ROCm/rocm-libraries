@@ -76,7 +76,7 @@ namespace kernel_select
             else
                 unsetenv(m_name.c_str());
         }
-        scoped_env(const scoped_env&) = delete;
+        scoped_env(const scoped_env&)            = delete;
         scoped_env& operator=(const scoped_env&) = delete;
     };
 
@@ -507,7 +507,8 @@ namespace kernel_select
         host_batch_matrix<T>   hA, hB, hC;
         device_batch_matrix<T> dA, dB, dC;
 
-        gemm_batched_data(const Arguments& arg, int64_t m, int64_t n, int64_t k, int64_t batch_count)
+        gemm_batched_data(
+            const Arguments& arg, int64_t m, int64_t n, int64_t k, int64_t batch_count)
             : hA(m, k, m, batch_count)
             , hB(k, n, k, batch_count)
             , hC(m, n, m, batch_count)
