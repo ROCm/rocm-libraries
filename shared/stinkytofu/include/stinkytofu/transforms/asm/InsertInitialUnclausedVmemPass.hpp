@@ -38,7 +38,8 @@ class Pass;
 /// executed. It must run late in the pipeline — after scheduling and any pass
 /// that inserts at kernel entry — so nothing is reordered ahead of the prologue.
 ///
-/// No-op on non-gfx1250 targets (the opcodes are gfx1250-specific).
+/// Applies to the whole gfx12.5 family (gfx1250, gfx1250v0, gfx1251), which shares
+/// this entrypoint requirement. No-op on other targets (they lack the opcodes).
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createInsertInitialUnclausedVmemPass(
     bool afterSgprCompact = false);
 
