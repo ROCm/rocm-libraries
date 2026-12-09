@@ -125,7 +125,7 @@ Because engines and distributions are decoupled, `test/internal/` includes libra
 
 
 ## Coverage
-* **Tooling:** `ROCRAND_ENABLE_COVERAGE=ON` (clang only) compiles with `-fprofile-instr-generate -fcoverage-mapping` and defines `ROCRAND_ENABLE_COVERAGE_ENABLED`. No `gcovr`/`lcov` report target is wired into the repo today.
+* **Tooling:** `ROCRAND_ENABLE_COVERAGE=ON` (clang only) compiles with `-fprofile-instr-generate -fcoverage-mapping` and defines `CODE_COVERAGE_ENABLED`. No `gcovr`/`lcov` report target is wired into the repo today.
 * **Target:** long-term > 95% (phased, aspirational); near-term ≥ 80% of hardware-independent paths where practical.
 * **Scope / excluded paths:** Codecov ignores `benchmark/`, `build/`, `cmake/`, `docs/`, `hipRAND/`, `python/`, `scripts/`, `test/`, `tools/`. Coverage is measured on Linux/clang; Windows coverage is not tracked separately.
 

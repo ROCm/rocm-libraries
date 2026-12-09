@@ -168,7 +168,7 @@ else()
 endif()
 if(ROCRAND_ENABLE_COVERAGE)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Xarch_host -fprofile-instr-generate -Xarch_host -fcoverage-mapping")
-    add_definitions(-DROCRAND_ENABLE_COVERAGE_ENABLED)
+    add_definitions(-DCODE_COVERAGE_ENABLED)
 endif()
 
 if (CMAKE_CXX_STANDARD EQUAL 14)
