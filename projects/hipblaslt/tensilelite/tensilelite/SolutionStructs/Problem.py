@@ -1489,135 +1489,144 @@ class ProblemType(Mapping):
 
   ########################################
   def __str__(self):
+    st = self.state
     indexChars = INDEX_CHARS
     # C dimensions
-    name = ["C" + "".join(indexChars[i].lower() for i in range(0, self["NumIndicesC"]))]
+    name = ["C" + "".join(indexChars[i].lower() for i in range(0, st["NumIndicesC"]))]
 
     # A dimensions
-    name.append("A" + "".join(indexChars[i] if i in self["MirrorDimsA"] else indexChars[i].lower() for i in self["IndexAssignmentsA"]))
-    if self["ComplexConjugateA"]:
+    mirrorA = st["MirrorDimsA"]
+    name.append("A" + "".join(indexChars[i] if i in mirrorA else indexChars[i].lower() for i in st["IndexAssignmentsA"]))
+    if st["ComplexConjugateA"]:
       name.append("C")
 
     # B dimensions
-    name.append("B" + "".join(indexChars[i] if i in self["MirrorDimsB"] else indexChars[i].lower() for i in self["IndexAssignmentsB"]))
-    if self["ComplexConjugateB"]:
+    mirrorB = st["MirrorDimsB"]
+    name.append("B" + "".join(indexChars[i] if i in mirrorB else indexChars[i].lower() for i in st["IndexAssignmentsB"]))
+    if st["ComplexConjugateB"]:
       name.append("C")
 
     # DataTypes
-    macTypeStr = self["MacDataTypeA"].toChar()
-    if self["MacDataTypeA"] != self["MacDataTypeB"]:
-      macTypeStr = self["MacDataTypeA"].toChar() + self["MacDataTypeB"].toChar()
-    if self["MacDataTypeA"] != self["DataTypeA"] or self["MacDataTypeB"] != self["DataTypeB"]:
-      name.append(self["DataTypeA"].toChar() + self["DataTypeB"].toChar())
+    macA = st["MacDataTypeA"]
+    macB = st["MacDataTypeB"]
+    macAChar = macA.toChar()
+    macBChar = macB.toChar()
+    macTypeStr = macAChar if macA == macB else macAChar + macBChar
+    if macA != st["DataTypeA"] or macB != st["DataTypeB"]:
+      name.append(st["DataTypeA"].toChar() + st["DataTypeB"].toChar())
     name.append(macTypeStr) # Type of A/B, split Type of A/B when A!=B
 
     # Special condition for some newly supported kernels:
     #   HHS, HSS, BSS and I8II kernels, use a clearer naming _TiToTc_
     # TODO: Distinguish all kernels by _TiToTc_ to be more consistent with rocblas
-    gemmType = (self["MacDataTypeA"].toChar(), self["MacDataTypeB"].toChar(),
-                self["DestDataType"].toChar(), self["ComputeDataType"].toChar())
+    destChar = st["DestDataType"].toChar()
+    compChar = st["ComputeDataType"].toChar()
+    gemmType = (macAChar, macBChar, destChar, compChar)
     if gemmType in _HPATypes:
-      name[-1] += "".join([self["DestDataType"].toChar(), self["ComputeDataType"].toChar()])
+      name[-1] += destChar + compChar
 
-    if not self["F32XdlMathOp"].isSingle() and self["DataType"].isSingle():
-      name.append("".join(["M", self["F32XdlMathOp"].toChar()]))
+    if not st["F32XdlMathOp"].isSingle() and st["DataType"].isSingle():
+      name.append("M" + st["F32XdlMathOp"].toChar())
 
     # "<free>x" is prefixed only for a 2D scaling tile, so every kernel name
     # generated before MXBlockFree* existed is unchanged.
-    if self["MXBlockA"]:
-      tile = str(self["MXBlockA"])
-      if self["MXBlockFreeA"] != 1:
-        tile = str(self["MXBlockFreeA"]) + "x" + tile
-      name.append("MXA" + self["DataTypeMXSA"].toChar() + "B" + tile)
+    if st["MXBlockA"]:
+      tile = str(st["MXBlockA"])
+      if st["MXBlockFreeA"] != 1:
+        tile = str(st["MXBlockFreeA"]) + "x" + tile
+      name.append("MXA" + st["DataTypeMXSA"].toChar() + "B" + tile)
 
-    if self["MXBlockB"]:
-      tile = str(self["MXBlockB"])
-      if self["MXBlockFreeB"] != 1:
-        tile = str(self["MXBlockFreeB"]) + "x" + tile
-      name.append("MXB" + self["DataTypeMXSB"].toChar() + "B" + tile)
+    if st["MXBlockB"]:
+      tile = str(st["MXBlockB"])
+      if st["MXBlockFreeB"] != 1:
+        tile = str(st["MXBlockFreeB"]) + "x" + tile
+      name.append("MXB" + st["DataTypeMXSB"].toChar() + "B" + tile)
 
-    if self["SwizzleTensorA"]:
+    if st["SwizzleTensorA"]:
       name.append("STA")
 
-    if self["SwizzleTensorB"]:
+    if st["SwizzleTensorB"]:
       name.append("STB")
 
     # Other
     other = ""
-    if self["UseBeta"]: other += "B"
-    if self["HighPrecisionAccumulate"] and not self["SilentHighPrecisionAccumulate"]: other += "H"
-    if self["UseInitialStridesAB"]: other += "I"
-    if self["UseInitialStridesCD"]: other += "Ic"
+    if st["UseBeta"]: other += "B"
+    if st["HighPrecisionAccumulate"] and not st["SilentHighPrecisionAccumulate"]: other += "H"
+    if st["UseInitialStridesAB"]: other += "I"
+    if st["UseInitialStridesCD"]: other += "Ic"
     if other: name.append(other)
 
-    if self["UseBias"]:
+    if st["UseBias"]:
       name.append("Bias")
-      if self["BiasDataTypeList"] != getBiasDataTypeListDefault(self):
-        name.append("".join(i.toChar() for i in self["BiasDataTypeList"]))
-      if self["BiasSrc"] and self["Gradient"]: # Show bias src if gradient = True
-        name.append(f"{self['BiasSrc']}")
+      if st["BiasDataTypeList"] != getBiasDataTypeListDefault(self):
+        name.append("".join(i.toChar() for i in st["BiasDataTypeList"]))
+      if st["BiasSrc"] and st["Gradient"]: # Show bias src if gradient = True
+        name.append(f"{st['BiasSrc']}")
 
-    factorDim = max(scaleAlphaVectorMode(self["UseScaleAlphaVec"]), self["UseBias"])
+    factorDim = max(scaleAlphaVectorMode(st["UseScaleAlphaVec"]), st["UseBias"])
     if factorDim > 1 :
         s = ("N" if factorDim == 2 else "MN")
         name.append(f"FD{s}")
 
-    if self["UseE"]:
-      if self["Gradient"]:
-        name.append(f"Grad{self['DataTypeE'].toChar()}")
+    if st["UseE"]:
+      if st["Gradient"]:
+        name.append(f"Grad{st['DataTypeE'].toChar()}")
       else:
-        name.append(f"Aux{self['DataTypeE'].toChar()}")
-    if self["OutputAmaxD"]:
+        name.append(f"Aux{st['DataTypeE'].toChar()}")
+    if st["OutputAmaxD"]:
       name.append("AmaxD")
-    if self["OutputPeerD"]:
+    if st["OutputPeerD"]:
       name.append("PeerD")
-    if self["FusedA2A"] == "GemmA2A":
+    fusedA2A = st["FusedA2A"]
+    if fusedA2A == "GemmA2A":
       name.append("GemmA2A")
-    if self["FusedA2A"] == "A2AGemm":
+    elif fusedA2A == "A2AGemm":
       name.append("A2AGemm")
-    if self["Sparse"]:
-      if self["Sparse"] == 2:
-        name.append("SPBML%d"%(self["MetadataLayout"]))
+    if st["Sparse"]:
+      if st["Sparse"] == 2:
+        name.append("SPBML%d"%(st["MetadataLayout"]))
       else:
-        name.append("SPAML%d"%(self["MetadataLayout"]))
+        name.append("SPAML%d"%(st["MetadataLayout"]))
 
     # precision and other
     # name += "_SB" if self["StridedBatched"] else "_GB"
-    if self["GroupedGemm"]:
+    if st["GroupedGemm"]:
       name.append("GG")
     else:
-      if not self["StridedBatched"]:
+      if not st["StridedBatched"]:
         name.append("GB") # legacy
 
     # Activation Naming
-    if self["ActivationType"] != 'none':
-      if self["ActivationType"] == 'all':
+    actType = st["ActivationType"]
+    if actType != 'none':
+      if actType == 'all':
         name.append("A")
-      elif self["ActivationType"] == 'hipblaslt_all':
+      elif actType == 'hipblaslt_all':
         name.append("HA")
       else:
-        name.append(f"{str(self['ActivationType']).upper()}")
-      name.append(self["ActivationComputeDataType"].toChar())
-    if self["ActivationNoGuard"]: name[-1] += "NG"
+        name.append(f"{str(actType).upper()}")
+      name.append(st["ActivationComputeDataType"].toChar())
+    if st["ActivationNoGuard"]: name[-1] += "NG"
 
-    if self["UseScaleAB"] == "Scalar":
+    useScaleAB = st["UseScaleAB"]
+    if useScaleAB == "Scalar":
       name.append("SAB")
-    elif self["UseScaleAB"] == "Vector":
+    elif useScaleAB == "Vector":
       name.append("SABV")
-    groups = self["ScaleBlockSizesA"]
+    groups = st["ScaleBlockSizesA"]
     if groups:
       # Runtime-group types take the group at launch, so they get G, not a size.
       name.append("SABB%s%s%s" % ("G" if len(groups) > 1 else groups[0],
-                                  "ZP" if self["ScaleZeroPointA"] else "",
-                                  _INT4_ENCODING_CHAR[self["Int4EncodingA"]]))
-    if self["UseScaleCD"]: name.append("SCD")
-    if self["UseScaleAlphaVec"]: name.append("SAV")
-    if self["UseGateResidual"]:
+                                  "ZP" if st["ScaleZeroPointA"] else "",
+                                  _INT4_ENCODING_CHAR[st["Int4EncodingA"]]))
+    if st["UseScaleCD"]: name.append("SCD")
+    if st["UseScaleAlphaVec"]: name.append("SAV")
+    if st["UseGateResidual"]:
       name.append("GateRes")
-      if self["GateResidualDataTypeList"] != getGateResidualDataTypeListDefault(self):
-        name.append("".join(i.toChar() for i in self["GateResidualDataTypeList"]))
+      if st["GateResidualDataTypeList"] != getGateResidualDataTypeListDefault(self):
+        name.append("".join(i.toChar() for i in st["GateResidualDataTypeList"]))
 
-    if self["SupportUserArgs"]: name.append("UserArgs")
+    if st["SupportUserArgs"]: name.append("UserArgs")
 
     return "_".join(name)
 

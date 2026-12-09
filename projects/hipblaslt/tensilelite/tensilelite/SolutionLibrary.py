@@ -734,12 +734,13 @@ class MasterSolutionLibrary:
         return rv
 
     def applyNaming(self, splitGSU: bool):
+        ptStrCache = {}
         for s in list(self.solutions.values()):
             # Hydrated once per solution: naming reads hundreds of state keys,
             # which on a CompactSolution would otherwise each be a fallback.
             kernel = hydrateSolution(s.originalSolution).getKernels()[0]
-            s.name = getSolutionNameMin(kernel, splitGSU)
-            s.kernelName = getKernelNameMin(kernel, splitGSU)
+            s.name = getSolutionNameMin(kernel, splitGSU, _ptStrCache=ptStrCache)
+            s.kernelName = getKernelNameMin(kernel, splitGSU, _ptStrCache=ptStrCache)
 
     def remapSolutionIndicesStartingFrom(self, curIndex):
         reIndexMap = {}

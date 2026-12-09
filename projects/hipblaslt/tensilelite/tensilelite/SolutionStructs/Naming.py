@@ -91,6 +91,34 @@ _INTERNAL_ARGS = (
     "GlobalSplitUWorkGroupMappingRoundRobin",
     "SFCWGM",
 )
+_SOLUTION_EXTRA_PARAMS = (
+    "WorkGroupMapping",
+    "WorkGroupMappingXCCGroup",
+    "StaggerU",
+    "StaggerUStride",
+    "StaggerUMapping",
+    "GlobalSplitUCoalesced",
+    "GlobalSplitUWorkGroupMappingRoundRobin",
+)
+_CONDITIONAL_EXTRA_PARAMS = frozenset((
+    "MIWaveTile",
+    "ThreadTile",
+    "DebugStreamK",
+    "StreamKAtomic",
+    "MbskPrefetchMethod",
+    "DebugPersistentKernelLoopForever",
+    "DebugDisableInstrMask",
+    "TDMFuse",
+    "StoreCachelineAlign",
+    "StinkyTofuRegisterAllocation",
+    "A2ASubRounds",
+    "A2APeerGroups",
+    "LDSSegmentBRotate",
+    "ClusterAIDMapping",
+))
+_MISSING = object()
+_SMALL_INT_STR = {i: (str(i) if i >= 0 else f"n{-i}") for i in range(-16, 4097)}
+_COMPOSITE_TYPES = (dict, list, tuple)
 
 def getKeyNoInternalArgs(state, splitGSU: bool) -> str:
   """Identify solution records, including tuning inputs and library placement.
@@ -166,6 +194,9 @@ def getPrimitiveParameterValueAbbreviation(key, value):
     return s
 
 
+_DEFAULT_GET_PRIMITIVE_ABBREV = getPrimitiveParameterValueAbbreviation
+
+
 def _registerAllocationAbbreviation(value) -> str:
   """STRA's value: the mode alone. The rest of the config stays in the solution
   and is not part of the kernel name; RegisterAllocationMerges reports configs
@@ -178,15 +209,37 @@ def getParameterValueAbbreviation(key, value):
     return f"{value[0]}{value[1]}{value[2]:x}"
   if key == "StinkyTofuRegisterAllocation":
     return _registerAllocationAbbreviation(value)
-  compositieTypes = (dict, list, tuple,)
-  if not isinstance(value, compositieTypes):
+  t = type(value)
+  if getPrimitiveParameterValueAbbreviation is _DEFAULT_GET_PRIMITIVE_ABBREV:
+    if t is int:
+      s = _SMALL_INT_STR.get(value)
+      if s is not None:
+        return s
+      return str(value) if value >= 0 else f"n{-value}"
+    if t is bool:
+      return "1" if value else "0"
+    if t is str:
+      return getParameterNameAbbreviation(value)
+  if not isinstance(value, _COMPOSITE_TYPES):
     return getPrimitiveParameterValueAbbreviation(key, value)
-  elif isinstance(value, tuple):
+  elif t is tuple or isinstance(value, tuple):
     return ''.join(str(v) for v in value)
-  elif isinstance(value, list):
+  elif t is list or isinstance(value, list):
     return '_'.join(getParameterValueAbbreviation(key, v) for v in value)
   elif isinstance(value, dict):
     return "_".join(f"{pos:d}{k:d}" for pos,k in value.items())
+
+
+@lru_cache(maxsize=None)
+def _sortedParamEntries(requiredParameters: frozenset, ignoreInternalArgs: bool):
+  """Pre-sort all potentially emitted parameter (key, abbrev) pairs once."""
+  allKeys = set(requiredParameters)
+  allKeys.add("GlobalSplitU")
+  if not ignoreInternalArgs:
+    allKeys.update(_SOLUTION_EXTRA_PARAMS)
+  allKeys.update(_CONDITIONAL_EXTRA_PARAMS)
+  allKeys.discard("CustomKernel")
+  return tuple((k, getParameterNameAbbreviation(k)) for k in sorted(allKeys))
 
 
 def _nameSafe(value) -> str:
@@ -194,7 +247,9 @@ def _nameSafe(value) -> str:
   return re.sub(r"[^A-Za-z0-9]", "", str(value).replace("-", "n").replace(".", "p"))
 
 
-def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs):
+def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs, _ptStrCache=None):
+  if hasattr(state, "_state"):
+    state = state._state
 
   ck = state.get("CustomKernel")
   # CustomKernel.name on a generated kernel is the assembly identity.
@@ -209,41 +264,67 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     return state["CustomKernelName"]
 
   gsuBackup = state["GlobalSplitU"]
-  ggBackup = state["ProblemType"]["GroupedGemm"]
+  pt = state["ProblemType"]
+  ptState = pt.state if isinstance(pt, ProblemType) else pt
+  ggBackup = ptState["GroupedGemm"]
   wgmxccBackup = state["WorkGroupMappingXCC"]
+  gsuChanged = False
+  ggChanged = False
+  wgmxccChanged = False
 
   try:
     # Fixed XCC mappings share code except when dynamic/hybrid work queues
     # need to preserve the raw launch rank for a multi-XCC mapping.
-    if state["WorkGroupMappingXCC"] != -1:
-      state["WorkGroupMappingXCC"] = (
+    if wgmxccBackup != -1:
+      newWgmXcc = (
           2 if state.get("WorkAssignment") in ("DynamicWorkQueue", "Hybrid")
           and state.get("PersistentXCCMapping", 0) != 0
-          and state["WorkGroupMappingXCC"] > 1 else 1
+          and wgmxccBackup > 1 else 1
       )
+      if newWgmXcc != wgmxccBackup:
+        state["WorkGroupMappingXCC"] = newWgmXcc
+        wgmxccChanged = True
 
     if ignoreInternalArgs:
       # GroupedGemm is masked so kernels differing only in GroupedGemm dedup to
       # one key. When SupportUserArgs is set the batch-offset codegen depends on
       # GroupedGemm, so grouped and non-grouped kernels are not identical and must
       # keep distinct keys -- preserve the real value in that case.
-      if "SupportUserArgs" not in state["ProblemType"] or not state["ProblemType"]["SupportUserArgs"]:
-        state["ProblemType"]["GroupedGemm"] = False
+      if ggBackup and not ptState.get("SupportUserArgs"):
+        ptState["GroupedGemm"] = False
+        ggChanged = True
       if splitGSU:
-        state["GlobalSplitU"] = "M" if (state["GlobalSplitU"] > 1 or state["GlobalSplitU"] == -1) else state["GlobalSplitU"]
+        if gsuBackup > 1 or gsuBackup == -1:
+          state["GlobalSplitU"] = "M"
+          gsuChanged = True
 
-    requiredParametersTemp = set(requiredParameters.union(["GlobalSplitU"]))
-    if state.get("TileProcessingStrategy", "None") != "StreamK":
-      requiredParametersTemp.difference_update({"StreamKAtomic", "StreamKFixupTreeReduction", "DebugStreamK"})
-    if state.get("TileProcessingStrategy", "None") == "None":
-      requiredParametersTemp.difference_update({"WorkAssignment", "PersistentXCCMapping", "WorkQueueStealing"})
+    skip = set()
+    tps = state.get("TileProcessingStrategy", "None")
+    if tps != "StreamK":
+      skip.add("StreamKFixupTreeReduction")
+      if state.get("StreamKAtomic", 0) == 0:
+        skip.add("StreamKAtomic")
+      if state.get("DebugStreamK", 0) == 0:
+        skip.add("DebugStreamK")
+    else:
+      if "StreamKAtomic" not in requiredParameters and state.get("StreamKAtomic", 0) == 0:
+        skip.add("StreamKAtomic")
+      if "DebugStreamK" not in requiredParameters and state.get("DebugStreamK", 0) == 0:
+        skip.add("DebugStreamK")
+    if tps == "None":
+      skip.add("WorkAssignment")
+      skip.add("PersistentXCCMapping")
+      skip.add("WorkQueueStealing")
+    for dbgKey in ("MbskPrefetchMethod", "DebugPersistentKernelLoopForever", "DebugDisableInstrMask"):
+      if dbgKey not in requiredParameters and state.get(dbgKey, 0) == 0:
+        skip.add(dbgKey)
 
     # LDSTrStoreShuffle 0 emits byte-identical assembly to a kernel generated before the parameter
     # existed, so encoding AS0 would rename every kernel in the library without changing one
     # instruction. Omit it at 0 and let 1/2 carry the tag; absence therefore means 0, and the
     # three values still map to three distinct names.
     if not state.get("LDSTrStoreShuffle", 0):
-      requiredParametersTemp.discard("LDSTrStoreShuffle")
+      skip.add("LDSTrStoreShuffle")
 
     # PostLoopStoreInNll changes codegen only when it is ON, and
     # assignPostLoopStoreInNll resolves it independently of isMxf4SubtilePath -- an
@@ -272,28 +353,30 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     plsinReachable = (bool(state.get("AssignedDerivedParameters", False))
                       and bool(state.get("PostLoopStoreInNll", False))
                       and bool(state.get("UseSubtileImpl", False)))
-    if not isMxf4SubtilePath(state) and not plsinReachable:
-      requiredParametersTemp.discard("PostLoopStoreInNll")
+    mxf4Subtile = None
+    if not plsinReachable:
+      mxf4Subtile = isMxf4SubtilePath(state)
+      if not mxf4Subtile:
+        skip.add("PostLoopStoreInNll")
 
     if ignoreInternalArgs:
       # In split mode, GSU>1 and auto GSU use the distinct GSUM kernel name.
       # Decide from the numeric value saved before GlobalSplitU was masked to "M".
       if gsuBackup == 1 or (not splitGSU and (gsuBackup > 0 or gsuBackup == -1)):
-        requiredParametersTemp.discard("GlobalSplitU")
-    else:
-      requiredParametersTemp = requiredParametersTemp.union(["WorkGroupMapping",
-                                                            #  "WorkGroupMappingXCC", # WGMXCC affects asm code gen
-                                                             "WorkGroupMappingXCCGroup",
-                                                             "StaggerU",
-                                                             "StaggerUStride",
-                                                             "StaggerUMapping",
-                                                             "GlobalSplitUCoalesced",
-                                                             "GlobalSplitUWorkGroupMappingRoundRobin"])
-    pt = state["ProblemType"]
+        skip.add("GlobalSplitU")
+
     if isinstance(pt, ProblemType):
-      components = [str(pt)]
+      if _ptStrCache is not None:
+        ptKey = (id(pt), bool(ptState["GroupedGemm"]))
+        ptStr = _ptStrCache.get(ptKey)
+        if ptStr is None:
+          ptStr = str(pt)
+          _ptStrCache[ptKey] = ptStr
+      else:
+        ptStr = str(pt)
     else:
-      components = [str(ProblemType(pt, printIndexAssignmentInfo=False))]
+      ptStr = str(ProblemType(pt, printIndexAssignmentInfo=False))
+    components = [ptStr]
 
     if "MacroTile0" in state \
         and "MacroTile1" in state \
@@ -305,106 +388,121 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       # effective MatrixInstM/N, so the kernel identity matches the user-specified MI.
       _miName = state.get("MIBlock", [state["MatrixInstM"], state["MatrixInstN"]])
       components.append(f'{getParameterNameAbbreviation("MatrixInstruction")}{_miName[0]}x{_miName[1]}x{state["MatrixInstB"]}')
-      requiredParametersTemp.add("MIWaveTile")
+      if "ThreadTile" not in requiredParameters:
+        skip.add("ThreadTile")
     else:
-      requiredParametersTemp.add("ThreadTile")
+      if "MIWaveTile" not in requiredParameters:
+        skip.add("MIWaveTile")
 
     if state["UseCustomMainLoopSchedule"]:
       components.append('CMS')
 
     components.append('SN')
-    if (state.get("TileProcessingStrategy") == "DataParallel"
-        or state.get("InternalSupportParams", {}).get("PersistentLoopArgsVersion", 0) == 2):
-      components.append(f'PLAV{state.get("InternalSupportParams", {}).get("PersistentLoopArgsVersion", 0)}')
+    isp = state.get("InternalSupportParams")
+    plav = isp.get("PersistentLoopArgsVersion", 0) if isp else 0
+    if tps == "DataParallel" or plav == 2:
+      components.append(f'PLAV{plav}')
 
     # Skip SFA tag if using default wgm algo
-    if "SpaceFillingAlgo" in requiredParametersTemp and len(state["SpaceFillingAlgo"]) == 0:
-      requiredParametersTemp.discard("SpaceFillingAlgo")
-
-    # Non-default debug modes replace or remove generated control flow.
-    for key in ("DebugStreamK", "StreamKAtomic", "MbskPrefetchMethod", "DebugPersistentKernelLoopForever",
-                "DebugDisableInstrMask"):
-      if state.get(key, 0) != 0:
-        requiredParametersTemp.add(key)
+    if "SpaceFillingAlgo" in requiredParameters and len(state["SpaceFillingAlgo"]) == 0:
+      skip.add("SpaceFillingAlgo")
 
     # TDMFuse=0 is the arrangement every shipped kernel already has, so naming it
     # would rename all of them.
-    if state.get("TDMFuse", 0):
-      requiredParametersTemp.add("TDMFuse")
-    else:
-      requiredParametersTemp.discard("TDMFuse")
+    if not state.get("TDMFuse", 0):
+      skip.add("TDMFuse")
 
     # StoreCachelineAlign only changes codegen on the gfx950 MXF4 subtile path, and there
     # only on kernels whose waves hold both halves of a line. Name it only where it acts,
     # so every other kernel keeps its existing name.
-    if storeCachelineAlignEnabled(state) \
-        and tuple(state.get("ISA", ())[:2]) == (9, 5) and isMxf4SubtilePath(state):
-      requiredParametersTemp.add("StoreCachelineAlign")
-    else:
-      requiredParametersTemp.discard("StoreCachelineAlign")
+    isa = state.get("ISA")
+    if not (
+        isa is not None
+        and len(isa) >= 2
+        and isa[0] == 9
+        and isa[1] == 5
+        and storeCachelineAlignEnabled(state)
+        and (mxf4Subtile if mxf4Subtile is not None else isMxf4SubtilePath(state))
+    ):
+      skip.add("StoreCachelineAlign")
 
     # TDMStoreInst off keeps the buffer_store epilogue, so naming it would rename every kernel.
     if not state.get("TDMStoreInst", False):
-      requiredParametersTemp.discard("TDMStoreInst")
+      skip.add("TDMStoreInst")
 
     # StinkyTofuRegisterAllocation=0 leaves Tensile's colouring, so naming it
     # would rename every kernel that does not opt in. Any other value changes
     # the colouring (and mode 3 changes which kernels are accepted), so it
     # stays in the name. Mode off is 0 whatever else the string says.
-    if parseStinkyTofuRegisterAllocation(state.get("StinkyTofuRegisterAllocation", 0))[1] != 0:
-      requiredParametersTemp.add("StinkyTofuRegisterAllocation")
-    else:
-      requiredParametersTemp.discard("StinkyTofuRegisterAllocation")
+    stra = state.get("StinkyTofuRegisterAllocation", 0)
+    if not stra or parseStinkyTofuRegisterAllocation(stra)[1] == 0:
+      skip.add("StinkyTofuRegisterAllocation")
 
-    if pt.get("FusedA2A") == "A2AGemm":
-      requiredParametersTemp.add("A2ASubRounds")
-    else:
-      requiredParametersTemp.discard("A2ASubRounds")
+    if ptState.get("FusedA2A") != "A2AGemm":
+      skip.add("A2ASubRounds")
 
-    if state.get("A2APeerGroups", 0):
-      requiredParametersTemp.add("A2APeerGroups")
-    else:
-      requiredParametersTemp.discard("A2APeerGroups")
+    if not state.get("A2APeerGroups", 0):
+      skip.add("A2APeerGroups")
 
     # LDSSegmentBRotate=0 is the default layout; naming it would rename every kernel.
-    if state.get("LDSSegmentBRotate", 0):
-      requiredParametersTemp.add("LDSSegmentBRotate")
-    else:
-      requiredParametersTemp.discard("LDSSegmentBRotate")
+    if not state.get("LDSSegmentBRotate", 0):
+      skip.add("LDSSegmentBRotate")
 
     # ClusterAIDMapping=-1 (disabled) is the default; naming it would rename every kernel.
-    if state.get("ClusterAIDMapping", -1) != -1:
-      requiredParametersTemp.add("ClusterAIDMapping")
-    else:
-      requiredParametersTemp.discard("ClusterAIDMapping")
+    if state.get("ClusterAIDMapping", -1) == -1:
+      skip.add("ClusterAIDMapping")
 
     # PrefetchGL2Inc64Bit=False (32-bit increment) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2Inc64Bit", False):
-      requiredParametersTemp.discard("PrefetchGL2Inc64Bit")
+      skip.add("PrefetchGL2Inc64Bit")
     # PrefetchGL2SAddr=False (vgpr-pair address) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2SAddr", False):
-      requiredParametersTemp.discard("PrefetchGL2SAddr")
+      skip.add("PrefetchGL2SAddr")
     # MXScaleVgprInterleaveExtraVgpr=False (interleave within the default VGPR span) is the default;
     # naming it would rename every kernel.
     if not state.get("MXScaleVgprInterleaveExtraVgpr", False):
-      requiredParametersTemp.discard("MXScaleVgprInterleaveExtraVgpr")
+      skip.add("MXScaleVgprInterleaveExtraVgpr")
 
-    for key in sorted(requiredParametersTemp):
-      if key not in state or key == "CustomKernel":
+    append = components.append
+    stateGet = state.get
+    smallInts = _SMALL_INT_STR
+    for key, abbrev in _sortedParamEntries(requiredParameters, ignoreInternalArgs):
+      if key in skip:
         continue
-      components.append(f'{getParameterNameAbbreviation(key)}{getParameterValueAbbreviation(key, state[key])}')
+      val = stateGet(key, _MISSING)
+      if val is _MISSING:
+        continue
+      t = type(val)
+      if key == "ISA":
+        valStr = f"{val[0]}{val[1]}{val[2]:x}"
+      elif key == "StinkyTofuRegisterAllocation":
+        valStr = _registerAllocationAbbreviation(val)
+      elif t is int:
+        valStr = smallInts.get(val)
+        if valStr is None:
+          valStr = str(val) if val >= 0 else f"n{-val}"
+      elif t is bool:
+        valStr = "1" if val else "0"
+      elif t is str:
+        valStr = getParameterNameAbbreviation(val)
+      else:
+        valStr = getParameterValueAbbreviation(key, val)
+      append(f"{abbrev}{valStr}")
 
     # Tuning-only StinkyTofu overrides change the asm, so tag the name; absent when unused.
     stinkyTune = state.get("_StinkyTofuParameters")
     if stinkyTune:
-      components.append("STP")
+      append("STP")
       components.extend(f"{k}{_nameSafe(v)}" for k, v in sorted(stinkyTune.items()))
 
     return '_'.join(components)
   finally:
-    state["GlobalSplitU"] = gsuBackup
-    state["ProblemType"]["GroupedGemm"] = ggBackup
-    state["WorkGroupMappingXCC"] = wgmxccBackup
+    if gsuChanged:
+      state["GlobalSplitU"] = gsuBackup
+    if ggChanged:
+      ptState["GroupedGemm"] = ggBackup
+    if wgmxccChanged:
+      state["WorkGroupMappingXCC"] = wgmxccBackup
 
 
 def shortenFileBaseName(base: str) -> str:
@@ -437,13 +535,19 @@ def getKernelFileBase(splitGSU: bool, kernel, kernelName=None):
   return fileBase
 
 
-def getKernelNameMin(kernel, splitGSU: bool):
-  return _getName(kernel, getRequiredParametersMin(), splitGSU, True)
+def getKernelNameMin(kernel, splitGSU: bool, *, _ptStrCache=None):
+  if _ptStrCache is None:
+    return _getName(kernel, getRequiredParametersMin(), splitGSU, True)
+  return _getName(kernel, getRequiredParametersMin(), splitGSU, True, _ptStrCache=_ptStrCache)
 
 
-def getSolutionNameMin(solution, splitGSU: bool):
-  return _getName(solution, getRequiredParametersMin(), splitGSU, False)
+def getSolutionNameMin(solution, splitGSU: bool, *, _ptStrCache=None):
+  if _ptStrCache is None:
+    return _getName(solution, getRequiredParametersMin(), splitGSU, False)
+  return _getName(solution, getRequiredParametersMin(), splitGSU, False, _ptStrCache=_ptStrCache)
 
 
-def getSolutionNameFull(state, splitGSU: bool):
-  return _getName(state, getRequiredParametersFull(), splitGSU, False)
+def getSolutionNameFull(state, splitGSU: bool, *, _ptStrCache=None):
+  if _ptStrCache is None:
+    return _getName(state, getRequiredParametersFull(), splitGSU, False)
+  return _getName(state, getRequiredParametersFull(), splitGSU, False, _ptStrCache=_ptStrCache)

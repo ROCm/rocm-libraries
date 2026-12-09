@@ -347,10 +347,11 @@ def groupKernelRecords(kernels, splitGSU: bool):
         and getKernelNameMin is _DEFAULT_GET_KERNEL_NAME_MIN
         and getKernelFileBase is _DEFAULT_GET_KERNEL_FILE_BASE
     )
+    ptStrCache = {}
     for kernel in kernels:
         if fastNaming and not isinstance(kernel, CompactSolution):
             state = kernel._state if hasattr(kernel, "_state") else kernel
-            symbol = getKernelNameMin(state, splitGSU)
+            symbol = getKernelNameMin(state, splitGSU, _ptStrCache=ptStrCache)
             key = symbol
             base = getKernelFileBase(splitGSU, state, kernelName=symbol)
         else:
