@@ -26,6 +26,8 @@ using ProblemDescription = miopen::conv::ProblemDescription;
 bool GemmBwdBase::IsApplicable(const ExecutionContext& ctx, const ProblemDescription& problem) const
 {
 #if MIOPEN_USE_GEMM
+    if(!gemm::IsArchitectureQualified(ctx.GetStream()))
+        return false;
     if(!problem.AllTensorsDimsFitIntoInt())
         return false;
 
@@ -764,6 +766,8 @@ bool GemmBwdRest::IsApplicable(const ExecutionContext& context,
         return false;
     if(miopen::conv::IsBwdDataPointOutputStrideEqFilter(problem))
     {
+        if(!gemm::IsArchitectureQualified(context.GetStream()))
+            return false;
         if(!problem.AllTensorsDimsFitIntoInt())
             return false;
         if(problem.HasNonPackedTensors())

@@ -24,8 +24,12 @@
  *
  *******************************************************************************/
 
+#include <miopen/solver/gemm_common.hpp>
+#include <miopen/solver_id.hpp>
+
 #include "unit_conv_solver.hpp"
 #include "get_handle.hpp"
+#include "../workspace.hpp"
 
 namespace {
 
@@ -224,6 +228,53 @@ TEST_P(CPU_UnitTestConvSolverGemmFwdRestFwd_NONE, RejectsNonInt8WeightsForInt8In
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_UnitTestConvSolverGemmFwdRestFwd_NONE, testing::Values(0));
+
+using GPU_UnitTestConvSolverSelection_FP32 = testing::TestWithParam<int>;
+
+TEST_P(GPU_UnitTestConvSolverSelection_FP32, RunsWithoutExplicitGemmOnUnqualifiedTarget)
+{
+    auto&& handle = get_handle();
+    if(miopen::solver::conv::gemm::IsArchitectureQualified(handle))
+        GTEST_SKIP() << "Requires a target not qualified for explicit convolution GEMM";
+
+    using TestCase     = miopen::unit_tests::ConvTestCase;
+    const auto config  = TestCase{{1, 4, 3, 3}, {8, 4, 3, 3}, {0, 0}, {3, 3}, {1, 1}, miopenFloat};
+    const auto problem = config.GetProblemDescription(miopen::conv::Direction::Forward);
+    const auto& conv   = problem.GetConv();
+    auto ctx           = miopen::ExecutionContext{&handle};
+    problem.SetupFloats(ctx);
+    problem.SetupComputeType(ctx);
+
+    const auto count = conv.GetSolutionCount(ctx, problem);
+    ASSERT_GT(count, 0);
+    const auto solutions = conv.GetSolutions(ctx, problem, count, nullptr);
+    ASSERT_FALSE(solutions.empty());
+    for(const auto& solution : solutions)
+        ASSERT_NE(solution.algorithm, miopenConvolutionAlgoGEMM);
+
+    const auto& x        = problem.GetIn();
+    const auto& w        = problem.GetWeights();
+    const auto& y        = problem.GetOut();
+    auto x_dev           = handle.Write(std::vector<float>(x.GetElementSize(), 2.0f));
+    auto w_dev           = handle.Write(std::vector<float>(w.GetElementSize(), 0.5f));
+    auto y_dev           = handle.Write(std::vector<float>(y.GetElementSize(), 0.0f));
+    const auto& selected = solutions.front();
+    const Workspace workspace{selected.workspace_size};
+    conv.ConvolutionForwardImmediate(handle,
+                                     w,
+                                     w_dev.get(),
+                                     x,
+                                     x_dev.get(),
+                                     y,
+                                     y_dev.get(),
+                                     workspace.ptr(),
+                                     workspace.size(),
+                                     miopen::solver::Id{selected.solution_id});
+    EXPECT_EQ(handle.Read<float>(y_dev, y.GetElementSize()),
+              std::vector<float>(y.GetElementSize(), 36.0f));
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, GPU_UnitTestConvSolverSelection_FP32, testing::Values(0));
 
 // Quick and Standard tests
 INSTANTIATE_TEST_SUITE_P(Quick,
