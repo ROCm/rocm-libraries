@@ -164,13 +164,15 @@ extern "C" {
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
  *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
- *     rocke_attention_tiled_2d_spec_t also gained dropout and dropout_mask,
- *     bools in its old tail padding, and rocke_gfx950_attention_dense_spec_t
- *     gained dropout and dropout_mask, bools after emit_lse in its old padding:
- *     sizes and offsets unchanged, but an old caller leaves those bytes unset.
+ * 22: rocke_attention_tiled_2d_spec_t gained dropout and dropout_mask, bools
+ *     in its old tail padding, and rocke_gfx950_attention_dense_spec_t gained
+ *     dropout and dropout_mask, bools after emit_lse in its old padding: sizes
+ *     and offsets unchanged, but an old caller leaves those bytes unset.
  *     rocke_attention_dense_check_kv_segments takes bool dropout after
- *     emit_lse, which changes its signature. */
-#define ROCKE_ABI_VERSION 21
+ *     emit_lse, which changes its signature. rocke_opcode_t gained
+ *     ROCKE_OP_ARITH_BITOP3_B32 before ROCKE_OP__COUNT, which moves
+ *     ROCKE_OP__COUNT. */
+#define ROCKE_ABI_VERSION 22
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
