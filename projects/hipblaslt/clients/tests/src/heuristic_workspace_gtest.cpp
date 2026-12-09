@@ -14,6 +14,7 @@
 #include <Tensile/SolutionLibrary.hpp>
 
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <tuple>
 #include <vector>
@@ -93,9 +94,11 @@ namespace
                 hipblasLtDestroy(handle);
         }
 
+        // `fill` is written over every byte of the results before the call.
         hipblasStatus_t cHeuristic(uint64_t                                       limit,
                                    std::vector<hipblasLtMatmulHeuristicResult_t>& out,
-                                   int requested = kRequested)
+                                   int     requested = kRequested,
+                                   uint8_t fill      = 0)
         {
             hipblasLtMatmulPreference_t pref   = nullptr;
             hipblasStatus_t             status = hipblasLtMatmulPreferenceCreate(&pref);
@@ -104,6 +107,7 @@ namespace
             status = hipblasLtMatmulPreferenceSetAttribute(
                 pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &limit, sizeof(limit));
             out.assign(requested, {});
+            std::memset(out.data(), fill, out.size() * sizeof(out[0]));
             int count = 0;
             if(status == HIPBLAS_STATUS_SUCCESS)
                 status = hipblasLtMatmulAlgoGetHeuristic(handle,
@@ -272,5 +276,86 @@ namespace
         ASSERT_LT(results.size(), static_cast<size_t>(kMany));
         EXPECT_EQ(rocblaslt_testing_last_get_all_search_type_for_test(), kNoRank)
             << "rocblaslt_algo_get_heuristic_cpp top-up did not pass a no-ranking search";
+    }
+
+    // The top-up copies the algos getAllSolutions found into the caller's results
+    // (heuristicResult_copy). Each copy keeps the UID of its own solution. The
+    // results start as garbage, so a copy of data[] alone, which leaves bytes 8-15
+    // as they were, fails.
+    TEST_F(HeuristicWorkspaceLimit, smoke_TopUpKeepsTheUidOfEachSolution)
+    {
+        constexpr int     kMany    = 100000;
+        constexpr uint8_t kGarbage = 0xA5;
+
+        // The ranking alone fills a request for `ranked` results without
+        // calling getAllSolutions, so results past it come from the top-up.
+        std::vector<hipblasLtMatmulHeuristicResult_t> results;
+        ASSERT_EQ(cHeuristic(kWorkspace, results, kMany, kGarbage), HIPBLAS_STATUS_SUCCESS);
+        if(results.empty())
+            GTEST_SKIP() << "No solution for this problem in the loaded library";
+        auto toppedUp = [&](int requested) {
+            std::vector<hipblasLtMatmulHeuristicResult_t> few;
+            rocblaslt_testing_reset_last_get_all_search_type_for_test();
+            EXPECT_EQ(cHeuristic(kWorkspace, few, requested), HIPBLAS_STATUS_SUCCESS);
+            return rocblaslt_testing_last_get_all_search_type_for_test() != -1;
+        };
+        int ranked = 0, toppedAt = static_cast<int>(results.size());
+        while(ranked + 1 < toppedAt)
+        {
+            const int middle                       = (ranked + toppedAt) / 2;
+            (toppedUp(middle) ? toppedAt : ranked) = middle;
+        }
+        if(!toppedUp(toppedAt))
+            GTEST_SKIP() << "the ranking returned every result, so nothing was topped up";
+
+        int withUid = 0;
+        for(size_t i = ranked; i < results.size(); i++)
+        {
+            const auto& algo = results[i].algo;
+            SCOPED_TRACE(i);
+            hipblasLtMatmulAlgo_t indexOnly{};
+            std::memcpy(indexOnly.data, algo.data, 4);
+            const uint64_t looked = hipblaslt_ext::getUidFromAlgo(handle, indexOnly);
+            uint64_t       stored = 0;
+            std::memcpy(&stored, algo.data + 8, sizeof(stored));
+            if(looked == 0)
+            {
+                EXPECT_EQ(algo.data[4] & 0x02, 0) << "a solution without a UID stores one";
+                continue;
+            }
+            ++withUid;
+            EXPECT_EQ(algo.data[4] & 0x02, 0x02);
+            EXPECT_EQ(stored, looked);
+        }
+        if(withUid == 0)
+            GTEST_SKIP() << "no topped-up solution has a UID";
+    }
+
+    // A null preference fails before the library writes the count. The count the
+    // caller passed in, left from an earlier call, must not copy any result over the
+    // caller's array.
+    TEST_F(HeuristicWorkspaceLimit, smoke_NullPreferenceLeavesTheCallersResults)
+    {
+        constexpr uint8_t                             kFill  = 0x5A;
+        constexpr int                                 kStale = 3;
+        std::vector<hipblasLtMatmulHeuristicResult_t> results(kRequested);
+        std::memset(results.data(), kFill, results.size() * sizeof(results[0]));
+        const std::vector<hipblasLtMatmulHeuristicResult_t> before = results;
+        int                                                 count  = kStale;
+
+        EXPECT_NE(hipblasLtMatmulAlgoGetHeuristic(handle,
+                                                  desc,
+                                                  layoutA,
+                                                  layoutB,
+                                                  layoutD,
+                                                  layoutD,
+                                                  nullptr,
+                                                  kRequested,
+                                                  results.data(),
+                                                  &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(count, kStale);
+        EXPECT_EQ(std::memcmp(results.data(), before.data(), results.size() * sizeof(results[0])),
+                  0);
     }
 } // namespace
