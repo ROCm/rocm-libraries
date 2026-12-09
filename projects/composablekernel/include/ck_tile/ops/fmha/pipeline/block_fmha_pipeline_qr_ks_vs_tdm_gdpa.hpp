@@ -2441,6 +2441,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                             set_tile(i_q);
                         const bool next = i_q + 1 < num_q_tiles;
                         const KRange kr = k_range(i_q);
+                        // the trip that issues the next Q (none past the last tile)
+                        const index_t q_trip = next ? q_issue_of(kr) : -2;
                         // (a pass even without keys: the next Q's issue)
                         i_k = kr.lo;
                         do
@@ -2448,16 +2450,28 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                             const bool run = i_k < kr.hi;
                             if(run)
                             {
-                                s_wait_tensorcnt<0>();
+                                // This trip's V and K landed. The trip past the next Q's
+                                // issue: that Q, issued after them, may still be on its way
+                                // (the transfers retire in issue order), and the next head
+                                // waits for it with its own V and K.
+                                if(i_k == q_trip + 1)
+                                    s_wait_tensorcnt<kQBands>();
+                                else
+                                    s_wait_tensorcnt<0>();
+                                // The trip that issues the next Q: the O copy out of its
+                                // region done. Here, where none of this wave's transfers is
+                                // under way: the wait for the copy waits for them as well.
+                                if(i_k == q_trip)
+                                    s_wait_asynccnt<0>();
                                 block_sync_lds<0>();
                                 issue_v(v_slot(1));
                                 issue_k(k_slot(1));
                                 prefetch_k(k_slot(0));
                             }
-                            if(i_k == q_issue_of(kr) && next)
+                            if(i_k == q_trip)
                             {
-                                // the region of the tile before this: its O copy done
-                                s_wait_asynccnt<0>();
+                                if(!run)
+                                    s_wait_asynccnt<0>();
                                 issue_q(x_region(i_q + 1));
                             }
                             if(run)
