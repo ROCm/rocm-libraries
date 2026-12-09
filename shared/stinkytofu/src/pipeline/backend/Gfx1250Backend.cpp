@@ -53,6 +53,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTDMContextSaveNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LoopRegionRemarkPass.hpp"
@@ -428,6 +429,13 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             // pm.addPass(createSwInstructionPrefetchRelStaticPass(module));
             pm.addPass(createSwInstructionPrefetchRelDynamicPass(module));
         }
+
+        // v_nop after every tensor instruction. After every pass that inserts or moves
+        // instructions, so nothing lands between a tensor instruction and its v_nop:
+        // SW prefetch places its instructions by byte offset. That also keeps the s_wait_alu
+        // counts and XNACK drains computed above at least as strict, since they never assume
+        // the v_nop is there. Before the size accounting, so the byte totals include it.
+        pm.addPass(createInsertTDMContextSaveNopPass());
 
         // When StinkyTofuCostOutputDir is set, dump pass debug (per-instruction +
         // summary) to
