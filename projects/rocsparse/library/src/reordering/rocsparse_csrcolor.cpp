@@ -41,12 +41,16 @@ namespace rocsparse
         J tx  = hipThreadIdx_x;
         J col = hipBlockIdx_x;
 
+        colors += col * m;
+        // The last tile holds only the remaining vertices.
+        m = (size - col * m < m) ? size - col * m : m;
+
         J m_full = (m / NB_X) * NB_X;
         J res    = static_cast<J>(0);
 
         __shared__ J sdata[NB_X];
 
-        colors += col * m + ((tx < m) ? tx : 0);
+        colors += (tx < m) ? tx : 0;
         for(J i = 0; i < m_full; i += NB_X)
         {
             res += (colors[i] == s_uncolored_value) ? 1 : 0;
@@ -326,8 +330,9 @@ rocsparse_status rocsparse::csrcolor_core(rocsparse_handle          handle,
     hipStream_t stream = handle->stream;
     *ncolors           = -2;
 
-    J num_uncolored     = m;
-    J max_num_uncolored = m - m * fraction_to_color[0];
+    J num_uncolored = m;
+    // Large m converts inexactly to the floating point type.
+    J max_num_uncolored = (fraction_to_color[0] == 0) ? m : m - m * fraction_to_color[0];
 
     //
     // Create workspace.

@@ -23,6 +23,7 @@ Documentation for rocSPARSE is available at
 * Fixed `rocsparse_Xbsrpad_value` accepting invalid sizes and returning `rocsparse_status_success`. The check that `mb` is the number of block rows for `m` rows, `(mb - 1) * block_dim < m <= mb * block_dim`, computed both products in `rocsparse_int`, which overflowed. For example, `m = 1`, `mb = 3`, `block_dim = 1431655766` was accepted, and with `nnzb > 0` the kernel then wrote at wrapped offsets. The check is now done with integer division, so it can't overflow. Invalid sizes now return `rocsparse_status_invalid_size`, and valid sizes with `mb * block_dim` above `INT32_MAX` are accepted.
 * Fixed `rocsparse_Xbsrpad_value` writing out of bounds when the padded diagonal entry lies past offset `INT32_MAX` of `bsr_val`, for example in a single block with `block_dim = 46341`. The kernel computed this offset in `rocsparse_int` and now uses 64-bit arithmetic.
 * Fixed `rocsparse_Xbsrpad_value` reading past the end of `bsr_col_ind` with unsorted storage when `nnzb` is at least `INT32_MAX - 1022`. The search for the diagonal block of the last block row advanced a `rocsparse_int` index by 1024 per step, which wrapped negative and kept the loop running. The index is now 64-bit.
+* Fixed `rocsparse_Xcsrcolor` with `fraction_to_color` equal to 0 numbering the colors from 1 and reporting `m + 1` colors. The colors are now `0` to `m - 1` and `ncolors` is `m`.
 
 ## (Unreleased) rocSPARSE 5.3.0
 

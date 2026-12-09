@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2021-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2021-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -37,7 +37,8 @@ namespace rocsparse
 
         __shared__ J sdata[BLOCKSIZE];
 
-        J mx = 0;
+        // Uncolored vertices are -1, so no colored vertex gives zero colors.
+        J mx = -1;
         for(J idx = gid; idx < size; idx += inc)
         {
             J color = colors[idx];
