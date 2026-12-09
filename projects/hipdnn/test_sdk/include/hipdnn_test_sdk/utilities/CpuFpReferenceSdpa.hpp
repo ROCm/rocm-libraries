@@ -390,6 +390,26 @@ public:
         requireRank4(k, "k");
         requireRank4(v, "v");
         requireRank4(o, "o");
+        constexpr const char* PREFIX = "CpuFpReferenceSdpa: ";
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(q, PREFIX, "q");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(k, PREFIX, "k");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(v, PREFIX, "v");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(o, PREFIX, "o");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.attnMask, PREFIX, "attnMask");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.seqLenQ, PREFIX, "seqLenQ");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.seqLenKv, PREFIX, "seqLenKv");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.sinkToken, PREFIX, "sinkToken");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.dropoutMask, PREFIX, "dropoutMask");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.blockMask, PREFIX, "blockMask");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.lse, PREFIX, "lse");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.rowMax, PREFIX, "rowMax");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.rowSumExp, PREFIX, "rowSumExp");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.descaleQ, PREFIX, "descaleQ");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.descaleK, PREFIX, "descaleK");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.descaleV, PREFIX, "descaleV");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.amaxS, PREFIX, "amaxS");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.amaxO, PREFIX, "amaxO");
+        validateForwardShapes(q, k, v, o);
         // fp8 output scaling (cuDNN sdpa_fp8): the pipeline writes a float O_f, then
         // amaxO = max |O_f| and O = O_f * scaleO in O's dtype.
         if(options.scaleO.has_value() || options.amaxO != nullptr)
@@ -452,19 +472,6 @@ public:
             const auto numHeads = q.dims()[1];
             const auto numHeadsK = k.dims()[1];
             const auto numHeadsV = v.dims()[1];
-            if(numHeadsK <= 0 || numHeadsV <= 0 || numHeads % numHeadsK != 0
-               || numHeads % numHeadsV != 0)
-            {
-                throw std::invalid_argument(
-                    "CpuFpReferenceSdpa: numHeads must be divisible by numHeadsK and numHeadsV");
-            }
-            // dequantize() walks each tensor's own batch while a per-(batch, KV-head) descale is
-            // validated against Q's batch.
-            if(k.dims()[0] != q.dims()[0] || v.dims()[0] != q.dims()[0])
-            {
-                throw std::invalid_argument(
-                    "CpuFpReferenceSdpa: descales need K and V batch equal to Q batch");
-            }
             validateDescaleShape(options.descaleQ, "descaleQ", q.dims()[0], numHeadsK);
             validateDescaleShape(options.descaleK, "descaleK", q.dims()[0], numHeadsK);
             validateDescaleShape(options.descaleV, "descaleV", q.dims()[0], numHeadsV);
@@ -492,38 +499,6 @@ public:
         const auto numHeadsV = v.dims()[1];
         const auto seqKv = k.dims()[2];
         const auto headDimV = v.dims()[3];
-        if(batch <= 0 || numHeads <= 0 || seqQ <= 0 || headDim <= 0 || numHeadsK <= 0
-           || numHeadsV <= 0 || seqKv <= 0 || headDimV <= 0)
-        {
-            throw std::invalid_argument("CpuFpReferenceSdpa: all dimensions must be positive");
-        }
-        if(k.dims()[0] != batch || v.dims()[0] != batch || o.dims()[0] != batch)
-        {
-            throw std::invalid_argument("CpuFpReferenceSdpa: batch dimension mismatch");
-        }
-        if(k.dims()[3] != headDim)
-        {
-            throw std::invalid_argument("CpuFpReferenceSdpa: Q head_dim (" + std::to_string(headDim)
-                                        + ") != K head_dim (" + std::to_string(k.dims()[3]) + ")");
-        }
-        if(numHeads % numHeadsV != 0)
-        {
-            throw std::invalid_argument(
-                "CpuFpReferenceSdpa: numHeads must be divisible by numHeadsV");
-        }
-        if(v.dims()[2] != seqKv)
-        {
-            throw std::invalid_argument("CpuFpReferenceSdpa: K and V sequence lengths must match");
-        }
-        if(o.dims()[1] != numHeads || o.dims()[2] != seqQ || o.dims()[3] != headDimV)
-        {
-            throw std::invalid_argument("CpuFpReferenceSdpa: output shape must be [B, H, Sq, Dv]");
-        }
-        if(numHeads % numHeadsK != 0)
-        {
-            throw std::invalid_argument(
-                "CpuFpReferenceSdpa: numHeads must be divisible by numHeadsK");
-        }
         validateRowStats(options.lse, "lse", batch, numHeads, seqQ);
         validateRowStats(options.rowMax, "rowMax", batch, numHeads, seqQ);
         validateRowStats(options.rowSumExp, "rowSumExp", batch, numHeads, seqQ);
@@ -705,6 +680,23 @@ public:
                                             + " must be rank-4");
             }
         }
+        constexpr const char* PREFIX = "CpuFpReferenceSdpa::backward: ";
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(q, PREFIX, "q");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(k, PREFIX, "k");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(v, PREFIX, "v");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(o, PREFIX, "o");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(dO, PREFIX, "dO");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(dQ, PREFIX, "dQ");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(dK, PREFIX, "dK");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(dV, PREFIX, "dV");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.lse, PREFIX, "lse");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.attnMask, PREFIX, "attnMask");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.dBias, PREFIX, "dBias");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.seqLenQ, PREFIX, "seqLenQ");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.seqLenKv, PREFIX, "seqLenKv");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.dropoutMask, PREFIX, "dropoutMask");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.sinkToken, PREFIX, "sinkToken");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(options.dSink, PREFIX, "dSink");
         const auto* attnMask = options.attnMask;
         auto* dBias = options.dBias;
         if(dBias != nullptr && (attnMask == nullptr || dBias->dims() != attnMask->dims()))
@@ -1034,6 +1026,56 @@ private:
         {
             throw std::invalid_argument(std::string("CpuFpReferenceSdpa: ") + name
                                         + " must be rank-4");
+        }
+    }
+
+    /// The Q/K/V/O shape contract of forward: every dim positive, one batch, K head_dim equal to
+    /// Q's, K and V sequence lengths equal, O = [B, H, Sq, Dv], and H divisible by H_k and H_v.
+    template <class QDataType, class KDataType, class VDataType, class ODataType>
+    static void validateForwardShapes(const hipdnn_data_sdk::utilities::TensorBase<QDataType>& q,
+                                      const hipdnn_data_sdk::utilities::TensorBase<KDataType>& k,
+                                      const hipdnn_data_sdk::utilities::TensorBase<VDataType>& v,
+                                      const hipdnn_data_sdk::utilities::TensorBase<ODataType>& o)
+    {
+        const auto batch = q.dims()[0];
+        const auto numHeads = q.dims()[1];
+        const auto seqQ = q.dims()[2];
+        const auto headDim = q.dims()[3];
+        const auto numHeadsK = k.dims()[1];
+        const auto numHeadsV = v.dims()[1];
+        const auto seqKv = k.dims()[2];
+        const auto headDimV = v.dims()[3];
+        if(batch <= 0 || numHeads <= 0 || seqQ <= 0 || headDim <= 0 || numHeadsK <= 0
+           || numHeadsV <= 0 || seqKv <= 0 || headDimV <= 0)
+        {
+            throw std::invalid_argument("CpuFpReferenceSdpa: all dimensions must be positive");
+        }
+        if(k.dims()[0] != batch || v.dims()[0] != batch || o.dims()[0] != batch)
+        {
+            throw std::invalid_argument("CpuFpReferenceSdpa: batch dimension mismatch");
+        }
+        if(k.dims()[3] != headDim)
+        {
+            throw std::invalid_argument("CpuFpReferenceSdpa: Q head_dim (" + std::to_string(headDim)
+                                        + ") != K head_dim (" + std::to_string(k.dims()[3]) + ")");
+        }
+        if(numHeads % numHeadsV != 0)
+        {
+            throw std::invalid_argument(
+                "CpuFpReferenceSdpa: numHeads must be divisible by numHeadsV");
+        }
+        if(v.dims()[2] != seqKv)
+        {
+            throw std::invalid_argument("CpuFpReferenceSdpa: K and V sequence lengths must match");
+        }
+        if(o.dims()[1] != numHeads || o.dims()[2] != seqQ || o.dims()[3] != headDimV)
+        {
+            throw std::invalid_argument("CpuFpReferenceSdpa: output shape must be [B, H, Sq, Dv]");
+        }
+        if(numHeads % numHeadsK != 0)
+        {
+            throw std::invalid_argument(
+                "CpuFpReferenceSdpa: numHeads must be divisible by numHeadsK");
         }
     }
 

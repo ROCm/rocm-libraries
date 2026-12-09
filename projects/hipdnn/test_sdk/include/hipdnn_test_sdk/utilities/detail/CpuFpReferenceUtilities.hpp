@@ -606,8 +606,8 @@ public:
     }
 
     /// A rank 1-4 tensor right-aligned to `target` ([B, H, S, D]): a missing leading dim or a
-    /// dim of size 1 always reads index 0. The caller validates that every other dim equals the
-    /// target's.
+    /// dim of size 1 always reads index 0. Throws std::invalid_argument for a ragged tensor, a
+    /// negative target dim, or a tensor dim that is neither the target's nor 1.
     static HostTensorAccessor broadcastTo(TensorType& tensor,
                                           const std::array<int64_t, RANK>& target)
     {
@@ -634,6 +634,10 @@ private:
 
         // Tensor axis i sits at axis (missing + i) of [b, h, s, d].
         const std::size_t missing = RANK - rank;
+        if(target != nullptr)
+        {
+            validateBroadcast(tensor, *target, missing);
+        }
         [[maybe_unused]] std::array<int64_t, RANK> extents = {1, 1, 1, 1};
         for(std::size_t axis = std::max<std::size_t>(missing, 1); axis < RANK; ++axis)
         {
@@ -643,7 +647,7 @@ private:
                 continue;
             }
             _strides[axis - 1] = strides[i];
-            extents[axis] = dims[i];
+            extents[axis] = target != nullptr ? (*target)[axis] : dims[i];
         }
 
         // A broadcast batch reads tensor batch 0; a tensor with no batch axis has base 0.
@@ -668,7 +672,7 @@ private:
         _data = tensor.memory().hostData();
 
 #ifndef NDEBUG
-        // The largest offset at() can form must lie inside the tensor's element space.
+        // Every offset at() can form must lie inside the tensor's element space.
         for(int64_t b = 0; b < batch; ++b)
         {
             const auto source = batchBroadcast ? 0 : b;
@@ -676,7 +680,8 @@ private:
             {
                 continue;
             }
-            auto maxOffset = _batchBases[static_cast<std::size_t>(b)];
+            auto minOffset = _batchBases[static_cast<std::size_t>(b)];
+            auto maxOffset = minOffset;
             for(std::size_t axis = 1; axis < RANK; ++axis)
             {
                 auto extent = extents[axis];
@@ -684,16 +689,52 @@ private:
                 {
                     extent = ragged->lengths[static_cast<std::size_t>(source)];
                 }
-                maxOffset += std::max<int64_t>(0, (extent - 1) * _strides[axis - 1]);
+                const auto span = (extent - 1) * _strides[axis - 1];
+                minOffset += std::min<int64_t>(0, span);
+                maxOffset += std::max<int64_t>(0, span);
             }
-            if(static_cast<std::size_t>(maxOffset) >= tensor.elementSpace())
+            if(minOffset < 0 || static_cast<std::size_t>(maxOffset) >= tensor.elementSpace())
             {
-                throw std::out_of_range("HostTensorAccessor: offset " + std::to_string(maxOffset)
+                const auto offset = minOffset < 0 ? minOffset : maxOffset;
+                throw std::out_of_range("HostTensorAccessor: offset " + std::to_string(offset)
                                         + " is out of range for tensor with "
                                         + std::to_string(tensor.elementSpace()) + " elements");
             }
         }
 #endif
+    }
+
+    /// A broadcast source is dense, every target dim is non-negative, and each tensor dim,
+    /// right-aligned to `target`, equals the target dim or is 1.
+    static void validateBroadcast(const TensorType& tensor,
+                                  const std::array<int64_t, RANK>& target,
+                                  std::size_t missing)
+    {
+        if(tensor.raggedIterationInfo().has_value())
+        {
+            throw std::invalid_argument("HostTensorAccessor: a ragged tensor cannot be broadcast");
+        }
+        for(std::size_t axis = 0; axis < RANK; ++axis)
+        {
+            if(target[axis] < 0)
+            {
+                throw std::invalid_argument("HostTensorAccessor: broadcast target dim "
+                                            + std::to_string(axis) + " is negative ("
+                                            + std::to_string(target[axis]) + ")");
+            }
+        }
+        const auto& dims = tensor.dims();
+        for(std::size_t i = 0; i < dims.size(); ++i)
+        {
+            const auto want = target[missing + i];
+            if(dims[i] != want && dims[i] != 1)
+            {
+                throw std::invalid_argument("HostTensorAccessor: tensor dim " + std::to_string(i)
+                                            + " (" + std::to_string(dims[i])
+                                            + ") is neither the broadcast target ("
+                                            + std::to_string(want) + ") nor 1");
+            }
+        }
     }
 
     T* _data = nullptr;

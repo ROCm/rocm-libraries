@@ -8,8 +8,11 @@
 #include <functional>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
+#include <hipdnn_data_sdk/utilities/ShallowRaggedTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedSdpaTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/detail/GradientCheckUtilities.hpp>
 #include <limits>
@@ -1199,6 +1202,120 @@ TEST(TestCpuFpReferenceSdpaFp64, AttnMaskWrongShapeThrows)
     broadcastSq.fillWithValue(0.0f);
     EXPECT_NO_THROW(
         CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&broadcastSq)));
+}
+
+// A rank-0 mask has no dim to right-align, so it is rejected like any other bad shape.
+TEST(TestCpuFpReferenceSdpaFp64, AttnMaskRankZeroThrows)
+{
+    Tensor<double> q({1, 2, 3, 4});
+    Tensor<double> k({1, 2, 5, 4});
+    Tensor<double> v({1, 2, 5, 4});
+    Tensor<double> o({1, 2, 3, 4});
+    q.fillWithRandomValues(-1.0, 1.0, 63);
+    k.fillWithRandomValues(-1.0, 1.0, 64);
+    v.fillWithRandomValues(-1.0, 1.0, 65);
+
+    Tensor<float> rankZero(std::vector<int64_t>{});
+    ASSERT_TRUE(rankZero.dims().empty());
+    try
+    {
+        CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&rankZero));
+        ADD_FAILURE() << "expected std::invalid_argument";
+    }
+    catch(const std::invalid_argument& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("attnMask"), std::string::npos) << e.what();
+    }
+}
+
+namespace
+{
+
+// A token-major [B, H, S, D] ragged tensor over `backing` with every batch at full length S, so
+// it differs from a dense operand only in being ragged.
+ShallowRaggedTensor<float> makeFullLengthRagged(std::vector<float>& backing,
+                                                const std::vector<int64_t>& dims)
+{
+    const int64_t seqStride = raggedHeads(dims) * dims[3];
+    const auto cum = cumTokens(std::vector<int64_t>(static_cast<size_t>(dims[0]), dims[2]));
+    backing.resize(static_cast<size_t>(cum.back() * seqStride));
+    for(size_t i = 0; i < backing.size(); ++i)
+    {
+        backing[i] = 0.01f * static_cast<float>(i % 17);
+    }
+    return {backing.data(),
+            dims,
+            raggedStrides(dims),
+            SDPA_SEQ_AXIS,
+            makeRaggedOffsetAux(cum, seqStride)};
+}
+
+// Expects `run` to throw std::runtime_error naming the ragged operand `name`.
+template <typename Run>
+void expectRaggedRejection(const Run& run, const std::string& name)
+{
+    try
+    {
+        run();
+        ADD_FAILURE() << "expected std::runtime_error for ragged " << name;
+    }
+    catch(const std::runtime_error& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("ragged " + name + " tensor"), std::string::npos)
+            << e.what();
+    }
+}
+
+} // namespace
+
+// The dense reference addresses each batch as a full [H, S, D] block; a ragged operand is
+// rejected up front, including an optional one.
+TEST(TestCpuFpReferenceSdpa, DenseForwardRejectsRaggedOperands)
+{
+    const std::vector<int64_t> dims{2, 1, 4, 8};
+    Tensor<float> q(dims);
+    Tensor<float> k(dims);
+    Tensor<float> v(dims);
+    Tensor<float> o(dims);
+    for(auto* t : {&q, &k, &v})
+    {
+        t->fillWithValue(0.5f);
+    }
+
+    std::vector<float> qBacking;
+    const auto raggedQ = makeFullLengthRagged(qBacking, dims);
+    ASSERT_TRUE(raggedQ.raggedIterationInfo().has_value());
+    expectRaggedRejection([&] { CpuFpReferenceSdpa::forward(raggedQ, k, v, o); }, "q");
+
+    std::vector<float> maskBacking;
+    const auto raggedMask = makeFullLengthRagged(maskBacking, {2, 1, 4, 4});
+    expectRaggedRejection(
+        [&] {
+            CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&raggedMask));
+        },
+        "attnMask");
+}
+
+TEST(TestCpuFpReferenceSdpa, DenseBackwardRejectsRaggedQ)
+{
+    const std::vector<int64_t> dims{2, 1, 4, 8};
+    Tensor<float> k(dims);
+    Tensor<float> v(dims);
+    Tensor<float> o(dims);
+    Tensor<float> dO(dims);
+    Tensor<float> dQ(dims);
+    Tensor<float> dK(dims);
+    Tensor<float> dV(dims);
+    for(auto* t : {&k, &v, &o, &dO})
+    {
+        t->fillWithValue(0.5f);
+    }
+
+    std::vector<float> qBacking;
+    const auto raggedQ = makeFullLengthRagged(qBacking, dims);
+    ASSERT_TRUE(raggedQ.raggedIterationInfo().has_value());
+    expectRaggedRejection([&] { CpuFpReferenceSdpa::backward(raggedQ, k, v, o, dO, dQ, dK, dV); },
+                          "q");
 }
 
 TEST(TestCpuFpReferenceSdpaFp64, LseWithGqa)
@@ -2797,6 +2914,8 @@ TEST(TestCpuFpReferenceSdpaBwd, BackwardAttnMaskWrongShapeThrows)
     expectAttnMaskThrow(SdpaBwdOptions<float>{}.setMask(&wrongSq));
     const Tensor<float> rankFive({1, 1, 2, 3, 5});
     expectAttnMaskThrow(SdpaBwdOptions<float>{}.setMask(&rankFive));
+    const Tensor<float> rankZero(std::vector<int64_t>{});
+    expectAttnMaskThrow(SdpaBwdOptions<float>{}.setMask(&rankZero));
 }
 
 TEST(TestCpuFpReferenceSdpaBwd, BackwardBatchMismatch)
@@ -3847,8 +3966,7 @@ TEST(TestCpuFpReferenceSdpaFp8, DescaleWithKvBatchMismatchThrows)
         }
         catch(const std::invalid_argument& e)
         {
-            EXPECT_NE(std::string(e.what()).find("K and V batch equal to Q batch"),
-                      std::string::npos)
+            EXPECT_NE(std::string(e.what()).find("batch dimension mismatch"), std::string::npos)
                 << e.what();
         }
     };
