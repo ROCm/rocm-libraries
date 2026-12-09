@@ -42,7 +42,7 @@ cmake_dependent_option(BUILD_BENCHMARK_TUNING
 option(BUILD_ADDRESS_SANITIZER "Build with address sanitizer enabled" OFF)
 option(ROCRAND_ENABLE_COVERAGE "Build with code coverage flags (clang only)" OFF)
 if(DEFINED CODE_COVERAGE)
-    message(DEPRECATION "CODE_COVERAGE will be deprecated and will be removed soon; use ROCRAND_ENABLE_COVERAGE instead.")
+    message(DEPRECATION "CODE_COVERAGE is deprecated and will be removed soon; use ROCRAND_ENABLE_COVERAGE instead.")
     set(ROCRAND_ENABLE_COVERAGE ${CODE_COVERAGE} CACHE BOOL "" FORCE)
     unset(CODE_COVERAGE CACHE)
     unset(CODE_COVERAGE)
