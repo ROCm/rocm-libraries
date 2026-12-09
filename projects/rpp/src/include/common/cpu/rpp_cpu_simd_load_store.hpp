@@ -2336,9 +2336,9 @@ inline void rpp_load96_u8_avx(Rpp8u* srcPtrR, Rpp8u* srcPtrG, Rpp8u* srcPtrB, __
 }
 
 inline void rpp_load96_i8_avx(Rpp8s* srcPtrR, Rpp8s* srcPtrG, Rpp8s* srcPtrB, __m256i* p) {
-    p[0] = _mm256_load_si256((__m256i*)srcPtrR);
-    p[1] = _mm256_load_si256((__m256i*)srcPtrG);
-    p[2] = _mm256_load_si256((__m256i*)srcPtrB);
+    p[0] = _mm256_loadu_si256((__m256i*)srcPtrR);
+    p[1] = _mm256_loadu_si256((__m256i*)srcPtrG);
+    p[2] = _mm256_loadu_si256((__m256i*)srcPtrB);
 }
 
 inline void rpp_load24_f32pkd3_to_f32pln3_avx(Rpp32f* srcPtr, __m256* p) {
