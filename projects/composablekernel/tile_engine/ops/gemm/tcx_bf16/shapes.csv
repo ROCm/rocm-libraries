@@ -1,87 +1,158 @@
-id,group,batch,M,N,K,calls_per_fwd,operator
-1,rcr,1,1536,4096,169680,3,aten::addmm
-2,rcr,1,768,32768,12800,9,aten::addmm
-4,rcr,1,1152,3072,228096,3,aten::addmm
-8,rcr,1,1152,15360,6816,9,aten::addmm
-9,rcr,1,768,1024,12800,96,aten::addmm
-10,rcr,1,768,12800,1024,96,aten::addmm
-11,rcr,1,1536,4096,25344,6,aten::addmm
-12,rcr,1,768,1024,65536,18,aten::addmm
-13,rcr,1,1152,228096,1024,3,aten::addmm
-14,rcr,1,768,339360,1024,3,aten::addmm
-15,rcr,1,1024,32768,6144,3,aten::addmm
-16,rcr,1,768,98304,512,16,triton_tem_fused_addmm_clone_split_t_2
-17,rcr,1,1152,228096,768,3,aten::addmm
-20,rcr,1,184320,208,4232,3,aten::addmm
-21,rcr,1,1152,768,6816,72,triton_tem_fused_addmm_t_13
-22,rcr,1,1152,6816,768,72,triton_tem_fused_addcmul_addmm_t_14
-23,rcr,1,1152,12288,256,78,triton_tem_fused_addmm_relu_t_8
-25,rcr,1,768,56560,1024,6,aten::addmm
-26,rcr,1,768,2048,56560,3,aten::addmm
-27,rcr,1,768,56560,2048,3,aten::addmm
-28,rcr,1,768,50688,1024,6,aten::addmm
-30,rcr,1,1152,3072,8496,6,aten::addmm
-31,rcr,1,768,1024,24576,8,aten::addmm
-32,rcr,1,1152,1536,8960,9,aten::addmm
-33,rcr,1,2142000,256,128,2,triton_tem_fused_addmm_t_57
-35,rcr,1,768,1024,56560,3,aten::addmm
-36,rcr,1,1152,256,2048,208,triton_tem_fused_add_addmm_mul_relu_sigmoid_split_t_view_7
-37,rcr,1,1778386,256,128,2,triton_tem_fused_addmm_t_55
-39,rcr,1,768,8448,1024,12,triton_tem_fused_addmm_t_5
-40,rcr,1,768,2048,8448,6,aten::addmm
-41,rcr,1,768,8448,2048,6,triton_tem_fused_addmm_t_7
-42,rcr,1,46080,320,128,39,triton_tem_fused_addmm_t_view_22
-43,rcr,1,1152,9216,256,26,triton_tem_fused_addmm_relu_t_10
-44,rcr,1,262144,96,416,6,aten::addmm
-45,rcr,1,1152,8496,1024,6,triton_tem_fused_addmm_mul_sigmoid_t_8
-50,rcr,1,1152,1024,5052,9,aten::addmm
-53,rcr,1,1152,256,4096,39,triton_tem_fused_addmm_relu_t_view_18
-54,rcr,1,1152,4096,256,39,triton_tem_fused_addmm_relu_t_20
-55,rcr,1,1152,8496,768,6,aten::addmm
-56,rcr,1,768,1024,8448,6,aten::addmm
-58,rcr,1,1071000,256,128,1,triton_tem_fused_addmm_t_55
-59,rcr,1,889193,256,128,1,aten::addmm
-60,rcr,1,444452,256,128,2,aten::addmm
-64,rcr,1,441112,256,128,2,triton_tem_fused_addmm_t_48
-67,rcr,1,388584,256,128,2,aten::addmm
-68,rcr,1,384844,256,128,2,triton_tem_fused_addmm_t_44
-69,rcr,1,1152,256,8960,9,triton_tem_fused_add_addmm_split_with_sizes_t_view_4
-70,rcr,1,147456,32,128,39,triton_tem_fused_addmm_clone_t_transpose_view_17
-71,rcr,1,1152,7680,256,9,triton_tem_fused_addmm_t_8
-72,rcr,1,228764,256,128,2,triton_tem_fused_addmm_t_42
-73,rcr,1,227188,256,128,2,triton_tem_fused_addmm_t_40
-74,rcr,1,239616,128,160,3,triton_tem_fused_addmm_clone_t_transpose_view_2
-75,rcr,1,1152,768,1536,9,triton_tem_fused_addmm_t_2
-76,rcr,1,262144,16,416,6,triton_tem_fused_addmm_clone_permute_t_view_1
-77,rcr,1,139500,256,128,2,triton_tem_fused_addmm_t_30
-78,rcr,1,121770,256,128,2,triton_tem_fused_addmm_t_28
-79,rcr,1,222226,256,128,1,triton_tem_fused_addmm_t_49
-81,rcr,1,220556,256,128,1,triton_tem_fused_addmm_t_47
-82,rcr,1,194292,256,128,1,triton_tem_fused_addmm_t_45
-83,rcr,1,192422,256,128,1,triton_tem_fused_addmm_t_43
-84,rcr,1,262144,8,416,6,triton_tem_fused_addmm_clone_permute_t_view_1
-85,rcr,1,114382,256,128,1,triton_tem_fused_addmm_t_41
-86,rcr,1,113594,256,128,1,triton_tem_fused_addmm_t_39
-87,rcr,1,69750,256,128,1,triton_tem_fused_addmm_t_20
-88,rcr,1,60885,256,128,1,triton_tem_fused_addmm_t_18
-89,rcr,1,1152,96,256,65,triton_tem_fused_addmm_relu_t_9
-90,rcr,1,1152,128,256,39,triton_tem_fused_addmm_relu_t_10
-91,rcr,1,13290,256,128,2,triton_tem_fused_addmm_t_8
-92,rcr,1,2304,256,128,4,triton_tem_fused_addmm_t_4
-93,rcr,1,6645,256,128,1,triton_tem_fused_addmm_t_8
-94,rcr,1,1152,256,128,2,triton_tem_fused_addmm_t_4
-98,rrr_batched,14,1024,2048,1024,6,triton_tem_fused_baddbmm_silu_unsqueeze_2
-105,rrr,1,147456,128,128,39,triton_tem_fused_addmm_native_layer_norm_repeat_t_view_15
-106,rrr_batched,7,1024,2048,1024,6,triton_tem_fused_baddbmm_silu_unsqueeze_11
-107,rrr_batched,14,1024,1024,1024,6,triton_tem_fused_baddbmm_clone_permute_silu_slice_unsqueeze_view_1
-113,rrr_batched,7,1024,1024,1024,6,triton_tem_fused_baddbmm_clone_permute_silu_slice_unsqueeze_view_7
-117,rrr_batched,12,1024,256,2048,6,triton_tem_fused__unsafe_view_baddbmm_clone_gelu_permute_unsqueeze_view_2
-128,rrr_batched,12,1024,1024,256,6,triton_tem_fused_baddbmm_gelu_unsqueeze_3
-132,rrr,1,1024,1024,2048,6,triton_tem_fused_baddbmm_clone_permute_silu_slice_unsqueeze_view_2
-133,rrr,1,1024,2048,1024,6,triton_tem_fused_baddbmm_silu_unsqueeze_3
-141,rrr_batched,2,1024,256,2048,6,triton_tem_fused__unsafe_view_baddbmm_clone_gelu_permute_unsqueeze_view_3
-146,rrr,1,1152,256,256,48,triton_tem_fused_addmm_relu_t_19
-147,rrr_batched,2,1024,1024,256,6,triton_tem_fused_baddbmm_gelu_unsqueeze_4
-148,rrr,1,1024,256,2048,6,triton_tem_fused__unsafe_view_baddbmm_clone_gelu_permute_unsqueeze_view_3
-149,rrr,1,1024,2048,256,6,triton_tem_fused_baddbmm_gelu_unsqueeze_4
-155,rrr,1,512,384,384,3,triton_tem_fused_addmm_native_layer_norm_t_view_2
+id,group,batch,M,N,K,run_M,chunks,calls_per_fwd,bias,proxy_notes,operator
+1,rcr,1,1536,4096,169680,1536,1,3,1,"bias not timed; lead dim > K in trace, timed packed",aten::addmm
+2,rcr,1,768,32768,12800,768,1,9,1,bias not timed,aten::addmm
+3,rcr,1,9437184,384,384,2359296,4,2,0,"M split into 4 chunks of 2359296, time x4",aten::mm
+4,rcr,1,1152,3072,228096,1152,1,3,1,bias not timed,aten::addmm
+5,rcr,1,1024,65536,6144,1024,1,3,0,,aten::mm
+6,rcr,1,1024,6144,62976,1024,1,3,0,,aten::mm
+7,rcr,1,1024,12288,30464,1024,1,3,0,,aten::mm
+8,rcr,1,1152,15360,6816,1152,1,9,1,bias not timed,aten::addmm
+9,rcr,1,768,1024,12800,768,1,96,1,bias not timed,aten::addmm
+10,rcr,1,768,12800,1024,768,1,96,1,bias not timed,aten::addmm
+11,rcr,1,1536,4096,25344,1536,1,6,1,bias not timed,aten::addmm
+12,rcr,1,768,1024,65536,768,1,18,1,bias not timed,aten::addmm
+13,rcr,1,1152,228096,1024,1152,1,3,1,bias not timed,aten::addmm
+14,rcr,1,768,339360,1024,768,1,3,1,bias not timed,aten::addmm
+15,rcr,1,1024,32768,6144,1024,1,3,1,bias not timed,aten::addmm
+16,rcr,1,768,98304,512,768,1,16,1,bias not timed,triton_tem_fused_addmm_clone_split_t_2
+17,rcr,1,1152,228096,768,1152,1,3,1,bias not timed,aten::addmm
+18,rcr,1,4033639,384,384,2016820,2,1,0,"M split into 2 chunks of 2016820, time x2",aten::mm
+19,rcr,1,2714880,256,256,2714880,1,3,0,,aten::mm
+20,rcr,1,184320,208,4232,184320,1,3,1,"bias not timed; lead dim > K in trace, timed packed",aten::addmm
+21,rcr,1,1152,768,6816,1152,1,72,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_13
+22,rcr,1,1152,6816,768,1152,1,72,1,bias not timed,triton_tem_fused_addcmul_addmm_t_14
+23,rcr,1,1152,12288,256,1152,1,78,1,bias not timed,triton_tem_fused_addmm_relu_t_8
+24,rcr,1,1024,113664,768,1024,1,3,0,,aten::mm
+25,rcr,1,768,56560,1024,768,1,6,1,bias not timed,aten::addmm
+26,rcr,1,768,2048,56560,768,1,3,1,"bias not timed; lead dim > K in trace, timed packed",aten::addmm
+27,rcr,1,768,56560,2048,768,1,3,1,bias not timed,aten::addmm
+28,rcr,1,768,50688,1024,768,1,6,1,bias not timed,aten::addmm
+29,rcr,1,1024,3072,12288,1024,1,6,0,,aten::mm
+30,rcr,1,1152,3072,8496,1152,1,6,1,"bias not timed; lead dim > K in trace, timed packed",aten::addmm
+31,rcr,1,768,1024,24576,768,1,8,1,bias not timed,aten::addmm
+32,rcr,1,1152,1536,8960,1152,1,9,1,bias not timed,aten::addmm
+33,rcr,1,2142000,256,128,2142000,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_57
+34,rcr,1,1024,56832,768,1024,1,3,0,,triton_tem_fused_add_index_select_mul_sigmoid_slice_t_21
+35,rcr,1,768,1024,56560,768,1,3,1,"bias not timed; lead dim > K in trace, timed packed",aten::addmm
+36,rcr,1,1152,256,2048,1152,1,208,1,bias not timed,triton_tem_fused_add_addmm_mul_relu_sigmoid_split_t_view_7
+37,rcr,1,1778386,256,128,1778386,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_55
+38,rcr,1,1024,1536,12288,1024,1,6,0,,aten::mm
+39,rcr,1,768,8448,1024,768,1,12,1,bias not timed,triton_tem_fused_addmm_t_5
+40,rcr,1,768,2048,8448,768,1,6,1,bias not timed,aten::addmm
+41,rcr,1,768,8448,2048,768,1,6,1,bias not timed,triton_tem_fused_addmm_t_7
+42,rcr,1,46080,320,128,46080,1,39,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_view_22
+43,rcr,1,1152,9216,256,1152,1,26,1,bias not timed,triton_tem_fused_addmm_relu_t_10
+44,rcr,1,262144,96,416,262144,1,6,1,bias not timed,aten::addmm
+45,rcr,1,1152,8496,1024,1152,1,6,1,bias not timed,triton_tem_fused_addmm_mul_sigmoid_t_8
+46,rcr,1,1024,24576,768,1024,1,3,0,,aten::mm
+47,rcr,1,1024,3072,6144,1024,1,3,0,,aten::mm
+48,rcr,1,1024,12288,1536,1024,1,3,0,,aten::mm
+49,rcr,1,768,3535,3535,768,1,6,0,"lead dim > K in trace, timed packed",aten::mm
+50,rcr,1,1152,1024,5052,1152,1,9,1,bias not timed,aten::addmm
+51,rcr,1,1024,2048,6144,1024,1,4,0,,aten::mm
+52,rcr,1,1024,12288,1024,1024,1,4,0,,aten::mm
+53,rcr,1,1152,256,4096,1152,1,39,1,bias not timed,triton_tem_fused_addmm_relu_t_view_18
+54,rcr,1,1152,4096,256,1152,1,39,1,bias not timed,triton_tem_fused_addmm_relu_t_20
+55,rcr,1,1152,8496,768,1152,1,6,1,bias not timed,aten::addmm
+56,rcr,1,768,1024,8448,768,1,6,1,bias not timed,aten::addmm
+57,rcr,1,1071000,128,128,1071000,1,2,0,,aten::mm
+58,rcr,1,1071000,256,128,1071000,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_55
+59,rcr,1,889193,256,128,889193,1,1,1,"bias not timed; lead dim > K in trace, timed packed",aten::addmm
+60,rcr,1,444452,256,128,444452,1,2,1,"bias not timed; lead dim > K in trace, timed packed",aten::addmm
+61,rcr,1,1024,12288,768,1024,1,3,0,,triton_tem_fused_mm_mul_sigmoid_t_19
+62,rcr,1,1024,1536,6144,1024,1,3,0,,aten::mm
+63,rcr,1,1024,6144,1536,1024,1,3,0,,aten::mm
+64,rcr,1,441112,256,128,441112,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_48
+65,rcr,1,1024,1024,6144,1024,1,4,0,,aten::mm
+66,rcr,1,1024,6144,1024,1024,1,4,0,,aten::mm
+67,rcr,1,388584,256,128,388584,1,2,1,"bias not timed; lead dim > K in trace, timed packed",aten::addmm
+68,rcr,1,384844,256,128,384844,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_44
+69,rcr,1,1152,256,8960,1152,1,9,1,bias not timed,triton_tem_fused_add_addmm_split_with_sizes_t_view_4
+70,rcr,1,147456,32,128,147456,1,39,1,bias not timed,triton_tem_fused_addmm_clone_t_transpose_view_17
+71,rcr,1,1152,7680,256,1152,1,9,1,bias not timed,triton_tem_fused_addmm_t_8
+72,rcr,1,228764,256,128,228764,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_42
+73,rcr,1,227188,256,128,227188,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_40
+74,rcr,1,239616,128,160,239616,1,3,1,bias not timed,triton_tem_fused_addmm_clone_t_transpose_view_2
+75,rcr,1,1152,768,1536,1152,1,9,1,bias not timed,triton_tem_fused_addmm_t_2
+76,rcr,1,262144,16,416,262144,1,6,1,bias not timed,triton_tem_fused_addmm_clone_permute_t_view_1
+77,rcr,1,139500,256,128,139500,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_30
+78,rcr,1,121770,256,128,121770,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_28
+79,rcr,1,222226,256,128,222226,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_49
+80,rcr,1,1024,768,1536,1024,1,6,0,,triton_tem_fused_mm_mul_sigmoid_t_8
+81,rcr,1,220556,256,128,220556,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_47
+82,rcr,1,194292,256,128,194292,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_45
+83,rcr,1,192422,256,128,192422,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_43
+84,rcr,1,262144,8,416,262144,1,6,1,bias not timed,triton_tem_fused_addmm_clone_permute_t_view_1
+85,rcr,1,114382,256,128,114382,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_41
+86,rcr,1,113594,256,128,113594,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_39
+87,rcr,1,69750,256,128,69750,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_20
+88,rcr,1,60885,256,128,60885,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_18
+89,rcr,1,1152,96,256,1152,1,65,1,bias not timed,triton_tem_fused_addmm_relu_t_9
+90,rcr,1,1152,128,256,1152,1,39,1,bias not timed,triton_tem_fused_addmm_relu_t_10
+91,rcr,1,13290,256,128,13290,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_8
+92,rcr,1,2304,256,128,2304,1,4,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_4
+93,rcr,1,6645,256,128,6645,1,1,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_8
+94,rcr,1,1152,256,128,1152,1,2,1,"bias not timed; lead dim > K in trace, timed packed",triton_tem_fused_addmm_t_4
+95,rrr,1,393216,2048,384,393216,1,3,0,,aten::mm
+96,crr,1,384,196608,4096,384,1,3,0,,aten::mm
+97,rrr_batched,1152,313,160,4752,313,1,3,0,shared batch operand timed as per-item copies,aten::bmm
+98,rrr_batched,14,1024,2048,1024,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_silu_unsqueeze_2
+99,rrr,1,405504,256,256,405504,1,6,0,,triton_tem_fused__unsafe_view_mm_mul_sigmoid_t_unsqueeze_view_4
+100,rrr_batched,1024,448,256,416,448,1,3,0,shared batch operand timed as per-item copies,aten::bmm
+101,rrr,1,2142000,128,128,2142000,1,4,0,,triton_tem_fused_mm_t_54
+102,crr_batched,1152,160,48,4752,160,1,3,0,,triton_tem_fused_add_bmm_permute_view_9
+103,rrr_batched,1152,4752,48,160,4752,1,3,0,,triton_tem_fused_add_bmm_mul_sigmoid_tanh_view_10
+104,rrr,1,1778386,128,128,1778386,1,4,0,,triton_tem_fused_mm_t_52
+105,rrr,1,147456,128,128,147456,1,39,1,bias not timed,triton_tem_fused_addmm_native_layer_norm_repeat_t_view_15
+106,rrr_batched,7,1024,2048,1024,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_silu_unsqueeze_11
+107,rrr_batched,14,1024,1024,1024,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_clone_permute_silu_slice_unsqueeze_view_1
+108,rrr_batched,1024,192,256,592,192,1,3,0,shared batch operand timed as per-item copies,aten::bmm
+109,rrr_batched,1024,96,256,592,96,1,6,0,shared batch operand timed as per-item copies,aten::bmm
+110,rrr_batched,1024,224,256,416,224,1,3,0,shared batch operand timed as per-item copies,aten::bmm
+111,rcr_batched,768,384,256,256,384,1,3,0,shared batch operand timed as per-item copies,aten::bmm
+112,rrr_batched,768,256,256,128,256,1,9,0,"lead dim > K in trace, timed packed",triton_tem_fused_bmm_expand_view_12
+113,rrr_batched,7,1024,1024,1024,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_clone_permute_silu_slice_unsqueeze_view_7
+114,rrr_batched,1024,48,256,592,48,1,6,0,,triton_tem_fused_add_bmm_expand_index_select_slice_6
+115,rrr_batched,1024,48,256,1184,48,1,3,0,,triton_tem_fused_add_bmm_index_select_slice_view_23
+116,rcr_batched,1024,48,1184,256,48,1,3,0,,triton_tem_fused_add_bmm_index_select_permute_slice_view_24
+117,rrr_batched,12,1024,256,2048,1024,1,6,1,bias not timed,triton_tem_fused__unsafe_view_baddbmm_clone_gelu_permute_unsqueeze_view_2
+118,crr_batched,768,16,256,3535,16,1,3,0,,aten::bmm
+119,rrr,1,889193,128,128,889193,1,2,0,,triton_tem_fused_mm_t_52
+120,rrr,1,444452,128,128,444452,1,4,0,,triton_tem_fused_mm_t_39
+121,rrr,1,441112,128,128,441112,1,4,0,,triton_tem_fused_mm_t_37
+122,rrr_batched,1152,136,160,177,136,1,6,0,,aten::bmm
+123,rrr,1,388584,128,128,388584,1,4,0,,triton_tem_fused_mm_t_35
+124,rrr,1,384844,128,128,384844,1,4,0,,triton_tem_fused_mm_t_33
+125,rcr_batched,1152,16,256,128,16,1,39,0,"lead dim > K in trace, timed packed",triton_tem_fused__unsafe_view_bmm_expand_split_t_12
+126,rrr_batched,1152,32,128,128,32,1,39,0,,triton_tem_fused_bmm_view_21
+127,rcr_batched,1024,48,592,256,48,1,3,0,"lead dim > K in trace, timed packed",triton_tem_fused_add_bmm_permute_slice_view_13
+128,rrr_batched,12,1024,1024,256,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_gelu_unsqueeze_3
+129,rrr,1,228764,128,128,228764,1,4,0,,triton_tem_fused_mm_t_27
+130,rrr,1,227188,128,128,227188,1,4,0,,triton_tem_fused_mm_t_25
+131,rrr,1,1024,1536,1536,1024,1,6,0,,triton_tem_fused__fused_rms_norm_mm_mul_sigmoid_slice_t_10
+132,rrr,1,1024,1024,2048,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_clone_permute_silu_slice_unsqueeze_view_2
+133,rrr,1,1024,2048,1024,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_silu_unsqueeze_3
+134,crr_batched,768,16,256,528,16,1,6,0,,aten::bmm
+135,crr_batched,1152,160,48,177,160,1,6,0,,triton_tem_fused_add_bmm_permute_view_10
+136,rrr_batched,1152,177,48,160,177,1,6,0,,triton_tem_fused_add_bmm_mul_sigmoid_tanh_view_11
+137,rrr,1,139500,128,128,139500,1,4,0,,triton_tem_fused_mm_t_13
+138,rrr,1,121770,128,128,121770,1,4,0,,triton_tem_fused_mm_t_11
+139,rrr,1,222226,128,128,222226,1,2,0,,triton_tem_fused_mm_t_38
+140,rrr,1,220556,128,128,220556,1,2,0,,triton_tem_fused_mm_t_36
+141,rrr_batched,2,1024,256,2048,1024,1,6,1,bias not timed,triton_tem_fused__unsafe_view_baddbmm_clone_gelu_permute_unsqueeze_view_3
+142,rrr,1,194292,128,128,194292,1,2,0,,triton_tem_fused_mm_t_34
+143,rrr,1,192422,128,128,192422,1,2,0,,triton_tem_fused_mm_t_32
+144,rrr,1,114382,128,128,114382,1,2,0,,triton_tem_fused_mm_t_17
+145,rrr,1,113594,128,128,113594,1,2,0,,triton_tem_fused_mm_t_15
+146,rrr,1,1152,256,256,1152,1,48,1,bias not timed,triton_tem_fused_addmm_relu_t_19
+147,rrr_batched,2,1024,1024,256,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_gelu_unsqueeze_4
+148,rrr,1,1024,256,2048,1024,1,6,1,bias not timed,triton_tem_fused__unsafe_view_baddbmm_clone_gelu_permute_unsqueeze_view_3
+149,rrr,1,1024,2048,256,1024,1,6,1,bias not timed,triton_tem_fused_baddbmm_gelu_unsqueeze_4
+150,rrr,1,768,528,528,768,1,12,0,,triton_tem_fused_mean_mm_relu_t_1
+151,rrr,1,69750,128,128,69750,1,2,0,,triton_tem_fused_mm_t_13
+152,rrr,1,60885,128,128,60885,1,2,0,,triton_tem_fused_mm_t_11
+153,rrr,1,13290,128,128,13290,1,4,0,,triton_tem_fused_mm_t_7
+154,rrr,1,2304,128,128,2304,1,8,0,,triton_tem_fused_mm_t_3
+155,rrr,1,512,384,384,512,1,3,1,bias not timed,triton_tem_fused_addmm_native_layer_norm_t_view_2
+156,rrr,1,6645,128,128,6645,1,2,0,,triton_tem_fused_mm_t_7
+157,rrr,1,1152,128,128,1152,1,4,0,,triton_tem_fused_mm_t_3
