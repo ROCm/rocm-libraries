@@ -152,6 +152,17 @@ std::vector<KernelDefinition> withHelpers(const catalog::Entry& entry, uint8_t p
     return kernels;
 }
 
+/// A strided-capable implicit-GEMM instance of the gfx942 catalog.
+const catalog::Entry& implicitEntry()
+{
+    return variantEntry("none", [](const catalog::Entry& e) {
+        return e.integer("vector_size_a") == 8 && e.integer("vector_size_b") == 8
+               && e.integer("vector_size_c") == 8 && e.text("pipeline") == "mem"
+               && e.integer("dy_halo") == 0 && e.integer("patch") == 0
+               && e.integer("tap_outer_k") == 0 && e.integer("filter_h") == 0;
+    });
+}
+
 /// The shipped c4k320 MFMA row rebuilt as a single-wave binary baking K/groups = @p kpg,
 /// with the transpose helper of that binding, as kernels of pack @p pack: at 1024 its
 /// forward pass stages 72 KiB, past gfx942's 64 KiB (TestGfx942ConvDgradGeometry.cpp's
@@ -569,6 +580,7 @@ TEST(TestGfx942ConvDgradDispatch, WorkspaceAndPrepareAgreeWithThePlan)
                 const std::string message = error.what();
                 EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
                 EXPECT_EQ(message.find("weight-transform helper"), std::string::npos) << message;
+                EXPECT_EQ(message.find("table-upload kernel"), std::string::npos) << message;
             }
             // The expected load failure leaves its HIP error set on a device host.
             (void)hipGetLastError();
@@ -581,6 +593,26 @@ TEST(TestGfx942ConvDgradDispatch, WorkspaceAndPrepareAgreeWithThePlan)
             EXPECT_THROW(handler.prepare(fixture.context(), bound, kernel),
                          hipdnn_plugin_sdk::HipdnnPluginException);
         };
+
+    // Implicit GEMM, strided, with its engine's table-upload kernel: the record tables live
+    // in the caller's workspace ((22 + 8) * 4 bytes for each of the 2x2 tilde sub-GEMMs),
+    // and preparation reaches code loading.
+    {
+        std::vector<KernelDefinition> implicitKernels{kernelOf(implicitEntry(), 145),
+                                                      tableUploadKernelOf(dgrad::GFX942, 145)};
+        prepare(implicitKernels);
+        DgradShape strided;
+        strided.h = strided.w = 15;
+        strided.sH = strided.sW = 2;
+        const auto fixture = fixtureOf(strided);
+        const auto bound = matchesGraph(GFX942_CONV_DGRAD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        ASSERT_TRUE(
+            matchesKernel(GFX942_CONV_DGRAD_AOT, fixture.context(), implicitKernels[0], *bound));
+        EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, implicitKernels[0]),
+                  4U * (22U + 8U) * 4U);
+        reachesLoading(fixture, *bound, implicitKernels[0]);
+    }
 
     // An MFMA binary whose staging passes gfx942's 64 KiB, its helper present: its
     // workspace is 0 and preparation refuses it on the plan, before any code loads, exactly
@@ -680,6 +712,37 @@ TEST(TestGfx942ConvDgradDispatch, WorkspaceAndPrepareAgreeWithThePlan)
         const auto bound = matchesGraph(GFX942_CONV_DGRAD_AOT, fixture.context());
         ASSERT_TRUE(bound);
         refusedTogether(fixture, *bound, mfmaKernels[1]);
+    }
+}
+
+/// An implicit-GEMM plan writes its record tables with its engine's table-upload kernel:
+/// the instance still matches without one (the kernel ships beside every implicit-GEMM
+/// one), but preparation refuses before any code loads. The table-upload kernel is
+/// looked up by archive and dispatch, so an instance of another dispatch finds none.
+TEST(TestGfx942ConvDgradDispatch, ImplicitGemmPreparationRequiresTheTableUploadKernel)
+{
+    auto implicit = kernelOf(implicitEntry(), 146);
+    implicit.dispatchId = idOf(0xFEEDU, 146);
+    auto kernels = std::vector<KernelDefinition>{implicit};
+    prepare(kernels);
+    const auto& handler = dispatchHandler(GFX942_CONV_DGRAD_AOT);
+
+    DgradShape strided;
+    strided.h = strided.w = 15;
+    strided.sH = strided.sW = 2;
+    const auto fixture = fixtureOf(strided);
+    const auto bound = matchesGraph(GFX942_CONV_DGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    EXPECT_TRUE(matchesKernel(GFX942_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+    try
+    {
+        handler.prepare(fixture.context(), *bound, kernels[0]);
+        ADD_FAILURE() << "an implicit-GEMM plan prepared without a table-upload kernel";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("table-upload kernel"), std::string::npos)
+            << error.what();
     }
 }
 
@@ -831,13 +894,15 @@ TEST_P(TestGfx942ConvDgradCatalogShipped, ShippedKernelsMatchThePacksSignaturesA
             ASSERT_NE(kernel, catalog.entries.end());
             const auto bound = matchesGraph(GFX942_CONV_DGRAD_AOT, fixture.context());
             ASSERT_TRUE(bound);
-            shipped::expectPreparesOnItsDeviceOnly(
-                handler,
-                fixture.context(),
-                *bound,
-                **kernel,
-                loadable,
-                {"is packaged with arguments", "convolution contract", "weight-transform helper"});
+            shipped::expectPreparesOnItsDeviceOnly(handler,
+                                                   fixture.context(),
+                                                   *bound,
+                                                   **kernel,
+                                                   loadable,
+                                                   {"is packaged with arguments",
+                                                    "convolution contract",
+                                                    "weight-transform helper",
+                                                    "table-upload kernel"});
         }
     }
 }

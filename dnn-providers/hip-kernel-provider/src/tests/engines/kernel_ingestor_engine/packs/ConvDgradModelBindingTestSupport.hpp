@@ -11,7 +11,6 @@
 #include <map>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -95,15 +94,6 @@ inline std::map<std::string, std::vector<hipdnn_plugin_sdk::ingestor::KernelDefi
     {
         for(const auto& kernel : pack.kernels)
         {
-            // The table-upload kernel is left out: the kernel matcher never admits it, so it
-            // never reaches the ranker, and the models were trained without its direct_variant.
-            const auto variant = kernel.metadata.find("direct_variant");
-            if(variant != kernel.metadata.end()
-               && std::get_if<std::string>(&variant->second) != nullptr
-               && std::get<std::string>(variant->second) == "table_upload")
-            {
-                continue;
-            }
             hipdnn_plugin_sdk::ingestor::KernelDefinition definition;
             definition.kernelId = kernel.id;
             definition.packId = pack.id;
@@ -118,9 +108,9 @@ inline std::map<std::string, std::vector<hipdnn_plugin_sdk::ingestor::KernelDefi
             }
             definition.priority = kernel.priority;
             definition.name = kernel.name;
-            // The MFMA pipelines' weight-transform helpers (kernel_family 2) are loaded beside
-            // their instance and never matched, so no catalog the ranker sees holds one. An
-            // engine that ships none skips nothing.
+            // The MFMA pipelines' weight-transform helpers and implicit GEMM's table-upload
+            // kernel (kernel_family 2) are loaded beside their instance and never matched, so
+            // no catalog the ranker sees holds one.
             if(definition.getIntMetadata("kernel_family") == 2)
             {
                 continue;
