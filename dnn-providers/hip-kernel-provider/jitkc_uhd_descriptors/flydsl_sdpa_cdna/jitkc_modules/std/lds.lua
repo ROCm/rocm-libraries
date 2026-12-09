@@ -281,9 +281,19 @@ end
 
 -- Global loads of the plan's chunks from a row-major matrix: element (row0 + r) * ld + col0 + c.
 -- `vt` the vector type ("vec<f16,8>"), `align` bytes (default 16). Returns a jkl list.
+-- An idle chunk of the last round (valid false) reads the tile's first chunk (row0, col0) instead of its own
+-- place: the plan's rows past the tile are not the caller's memory (a 64 x 16 tile of 128 chunks on 256 threads
+-- would read rows row0 + 64 .. row0 + 127, past the end of a 128-row matrix). Its value is never stored.
 function Plan:load_global(ptr, row0, ld, col0, vt, align)
   local regs = {}
-  for i, e in ipairs(self.entries) do regs[i] = ptr:load((row0 + e.r) * ld + col0 + e.c, vt, align or 16) end
+  for i, e in ipairs(self.entries) do
+    local r, c = e.r, e.c
+    if e.valid then
+      local zero = jitkc.const("i32", 0)
+      r, c = jitkc.select(e.valid, r, zero), jitkc.select(e.valid, c, zero)
+    end
+    regs[i] = ptr:load((row0 + r) * ld + col0 + c, vt, align or 16)
+  end
   return regs
 end
 

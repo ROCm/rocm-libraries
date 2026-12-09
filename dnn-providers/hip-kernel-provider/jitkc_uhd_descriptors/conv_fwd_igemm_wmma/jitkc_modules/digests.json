@@ -1,6 +1,6 @@
 {
  "modules": {
-  "std.index": "b39c25533c164445452ca94ecdf59fb5",
+  "std.index": "5f06a91ea4dfd66ba55baa245c3a13bb",
   "std.sched": "eb62989e158627c28466d24a6e163fb2",
   "std.shuffle": "63c2e9e566938bccc12c974b36b0fcdc",
   "std.target": "fa28814f0b67f45137ec5e1ccff5f7a1",
