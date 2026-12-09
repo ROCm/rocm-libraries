@@ -151,17 +151,44 @@ inline bool fitsI32Bytes(std::initializer_list<int64_t> dims)
     return true;
 }
 
+/// The adapter's `_problem_error` checks on @p problem's numbers
+/// (rocke/library/builders/common/convolution_forward.py): every extent, stride and
+/// dilation a positive i32, the padding a non-negative i32, groups in [1, 65535] (grid z),
+/// and C and K divisible by groups. They hold before cpg() and ho() divide.
+inline bool wellFormed(const Problem& problem)
+{
+    for(const auto value : {problem.n,
+                            problem.h,
+                            problem.w,
+                            problem.c,
+                            problem.k,
+                            problem.y,
+                            problem.x,
+                            problem.strideH,
+                            problem.strideW,
+                            problem.dilationH,
+                            problem.dilationW})
+    {
+        if(value < 1 || value > I32_MAX)
+        {
+            return false;
+        }
+    }
+    return problem.padH >= 0 && problem.padH <= I32_MAX && problem.padW >= 0
+           && problem.padW <= I32_MAX && problem.groups >= 1 && problem.groups <= MAX_GRID_DIM
+           && problem.c % problem.groups == 0 && problem.k % problem.groups == 0;
+}
+
 /// The plan @p kernel runs @p problem with, or std::nullopt when it does not serve it:
 /// conv_fwd_aot_serves and ConvFwdAotSpec.launch_plan of the packaging adapter
-/// (rocke/library/builders/common/convolution_forward.py). The padding is non-negative (the
-/// adapter's `_problem_error`: an implicit-GEMM instance bakes no padding, so its refuse()
-/// would not see it), every tensor's bytes fit the i32 launch ABI, the kernel admits the
+/// (rocke/library/builders/common/convolution_forward.py). The problem is well formed
+/// (wellFormed(): an implicit-GEMM instance bakes no padding, so its refuse() would not see
+/// a negative one), every tensor's bytes fit the i32 launch ABI, the kernel admits the
 /// problem (refuse()), and a direct kernel's launch fits: grid x one 32-bit dispatch, y and
 /// z 65535.
 inline std::optional<Plan> servedPlan(const CatalogKernel& kernel, const Problem& problem)
 {
-    if(problem.padH < 0 || problem.padW < 0
-       || !fitsI32Bytes({problem.n, problem.h, problem.w, problem.c})
+    if(!wellFormed(problem) || !fitsI32Bytes({problem.n, problem.h, problem.w, problem.c})
        || !fitsI32Bytes({problem.k, problem.y, problem.x, problem.cpg()})
        || !fitsI32Bytes({problem.n, problem.ho(), problem.wo(), problem.k})
        || kernel.refuse(problem).has_value())

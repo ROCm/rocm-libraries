@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -183,6 +184,63 @@ TEST(TestGfx1250ConvFwdAotGeometry, EveryInstanceRefusesANegativePadding)
         }
     }
     EXPECT_GT(directChecked, 0) << "no direct instance serves a padded problem";
+}
+
+// The adapter's _problem_error also refuses groups outside [1, 65535], C or K not divisible
+// by groups, and a stride or dilation below 1. servedPlan() refuses them too, before cpg()
+// and ho() divide by groups and stride: each instance's first served problem is refused
+// once any of them is broken.
+TEST(TestGfx1250ConvFwdAotGeometry, EveryInstanceRefusesAMalformedProblem)
+{
+    const std::vector<std::pair<const char*, void (*)(conv::Problem&)>> breaks = {
+        {"groups=0", [](conv::Problem& p) { p.groups = 0; }},
+        {"groups=65536",
+         [](conv::Problem& p) {
+             p.groups = 65536;
+             p.c = p.k = 65536;
+         }},
+        {"C % groups != 0",
+         [](conv::Problem& p) {
+             p.groups *= 2;
+             p.k = p.groups;
+             p.c = p.groups + 1;
+         }},
+        {"K % groups != 0",
+         [](conv::Problem& p) {
+             p.groups *= 2;
+             p.c = p.groups;
+             p.k = p.groups + 1;
+         }},
+        {"stride_h=0", [](conv::Problem& p) { p.strideH = 0; }},
+        {"stride_w=0", [](conv::Problem& p) { p.strideW = 0; }},
+        {"dilation_h=0", [](conv::Problem& p) { p.dilationH = 0; }},
+        {"dilation_w=0", [](conv::Problem& p) { p.dilationW = 0; }},
+    };
+    int64_t checked = 0;
+    for(const auto& expected : vectors::KERNELS)
+    {
+        const auto geometry = instanceGeometry(expected);
+        const auto kernel = conv::CatalogKernel::parse(geometry);
+        for(size_t index = 0; index < vectors::PROBLEMS.size(); ++index)
+        {
+            const auto problem = problemAt(index);
+            if(problem.dtype != geometry.dtype() || !conv::servedPlan(kernel, problem))
+            {
+                continue;
+            }
+            for(const auto& [name, breakIt] : breaks)
+            {
+                auto broken = problem;
+                breakIt(broken);
+                EXPECT_FALSE(conv::servedPlan(kernel, broken))
+                    << "instance " << expected.instanceId << " serves " << name << " (problem "
+                    << index << ")";
+            }
+            ++checked;
+            break;
+        }
+    }
+    EXPECT_GT(checked, 0) << "no instance serves a golden problem";
 }
 
 /// A depthwise problem on dw_wmma instance @p g's compiled filter and padding with @p n
