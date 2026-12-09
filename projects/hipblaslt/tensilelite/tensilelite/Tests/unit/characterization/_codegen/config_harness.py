@@ -603,10 +603,7 @@ def assert_config_rejects(config_path, arch, monkeypatch, capsys, expected_rejec
     """
     import tensilelite.BenchmarkProblems as benchmark_problems
 
-    def serial_map(function, objects, *_args, **_kwargs):
-        return [function(*args) for args in objects]
-
-    monkeypatch.setattr(benchmark_problems, "ParallelMap2", serial_map)
+    monkeypatch.setattr(benchmark_problems, "_poolSize", lambda: 1)
     solutions = solutions_from_config(config_path, arch=arch)
     rejection_counts = Counter(
         line.strip()
