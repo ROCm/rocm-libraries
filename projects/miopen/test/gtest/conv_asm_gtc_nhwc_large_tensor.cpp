@@ -457,12 +457,17 @@ INSTANTIATE_TEST_SUITE_P(StandardBatchPaddingFits,
                          testing::Combine(testing::Values(GetInRangeParams()),
                                           testing::Values(GetBatchPaddingFitsConvCase())));
 
-TEST(CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE, Fp16OverInt32ForcesFp32AtomicReduction)
+struct CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE
+    : public ::testing::TestWithParam<DevDescription>
+{
+};
+
+TEST_P(CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE, Fp16OverInt32ForcesFp32AtomicReduction)
 {
     const auto conv_case = GetFp16NchwInWindowConvCase();
     auto problem = conv_case.GetProblemDescription(miopen::conv::Direction::BackwardWeights);
 
-    MockHandle handle(DevDescription{"gfx942", 304, 64}, true);
+    MockHandle handle(GetParam(), true);
     miopen::ExecutionContext ctx(&handle);
     problem.SetupFloats(ctx);
     problem.SetupComputeType(ctx);
@@ -481,3 +486,8 @@ TEST(CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE, Fp16OverInt32ForcesFp3
     cfg.vector_store = 0;
     EXPECT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, cfg));
 }
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE,
+                         ::testing::Values(DevDescription{"gfx942", 304, 64},
+                                           DevDescription{"gfx950", 256, 64}));
