@@ -11869,7 +11869,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.defineSgpr("StaggerU", 1)
     self.defineSgpr("WGM", 1)
 
-    if kernel["LocalSplitU"] > 1:
+    # Read only by the K tail loop (its iteration count, its SRD limit and its unroll
+    # shifts). A persistent kernel that folds the tail into the main loop has none, and
+    # the register would otherwise be held for the whole kernel.
+    lsuTailLoop = not (isPersistent(kernel) and kernel["NoTailLoop"] and not kernel["TailloopInNll"])
+    if kernel["LocalSplitU"] > 1 and lsuTailLoop:
       self.defineSgpr("LSUTailLoopOffset", 1)
 
     # for packed batches without stride restrictions need to do something different here
