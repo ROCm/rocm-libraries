@@ -94,6 +94,31 @@ namespace TensileLite
         }
     }
     /**
+     * Elements covered by one MX scale on one operand, in Origami's problem_t convention
+     * (a_mx_block_size / b_mx_block_size): the K block times the free-dimension block
+     * (MXBlockFree, 1 for the usual 1xMXBlock layout). 0 means the operand has no MX scale.
+     * Same meaning as rocRoller's scaleType blockRowSize * blockColSize.
+     */
+    inline std::size_t origamiMxBlockSize(std::size_t mxBlock, std::size_t mxBlockFree)
+    {
+        if(mxBlock == 0)
+            return 0;
+        return mxBlock * std::max<std::size_t>(mxBlockFree, 1);
+    }
+
+    /**
+     * Sets the MX block sizes of an Origami problem from a Tensile problem. MX is a property
+     * of the problem (the MXBlockA/B predicates make every surviving solution agree with it),
+     * so it belongs in problem_t and not in the per-solution config_t.
+     */
+    template <typename Problem>
+    void setOrigamiMxBlockSizes(origami::problem_t& out, const Problem& problem)
+    {
+        out.a_mx_block_size = origamiMxBlockSize(problem.mxBlockA(), problem.mxBlockFreeA());
+        out.b_mx_block_size = origamiMxBlockSize(problem.mxBlockB(), problem.mxBlockFreeB());
+    }
+
+    /**
      * The Origami config of a solution: what Origami ranks the solution with. Whoever asks
      * Origami about a solution builds its config here, so that a launch decision (the Stream-K
      * grid) is taken with the config that was ranked. The workspace is unlimited, as for

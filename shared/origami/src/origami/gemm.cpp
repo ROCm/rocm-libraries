@@ -1539,6 +1539,12 @@ operand_traffic_t compute_operand_traffic(const problem_t& problem,
 
   traffic.a_iter_bytes = traffic.a_tile_bytes / traffic.k_iters;
   traffic.b_iter_bytes = traffic.b_tile_bytes / traffic.k_iters;
+  // MX scales: one byte per block_size elements of the WG's per-iteration A / B tile.
+  const double k_iter_len = std::min(mt_k, k_per_wg);
+  if (problem.a_mx_block_size != 0)
+    traffic.a_scale_iter_bytes = mt_m_active * k_iter_len / static_cast<double>(problem.a_mx_block_size);
+  if (problem.b_mx_block_size != 0)
+    traffic.b_scale_iter_bytes = mt_n_active * k_iter_len / static_cast<double>(problem.b_mx_block_size);
   traffic.a_cl_share   = std::min(1.0, problem.size.m * context.a_bytes / cl);
   traffic.b_cl_share   = std::min(1.0, problem.size.n * context.b_bytes / cl);
 
@@ -2011,10 +2017,6 @@ double compute_memory_latency(const problem_t& problem,
   if (hardware.is_cdna5()) return compute_memory_latency_cdna5(problem, hardware, config, context);
   const bool debug = context.debug;
 
-  // Extract parameters from structured types
-  const auto a_bits = datatype_to_bits(problem.a_dtype);
-  const auto b_bits = datatype_to_bits(problem.b_dtype);
-
   const size_t num_active_cus = context.active_cus;
   double bw_limited           = context.mem_bw_limited;
 
@@ -2025,22 +2027,19 @@ double compute_memory_latency(const problem_t& problem,
   // 2) Total loads per CU per K-iter (A + B, with MX scale bytes).  Same
   // formulation as estimate_cache_hit_rates (whole-tile bytes / K-iters), keeping
   // L_mem in per-K-iter cycles so L_mem_stream = L_mem * num_main_iters is consistent.
+  // Block scaled operands (MX, any element width: MXFP8 as well as MXFP4/6) also load one
+  // scale byte per block; the scales of a tile follow the tile's data through the caches, so
+  // they share its cache-line sharing and hit rates.
   const operand_traffic_t& traffic = context.traffic;
-  double Ld_CU_bytes = traffic.a_iter_bytes + traffic.b_iter_bytes;
-
-  // Block scaled datatypes (MX): add scale bytes
-  if (a_bits < 8 && problem.a_mx_block_size != 0)
-    Ld_CU_bytes += math::safe_ceil_div(config.mt.mk(), problem.a_mx_block_size);
-  if (b_bits < 8 && problem.b_mx_block_size != 0)
-    Ld_CU_bytes += math::safe_ceil_div(config.mt.nk(), problem.b_mx_block_size);
+  const double a_load_iter         = traffic.a_iter_bytes + traffic.a_scale_iter_bytes;
+  const double b_load_iter         = traffic.b_iter_bytes + traffic.b_scale_iter_bytes;
+  const double Ld_CU_bytes         = a_load_iter + b_load_iter;
 
   // 3) Total loads by all CUs, split by operand (per K-iter).  Cross-tile
   // cache-line sharing is modeled on load volume (cl_share): when M/N is small,
   // neighbouring tiles pack into the same cache line, cutting unique bytes.
-  double Ld_A_total =
-      traffic.a_iter_bytes * static_cast<double>(num_active_cus) * traffic.a_cl_share;
-  double Ld_B_total =
-      traffic.b_iter_bytes * static_cast<double>(num_active_cus) * traffic.b_cl_share;
+  double Ld_A_total = a_load_iter * static_cast<double>(num_active_cus) * traffic.a_cl_share;
+  double Ld_B_total = b_load_iter * static_cast<double>(num_active_cus) * traffic.b_cl_share;
 
   double total_Ld   = Ld_A_total + Ld_B_total;
 

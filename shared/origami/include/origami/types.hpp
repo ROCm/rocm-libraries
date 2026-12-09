@@ -595,6 +595,9 @@ struct operand_traffic_t {
   double b_tile_bytes = 0.0;
   double a_iter_bytes = 0.0;
   double b_iter_bytes = 0.0;
+  /// MX scale bytes one WG loads per K-iteration (one byte per scale); 0 without MX.
+  double a_scale_iter_bytes = 0.0;
+  double b_scale_iter_bytes = 0.0;
   double k_iters      = 1.0;
   double a_cl_share   = 1.0;
   double b_cl_share   = 1.0;
@@ -804,7 +807,9 @@ struct problem_t {
   /// Compute type.
   data_type_t mi_dtype = data_type_t::None;
 
-  /// MX block size.
+  /// MX block size: elements covered by one scale (K block times any free-dimension block),
+  /// 0 = operand has no MX scale. Scales are modeled as one byte each (E8M0), for any element
+  /// width.
   std::size_t a_mx_block_size = 0;
   std::size_t b_mx_block_size = 0;
 };

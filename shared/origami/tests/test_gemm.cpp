@@ -171,6 +171,60 @@ TEST_CASE("GEMM: compute_memory_latency", "[gemm]") {
   }
 }
 
+TEST_CASE("GEMM: MX scale traffic", "[gemm][mx]") {
+  // Scale bytes per K-iteration are one byte per block of the WG's A / B tile, for any element
+  // width, so an MXFP8 operand is scaled as well as MXFP4.
+  for (auto dtype : {origami::data_type_t::Float8, origami::data_type_t::Float4}) {
+    DYNAMIC_SECTION("dtype " << int(dtype) << " - traffic fields") {
+      auto hardware = make_hardware(950);
+      auto config   = make_config(256, 128, 128, 16, 16, 128);
+
+      auto problem    = make_problem(4096, 4096, 4096);
+      problem.a_dtype = dtype;
+      problem.b_dtype = dtype;
+
+      const origami::gemm::context_t none(problem, hardware, config);
+      REQUIRE(none.traffic.a_scale_iter_bytes == 0.0);
+      REQUIRE(none.traffic.b_scale_iter_bytes == 0.0);
+
+      problem.a_mx_block_size = 32;
+      problem.b_mx_block_size = 64;
+      const origami::gemm::context_t scaled(problem, hardware, config);
+      // 256 x 128 A tile and 128 x 128 B tile per iteration, one byte per block.
+      REQUIRE(scaled.traffic.a_scale_iter_bytes == Catch::Approx(256.0 * 128.0 / 32.0));
+      REQUIRE(scaled.traffic.b_scale_iter_bytes == Catch::Approx(128.0 * 128.0 / 64.0));
+      // The data traffic itself is untouched.
+      REQUIRE(scaled.traffic.a_iter_bytes == none.traffic.a_iter_bytes);
+      REQUIRE(scaled.traffic.b_iter_bytes == none.traffic.b_iter_bytes);
+    }
+  }
+
+  // Non-CDNA5 memory model: scale bytes raise the load volume, and smaller blocks raise it more.
+  for (int gpu_arch : {942, 950}) {
+    DYNAMIC_SECTION("gfx" << gpu_arch << " - MXFP8 memory latency grows with scale traffic") {
+      auto hardware = make_hardware(gpu_arch);
+      auto config   = make_config(256, 256, 128, 16, 16, 128, false, 8);
+
+      auto problem    = make_problem(4096, 4096, 8192);
+      problem.a_dtype = origami::data_type_t::Float8;
+      problem.b_dtype = origami::data_type_t::Float8;
+
+      auto latency = [&](size_t block) {
+        problem.a_mx_block_size = block;
+        problem.b_mx_block_size = block;
+        return origami::gemm::compute_memory_latency(
+            problem, hardware, config, origami::gemm::context_t(problem, hardware, config));
+      };
+
+      const double none = latency(0);
+      const double b128 = latency(128);
+      const double b32  = latency(32);
+      REQUIRE(b128 > none);
+      REQUIRE(b32 > b128);
+    }
+  }
+}
+
 TEST_CASE("GEMM: compute_tile_latency", "[gemm]") {
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - verify larger tiles have higher latency") {

@@ -471,3 +471,101 @@ TEST(PredictionLibraryTest, Int4MapsToOrigamiInt4)
 {
     EXPECT_EQ(datatypeToAnalyticalDatatype(rocisa::DataType::Int4), origami::data_type_t::Int4);
 }
+
+namespace
+{
+    ContractionProblemGemm makeGemmProblem()
+    {
+        return ContractionProblemGemm::GEMM(
+            false, false, 256, 256, 256, 256, 256, 256, 1.0, false, 1);
+    }
+}
+
+// A problem without MX scales hands Origami block size 0 on both operands.
+TEST(PredictionLibraryTest, OrigamiMxBlockSizeIsZeroWithoutMxScales)
+{
+    auto problem = makeGemmProblem();
+
+    origami::problem_t origami_problem;
+    origami_problem.a_mx_block_size = 99; // must be overwritten
+    origami_problem.b_mx_block_size = 99;
+    setOrigamiMxBlockSizes(origami_problem, problem);
+
+    EXPECT_EQ(origami_problem.a_mx_block_size, 0u);
+    EXPECT_EQ(origami_problem.b_mx_block_size, 0u);
+}
+
+// The block size is the problem's MXBlock; A and B are independent.
+TEST(PredictionLibraryTest, OrigamiMxBlockSizeComesFromTheProblem)
+{
+    for(int block : {32, 64, 128})
+    {
+        auto problem = makeGemmProblem();
+        problem.setMXScaleA(rocisa::DataType::E8, block, {}, /*padScaleTensor=*/false);
+
+        origami::problem_t origami_problem;
+        setOrigamiMxBlockSizes(origami_problem, problem);
+        EXPECT_EQ(origami_problem.a_mx_block_size, static_cast<size_t>(block)) << block;
+        EXPECT_EQ(origami_problem.b_mx_block_size, 0u) << block;
+
+        problem.setMXScaleB(rocisa::DataType::E8, 32, {}, /*padScaleTensor=*/false);
+        setOrigamiMxBlockSizes(origami_problem, problem);
+        EXPECT_EQ(origami_problem.a_mx_block_size, static_cast<size_t>(block)) << block;
+        EXPECT_EQ(origami_problem.b_mx_block_size, 32u) << block;
+    }
+}
+
+// A scale that also spans MXBlockFree elements of the free dimension covers
+// MXBlock * MXBlockFree elements, as in rocRoller's blockRowSize * blockColSize.
+TEST(PredictionLibraryTest, OrigamiMxBlockSizeCountsTheFreeDimensionBlock)
+{
+    auto problem = makeGemmProblem();
+    problem.setMXScaleA(rocisa::DataType::E8, 32, {}, /*padScaleTensor=*/false, /*mxBlockFree=*/2);
+    problem.setMXScaleB(rocisa::DataType::E8, 32, {}, /*padScaleTensor=*/false, /*mxBlockFree=*/4);
+
+    origami::problem_t origami_problem;
+    setOrigamiMxBlockSizes(origami_problem, problem);
+    EXPECT_EQ(origami_problem.a_mx_block_size, 64u);
+    EXPECT_EQ(origami_problem.b_mx_block_size, 128u);
+
+    EXPECT_EQ(origamiMxBlockSize(0, 4), 0u);  // no MX scale: the free block is irrelevant
+    EXPECT_EQ(origamiMxBlockSize(32, 0), 32u); // a free block below 1 counts as 1
+    EXPECT_EQ(origamiMxBlockSize(32, 1), 32u);
+}
+
+// MX stays a problem property: the config list the library ranks is unchanged by it,
+// and the MXBlockA predicate still decides which solutions are returned.
+TEST(PredictionLibraryTest, MxProblemStillFiltersSolutionsByMxBlock)
+{
+    hip::HipAMDGPU hardware;
+    hardware.processor          = AMDGPU::Processor::gfx950;
+    hardware.computeUnitCount   = 256;
+    hardware.deviceName         = "mx-block-selection-test";
+    hardware.analyticalHardware = std::make_shared<origami::hardware_t>(
+        origami::hardware_t::architecture_t::gfx950,
+        256, 163840, 262144, 8, 1.0, 1.0, 1.0, 4000000, 1.2, 1,
+        std::make_tuple(0.0, 0.008, 0.0));
+
+    auto block32  = makeMappedSolution(0);
+    auto block128 = makeMappedSolution(1);
+    block32->problemPredicate  = std::make_shared<Predicates::Contraction::MXBlockA>(32);
+    block128->problemPredicate = std::make_shared<Predicates::Contraction::MXBlockA>(128);
+
+    SolutionMap<ContractionSolution> solutions{{0, block32}, {1, block128}};
+    ContractionProblemPredictionLibrary lib;
+    loadPredictionLibrary({0, 1}, solutions, lib);
+    ASSERT_EQ(lib.origami_config_list.size(), 2u);
+
+    for(int block : {32, 128})
+    {
+        auto problem = makeGemmProblem();
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setMXScaleA(rocisa::DataType::E8, block, {}, /*padScaleTensor=*/false);
+
+        // Ranking with the MX block size set must not throw and must keep the predicate.
+        auto selected = lib.findTopSolutions(problem, hardware, 2);
+        ASSERT_EQ(selected.size(), 1u) << block;
+        EXPECT_EQ(selected.front(), block == 32 ? block32 : block128) << block;
+    }
+}
