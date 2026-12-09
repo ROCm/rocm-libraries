@@ -161,8 +161,9 @@ std::string lower_built_llvm(rocke_ir_builder_t* b, const char* arch)
     char* text = nullptr;
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = 0;
+    /* An explicit flavor: a host test must not need an installed COMGR to choose one. */
     if(rocke_lower_kernel_to_llvm_ex(
-           rocke_ir_builder_kernel(b), ROCKE_LLVM_FLAVOR_AUTO, arch, &text, err, sizeof err)
+           rocke_ir_builder_kernel(b), ROCKE_LLVM_FLAVOR_LLVM20, arch, &text, err, sizeof err)
            == ROCKE_OK
        && text)
         ll.assign(text);
