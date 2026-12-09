@@ -79,23 +79,54 @@ GFX125_GDPA_MEGA_Q_KEPT = (
     "a.stride_q == a.stride_o && a.nhead_stride_q == a.nhead_stride_o && "
     "(t.is_group_mode || a.batch_stride_q == a.batch_stride_o))"
 )
-# ... as do the streaming calls with the norms' arguments and no residual, for those
-# instances' end of a tile (the layer norm in registers).
-GFX125_GDPA_MEGA_KEPT = (
-    f"({GFX125_GDPA_MEGA_Q_KEPT} || "
-    f"({GFX125_GDPA_MEGA_AFFINE} && a.norm_residual_ptr == nullptr && "
-    f"!({GFX125_GDPA_MEGA_STAGED})))"
-)
-# (affine, stream, kept) of the mega instances
-GDPA_MEGA_VARIANTS = (
-    (False, False, False),
-    (False, True, False),
-    (True, False, False),
-    (True, True, False),
-    (True, True, True),
-)
-# (q residual, layer norm) of the mega instances
-GDPA_MEGA_NORMS = ((False, False), (True, False), (False, True), (True, True))
+# The norm structures the mega instances are generated for (generate.py --norms), each
+# ((q residual, layer norm) ..., (affine, stream, kept) ...):
+# - "prenorm": the pre-norm block y = RMSNorm(GDPA(LN(x), K, V) + LN(x)), and x + y. Two
+#   instances: the keys staged (up to GFX125_GDPA_MEGA_STAGED_KEYS, no x), and Q kept in LDS
+#   (the rest). They take the norms' weights and bias or none.
+# - "all": every combination of the RMS norm with the Q residual, the layer norm, the norms'
+#   arguments and a residual tensor of its own.
+# A call of another structure has no instance (ck_tile_gdpa then runs the norms as PyTorch
+# operators around the attention's kernel).
+GDPA_MEGA_NORM_SETS = {
+    "prenorm": (((True, True),), ((True, False, False), (True, True, True))),
+    "all": (
+        ((False, False), (True, False), (False, True), (True, True)),
+        (
+            (False, False, False),
+            (False, True, False),
+            (True, False, False),
+            (True, True, False),
+            (True, True, True),
+        ),
+    ),
+}
+GDPA_MEGA_NORMS, GDPA_MEGA_VARIANTS = GDPA_MEGA_NORM_SETS["prenorm"]
+
+
+def set_mega_norms(name: str) -> None:
+    """The mega instances' norm structures: a name of GDPA_MEGA_NORM_SETS."""
+    global GDPA_MEGA_NORMS, GDPA_MEGA_VARIANTS
+    GDPA_MEGA_NORMS, GDPA_MEGA_VARIANTS = GDPA_MEGA_NORM_SETS[name]
+
+
+def _mega_affine() -> str:
+    """The call gives a norm argument: what tells the instances with their code from those
+    without, where both are generated."""
+    if any(not affine for affine, _, _ in GDPA_MEGA_VARIANTS):
+        return GFX125_GDPA_MEGA_AFFINE
+    return "true"
+
+
+def _mega_kept() -> str:
+    """The kQKept instance's calls: a residual that is Q, and the streaming calls with the
+    norms' arguments and no residual (for that instance's end of a tile, the layer norm in
+    registers)."""
+    return (
+        f"({GFX125_GDPA_MEGA_Q_KEPT} || "
+        f"({_mega_affine()} && a.norm_residual_ptr == nullptr && "
+        f"!({GFX125_GDPA_MEGA_STAGED})))"
+    )
 
 _PATHS = {
     # path: (kBlockPerCu, policy, extra dispatch constraint); resident first
@@ -450,21 +481,19 @@ class GdpaFwdKernel:
         """The mega instance of a call: with weights or without, keys staged or streaming."""
         if not self.is_mega:
             return CppConstraint()
-        affine = (
-            GFX125_GDPA_MEGA_AFFINE if self.affine else f"!{GFX125_GDPA_MEGA_AFFINE}"
-        )
+        affine = _mega_affine() if self.affine else f"!{GFX125_GDPA_MEGA_AFFINE}"
         staged = (
             f"!({GFX125_GDPA_MEGA_STAGED})" if self.stream else GFX125_GDPA_MEGA_STAGED
         )
         # (a residual that is Q, whatever the keys; no residual, the keys streaming: the
         # kQKept instance)
         if self.kept:
-            return CppConstraint(GFX125_GDPA_MEGA_KEPT)
+            return CppConstraint(_mega_kept())
         if self.affine:
             return (
                 CppConstraint(affine)
                 & CppConstraint(staged)
-                & CppConstraint(f"!{GFX125_GDPA_MEGA_KEPT}")
+                & CppConstraint(f"!{_mega_kept()}")
             )
         return CppConstraint(affine) & CppConstraint(staged)
 

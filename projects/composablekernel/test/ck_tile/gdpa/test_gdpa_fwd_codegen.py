@@ -21,6 +21,11 @@ sys.path.insert(0, str(_GDPA_DIR))
 
 from codegen.ops import gdpa_fwd  # noqa: E402
 
+# These tests are of every norm structure the generator has ("all"); the default set, the
+# pre-norm block alone, has tests of its own (TestInventory.test_prenorm_inventory,
+# TestDispatch.test_prenorm_set).
+gdpa_fwd.set_mega_norms("all")
+
 _TILE = "b128x32x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32"
 
 # The instances: batch mode has unpadded ones only, which take any length.
@@ -61,6 +66,25 @@ class TestInventory(unittest.TestCase):
     def test_inventory(self):
         kernels = gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None)
         self.assertEqual(sorted(k.filename for k in kernels), _EXPECTED_BLOBS)
+
+    def test_prenorm_inventory(self):
+        # the default set: the pre-norm block's two instances (the keys staged, Q kept)
+        gdpa_fwd.set_mega_norms("prenorm")
+        try:
+            kernels = gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None)
+        finally:
+            gdpa_fwd.set_mega_norms("all")
+        self.assertEqual(
+            sorted(k.filename for k in kernels),
+            sorted(
+                b
+                for b in _EXPECTED_BLOBS
+                if "_mega_" not in b
+                or "_o1_mega_qres_ln_affine_npad_" in b
+                or "_o1_mega_qres_ln_affine_pssk_" in b
+                or "_o1_mega_qres_ln_affine_stream_resq_" in b
+            ),
+        )
 
     def test_no_instances_without_gfx125(self):
         self.assertEqual(gdpa_fwd.get_gdpa_fwd_blobs(["gfx942"], None), [])
@@ -239,22 +263,30 @@ class TestDispatch(unittest.TestCase):
         (d / "hip" / "hip_runtime.h").write_text(_HOST_HIP_STUB)
         (d / "gdpa_fwd.hpp").write_text(_HOST_GDPA_STUB)
         (d / "main.cpp").write_text(_HOST_MAIN)
-        api = gdpa_fwd.render_api(gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None))
-        (d / "gdpa_fwd_api.cpp").write_text(api)
-        cls._exe = d / "dispatch"
-        subprocess.run(
-            [
-                _HOST_CXX,
-                "-std=c++17",
-                "-I",
-                str(d),
-                str(d / "main.cpp"),
-                str(d / "gdpa_fwd_api.cpp"),
-                "-o",
-                str(cls._exe),
-            ],
-            check=True,
-        )
+        # a dispatcher a set of norm structures: every one, and the default
+        cls._exes = {}
+        for norm_set in ("all", "prenorm"):
+            gdpa_fwd.set_mega_norms(norm_set)
+            try:
+                api = gdpa_fwd.render_api(gdpa_fwd.get_gdpa_fwd_blobs(["gfx1250"], None))
+            finally:
+                gdpa_fwd.set_mega_norms("all")
+            (d / f"gdpa_fwd_api_{norm_set}.cpp").write_text(api)
+            cls._exes[norm_set] = d / f"dispatch_{norm_set}"
+            subprocess.run(
+                [
+                    _HOST_CXX,
+                    "-std=c++17",
+                    "-I",
+                    str(d),
+                    str(d / "main.cpp"),
+                    str(d / f"gdpa_fwd_api_{norm_set}.cpp"),
+                    "-o",
+                    str(cls._exes[norm_set]),
+                ],
+                check=True,
+            )
+        cls._exe = cls._exes["all"]
 
     @classmethod
     def tearDownClass(cls):
@@ -275,11 +307,12 @@ class TestDispatch(unittest.TestCase):
         num_cus=256,
         device="gfx1250",
         norms=0,
+        norm_set="all",
     ):
         env = dict(os.environ, GDPA_TEST_NUM_CUS=str(num_cus), GDPA_TEST_DEVICE=device)
         out = subprocess.run(
             [
-                str(self._exe),
+                str(self._exes[norm_set]),
                 dtype,
                 str(hdim),
                 str(group),
@@ -355,6 +388,31 @@ class TestDispatch(unittest.TestCase):
         self.assertEqual(self.select(batch=255, nhead=2, seqlen_q=1000)[2], "qloop")
         self.assertEqual(self.select(batch=128, nhead=2, seqlen_q=12289)[2], "resident")
         self.assertEqual(self.select(batch=256, nhead=2, num_cus=257)[2], "qloop")
+
+    def test_prenorm_set(self):
+        # The default set: the layer norm, the Q residual and the RMS norm (7), with the norms'
+        # arguments or none. The keys staged up to 128; Q kept for a residual that is Q
+        # (64 + 128) and for streaming keys. A residual tensor of its own (64) needs the keys
+        # staged; any other combination of the norms has no instance.
+        def sel(**kw):
+            r = self.select(norm_set="prenorm", **kw)
+            return None if r is None else r[2]
+
+        staged, kept = "mega_qres_ln_affine", "mega_qres_ln_affine_stream_resq"
+        for args in (0, 8, 8 + 16 + 32):
+            self.assertEqual(sel(norms=7 + args, seqlen_k=128), staged)
+            self.assertEqual(sel(norms=7 + args, seqlen_k=129), kept)
+            self.assertEqual(sel(norms=7 + args + 64 + 128, seqlen_k=100), kept)
+            self.assertEqual(sel(norms=7 + args + 64 + 128, seqlen_k=1000), kept)
+        self.assertEqual(sel(norms=7 + 8 + 64, seqlen_k=100), staged)
+        self.assertIsNone(sel(norms=7 + 8 + 64, seqlen_k=300))
+        for norms in (1, 3, 5, 1 + 8, 3 + 8 + 64 + 128):
+            self.assertIsNone(sel(norms=norms), norms)
+        # one to three heads in the workgroup, as with every structure
+        self.assertEqual(sel(norms=7, nhead=2), kept)
+        self.assertIsNone(sel(norms=7, nhead=6, nhead_k=3))
+        # without the norms: the plain kernels
+        self.assertEqual(sel(), "resident")
 
     def test_norms_select_mega(self):
         # the RMS norm (1), with the Q residual (2) and the layer norm (4): the mega kernel

@@ -39,7 +39,7 @@ out = gdpa_infer(q, k, v, cu_seqlens_q=None, cu_seqlens_k=None, max_seqlen_q=Non
                  max_seqlen_k=None, scale=1.0, activation="fast_gelu", out=None)
 ```
 
-Every function also takes the fused norms (up to 48 query heads; see the example's README):
+Every function also takes the fused norms (see the example's README). The kernels fuse the pre-norm block (`fused_rms_norm`, `fused_q_residual_add` and `fused_layernorm` together) on up to 48 query heads; any other combination of the norms, or more heads, runs the attention's kernel with the norms as PyTorch operators around it:
 
 ```python
 # q' = layer_norm(q) * layernorm_weight + layernorm_bias                  (fused_layernorm)
@@ -51,8 +51,7 @@ out = gdpa_infer(q, k, v, ..., fused_rms_norm=True, fused_q_residual_add=True,
 
 Each norm is over a query row's `h * 128` values; the weights and the bias have that many,
 `residual` out's size (passing `q` itself, or a view of it, as `residual` is the fastest:
-the kernel then reads it once). A call no kernel serves (other head counts) raises
-`NotImplementedError`.
+the kernel then reads it once).
 
 `gdpa_varlen_func` further takes, by keyword:
 

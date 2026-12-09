@@ -296,12 +296,24 @@ def test_gdpa_fused_layernorm_matches_layer_norm_on_nearly_constant_rows(dtype, 
 
 
 def test_gdpa_fused_q_residual_scale_0():
-    # the Q residual on a scale next to 0 has no kernel (some would overflow): it raises
+    # the Q residual on a scale next to 0 has no kernel (some would overflow): the norms run
+    # around the attention's kernel
     q, k, v = jagged([300], [300], 3, 3, torch.bfloat16)
     lens = offsets([300], q.device)
-    with pytest.raises(NotImplementedError):
-        gdpa_varlen_func(
-            q, k, v, lens, lens, 300, 300, scale=0.0, fused_rms_norm=True, fused_q_residual_add=True
+    for q_residual in (True, False):
+        out = gdpa_varlen_func(
+            q,
+            k,
+            v,
+            lens,
+            lens,
+            300,
+            300,
+            scale=0.0,
+            fused_rms_norm=True,
+            fused_q_residual_add=q_residual,
         )
-    out = gdpa_varlen_func(q, k, v, lens, lens, 300, 300, scale=0.0, fused_rms_norm=True)
-    assert torch.isfinite(out.float()).all()
+        ref = norms_ref(q, k, v, [300], [300], 0.0, q_residual, False, None, None, None, None)
+        assert torch.isfinite(out.float()).all()
+        if q_residual:
+            assert rel_l2(out, ref) < tolerance(torch.bfloat16)

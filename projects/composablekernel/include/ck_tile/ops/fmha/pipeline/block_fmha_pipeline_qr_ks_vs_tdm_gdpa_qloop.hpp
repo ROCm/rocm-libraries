@@ -698,12 +698,21 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         ClusterPublish(c, team, 0, mean);
         ClusterPublish(c, team, 1, css);
         ClusterSync();
+        // (another workgroup's of the cluster are read; this one's are in registers, and a
+        // workgroup past the cluster's is not read: nothing of it counts)
+        const Sum own_mean = mean;
+        const Sum own_css  = css;
         Sum means[kClusterGroupsMax], csss[kClusterGroupsMax];
         static_for<0, kClusterGroupsMax, 1>{}([&](auto i_group) {
-            auto mean_slot = ClusterSlot(c, i_group, 0, mean);
-            auto css_slot  = ClusterSlot(c, i_group, 1, css);
-            means[i_group] = load_tile(mean_slot);
-            csss[i_group]  = load_tile(css_slot);
+            means[i_group] = own_mean;
+            csss[i_group]  = own_css;
+            if(i_group < c.groups && i_group != c.group)
+            {
+                auto mean_slot = ClusterSlot(c, i_group, 0, mean);
+                auto css_slot  = ClusterSlot(c, i_group, 1, css);
+                means[i_group] = load_tile(mean_slot);
+                csss[i_group]  = load_tile(css_slot);
+            }
         });
         mean       = means[0];
         css        = csss[0];
@@ -733,10 +742,15 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         for(index_t g0 = kClusterGroupsMax; g0 < c.groups; g0 += kClusterGroupsMax)
         {
             static_for<0, kClusterGroupsMax, 1>{}([&](auto i) {
-                auto mean_slot = ClusterSlot(c, g0 + i, 0, mean);
-                auto css_slot  = ClusterSlot(c, g0 + i, 1, css);
-                means[i]       = load_tile(mean_slot);
-                csss[i]        = load_tile(css_slot);
+                means[i] = own_mean;
+                csss[i]  = own_css;
+                if(g0 + i < c.groups && g0 + i != c.group)
+                {
+                    auto mean_slot = ClusterSlot(c, g0 + i, 0, mean);
+                    auto css_slot  = ClusterSlot(c, g0 + i, 1, css);
+                    means[i]       = load_tile(mean_slot);
+                    csss[i]        = load_tile(css_slot);
+                }
             });
             static_for<0, kClusterGroupsMax, 1>{}([&](auto i) {
                 const bool counts = g0 + i < c.groups;
@@ -775,10 +789,15 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         const ClusterSlots c = ClusterSlotsOf(arena, team, row0);
         ClusterPublish(c, team, 2, sum);
         ClusterSync();
+        const Sum own = sum;
         Sum sums[kClusterGroupsMax];
         static_for<0, kClusterGroupsMax, 1>{}([&](auto i_group) {
-            auto slot     = ClusterSlot(c, i_group, 2, sum);
-            sums[i_group] = load_tile(slot);
+            sums[i_group] = own;
+            if(i_group < c.groups && i_group != c.group)
+            {
+                auto slot     = ClusterSlot(c, i_group, 2, sum);
+                sums[i_group] = load_tile(slot);
+            }
         });
         sum = sums[0];
         static_for<1, kClusterGroupsMax, 1>{}([&](auto i_group) {
@@ -790,8 +809,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         for(index_t g0 = kClusterGroupsMax; g0 < c.groups; g0 += kClusterGroupsMax)
         {
             static_for<0, kClusterGroupsMax, 1>{}([&](auto i) {
-                auto slot = ClusterSlot(c, g0 + i, 2, sum);
-                sums[i]   = load_tile(slot);
+                sums[i] = own;
+                if(g0 + i < c.groups && g0 + i != c.group)
+                {
+                    auto slot = ClusterSlot(c, g0 + i, 2, sum);
+                    sums[i]   = load_tile(slot);
+                }
             });
             static_for<0, kClusterGroupsMax, 1>{}([&](auto i) {
                 const float one = g0 + i < c.groups ? 1.f : 0.f;

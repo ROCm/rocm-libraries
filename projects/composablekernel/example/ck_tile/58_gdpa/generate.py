@@ -30,7 +30,14 @@ if __name__ == "__main__":
         default="",
         help="fnmatch inclusion filter on the instance names, '|' between alternatives",
     )
+    parser.add_argument(
+        "--norms",
+        default="prenorm",
+        choices=sorted(gdpa_fwd.GDPA_MEGA_NORM_SETS),
+        help="the norm structures the mega (fused norm) instances are generated for",
+    )
     args = parser.parse_args()
+    gdpa_fwd.set_mega_norms(args.norms)
 
     targets = args.targets.split(",")
     list_handler, write_handler = HANDLERS[args.api]

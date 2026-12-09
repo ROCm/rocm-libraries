@@ -87,16 +87,24 @@ More than three query heads (up to 48) take a workgroup per three heads, launche
 cluster: past its teams' exchange each workgroup writes its rows' sums to
 `gdpa_fwd_args::norm_scratch_ptr`, the cluster meets at its barrier, and every workgroup reads
 the others'. The caller provides that scratch, `gdpa_fwd_norm_scratch_floats()` floats whose
-contents do not matter (the runner and the Python module allocate it). Per data type and mode there is an instance for each combination of
-the Q residual, the layer norm, the norms' arguments (weights, bias or residual given: their
-code costs registers, so the plain instances leave it out) and how the keys reach a team: up
-to 128 keys a batch (`max_seqlen_k <= 128`) stay staged in LDS, more stream through it.
+contents do not matter (the runner and the Python module allocate it).
 
-A residual that is Q itself (`norm_residual_ptr == q_ptr`, Q and O of one layout: the
-pre-norm block `x + RMSNorm(GDPA(LayerNorm(x), K, V) + LayerNorm(x))`) has instances of its
-own (`_resq`): a team keeps a tile's Q in LDS until its O takes it, so the residual is not
-read from memory a second time. They serve any number of keys, and the calls with weights and
-no residual whose keys stream (their layer norm runs in registers).
+Which norm structures have a kernel is a build option, `GDPA_FWD_NORMS` (`generate.py
+--norms`):
+
+- `prenorm` (the default): the pre-norm block, `y = RMSNorm(GDPA(LayerNorm(x), K, V) +
+  LayerNorm(x))` and `x + y` (the layer norm, the Q residual and the RMS norm together, with
+  the norms' weights and bias or none). Two instances per data type and mode: one stages up
+  to 128 keys a batch in LDS (`max_seqlen_k <= 128`, without the outer `x`); the other
+  (`_resq`) keeps a tile's Q in LDS until its O takes it, for the outer `x`
+  (`norm_residual_ptr == q_ptr`, Q and O of one layout: it is not read from memory a second
+  time) and for keys that stream. A residual tensor of its own needs the staged keys.
+- `all`: an instance for each combination of the RMS norm with the Q residual, the layer
+  norm, the norms' arguments and how the keys reach a team.
+
+A call of a structure that has no instance is not served by `gdpa_fwd()`; `ck_tile_gdpa`
+then runs the attention's kernel and the norms as PyTorch operators around it. The run-time
+arguments (the activation, the mask, `out_scale`, the head count) are every instance's.
 
 Runner: `-rms_norm=1`, `-q_residual=1`, `-layernorm=1`, `-norm_weights=1`,
 `-norm_residual=1` (a tensor of its own) or `2` (Q), `-norm_eps=`.

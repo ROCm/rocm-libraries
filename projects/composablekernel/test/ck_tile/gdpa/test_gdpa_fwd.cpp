@@ -147,15 +147,18 @@ TEST_P(GdpaFwdMega, MatchesReference)
     config.selected_kernel       = &kname;
     const gdpa_fwd_result result = dtype == "fp16" ? run_gdpa_fwd<GdpaFwdFp16>(p, config)
                                                    : run_gdpa_fwd<GdpaFwdBf16>(p, config);
+    // The kernels fuse the pre-norm block (the layer norm, the Q residual, the RMS norm:
+    // GDPA_FWD_NORMS prenorm), in two instances: the keys staged (up to 128, and no residual
+    // that is Q), and Q kept in LDS (the rest). A residual tensor of its own needs the keys
+    // staged; any other combination of the norms has no instance.
+    const bool kept = norm_args == 2 || keys > 128;
+    if(!(q_residual && layernorm) || (norm_args == 1 && kept))
+    {
+        EXPECT_EQ(result, gdpa_fwd_result::no_instance);
+        return;
+    }
     ASSERT_EQ(result, gdpa_fwd_result::success);
-    // (the instance with the arguments' code where they are given; up to 128 keys a batch
-    // staged, more streaming; a residual that is Q, or arguments without a residual on
-    // streaming keys: the instance that keeps Q in LDS)
-    const std::string path = std::string("_mega") + (q_residual ? "_qres" : "") +
-                             (layernorm ? "_ln" : "") + (norm_args != 0 ? "_affine" : "") +
-                             (norm_args == 2 || (norm_args == 3 && keys > 128) ? "_stream_resq"
-                              : keys > 128                                     ? "_stream"
-                                                                               : "") +
+    const std::string path = std::string("_mega_qres_ln_affine") + (kept ? "_stream_resq" : "") +
                              (group ? "_pssk_" : "_npad_");
     EXPECT_NE(kname.find(path), std::string::npos) << kname;
 }
@@ -421,7 +424,8 @@ TEST(GdpaFwdEdge, EmptyBatches)
 // ... and the mega kernel's: the norms of no keys' O (0, or the Q residual)
 TEST(GdpaFwdEdge, MegaEmptyBatches)
 {
-    for(int norms = 0; norms < 4; ++norms)
+    // (the keys staged, and streaming)
+    for(int keys : {100, 256})
     {
         gdpa_fwd_problem p;
         p.mode       = mode_enum::group;
@@ -430,15 +434,15 @@ TEST(GdpaFwdEdge, MegaEmptyBatches)
         p.batch      = 4;
         p.scale      = 1.f / 16;
         p.rms_norm   = true;
-        p.q_residual = norms & 1;
-        p.layernorm  = norms & 2;
+        p.q_residual = true;
+        p.layernorm  = true;
         p.seqlen_q.assign(p.batch, 200);
-        p.seqlen_k.assign(p.batch, 256);
+        p.seqlen_k.assign(p.batch, keys);
         p.seqlen_k[1] = 0;
         p.seqlen_q[2] = 0;
         gdpa_fwd_run_config config;
         config.repeat = 0;
-        EXPECT_EQ(run_gdpa_fwd<GdpaFwdBf16>(p, config), gdpa_fwd_result::success) << norms;
+        EXPECT_EQ(run_gdpa_fwd<GdpaFwdBf16>(p, config), gdpa_fwd_result::success) << keys;
     }
 }
 
