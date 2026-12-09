@@ -107,6 +107,62 @@ private:
     unsigned int _maxThreads;
 };
 
+// What the builder last asked SdpaModuleCache::load for.
+struct SdpaLoadRequest
+{
+    std::string tocKey;
+    std::string arch;
+    std::string funcName;
+};
+
+SdpaLoadRequest& lastSdpaLoadRequest()
+{
+    static SdpaLoadRequest s_request;
+    return s_request;
+}
+
+// Records the request and refuses it, as a code object HIP cannot load would.
+CachedModule
+    refuseSdpaModule(const std::string& tocKey, const std::string& arch, const char* funcName)
+{
+    lastSdpaLoadRequest() = {tocKey, arch, funcName};
+    return nullptr;
+}
+
+// Records the request and returns a module that is never launched.
+CachedModule
+    stubSdpaModule(const std::string& tocKey, const std::string& arch, const char* funcName)
+{
+    lastSdpaLoadRequest() = {tocKey, arch, funcName};
+    return std::make_shared<HipModuleGuard>();
+}
+
+// Swaps the loader and empties the builder's module cache on entry and exit, so no
+// module cached before answers the lookup and no stub outlives the test in the cache.
+// Also forgets the last recorded request, so no earlier run's fields are read as this one's.
+class ScopedSdpaModuleLoader
+{
+public:
+    explicit ScopedSdpaModuleLoader(SdpaModuleLoader loader)
+        : _previous(std::exchange(sdpaModuleLoaderForTesting(), loader))
+    {
+        SdpaFwdPlanBuilder::moduleCache().clear();
+        lastSdpaLoadRequest() = {};
+    }
+    ~ScopedSdpaModuleLoader()
+    {
+        sdpaModuleLoaderForTesting() = _previous;
+        SdpaFwdPlanBuilder::moduleCache().clear();
+    }
+    ScopedSdpaModuleLoader(const ScopedSdpaModuleLoader&) = delete;
+    ScopedSdpaModuleLoader& operator=(const ScopedSdpaModuleLoader&) = delete;
+    ScopedSdpaModuleLoader(ScopedSdpaModuleLoader&&) = delete;
+    ScopedSdpaModuleLoader& operator=(ScopedSdpaModuleLoader&&) = delete;
+
+private:
+    SdpaModuleLoader _previous;
+};
+
 // Answers isApplicable's device query with a fixed architecture, so the applicability
 // rules of each served architecture run on any host, with or without a GPU.
 class SdpaFwdPlanBuilderForArch : public SdpaFwdPlanBuilder
@@ -3283,6 +3339,58 @@ TEST_F(TestSdpaFwdPlanBuilder, BuildPlanThrowsForKernelBelowLaunchBlock)
         EXPECT_NE(std::string(e.what()).find("accepts at most 511 threads per block"),
                   std::string::npos)
             << e.what();
+    }
+}
+
+// A kernel module that fails to load makes buildPlan throw, naming the tocKey and
+// arch it asked for, and leaves no plan. The control run, with a module that loads,
+// builds a plan from the same graph, so the throw comes from the null module alone.
+TEST_F(TestSdpaFwdPlanBuilder, BuildPlanThrowsWhenTheKernelModuleFailsToLoad)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::string deviceString
+        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
+    if(deviceString != "gfx942" && deviceString != "gfx950")
+    {
+        GTEST_SKIP();
+    }
+
+    const auto builder = createSdpaFwdGraph({4, 8, 256, 128});
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(builder.GetBufferPointer(),
+                                                                        builder.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper dummyCfg(nullptr, 0);
+
+    {
+        const ScopedSdpaModuleLoader refuse(&refuseSdpaModule);
+        Context context;
+        try
+        {
+            _planBuilder.buildPlan(_handle, gw, dummyCfg, context);
+            FAIL() << "buildPlan returned although the kernel module failed to load";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+            const auto& request = lastSdpaLoadRequest();
+            EXPECT_EQ(request.tocKey.rfind("fmha_v3_fwd/", 0), 0u) << request.tocKey;
+            EXPECT_NE(request.tocKey.find("fwd_hd128_bf16"), std::string::npos) << request.tocKey;
+            EXPECT_EQ(request.arch, deviceString);
+            EXPECT_NE(std::string(e.what()).find("failed to load kernel tocKey='" + request.tocKey
+                                                 + "' arch='" + deviceString + "'"),
+                      std::string::npos)
+                << e.what();
+        }
+        EXPECT_FALSE(context.hasValidPlan());
+        EXPECT_EQ(SdpaFwdPlanBuilder::moduleCache().size(), 0u);
+    }
+
+    {
+        const ScopedSdpaModuleLoader stub(&stubSdpaModule);
+        Context control;
+        EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, gw, dummyCfg, control));
+        EXPECT_TRUE(control.hasValidPlan());
+        EXPECT_EQ(SdpaFwdPlanBuilder::moduleCache().size(), 1u);
     }
 }
 

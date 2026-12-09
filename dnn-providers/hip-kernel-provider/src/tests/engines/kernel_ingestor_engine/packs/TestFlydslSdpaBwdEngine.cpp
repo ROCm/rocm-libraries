@@ -611,25 +611,6 @@ size_t workspaceBytesOf(const SdpaBwdSpec& spec, const RowSpec& row)
     return dispatchHandler(MERGED).workspaceBytes(fixture.context(), *bound, makeRow(row));
 }
 
-/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
-/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
-SdpaBwdSpec
-    raggedOf(const SdpaBwdSpec& spec, const std::vector<std::string>& names, int64_t multiplier = 1)
-{
-    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
-}
-
 // ---------------------------------------------------------------------------
 // graph_match
 // ---------------------------------------------------------------------------

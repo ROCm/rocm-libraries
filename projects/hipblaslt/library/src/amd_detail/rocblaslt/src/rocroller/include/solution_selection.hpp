@@ -165,12 +165,20 @@ constexpr int preferredUnrolling(hipDataType       typeA,
  *
  * Return a list of SolutionIndexParameters, in sorted order, based on how many kernels are requested.
  *
+ * Return no parameters for a device origami has no hardware model for.
+ *
  * @param kernelType
  * @param prob
+ * @param deviceId   The device the handle was created on.
+ * @param deviceProp That device's properties, as the handle holds them.
  * @return std::vector<SolutionIndexParameters>
  */
-std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
-    const KernelType& kernelType, const RocblasltContractionProblem& prob, int requestedAlgoCount);
+std::vector<SolutionIndexParameters>
+    chooseSolutionIndexParameters(const KernelType&                  kernelType,
+                                  const RocblasltContractionProblem& prob,
+                                  int                                requestedAlgoCount,
+                                  int                                deviceId,
+                                  const hipDeviceProp_t&             deviceProp);
 
 // Shared with the rocRoller codegen path. Defined next to chooseSolutionIndexParameters
 // so a build that does not link rocRoller still classifies a problem the same way.
