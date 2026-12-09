@@ -34,10 +34,18 @@
     },
     "R": {
       "type": "int64",
+      "range": [
+        1,
+        11
+      ],
       "description": "Filter height"
     },
     "S": {
       "type": "int64",
+      "range": [
+        1,
+        11
+      ],
       "description": "Filter width"
     },
     "pad_h": {
@@ -57,30 +65,41 @@
       "description": "Padding; 0 is unpadded"
     },
     "stride_h": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        4
+      ]
     },
     "stride_w": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        4
+      ]
     },
     "dilation_h": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        8
+      ]
     },
     "dilation_w": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        8
+      ]
     },
     "dtype": {
       "type": "enum",
       "values": [
         "fp32",
         "fp16",
-        "bf16",
-        "fp8_e4m3",
-        "fp8_e5m2",
-        "fp8_e4m3_fnuz",
-        "fp8_e5m2_fnuz",
-        "int8"
+        "bf16"
       ],
-      "description": "Element type of x, w and y. The list is the subset of the backend's eighteen convertible types that a convolution is actually run in: the float types, the fp8 pairs including the FNUZ spellings AMD hardware uses, and int8 for quantized inference. Types reached only through block scaling (fp4, fp6, int4) are declared on the quantize operations that produce them, not here."
+      "description": "Element type of x, w and y: the float types the convolution engines serve. MIOpen's convolutions take fp32, fp16 and bf16 only, and the hip-kernel-provider's fp16 and bf16. fp8 and int8 are left out until an engine serves them: declared, every corpus spent probes and archetype draws on combinations no engine accepted. Types reached only through block scaling (fp4, fp6, int4) are declared on the quantize operations that produce them, not here."
     },
     "spatial": {
       "type": "enum",
@@ -96,6 +115,10 @@
     },
     "T": {
       "type": "int64",
+      "range": [
+        1,
+        11
+      ],
       "description": "Filter depth; 1 and absent for 2-D."
     },
     "pad_d": {
@@ -106,10 +129,18 @@
       ]
     },
     "stride_d": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        4
+      ]
     },
     "dilation_d": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        8
+      ]
     },
     "layout": {
       "type": "enum",
@@ -207,6 +238,139 @@
       ]
     }
   },
+  "// regime_label": "The population a problem is reported, held out and grown under: the filter's shape, the grouping and the rank. kernel: pointwise (1x1, and 1 deep in 3-D: a GEMM over channels), patch (stride equal to the filter, a non-overlapping patchify such as a ViT or ConvNeXt stem or a 2x2 downsample), small (3 or less on each side, 3x3 and its separable halves), large (5x5 and wider, the stems and large-kernel depthwise). grouping: depthwise (one channel per group, MobileNet, ConvNeXt, X3D), grouped (ResNeXt), dense. rank: the spatial facet. Every engine family splits along these lines -- implicit GEMM against direct and Winograd kernels, depthwise and grouped kernels of their own, 3-D kernels -- so a model's accuracy is read, and its corpus grown, per label rather than over one unlabelled population.",
+  "regime_label": [
+    {
+      "name": "kernel",
+      "labels": [
+        {
+          "label": "pointwise",
+          "when": {
+            "and": [
+              {
+                "==": [
+                  "$q.R",
+                  1
+                ]
+              },
+              {
+                "==": [
+                  "$q.S",
+                  1
+                ]
+              },
+              {
+                "==": [
+                  "$q.T",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "label": "patch",
+          "when": {
+            "and": [
+              {
+                ">": [
+                  "$q.R",
+                  1
+                ]
+              },
+              {
+                "==": [
+                  "$q.stride_h",
+                  "$q.R"
+                ]
+              },
+              {
+                "==": [
+                  "$q.stride_w",
+                  "$q.S"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "label": "small",
+          "when": {
+            "and": [
+              {
+                "<=": [
+                  "$q.R",
+                  3
+                ]
+              },
+              {
+                "<=": [
+                  "$q.S",
+                  3
+                ]
+              },
+              {
+                "<=": [
+                  "$q.T",
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "otherwise": "large"
+    },
+    {
+      "name": "grouping",
+      "labels": [
+        {
+          "label": "depthwise",
+          "when": {
+            "and": [
+              {
+                ">": [
+                  "$q.groups",
+                  1
+                ]
+              },
+              {
+                "==": [
+                  "$q.groups",
+                  "$q.C"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "label": "grouped",
+          "when": {
+            ">": [
+              "$q.groups",
+              1
+            ]
+          }
+        }
+      ],
+      "otherwise": "dense"
+    },
+    {
+      "name": "rank",
+      "labels": [
+        {
+          "label": "3d",
+          "when": {
+            "==": [
+              "$q.spatial",
+              "3d"
+            ]
+          }
+        }
+      ],
+      "otherwise": "2d"
+    }
+  ],
   "graph_builder": {
     "function": "convolutionForward",
     "source": "hipdnn_corpus_gen/GraphBuilders.hpp",
@@ -1381,6 +1545,199 @@
                 "$q.pad_d"
               ]
             }
+          ]
+        }
+      ]
+    },
+    {
+      "<=": [
+        {
+          "*": [
+            2,
+            "$q.pad_h"
+          ]
+        },
+        {
+          "+": [
+            {
+              "*": [
+                "$q.dilation_h",
+                {
+                  "-": [
+                    "$q.R",
+                    1
+                  ]
+                }
+              ]
+            },
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "<=": [
+        {
+          "*": [
+            2,
+            "$q.pad_w"
+          ]
+        },
+        {
+          "+": [
+            {
+              "*": [
+                "$q.dilation_w",
+                {
+                  "-": [
+                    "$q.S",
+                    1
+                  ]
+                }
+              ]
+            },
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "<=": [
+        {
+          "*": [
+            2,
+            "$q.pad_d"
+          ]
+        },
+        {
+          "+": [
+            {
+              "*": [
+                "$q.dilation_d",
+                {
+                  "-": [
+                    "$q.T",
+                    1
+                  ]
+                }
+              ]
+            },
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "==": [
+            "$q.R",
+            1
+          ]
+        },
+        {
+          "<=": [
+            "$q.stride_h",
+            {
+              "+": [
+                {
+                  "*": [
+                    "$q.dilation_h",
+                    {
+                      "-": [
+                        "$q.R",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                1
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "==": [
+            "$q.S",
+            1
+          ]
+        },
+        {
+          "<=": [
+            "$q.stride_w",
+            {
+              "+": [
+                {
+                  "*": [
+                    "$q.dilation_w",
+                    {
+                      "-": [
+                        "$q.S",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                1
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "==": [
+            "$q.T",
+            1
+          ]
+        },
+        {
+          "<=": [
+            "$q.stride_d",
+            {
+              "+": [
+                {
+                  "*": [
+                    "$q.dilation_d",
+                    {
+                      "-": [
+                        "$q.T",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                1
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "==": [
+            "$q.spatial",
+            "2d"
+          ]
+        },
+        {
+          ">": [
+            "$q.D",
+            1
+          ]
+        },
+        {
+          ">": [
+            "$q.T",
+            1
           ]
         }
       ]
@@ -3354,6 +3711,852 @@
       }
     },
     {
+      "name": "conformer_depthwise_1d_k31",
+      "source": "Conformer (Gulati et al., 2020); kernel 31 as in the ESPnet and NeMo Conformer recipes",
+      "note": "the convolution module's depthwise convolution over time, one row high: width 31 with same padding at the S/M/L encoder widths, over 10 to 60 s of 40 ms frames",
+      "values": {
+        "N": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "C": [
+          144,
+          256,
+          512
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          "$q.C"
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          250,
+          500,
+          1000,
+          1500
+        ],
+        "S": [
+          31
+        ],
+        "pad_w": [
+          15
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "wav2vec2_feature_encoder_k10s5",
+      "source": "wav2vec 2.0 (Baevski et al., 2020) feature encoder, first layer; also HuBERT and WavLM",
+      "note": "the raw-waveform stem, one row high: one input channel, 512 filters of width 10 at stride 5 over 1, 5 and 10 s of 16 kHz audio",
+      "values": {
+        "N": [
+          1,
+          4,
+          8
+        ],
+        "C": [
+          1
+        ],
+        "K": [
+          512
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          16000,
+          80000,
+          160000
+        ],
+        "S": [
+          10
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_w": [
+          5
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "wav2vec2_feature_encoder_k3s2",
+      "source": "wav2vec 2.0 (Baevski et al., 2020) feature encoder, layers 2 to 5; also HuBERT and WavLM",
+      "note": "512 to 512 channels, width 3 at stride 2, one row high, over the lengths the stem leaves for 1, 5 and 10 s of audio",
+      "values": {
+        "N": [
+          1,
+          4,
+          8
+        ],
+        "C": [
+          512
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          399,
+          799,
+          1599,
+          3199,
+          15999,
+          31999
+        ],
+        "S": [
+          3
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_w": [
+          2
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "whisper_encoder_conv1",
+      "source": "Whisper (Radford et al., 2022) audio encoder, first convolution",
+      "note": "log-mel bins (80; 128 for large-v3) to the model width (tiny through large), width 3 with same padding, one row high over 3000 frames (30 s)",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          80,
+          128
+        ],
+        "K": [
+          384,
+          512,
+          768,
+          1024,
+          1280
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          3000
+        ],
+        "S": [
+          3
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "whisper_encoder_conv2",
+      "source": "Whisper (Radford et al., 2022) audio encoder, second convolution",
+      "note": "the model width to itself, width 3 at stride 2, one row high, halving 3000 frames to the encoder's 1500 positions",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          384,
+          512,
+          768,
+          1024,
+          1280
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          3000
+        ],
+        "S": [
+          3
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_w": [
+          2
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "inception_v3_1x7",
+      "source": "Inception-v3 (Szegedy et al., 2016), the factorised 7x7 of the 17x17 modules",
+      "note": "the 1x7 half of a 7x7 split into 1x7 and 7x1, same padding, at the 17x17 grid's widths",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64,
+          128
+        ],
+        "C": [
+          128,
+          160,
+          192
+        ],
+        "K": [
+          128,
+          160,
+          192
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          17
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          7
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          3
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "inception_v3_7x1",
+      "source": "Inception-v3 (Szegedy et al., 2016), the factorised 7x7 of the 17x17 modules",
+      "note": "the 7x1 half of a 7x7 split into 1x7 and 7x1, same padding, at the 17x17 grid's widths",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64,
+          128
+        ],
+        "C": [
+          128,
+          160,
+          192
+        ],
+        "K": [
+          128,
+          160,
+          192
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          17
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          7
+        ],
+        "S": [
+          1
+        ],
+        "pad_h": [
+          3
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "inception_v3_1x3",
+      "source": "Inception-v3 (Szegedy et al., 2016), the expanded 8x8 modules",
+      "note": "the 1x3 branch beside the 3x1, same padding, at the 8x8 grid",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64,
+          128
+        ],
+        "C": [
+          384
+        ],
+        "K": [
+          384
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          8
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          3
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "inception_v3_3x1",
+      "source": "Inception-v3 (Szegedy et al., 2016), the expanded 8x8 modules",
+      "note": "the 3x1 branch beside the 1x3, same padding, at the 8x8 grid",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64,
+          128
+        ],
+        "C": [
+          384
+        ],
+        "K": [
+          384
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          8
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          1
+        ],
+        "pad_h": [
+          1
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "replknet_depthwise_31x31",
+      "source": "RepLKNet-31B and 31L (Ding et al., 2022), first stage",
+      "note": "a 31x31 depthwise convolution with same padding at the first stage's 56x56 grid",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64
+        ],
+        "C": [
+          128,
+          192
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          "$q.C"
+        ],
+        "H": [
+          56
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          31
+        ],
+        "S": [
+          "$q.R"
+        ],
+        "pad_h": [
+          15
+        ],
+        "pad_w": [
+          "$q.pad_h"
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "deeplab_aspp_3x3",
+      "source": "DeepLabv3 (Chen et al., 2017), atrous spatial pyramid pooling",
+      "note": "the three atrous 3x3 branches, rates 6, 12 and 18 with padding equal to the rate, from the backbone's 2048 channels to 256 at output stride 16: 33x33 for a 513 crop, 49x49 for 769",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          2048
+        ],
+        "K": [
+          256
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          33,
+          49
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          "$q.R"
+        ],
+        "pad_h": [
+          "$q.dilation_h"
+        ],
+        "pad_w": [
+          "$q.pad_h"
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          6,
+          12,
+          18
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "vit_patch_embed_14",
+      "source": "CLIP ViT-L/14 (Radford et al., 2021) and DINOv2 (Oquab et al., 2023)",
+      "note": "non-overlapping 14x14 patch projection",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16,
+          32,
+          64
+        ],
+        "C": [
+          3
+        ],
+        "K": [
+          768,
+          1024,
+          1280,
+          1536
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          224,
+          336,
+          518
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          14
+        ],
+        "S": [
+          "$q.R"
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          "$q.pad_h"
+        ],
+        "stride_h": [
+          14
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
       "name": "video_3x3x3",
       "note": "a 3-D (video) convolution stage: 3x3x3 filter, same padding, short clip depth",
       "values": {
@@ -3490,6 +4693,368 @@
           1
         ]
       }
+    },
+    {
+      "name": "video_unet_temporal_3x1x1",
+      "note": "the temporal convolution of a video diffusion UNet (Stable Video Diffusion, AnimateDiff): a 3-frame kernel over the latent's frames, pointwise in space, at the UNet's widths",
+      "values": {
+        "N": [
+          1,
+          2
+        ],
+        "C": [
+          320,
+          640,
+          1280
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "D": [
+          14,
+          16,
+          25
+        ],
+        "H": [
+          16,
+          32,
+          64
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "T": [
+          3
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          1
+        ],
+        "pad_d": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "video_vae_3x3x3",
+      "note": "a 3-D VAE's convolution over pixel-space frames (CogVideoX, HunyuanVideo, Wan): few frames, wide images, a few hundred channels",
+      "values": {
+        "N": [
+          1
+        ],
+        "C": [
+          128,
+          256,
+          512
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "D": [
+          5,
+          9,
+          17
+        ],
+        "H": [
+          64,
+          128,
+          256
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "T": [
+          3
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          3
+        ],
+        "pad_d": [
+          1
+        ],
+        "pad_h": [
+          1
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "resnet3d_pointwise_1x1x1",
+      "note": "the 1x1x1 projections of a 3-D ResNet bottleneck (I3D, SlowFast, X3D): channel mixing over a clip's frames",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          64,
+          256,
+          512,
+          1024,
+          2048
+        ],
+        "K": [
+          64,
+          256,
+          512,
+          1024,
+          2048
+        ],
+        "groups": [
+          1
+        ],
+        "D": [
+          4,
+          8,
+          16,
+          32
+        ],
+        "H": [
+          56,
+          28,
+          14,
+          7
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "T": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "medical_unet3d_3x3x3",
+      "note": "a volumetric segmentation UNet's 3x3x3 convolution (nnU-Net, 3-D UNet) over a 3-D patch at its encoder widths",
+      "values": {
+        "N": [
+          1,
+          2
+        ],
+        "C": [
+          32,
+          64,
+          128,
+          256,
+          320
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "D": [
+          32,
+          64,
+          128
+        ],
+        "H": [
+          "$q.D"
+        ],
+        "W": [
+          "$q.D"
+        ],
+        "T": [
+          3
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          3
+        ],
+        "pad_d": [
+          1
+        ],
+        "pad_h": [
+          1
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "x3d_depthwise_3x3x3",
+      "note": "X3D's channelwise 3x3x3 convolution: depthwise over a clip, with a spatial stride at a stage's first block",
+      "values": {
+        "N": [
+          1,
+          4,
+          8
+        ],
+        "C": [
+          48,
+          96,
+          192,
+          432
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          "$q.C"
+        ],
+        "D": [
+          13,
+          16
+        ],
+        "H": [
+          56,
+          28,
+          14,
+          7
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "T": [
+          3
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          3
+        ],
+        "pad_d": [
+          1
+        ],
+        "pad_h": [
+          1
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1,
+          2
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
     }
   ],
   "neighbourhood": {
@@ -3554,8 +5119,9 @@
     "neighbourhood": 0.6,
     "exploration": 0.2
   },
-  "// archetypes": "Correlated tuples from real networks (RFC 0019.13 \u00a712.2). Realism is a joint fact: C=3 is a real convolution beside K=64, a 7x7 filter and a 224x224 image, and meaningless beside K=905. Each archetype fixes one coherent geometry -- filter size, dilation and padding together -- and varies stride inside it, because padding is chosen to suit the filter and dilation while stride is chosen independently of both. Between them these cover stride 1/2/4/16, padding 0 through 5, dilation 1 through 4, and group counts from 1 through depthwise.",
+  "// archetypes": "Correlated tuples from real networks (RFC 0019.13 \u00a712.2). Realism is a joint fact: C=3 is a real convolution beside K=64, a 7x7 filter and a 224x224 image, and meaningless beside K=905. Each archetype fixes one coherent geometry -- filter size, dilation and padding together -- and varies stride inside it, because padding is chosen to suit the filter and dilation while stride is chosen independently of both. Between them these cover stride 1/2/4/5/14/16, padding 0 through 18, dilation 1 through 4 and DeepLab's atrous 6/12/18, filters from 1x1 through 31x31 including the factorised 1xn and nx1, and group counts from 1 through depthwise. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is the 2-D convolution one row high, the form cuDNN and MIOpen take a 1-D convolution in.",
   "// neighbourhood": "How a draw may drift and stay a layer. R, S, stride, padding and dilation are all deliberately absent: they form one coupled geometry, and moving any of them alone breaks the pairing the archetypes exist to record -- a 7x7 that drifts to 3x3 while pad stays 3, or a 16x16 patch projection whose stride falls to 1, is valid and is in no network. Coverage of those axes comes from declaring more geometries, not from perturbing one. W repeats the 1 ratio because most images are square and a uniform draw over {1, 1.33, 2} would say otherwise.",
-  "// mixture": "Anchors alone memorise a handful of shapes; the wide net alone put 0.04% of ten thousand draws anywhere near a real layer. The exploration share is \u00a75.4's floor -- an engine still has to answer for problems nobody wrote down.",
-  "// spatial": "spatial and layout are axes of the problem: 3-D problems add a depth to every tensor and to the geometry, and channels_last stores activations NHWC/NDHWC and the filter KRSC. 2-D problems pin every depth parameter to its identity."
+  "// mixture": "Anchors alone memorise a handful of shapes; the wide net alone put 0.04% of ten thousand draws anywhere near a real layer. The exploration share is \u00a75.1's 20% floor -- an engine still has to answer for problems nobody wrote down. It stays at the floor rather than below it: the bounds, not a smaller share, keep exploration among geometry a network could run.",
+  "// spatial": "spatial and layout are axes of the problem: 3-D problems add a depth to every tensor and to the geometry, and channels_last stores activations NHWC/NDHWC and the filter KRSC. 2-D problems pin every depth parameter to its identity.",
+  "// bounds": "Bounds on the geometry the search proposes. They take in the UHD pipeline's conv-geometry limits (v1 and v2), so this declaration is their one definition: filters up to 11 on each side and 11 deep (AlexNet's stem; the pipeline's v2 allows 32, and 99.9% of 78k real convolutions keep every filter dimension at 16 or under), strides up to 4, dilations up to 8. Larger real geometry -- RepLKNet's 31x31 depthwise, the 14x14 and 16x16 patch projections, wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide convolution -- comes from the archetypes alone: a range bounds the search's window, not a declared layer. Unbounded, exploration drew filters hundreds or thousands wide with padding to match (a 4x21x1403 filter padded 650), which implicit GEMM accepts as the catch-all engine and then runs for minutes, read by the pipeline as hung kernels, and 82% of a swept MIOpen gfx950 corpus were convolutions whose outputs read only padding. Padding is held to \"same\", half the dilated filter's reach rounded up: no real layer pads more. The dilated filter fits the padded input, not the bare one, which would refuse DeepLab's rate-18 branch on its 33x33 map. A stride is held to the dilated filter's extent, except on an axis the filter is one tap wide (a 1x1 downsample): a longer stride skips input no tap reads. A 3-D problem has a depth or a depth filter above 1; with both 1 it is the 2-D problem written in five-dimensional tensors, which the 2-D archetypes, whose depth is 1, otherwise filled 3-D's half of the corpus with."
 }

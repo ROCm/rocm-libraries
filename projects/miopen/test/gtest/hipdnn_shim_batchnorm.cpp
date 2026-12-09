@@ -1982,7 +1982,6 @@ TEST(GPU_HipdnnShimBNProfiling_FP32, KernelTimeOfBackwardWithoutSavedStats)
         CheckBwd(handle, d);
     }
 }
-
 // ---------------------------------------------------------------------------
 // Gaps: MIOpen serves these, the hipDNN path declines them
 
