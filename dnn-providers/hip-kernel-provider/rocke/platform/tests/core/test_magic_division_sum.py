@@ -158,14 +158,18 @@ def test_calculate_magic_numbers_u31_rejects_a_divisor_below_one():
         calculate_magic_numbers_u31(0)
 
 
-def _u31_dynamic_kernel():
+def _u31_dynamic_kernel(one: bool = True):
     """Lane i writes ``n[i] // d[i]`` from the runtime round-up magic pair of ``d[i]``."""
     b = IRBuilder("magic_div_u31_dynamic")
     ptrs = [b.param(name, PtrType(I32, "global")) for name in ("n", "mult", "shift")]
     out = b.param("q", PtrType(I32, "global"))
     lane = b.thread_id_x()
     dividend, multiplier, shift = (b.global_load(p, lane, I32) for p in ptrs)
-    b.store(do_magic_division_u31_dynamic(b, dividend, multiplier, shift), out, lane)
+    b.store(
+        do_magic_division_u31_dynamic(b, dividend, multiplier, shift, one=one),
+        out,
+        lane,
+    )
     b.ret()
     return b.kernel
 
@@ -175,6 +179,13 @@ def test_u31_dynamic_selects_the_dividend_when_the_divisor_is_one():
         _u31_dynamic_kernel(), arch="gfx942", llvm_flavor=FLAVORS[0]
     )
     assert "select" in text
+
+
+def test_u31_dynamic_without_one_emits_no_select():
+    text = _lower_kernel_to_llvm_python(
+        _u31_dynamic_kernel(one=False), arch="gfx942", llvm_flavor=FLAVORS[0]
+    )
+    assert "select" not in text
 
 
 def test_u31_dynamic_both_engines_emit_the_same_text():
