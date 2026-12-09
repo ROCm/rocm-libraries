@@ -250,7 +250,8 @@ class MIDesign:
     max_TilesPerCU = 0.0
     min_TotalTile = sys.float_info.max
     max_totalGranularity = -1.0
-
+    max_useful_totalGranularity = -1.0
+    
     for mfma in valid_mfmas:
         mfma_params = self.calculate_mfma_parameters(MI=mfma, waveFrontSize=wavefront_size)
 
@@ -322,6 +323,9 @@ class MIDesign:
             max_TilesPerCU = max(max_TilesPerCU, granular_metrics.TilesPerCU)
             min_TotalTile = min(min_TotalTile, granular_metrics.TotalTiles)
             max_totalGranularity = max(max_totalGranularity, granular_metrics.totalGranularity)
+            # LSU > 1 with K < MI_K*LSU does no useful K work; it must not inflate the reference max
+            if LSU == 1 or size[3] >= mfma.K * LSU:
+                max_useful_totalGranularity = max(max_useful_totalGranularity, granular_metrics.totalGranularity)
 
             # TODO for streamK, GSU should be 1, are we taking care of that later? IN the old implementation, GSU will set to 1 for streamK in the fiter function. 
             candidate = MFMACandidate(
@@ -378,11 +382,11 @@ class MIDesign:
             else:
                 totalGranularity_threshold = 0.5
             
-            if max_totalGranularity == 1.0 and mfma_cand.totalGranularity < totalGranularity_threshold:
+            if max_useful_totalGranularity == 1.0 and mfma_cand.totalGranularity < totalGranularity_threshold:
                 mfma_indices_to_remove.append(j)
                 logger.debug(" gran_128x128, filtered: %s", mfma_cand)
 
-            if mfma_cand.totalGranularity < GRANTHRESHOLD * max_totalGranularity and max_totalGranularity > 0.2:
+            if mfma_cand.totalGranularity < GRANTHRESHOLD * max_useful_totalGranularity and max_useful_totalGranularity > 0.2:
                 mfma_indices_to_remove.append(j)
                 logger.debug(" gran_128x128, filtered: %s", mfma_cand)
 
