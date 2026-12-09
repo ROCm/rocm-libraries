@@ -65,12 +65,18 @@ extern "C" {
 *               does not fit in \c int64_t, the BSR rows, columns, or nonzero entries of
 *               \p source expanded by the block dimension do not fit in \c int64_t, the
 *               expanded rows or columns of a BSR \p source with 32-bit column indices
-*               do not fit in \c int32_t, or \p source is batched. A batched \p target is
-*               not checked by this query; \ref rocsparse_sparse_to_sparse rejects it.
+*               do not fit in \c int32_t, the block grid of a BSR \p target does not match
+*               a BSR \p source with another block dimension or direction (see the BSR note of \ref rocsparse_sparse_to_sparse),
+*               or \p source is batched. A batched \p target is not checked by this query;
+*               \ref rocsparse_sparse_to_sparse rejects it.
 *  \retval      rocsparse_status_type_mismatch \p source and \p target differ in matrix type,
-*               fill mode, diagonal type, index base, or storage mode, or an index value or
-*               nonzero count does not fit in the index type that stores it.
-*  \retval      rocsparse_status_not_implemented the conversion is not supported for the formats or data types of \p source and \p target.
+*               fill mode, diagonal type, index base, or storage mode, an index value or
+*               nonzero count does not fit in the index type that stores it, or the
+*               intermediate CSR matrix of a BSR to BSR conversion does not fit the 32-bit
+*               index types of \p source, see the BSR note of \ref rocsparse_sparse_to_sparse.
+*  \retval      rocsparse_status_not_implemented the conversion is not supported for the formats or data types of \p source and \p target,
+*               or a BSR to BSR conversion with another block dimension or direction is
+*               refused, see the BSR note of \ref rocsparse_sparse_to_sparse.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle                 handle,
@@ -265,6 +271,31 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *
 *  \note
 *  This routine does not support batched computation.
+*
+*  \note
+*  A conversion from BSR to BSR with a different block dimension, or with a different block
+*  direction and blocks larger than 1 x 1, goes through an intermediate CSR matrix and requires
+*  \ref rocsparse_sparse_to_sparse_permissive, unless the source has no blocks. The target block
+*  row (column) count must be the source block row (column) count times the source block
+*  dimension, divided by the target block dimension and rounded up; otherwise
+*  \ref rocsparse_status_invalid_size is returned. Such a conversion of a source with blocks
+*  returns \ref rocsparse_status_not_implemented without
+*  \ref rocsparse_sparse_to_sparse_permissive, when the source and target index types or
+*  value types differ, for unsorted storage, for \ref rocsparse_datatype_i8_r,
+*  \ref rocsparse_datatype_u8_r, \ref rocsparse_datatype_u32_r, \ref rocsparse_datatype_f16_r
+*  and \ref rocsparse_datatype_bf16_r values, and for a source block dimension larger than 256.
+*  It returns \ref rocsparse_status_type_mismatch when the intermediate CSR matrix does not fit
+*  the 32-bit index types of the source. These statuses are returned by
+*  \ref rocsparse_sparse_to_sparse_buffer_size for the
+*  \ref rocsparse_sparse_to_sparse_stage_analysis stage, except a value type mismatch when the
+*  target value array is set after analysis, which the same call returns for the
+*  \ref rocsparse_sparse_to_sparse_stage_compute stage.
+*
+*  \note
+*  When the conversion goes through an intermediate CSR matrix, the source is read when
+*  \ref rocsparse_sparse_to_sparse_buffer_size is called for the
+*  \ref rocsparse_sparse_to_sparse_stage_analysis stage, and not read again after that call.
+*  Neither the analysis stage nor the compute stage sees changes made to the source after it.
 *
 *  @param[in]
 *  handle       handle to the rocSPARSE library context queue.

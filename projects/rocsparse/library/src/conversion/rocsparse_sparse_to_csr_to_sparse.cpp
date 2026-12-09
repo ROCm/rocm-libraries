@@ -194,6 +194,10 @@ rocsparse_status rocsparse::sparse_to_csr_to_sparse(rocsparse_handle            
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_internal_error);
         }
         }
+        RETURN_ROCSPARSE_ERROR_IF(rocsparse_status_type_mismatch,
+                                  (csr_nnz > std::numeric_limits<int32_t>::max()
+                                   && (row_type == rocsparse_indextype_i32)));
+
         //
         // Get intermediate descriptor.
         //
@@ -213,62 +217,63 @@ rocsparse_status rocsparse::sparse_to_csr_to_sparse(rocsparse_handle            
             rocsparse::counted_bytes(csr_nnz, rocsparse::indextype_sizeof(col_type), col_bytes));
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::counted_bytes(
             csr_nnz, rocsparse::datatype_sizeof(source_->data_type), val_bytes));
-        RETURN_ROCSPARSE_ERROR_IF(rocsparse_status_type_mismatch,
-                                  (csr_nnz > std::numeric_limits<int32_t>::max()
-                                   && (row_type == rocsparse_indextype_i32)));
+
+        // descr_ frees the arrays only once the intermediate is attached to it.
+        struct free_unattached_t
+        {
+            void** arrays[3];
+            bool   attached;
+            ~free_unattached_t()
+            {
+                if(attached)
+                {
+                    return;
+                }
+                for(void** array : arrays)
+                {
+                    if(*array != nullptr)
+                    {
+                        static_cast<void>(rocsparse_hipFree(*array));
+                    }
+                }
+            }
+        } free_unattached{{&TEMP_row__, &TEMP_col__, &TEMP_val__}, false};
+
         // csr_m + 1 is never zero, including a 0-row matrix. csr_set_pointers
         // requires that row pointer even when m is 0.
         if(row_bytes > 0)
         {
             RETURN_IF_HIP_ERROR(rocsparse_hipMalloc(&TEMP_row__, row_bytes));
         }
+
         if(csr_nnz > 0)
         {
-            const hipError_t col_error = rocsparse_hipMalloc(&TEMP_col__, col_bytes);
-            if(col_error != hipSuccess)
-            {
-                (void)rocsparse_hipFree(TEMP_row__);
-                TEMP_row__ = nullptr;
-                RETURN_IF_HIP_ERROR(col_error);
-            }
-            const hipError_t val_error = rocsparse_hipMalloc(&TEMP_val__, val_bytes);
-            if(val_error != hipSuccess)
-            {
-                (void)rocsparse_hipFree(TEMP_row__);
-                (void)rocsparse_hipFree(TEMP_col__);
-                TEMP_row__ = nullptr;
-                TEMP_col__ = nullptr;
-                RETURN_IF_HIP_ERROR(val_error);
-            }
+            RETURN_IF_HIP_ERROR(rocsparse_hipMalloc(&TEMP_col__, col_bytes));
+            RETURN_IF_HIP_ERROR(rocsparse_hipMalloc(&TEMP_val__, val_bytes));
         }
-        {
-            const rocsparse_status create_status = rocsparse_create_csr_descr(&intermediate,
-                                                                              csr_m,
-                                                                              csr_n,
-                                                                              csr_nnz,
-                                                                              TEMP_row__,
-                                                                              TEMP_col__,
-                                                                              TEMP_val__,
-                                                                              row_type,
-                                                                              col_type,
-                                                                              source_->idx_base,
-                                                                              source_->data_type);
-            if(create_status != rocsparse_status_success)
-            {
-                (void)rocsparse_hipFree(TEMP_row__);
-                (void)rocsparse_hipFree(TEMP_col__);
-                (void)rocsparse_hipFree(TEMP_val__);
-                TEMP_row__ = nullptr;
-                TEMP_col__ = nullptr;
-                TEMP_val__ = nullptr;
-                RETURN_IF_ROCSPARSE_ERROR(create_status);
-            }
-        }
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse_create_csr_descr(&intermediate,
+                                                             csr_m,
+                                                             csr_n,
+                                                             csr_nnz,
+                                                             TEMP_row__,
+                                                             TEMP_col__,
+                                                             TEMP_val__,
+                                                             row_type,
+                                                             col_type,
+                                                             source_->idx_base,
+                                                             source_->data_type));
+
+        // rocsparse_mat_descr_are_same requires the intermediate to match the source; the
+        // storage mode stays sorted because the conversion kernels need sorted input.
+        intermediate->descr->type      = source_->descr->type;
+        intermediate->descr->fill_mode = source_->descr->fill_mode;
+        intermediate->descr->diag_type = source_->descr->diag_type;
 
         //
         // Attach the intermediate.
         //
-        descr_->m_intermediate = intermediate;
+        descr_->m_intermediate   = intermediate;
+        free_unattached.attached = true;
         rocsparse_sparse_to_sparse_descr intermediate_descr;
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_create_sparse_to_sparse_descr(
             &intermediate_descr, source_, intermediate, rocsparse_sparse_to_sparse_alg_default));
