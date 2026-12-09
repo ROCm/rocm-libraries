@@ -1,10 +1,12 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <set>
 #include <string>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -181,6 +183,67 @@ TEST(TestGfx1250ConvFwdAotGeometry, EveryInstanceRefusesANegativePadding)
         }
     }
     EXPECT_GT(directChecked, 0) << "no direct instance serves a padded problem";
+}
+
+/// A depthwise problem on dw_wmma instance @p g's compiled filter and padding with @p n
+/// images and @p ho output rows (one output column, 8 groups).
+conv::Problem dwWmmaProblem(const conv::InstanceGeometry& g, int64_t n, int64_t ho)
+{
+    conv::Problem p;
+    p.n = n;
+    p.c = 8;
+    p.k = 8;
+    p.groups = 8;
+    p.y = g.integer("filter_h");
+    p.x = g.integer("filter_w");
+    p.padH = g.integer("pad_h");
+    p.padW = g.integer("pad_w");
+    p.h = ho + p.y - 1 - 2 * p.padH;
+    p.w = p.x - 2 * p.padW;
+    p.dtype = g.dtype();
+    return p;
+}
+
+// A dw_wmma binary is shape-generic: N and Ho are kernel arguments and its grid Z is
+// ceil(N / w_fold) * ceil(Ho / block_h) of the runtime problem. Every dw_wmma instance
+// serves a small build-sized problem and a runtime problem at grid Z 65535, in N and in
+// Ho; at 65536 its own rule (dwFwdWmmaReason's grid Z check, run by refuse() on the
+// runtime problem) refuses it, and servedPlan() does not serve it. The adapter's twin is
+// test_gfx1250_conv_fwd_aot_packaging.py::test_a_dw_wmma_instance_checks_grid_z_on_the_runtime_problem.
+TEST(TestGfx1250ConvFwdAotGeometry, EveryDwWmmaInstanceChecksGridZOnTheRuntimeProblem)
+{
+    constexpr int64_t CAP = 65535;
+    int64_t checked = 0;
+    for(const auto& expected : vectors::KERNELS)
+    {
+        const auto geometry = instanceGeometry(expected);
+        if(geometry.algorithm() != "direct_dw_fwd_wmma")
+        {
+            continue;
+        }
+        const auto kernel = conv::CatalogKernel::parse(geometry);
+        const auto dw = conv::DwFwdWmmaKernel::parse(geometry);
+        EXPECT_TRUE(conv::servedPlan(kernel, dwWmmaProblem(geometry, 2, 14)))
+            << expected.instanceId << " does not serve a small problem";
+        const std::array<std::pair<conv::Problem, conv::Problem>, 2> boundaries{
+            {{dwWmmaProblem(geometry, dw.wFold * CAP, dw.blockH),
+              dwWmmaProblem(geometry, (dw.wFold * CAP) + 1, dw.blockH)},
+             {dwWmmaProblem(geometry, dw.wFold, dw.blockH * CAP),
+              dwWmmaProblem(geometry, dw.wFold, (dw.blockH * CAP) + 1)}}};
+        for(const auto& [atCap, overCap] : boundaries)
+        {
+            EXPECT_TRUE(conv::servedPlan(kernel, atCap))
+                << expected.instanceId << " refuses grid Z 65535 (N " << atCap.n << ", H "
+                << atCap.h << ")";
+            EXPECT_EQ(kernel.refuse(overCap), conv::Refusal{"grid Z exceeds the hardware cap"})
+                << expected.instanceId << " (N " << overCap.n << ", H " << overCap.h << ")";
+            EXPECT_FALSE(conv::servedPlan(kernel, overCap))
+                << expected.instanceId << " serves grid Z 65536 (N " << overCap.n << ", H "
+                << overCap.h << ")";
+        }
+        ++checked;
+    }
+    EXPECT_GT(checked, 0) << "the catalog has no dw_wmma instance";
 }
 
 TEST(TestGfx1250ConvFwdAotGeometry, EveryInstanceIsOneOfItsOwn)

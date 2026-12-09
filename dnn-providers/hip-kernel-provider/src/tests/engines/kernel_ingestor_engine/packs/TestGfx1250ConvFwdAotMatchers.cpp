@@ -469,6 +469,27 @@ TEST(TestGfx1250ConvFwdAotMatchers, DwWmmaGridZBoundary)
     EXPECT_FALSE(
         matchesKernel(GFX1250_CONV_FWD_AOT, graphOverCap.context(), dwWmmaBlockH1(), *boundOverCap))
         << "grid Z 65536 must be refused";
+
+    // The binary is shape-generic: it serves a small batch, and the batch it is asked to
+    // run counts in grid Z too. N=131070, Ho=H=1 -> grid Z = 65535 * 1: admitted; N=131072
+    // -> 65536: refused.
+    const auto matchesDwWmma = [](const ConvShape& shape) {
+        const auto graph = graphOf(shape);
+        const auto bound = matchesGraph(GFX1250_CONV_FWD_AOT, graph.context());
+        return bound.has_value()
+               && matchesKernel(GFX1250_CONV_FWD_AOT, graph.context(), dwWmmaBlockH1(), *bound);
+    };
+    ConvShape small = atCap;
+    small.h = 14;
+    small.w = 14;
+    EXPECT_TRUE(matchesDwWmma(small)) << "a small batch must be admitted";
+    ConvShape batchAtCap = atCap;
+    batchAtCap.n = 131070;
+    batchAtCap.h = 1;
+    EXPECT_TRUE(matchesDwWmma(batchAtCap)) << "grid Z 65535 from the batch must be admitted";
+    ConvShape batchOverCap = batchAtCap;
+    batchOverCap.n = 131072;
+    EXPECT_FALSE(matchesDwWmma(batchOverCap)) << "grid Z 65536 from the batch must be refused";
 }
 
 TEST(TestGfx1250ConvFwdAotMatchers, ServesAGraphWithTheKernelsTheDispatcherAdmits)

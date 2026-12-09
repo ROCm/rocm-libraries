@@ -358,3 +358,67 @@ def test_serves_is_the_dispatchers_admission_and_the_launch_its_plan(specs):
             assert step.block == plan.steps[0].block
             assert step.args == plan.steps[0].args
     assert served > len(specs)
+
+
+_GRID_Z_CAP = 65535
+
+
+def _dw_wmma_problem(spec, n: int, ho: int):
+    """A depthwise problem on dw_wmma instance ``spec``'s compiled filter and padding
+    with ``n`` images and ``ho`` output rows (one output column, 8 groups)."""
+    return cf.Gfx950ConvFwdSpec(
+        N=n,
+        Hi=ho + spec.filter_h - 1 - 2 * spec.pad_h,
+        Wi=spec.filter_w - 2 * spec.pad_w,
+        C=8,
+        K=8,
+        Y=spec.filter_h,
+        X=spec.filter_w,
+        sH=1,
+        sW=1,
+        pH=spec.pad_h,
+        pW=spec.pad_w,
+        dH=1,
+        dW=1,
+        groups=8,
+        dtype=spec.dtype,
+    )
+
+
+def test_a_dw_wmma_instance_checks_grid_z_on_the_runtime_problem(specs):
+    """A dw_wmma binary is shape-generic: N and Ho are kernel arguments and its grid Z
+    is ceil(N / w_fold) * ceil(Ho / block_h) of the runtime problem. Every dw_wmma
+    instance serves a small build-sized problem and a runtime problem at grid Z 65535,
+    in N and in Ho, and refuses one at 65536 with ``dw_fwd_wmma_reason``'s grid Z rule,
+    which serves runs on the runtime problem (the dispatcher's ``direct_spec_for_problem``),
+    before the packaged launch bound. The native pack's twin is
+    TestGfx1250ConvFwdAotGeometry.EveryDwWmmaInstanceChecksGridZOnTheRuntimeProblem."""
+    dw_wmma = [
+        spec for spec in specs if spec.direct_variant == cf.DIRECT_VARIANT_DW_WMMA
+    ]
+    assert dw_wmma
+    for spec in dw_wmma:
+        label = spec.identity().label()
+        small = _dw_wmma_problem(spec, n=2, ho=14)
+        assert cf.conv_fwd_aot_serves(spec, small) == (True, "ok"), label
+        for name, at_cap, over_cap in (
+            (
+                "N",
+                _dw_wmma_problem(spec, spec.w_fold * _GRID_Z_CAP, spec.block_h),
+                _dw_wmma_problem(spec, spec.w_fold * _GRID_Z_CAP + 1, spec.block_h),
+            ),
+            (
+                "Ho",
+                _dw_wmma_problem(spec, spec.w_fold, spec.block_h * _GRID_Z_CAP),
+                _dw_wmma_problem(spec, spec.w_fold, spec.block_h * _GRID_Z_CAP + 1),
+            ),
+        ):
+            assert cf.conv_fwd_aot_serves(spec, at_cap) == (True, "ok"), (label, name)
+            ok, why = cf.conv_fwd_aot_serves(spec, over_cap)
+            assert not ok, (label, name)
+            assert why.startswith("grid Z 65536 exceeds the hardware cap of 65535"), (
+                label,
+                name,
+                why,
+            )
+            assert spec not in cf.conv_fwd_aot_runtime_candidates(over_cap, specs)
