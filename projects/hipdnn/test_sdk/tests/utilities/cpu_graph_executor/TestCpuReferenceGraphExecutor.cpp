@@ -762,14 +762,15 @@ TEST(TestCpuReferenceGraphExecutor, BatchnormFwdInferenceAllBFloats)
         DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16);
 }
 
-TEST(TestCpuReferenceGraphExecutor, SignaturesThatDontExist)
+// Combinations outside reference_rules::acceptsBatchnormFwdInference are declined.
+TEST(TestCpuReferenceGraphExecutor, SignaturesOutsideRuleThrow)
 {
     EXPECT_THROW((TestCpuReferenceGraphExecutor::runBatchnormFwdTest(
-                     DataType::FLOAT, DataType::HALF, DataType::HALF, DataType::FLOAT)),
+                     DataType::INT32, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT)),
                  std::runtime_error);
 
     EXPECT_THROW((TestCpuReferenceGraphExecutor::runBatchnormFwdTest(
-                     DataType::FLOAT, DataType::HALF, DataType::FLOAT, DataType::FLOAT)),
+                     DataType::FLOAT, DataType::FP8_E4M3, DataType::FLOAT, DataType::FLOAT)),
                  std::runtime_error);
 }
 
