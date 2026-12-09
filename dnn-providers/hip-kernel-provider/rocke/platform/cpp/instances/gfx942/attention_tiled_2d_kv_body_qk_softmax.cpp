@@ -40,8 +40,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_apply_softcap_log2 */
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* _mfma_32x32_c_* */
+#include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_apply_softcap_log2, rocke_mfma_32x32_* */
 #include "rocke/helper_rocke.helpers.attention.h" /* rocke_warp_xor_reduce_sum */
 #include "rocke/helper_rocke.helpers.mfma_attention.h" /* rocke_mfma_attn_mfma_32x32x16_for_dtype */
 #include "rocke/helper_rocke.helpers.schedule.h" /* ROCKE_SCHED_DS_READ / ROCKE_SCHED_MFMA, T8 */
@@ -212,9 +211,7 @@ static rocke_value_t* fh_mfma_32x32x8(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                       rocke_value_t* bv,
                                       rocke_value_t* c)
 {
-    if(ctx->dtype != NULL && ctx->dtype->name != NULL && strcmp(ctx->dtype->name, "bf16") == 0)
-        return rocke_b_mfma_f32_32x32x8_bf16(ctx->b, a, bv, c);
-    return rocke_b_mfma_f32_32x32x8_f16(ctx->b, a, bv, c);
+    return rocke_mfma_32x32x8_for_dtype(ctx->b, ctx->dtype, a, bv, c);
 }
 
 /* T8 (DSL-novel): pin one MFMA k-step as a sched_group_barrier-ordered block. */
@@ -446,7 +443,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
     if(ctx->USE_MFMA_32X32 && ctx->TRANSPOSED_QK_32X32 && ctx->TRANSPOSED_MASK_ONCE)
     {
         rocke_value_t* st_q_row_iter
-            = rocke_b_add(b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
+            = rocke_b_add(b, ctx->wave_row_base, rocke_mfma_32x32_c_col(b, ctx->lane, 0));
         st_qp_iter = rocke_b_add(
             b, ctx->qb_start_pos, rocke_b_div(b, st_q_row_iter, rocke_b_const_i32(b, ctx->NQK)));
         /* st_qh_iter = kv_head_idx*NQK + st_q_row_iter%NQK. Python evaluates the
@@ -696,7 +693,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             else
             {
                 rocke_value_t* q_row_t_alibi
-                    = rocke_b_add(b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
+                    = rocke_b_add(b, ctx->wave_row_base, rocke_mfma_32x32_c_col(b, ctx->lane, 0));
                 rocke_value_t* qh_mul
                     = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, ctx->NQK));
                 rocke_value_t* qh_mod
@@ -746,7 +743,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                      * right); bind it first to keep the value numbering. */
                         rocke_value_t* k_local_base = rocke_b_const_i32(b, n * 32);
                         rocke_value_t* k_local = rocke_b_add(
-                            b, k_local_base, rocke__mfma_32x32_c_row(b, ctx->lane, reg));
+                            b, k_local_base, rocke_mfma_32x32_c_row(b, ctx->lane, reg));
                         /* Inline fallback (no hoist, no mask-once) recomputes the
                      * per-lane query row in source order: q_row_t, qp_r, qh_r,
                      * row_ok BEFORE col_abs, then causal_lim AFTER col_abs. */
@@ -770,7 +767,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                         if(mask_fallback)
                         {
                             rocke_value_t* q_row_t = rocke_b_add(
-                                b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
+                                b, ctx->wave_row_base, rocke_mfma_32x32_c_col(b, ctx->lane, 0));
                             qp_r = rocke_b_add(
                                 b,
                                 ctx->qb_start_pos,
@@ -1079,7 +1076,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             {
                 /* col_abs = tile_off + _mfma_32x32_c_col(lane, n). */
                 rocke_value_t* col_abs
-                    = rocke_b_add(b, tile_off, rocke__mfma_32x32_c_col(b, ctx->lane, n));
+                    = rocke_b_add(b, tile_off, rocke_mfma_32x32_c_col(b, ctx->lane, n));
                 rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
                 rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
                 rocke_value_t* m_ok
@@ -1160,7 +1157,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             for(int n = 0; n < QK_N_TILES; ++n)
             {
                 rocke_value_t* p = rocke_b_exp2(b, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
-                rocke_value_t* col = rocke__mfma_32x32_c_col(b, ctx->lane, n);
+                rocke_value_t* col = rocke_mfma_32x32_c_col(b, ctx->lane, n);
                 rocke_value_t* idx[2] = {row, col};
                 rocke_value_t* p_d = rocke_b_cast_f32_to(b, p, ctx->dtype);
                 rocke_b_smem_store_vN(b, ctx->P_lds, idx, 2, p_d, 1);

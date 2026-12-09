@@ -38,6 +38,7 @@
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 
+#include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_mfma_32x32_c_dist_reset */
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors.h" /* rocke_unified_attn_tiled_2d_lds_bytes */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
@@ -401,7 +402,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_build_without_spec_checks(
          * warp_shuffle_xor on the second call). The generator is invoked once per
          * workspace-query and once per buildPlan, per graph, so this runs many times
          * per process. (_scalar_new funnels here too.) */
-        rocke_attn2d_c32_dist_reset();
+        rocke_mfma_32x32_c_dist_reset();
         rocke_gfx942_attn2d_reset_softmax_scratch();
 
         /* Prologue port: arch/dtype gate, narrow-atom select, config derivation,
