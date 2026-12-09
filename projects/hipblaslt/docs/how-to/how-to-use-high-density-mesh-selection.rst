@@ -25,11 +25,12 @@ Enabling HDM selection
 ======================
 
 HDM selection is enabled by default. hipBLASLt checks whether an HDM library
-exists for the current GEMM type. If one exists, HDM is used for kernel
-selection ahead of the other selection libraries. If not, selection falls
-through to the next available library (for example, Origami prediction or the
-free-size fallback). When more than one algorithm is requested, HDM supplies at
-most one kernel, first in the list, and the next library fills the rest of the list.
+exists for the current GEMM type. If one exists, HDM is tried only after the
+Equality and Range libraries, and ahead of the other selection libraries. If HDM
+gives no kernel, selection falls through to the next available library (for
+example, Origami prediction or the free-size fallback). When more than one
+algorithm is requested, HDM supplies at most one kernel, after any Equality or
+Range kernels, and the next library fills the rest of the list.
 
 To disable HDM selection, set the ``TENSILE_USE_MESHBASED`` environment variable
 to ``0``. hipBLASLt then selects kernels as if no HDM library existed:
