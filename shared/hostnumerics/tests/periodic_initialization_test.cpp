@@ -8,9 +8,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <roc/hostnumerics/periodic_initialization.hpp>
+#include <span>
 #include <stdexcept>
 #include <vector>
+
+#include <roc/hostnumerics/periodic_initialization.hpp>
 
 #include "test_support.hpp"
 
@@ -147,16 +149,39 @@ TEST(PeriodicInitialization, RejectsInvalidRegionsBeforeWriting) {
     EXPECT_THROW((PeriodicInitialization(Tensor(1), Shape{1})), std::runtime_error);
     EXPECT_THROW((PeriodicInitialization(Tensor(ScalarType::Int32, Shape{0}), Shape{2})),
                  std::runtime_error);
-    Tensor seed(ScalarType::Int32, Shape{2, 2});
+    const std::array<int32_t, 4> seedValues{11, 12, 13, 14};
+    const Tensor seed = Tensor::copyNativeValues(Shape{2, 2}, std::span<const int32_t>(seedValues));
     PeriodicInitialization init(seed, Shape{7, 9});
+
+    const auto fillSentinel = [](const Tensor& tensor) {
+        const auto storage = tensor.rawEncodedBackingStorage();
+        std::fill(storage.begin(), storage.end(), std::byte{0xa5});
+        return std::vector<std::byte>(storage.begin(), storage.end());
+    };
+    const auto bytesOf = [](const Tensor& tensor) {
+        const auto storage = tensor.rawEncodedBackingStorage();
+        return std::vector<std::byte>(storage.begin(), storage.end());
+    };
+
     Tensor output(ScalarType::Int32, Shape{3, 3});
+    const auto expectedOutput = fillSentinel(output);
     EXPECT_THROW(init.fillInto(output, std::array<size_t, 2>{5, 0}), std::runtime_error);
+    EXPECT_EQ(bytesOf(output), expectedOutput);
     EXPECT_THROW(
         init.fillInto(output, std::array<size_t, 2>{0, std::numeric_limits<size_t>::max()}),
         std::runtime_error);
+    EXPECT_EQ(bytesOf(output), expectedOutput);
     EXPECT_THROW(init.fillInto(output, std::array<size_t, 1>{0}), std::runtime_error);
-    EXPECT_THROW(init.fillInto(Tensor(ScalarType::Float32, Shape{3, 3})), std::runtime_error);
-    EXPECT_THROW(init.fillInto(Tensor(ScalarType::Int32, Layout(Shape{3, 3}, {1, 1}, 0))),
-                 std::runtime_error);
+    EXPECT_EQ(bytesOf(output), expectedOutput);
+
+    Tensor wrongType(ScalarType::Float32, Shape{3, 3});
+    const auto expectedWrongType = fillSentinel(wrongType);
+    EXPECT_THROW(init.fillInto(wrongType), std::runtime_error);
+    EXPECT_EQ(bytesOf(wrongType), expectedWrongType);
+
+    Tensor aliased(ScalarType::Int32, Layout(Shape{3, 3}, {1, 1}, 0));
+    const auto expectedAliased = fillSentinel(aliased);
+    EXPECT_THROW(init.fillInto(aliased), std::runtime_error);
+    EXPECT_EQ(bytesOf(aliased), expectedAliased);
 }
 }  // namespace

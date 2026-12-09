@@ -4,8 +4,11 @@
 #pragma once
 
 #include <cstddef>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
+
+#include <roc/hostnumerics/scalar_type.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics {
 // Tiles a logical shape of equal rank with a private snapshot of an encoded

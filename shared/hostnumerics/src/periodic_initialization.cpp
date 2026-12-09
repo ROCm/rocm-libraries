@@ -3,11 +3,12 @@
 
 #include <cstdint>
 #include <cstring>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/periodic_initialization.hpp>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/periodic_initialization.hpp>
 
 #include "detail/index_iteration.hpp"
 #include "detail/layout_analysis.hpp"
