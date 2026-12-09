@@ -298,8 +298,9 @@ int64_t sdpaPagedMaxSeqKv(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttrib
 }
 
 /// Whether an SDPA node's attention sink is one the references implement: absent, or a tensor
-/// [1, H, 1, 1] with H the query head count (cuDNN's shape), FLOAT (cuDNN's dtype) or the Q dtype
-/// (hipDNN extension). Works for forward and backward attributes.
+/// [1, H, 1, 1] with H the query head count (cuDNN's shape). The data type (FLOAT, or the Q dtype
+/// as a hipDNN extension) is the rule's: reference_rules::isSdpaSinkType. Works for forward and
+/// backward attributes.
 template <typename SdpaAttributesType, typename TensorMap>
 bool isSupportedSdpaSink(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
 {
@@ -314,18 +315,12 @@ bool isSupportedSdpaSink(const SdpaAttributesType& attrs, const TensorMap& tenso
     {
         return false;
     }
-    const auto sinkType = sinkIt->second->data_type();
-    if(sinkType != hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT
-       && sinkType != qIt->second->data_type())
-    {
-        return false;
-    }
     const std::vector<int64_t> dims(sinkIt->second->dims()->begin(), sinkIt->second->dims()->end());
     return dims == std::vector<int64_t>{1, qIt->second->dims()->Get(1), 1, 1};
 }
 
 /// Whether an SDPA backward node's sink gradient is one the references implement: absent, or
-/// with the sink present, a tensor of the sink's shape and dtype.
+/// with the sink present, a tensor of the sink's shape. The data type is the rule's.
 template <typename TensorMap>
 bool isSupportedSdpaDSink(const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
                           const TensorMap& tensorMap)
@@ -345,11 +340,10 @@ bool isSupportedSdpaDSink(const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwa
     {
         return false;
     }
-    return dSinkIt->second->data_type() == sinkIt->second->data_type()
-           && std::equal(dSinkIt->second->dims()->begin(),
-                         dSinkIt->second->dims()->end(),
-                         sinkIt->second->dims()->begin(),
-                         sinkIt->second->dims()->end());
+    return std::equal(dSinkIt->second->dims()->begin(),
+                      dSinkIt->second->dims()->end(),
+                      sinkIt->second->dims()->begin(),
+                      sinkIt->second->dims()->end());
 }
 
 /// Whether an SDPA node's attention scale is one the references can read: a finite baked
@@ -811,7 +805,7 @@ bool isSupportedSdpaFwdNode(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttr
         return false;
     }
 
-    // Attention sink: FLOAT or the Q dtype, [1, H, 1, 1].
+    // Attention sink: [1, H, 1, 1] (the data type is the rule's: reference_rules::isSdpaSinkType).
     if(!isSupportedSdpaSink(attrs, tensorMap))
     {
         return false;
@@ -978,7 +972,8 @@ bool isSupportedSdpaBwdNode(
         return false;
     }
 
-    // Attention sink and its gradient: FLOAT or the Q dtype [1, H, 1, 1], dSink as the sink.
+    // Attention sink and its gradient: [1, H, 1, 1], dSink with the sink's shape (the data types
+    // are the rule's: reference_rules::isSdpaSinkType).
     if(!isSupportedSdpaSink(attrs, tensorMap) || !isSupportedSdpaDSink(attrs, tensorMap))
     {
         return false;

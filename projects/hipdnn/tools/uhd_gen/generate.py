@@ -1126,6 +1126,9 @@ def collect_graph(
             "stddevMs": result.get("stddev_ms"),
             "iters": result.get("iterations"),
             "knob_settings": json.dumps(candidate["knob_settings"], sort_keys=True),
+            # The revision the plugin computed the problem features at (RFC 0019 §6.9):
+            # recorded for whoever trains on the row, never checked here.
+            "feature_semantics_revision": first.get("feature_semantics_revision"),
         }
         if not result["is_valid"]:
             # Not timed, so no timings: a bench that wrote zeros for them would otherwise
