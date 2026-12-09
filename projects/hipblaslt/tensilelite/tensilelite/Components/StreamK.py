@@ -532,10 +532,11 @@ class StreamK(TileProcessingStrategy):
             return ClusterTileMapping.blockCount(writer, kernel, dstSgpr)
         return super().computeTotalTiles(writer, kernel, dstSgpr)
 
-    def tileIndexToWorkGroup(self, writer, kernel, sTmp):
+    def tileIndexToWorkGroup(self, writer, kernel, sTmp, dst=("WorkGroup0", "WorkGroup1", "WorkGroup2"), rcp=None):
         if isStreamKSpatialCluster(kernel):
+            assert dst[0] == "WorkGroup0", "cluster mapping writes the tile identity in place"
             return ClusterTileMapping.materialize(writer, kernel, sTmp, peer="StreamKClusterPeer")
-        return super().tileIndexToWorkGroup(writer, kernel, sTmp)
+        return super().tileIndexToWorkGroup(writer, kernel, sTmp, dst, rcp)
 
     def skipPhantomTileStore(self, writer, kernel):
         if isStreamKSpatialCluster(kernel):
@@ -744,7 +745,8 @@ class StreamK(TileProcessingStrategy):
         writer.releasePersistentConstSgpr(sIpt)
         return module
 
-    def skTileIndex(self, writer, kernel, sTmp, tPA, tPB, skipLroReset=False):
+    def skTileIndex(self, writer, kernel, sTmp, tPA, tPB, skipLroReset=False,
+                    dstStart="StreamKLocalStart", dstEnd="StreamKLocalEnd"):
         module = Module("StreamK skTileIndex")
         skConstsInVgprs = writer.isPersistentConstantsToVgprEnabled(kernel)
 
@@ -819,15 +821,24 @@ class StreamK(TileProcessingStrategy):
         # a multiple of ItersPerTile), so StreamKLocalStart is always 0 and
         # StreamKLocalEnd is always ItersPerTile. These SGPRs are not allocated
         # in DP-only mode; readers use the constants directly.
-        module.add(SSubU32(dst=sgpr("StreamKLocalStart"), src0=sgpr("PersistentIteration"), src1=sgpr(sTmp+1), comment="Local iteration start"))
+        module.add(SSubU32(dst=sgpr(dstStart), src0=sgpr("PersistentIteration"), src1=sgpr(sTmp+1), comment="Local iteration start"))
         # local end (SK tile)
-        module.add(SMinU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("PersistentIterationEnd"), src1=sgpr(sRealEnd), comment="1. (Local) iteration end (SK tile)"))
-        module.add(SSubU32(dst=sgpr("StreamKLocalEnd"), src0=sgpr("StreamKLocalEnd"), src1=sgpr(sTmp+1), comment="2. Local iteration end (SK tile)"))
+        module.add(SMinU32(dst=sgpr(dstEnd), src0=sgpr("PersistentIterationEnd"), src1=sgpr(sRealEnd), comment="1. (Local) iteration end (SK tile)"))
+        module.add(SSubU32(dst=sgpr(dstEnd), src0=sgpr(dstEnd), src1=sgpr(sTmp+1), comment="2. Local iteration end (SK tile)"))
         if g > 1:
             writer.sgprPool.checkIn(sRealEnd)
 
         return module
 
+
+    def decodeTileInto(self, writer, kernel, sTmp, dst, rcp=None):
+        """skTileIndex and tileIndexToWorkGroup of the next K range into dst = record
+        names (wg0, wg1, batch, kStart, kEnd), before the WGM remap."""
+        module = Module("StreamK decode next tile")
+        module.add(self.skTileIndex(writer, kernel, sTmp, None, None, skipLroReset=True,
+                                    dstStart=dst[3], dstEnd=dst[4]))
+        module.add(self.tileIndexToWorkGroup(writer, kernel, sTmp, dst[:3], rcp))
+        return module
 
     def primedTileBounds(self, writer, kernel, sTmp):
         """sTmp+1/+2 = start/end of the primed tile, as skTileIndex leaves them.
@@ -1351,7 +1362,7 @@ class StreamK(TileProcessingStrategy):
         # Use StreamK params for loop count. DP-only: StreamKLocalStart == 0 and
         # StreamKLocalEnd == ItersPerTile, so the loop count is exactly
         # ItersPerTile (no StreamKLocalStart/End SGPRs to read).
-        module.add(SSubU32(dst=sgpr(loopCounterName), src0=sgpr("StreamKLocalEnd"), src1=sgpr("StreamKLocalStart"), comment="StreamK loop counter = localEnd - localStart"))
+        module.add(SSubU32(dst=sgpr(loopCounterName), src0=sgpr(writer.tileReg("StreamKLocalEnd")), src1=sgpr(writer.tileReg("StreamKLocalStart")), comment="StreamK loop counter = localEnd - localStart"))
         if isStreamKSpatialCluster(kernel):
             module.add(SCmpEQU32(src0=sgpr("SizesSum+%u" % writer.states.unrollIdx), src1=0, comment="Empty summation"))
             module.add(SCSelectB32(dst=sgpr(loopCounterName), src0=0, src1=sgpr(loopCounterName), comment="K=0 stores without compute"))
@@ -1389,7 +1400,7 @@ class StreamK(TileProcessingStrategy):
                 sIpt = writer.acquirePersistentConstSgpr(kernel, "ItersPerTile")
                 if writer.isPersistentConstantsToVgprEnabled(kernel):
                     module.add(VReadfirstlaneB32(dst=sgpr(sIpt), src=vgpr(writer.states.persistentConstVgprs["ItersPerTile"])))
-                module.add(SCmpEQU32(src0=sgpr("StreamKLocalEnd"), src1=sgpr(sIpt), comment="Check if WG processes final iteration of tile"))
+                module.add(SCmpEQU32(src0=sgpr(writer.tileReg("StreamKLocalEnd")), src1=sgpr(sIpt), comment="Check if WG processes final iteration of tile"))
                 writer.releasePersistentConstSgpr(sIpt)
                 module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=sgpr(tmpSgpr), src1=0, comment="this WG runs tail loop"))
 

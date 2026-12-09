@@ -160,7 +160,25 @@ def test_fold_persistent_pap_skips_empty_unit_loads(tmp_path):
     asm = _emit_one(tmp_path, _persistent("sk_static", [("PrefetchAcrossPersistent", 1), ("StaggerU", 0)]), "tfp_pap.yaml")
     assert TAIL not in asm and "PAP: skip loads past the next range's K extent" in asm
     _check_sk_start(asm)
+    _check_pap_next_count(asm)
     _assemble(tmp_path, asm)
+
+
+def _check_pap_next_count(asm):
+    # The PAP issue reads the next work unit from its record (PapNext*) while LoopCounterL still counts the current
+    # unit (never 0 there): every zero-iteration test reads the next unit's LocalEnd - LocalStart, clamped at 0
+    lines = asm.split("\n")
+    tests = [i for i, l in enumerate(lines)
+             if l.startswith("s_cmp_eq_u32") and "// PAP: next K range has no full DepthU iteration?" in l]
+    assert tests
+    for i in tests:
+        m = re.match(r"s_cmp_eq_u32 (s\d+), 0\s", lines[i])
+        assert m, lines[i]
+        count = m.group(1)
+        sub = max(j for j in range(i) if lines[j].startswith(
+            "s_sub_u32 %s, s[sgprPapNextStreamKLocalEnd], s[sgprPapNextStreamKLocalStart] " % count))
+        assert any(lines[j].startswith("s_max_i32 %s, %s, 0 " % (count, count)) and SK_CLAMP in lines[j]
+                   for j in range(sub, i))
 
 
 _SGPR_CASES = {
