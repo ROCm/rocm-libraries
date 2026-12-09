@@ -5,90 +5,123 @@
         "cases": [
           "m8_2d_i112x112_n1c16_fp16_cf_relu",
           "m8_2d_i112x112_n1c16_fp16_cl_relu",
-          "m8_2d_i112x112_n1c16_fp32_cf_relu",
-          "m8_2d_i112x112_n1c16_fp32_cl_relu",
-          "s1_1d_i64_n2c16_bf16_cf_relu",
-          "s1_1d_i64_n2c16_bf16_cf_relu6",
           "s1_1d_i64_n2c16_bf16_cf_relu_lo0",
-          "s1_1d_i64_n2c16_bf16_cl_clamp",
           "s1_1d_i64_n2c16_bf16_cl_relu",
           "s1_1d_i64_n2c16_bf16_cl_relu6",
-          "s1_1d_i64_n2c16_bf16_cl_relu_lo0",
           "s1_1d_i64_n2c16_fp16_cf_clamp",
           "s1_1d_i64_n2c16_fp16_cf_relu",
-          "s1_1d_i64_n2c16_fp16_cf_relu6",
-          "s1_1d_i64_n2c16_fp16_cf_relu_lo0",
           "s1_1d_i64_n2c16_fp16_cl_clamp",
-          "s1_1d_i64_n2c16_fp16_cl_relu",
-          "s1_1d_i64_n2c16_fp16_cl_relu6",
           "s1_1d_i64_n2c16_fp16_cl_relu_lo0",
-          "s1_1d_i64_n2c16_fp32_cf_clamp",
-          "s1_1d_i64_n2c16_fp32_cf_relu",
           "s1_1d_i64_n2c16_fp32_cf_relu6",
           "s1_1d_i64_n2c16_fp32_cf_relu_lo0",
-          "s1_1d_i64_n2c16_fp32_cl_clamp",
           "s1_1d_i64_n2c16_fp32_cl_relu",
           "s1_1d_i64_n2c16_fp32_cl_relu6",
-          "s1_1d_i64_n2c16_fp32_cl_relu_lo0",
           "s1_2d_i16x16_n2c16_bf16_cf_clamp",
           "s1_2d_i16x16_n2c16_bf16_cf_relu",
-          "s1_2d_i16x16_n2c16_bf16_cf_relu6",
           "s1_2d_i16x16_n2c16_bf16_cf_relu_lo0",
           "s1_2d_i16x16_n2c16_bf16_cf_relu_tinyvar",
-          "s1_2d_i16x16_n2c16_bf16_cl_clamp",
-          "s1_2d_i16x16_n2c16_bf16_cl_relu",
-          "s1_2d_i16x16_n2c16_bf16_cl_relu6",
           "s1_2d_i16x16_n2c16_bf16_cl_relu_lo0",
-          "s1_2d_i16x16_n2c16_fp16_cf_clamp",
-          "s1_2d_i16x16_n2c16_fp16_cf_relu",
           "s1_2d_i16x16_n2c16_fp16_cf_relu6",
-          "s1_2d_i16x16_n2c16_fp16_cf_relu_lo0",
-          "s1_2d_i16x16_n2c16_fp16_cf_relu_slope0",
           "s1_2d_i16x16_n2c16_fp16_cl_clamp",
           "s1_2d_i16x16_n2c16_fp16_cl_relu",
-          "s1_2d_i16x16_n2c16_fp16_cl_relu_lo0",
           "s1_2d_i16x16_n2c16_fp32_cf_clamp",
-          "s1_2d_i16x16_n2c16_fp32_cf_relu6",
           "s1_2d_i16x16_n2c16_fp32_cf_relu_lo0",
           "s1_2d_i16x16_n2c16_fp32_cf_relu_slope0",
-          "s1_2d_i16x16_n2c16_fp32_cf_relu_tinyvar",
-          "s1_2d_i16x16_n2c16_fp32_cl_clamp",
-          "s1_2d_i16x16_n2c16_fp32_cl_relu",
           "s1_2d_i16x16_n2c16_fp32_cl_relu6",
           "s1_2d_i16x16_n2c16_fp32_cl_relu_lo0",
           "s1_3d_i8x8x8_n2c16_bf16_cf_clamp",
           "s1_3d_i8x8x8_n2c16_bf16_cf_relu",
-          "s1_3d_i8x8x8_n2c16_bf16_cf_relu6",
           "s1_3d_i8x8x8_n2c16_bf16_cf_relu_lo0",
-          "s1_3d_i8x8x8_n2c16_bf16_cl_clamp",
-          "s1_3d_i8x8x8_n2c16_bf16_cl_relu",
           "s1_3d_i8x8x8_n2c16_bf16_cl_relu6",
-          "s1_3d_i8x8x8_n2c16_bf16_cl_relu_lo0",
           "s1_3d_i8x8x8_n2c16_fp16_cf_clamp",
-          "s1_3d_i8x8x8_n2c16_fp16_cf_relu",
-          "s1_3d_i8x8x8_n2c16_fp16_cf_relu6",
-          "s1_3d_i8x8x8_n2c16_fp16_cf_relu_lo0",
           "s1_3d_i8x8x8_n2c16_fp16_cl_clamp",
           "s1_3d_i8x8x8_n2c16_fp16_cl_relu",
-          "s1_3d_i8x8x8_n2c16_fp16_cl_relu6",
           "s1_3d_i8x8x8_n2c16_fp16_cl_relu_lo0",
-          "s1_3d_i8x8x8_n2c16_fp32_cf_clamp",
           "s1_3d_i8x8x8_n2c16_fp32_cf_relu",
           "s1_3d_i8x8x8_n2c16_fp32_cf_relu6",
           "s1_3d_i8x8x8_n2c16_fp32_cf_relu_lo0",
+          "s1_3d_i8x8x8_n2c16_fp32_cl_relu6",
+          "s4_2d_i16x16_n2c3_fp16_cf_relu_lo0",
+          "s6_1d_i7_n2c16_fp32_cl_clamp",
+          "s6_3d_i7x7x7_n2c16_bf16_cl_relu_lo0",
+          "s9_2d_i1x1_n1c256_fp16_cf_clamp"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ],
+          "gfx1101": [
+            "linux",
+            "windows"
+          ],
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux",
+            "windows"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "m8_2d_i112x112_n1c16_fp32_cf_relu",
+          "m8_2d_i112x112_n1c16_fp32_cl_relu",
+          "s1_1d_i64_n2c16_bf16_cf_relu",
+          "s1_1d_i64_n2c16_bf16_cf_relu6",
+          "s1_1d_i64_n2c16_bf16_cl_clamp",
+          "s1_1d_i64_n2c16_bf16_cl_relu_lo0",
+          "s1_1d_i64_n2c16_fp16_cf_relu6",
+          "s1_1d_i64_n2c16_fp16_cf_relu_lo0",
+          "s1_1d_i64_n2c16_fp16_cl_relu",
+          "s1_1d_i64_n2c16_fp16_cl_relu6",
+          "s1_1d_i64_n2c16_fp32_cf_clamp",
+          "s1_1d_i64_n2c16_fp32_cf_relu",
+          "s1_1d_i64_n2c16_fp32_cl_clamp",
+          "s1_1d_i64_n2c16_fp32_cl_relu_lo0",
+          "s1_2d_i16x16_n2c16_bf16_cf_relu6",
+          "s1_2d_i16x16_n2c16_bf16_cl_clamp",
+          "s1_2d_i16x16_n2c16_bf16_cl_relu",
+          "s1_2d_i16x16_n2c16_bf16_cl_relu6",
+          "s1_2d_i16x16_n2c16_fp16_cf_clamp",
+          "s1_2d_i16x16_n2c16_fp16_cf_relu",
+          "s1_2d_i16x16_n2c16_fp16_cf_relu_lo0",
+          "s1_2d_i16x16_n2c16_fp16_cf_relu_slope0",
+          "s1_2d_i16x16_n2c16_fp16_cl_relu_lo0",
+          "s1_2d_i16x16_n2c16_fp32_cf_relu6",
+          "s1_2d_i16x16_n2c16_fp32_cf_relu_tinyvar",
+          "s1_2d_i16x16_n2c16_fp32_cl_clamp",
+          "s1_2d_i16x16_n2c16_fp32_cl_relu",
+          "s1_3d_i8x8x8_n2c16_bf16_cf_relu6",
+          "s1_3d_i8x8x8_n2c16_bf16_cl_clamp",
+          "s1_3d_i8x8x8_n2c16_bf16_cl_relu",
+          "s1_3d_i8x8x8_n2c16_bf16_cl_relu_lo0",
+          "s1_3d_i8x8x8_n2c16_fp16_cf_relu",
+          "s1_3d_i8x8x8_n2c16_fp16_cf_relu6",
+          "s1_3d_i8x8x8_n2c16_fp16_cf_relu_lo0",
+          "s1_3d_i8x8x8_n2c16_fp16_cl_relu6",
+          "s1_3d_i8x8x8_n2c16_fp32_cf_clamp",
           "s1_3d_i8x8x8_n2c16_fp32_cl_clamp",
           "s1_3d_i8x8x8_n2c16_fp32_cl_relu",
-          "s1_3d_i8x8x8_n2c16_fp32_cl_relu6",
           "s1_3d_i8x8x8_n2c16_fp32_cl_relu_lo0",
           "s4_1d_i64_n2c3_fp32_cf_relu",
-          "s4_2d_i16x16_n2c3_fp16_cf_relu_lo0",
           "s4_3d_i8x8x8_n2c3_bf16_cf_relu6",
           "s5_2d_i16x16_n2c13_fp32_cf_clamp",
-          "s6_1d_i7_n2c16_fp32_cl_clamp",
           "s6_2d_i7x7_n2c16_fp16_cl_relu",
-          "s6_3d_i7x7x7_n2c16_bf16_cl_relu_lo0",
           "s9_1d_i1_n1c256_fp32_cf_relu6",
-          "s9_2d_i1x1_n1c256_fp16_cf_clamp",
           "s9_3d_i1x1x1_n1c256_bf16_cf_relu"
         ],
         "support": {
@@ -100,7 +133,8 @@
             "windows"
           ],
           "gfx1151": [
-            "linux"
+            "linux",
+            "windows"
           ],
           "gfx1200": [
             "linux"
@@ -124,59 +158,32 @@
       {
         "cases": [
           "m8_2d_i112x112_n1c16_fp16_cf_relu",
-          "m8_2d_i112x112_n1c16_fp32_cl_relu",
-          "s1_1d_i64_n2c16_bf16_cf_relu6",
           "s1_1d_i64_n2c16_bf16_cl_relu6",
-          "s1_1d_i64_n2c16_bf16_cl_relu_lo0",
           "s1_1d_i64_n2c16_bf16_yfp32_cf_clamp",
           "s1_1d_i64_n2c16_bf16_yfp32_cf_relu",
           "s1_1d_i64_n2c16_fp16_cf_clamp",
-          "s1_1d_i64_n2c16_fp16_cf_relu_lo0",
-          "s1_1d_i64_n2c16_fp16_cl_relu",
           "s1_1d_i64_n2c16_fp16_cl_relu_lo0",
-          "s1_1d_i64_n2c16_fp16_yfp32_cl_relu6",
-          "s1_1d_i64_n2c16_fp32_cf_relu",
           "s1_1d_i64_n2c16_fp32_cf_relu6",
-          "s1_1d_i64_n2c16_fp32_cl_clamp",
           "s1_1d_i64_n2c16_fp32_cl_relu",
           "s1_2d_i16x16_n2c16_bf16_cf_relu",
           "s1_2d_i16x16_n2c16_bf16_cf_relu_lo0",
           "s1_2d_i16x16_n2c16_bf16_cf_relu_tinyvar",
-          "s1_2d_i16x16_n2c16_bf16_cl_clamp",
-          "s1_2d_i16x16_n2c16_bf16_cl_relu6",
           "s1_2d_i16x16_n2c16_bf16_yfp32_cf_relu_lo0",
-          "s1_2d_i16x16_n2c16_fp16_cf_clamp",
-          "s1_2d_i16x16_n2c16_fp16_cf_identity",
           "s1_2d_i16x16_n2c16_fp16_cl_clamp",
-          "s1_2d_i16x16_n2c16_fp16_cl_relu_lo0",
-          "s1_2d_i16x16_n2c16_fp16_yfp32_cl_clamp",
-          "s1_2d_i16x16_n2c16_fp16_yfp32_cl_relu",
           "s1_2d_i16x16_n2c16_fp32_cf_clamp",
           "s1_2d_i16x16_n2c16_fp32_cf_identity",
-          "s1_2d_i16x16_n2c16_fp32_cf_relu6",
-          "s1_2d_i16x16_n2c16_fp32_cf_relu_lo0p1",
-          "s1_2d_i16x16_n2c16_fp32_cl_relu",
           "s1_2d_i16x16_n2c16_fp32_cl_relu6",
           "s1_2d_i16x16_n2c16_fp32_cl_relu_lo0",
           "s1_3d_i8x8x8_n2c16_bf16_cf_relu_lo0",
-          "s1_3d_i8x8x8_n2c16_bf16_cl_clamp",
-          "s1_3d_i8x8x8_n2c16_bf16_cl_relu",
           "s1_3d_i8x8x8_n2c16_bf16_yfp32_cf_relu6",
-          "s1_3d_i8x8x8_n2c16_fp16_cf_relu",
           "s1_3d_i8x8x8_n2c16_fp16_cl_clamp",
           "s1_3d_i8x8x8_n2c16_fp16_cl_relu",
-          "s1_3d_i8x8x8_n2c16_fp16_cl_relu6",
-          "s1_3d_i8x8x8_n2c16_fp16_yfp32_cl_relu_lo0",
-          "s1_3d_i8x8x8_n2c16_fp32_cf_clamp",
           "s1_3d_i8x8x8_n2c16_fp32_cf_relu",
           "s1_3d_i8x8x8_n2c16_fp32_cf_relu_lo0p1",
           "s1_3d_i8x8x8_n2c16_fp32_cl_relu6",
-          "s1_3d_i8x8x8_n2c16_fp32_cl_relu_lo0",
           "s4_2d_i16x16_n2c3_fp16_cf_relu_lo0",
-          "s4_3d_i8x8x8_n2c3_bf16_cf_relu6",
           "s5_2d_i16x16_n2c13_fp32_cf_relu_lo0p1",
-          "s6_3d_i7x7x7_n2c16_bf16_cl_relu_lo0",
-          "s9_1d_i1_n1c256_fp32_cf_relu6"
+          "s6_3d_i7x7x7_n2c16_bf16_cl_relu_lo0"
         ],
         "support": {
           "gfx1030": [
@@ -187,10 +194,12 @@
             "windows"
           ],
           "gfx1151": [
-            "linux"
+            "linux",
+            "windows"
           ],
           "gfx1201": [
-            "linux"
+            "linux",
+            "windows"
           ],
           "gfx90a": [
             "linux"
@@ -206,8 +215,6 @@
       {
         "cases": [
           "m8_2d_i112x112_n1c16_fp16_cl_relu",
-          "m8_2d_i112x112_n1c16_fp32_cf_relu",
-          "s1_1d_i64_n2c16_bf16_cf_relu",
           "s1_1d_i64_n2c16_bf16_cf_relu_lo0",
           "s1_1d_i64_n2c16_bf16_cl_relu",
           "s1_1d_i64_n2c16_bf16_yfp32_cl_relu_lo0",
@@ -222,18 +229,55 @@
           "s1_2d_i16x16_n2c16_fp16_cf_relu6",
           "s1_2d_i16x16_n2c16_fp16_cl_relu",
           "s1_2d_i16x16_n2c16_fp32_cf_relu_lo0",
-          "s1_2d_i16x16_n2c16_fp32_cf_relu_tinyvar",
+          "s1_3d_i8x8x8_n2c16_bf16_cf_clamp",
           "s1_3d_i8x8x8_n2c16_bf16_cf_relu",
           "s1_3d_i8x8x8_n2c16_bf16_cl_relu6",
           "s1_3d_i8x8x8_n2c16_bf16_yfp32_cl_clamp",
           "s1_3d_i8x8x8_n2c16_bf16_yfp32_cl_relu",
           "s1_3d_i8x8x8_n2c16_fp16_cf_clamp",
-          "s1_3d_i8x8x8_n2c16_fp16_cf_relu6",
           "s1_3d_i8x8x8_n2c16_fp16_cl_relu_lo0",
           "s1_3d_i8x8x8_n2c16_fp32_cf_relu6",
-          "s5_2d_i16x16_n2c13_fp32_cf_clamp",
+          "s1_3d_i8x8x8_n2c16_fp32_cf_relu_lo0",
           "s6_1d_i7_n2c16_fp32_cl_clamp",
           "s9_2d_i1x1_n1c256_fp16_cf_clamp"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ],
+          "gfx1101": [
+            "linux",
+            "windows"
+          ],
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux",
+            "windows"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "m8_2d_i112x112_n1c16_fp32_cf_relu",
+          "s1_1d_i64_n2c16_bf16_cf_relu",
+          "s1_2d_i16x16_n2c16_fp32_cf_relu_tinyvar",
+          "s1_3d_i8x8x8_n2c16_fp16_cf_relu6",
+          "s5_2d_i16x16_n2c13_fp32_cf_clamp"
         ],
         "support": {
           "gfx1030": [
@@ -247,6 +291,65 @@
             "linux"
           ],
           "gfx1200": [
+            "linux",
+            "windows"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "m8_2d_i112x112_n1c16_fp32_cl_relu",
+          "s1_1d_i64_n2c16_bf16_cf_relu6",
+          "s1_1d_i64_n2c16_bf16_cl_relu_lo0",
+          "s1_1d_i64_n2c16_fp16_cf_relu_lo0",
+          "s1_1d_i64_n2c16_fp16_cl_relu",
+          "s1_1d_i64_n2c16_fp16_yfp32_cl_relu6",
+          "s1_1d_i64_n2c16_fp32_cf_relu",
+          "s1_1d_i64_n2c16_fp32_cl_clamp",
+          "s1_2d_i16x16_n2c16_bf16_cl_clamp",
+          "s1_2d_i16x16_n2c16_bf16_cl_relu6",
+          "s1_2d_i16x16_n2c16_fp16_cf_clamp",
+          "s1_2d_i16x16_n2c16_fp16_cf_identity",
+          "s1_2d_i16x16_n2c16_fp16_cl_relu_lo0",
+          "s1_2d_i16x16_n2c16_fp16_yfp32_cl_clamp",
+          "s1_2d_i16x16_n2c16_fp16_yfp32_cl_relu",
+          "s1_2d_i16x16_n2c16_fp32_cf_relu6",
+          "s1_2d_i16x16_n2c16_fp32_cf_relu_lo0p1",
+          "s1_2d_i16x16_n2c16_fp32_cl_relu",
+          "s1_3d_i8x8x8_n2c16_bf16_cl_clamp",
+          "s1_3d_i8x8x8_n2c16_bf16_cl_relu",
+          "s1_3d_i8x8x8_n2c16_fp16_cf_relu",
+          "s1_3d_i8x8x8_n2c16_fp16_cl_relu6",
+          "s1_3d_i8x8x8_n2c16_fp16_yfp32_cl_relu_lo0",
+          "s1_3d_i8x8x8_n2c16_fp32_cf_clamp",
+          "s1_3d_i8x8x8_n2c16_fp32_cl_relu_lo0",
+          "s4_3d_i8x8x8_n2c3_bf16_cf_relu6",
+          "s9_1d_i1_n1c256_fp32_cf_relu6"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ],
+          "gfx1101": [
+            "linux",
+            "windows"
+          ],
+          "gfx1151": [
+            "linux"
+          ],
+          "gfx1200": [
+            "windows"
+          ],
+          "gfx1201": [
             "linux"
           ],
           "gfx90a": [
@@ -275,12 +378,10 @@
           "s1_2d_i16x16_n2c16_fp16_cf_relu_lo0",
           "s1_2d_i16x16_n2c16_fp16_yfp32_cf_relu6",
           "s1_2d_i16x16_n2c16_fp32_cl_clamp",
-          "s1_3d_i8x8x8_n2c16_bf16_cf_clamp",
           "s1_3d_i8x8x8_n2c16_bf16_cf_relu6",
           "s1_3d_i8x8x8_n2c16_bf16_cl_relu_lo0",
           "s1_3d_i8x8x8_n2c16_fp16_cf_relu_lo0",
           "s1_3d_i8x8x8_n2c16_fp16_yfp32_cf_clamp",
-          "s1_3d_i8x8x8_n2c16_fp32_cf_relu_lo0",
           "s1_3d_i8x8x8_n2c16_fp32_cl_clamp",
           "s1_3d_i8x8x8_n2c16_fp32_cl_relu",
           "s4_1d_i64_n2c3_fp32_cf_relu",
@@ -299,7 +400,8 @@
             "linux"
           ],
           "gfx1200": [
-            "linux"
+            "linux",
+            "windows"
           ],
           "gfx1201": [
             "linux"

@@ -5,11 +5,48 @@
         "cases": [
           "s1_1d_i64_n2c16_fp16_cl",
           "s1_1d_i64_n2c16_fp32_cf",
+          "s1_2d_i16x16_n2c16_fp32_cf",
+          "s1_3d_i8x8x8_n2c16_fp32_cf"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ],
+          "gfx1101": [
+            "linux",
+            "windows"
+          ],
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx1170": [
+            "linux",
+            "windows"
+          ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux",
+            "windows"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
           "s1_1d_i64_n2c16_fp32_cl",
           "s1_2d_i16x16_n2c16_bf16_cf",
-          "s1_2d_i16x16_n2c16_fp32_cf",
           "s1_2d_i16x16_n2c16_fp32_cl",
-          "s1_3d_i8x8x8_n2c16_fp32_cf",
           "s1_3d_i8x8x8_n2c16_fp32_cl"
         ],
         "support": {
@@ -21,9 +58,11 @@
             "windows"
           ],
           "gfx1151": [
-            "linux"
+            "linux",
+            "windows"
           ],
           "gfx1170": [
+            "linux",
             "windows"
           ],
           "gfx1200": [
@@ -49,13 +88,9 @@
         "cases": [
           "s1_1d_i64_n2c16_fp16_cl",
           "s1_1d_i64_n2c16_fp32_cf",
-          "s1_1d_i64_n2c16_fp32_cl",
-          "s1_2d_i16x16_n2c16_bf16_cf",
           "s1_2d_i16x16_n2c16_fp16_yfp32_cf",
           "s1_2d_i16x16_n2c16_fp32_cf",
-          "s1_2d_i16x16_n2c16_fp32_cl",
-          "s1_3d_i8x8x8_n2c16_fp32_cf",
-          "s1_3d_i8x8x8_n2c16_fp32_cl"
+          "s1_3d_i8x8x8_n2c16_fp32_cf"
         ],
         "support": {
           "gfx1030": [
@@ -73,10 +108,52 @@
             "windows"
           ],
           "gfx1200": [
-            "linux"
+            "linux",
+            "windows"
           ],
           "gfx1201": [
             "linux"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "s1_1d_i64_n2c16_fp32_cl",
+          "s1_2d_i16x16_n2c16_bf16_cf",
+          "s1_2d_i16x16_n2c16_fp32_cl",
+          "s1_3d_i8x8x8_n2c16_fp32_cl"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ],
+          "gfx1101": [
+            "linux",
+            "windows"
+          ],
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx1170": [
+            "linux",
+            "windows"
+          ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux",
+            "windows"
           ],
           "gfx90a": [
             "linux"
