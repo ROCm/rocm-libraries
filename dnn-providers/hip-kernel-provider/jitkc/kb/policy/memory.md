@@ -28,7 +28,7 @@ LLVM (`LLVM-C.dll`) and comgr frames, which is not yet tested (the memory-cap te
 The phases a diagnostic names: `load descriptor and kernel file`, `check`, `enumerate`, `key`, `hipdnn
 (descriptor files, catalog)`, `compile (code generation runs in jitkc-worker)` in the CLI; `resolve (knobs, modules,
 fusion request, key)`, `front end (kernel code builds BIR)`, `BIR verify and checks`, `LLVM IR emission`, `LLVM
-verify and bitcode round trip`, `LLVM optimization (O3)`, `LLVM backend optimization (O3)`, `LLVM code generation`,
+verify and bitcode round trip`, `LLVM optimization (O3)`, `LLVM code generation`,
 `comgr link`, `code object metadata` in the worker (the front end and BIR phases also in `jitkc bir`).
 
 ## Policy

@@ -169,7 +169,8 @@ public:
         {
             // The SLP vectorizer skips functions marked noimplicitfloat (the pass-builder option
             // alone did not stop it in the in-process O3 pipeline). Removed again after the
-            // O3 pipeline: the backend's load/store vectorizer also honours it.
+            // O3 pipeline (frontOptimize), before code generation: the backend's load/store
+            // vectorizer also honours it.
             const unsigned nif = LLVMGetEnumAttributeKindForName("noimplicitfloat", 15);
             LLVMAddAttributeAtIndex(
                 _fn, LLVMAttributeFunctionIndex, LLVMCreateEnumAttribute(_ctx, nif, 0));
@@ -728,8 +729,7 @@ private:
     }
     // jitkc.for_'s unroll option on the loop's back edge, as clang's loop pragmas: a distinct self-referential
     // loop ID `!llvm.loop !{!self, !{"llvm.loop.unroll.disable"}}` (count 1), `!{"llvm.loop.unroll.count", n}`
-    // or `!{"llvm.loop.unroll.full"}`. LLVM's unroller marks what it unrolled with unroll.disable, so the
-    // second O3 leaves it alone.
+    // or `!{"llvm.loop.unroll.full"}`.
     void loopUnrollMd(LLVMValueRef backEdge, int32_t unroll)
     {
         if(unroll == UNROLL_DEFAULT)
@@ -2058,8 +2058,9 @@ LLVMTargetMachineRef createTargetMachine(LLVMTargetRef target,
                                    LLVMCodeModelDefault);
 }
 
-// The front half's O3 on the module read back from the emitted bitcode, in place. llvmErrors is the
-// string the module's context diagnostic handler appends to.
+// The compile's one O3 pipeline on the module read back from the emitted bitcode, in place; code
+// generation follows with no further optimization pipeline. llvmErrors is the string the module's
+// context diagnostic handler appends to.
 std::string frontOptimize(const Kernel& k,
                           LLVMModuleRef mod,
                           LLVMTargetMachineRef tm,
@@ -2081,6 +2082,8 @@ std::string frontOptimize(const Kernel& k,
     LLVMDisposePassBuilderOptions(po);
     if(!k.autoVectorize)
     {
+        // autovectorize(false) is about the O3 pipeline's loop and SLP vectorizers. Code generation's
+        // load/store vectorizer, which also honours noimplicitfloat, still merges adjacent accesses.
         if(LLVMValueRef f = LLVMGetNamedFunction(mod, k.name.c_str()))
         {
             LLVMRemoveEnumAttributeAtIndex(f,
@@ -2103,11 +2106,11 @@ std::string frontOptimize(const Kernel& k,
 
 // The module of the ISA text (--emit isa): LLVM's listing comes from a second codegen run, after the
 // code object is final, on a module made the way the object's was: the emitted bitcode read again,
-// then the same front O3. A copy of the optimized module would not do: LLVM-C's bitcode writer does
+// then the same O3. A copy of the optimized module would not do: LLVM-C's bitcode writer does
 // not reliably record use-list order (backend::writeBitcode) and LLVMCloneModule does not keep it, so
 // a copy walks predecessors and users in another order and can allocate and schedule differently
 // from the code object. Reading the same bytes gives the same use lists every
-// time. The front O3 runs before the back half applies the kernel's LLVM options, as the object
+// time. The O3 runs before the back half applies the kernel's LLVM options, as the object
 // module's does. Never feeds the code object, its key or a cache entry.
 class IsaModule
 {
@@ -2406,9 +2409,9 @@ static std::string compileGuarded(const ir::Kernel& k,
     {
         diag = isaModule.build(k, emitted, target, triple, cpu, features);
     }
-    // The optimized module goes to the back half in memory, keeping its use-list order as clang's
-    // -emit-llvm-uselists bitcode does between comgr's two jobs (a bitcode hand-off without use-list
-    // order changes the code of 56 of 451 jitkc objects).
+    // The optimized module goes to code generation in memory, keeping the use-list order the optimizer
+    // left (LLVM-C's bitcode writer does not reliably record it, backend::writeBitcode, and the order
+    // changes allocation and scheduling).
     if(diag.empty())
     {
         diag = backend::codegenModule(mod, llvmErrors, opts.target, k.llvmOptions, options, out);
