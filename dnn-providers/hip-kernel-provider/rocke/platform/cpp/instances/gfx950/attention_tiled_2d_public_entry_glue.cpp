@@ -835,8 +835,8 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
         b, rocke_b_div(b, ctx->cu_q_start, rocke_b_const_i32(b, BLOCK_Q)), ctx->seq_idx);
     ctx->q_block_local_idx = rocke_b_sub(b, ctx->q_block_global_idx, ctx->q_block_start_idx);
     ctx->seq_len = rocke_b_global_load_i32(b, ctx->seq_lens, ctx->seq_idx, 0);
-    ctx->context_len = spec->causal_top_left ? rocke_b_const_i32(b, 0)
-                                             : rocke_b_sub(b, ctx->seq_len, ctx->cur_batch_q_len);
+    ctx->context_len = rocke_attn_diagonal_offset(
+        b, spec->causal_top_left != 0, ctx->seq_len, ctx->cur_batch_q_len);
 
     ctx->qb_start_pos = rocke_b_mul(b, ctx->q_block_local_idx, rocke_b_const_i32(b, BLOCK_Q));
     {
@@ -990,6 +990,12 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
     ctx->pv_fp8_scale_v
         = FP8_MFMA_PV ? rocke_b_fdiv(b, ctx->v_scale_p, rocke_b_const_f32(b, 240.0)) : NULL;
     ctx->sw_const_v = ctx->sliding_window_p; /* sw_const = rt["sliding_window"] */
+    if(rocke_tiled_band_init(
+           &ctx->band, b, spec->right_bound, ctx->SLIDING_WINDOW > 0 ? ctx->sw_const_v : NULL)
+       != ROCKE_OK)
+    {
+        return false;
+    }
 
     /* ---- acc geometry the epilogue aliases (Py1381-1382) ---- */
     ctx->ACC_N_TILES = USE_MFMA_32X32 ? (HD / 32) : PV_N_TILES;

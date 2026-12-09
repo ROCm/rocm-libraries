@@ -89,6 +89,7 @@
 
 #include "rocke/arena.h"
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom_t, mfma_atom catalog  */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_tiled_band_t (the keep rule) */
 #include "rocke/helper_rocke.helpers.distribution.h" /* rocke_tile_distribution_t             */
 #include "rocke/helper_rocke.helpers.layouts.h" /* rocke_transpose_lds_reader_t (PV read)*/
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t             */
@@ -289,6 +290,7 @@ typedef struct rocke_gfx950_attention_tiled_3d_build_ctx
     rocke_value_t* rcp_ln2; /* const_f32(1.4426950408889634)             */
     rocke_value_t* qk_scale; /* scale_p * rcp_ln2                         */
     rocke_value_t* sw_const; /* the sliding_window kernarg               */
+    rocke_tiled_band_t band; /* TiledBand(b, RIGHT, window)               */
     rocke_value_t* z8; /* zero_vec(dtype, 8)                        */
 
     /* ---------- lane decode (lines 533-534) ---------- */
