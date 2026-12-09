@@ -19,12 +19,13 @@ from rocisa.code import Module
 from rocisa.container import DSModifiers, EXEC, vgpr, sgpr
 from rocisa.enum import RegisterType
 from rocisa.instruction import (
+    DSLoadB64,
     DSLoadB128,
     DSLoadB64TrB4,
     SMovB32, SMovB64,
     VAddU32, VAndB32, VMovB32, VOrB32, VXorB32,
     VLShiftLeftB32, VLShiftRightB32,
-    VMulLOU32, VPermlane16SwapB32,
+    VMulLOU32, VMulU32U24, VPermlane16SwapB32,
 )
 
 from .SubtileGeometry import (
@@ -313,9 +314,9 @@ def _applyWavePartitionLROffset(module, writer, kernel, tileInfo):
       module.add(VAndB32(dst=vgpr(waveId), src0=hex(mWaves - 1), src1=vgpr(waveId), comment="%s: waveId %% %d"%(tc, mWaves)))
     else:
       module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(mWaves.bit_length()-1), src=vgpr(waveId), comment="%s: waveId / %d"%(tc, mWaves)))
-    sInterval = partitionOffset * subIterKBytes
+    sInterval = partitionOffset * tileInfo.ldsRowBytes
   elif tileInfo.loadRatioGR == 0.5:
-    sInterval = partitionOffset * subIterKBytes
+    sInterval = partitionOffset * tileInfo.ldsRowBytes
   else:
     raise NotImplementedError("Unsupported loadRatioGR for wave partition: %s"%str(tileInfo.loadRatioGR))
 
@@ -405,6 +406,62 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
                src1=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
                comment="B matrix offset in LDS"))
   writer.sgprPool.checkIn(stmp)
+  return module
+
+
+def _lraTileAssignment_fp6(writer, kernel, module):
+  """fp6 LR offsets for MFMA 16x16x128.
+
+  A tile's LDS image is 1536 B, packed (see _grComputeOffsetsFp6Rows); lane l
+  reads row r = l % 16 and K group g = l / 16 (24 B).  Rows are packed at
+  96 B, and rows 8-15 are rotated by two groups, so the operand is at
+      r * 96 + ((g + 2 * (r / 8)) % 4) * 24
+  read as three b64 from offset[0].
+  """
+  tileInfoA = writer.states.a.tileInfo
+  tileInfoB = writer.states.b.tileInfo
+  wavesize = kernel["WavefrontSize"]
+  mi_m = tileInfoA.mmaTileShape[0]
+  rowsPerBlock = mi_m // 2
+  blockBytes = rowsPerBlock * tileInfoA.ldsRowBytes
+  groupBytes = (tileInfoA.mmaTileShape[1] * 3 // 4) // (wavesize // mi_m)
+  groups = wavesize // mi_m
+  tmpVgpr = writer.vgprPool.checkOut(5, tag="_lraTileAssignment_fp6_tmpVgpr")
+  lane16, group, laneId, tmp, rows = range(tmpVgpr, tmpVgpr + 5)
+  module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment="laneId"))
+  module.add(VAndB32(dst=vgpr(lane16), src0=vgpr("Serial"), src1=mi_m-1, comment="row = laneId % 16"))
+  module.add(VLShiftRightB32(dst=vgpr(group), shiftHex=hex(mi_m.bit_length()-1), src=vgpr(laneId), comment="K group = laneId // 16"))
+  # Canonical base: block * 1 KB + (row % 8) * 96 + rotated group * 24
+  module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(rowsPerBlock.bit_length()-1), src=vgpr(lane16), comment="block = row / 8"))
+  module.add(VLShiftLeftB32(dst=vgpr(rows), shiftHex=hex(1), src=vgpr(tmp), comment="rotation = 2 * block"))
+  module.add(VAddU32(dst=vgpr(rows), src0=vgpr(group), src1=vgpr(rows), comment=""))
+  module.add(VAndB32(dst=vgpr(rows), src0=groups - 1, src1=vgpr(rows), comment="rotated group"))
+  module.add(VMulLOU32(dst=vgpr(rows), src0=groupBytes, src1=vgpr(rows), comment=f"* {groupBytes}"))
+  module.add(VMulU32U24(dst=vgpr(tmp), src0=blockBytes, src1=vgpr(tmp), comment=f"block * {blockBytes}"))
+  module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment=""))
+  module.add(VAndB32(dst=vgpr(tmp), src0=rowsPerBlock - 1, src1=vgpr(lane16), comment="row in block"))
+  module.add(VMulLOU32(dst=vgpr(tmp), src0=groupBytes, src1=vgpr(tmp), comment=""))
+  module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(2), src=vgpr(tmp), comment=f"row in block * {groups * groupBytes}"))
+  module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment="canonical fp6 operand"))
+  for tileInfo in (tileInfoA, tileInfoB):
+    for off in tileInfo.sharedVgprLROffset:
+      module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
+  writer.vgprPool.checkIn(tmpVgpr)
+  _lraWavePartitioning_legacy(module, writer, kernel)
+  for off in tileInfoB.sharedVgprLROffset:
+    module.add(VAddU32(dst=vgpr(off), src0=writer.ldsStartOffsetB, src1=vgpr(off),
+               comment="B matrix offset in LDS"))
+  return module
+
+
+def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
+  """Read one fp6 MFMA operand (6 VGPRs): the 24 B packed in its row, as
+  three b64."""
+  module = Module()
+  slot0 = addrVgprs[0]
+  for dw in range(0, 6, 2):
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + dw, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 4 * dw),
+                         comment="%s dw%u-%u" % (tag, dw, dw + 1)))
   return module
 
 
@@ -681,6 +738,8 @@ def _lraTileAssignment_legacy(writer, kernel):
       else:
         _lraTileAssignment_rowMajorSingle(writer, kernel, module, ti)
     return module
+  if tileInfoA.isFp6:  # fp6; also bpe == 1
+    return _lraTileAssignment_fp6(writer, kernel, module)
   if tileInfoA.bpe == 1:  # FP8: block-swap swizzle, no VPermlane16Swap
     return _lraTileAssignment_fp8_legacy(writer, kernel, module)
   subIterKBytes = tileInfoA.subIterKBytes
@@ -829,8 +888,7 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
 
   if swizzled:
     # Swizzled: GR writes individual subtile K-groups into LDS.
-    offsetStride = int(tileInfo.subtileSize)
-    offset = sId0 * offsetStride + sId1 * int(tileInfo.globalSubtileGrid[0]) * offsetStride
+    offset = tileInfo.ldsSubtileOffset(sId0, sId1)
   else:
     # Non-swizzled: full DepthU tile is contiguous in LDS with K as the fast
     # dimension.  Each M-row is depthUBytes wide.  A subtile row covers
@@ -848,6 +906,10 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
 
   dstVgpr = dstTile.regList.indices[0]
   numRegs = len(dstTile.regList.indices)
+  if tileInfo.isFp6:
+    slots = tileInfo.sharedVgprLROffset[2 * mfmaId:2 * mfmaId + 2]
+    return _emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
+                              "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, subIterK))
   numReadsForTile = numRegs // REGS_PER_DS_READ
 
   module = Module()
@@ -870,8 +932,7 @@ def emitSubtileDsRead(writer, kernel, tileInfo, subtileId):
   sId1 = subtileId[1]
 
   REGS_PER_DS_READ = tileInfo.loadWidthLR // 4  # load width in bytes / 4 bytes per VGPR
-  offsetStride = int(tileInfo.subtileSize)
-  offset = sId0 * offsetStride + sId1 * int(tileInfo.globalSubtileGrid[0]) * offsetStride
+  offset = tileInfo.ldsSubtileOffset(sId0, sId1)
 
   lrOffsetIdx = 0
   for du in range(tileInfo.subtileShape[1]):
@@ -880,6 +941,12 @@ def emitSubtileDsRead(writer, kernel, tileInfo, subtileId):
     dstTile = tileInfo.vgprTiles[tileIdx]
     dstVgpr = dstTile.regList.indices[0]
     numRegs = len(dstTile.regList.indices)
+    if tileInfo.isFp6:
+      slots = tileInfo.sharedVgprLROffset[lrOffsetIdx:lrOffsetIdx + 2]
+      module.add(_emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
+                                    "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, du)))
+      lrOffsetIdx += 2
+      continue
     # Each tile may need multiple ds_read_b128 when numRegs > 4 (e.g. FP8 8-vgpr tiles).
     # Each read uses the next sharedVgprLROffset entry.
     numReadsForTile = numRegs // REGS_PER_DS_READ
