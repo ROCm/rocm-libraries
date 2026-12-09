@@ -686,39 +686,17 @@ bool rocke_gfx950_supports_attention_dense(const rocke_gfx950_attention_dense_sp
 rocke_status_t rocke_gfx950_attention_dense_grid(const rocke_gfx950_attention_dense_spec_t* s,
                                                  int out[3])
 {
-    if(s == NULL || out == NULL)
+    if(s == NULL)
         return ROCKE_ERR_VALUE;
-    if(s->base.persistent)
-    {
-        out[0] = s->base.num_persistent;
-        out[1] = 1;
-        out[2] = 1;
-        return ROCKE_OK;
-    }
-    int grid[3];
-    if(rocke_attention_dense_nonpersist_grid(&s->base, s->right_bound != 0, grid) != ROCKE_OK)
-        return ROCKE_ERR_VALUE;
-    const int64_t x = (int64_t)grid[0] * s->kv_segments;
-    if(x < 1 || x > INT_MAX)
-        return ROCKE_ERR_VALUE;
-    out[0] = (int)x;
-    out[1] = grid[1];
-    out[2] = grid[2];
-    return ROCKE_OK;
+    return rocke_dense_detail::grid(&s->base, s->right_bound != 0, s->kv_segments, out);
 }
 
 rocke_status_t rocke_gfx950_attention_dense_block(const rocke_gfx950_attention_dense_spec_t* s,
                                                   int out[3])
 {
-    if(s == NULL || out == NULL)
+    if(s == NULL)
         return ROCKE_ERR_VALUE;
-    const int64_t threads = rocke_attention_dense_spec_num_waves(&s->base) * 64LL;
-    if(threads < 1 || threads > INT_MAX)
-        return ROCKE_ERR_VALUE;
-    out[0] = (int)threads;
-    out[1] = 1;
-    out[2] = 1;
-    return ROCKE_OK;
+    return rocke_dense_detail::block(&s->base, out);
 }
 
 rocke_status_t rocke_gfx950_attention_dense_signature(rocke_arena_t* arena,

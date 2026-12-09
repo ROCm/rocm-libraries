@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "attention_dense_internal.hpp"
+#include "attention_dense_common.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -9,7 +9,7 @@
 #include <type_traits>
 #include <variant>
 
-namespace rocke_dense_gfx950
+namespace rocke_dense_common
 {
 namespace
 {
@@ -328,13 +328,19 @@ Decoded gqa_pair(const DecodeShape& d, V wi, bool two_phase)
 }
 } // namespace
 
-Decoded decode_grid(Builder* b, const Spec& s, const DecodeRuntime& rt, V bx, V by, V bz)
+Decoded decode_grid(Builder* b,
+                    const rocke_attention_dense_spec_t& base,
+                    bool lookahead,
+                    const DecodeRuntime& rt,
+                    V bx,
+                    V by,
+                    V bz)
 {
     std::string_view order
-        = rocke_attention_dense_spec_resolved_nonpersist_decode(&s.base, s.right_bound != 0);
+        = rocke_attention_dense_spec_resolved_nonpersist_decode(&base, lookahead);
     if(order == "qb_minor")
         return {bx, by, bz, nullptr};
-    DecodeShape d{b, s.base, rt, false};
+    DecodeShape d{b, base, rt, false};
     V blk, hq, bt;
     if(order == "bt_hkv_minor")
     {
@@ -345,7 +351,7 @@ Decoded decode_grid(Builder* b, const Spec& s, const DecodeRuntime& rt, V bx, V 
     else
     {
         assert(order == "hq_minor_swz");
-        const int64_t m = s.base.chiplet_num_xcds;
+        const int64_t m = base.chiplet_num_xcds;
         hq = DENSE_OP(add, DENSE_OP(mul, DENSE_OP(mod, bx, d.c(m)), d.val(Heads, m)), by);
         blk = DENSE_OP(div, bx, d.c(m));
         bt = bz;
@@ -354,11 +360,14 @@ Decoded decode_grid(Builder* b, const Spec& s, const DecodeRuntime& rt, V bx, V 
     return {qb, hq, bt, nullptr}; // Grid caller emits its own hq / gqa.
 }
 
-Decoded decode_persistent(Builder* b, const Spec& s, const DecodeRuntime& rt, V wi)
+Decoded decode_persistent(Builder* b,
+                          const rocke_attention_dense_spec_t& base,
+                          bool lookahead,
+                          const DecodeRuntime& rt,
+                          V wi)
 {
-    std::string_view order
-        = rocke_attention_dense_spec_resolved_persist_decode(&s.base, s.right_bound != 0);
-    DecodeShape d{b, s.base, rt, true};
+    std::string_view order = rocke_attention_dense_spec_resolved_persist_decode(&base, lookahead);
+    DecodeShape d{b, base, rt, true};
     if(order == "qb_major")
         return qb_major(d, wi);
     if(order == "hkv_major")
@@ -371,8 +380,8 @@ Decoded decode_persistent(Builder* b, const Spec& s, const DecodeRuntime& rt, V 
     return gqa_pair(d, wi, order == "gqa_pair_2phase");
 }
 
-V decode_hkv(Builder* b, const Spec& s, const DecodeRuntime& rt, V hq)
+V decode_hkv(Builder* b, const rocke_attention_dense_spec_t& base, const DecodeRuntime& rt, V hq)
 {
-    return DecodeShape{b, s.base, rt, true}.div(hq, Gqa);
+    return DecodeShape{b, base, rt, true}.div(hq, Gqa);
 }
-} // namespace rocke_dense_gfx950
+} // namespace rocke_dense_common

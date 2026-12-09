@@ -1,0 +1,100 @@
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+#ifndef ROCKE_LIBRARY_DENSE_COMMON_HPP
+#define ROCKE_LIBRARY_DENSE_COMMON_HPP
+
+#include "rocke/instance_attention_dense_spec.h"
+#include "rocke/ir.h"
+#include <array>
+#include <span>
+#include <tuple>
+#include <utility>
+
+namespace rocke_dense_common
+{
+using V = rocke_value_t*;
+using Builder = rocke_ir_builder_t;
+using Type = const rocke_type_t*;
+inline constexpr double log2e = 1.4426950408889634;
+
+inline V pointer_param(Builder* b, const char* name, Type type, bool writing, int align)
+{
+    rocke_param_opts_t opts{};
+    opts.noalias = opts.noalias_set = true;
+    if(writing)
+        opts.writeonly = opts.writeonly_set = true;
+    else
+        opts.readonly = opts.readonly_set = true;
+    opts.align_set = true;
+    opts.align = align;
+    return rocke_b_param(b, name, rocke_ptr_type(b, type, "global"), &opts);
+}
+
+// A braced tuple evaluates builder operands from left to right, like Python.
+// Nested ordinary function arguments have unspecified evaluation order in C++.
+#define DENSE_OP(op, ...) std::apply(rocke_b_##op, std::tuple{b __VA_OPT__(, ) __VA_ARGS__})
+
+// Unset extents are emitted as fresh constants at each use, as in DecodeShape.
+struct FastDivPair
+{
+    V magic = nullptr, shift = nullptr;
+};
+struct DecodeRuntime
+{
+    V batch = nullptr, seqlen_q = nullptr, seqlen_kv = nullptr;
+    V num_query_heads = nullptr, num_kv_heads = nullptr, gqa = nullptr;
+    V nqb = nullptr, w = nullptr;
+    FastDivPair batch_div, heads_div, gqa_div, nqb_div;
+};
+struct Decoded
+{
+    V qb, hq, bt, hkv;
+};
+
+Decoded decode_grid(Builder* b,
+                    const rocke_attention_dense_spec_t& base,
+                    bool lookahead,
+                    const DecodeRuntime& rt,
+                    V bx,
+                    V by,
+                    V bz);
+Decoded decode_persistent(Builder* b,
+                          const rocke_attention_dense_spec_t& base,
+                          bool lookahead,
+                          const DecodeRuntime& rt,
+                          V wi);
+V decode_hkv(Builder* b, const rocke_attention_dense_spec_t& base, const DecodeRuntime& rt, V hq);
+
+// Arch-neutral output and KV-segment helpers mirroring kernels/common/*.py and
+// _emit_o_store (identical across gfx942 and gfx950).
+void emit_o_store(Builder* b,
+                  V o,
+                  V q_row_byte,
+                  V d_half,
+                  std::span<const V> o_acc,
+                  V rcp_l,
+                  Type dtype,
+                  int width,
+                  V row_has_key);
+std::array<V, 3> segment_params(Builder* b);
+std::pair<V, V> segment_tile_range(Builder* b, V seg, V lo, V hi, int segments);
+void emit_segment_store(Builder* b,
+                        const std::array<V, 3>& params,
+                        V token,
+                        V head,
+                        V num_heads,
+                        V seg,
+                        int segments,
+                        int head_size,
+                        std::span<const V> o_acc,
+                        V m,
+                        V denom,
+                        V lane_h);
+
+// Port of the addressing helpers in kernels/common/_attention_dense_paged.py.
+std::pair<V, V> paged_seq_setup(Builder* b, V bt, V kv_lens, V bt_stride, int block_size);
+V paged_wave_row_base(
+    Builder* b, V block_tables, V seq_base, V n_pages, V wave_key0, int block_size);
+V paged_kv_row(Builder* b, V row_base, V key, int block_size);
+} // namespace rocke_dense_common
+#endif
