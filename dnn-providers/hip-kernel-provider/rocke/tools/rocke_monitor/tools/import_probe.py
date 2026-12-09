@@ -397,7 +397,7 @@ def render(res: dict, K: str) -> list[str]:
 # --- the check --------------------------------------------------------------------------------------------------------
 
 
-def needs(repo: str, head: str, K: str, base: str = prtree.DEVELOP) -> list[str]:
+def needs(repo: str, head: str, K: str, base: str) -> list[str]:
     """The blobs of the clone the probe reads (`--fetch`): both sides of the PR's changes, which git's rename detection
     reads, and the rocKE tree at the head (the merge base's is the same but for those changes).
     """
@@ -410,7 +410,7 @@ def run(
     head: str,
     out: pathlib.Path,
     K: str,
-    base: str = prtree.DEVELOP,
+    base: str,
     python: str = sys.executable,
     built: tuple[str, ...] = ("rocke_engine",),
     budget: float = BUDGET_S,
@@ -520,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", required=True)
     ap.add_argument("--head", required=True)
     ap.add_argument("--out", default=None, help="the probe logs and import_probe.json")
-    ap.add_argument("--base", default=prtree.DEVELOP)
+    ap.add_argument("--base", default="", type=prtree.base_argument)
     ap.add_argument("--rocke-path", default="", type=prtree.folder_argument)
     ap.add_argument(
         "--python",

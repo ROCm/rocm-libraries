@@ -16,7 +16,9 @@ FILE_KEYS); the configuration reads it under the key's name. What the file holds
   file. StateError when the file cannot be read, is no JSON object, is of another kind or layout, or holds a value
   its schema refuses, each naming its fix (config.ConfigError.fix): the file's mode, when it keeps the monitor out;
   the file mended where its JSON breaks, or moved aside (settings_file.aside_fix); each key whose value the schema
-  refuses deleted, by name.
+  refuses deleted, by name. A key that is a deploy setting, not internal state (MOVED_TO_DEPLOY), is left out when
+  it is blank or that setting's default, so the next write drops it; any other value is refused by name, its fix
+  that value set in the deploy settings file and the key deleted from the file.
 - `set(home, name, value, fix=None, held=False)`: NAME at VALUE in the file: a state key, or an entry of a state key
   whose value is a mapping (jira.accounts.<login>), by the configuration's name. The file is read, changed and
   written whole (`write_file`) under its lock (LOCK_FILE, beside it), so two writers never lose each other's change;
@@ -110,6 +112,10 @@ SAME = (
     "content",
     "file",
 )  # what makes two items one
+
+
+# The keys that are deploy settings, not internal state, by the configuration's name (each the deploy key's own).
+MOVED_TO_DEPLOY = ("base_branch",)
 
 
 class StateError(config.ConfigError):
@@ -296,11 +302,42 @@ def _body(home) -> dict:
         ) from None
     if not isinstance(body, dict):
         raise StateError(f"the internal state {p} is no JSON object", _aside(p))
+    body = _without_moved(p, body)
     problems = _problems(body)
     if problems:
         raise StateError(
             f"the internal state {p} breaks its schema: " + "; ".join(problems),
             _schema_fix(p, body),
+        )
+    return body
+
+
+def _without_moved(p: pathlib.Path, body: dict) -> dict:
+    """BODY, the file P's whole content, without the keys of MOVED_TO_DEPLOY it holds blank or at their deploy
+    setting's default; StateError for one at another value, naming the setting to give it.
+    """
+    # call-time imports: doctor reads the configuration, which reads this module
+    from . import doctor, settings_file
+
+    for name in MOVED_TO_DEPLOY:
+        if name not in body:
+            continue
+        value = body[name]
+        if isinstance(value, str) and value.strip() in ("", registry.default(name)):
+            body = {k: v for k, v in body.items() if k != name}
+            continue
+        edit = doctor.settings_edit(name, value)
+        raise StateError(
+            f"the internal state {p} holds {name} at {json.dumps(value)}: {name} is the deploy setting {edit.key}",
+            Steps(
+                (
+                    edit,
+                    ", and",
+                    Edit(name, settings_file.shown(p), DELETE),
+                    ", then",
+                    *doctor.apply_commands(),
+                )
+            ),
         )
     return body
 

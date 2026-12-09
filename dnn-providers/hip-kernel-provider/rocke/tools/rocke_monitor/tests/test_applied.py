@@ -41,6 +41,7 @@ from rkmon_lib import (  # noqa: E402
     image,
     paths,
     runtime_config,
+    settings_file,
     state_store,
     store,
 )
@@ -456,6 +457,56 @@ class TestApplied(Base):
                 ],
             ),
         )
+
+
+class TestTheBaseBranchMovedToTheDeploySettings(Base):
+    """A running deployment's internal state may still hold base_branch, from before it was the deploy setting
+    repository.base_branch: blank or develop, the settings step of an update (`rk applied --load`, which apply runs)
+    and the start pass unchanged, and the next write of the file drops it; any other value is refused by name, its fix
+    that value set in the deploy settings file and the key deleted from the internal state.
+    """
+
+    def held(self, value) -> pathlib.Path:
+        """The internal state, holding base_branch at VALUE beside what the monitor wrote."""
+        state_store.set(self.home, "standby.on", False)
+        p = state_store.path(self.home)
+        body = json.loads(p.read_text(encoding="utf-8"))
+        body["base_branch"] = value
+        p.write_text(json.dumps(body), encoding="utf-8")
+        return p
+
+    def test_blank_or_develop_passes_and_the_next_write_drops_it(self):
+        self.layer()
+        for value in ("develop", "", " "):
+            with self.subTest(value=value):
+                p = self.held(value)
+                self.assertNotIn("base_branch", state_store.read(self.home))
+                code, said = self.rk("applied", "--load")
+                self.assertEqual(code, 0, said)
+                self.assertTrue(said[0].startswith("loaded: "), said)
+                self.assertIn("loaded: ", self.start()[1])
+                self.assertEqual(
+                    config.base_branch(RC.load(self.home).values), "develop"
+                )
+                state_store.set(self.home, "standby.on", False)
+                body = json.loads(p.read_text(encoding="utf-8"))
+                self.assertNotIn("base_branch", body)
+
+    def test_another_value_is_refused_naming_the_deploy_setting(self):
+        self.layer()
+        p = self.held("main")
+        code, said = self.rk("applied", "--load")
+        self.assertEqual(code, 4, said)
+        self.assertEqual(
+            said,
+            [
+                f'REFUSED: the internal state {p} holds base_branch at "main": base_branch is the deploy setting '
+                "repository.base_branch",
+                'fix: set repository.base_branch in your deploy settings file to "main", and delete base_branch from '
+                f"{settings_file.shown(p)}, then ./rkmon confirm and ./rkmon apply",
+            ],
+        )
+        self.assertEqual(self.refused_json(), said)
 
 
 if __name__ == "__main__":

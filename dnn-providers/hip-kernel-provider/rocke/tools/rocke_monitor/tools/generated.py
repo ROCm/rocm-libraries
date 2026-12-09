@@ -743,14 +743,6 @@ def _required_keys(root: pathlib.Path, place: str) -> str:
     return "\n\n".join(parts)
 
 
-# Under the GitHub logins' permissions: why the monitor watches public repositories only (gh.CALLS: a check run needs
-# Checks, which no fine-grained token is given).
-PUBLIC_ONLY = (
-    "The monitor watches public repositories: no fine-grained token can read a private repository's "
-    "check runs."
-)
-
-
 def _access(permissions) -> str:
     """PERMISSIONS, (permission, access) pairs, as a cell, grouped by access ("Contents, Issues: write; Metadata:
     read"); "none" for none."""
@@ -796,7 +788,8 @@ def _logins(root: pathlib.Path, place: str) -> str:
             "Repository permissions",
             "Organization permissions",
         )
-        parts += [table(header, made), PUBLIC_ONLY]
+        # under the permissions: the read login of a private repository
+        parts += [table(header, made), sr.PRIVATE_READ]
     return "\n\n".join(parts)
 
 

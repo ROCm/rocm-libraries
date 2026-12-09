@@ -153,7 +153,7 @@ class TestEnvironment(unittest.TestCase):
             tk.mkdir()
             (tk / "rk").write_text(
                 "#!/bin/sh\necho 'export RKMON_WORKING_DIR=/w RKMON_REPO_DIR=/w/repo RKMON_REPO=a/b "
-                "RKMON_ROCKE_PATH=x/rocke'\n"
+                "RKMON_BASE_BRANCH=develop RKMON_ROCKE_PATH=x/rocke'\n"
             )
             (tk / "rk").chmod(0o755)
             e = {k: v for k, v in os.environ.items() if not k.startswith("RKMON_")}
@@ -316,6 +316,7 @@ class TestEnvironment(unittest.TestCase):
                 RKMON_WORKING_DIR="/nonexistent",
                 RKMON_REPO_DIR="/nonexistent",
                 RKMON_REPO="a/b",
+                RKMON_BASE_BRANCH="develop",
                 RKMON_ROCKE_PATH="r",
                 RKMON_WORKERS="/nonexistent",
                 RKMON_REVIEW_BOOK="",

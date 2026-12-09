@@ -363,6 +363,17 @@ class TestEveryKeyIsCarried(unittest.TestCase):
                 )
                 self.assertIs(features.on(cfg, "drift-notices"), on)
 
+    def test_the_base_branch_reaches_the_configuration(self):
+        """repository.base_branch is config `base_branch` (config.base_branch); left blank, develop."""
+        values = layout_2("minimal")
+        self.assertEqual(config.base_branch(deploy_tree.to_config(values)), "develop")
+        deploy_tree.put(values, "repository.base_branch", "")
+        self.assertEqual(config.base_branch(deploy_tree.to_config(values)), "develop")
+        deploy_tree.put(values, "repository.base_branch", "main")
+        cfg = deploy_tree.to_config(values)
+        self.assertEqual(cfg["base_branch"], "main")
+        self.assertEqual(config.develop_ref(cfg), "refs/remotes/origin/main")
+
     def test_the_github_request_cap_reaches_the_counter(self):
         """The cap on GitHub requests is the configuration's gh.max_requests_per_hour, which each tick gives the counter
         (rkmon_lib/gh_cap.py); 0 by default, no cap."""

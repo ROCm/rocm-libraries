@@ -93,7 +93,7 @@ import re
 import subprocess
 import time
 
-from . import abi, breakage, gitops, idle, paths, registry, roles
+from . import abi, breakage, config, gitops, idle, paths, registry, roles
 from .conflicts import short, within
 from .queue import (
     FAIL,
@@ -157,11 +157,12 @@ def scope(cfg: dict, st: dict, rows: list[dict]) -> list[dict]:
     """The near-merge PRs among the queue's rows (module docstring). A freeze leaves them in: it stops arming, not the
     order."""
     fixes = st.get("develop_fixes") or {}
+    develop = config.base_branch(cfg)
     out = []
     for r in rows:
         rec = st["prs"][str(r["n"])]
         near = (
-            rec.get("base") == "develop"
+            rec.get("base") == develop
             and not hold_labels(cfg, rec)
             and (
                 (rec.get("ours") or {}).get("verdict") in GOOD_VERDICTS

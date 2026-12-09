@@ -149,7 +149,11 @@ class TestCheck(unittest.TestCase):
 
     def check(self, **kw):
         return probes.check(
-            self.folder, self.repo.tree, env=self.env, scratch=self.base, **kw
+            self.folder,
+            self.repo.tree,
+            env=self.env,
+            scratch=self.base,
+            **{"base": "develop", **kw},
         )
 
     def test_a_good_probe_reads_2_1_0(self):

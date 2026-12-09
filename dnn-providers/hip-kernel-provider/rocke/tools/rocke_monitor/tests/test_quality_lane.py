@@ -101,6 +101,13 @@ class Lane(unittest.TestCase):
 
 
 class TestLane(Lane):
+    def test_the_system_message_says_what_develop_means(self):
+        self.cfg = dict(self.cfg, base_branch="main")
+        self.assertIn(
+            "\"develop\" in these instructions and in your tools' output means the repository's base branch, main.",
+            self.session(None).system,
+        )
+
     def test_quality_md_its_evidence_and_its_records(self):
         ep = fx.FakeEndpoint({"hunt": LANE})
         self.assertTrue(self.session(ep).run_lane())

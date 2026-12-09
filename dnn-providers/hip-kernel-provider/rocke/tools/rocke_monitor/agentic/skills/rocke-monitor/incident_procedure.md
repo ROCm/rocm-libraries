@@ -80,8 +80,9 @@ prototype, and in standby, those commands keep it as an unsent item, and you rep
          culprit's author's login as `assign:` in the front matter. Then `project: hip-kernel-provider`,
          `rocke: platform`, the platform and arch labels, `code-regression`.
        - cc the culprit's author.
-       - Line 1 of the body is `Automated develop-health report by <AUTOMATED_REVIEWER_NAME>`. Public repo: no
-         internal links, no absolute perf numbers, bare <JIRA_PROJECT> tags.
+       - Line 1 of the body is `Automated develop-health report by <AUTOMATED_REVIEWER_NAME>`. Unless the first
+         line of `rk facts N` says the repo is private: no internal links, no absolute perf numbers, bare
+         <JIRA_PROJECT> tags.
 
        Once the break is proven (develop alone reproduces it) and no issue exists, file it **without asking**:
        `rk issue-file FILE`, with the incident's id as `incident:` in the front matter, which links the incident.

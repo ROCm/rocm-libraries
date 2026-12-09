@@ -15,7 +15,7 @@ them as `stacked`, and older `merged` entries are checked against the PR's base.
 
 import datetime as dt
 
-from . import daylog, idle
+from . import config, daylog, gitops, idle
 from .store import minutes_since, now
 
 DAYS = 14
@@ -38,7 +38,9 @@ def refresh(
     since = (
         dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=days - 1)
     ).isoformat()
-    found = stats._scoped(cfg, st, f"is:merged base:develop merged:>={since}")
+    found = stats._scoped(
+        cfg, st, f"is:merged base:{config.base_branch(cfg)} merged:>={since}"
+    )
     st["merges_daily"] = {
         "at": now(),
         "days": days,
@@ -49,14 +51,18 @@ def refresh(
     return True
 
 
-def series(st: dict, store, days: int = DAYS) -> list[tuple[str, int, list[int]]]:
-    """(UTC day, merged, PR numbers) for the last `days` days, oldest first."""
+def series(
+    cfg: dict, st: dict, store, days: int = DAYS
+) -> list[tuple[str, int, list[int]]]:
+    """(UTC day, merged, PR numbers) for the last `days` days, oldest first: merges into develop
+    (config.base_branch)."""
+    develop = config.base_branch(cfg)
     today = dt.datetime.now(dt.timezone.utc).date()
     keys = [(today - dt.timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
     day_of = dict((st.get("merges_daily") or {}).get("prs") or {})
     for e in daylog.entries(store):
-        base = (st["prs"].get(str(e.get("pr"))) or {}).get("base", "develop")
-        if e["kind"] == "merged" and e.get("pr") and base == "develop":
+        base = (st["prs"].get(str(e.get("pr"))) or {}).get("base")
+        if e["kind"] == "merged" and e.get("pr") and gitops.is_develop(base, develop):
             day_of.setdefault(str(e["pr"]), e["ts"][:10])
     by = {k: [] for k in keys}
     for n, day in day_of.items():
@@ -65,8 +71,8 @@ def series(st: dict, store, days: int = DAYS) -> list[tuple[str, int, list[int]]
     return [(k, len(by[k]), sorted(by[k])) for k in keys]
 
 
-def board_note(st: dict, store) -> str:
-    week = series(st, store, 7)
+def board_note(cfg: dict, st: dict, store) -> str:
+    week = series(cfg, st, store, 7)
     return f"merged today {week[-1][1]} (last 7 days {sum(c for _, c, _ in week)})"
 
 

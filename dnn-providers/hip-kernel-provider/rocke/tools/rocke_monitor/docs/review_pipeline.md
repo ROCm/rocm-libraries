@@ -140,9 +140,9 @@ light marks importance only). The words ACCEPT and REJECT are never used in post
 8. **CI's gaps decide the checks.** rocKE's CI runs hand-picked test file lists, never builds the pybind engine, has no
    torch on its GPU lanes and no `llvm-objdump`, and runs the platform tests from the installed tree, not the source
    tree. A green CI can hide broken or never-collected tests, so our checks target exactly those gaps (section 8).
-9. **A public repository.** Posts carry no internal links and no absolute performance numbers (git history keeps them
-   forever), measured ratios only where the repository's `platform/AGENTS.md` allows them, and only bare ticket tags
-   such as `<JIRA_PROJECT>-NNNN`.
+9. **A public repository**, unless `rk facts N`'s first line or meta.md's `Repository:` line says private. Posts
+   carry no internal links and no absolute performance numbers (git history keeps them forever), measured ratios only
+   where the repository's `platform/AGENTS.md` allows them, and only bare ticket tags such as `<JIRA_PROJECT>-NNNN`.
 10. **Out-of-the-box evaluation.** A noisy model is not rescued with post-filters or extra verification passes: it is
     judged on its raw output at default settings. The local review loop's prompt stays the same for every pull
     request, so its output stays comparable.

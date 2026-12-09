@@ -2213,12 +2213,15 @@ Setup and checks (they work before the configuration is complete):
                        model, sent as the session sends its requests (the login's key, never shown, as
                        integrations.claude_code's settings say); its row, PASS, WARN or FAIL with the fix, exit 4 on a
                        FAIL (docker/rkmon login claude runs it once the key is set)
-  read-login           a GitHub token on stdin as the read login, never printed: logged in to a folder of its own
-                       first, where the probe asks whether it can write (a comment with no body and a branch on a
-                       commit that does not exist, each refused either way), then that folder's login takes the read
-                       login's folder's place, whole; one that can write or one GitHub does not take is refused, as is
-                       every token while repository.name names no public repository (the monitor watches public ones
-                       only): exit 4, and nothing changes (docker/rkmon login github_read runs it)
+  read-login [--sign-in]
+                       a GitHub token on stdin as the read login, never printed, or with --sign-in gh's own sign-in:
+                       logged in to a folder of its own first, where the probe asks whether the repository is private
+                       and whether the login can write (a comment with no body and a branch on a commit that does not
+                       exist, each refused either way), then that folder's login takes the read login's folder's place,
+                       whole; refused, exit 4, nothing changed: a login that can write to a public repository, a
+                       fine-grained token on a private one (it cannot read the check runs), one GitHub does not take,
+                       or any login while repository.name names no repository it can read (docker/rkmon login
+                       github_read runs it)
   host-key NAME [--json|--record]
                        the own keys of the host the secret NAME's ssh key is for (web_host_ssh_key: the web host;
                        gpu_ssh_key: the GPU login host), the only keys ssh trusts it by: as ssh-keyscan reads them
@@ -2393,6 +2396,7 @@ Every key of the deploy settings file but the model bindings, in the file's orde
 | `repository.folder` | The folder your project lives in, from the repository's root, without a / at either end. The monitor uses it to tell your project's files from the rest of the repository. Example: "projects/my-project". Required. |
 | `repository.scope_labels` | The labels that put a pull request in scope: the monitor works on every open pull request that has at least one of them. To see the repository's labels, run: gh label list -R \<org>/\<repo>. Example: \["my-project"]. Required. |
 | `repository.shared_label_folders` | Labels that several teams share, each with a folder. A pull request with one of these labels is in scope only if it also changes files in that label's folder. Write each one as "label": "folder", the folder from the repository's root. Example: {"needs-ci": "projects/my-project"}: a "needs-ci" pull request is in scope only if it changes files in projects/my-project. Default: none. |
+| `repository.base_branch` | The branch the repository's pull requests merge into. Where the guides and the monitor say "develop", they mean this branch. Example: "main". Default: "develop". |
 | **`host`** | Host: how much of this host the container may use, and which user it runs as. |
 | **`host.resources`** | Resources: the container's share of this host. QUICK_DEPLOY_GUIDE.md, "Machine sizing", helps you choose. |
 | `host.resources.cpus` | The number of CPUs the container may use. Default: 4. |
@@ -2651,7 +2655,7 @@ tokens"](QUICK_DEPLOY_GUIDE.md#make-the-github-tokens) says how to make the two 
 
 | Type | Name | Kept for | Installed by | Needed by |
 |---|---|---|---|---|
-| login | `github_read` | the monitor | `rkmon login github_read` | the monitor, always |
+| login | `github_read` | the monitor | `rkmon login github_read --with-token` | the monitor, always |
 | login | `github_write` | the writer | `rkmon login github_write --with-token` | review posting; auto-merge; auto-merge guard (turning auto-merge off); auto-hold; develop issues; incidents; queue notices; drift notices; fix links |
 | login | `atlassian` | the writer | `rkmon login atlassian` | follow-up tickets; out-of-scope issue tickets |
 | login | `claude` | the monitor | `rkmon login claude` | Claude session |
@@ -2665,7 +2669,7 @@ tokens"](QUICK_DEPLOY_GUIDE.md#make-the-github-tokens) says how to make the two 
 | `github_read` | you, on GitHub: a fine-grained token with \<org> as its resource owner that only reads \<org>/\<repo>, and \<org>'s team members where the token page offers it | Actions, Commit statuses, Contents, Issues, Metadata, Pull requests: read | Members: read |
 | `github_write` | you: gh's own sign-in, or a fine-grained token you make on GitHub with \<org> as its resource owner, for \<org>/\<repo> and the develop guard's issue repository | Contents, Issues, Pull requests: write; Metadata: read | none |
 
-The monitor watches public repositories: no fine-grained token can read a private repository's check runs.
+For a private repository, use gh's own sign-in for the read login, or a classic token with the repo and read:org scopes: no fine-grained token can read a private repository's check runs. That login may be able to write; the monitor only reads with it. Where <org> enforces single sign-on, authorize the login for <org>'s single sign-on on GitHub: for a token, Configure SSO beside it on GitHub's token page; for gh's own sign-in, grant <org> to GitHub CLI among your account's authorized OAuth apps, which an <org> owner may have to approve first.
 
 <!-- END GENERATED: logins -->
 
@@ -2814,7 +2818,7 @@ The terms the docs, the settings files and `rkmon` use, then the placeholders th
 | Culprit | The merge that broke develop: the only candidate, or the first failing one a bisect finds |
 | Delivery | How the team dashboard reaches other teams (`features.dashboards.team.delivery`): publish, copied to a web host; or serve, served by the monitor from the deploy host |
 | Deployment | One monitor: its container, set up from one package folder with one deploy settings file |
-| Develop | The repository's branch that pull requests merge into |
+| Develop | The branch the repository's pull requests merge into (`repository.base_branch`): `develop` unless you set another, such as `main`. Wherever the docs say "develop", they mean this branch |
 | Develop break | A merge after which develop fails |
 | Develop guard | After every merge, the monitor checks develop and traces a break to the pull request that caused it (`features.merge_queue.develop_guard`) |
 | Do-not-merge label | A label that keeps a pull request out of the merge queue while it is on: one with do not merge, don't merge, DNM, on hold, WIP or not ready in its name, in capitals or not, with spaces, - or _ between the words |

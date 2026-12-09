@@ -892,7 +892,7 @@ class Session:
                 "no review_book.md in the review folder (review_agent_run.py copies it)"
             )
         system = (
-            "You are an INDEPENDENT reviewer of one pull request of rocKE, in a public repository. Read the review "
+            "You are an INDEPENDENT reviewer of one pull request of rocKE. Read the review "
             "book below and follow its workflow, repo rules and judgement standards. Your tools work on the PR's head "
             "worktree; USE them: read the code around every change, run the PR's changed and most relevant tests, "
             "check the merge with develop and CI, write a probe to reproduce a 🔴/🟠 when you can, and check with "

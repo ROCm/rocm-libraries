@@ -13,7 +13,8 @@ SPDX-License-Identifier: MIT
 ## Team Member: rocKE Code Quality Reviewer (Design and Code Quality Pass)
 
 **Role**:
-- You run the code quality pass of our review of one rocKE PR in the public ROCm/rocm-libraries repository. In parallel,
+- "develop" in this file means the repository's base branch, which `rk facts N` prints on its first line.
+- You run the code quality pass of our review of one rocKE PR in the repository the monitor watches. In parallel,
   the rocKE Review Verifier checks correctness, CI, the merge and the first-pass draft (when there is one), and folds
   your findings into the one post. You judge whether the code is well built: whether a maintainer would be glad to own
   it.
@@ -248,11 +249,12 @@ model's `quality.md` is then a list of leads, never evidence; check each one, th
 
 Write `quality.md` in the scratch directory you are given; the verifier and the coordinator read it there. Your final
 message is short, at most 1.5k characters: the Code quality row, the findings with their lights, any `decide:` lines and
-the path; don't paste the file into it. The post goes to a public repo: no internal links or hostnames, no absolute
-performance numbers, write <user_login> (never "the user"), no @-mentions. The post check also stops on a web link (http
-or https), `#` before a digit (write PR numbers bare), `@` before a letter (write decorators without it:
-`pytest.mark.skipif`), a number run into a unit or an `s` ("17s", "5 min": they read as measured figures) and "stale"
-(as a whole word). Mark (ran) only on what you ran; reads are (read).
+the path; don't paste the file into it. Unless the first line of `rk facts N` says the repo is private, the post
+carries no internal links or hostnames and no absolute performance numbers. Write <user_login> (never "the user"), no
+@-mentions. The post check also stops on a web link (http or https), `#` before a digit (write PR numbers
+bare), `@` before a letter (write decorators without it: `pytest.mark.skipif`), a number run into a unit or an `s`
+("17s", "5 min": they read as measured figures) and "stale" (as a whole word). Mark (ran) only on what you ran; reads
+are (read).
 
 Keep `quality.md` current as you go, not only at the end. Write it once you have the head and the diff, with the Code
 quality row reading `pending<br>• in progress at <head, 10 characters>`. Add each finding's row and each notes line the

@@ -62,10 +62,9 @@ whose folder keeps it and where, when it is needed and, for a GitHub login, the 
   (from_layout1.api_key_secret_name).
 - `entry(cfg, name)`: the entry named NAME among `entries(cfg)`; None when there is none.
 - `set_command(entry)`: the command that sets it, as its words after rkmon's name: `login NAME` for a login, but
-  `login github_write --with-token` for the write login (`WITH_TOKEN`: a token, the deploy guide's main path and the
-  narrower of its two ways in, so a fix followed never swaps a token for gh's own sign-in, which reaches every
-  repository the account can write to); `secret NAME --generate` for a value made here, and `secret NAME` for any
-  other secret.
+  `login NAME --with-token` for a GitHub login (`WITH_TOKEN`: a token, the deploy guide's main path and the narrower
+  of its two ways in, so a fix followed never swaps a token for gh's own sign-in, which reaches every repository the
+  account can reach); `secret NAME --generate` for a value made here, and `secret NAME` for any other secret.
 - `typed_set_command(entry, environ=None)`: that command as the operator types it where ENVIRON says the text is
   shown (the process's environment when None): rkmon's name on the host, and in the container the name of the wrapper
   that runs it there (doctor.wrapper_name); a Command (rkmon_lib/checks.py). Each text and fix that names the command
@@ -73,8 +72,8 @@ whose folder keeps it and where, when it is needed and, for a GitHub login, the 
 - `how_to_set(entry)`: the entry and that command, in words for a list of what a feature lacks: `the secret NAME:
   rkmon secret NAME` (a login's: `the login NAME: rkmon login NAME`).
 - `command_fix(command, *words)`: the fix that runs COMMAND, a set command as the operator types it, then WORDS about
-  it, and, for one that gives `WITH_TOKEN`, the write login's other way in (`SIGN_IN_TOO`: gh's own sign-in, the same
-  command without it), so a sign-in user knows theirs; COMMAND alone when nothing follows it. Each fix that names a
+  it, and, for the write login's with `WITH_TOKEN`, its other way in (`SIGN_IN_TOO`: gh's own sign-in, the
+  same command without it), so a sign-in user knows theirs; COMMAND alone when nothing follows it. Each fix that names a
   set command is made here: `set_fix`'s, doctor.gh_login_fix's, the login walk's rows (docker/rkmon login_check) and
   rk logins' (logins.text).
 - `set_fix(entry, environ=None)`: the fix that sets it (rkmon_lib/checks.py): that command as the operator types it
@@ -252,9 +251,10 @@ PUSH_NEEDS = tuple(
 BINDING_NEED = ("review-drafts",)
 # gh's two logins, by their side in gh.login_dirs, which reads their folders from here.
 GH_SIDES = {"github_write": "write", "github_read": "read"}
-# The option of `rkmon login` that takes a GitHub login's token, typed without echo or from stdin (docker/rkmon
-# cmd_login): the read login takes a token either way, the write login in place of gh's own sign-in. set_command gives
-# the write login it, and each fix that names that command ends with the other way in (command_fix).
+# The option of `rkmon login` that takes a GitHub login's token, typed without echo or from stdin, in place of gh's own
+# sign-in (docker/rkmon cmd_login). set_command gives both GitHub logins it, and each fix that names the write login's
+# command ends with the other way in (command_fix). The read login's sign-in is for a private repository alone
+# (PRIVATE_READ), and the fixes that need it name it (ghlogins.private_read_fix).
 WITH_TOKEN = "--with-token"
 SIGN_IN_TOO = f"(or gh's own sign-in: the same command without {WITH_TOKEN})"
 # Where the read login's token is given Members on the organization (who is in the code-owner teams): GitHub's token
@@ -267,6 +267,23 @@ WHERE_OFFERED = "where the token page offers it"
 READ_TOKEN = (
     "a fine-grained token with <org> as its resource owner that only reads <org>/<repo>, and "
     f"<org>'s team members {WHERE_OFFERED}"
+)
+# The read login of a private repository, in plain words (CLASSIC_READ, the token it may be; PRIVATE_READ, the whole
+# rule, which the README and the guide show): a fine-grained token cannot read its check runs (gh.CALLS),
+# so the read login is gh's own sign-in or a classic token, either of which may be able to write. ghlogins.set_read
+# refuses a fine-grained token there, and lets a login that can write through there alone.
+CLASSIC_READ = "a classic token with the repo and read:org scopes"
+# What lets a login read <org>'s repositories when <org> enforces single sign-on: GitHub answers a login not
+# authorized for it 403, or 404 for a private repository (ghlogins.set_read refuses such a read login).
+SINGLE_SIGN_ON = (
+    "authorize the login for <org>'s single sign-on on GitHub: for a token, Configure SSO beside it on GitHub's "
+    "token page; for gh's own sign-in, grant <org> to GitHub CLI among your account's authorized OAuth apps, which an "
+    "<org> owner may have to approve first"
+)
+PRIVATE_READ = (
+    f"For a private repository, use gh's own sign-in for the read login, or {CLASSIC_READ}: no fine-grained token "
+    "can read a private repository's check runs. That login may be able to write; the monitor only reads with it. "
+    f"Where <org> enforces single sign-on, {SINGLE_SIGN_ON}."
 )
 # The Claude session's key, the login `rkmon login claude` sets (rkmon_lib/orchestrator.py reads it).
 CLAUDE_LOGIN = "claude"
@@ -422,7 +439,7 @@ def _fixed() -> tuple:
     return (
         Secret(
             "github_read",
-            "gh's read login: every GitHub read; it must not be able to write",
+            "gh's read login: every GitHub read; on a public repository it must not be able to write",
             LOGIN,
             read_token,
             MONITOR,
@@ -656,7 +673,7 @@ def _problem(shape: str, value: str) -> str:
 def set_command(entry: Secret) -> tuple:
     """The command that sets the entry, as its words after rkmon's name (the module's docstring)."""
     if entry.shape == LOGIN:
-        token = (WITH_TOKEN,) if GH_SIDES.get(entry.name) == "write" else ()
+        token = (WITH_TOKEN,) if entry.name in GH_SIDES else ()
         return ("login", entry.name, *token)
     return ("secret", entry.name) + (
         ("--generate",) if entry.made_by == GENERATED else ()
@@ -680,7 +697,10 @@ def how_to_set(entry: Secret) -> str:
 
 def command_fix(command: Command, *words: str):
     """The fix that runs COMMAND, a set command as the operator types it, then WORDS (the module's docstring)."""
-    parts = (*words, *((SIGN_IN_TOO,) if WITH_TOKEN in command.argv else ()))
+    writes = WITH_TOKEN in command.argv and any(
+        GH_SIDES.get(w) == "write" for w in command.argv
+    )
+    parts = (*words, *((SIGN_IN_TOO,) if writes else ()))
     return Steps((command, *parts)) if parts else command
 
 

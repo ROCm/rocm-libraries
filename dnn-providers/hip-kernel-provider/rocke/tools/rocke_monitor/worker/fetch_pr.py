@@ -5,11 +5,13 @@
 Usage: python3 fetch_pr.py <PR number> <out dir>
 Environment (set by the monitor's worker launch, lessons L-513): REVIEW_ROUND (First-round or Follow-up) and
 REVIEW_LINE1 (the review's exact first line) go into meta.md as `- Round:` and `- Line 1:`. The repository, the
-operator's login (config `operator.github_login`: their reviews and comments are left out, and meta.md names it as `- Operator:`) and
-the clone come from the job's RKMON_* environment (rkenv.py).
+operator's login (config `operator.github_login`: their reviews and comments are left out, and meta.md names it as
+`- Operator:`) and the clone come from the job's RKMON_* environment (rkenv.py).
 
-Read-only: only `gh pr view`, `gh pr diff`, `gh pr checks` and GraphQL queries, each under the read login (the
-job's GH_CONFIG_DIR, which rkmon_lib/gh.py job_env points at it).
+meta.md's `- Repository:` says whether the repository is public or private (public when GitHub's answer is not read).
+
+Read-only: only `gh pr view`, `gh pr diff`, `gh pr checks`, `gh api` reads and GraphQL queries, each under the read
+login (the job's GH_CONFIG_DIR, which rkmon_lib/gh.py job_env points at it).
 """
 
 import json
@@ -77,6 +79,15 @@ fields = (
     "headRefOid,baseRefName,createdAt,updatedAt,additions,deletions,"
     "commits,reviews,comments,files"
 )
+
+
+def visibility(private: str) -> str:
+    """meta.md's `- Repository:` word, from GitHub's `.private` answer PRIVATE: "private" only when GitHub said true,
+    else "public" (false, or no answer), as a public history's rules hold unless the repository is private.
+    """
+    return "private" if private.strip() == "true" else "public"
+
+
 pr = json.loads(gh("pr", "view", N, "--repo", REPO, "--json", fields))
 pr["baseRefOid"] = gh("api", f"repos/{REPO}/pulls/{N}", "--jq", ".base.sha").strip()
 login = lambda a: (a or {}).get("login", "?")
@@ -89,6 +100,8 @@ meta = [
     f"- Created {pr['createdAt']}, updated {pr['updatedAt']}; +{pr['additions']}/-{pr['deletions']}",
     f"- Labels: {', '.join(l['name'] for l in pr['labels'])}",
     f"- Operator: @{ME}",
+    # whether a public history's rules hold, for a drafter with no shell to run `rk facts`
+    f"- Repository: {visibility(gh('api', f'repos/{REPO}', '--jq', '.private', check=False))}",
 ]
 # The round this draft is and its exact line 1, from the monitor (rk's review.worker_script): a draft left to guess its
 # round names the wrong one (lessons L-513, L-001). A run without them, by hand, stages neither.

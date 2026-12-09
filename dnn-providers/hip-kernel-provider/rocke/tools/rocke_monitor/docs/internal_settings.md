@@ -174,7 +174,6 @@ What the monitor found or recorded, in its internal state file, whose schema is 
 |---|---|---|
 | `codeowner_teams` | `repository.codeowner_teams` | The GitHub teams that approve each code-owner area of the repository, by area, as its CODEOWNERS file names them. Default: none. |
 | `clone_since` | `repository.clone_since` | The oldest commit date (YYYY-MM-DD) that the monitor's clone of the repository and its pull request fetches keep. Default: "". |
-| `base_branch` | `repository.base_branch` | The branch the monitor watches for changes. Default: "", which means the repository's default branch. |
 | `worker.model_name` | `model_bindings.*.display_name` | The model's name as the server's model list gives it, when it differs from the model's id. Default: "". |
 | `worker.chat_path` | `model_bindings.*.chat_path` | The server's chat route, after the binding's address, that answered the probe. Default: "". |
 | `worker.models_url` | `model_bindings.*.models_url` | The address where the server lists its models. Default: "". |

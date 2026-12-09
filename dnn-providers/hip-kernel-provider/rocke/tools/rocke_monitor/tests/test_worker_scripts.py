@@ -66,6 +66,7 @@ class TestWorkerScripts(unittest.TestCase):
             RKMON_WORKING_DIR=str(self.work),
             RKMON_REPO_DIR=str(self.work / "repo"),
             RKMON_REPO="o/r",
+            RKMON_BASE_BRANCH="develop",
             RKMON_ROCKE_PATH="p",
             RKMON_BUILD=str(self.d / "build"),
             RKMON_VENV=str(self.venv),

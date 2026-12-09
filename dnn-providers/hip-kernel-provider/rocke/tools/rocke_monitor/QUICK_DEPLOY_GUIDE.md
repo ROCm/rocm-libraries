@@ -96,8 +96,8 @@ repository, read "Several deployments", below, first.
 | 1 | The image: its file, or the registry it was pushed to (log in first: `docker login <registry-host>`) | the build's done line | step 4 |
 | 2 | The package, the same version as the image, unpacked in a folder of its own | the image builder | step 4 |
 | 3 | A host where nothing this deployment puts there clashes with what runs there already ([README.md, "What the package puts on each host"](README.md#what-the-package-puts-on-each-host)): with another deployment on it, a package folder, a container name, a port and an image tag of your own (one package folder runs one deployment). On a repository with another deployment: whether this one runs the merge queue (one per repository), an automated reviewer name of its own, and a GitHub account of its own ("Several deployments") | `docker compose ls --all`; `ss -ltn`; the repository's other deployers | step 2 |
-| 4 | The repository, `<org>/<repo>`, which must be public; the folder your project lives in there, from the repository's root (`repository.folder`, such as `projects/my-project`); and your team's scope labels | `gh label list -R <org>/<repo>`; the repository's maintainers | step 2 |
-| 5 | Your GitHub account, and two fine-grained tokens that `<org>` owns, made as [Make the GitHub tokens](#make-the-github-tokens) says: a read-only one and, for live, one that may write, or in its place gh's own sign-in, as that section says. Ask early: `<org>` may have to approve them | GitHub, your account's developer settings | step 5 |
+| 4 | The repository, `<org>/<repo>`, public or private; the folder your project lives in there, from the repository's root (`repository.folder`, such as `projects/my-project`); and your team's scope labels; and, when its pull requests merge into a branch other than develop, that branch (`repository.base_branch: main`) | `gh label list -R <org>/<repo>`; the repository's maintainers | step 2 |
+| 5 | Your GitHub account and its two GitHub logins, made as [Make the GitHub tokens](#make-the-github-tokens) says: a read-only fine-grained token that `<org>` owns (for a private repository, gh's own sign-in or a classic token in its place) and, for live, one that may write, or in its place gh's own sign-in, as that section says. Ask early: `<org>` may have to approve the tokens | GitHub, your account's developer settings | step 5 |
 | 6 | With review automation: an Anthropic API key, or your gateway's address, a token for it, and the header it takes the token in. Each deployment pays for its own reviews: a key or token of its own | the Anthropic Console, or the gateway's owners | steps 5 and 7 |
 | 7 | With tickets: the JIRA site's address, the project's key, the issue type when it is not "Task", and a login that may create tickets there | your JIRA admins | steps 2 and 5 |
 | 8 | With alerts: a Teams Workflows webhook for the channel (the monitor sends Adaptive Cards) | the channel's owner | step 5 |
@@ -108,8 +108,8 @@ The admin dashboard's access token is made at step 5 (`./rkmon secret admin_acce
 
 #### Make the GitHub tokens
 
-The monitor watches public repositories only, so `<org>/<repo>` must be public: [Step 5: login](#step-5-login) says
-why, under its table of the GitHub logins.
+For a private repository, the read login is made another way:
+[For a private repository](#for-a-private-repository), below, says how.
 
 Make each token on GitHub, in your account's developer settings, as a new fine-grained token, and set these fields.
 The resource owner is first because it cannot be changed later: a token with another owner cannot be fixed, only made
@@ -125,15 +125,17 @@ again.
 | Repository permissions | Actions, Commit statuses, Contents, Issues, Metadata, Pull requests: Read-only | Contents, Issues, Pull requests: Read and write; Metadata: Read-only |
 | Organization permissions | Members: Read-only (who is in the code-owner teams), where the token page offers it | none |
 
-The develop guard's issue repository, when it is not `<org>/<repo>`, must be public too, and one that `<org>` owns.
-The read-only token reads the develop issues there as every token reads a public repository, so it is not selected
-for it. The token that may write reads them, opens, comments on, labels and assigns them, and makes their labels: it
-needs Issues: Read and write there, and a token can be given only its resource owner's repositories.
+The develop guard's issue repository, when it is not `<org>/<repo>`, must be one that `<org>` owns. The token that may
+write reads the develop issues there, opens, comments on, labels and assigns them, and makes their labels: select that
+repository for it too, with Issues: Read and write. A token can be given only its resource owner's repositories. The
+read login reads those issues as well. When the issue repository is public, every login can read it, so the read-only
+token needs nothing more. When it is private, select it for the read-only token too, or make the read login as
+[For a private repository](#for-a-private-repository) says.
 
 When a token expires, its row in `./rkmon doctor` (`GitHub read login` or `GitHub write login`) fails, and its `fix:`
 line names the command that sets it again. Make a new token as this section says, then set it as at step 5:
-`./rkmon login github_read`, or `./rkmon login github_write --with-token`. A write login made with gh's sign-in is set
-again with `./rkmon login github_write`
+`./rkmon login github_read --with-token`, or `./rkmon login github_write --with-token`. A login made with gh's sign-in
+is set again with `./rkmon login github_read` or `./rkmon login github_write`
 ([docs/FAQ.md, "What if a token or login expires?"](docs/FAQ.md#what-if-a-token-or-login-expires)).
 
 `<org>` may require its owners to approve each token: ask early. Until they do, the token reads only public data.
@@ -146,6 +148,17 @@ If `<org>` does not approve the token that may write, the write login can be gh'
 write to every repository your GitHub account can write to, while the token reaches only the repositories selected for
 it: the token is the narrower choice when `<org>` approves it. Switching later is one command:
 `./rkmon login github_write --with-token` for a token, `./rkmon login github_write` for gh's sign-in.
+
+##### For a private repository
+
+No fine-grained token can read a private repository's check runs, which the monitor reads, so the read login refuses
+one there. Make the read login one of these instead:
+
+- gh's own sign-in: `./rkmon login github_read`. It prints a one-time code and the address to enter it at.
+- a classic token with the `repo` and `read:org` scopes: `./rkmon login github_read --with-token`.
+
+Either may be able to write too. On a private repository that is allowed: the monitor only reads with the read login.
+The write login is made as above.
 
 ## With Claude Code
 
@@ -304,7 +317,7 @@ doctor's login rows that warn or fail follow, under `The doctor, on the logins:`
 
 | Type | Name | Kept for | Installed by | Needed by |
 |---|---|---|---|---|
-| login | `github_read` | the monitor | `rkmon login github_read` | the monitor, always |
+| login | `github_read` | the monitor | `rkmon login github_read --with-token` | the monitor, always |
 | login | `github_write` | the writer | `rkmon login github_write --with-token` | review posting; auto-merge; auto-merge guard (turning auto-merge off); auto-hold; develop issues; incidents; queue notices; drift notices; fix links |
 | login | `atlassian` | the writer | `rkmon login atlassian` | follow-up tickets; out-of-scope issue tickets |
 | login | `claude` | the monitor | `rkmon login claude` | Claude session |
@@ -318,7 +331,7 @@ doctor's login rows that warn or fail follow, under `The doctor, on the logins:`
 | `github_read` | you, on GitHub: a fine-grained token with \<org> as its resource owner that only reads \<org>/\<repo>, and \<org>'s team members where the token page offers it | Actions, Commit statuses, Contents, Issues, Metadata, Pull requests: read | Members: read |
 | `github_write` | you: gh's own sign-in, or a fine-grained token you make on GitHub with \<org> as its resource owner, for \<org>/\<repo> and the develop guard's issue repository | Contents, Issues, Pull requests: write; Metadata: read | none |
 
-The monitor watches public repositories: no fine-grained token can read a private repository's check runs.
+For a private repository, use gh's own sign-in for the read login, or a classic token with the repo and read:org scopes: no fine-grained token can read a private repository's check runs. That login may be able to write; the monitor only reads with it. Where <org> enforces single sign-on, authorize the login for <org>'s single sign-on on GitHub: for a token, Configure SSO beside it on GitHub's token page; for gh's own sign-in, grant <org> to GitHub CLI among your account's authorized OAuth apps, which an <org> owner may have to approve first.
 
 <!-- END GENERATED: logins -->
 
@@ -329,20 +342,23 @@ where such a file may go). A value is never shown, and never goes in your deploy
 secret whose row names `--generate` is set from a file too, such as `./rkmon secret admin_access_token FILE`:
 `--generate` refuses without a terminal.
 
-`./rkmon login github_read` takes a token alone: the read-only token, made as
-[Make the GitHub tokens](#make-the-github-tokens) says, typed without echo or given on stdin. The read login has no
-browser flow, and `--with-token` changes nothing for it. The token is logged in to a folder of its own first, where a
-probe asks GitHub whether it can write: it comments with no body on issue or pull request 1 of `<org>/<repo>`, the
+`./rkmon login github_read --with-token` takes the read-only token, made as
+[Make the GitHub tokens](#make-the-github-tokens) says, typed without echo or given on stdin. `./rkmon login github_read`
+is gh's own sign-in, for a private repository ([For a private repository](#for-a-private-repository)). The login goes
+into a folder of its own first, where a probe asks GitHub whether the repository is private and whether the login can
+write: it comments with no body on issue or pull request 1 of `<org>/<repo>`, the
 one the package's defaults name
 ([docs/internal_settings.md, "Package defaults"](docs/internal_settings.md#package-defaults)), and asks for a branch
-on a commit that does not exist. GitHub refuses both either way, so nothing is made. A token that can write is refused
-(exit 4), with a `FAIL` row whose `fix:` line names the token to make, then the same command again. GitHub's 404 is
-refused the same way, but a new token does not cure it: either `repository.name` names no repository, so set it right
-in FILE, then run `./rkmon confirm` and `./rkmon apply`; or that issue is gone, so ask the package's maintainers to
+on a commit that does not exist. GitHub refuses both either way, so nothing is made. On a public repository, a login
+that can write is refused (exit 4), with a `FAIL` row whose `fix:` line names the token to make, then the same command
+again. On a private repository, a fine-grained token is refused the same way, and its `fix:` line names gh's sign-in
+and the classic token. GitHub's 404 is refused too: either `repository.name` names no repository the login can read,
+so set it right in FILE, then run `./rkmon confirm` and `./rkmon apply` (for a private repository, use a login that
+can read it); or that issue is gone, so ask the package's maintainers to
 name another in the repository defaults of `<org>/<repo>`
 ([docs/maintaining.md, "The package folder"](docs/maintaining.md#the-package-folder)). When GitHub's answer does not
-say whether the token can write (a server error, a timeout, no network), it ends with `ERROR` (exit 1): run it again.
-A refusal or an `ERROR` changes nothing; a token that is taken replaces the earlier read login whole.
+say whether the login can write (a server error, a timeout, no network), it ends with `ERROR` (exit 1): run it again.
+A refusal or an `ERROR` changes nothing; a login that is taken replaces the earlier read login whole.
 
 `./rkmon login github_write --with-token` takes the token that may write, typed without echo or given on stdin.
 Without `--with-token`, it runs gh's own sign-in in place of a token

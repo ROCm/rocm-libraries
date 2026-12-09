@@ -547,7 +547,7 @@ class SetCommandTest(unittest.TestCase):
         self.assertEqual(
             {e.name: " ".join(sr.set_command(e)) for e in sr.entries(cfg)},
             {
-                "github_read": "login github_read",
+                "github_read": "login github_read --with-token",
                 "github_write": "login github_write --with-token",
                 "atlassian": "login atlassian",
                 "claude": "login claude",
@@ -635,7 +635,7 @@ class SetCommandTest(unittest.TestCase):
                 self.assertNotIn("sign-in", str(sr.set_fix(e[name])))
         self.assertEqual(
             doctor.gh_login_fix(gh.READ, {"RKMON_WRAPPER": "rkmon"}),
-            checks.Command(("rkmon", "login", "github_read")),
+            checks.Command(("rkmon", "login", "github_read", "--with-token")),
         )
 
     def test_the_command_is_named_as_the_operator_types_it(self):
@@ -1147,7 +1147,8 @@ class OlderNamesTest(unittest.TestCase):
             )
             self.assertEqual(
                 sr.older_name_refusal("gh_read_token", by_name()["github_read"]),
-                "gh_read_token is the older name of the login github_read: ./rkmon login github_read sets it",
+                "gh_read_token is the older name of the login github_read: ./rkmon login github_read --with-token "
+                "sets it",
             )
         e = sr.Secret(**self.BASE, older=(sr.Older("a_secret"),))
         with mock.patch.object(sr, "_fixed", return_value=(e,)):

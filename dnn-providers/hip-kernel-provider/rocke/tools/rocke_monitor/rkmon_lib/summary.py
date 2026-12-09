@@ -271,7 +271,7 @@ def configuration(
             (
                 "rocKE (<ROCKE_URL>)",
                 (
-                    f"{derived.github_address(repo)}/tree/develop/{k}"
+                    f"{derived.github_address(repo)}/tree/{config.base_branch(cfg)}/{k}"
                     if repo and k
                     else ""
                 ),

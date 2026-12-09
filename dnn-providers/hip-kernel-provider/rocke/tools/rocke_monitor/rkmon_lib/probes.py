@@ -225,7 +225,7 @@ def check(
     devbase_tree: pathlib.Path | None = None,
     simfix: pathlib.Path | None = None,
     simfix_tree: pathlib.Path | None = None,
-    base: str = "develop",
+    base: str,
     dirs: list[str] | None = None,
     env: dict | None = None,
     scratch: pathlib.Path | None = None,

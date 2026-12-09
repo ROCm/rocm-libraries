@@ -1033,7 +1033,7 @@ class TestRenderers(unittest.TestCase):
                         rf"(^|; )[^;]*\b{re.escape(permission)}\b[^;]*: {how}(;|$)",
                     )
                     self.assertNotRegex(row[off], rf"\b{re.escape(permission)}\b")
-        self.assertIn(G.PUBLIC_ONLY, text)
+        self.assertIn(G.secrets_registry.PRIVATE_READ, text)
 
     def test_env_and_ports_a_row_for_each_variable_of_the_plan_s_map(self):
         """docker/.env's variables in deploy_plan.ENV_KEYS' order, each with the keys it is made from: a key's default

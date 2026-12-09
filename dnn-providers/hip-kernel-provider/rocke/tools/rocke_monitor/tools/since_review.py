@@ -22,11 +22,15 @@ Usage: python -I since_review.py --repo R --old OUR_HEAD --new HEAD [--rocke-pat
 import argparse
 import collections
 import os
+import pathlib
 import re
 import subprocess
 import sys
 
-DEVELOP = "refs/remotes/origin/develop"
+sys.dont_write_bytecode = True  # the toolkit's folder is read-only at run time
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from rkmon_lib import prtree  # noqa: E402
+
 SHOWN = 25  # commits and files listed, at most each
 PAIR = re.compile(
     r"^\s*(\d+|-+):\s+([0-9a-f]+|-+) ([=!<>]) (\d+|-+):\s+([0-9a-f]+|-+) ?(.*)$"
@@ -76,7 +80,7 @@ def patch_lines(repo: str, mb: str, head: str, path: str) -> collections.Counter
 
 
 def since(
-    repo: str, old: str, new: str, K: str = "", base: str = DEVELOP
+    repo: str, old: str, new: str, K: str, base: str
 ) -> tuple[list[str], str, str]:
     """The section's lines, the status word and its detail."""
     for sha, what in ((old, "our reviewed head"), (new, "the head")):
@@ -200,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--old", required=True, help="our last reviewed head")
     ap.add_argument("--new", required=True, help="the head under review")
     ap.add_argument("--rocke-path", default="")
-    ap.add_argument("--base", default=DEVELOP)
+    ap.add_argument("--base", default="", type=prtree.base_argument)
     a = ap.parse_args(argv)
     try:
         lines, word, detail = since(a.repo, a.old, a.new, a.rocke_path, a.base)

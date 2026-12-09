@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 """GitHub access through the `gh` CLI, under two logins: every gh call of the toolkit goes through this module.
 
-- The read login reads the repo and is refused every write: every read here uses it (`rest`, `raw`, `graphql`,
-  `run_read`, `exec_read`; tools/ghr.py is the shell tools' gh), and so do the Claude session, its agents and every job
-  (`settings` gives them its folder as GH_CONFIG_DIR; `job_env` strips every other login from a job's environment).
+- The read login reads the repo: every read here uses it (`rest`, `raw`, `graphql`, `run_read`, `exec_read`;
+  tools/ghr.py is the shell tools' gh), and so do the Claude session, its agents and every job (`settings` gives them
+  its folder as GH_CONFIG_DIR; `job_env` strips every other login from a job's environment). For a public repository it
+  must not be able to write; for a private one it may, and the monitor still only reads with it (ghlogins.py).
 - The write login is used by `write` alone, which only post.py's guarded write commands reach (post._gh_write), after
   their guards.
 
@@ -21,8 +22,9 @@ gh write off. `_exec` is the one place that starts gh and `exec_read` the one th
 which counts each call (rkmon_lib/gh_cap.py); both wait first while the cap leaves no room, and say so on standard error
 (gh_cap.wait_for_room), so that a time limit runs on gh's own time. `probe` tells the logins apart (ghlogins.py): two
 writes GitHub refuses either way, a comment with no body and a branch on a commit that does not exist, each answered
-422 for a login that may make it and 403 for one that may not; a login that may make either can write.
-`login_with_token` logs a token in to a folder (`rk read-login`: ghlogins.set_read).
+422 for a login that may make it and 403 for one that may not; a login that may make either can write. It also reads
+whether the repository is private. `login_with_token` logs a token in to a folder, and `sign_in` logs in by gh's own
+sign-in (`rk read-login`: ghlogins.set_read).
 """
 
 from __future__ import annotations
@@ -208,9 +210,11 @@ def _exec(
     timeout: float,
     errors: str = "strict",
     stdin_text: str | None = None,
+    shown: bool = False,
 ) -> subprocess.CompletedProcess:
     """The one place the toolkit starts gh: under the login in `folder`, once the GitHub request cap has room (see the
-    module's docstring); `stdin_text`, its standard input (a token goes there, never in an argument).
+    module's docstring); `stdin_text`, its standard input (a token goes there, never in an argument). SHOWN: what gh
+    says goes to this process's own output as it comes, not kept (gh's sign-in prints its code there).
     """
     from . import gh_cap
 
@@ -218,7 +222,7 @@ def _exec(
     return subprocess.run(
         [_bin(), *args],
         input=stdin_text,
-        capture_output=True,
+        capture_output=not shown,
         text=True,
         timeout=timeout,
         errors=errors,
@@ -436,7 +440,27 @@ def write(args: list[str], timeout: float = 120) -> subprocess.CompletedProcess:
     return _exec(args, w, timeout)
 
 
-# --- a login from a token ---------------------------------------------------------------------------------------------
+# --- a login from a token, or from gh's own sign-in ------------------------------------------------------------------
+
+HOST = ("--hostname", "github.com")
+# gh's own sign-in, given each answer gh would ask for: git over HTTPS, the browser's flow and the scopes the monitor
+# needs (read:org for the code-owner teams; repo to read a private repository, and for the write login to write). With
+# no terminal gh asks nothing: it prints a one-time code and the address to enter it at, and waits until it is entered.
+# `rkmon login github_write` and `rkmon login github_read` without --with-token run it (docker/rkmon cmd_login).
+SIGN_IN = (*HOST, "--git-protocol", "https", "--web", "--scopes", "read:org,repo")
+SIGN_IN_WAIT = 900  # seconds gh's sign-in waits for its code to be entered
+# How a fine-grained token begins: GitHub gives no fine-grained token the Checks permission, so none reads a private
+# repository's check runs (ghlogins.set_read refuses one there).
+FINE_GRAINED_PREFIX = "github_pat_"
+
+
+def _kept_alone(folder: str) -> None:
+    """FOLDER ends 700 and its files 600: the login's file is read by its own user alone."""
+    os.chmod(folder, 0o700)
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and not os.path.islink(path):
+            os.chmod(path, 0o600)
 
 
 def login_with_token(folder: str, token: str, timeout: float = 60) -> str:
@@ -447,26 +471,28 @@ def login_with_token(folder: str, token: str, timeout: float = 60) -> str:
     """
     os.makedirs(folder, mode=0o700, exist_ok=True)
     p = _exec(
-        [
-            "auth",
-            "login",
-            "--hostname",
-            "github.com",
-            "--with-token",
-            "--insecure-storage",
-        ],
+        ["auth", "login", *HOST, "--with-token", "--insecure-storage"],
         folder,
         timeout,
         stdin_text=token.strip() + "\n",
     )
-    os.chmod(folder, 0o700)
-    for name in os.listdir(folder):
-        path = os.path.join(folder, name)
-        if os.path.isfile(path) and not os.path.islink(path):
-            os.chmod(path, 0o600)
+    _kept_alone(folder)
     if p.returncode == 0:
         return ""
     return (p.stderr or p.stdout).strip()[:200] or f"gh exited {p.returncode}"
+
+
+def sign_in(folder: str, timeout: float = SIGN_IN_WAIT) -> str:
+    """Log in to the gh folder FOLDER by gh's own sign-in (SIGN_IN), what gh says shown as it comes (its one-time code
+    and the address to enter it at), the login kept in the folder's own file as login_with_token keeps it. "" once gh
+    logged in, else why not; OSError or subprocess.SubprocessError when gh did not run or no code was entered in
+    time."""
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    p = _exec(
+        ["auth", "login", *SIGN_IN, "--insecure-storage"], folder, timeout, shown=True
+    )
+    _kept_alone(folder)
+    return "" if p.returncode == 0 else f"gh's sign-in exited {p.returncode}"
 
 
 # --- which login a folder has -----------------------------------------------------------------------------------------
@@ -498,6 +524,10 @@ def probe_issue(cfg: dict) -> int:
     from . import registry
 
     return registry.number(cfg, "gh.probe_issue", int, registry.FALSY)
+
+
+# GitHub's words for its primary and secondary rate limits, which it answers with a 403 too.
+RATE_LIMITED = re.compile(r"rate limit", re.I)
 
 
 def _answer(p: subprocess.CompletedProcess) -> tuple:
@@ -538,13 +568,19 @@ def probe(folder: str, repo: str, issue: int, timeout: float = 60) -> dict:
     """The login in gh folder `folder` and whether it may write to `repo`. GitHub is asked for two writes it refuses
     either way, so nothing is made: a comment with no body on `issue`, and a branch (PROBE_REF) on a commit that does
     not exist (PROBE_SHA). It answers each with 422 (validation) when the login may make it, 403 when it may not.
-    {"dir", "login", "http": the comment's HTTP status, "can_comment", "can_push", "can_write": whether it may make
-    either, each True | False | None (not known), "why", "held": whether the folder has a login (its HOSTS_FILE), None
-    when this user cannot read it}. A folder that has none is not probed.
+    {"dir", "login", "private": whether the repository is private, as the login reads it, "reads": whether the login
+    can read the repository (GET repos/{repo}: True | False | None; a rate limit's 403 is None), "read_http" and
+    "read_why": GitHub's answer when not, "http": the comment's HTTP status, "can_comment", "can_push", "can_write":
+    whether it may make either, each True | False | None (not known), "why", "held": whether the folder has a login
+    (its HOSTS_FILE), None when this user cannot read it}. A folder that has none is not probed.
     """
     out = {
         "dir": folder,
         "login": None,
+        "private": None,
+        "reads": None,
+        "read_http": None,
+        "read_why": "",
         "http": None,
         "can_comment": None,
         "can_push": None,
@@ -569,6 +605,20 @@ def probe(folder: str, repo: str, issue: int, timeout: float = 60) -> dict:
     try:
         who = _exec(["api", "user", "--jq", ".login"], folder, timeout)
         out["login"] = (who.stdout.strip() or None) if who.returncode == 0 else None
+        seen = _exec(["api", f"repos/{repo}", "--jq", ".private"], folder, timeout)
+        if seen.returncode == 0:
+            out["private"] = {"true": True, "false": False}.get(seen.stdout.strip())
+            out["reads"] = True
+        else:
+            _may, http, said = _answer(seen)
+            # GitHub's answer: 404 for a repository the login cannot see, 403 for one its organization's single
+            # sign-on (or its OAuth app policy) keeps from the login; anything else, and a 403 for a rate limit, says
+            # nothing of the login.
+            limited = http == 403 and RATE_LIMITED.search(
+                f"{seen.stderr}\n{seen.stdout}"
+            )
+            out["reads"] = False if http in (401, 403, 404) and not limited else None
+            out["read_http"], out["read_why"] = http, f"HTTP {http}" if http else said
         comment = _exec(
             [
                 "api",
@@ -632,7 +682,7 @@ ORGANIZATION_PERMISSIONS = ("Members",)
 # - GitHub takes Issues or Pull requests for an issue's or a PR's comments and labels: each call lists what the monitor
 #   reads or writes them on.
 # - A check run needs Checks, which a fine-grained token cannot be given: a token reads a public repository's check
-#   runs without it, and no fine-grained token reads a private one's.
+#   runs without it, and no fine-grained token reads a private one's (FINE_GRAINED_PREFIX).
 CALLS = (
     # pull requests
     (
@@ -795,11 +845,10 @@ CALLS = (
     ),
     (
         (READ,),
-        "GET repos/{repo}/commits/develop",
-        "develop's head",
+        "GET repos/{repo}/commits/{sha}",
+        "a commit, or a branch's head (develop's)",
         (("Contents", "read"),),
     ),
-    ((READ,), "GET repos/{repo}/commits/{sha}", "a commit", (("Contents", "read"),)),
     (
         (READ,),
         "GET repos/{repo}/compare/{base}...{head}",
@@ -809,8 +858,8 @@ CALLS = (
     ((READ,), "graphql snapshot._BRANCH", "a branch's head", (("Contents", "read"),)),
     (
         (READ,),
-        "GET repos/{repo}/rules/branches/develop",
-        "develop's rules: its required checks",
+        "GET repos/{repo}/rules/branches/{branch}",
+        "the base branch's rules: its required checks",
         (),
     ),
     (
@@ -859,6 +908,13 @@ CALLS = (
     ),
     # the logins
     (BOTH, "GET user", "the probe: whose login a folder has", ()),
+    (
+        BOTH,
+        "GET repos/{repo}",
+        "the probe: whether the login can read the repository and whether it is private; rk facts' title and a "
+        "review job's meta.md: whether it is public",
+        (),
+    ),
     (
         BOTH,
         "POST repos/{repo}/issues/{n}/comments",

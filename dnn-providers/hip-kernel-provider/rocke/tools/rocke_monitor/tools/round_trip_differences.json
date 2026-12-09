@@ -54,6 +54,13 @@
       "why": "0 stands for the admin dashboard's default port, which the file writes"
     },
     {
+      "keys": ["base_branch"],
+      "kind": "value",
+      "blank": ["production"],
+      "default": ["after"],
+      "why": "a blank base branch stands for develop, repository.base_branch's default, which the file writes"
+    },
+    {
       "keys": ["container.uid", "container.gid"],
       "kind": "value",
       "blank": ["production", "after"],

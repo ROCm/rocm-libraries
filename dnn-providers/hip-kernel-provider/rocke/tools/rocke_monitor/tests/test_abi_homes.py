@@ -4,6 +4,7 @@
 canaries must agree across all files, else HALF RENUMBER; and the clash scan's ABI lane: two open PRs claiming the same
 counter (the second to land renumbers). Temp git repos, no network."""
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -162,6 +163,7 @@ class TestHomes(unittest.TestCase):
             capture_output=True,
             text=True,
             check=True,
+            env={**os.environ, "RKMON_BASE_BRANCH": "develop"},
         ).stdout.splitlines()
 
     def test_the_scan_reads_the_homes_on_the_merge(self):
@@ -258,7 +260,7 @@ class TestClashLane(unittest.TestCase):
         }
 
     def test_the_same_counter_claimed_twice_is_a_number_clash(self):
-        prs = clashes.open_prs(self.st)
+        prs = clashes.open_prs(self.st, "develop")
         a = clashes.abi_lane(self.cfg, self.st, 1, prs, self.r.base)
         self.assertEqual(a["develop"], {"binary": 3, "recipe": 2})
         self.assertEqual(a["clashes"], [{"lane": "binary", "n": 2, "to": 4, "mine": 4}])
@@ -280,7 +282,7 @@ class TestClashLane(unittest.TestCase):
 
     def test_alone_in_the_lane_and_the_tick_s_claims(self):
         st = {"prs": {k: v for k, v in self.st["prs"].items() if k in ("1", "4")}}
-        prs = clashes.open_prs(st)
+        prs = clashes.open_prs(st, "develop")
         a = clashes.abi_lane(self.cfg, st, 1, prs, self.r.base)
         self.assertEqual(
             clashes.abi_lines(a),

@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 
 `<user_login>` is the deploy settings' `integrations.github_cli.username`; the toolkit fills it in.
 It is the GitHub account the monitor posts as, and whose instructions it follows: name it so in posts and messages.
+"develop" in these files means the repository's base branch, which `rk facts N` prints on its first line.
 
 You orchestrate the rocKE monitor. The work splits three ways:
 - **The toolkit `rk`:** polling (GitHub reads only), state, events, gates, the merge order, the dashboard, and the

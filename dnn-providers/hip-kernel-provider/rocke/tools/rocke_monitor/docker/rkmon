@@ -113,12 +113,6 @@ LOGIN_IN_USE = {
 SECRET_IN_USE = {
     "admin_access_token": "the admin dashboard takes it from its next request",
 }
-# The words after `gh-write auth login` with which `rkmon login github_write` logs the writer in to GitHub (GH_HOST):
-# with --with-token, the token on stdin; else gh's own sign-in (GH_SIGN_IN), given each answer gh would ask for: git
-# over HTTPS, the browser's flow and the scopes the monitor needs (doctor.gh_needed_scopes). Both run with no terminal,
-# so gh asks nothing: the sign-in prints a one-time code and the address to enter it at, and waits until it is entered.
-GH_HOST = ("--hostname", "github.com")
-GH_SIGN_IN = (*GH_HOST, "--git-protocol", "https", "--web", "--scopes", "read:org,repo")
 
 
 def quote(word: str) -> str:
@@ -5094,8 +5088,8 @@ class Wrapper:
 
     def cmd_login(self, ns) -> int:
         """`login NAME [--with-token]`: one login, by its own flow in a one-off container (the writer's, gh's write
-        login and atlassian's, as the writer: as_writer; claude's, the key alone: claude_login; the read login's, a
-        read-only token alone: read_login): SET, with when the monitor starts using it (LOGIN_IN_USE), then the
+        login and atlassian's, as the writer: as_writer; claude's, the key alone: claude_login; the read login's, gh's
+        own sign-in or a token: read_login): SET, with when the monitor starts using it (LOGIN_IN_USE), then the
         deployment state's next line; ERROR, then the command again, when the flow fails; with --with-token, no token
         typed is CANCELLED and none on stdin FAILED (login_token); outside its states, once its usage errors are
         said, the state's refusal (state_guard). An older name of a login is refused, with its name now
@@ -5138,10 +5132,11 @@ class Wrapper:
         if what == sr.CLAUDE_LOGIN:
             return self.claude_login(sr.entry({}, what))
         if side == "read":
-            return self.read_login(what)
+            return self.read_login(what, with_token)
         if side == "write":
             # The write login: as the write user, into /secrets-write/gh (no other user reads it); with --with-token, a
-            # token in place of gh's own sign-in. No terminal either way (GH_SIGN_IN).
+            # token in place of gh's own sign-in. No terminal either way (gh.SIGN_IN).
+            gh = self.lib("gh")
             token = ""
             if with_token and self.dry != 1:
                 token, ended = self.login_token(
@@ -5153,7 +5148,7 @@ class Wrapper:
                 "gh-write",
                 "auth",
                 "login",
-                *((*GH_HOST, "--with-token") if with_token else GH_SIGN_IN),
+                *((*gh.HOST, "--with-token") if with_token else gh.SIGN_IN),
                 stdin=(token + "\n").encode() if token else None,
                 tty="-T",
             )
@@ -5187,15 +5182,20 @@ class Wrapper:
             f"no {kind} {'typed' if typed else 'on stdin'} for {name}; nothing changed",
         )
 
-    def read_login(self, name: str) -> int:
-        """`login github_read [--with-token]`: the read login's token alone, a GitHub token that can only read, typed
-        without echo or from stdin (login_token), with --with-token or without: the read login has no browser flow,
-        whose token could write. Never from a flag, and never shown. rk read-login logs it in, in the walk's one-off
-        container (walk_inside), as the monitor, whose login it is, and refuses one that can write: its probe asks, in
-        a folder of its own, before the read login's folder changes. SET, and when the monitor uses it;
-        rk read-login's own outcome line when it refuses the token or fails, then the command again; CANCELLED for no
-        token typed, FAILED for none on stdin; ERROR when docker fails (secret_set_outcome).
+    def read_login(self, name: str, with_token: bool) -> int:
+        """`login github_read [--with-token]`: the read login. Without --with-token, gh's own sign-in (gh.SIGN_IN, as
+        for the write login): rk read-login --sign-in runs it on your terminal, where gh prints a one-time code and the
+        address to enter it at. With --with-token, a GitHub token typed without echo or from stdin (login_token), never
+        from a flag, and never shown. Either way rk read-login logs it in, in the walk's one-off container
+        (walk_inside), as the monitor, whose login it is, and refuses a login that can write to a public repository,
+        or a fine-grained token on a private one: its probe asks, in a folder of its own, before the read login's
+        folder changes. SET, and when the monitor uses it; rk read-login's own outcome line when it refuses the login
+        or fails, then the command again; CANCELLED for no token typed, FAILED for none on stdin; ERROR when docker
+        fails (secret_set_outcome).
         """
+        if not with_token:
+            rc, said = self.walk_inside("rk", "read-login", "--sign-in", kept=True)
+            return self.secret_set_outcome(name, rc, said, when=LOGIN_IN_USE[name])
         token = ""
         if self.dry != 1:
             token, ended = self.login_token(
@@ -5774,21 +5774,23 @@ class Wrapper:
         rk logins in the walk's one-off container, which reads the volumes (walk_inside), before the first start too;
         when rk logins gives no rows, its own words, then ERROR. On a terminal, unless NO_INPUT (--no-input) or
         --dry-run, it offers to run each FAIL row's command in turn, but a row not known's (logins.NOT_KNOWN), whose fix
-        is this walk or an image (login_check), and shows that row again after it, unless the command showed it itself
-        (claude's test row: shown); for the ssh key of a host, set while the host's own key is not recorded (as one the
-        one-time move copies), it asks nothing first: it shows that key, and records it once you accept it (host_key).
-        Then, once the first start has made the container (deployed), the doctor's findings on them while the container
-        runs your confirmed settings (confirm_applied); until you apply them, one line says that the doctor's findings
-        on them come with apply: the container still runs your earlier ones. And one outcome: PASSED once no row fails,
-        then the state's next line (state_next_line: step 6's before the first start); CANCELLED when you said no to
-        each one left, at its question or at the command's own (an outcome CANCELLED: walked); else FAILED, with how
-        many are missing or wrong and how many are not known, then the command again. A row whose command failed counts
-        as left, though it may pass now (claude's key is set when its test call fails). It runs once this deployment's
-        image is here (step 4): without it, REFUSED, with the state's fix and next line; as `login`, in that command's
-        states (state_guard).
+        is this walk or an image (login_check), the read login's with a token or, for a private repository, with gh's
+        own sign-in (secrets_registry.PRIVATE_READ), and shows that row again after it, unless the command showed it
+        itself (claude's test row: shown); for the ssh key of a host, set while the host's own key is not recorded (as
+        one the one-time move copies), it asks nothing first: it shows that key, and records it once you accept it
+        (host_key). Then, once the first start has made the container (deployed), the doctor's findings on them while
+        the container runs your confirmed settings (confirm_applied); until you apply them, one line says that the
+        doctor's findings on them come with apply: the container still runs your earlier ones. And one outcome: PASSED
+        once no row fails, then the state's next line (state_next_line: step 6's before the first start); CANCELLED
+        when you said no to each one left, at its question or at the command's own (an outcome CANCELLED: walked);
+        else FAILED, with how many are missing or wrong and how many are not known, then the command again. A row whose
+        command failed counts as left, though it may pass now (claude's key is set when its test call fails). It runs
+        once this deployment's image is here (step 4): without it, REFUSED, with the state's fix and next line; as
+        `login`, in that command's states (state_guard).
         """
         d, st, ck = self.lib("deployment"), self.lib("steps"), self.lib("checks")
         cf, lg = self.lib("confirm"), self.lib("logins")
+        sr = self.lib("secrets_registry")
         say(st.banner(st.DEPLOY_STEPS[4], self.dry == 1))
         self.probe_unknown("the logins")
         self.state_guard()
@@ -5825,12 +5827,22 @@ class Wrapper:
                     if not self.confirm(f"{c.name}: {verb} it now?"):
                         declined.add(c.name)
                         continue
+                words = commands[c.name]
+                # the read login of a private repository may be gh's own sign-in in place of a token (PRIVATE_READ)
+                if (
+                    sr.GH_SIDES.get(c.name) == "read"
+                    and sr.WITH_TOKEN in words
+                    and not self.confirm(
+                        f"{c.name}: with a token? (no: gh's own sign-in, for a private repository)"
+                    )
+                ):
+                    words = [w for w in words if w != sr.WITH_TOKEN]
                 self.walking, self.walked, self.shown = True, "", False
                 try:
                     if c.name in recording:
                         self.host_key(c.name)
                     else:
-                        self.run_words(commands[c.name])
+                        self.run_words(words)
                 finally:
                     self.walking = False
                 # a no at the command's own question, or nothing given to it, is your no too; a command that failed

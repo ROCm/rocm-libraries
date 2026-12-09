@@ -140,44 +140,51 @@ def grep_lines(
     return found
 
 
-def fetch_develop(repo: str) -> str:
+# "develop" in these functions' names is the repository's base branch, the one its pull requests merge into, whatever
+# its name (config.base_branch reads it): each takes that name as DEVELOP.
+
+
+def branch_ref(branch: str) -> str:
+    """The mirror's remote-tracking ref of BRANCH: refs/remotes/origin/BRANCH."""
+    return f"refs/remotes/origin/{branch}"
+
+
+def fetch_develop(repo: str, develop: str) -> str:
+    """Fetch the base branch DEVELOP into its remote-tracking ref (branch_ref); the SHA of its head."""
     git(
         repo,
         "fetch",
         "-q",
         "--filter=blob:none",
         "origin",
-        "+develop:refs/remotes/origin/develop",
+        f"+refs/heads/{develop}:{branch_ref(develop)}",
     )
-    return git(repo, "rev-parse", "refs/remotes/origin/develop").strip()
+    return git(repo, "rev-parse", branch_ref(develop)).strip()
 
 
-DEVELOP_REF = "refs/remotes/origin/develop"
+def is_develop(base: str | None, develop: str) -> bool:
+    """A PR's base branch BASE is the base branch DEVELOP (or not known: DEVELOP is the default)."""
+    return base in (None, "", develop)
 
 
-def is_develop(base: str | None) -> bool:
-    """A PR's base branch is develop (or not known: develop is the default)."""
-    return base in (None, "", "develop")
+def base_ref(base: str | None, develop: str) -> str:
+    """The mirror's remote-tracking ref of a PR's base branch BASE (`base.ref`): DEVELOP's for DEVELOP or none."""
+    return branch_ref(develop if is_develop(base, develop) else base)
 
 
-def base_ref(base: str | None) -> str:
-    """The mirror's remote-tracking ref of a PR's base branch (`base.ref`): develop's for develop or none."""
-    return DEVELOP_REF if is_develop(base) else f"refs/remotes/origin/{base}"
-
-
-def fetch_base(repo: str, base: str | None) -> str:
-    """Fetch a base branch other than develop into its remote-tracking ref (develop is the mirror's, as the tick fetches
-    it); returns the ref."""
-    if not is_develop(base):
+def fetch_base(repo: str, base: str | None, develop: str) -> str:
+    """Fetch a base branch other than DEVELOP into its remote-tracking ref (DEVELOP is the mirror's, as the tick
+    fetches it); returns the ref."""
+    if not is_develop(base, develop):
         git(
             repo,
             "fetch",
             "-q",
             "--filter=blob:none",
             "origin",
-            f"+refs/heads/{base}:{base_ref(base)}",
+            f"+refs/heads/{base}:{base_ref(base, develop)}",
         )
-    return base_ref(base)
+    return base_ref(base, develop)
 
 
 def fetch_pr(repo: str, n: int) -> str:

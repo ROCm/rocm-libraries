@@ -1036,13 +1036,20 @@ class TestFixSweep(unittest.TestCase):
             "This fixes test_every_tiled_flag_is_classified_for_kv_addressing, which fails on develop since #1111."
         )
         self.assertEqual(
-            breakage.fix_names(body),
+            breakage.fix_names(body, "develop"),
             ["test_every_tiled_flag_is_classified_for_kv_addressing"],
         )
+        # Where the base branch is main, people write "fails identically on main".
+        shared = "test_alpha_beta fails identically on main."
+        self.assertEqual(breakage.fix_names(shared, "main"), [])
+        self.assertEqual(breakage.fix_names(shared, "develop"), ["test_alpha_beta"])
         self.assertEqual(
-            breakage.fix_names("Known failures: test_a_b_c and TestKvAddrLimit."), []
+            breakage.fix_names(
+                "Known failures: test_a_b_c and TestKvAddrLimit.", "develop"
+            ),
+            [],
         )
-        self.assertEqual(breakage.fix_names(None), [])
+        self.assertEqual(breakage.fix_names(None, "develop"), [])
 
     def test_files_and_bodies_are_read_once_per_head(self):
         first = self.sweep()

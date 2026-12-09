@@ -1980,7 +1980,7 @@ class TestDoctorInTheContainer(unittest.TestCase):
         """A GitHub row whose fix logs the read login in names that login's own command (doctor.gh_login_fix): gh's
         prerequisite row whose login lacks a scope the features need, and the GitHub service row with no login.
         """
-        login = "./rkmon login github_read"
+        login = "./rkmon login github_read --with-token"
         g = {
             "found": True,
             "version_ok": True,

@@ -205,7 +205,7 @@ def explain(
     names: list[str],
     today: str | None = None,
     base: list[str] | None = None,
-    base_name: str = "develop",
+    base_name: str = "",
     first_unknown: bool = False,
     logs: JobLogs | None = None,
     runs: dict[str, dict[str, dict]] | None = None,
@@ -214,12 +214,13 @@ def explain(
     """{job name: why it is known infrastructure, "" when it is not} for each of `names` (jobs failing at PR n's
     `head`): a known signature in its log; the same first error line in the base's latest completed run of the job
     (`base`: the base branch's commits, newest first, the newest with a completed run of the job deciding, named
-    `base_name`; by default develop's latest SHA, st["develop"]["sha"]); or the same first error at the heads of at
-    least OTHER_PRS other open PRs, completed today (UTC). A job whose log is not read, or that has no first error
-    line, is not known. None when the check runs at the head are not read. `first_unknown`: stop at the first job that
-    is not known (the jobs after it are left out). `logs` and `runs` (each commit's latest attempts): readers shared
-    with other calls, so each log and commit is read once across them. `deadline` (a time.monotonic() value): no job
-    after the first is started past it; the jobs not started are left out."""
+    `base_name`; by default develop's latest SHA, st["develop"]["sha"], named as config.base_branch names it); or the
+    same first error at the heads of at least OTHER_PRS other open PRs, completed today (UTC). A job whose log is not
+    read, or that has no first error line, is not known. None when the check runs at the head are not read.
+    `first_unknown`: stop at the first job that is not known (the jobs after it are left out). `logs` and `runs` (each
+    commit's latest attempts): readers shared with other calls, so each log and commit is read once across them.
+    `deadline` (a time.monotonic() value): no job after the first is started past it; the jobs not started are left
+    out."""
     today = today or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     logs = logs if logs is not None else JobLogs(cfg)
     try:
@@ -229,6 +230,10 @@ def explain(
     if base is None:
         dev = (st.get("develop") or {}).get("sha")
         base = [dev] if dev else []
+    if not base_name:
+        from . import config  # a call-time import: the configuration's module is large
+
+        base_name = config.base_branch(cfg)
     sigs, ended = signatures(cfg), Ancestry(cfg, head)
     runs = runs if runs is not None else {}
     others: list[tuple[int, str]] | None = None

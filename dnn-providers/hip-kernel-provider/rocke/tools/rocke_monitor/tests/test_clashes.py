@@ -671,7 +671,7 @@ class TestTwoBranches(unittest.TestCase):
                 "2": {"status": "open", "head": self.m_head, "base": "develop"},
             }
         }
-        prs = clashes.open_prs(st)
+        prs = clashes.open_prs(st, "develop")
         self.assertEqual(
             (prs[1]["base"], prs[1]["base_branch"], prs[2]["base_branch"]),
             (None, "users/user/feat", None),

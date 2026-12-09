@@ -698,6 +698,44 @@
       },
       "why": "A file in layout 1 has no switch for each source of follow-up tickets, so each takes its default, on: follow-up tickets come from our Needed to merge items, our Highly recommended follow-up items and other reviewers' items, as they did in layout 1.",
       "files": "schema/deploy_settings.schema.json, rkmon_lib/features.py"
+    },
+    {
+      "comparisons": {
+        "defaults": {
+          "old": {
+            "base_branch": ""
+          },
+          "new": {
+            "base_branch": "develop"
+          }
+        },
+        "full": {
+          "old": {
+            "base_branch": ""
+          },
+          "new": {
+            "base_branch": "develop"
+          }
+        },
+        "minimal": {
+          "old": {
+            "base_branch": ""
+          },
+          "new": {
+            "base_branch": "develop"
+          }
+        },
+        "prototype": {
+          "old": {
+            "base_branch": ""
+          },
+          "new": {
+            "base_branch": "develop"
+          }
+        }
+      },
+      "why": "The base branch, the one the repository's pull requests merge into, is a deploy setting, repository.base_branch, whose default is develop. A file in layout 1 has no such key, so it takes that default. Set it when your repository's pull requests merge into another branch, such as main.",
+      "files": "schema/deploy_settings.schema.json, rkmon_lib/config.py"
     }
   ]
 }

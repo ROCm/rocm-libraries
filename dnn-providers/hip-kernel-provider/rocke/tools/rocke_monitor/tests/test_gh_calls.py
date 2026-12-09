@@ -5,7 +5,8 @@ GitHub login has in the secrets registry the permissions its calls need.
 
 The code is read, never run (ast):
 - Each call is found with what it calls: `GET path` for gh.rest and gh.raw; for each argv of gh (gh.run_read,
-  gh.exec_read, gh.write by way of post._gh_write, the probe's own and gh.login_with_token's (OWN_EXEC), and the gh
+  gh.exec_read, gh.write by way of post._gh_write, the probe's own, gh.login_with_token's and gh.sign_in's
+  (OWN_EXEC), and the gh
   the files of tests/test_gh_split.py's OWN_GH start themselves), `METHOD path` for gh api and else `gh` and the
   command's two words. A path or an argv held in a name is followed to its values: its assignments, a loop's items,
   the arguments each call gives a parameter.
@@ -64,7 +65,7 @@ STARTS = {*REST, "graphql", *ARGV}  # gh.py's functions that start gh
 PLUMBING = {"_exec", "_run", "run_read", "exec_read", "rest", "raw", "graphql", "write"}
 # gh.py's functions that start gh themselves (_exec), each with an argv of its own, under the login of the folder their
 # caller gives them, and the kind of their calls: the probe's, and a login made from a token
-OWN_EXEC = {"probe": "probe", "login_with_token": "login"}
+OWN_EXEC = {"probe": "probe", "login_with_token": "login", "sign_in": "login"}
 # gh's commands that reach GitHub (`gh --version` does not)
 GH_COMMANDS = {
     "api",
@@ -580,8 +581,8 @@ class Code:
                 or not isinstance(call.args[0], ast.List)
             ):
                 self.problems.append(
-                    f"{rel}:{call.lineno}: gh starts outside run_read, write, the probe and login_with_token: list "
-                    "its calls"
+                    f"{rel}:{call.lineno}: gh starts outside run_read, write, the probe and the logins "
+                    "(login_with_token, sign_in): list its calls"
                 )
                 return []
             # their own calls, under the login of the folder they are given: the one probed, or the one logged in to

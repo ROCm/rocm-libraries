@@ -69,7 +69,8 @@
 # RKMON_UID, RKMON_GID, from docker/.env; the writer and the PR runners keep the package's ids), then the working
 # folder's permissions and the slots (docker/rk_layout.py), then, for `run`, the root step (docker/rk_root.py start).
 # An rk command handed your confirmed settings (RKMON_CONFIRMED_LAYER, below) is the logins' walk's or rkmon web-host
-# install's (docker/rkmon walk_inside), in a one-off container of the image you confirmed, beside the running
+# install's (docker/rkmon walk_inside), or, handed the settings of the file it checks, rkmon check's look at the web
+# host, in a one-off container of the image you confirmed (for the look, the image the file names), beside the running
 # container, which may run another image: its root phase gives the users their ids alone (docker/rk_ids.py --users),
 # so that it changes no owner or permission the running container uses, and that container's own /tmp and /var/tmp
 # the start's permissions (docker/rk_layout.py --system-tmp: the command's temporary folders go there), then writes
@@ -83,8 +84,9 @@
 #
 # Environment: RKMON_PORT and RKMON_ADMIN_HOST, the host port and address docker/compose.yaml publishes the admin
 # dashboard on (README.md, "The admin dashboard"). RKMON_CONFIRMED_LAYER: the layer your confirmed settings make, which
-# docker/rkmon hands its one-off containers of the logins' walk and of rkmon web-host install alone (walk_inside), by
-# the variable's name on docker's command line. It carries no secret: docker inspect shows it, and tini, the
+# docker/rkmon hands its one-off containers of the logins' walk and of rkmon web-host install alone (walk_inside), and
+# the layer the file rkmon check checks, which it hands the one-off of its look at the web host, each by the variable's
+# name on docker's command line. It carries no secret: docker inspect shows it, and tini, the
 # container's first process, keeps it for the one-off's run. This file takes it out of its environment first, so the
 # command does not inherit it, and as root writes it for an rk command only (rkmon_lib/container_layout.py
 # HANDED_LAYER_DIR). RKMON_LEAVE_VOLUMES (container_layout LEAVE_VOLUMES_VARIABLE), set and not empty: the one-off

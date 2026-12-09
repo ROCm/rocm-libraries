@@ -90,10 +90,8 @@ def changes(
         try:
             if ref is None:
                 ref = gitops.fetch_pr(repo, n)
-                gitops.fetch_develop(repo)
-            mb = gitops.git(
-                repo, "merge-base", "refs/remotes/origin/develop", ref
-            ).strip()
+                gitops.fetch_develop(repo, config.base_branch(cfg))
+            mb = gitops.git(repo, "merge-base", config.develop_ref(cfg), ref).strip()
             for f in ask:
                 diff = gitops.git(repo, "diff", "--name-only", mb, ref, "--", f)
                 known[f] = bool(diff.strip())
@@ -127,7 +125,7 @@ def scope_filter(cfg: dict, prs: list[dict], cache: dict) -> list[dict]:
         for p in need:
             refs[p["n"]] = gitops.fetch_pr(repo, p["n"])
         if need:
-            gitops.fetch_develop(repo)
+            gitops.fetch_develop(repo, config.base_branch(cfg))
     except gitops.GitError:
         refs = {}  # each PR fetches its own ref and develop
     return [p for p in prs if in_scope(cfg, p, cache, refs.get(p["n"]))]
@@ -567,9 +565,10 @@ def account_review_head(cfg: dict, n: int, review: dict) -> dict:
 
 
 def required_contexts(cfg: dict) -> list[str]:
-    """The status checks develop's ruleset requires (e.g. Math CI Summary, pre-commit, Multi-Arch CI Summary)."""
+    """The status checks develop's ruleset requires (e.g. Math CI Summary, pre-commit, Multi-Arch CI Summary): the
+    rules of the repository's base branch (config.base_branch)."""
     return gh.rest(
-        f"repos/{cfg['repo']}/rules/branches/develop",
+        f"repos/{cfg['repo']}/rules/branches/{config.base_branch(cfg)}",
         jq='[.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context]',
     )
 
@@ -714,7 +713,7 @@ def _codeowners_refused(cfg: dict, exc: Exception) -> str:
 def develop_snapshot(cfg: dict, st: dict) -> dict:
     """Develop head, the first-parent commits since the last poll (and which touch rocKE), and develop CI."""
     repo = cfg["paths"]["repo"]
-    sha = gitops.fetch_develop(repo)
+    sha = gitops.fetch_develop(repo, config.base_branch(cfg))
     old = st["develop"].get("sha")
     snap = {"sha": sha, "old": old, "new_commits": [], "rocke_commits": []}
     if old and old != sha and gitops.has_commit(repo, old):
@@ -747,9 +746,11 @@ def ci_settled(prev: dict | None) -> bool:
     )
 
 
-def watched_runs(cfg: dict, sha: str, branch: str = "develop") -> dict[str, dict]:
-    """The latest run of each watched workflow (config `develop_watched_workflows`) for the push of `sha` to `branch`:
-    name -> {id, name, status, conclusion, run_attempt}."""
+def watched_runs(cfg: dict, sha: str, branch: str = "") -> dict[str, dict]:
+    """The latest run of each watched workflow (config `develop_watched_workflows`) for the push of `sha` to `branch`
+    (blank: the repository's base branch, config.base_branch): name -> {id, name, status, conclusion, run_attempt}.
+    """
+    branch = branch or config.base_branch(cfg)
     runs = gh.rest(
         f"repos/{cfg['repo']}/actions/runs?branch={branch}&event=push&head_sha={sha}&per_page=50",
         jq="[.workflow_runs[] | {id, name, status, conclusion, run_attempt}]",
@@ -968,23 +969,18 @@ _BRANCH = "query($o: String!, $n: String!%s) { repository(owner: $o, name: $n) {
 
 @idle.part("develop", remote=True)
 def _develop(cfg: dict, st: dict, store) -> dict:
-    """The base branch's head (config `base_branch`, else the repository's default branch), and the watched CI runs of
-    each SHA of the tick's develop window whose CI has not settled (ci_settled)."""
+    """The base branch's head (config.base_branch), and the watched CI runs of each SHA of the tick's develop window
+    whose CI has not settled (ci_settled)."""
     owner, name = cfg["repo"].split("/", 1)
-    branch = cfg.get("base_branch")
-    if branch:
-        ref = gh.graphql(
-            _BRANCH % (", $r: String!", "ref(qualifiedName: $r)"),
-            o=owner,
-            n=name,
-            r=f"refs/heads/{branch}",
-        )["repository"]["ref"]
-    else:
-        ref = gh.graphql(_BRANCH % ("", "defaultBranchRef"), o=owner, n=name)[
-            "repository"
-        ]["defaultBranchRef"]
+    branch = config.base_branch(cfg)
+    ref = gh.graphql(
+        _BRANCH % (", $r: String!", "ref(qualifiedName: $r)"),
+        o=owner,
+        n=name,
+        r=f"refs/heads/{branch}",
+    )["repository"]["ref"]
     if not ref:
-        raise gh.GhError(f"{cfg['repo']} has no branch {branch or '(default)'}")
+        raise gh.GhError(f"{cfg['repo']} has no branch {branch}")
     todo = [
         s
         for s, prev in ((st.get("develop") or {}).get("ci") or {}).items()

@@ -1302,7 +1302,7 @@ class TestEveryCaller(unittest.TestCase):
         import review_tools
 
         w = self.tree()
-        t = review_tools.Tree(w / "ws", 7, w, "rk")
+        t = review_tools.Tree(w / "ws", 7, w, "rk", "refs/remotes/origin/develop")
         out = review_tools.run_tool(t, "probe", {"name": "p1", "tree": "head"})[0]
         self.assertEqual(out, "AS-PR-RUNNER")
         run = self.launched()[-1]
@@ -1339,6 +1339,7 @@ class TestEveryCaller(unittest.TestCase):
             "RKMON_WORKING_DIR": str(w),
             "RKMON_REPO_DIR": str(w / "repo"),
             "RKMON_REPO": "o/r",
+            "RKMON_BASE_BRANCH": "develop",
             "RKMON_ROCKE_PATH": "rk",
             "RKMON_VENV": str(w / "venv"),
         }

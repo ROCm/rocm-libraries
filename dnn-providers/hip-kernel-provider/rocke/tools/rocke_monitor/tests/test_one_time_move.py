@@ -313,15 +313,12 @@ class SplitTest(Base):
 
     def test_a_key_config_json_sets_to_nothing_is_never_said_or_carried(self):
         self.layer()
-        state_store.set(self.home, "base_branch", "develop")
         self.older_config(repo="", base_branch="", codeowner_teams={})
         lines = self.start()
         self.assertIn("carried into the internal state: clone_since", lines)
         for name in ("repo", "base_branch", "codeowner_teams"):
             self.assertEqual([x for x in lines if x.startswith(f"{name}: ")], [])
-        state = state_store.read(self.home)
-        self.assertEqual(state["base_branch"], "develop")
-        self.assertNotIn("codeowner_teams", state)
+        self.assertNotIn("codeowner_teams", state_store.read(self.home))
 
     def test_a_value_the_internal_states_schema_refuses_is_said_and_not_carried(self):
         self.layer()

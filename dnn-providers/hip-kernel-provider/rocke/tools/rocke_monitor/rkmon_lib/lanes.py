@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import gitops, paths, prcode, prtree, slots, whole_file
+from . import config, gitops, paths, prcode, prtree, slots, whole_file
 
 # The modes of what a PR's job reads are worker/perms.py's, read when first asked (paths.worker_module), never as this
 # module loads: docker/rkmon's deploy path imports it (rkmon_lib/control.py, through review.py), from a package folder
@@ -154,15 +154,19 @@ def run_lane_of(
     run=None,
     records=None,
 ) -> subprocess.CompletedProcess:
-    """tools/lane_of.py for the targets at `rev` (default develop) in a PR runner's slot of its own (prcode.Slot), after
-    its `--fetch` (prcode.fetch_for: the blobs of the clone it reads), a CI shard `log` handed to it to read; the
-    listing it makes for that commit kept in the cache (`keep_listing`; a line on stderr when it is not). Its output
-    captured unless `capture` is false. Exit 3 when no slot could be taken (the lines on its stderr).
+    """tools/lane_of.py for the targets at `rev` (default develop's ref, config.develop_ref) in a PR runner's slot of
+    its own (prcode.Slot), after its `--fetch` (prcode.fetch_for: the blobs of the clone it reads), a CI shard `log`
+    handed to it to read; the listing it makes for that commit kept in the cache (`keep_listing`; a line on stderr
+    when it is not). Its output captured unless `capture` is false. Exit 3 when no slot could be taken (the lines on
+    its stderr).
     """
     repo, cache = paths.get(cfg, "repo"), lane_of_cache(cfg)
     try:
         sha = gitops.git(
-            repo, "rev-parse", "--verify", f"{rev or prtree.DEVELOP}^{{commit}}"
+            repo,
+            "rev-parse",
+            "--verify",
+            f"{rev or config.develop_ref(cfg)}^{{commit}}",
         ).strip()
     except gitops.GitError:
         sha = ""  # the tool says why it cannot read the commit

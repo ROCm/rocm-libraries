@@ -215,11 +215,16 @@ def _issues_url(c: dict) -> str:
 
 
 def _rocke_url(c: dict) -> str:
-    """rocKE's folder on GitHub, on develop: "" while repo is blank."""
-    from . import derived
+    """rocKE's folder on GitHub, on develop (the repository's base branch, config.base_branch): "" while repo is
+    blank."""
+    from . import config, derived
 
     where = derived.github_address(c.get("repo"))
-    return f"{where}/tree/develop/{paths.repository_folder(c)}" if where else ""
+    return (
+        f"{where}/tree/{config.base_branch(c)}/{paths.repository_folder(c)}"
+        if where
+        else ""
+    )
 
 
 def _atlassian_site(c: dict) -> str:

@@ -696,7 +696,9 @@ class TestLogins(FakeGh):
             lines,
         )
         n = len(self.calls())
-        self.assertEqual(n, 6)  # the login and the probe's two writes, each side
+        self.assertEqual(
+            n, 8
+        )  # the login, the repository's visibility and the probe's two writes, each side
         self.assertEqual(
             ghlogins.tick_lines(self.cfg, self.store), []
         )  # cached: nothing to say, nothing probed
@@ -767,6 +769,64 @@ class TestLogins(FakeGh):
         for a in alarms:
             self.assertEqual(tickfilter.classify(a)[0], tickfilter.STANDING)
         self.assertEqual(tickfilter.classify(first[0])[0], tickfilter.ROUTINE)
+
+    def test_on_a_private_repository_the_read_login_may_write(self):
+        """No fine-grained token reads a private repository's check runs, so its read login is gh's sign-in or a
+        classic token, which may write: the probe reads whether the repository is private (GET repos/{repo}), and
+        there a read login that can write is no alarm; on a public repository it is one.
+        """
+        (self.R / "CAN_WRITE").write_text("")
+        for private, alarmed in (("false", True), ("true", False)):
+            with self.subTest(private=private):
+                self.rules(
+                    {"has": ["api repos/o/r --jq .private"], "out": private + "\n"}
+                )
+                c, _ = ghlogins.check(self.live, None, force=True)
+                self.assertIs(c["sides"]["read"]["private"], private == "true")
+                said = [
+                    a
+                    for a in ghlogins.alarms(self.live, c)
+                    if "the read login can write" in a
+                ]
+                self.assertEqual(bool(said), alarmed)
+
+    def test_the_probe_reads_whether_the_login_can_read_the_repository(self):
+        """GET repos/{repo} tells the probe whether the login can read the repository: an answer, it can; 403 (its
+        organization's single sign-on keeps it out) or 404 (a private repository it may not see), it cannot; any other
+        answer, a 5xx or a rate limit's 403, says nothing of the login."""
+        for rule, reads, http in (
+            ({"out": "false\n"}, True, None),
+            (
+                {
+                    "err": "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n",
+                    "rc": 1,
+                },
+                None,
+                403,
+            ),
+            (
+                {
+                    "err": "gh: You have exceeded a secondary rate limit. (HTTP 403)\n",
+                    "rc": 1,
+                },
+                None,
+                403,
+            ),
+            (
+                {
+                    "err": "gh: Resource protected by organization SAML enforcement. (HTTP 403)\n",
+                    "rc": 1,
+                },
+                False,
+                403,
+            ),
+            ({"err": "gh: Not Found (HTTP 404)\n", "rc": 1}, False, 404),
+            ({"err": "gh: Bad Gateway (HTTP 502)\n", "rc": 1}, None, 502),
+        ):
+            with self.subTest(http=http):
+                self.rules(dict(rule, has=["api repos/o/r --jq .private"]))
+                r = gh.probe(str(self.R), "o/r", 1)
+                self.assertEqual((r["reads"], r["read_http"]), (reads, http))
 
     def test_the_write_login_s_alarm_waits_for_something_that_writes(self):
         """A write login that cannot comment is an alarm only while something that is on writes to GitHub (the
@@ -1988,7 +2048,9 @@ class TestGhSplitTool(FakeGh):
         r = self.run_tool("apply", "--force")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn(f"no read login in {self.read}: ", r.stderr)
-        self.assertIn(" login github_read sets it; nothing changed", r.stderr)
+        self.assertIn(
+            " login github_read --with-token sets it; nothing changed", r.stderr
+        )
         self.assertEqual(self.token(self.default), "WRITE-TOKEN")
         self.assertFalse(self.write.exists())
 

@@ -61,7 +61,7 @@ WRAPPER = HERE.parent / "docker" / "rkmon"
 DOCKER_DIR = str(WRAPPER.parent)
 ENTRY = f"{container_layout.IMAGE_CODE}/docker/entrypoint.sh"
 PS = "compose ps --status running --quiet rkmon"  # the read-only question: is the monitor's container up?
-# The write login's sign-in, gh's own, given each answer gh would ask for (docker/rkmon's GH_SIGN_IN)
+# The write login's sign-in, gh's own, given each answer gh would ask for (gh.SIGN_IN)
 SIGN_IN = "gh-write auth login --hostname github.com --git-protocol https --web --scopes read:org,repo"
 # The first line of start, doctor and first-tick under --dry-run: their steps' banners.
 START = steps.banner(steps.DEPLOY_STEPS[5], dry_run=True)
@@ -316,9 +316,9 @@ class TestWrapper(unittest.TestCase):
                 ),
             ],
             # the read login: rk read-login in the walk's one-off container, handed your confirmed settings, as the
-            # monitor, whose login it is
+            # monitor, whose login it is; with no --with-token, gh's own sign-in
             ("login", "github_read"): [
-                f"docker compose run --rm -T -e RKMON_CONFIRMED_LAYER {e} rkmon rk read-login",
+                f"docker compose run --rm -T -e RKMON_CONFIRMED_LAYER {e} rkmon rk read-login --sign-in",
                 *self.dry_run_end("github_read can be set", "login", "github_read"),
             ],
             # the container does not run: nothing to stop, and the next line is the state's
@@ -580,11 +580,12 @@ class TestWrapper(unittest.TestCase):
                     ),
                 ],
             ),
-            # the read login: rk read-login in the walk's one-off container, as the monitor, whose login it is
+            # the read login: rk read-login in the walk's one-off container, as the monitor, whose login it is; with no
+            # --with-token, gh's own sign-in
             (
                 ("login", "github_read"),
                 [
-                    f"docker compose run --rm -T -e RKMON_CONFIRMED_LAYER {e} rkmon rk read-login",
+                    f"docker compose run --rm -T -e RKMON_CONFIRMED_LAYER {e} rkmon rk read-login --sign-in",
                     *self.dry_run_end("github_read can be set", "login", "github_read"),
                 ],
             ),
@@ -1761,7 +1762,7 @@ class TestWrapper(unittest.TestCase):
             (
                 ("login", "gh_read_token"),
                 f"{self.w} login: gh_read_token is the older name of the login github_read: {self.w} login "
-                "github_read sets it",
+                "github_read --with-token sets it",
             ),  # an older name: the registry's, with its entry's name now
             (
                 ("login", "claude_env"),

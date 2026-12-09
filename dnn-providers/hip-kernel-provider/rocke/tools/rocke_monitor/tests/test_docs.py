@@ -894,11 +894,10 @@ class TestQuickGuide(unittest.TestCase):
                 "The package, the same version as the image",
                 "whether this one runs the merge queue (one per repository), an automated reviewer name of its own, "
                 'and a GitHub account of its own ("Several deployments")',
-                "The repository, `<org>/<repo>`, which must be public; the folder your project lives in there, "
+                "The repository, `<org>/<repo>`, public or private; the folder your project lives in there, "
                 "from the repository's root (`repository.folder`, such as `projects/my-project`); and your team's "
                 "scope labels",
-                "two fine-grained tokens that `<org>` owns, made as [Make the GitHub tokens](#make-the-github-tokens) "
-                "says",
+                "its two GitHub logins, made as [Make the GitHub tokens](#make-the-github-tokens) says",
                 "an Anthropic API key, or your gateway's address, a token for it, and the header",
                 "With tickets: the JIRA site's address, the project's key",
                 "a Teams Workflows webhook for the channel",
@@ -953,18 +952,18 @@ class TestQuickGuide(unittest.TestCase):
     def test_the_deploy_guide_makes_each_github_token_owner_first_with_the_permissions_its_calls_need(
         self,
     ):
-        """The section "Make the GitHub tokens" says first that the repository must be public, then gives each field of
-        GitHub's page a token needs, the resource owner first, as it cannot be changed once the token is made, and
-        `<org>` for both; then each permission the login's calls need (gh.permissions) with the page's words for its
-        access, Members among the organization permissions and every other among the repository ones; and what to do
-        when a token expires, linked to the FAQ."""
+        """The section "Make the GitHub tokens" says first where a private repository's read login is made, then gives
+        each field of GitHub's page a token needs, the resource owner first, as it cannot be changed once the token is
+        made, and `<org>` for both; then each permission the login's calls need (gh.permissions) with the page's words
+        for its access, Members among the organization permissions and every other among the repository ones; and what
+        to do when a token expires, linked to the FAQ."""
         from rkmon_lib import gh
 
         deploy = (ROOT / "QUICK_DEPLOY_GUIDE.md").read_text(encoding="utf-8")
         part = deploy.split("\n#### Make the GitHub tokens\n", 1)[1].split("\n#", 1)[0]
         self.assertTrue(
             part.lstrip().startswith(
-                "The monitor watches public repositories only, so `<org>/<repo>` must be public"
+                "For a private repository, the read login is made another way:"
             )
         )
         rows = [
@@ -1055,8 +1054,8 @@ class TestQuickGuide(unittest.TestCase):
             "only the repositories selected for it: the token is the narrower choice when `<org>` approves it.",
             "Switching later is one command: `./rkmon login github_write --with-token` for a token, "
             "`./rkmon login github_write` for gh's sign-in.",
-            "`./rkmon login github_write --with-token`. A write login made with gh's sign-in is set again with "
-            "`./rkmon login github_write`",
+            "`./rkmon login github_read --with-token`, or `./rkmon login github_write --with-token`. A login made "
+            "with gh's sign-in is set again with `./rkmon login github_read` or `./rkmon login github_write`",
         ):
             self.assertIn(said, part)
         reach = "can write to every repository your GitHub account can write to"
@@ -1078,7 +1077,7 @@ class TestQuickGuide(unittest.TestCase):
         )
 
     def test_step_5_gives_the_write_login_s_sign_in_step_by_step(self):
-        """gh's own sign-in for the write login asks nothing but its one-time code (docker/rkmon's GH_SIGN_IN): step 5
+        """gh's own sign-in for the write login asks nothing but its one-time code (gh.SIGN_IN): step 5
         says what to do with it in plain words, the code as an example only, GitHub's device page by its address, and
         where the command ends. With no terminal gh prints the address and tries no browser, so the step says nothing
         of one that could not open.

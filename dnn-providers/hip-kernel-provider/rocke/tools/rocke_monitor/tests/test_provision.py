@@ -697,27 +697,38 @@ class TestFixes(Base):
         (nodevelop / "f.txt").write_text("f\n")
         fakerepo.git(nodevelop, "add", "-A")
         fakerepo.git(nodevelop, "commit", "-qm", "main: first")
-        for url in (str(self.dir / "nothere"), nodevelop.resolve().as_uri()):
-            with self.subTest(url=url):
+        name = (
+            "git finds no such repository: ",
+            "fix: set repository.name in your deploy settings file to the repository the monitor watches",
+        )
+        branch = (
+            "the repository has no branch of the base branch's name: ",
+            "fix: set repository.base_branch in your deploy settings file",
+        )
+        main = dict(SETTINGS["repository"], base_branch="main")
+        # No repository at the address; one with no develop, the default base branch; one with develop, where the
+        # settings name main.
+        for url, settings, (words, fix) in (
+            (str(self.dir / "nothere"), {}, name),
+            (nodevelop.resolve().as_uri(), {}, branch),
+            (self.url, {"repository": main}, branch),
+        ):
+            with self.subTest(url=url, settings=settings):
+                self.layer(**settings)
                 with mock.patch.object(deploy, "clone_url", return_value=url):
                     code, lines = self.rk("provision")
                 self.assertEqual(code, 1, "\n".join(lines))
                 self.assertEqual(rows(lines)[-1], ("FAIL", "clone"), lines)
                 text = one_line("\n".join(lines))
-                self.assertIn(
-                    "git finds no such repository, or one with no develop branch: ",
-                    text,
-                )
-                self.assertIn(
-                    "fix: set repository.name in your deploy settings file to the repository the monitor watches",
-                    text,
-                )
+                self.assertIn(words, text)
+                self.assertIn(fix, text)
                 self.assertTrue(
                     text.endswith(f", then {WRAPPER} confirm and {WRAPPER} apply"),
                     text,
                 )
                 self.assertNotIn("provisioned", self.state())
-        # Once the settings name the repository, the start sets the work volume up.
+        # Once the settings name the repository and its base branch, the start sets the work volume up.
+        self.layer()
         self.assertEqual(self.rk("provision")[0], 0)
         self.assert_set_up()
 

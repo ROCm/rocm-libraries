@@ -62,7 +62,7 @@ class TestRows(unittest.TestCase):
             registry.package_defaults(),
             {"tick_timeout_min": 7},
             None,
-            {"base_branch": "main"},
+            {"clone_since": "2026-01-05"},
             derived.Layout(given=RC.given(carried)),
             carried,
         )
@@ -75,9 +75,9 @@ class TestRows(unittest.TestCase):
             (registry.default("huge_pr_lines"), RC.PACKAGE_SOURCE),
         )
         self.assertEqual(  # the internal state file's name for it
-            rows["repository.base_branch"], ("main", RC.STATE)
+            rows["repository.clone_since"], ("2026-01-05", RC.STATE)
         )
-        self.assertNotIn("base_branch", rows)
+        self.assertNotIn("clone_since", rows)
         self.assertEqual(rows["codeowner_org"], ("acme", RC.DERIVED))
         self.assertEqual(len(rows), len(r.source))
         self.assertIn("loop_heartbeat_min = 11", config_show.lines(r))

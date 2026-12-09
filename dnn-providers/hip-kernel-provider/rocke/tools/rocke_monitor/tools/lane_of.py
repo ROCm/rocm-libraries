@@ -778,7 +778,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("targets", nargs="+", metavar="TARGET")
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--rev", default=prtree.DEVELOP)
+    ap.add_argument("--rev", default="", type=prtree.base_argument)
     ap.add_argument("--rocke-path", default="", type=prtree.folder_argument)
     ap.add_argument("--python", default=None, help="an interpreter with PyYAML")
     ap.add_argument(

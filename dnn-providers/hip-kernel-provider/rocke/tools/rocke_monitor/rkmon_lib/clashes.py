@@ -79,7 +79,18 @@ import subprocess
 import tempfile
 import time
 
-from . import abi, gitops, overlaps, paths, prcode, prtree, registry, slots, whole_file
+from . import (
+    abi,
+    config,
+    gitops,
+    overlaps,
+    paths,
+    prcode,
+    prtree,
+    registry,
+    slots,
+    whole_file,
+)
 from .conflicts import short
 from .pr_lines import CMAKE_FILE, IDENT
 
@@ -92,7 +103,6 @@ BUILD_MOST, TESTS_MOST = (
     12,
     30,
 )  # C/C++ files compiled and test files collected per pair
-DEVELOP = "refs/remotes/origin/develop"
 CACHE_VERSION = (
     3  # bump when the facts change shape or meaning, so every cached PR is read again
 )
@@ -2060,10 +2070,11 @@ def pair(
 # --- the scan ---------------------------------------------------------------------------------------------------------
 
 
-def open_prs(st: dict) -> dict[int, dict]:
+def open_prs(st: dict, develop: str) -> dict[int, dict]:
     """Every open PR of the state: its head, the base its own change is read against (develop, or the head of the open
     PR it is stacked on), its base branch when that is neither develop nor an open PR's (a feature branch:
-    `base_branch`, read against when the mirror has it) and the PRs it is stacked with (never compared).
+    `base_branch`, read against when the mirror has it) and the PRs it is stacked with (never compared). DEVELOP: the
+    repository's base branch (config.base_branch).
     """
     recs = {
         int(k): r
@@ -2074,7 +2085,7 @@ def open_prs(st: dict) -> dict[int, dict]:
     out = {}
     for k, r in recs.items():
         stack, cur, base = set(), r, None
-        while cur.get("base", "develop") != "develop" and by_ref.get(
+        while not gitops.is_develop(cur.get("base"), develop) and by_ref.get(
             cur["base"]
         ) not in (None, k, *stack):
             b = by_ref[cur["base"]]
@@ -2082,7 +2093,9 @@ def open_prs(st: dict) -> dict[int, dict]:
             stack.add(b)
             cur = recs[b]
         branch = (
-            r.get("base") if not base and not gitops.is_develop(r.get("base")) else None
+            r.get("base")
+            if not base and not gitops.is_develop(r.get("base"), develop)
+            else None
         )
         out[k] = {
             "n": k,
@@ -2113,12 +2126,12 @@ def own_base(repo: str, pr: dict, develop: str) -> str:
             "rev-parse",
             "--verify",
             "-q",
-            gitops.base_ref(branch),
+            gitops.branch_ref(branch),
             check=False,
             lazy=False,
         ).strip()
     ):
-        return gitops.base_ref(branch)
+        return gitops.branch_ref(branch)
     return develop
 
 
@@ -2706,7 +2719,7 @@ def run(
     PRs compared; `develop` a commit id or ref), and its rendered section."""
     c = settings(cfg)
     repo, K = cfg["paths"]["repo"], paths.repository_folder(cfg)
-    prs = open_prs(st)
+    prs = open_prs(st, config.base_branch(cfg))
     for k, h in (heads or {}).items():
         rec = (st.get("prs") or {}).get(str(k)) or {}
         prs.setdefault(
@@ -2735,7 +2748,10 @@ def run(
     if others is not None:
         prs = {k: v for k, v in prs.items() if k == n or k in set(others)}
     dev = _git(
-        repo, "rev-parse", "--verify", (develop or DEVELOP) + "^{commit}"
+        repo,
+        "rev-parse",
+        "--verify",
+        (develop or config.develop_ref(cfg)) + "^{commit}",
     ).strip()
     res = scan(
         repo,
@@ -2774,7 +2790,7 @@ def unscanned(cfg: dict, st: dict, n: int) -> tuple[str | None, list[int]]:
         return None, []
     if not isinstance(rec, dict) or "scanned" not in rec:
         return None, []
-    prs = open_prs(st)
+    prs = open_prs(st, config.base_branch(cfg))
     seen = set(rec.get("scanned") or ())
     stack = set((prs.get(n) or {}).get("stack") or ())
     return rec.get("at") or "?", sorted(

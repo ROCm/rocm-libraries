@@ -324,6 +324,22 @@ def jira_accounts(cfg: dict) -> dict:
     return dict(a) if isinstance(a, dict) else {}
 
 
+def base_branch(cfg: dict) -> str:
+    """The repository's base branch, the one its pull requests merge into (config `base_branch`, the deploy settings'
+    repository.base_branch): its default when blank. The code's names call it develop (gitops.fetch_develop).
+    """
+    return str(registry.value(cfg, "base_branch", registry.BLANK) or "").strip() or str(
+        registry.default("base_branch")
+    )
+
+
+def develop_ref(cfg: dict) -> str:
+    """The mirror's ref of the repository's base branch (`base_branch`): refs/remotes/origin/<branch>."""
+    from . import gitops
+
+    return gitops.branch_ref(base_branch(cfg))
+
+
 def min_free_memory_gb(cfg: dict) -> float:
     """The free memory a native build needs (config `checks.min_free_memory_gb`)."""
     return registry.number(cfg, "checks.min_free_memory_gb", float)
@@ -1399,6 +1415,7 @@ def env(cfg: dict) -> dict[str, str]:
         "RKMON_RAMDISK": p["ramdisk"],
         "RKMON_REVIEW_BOOK": p["review_book"],
         "RKMON_REPO": cfg.get("repo") or "",
+        "RKMON_BASE_BRANCH": base_branch(cfg),
         "RKMON_ROCKE_PATH": paths.repository_folder(cfg),
         "RKMON_SPARSE": " ".join(paths.sparse_dirs(cfg)),
         "RKMON_OPERATOR_LOGIN": operator_login(cfg),

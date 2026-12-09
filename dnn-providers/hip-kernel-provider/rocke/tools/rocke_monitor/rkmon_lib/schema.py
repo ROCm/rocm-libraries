@@ -291,6 +291,8 @@ def _scalar(v) -> str:
         s == ""
         or not re.fullmatch(r"[A-Za-z0-9_./<>:@~-][A-Za-z0-9 _./<>:@~+=-]*", s)
         or s != s.strip()
+        or ": " in s  # plain, `a: b` reads as a map (a label such as "area: widgets")
+        or s.endswith(":")
     ):
         return json.dumps(s)
     if s.lower() in ("yes", "no", "on", "off", "true", "false", "null", "y", "n"):

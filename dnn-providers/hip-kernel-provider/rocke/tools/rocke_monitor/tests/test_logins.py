@@ -165,7 +165,7 @@ class TestLogins(Base):
         )
         text = logins.text(list(r.values()), "./rkmon")
         for fix in (
-            "login github_read",
+            "login github_read --with-token",
             "login github_write --with-token (or gh's own sign-in: the same command without --with-token)",
             "login claude",
             "secret admin_access_token --generate",
@@ -674,10 +674,13 @@ class TestSecretSet(Base):
                 "github_write",
                 "github_write is a login: rkmon login github_write --with-token sets it",
             ),
-            ("github_read", "github_read is a login: rkmon login github_read sets it"),
+            (
+                "github_read",
+                "github_read is a login: rkmon login github_read --with-token sets it",
+            ),
             (
                 "gh-read",
-                "gh-read is the older name of the login github_read: rkmon login github_read sets it",
+                "gh-read is the older name of the login github_read: rkmon login github_read --with-token sets it",
             ),
             ("teams-webhook", "no secret is named teams-webhook"),
             (
@@ -824,15 +827,15 @@ class TestReadLogin(Base):
             if ln.startswith(" " * 8) and ln.endswith(": {}")
         ]
 
-    def run_(self, probed, took=("",)):
+    def run_(self, probed, took=("",), token=None, sign_in=False):
         """set_read with PROBED as the probe's answer and TOOK as gh's words at each login ("": it took the token), in
         the container, as `rkmon login github_read` runs it: (exit code, its output, the folders it logged the token
         in to). The login is gh's: an entry for the token's account (reader) in the folder's hosts.yml, beside the
         entries of the accounts logged in there before."""
-        logged = []
+        logged, token = [], self.TOKEN if token is None else token
 
-        def login(folder, token):
-            self.assertEqual(token, self.TOKEN)
+        def login(folder, *given):
+            self.assertEqual(given, () if sign_in else (token,))
             logged.append(folder)
             why = took[len(logged) - 1]
             if not why:
@@ -856,9 +859,15 @@ class TestReadLogin(Base):
             os.environ, {"RKMON_CONTAINER": "1", "RKMON_WRAPPER": "./rkmon"}
         ):
             rc = ghlogins.set_read(
-                self.cfg, self.TOKEN + "\n", out=out, login=login, probe=probe
+                self.cfg,
+                "" if sign_in else token + "\n",
+                out=out,
+                login=login,
+                probe=probe,
+                sign_in=sign_in,
             )
-        self.assertNotIn(self.TOKEN, out.getvalue())
+        if token:
+            self.assertNotIn(token, out.getvalue())
         return rc, out.getvalue(), logged
 
     def test_a_token_that_reads_only_goes_in_to_the_read_login_s_own_folder(self):
@@ -989,22 +998,88 @@ class TestReadLogin(Base):
         self.assertIn(
             "op-login can write to acme/widgets (HTTP 422 (validation): writes are allowed); the read login must "
             "not fix: on GitHub, make a fine-grained token with acme as its resource owner that only reads "
-            "acme/widgets, and acme's team members where the token page offers it, then ./rkmon login github_read",
+            "acme/widgets, and acme's team members where the token page offers it, then ./rkmon login github_read "
+            "--with-token",
             said,
         )
         self.assertEqual(len(logged), 1)
         self.assertFalse(os.path.exists(logged[0]))
         self.assertFalse(self.read.exists())
 
+    def test_gh_s_sign_in_is_the_read_login_when_it_reads_only(self):
+        """`rk read-login --sign-in` (`rkmon login github_read`): gh's own sign-in, in a folder of its own, then the
+        same probe and the same move into the read login's folder as for a token; no token is asked for.
+        """
+        rc, out, logged = self.run_(self.READS_ONLY, token="", sign_in=True)
+        self.assertEqual(
+            (rc, out), (0, f"github_read: set ({self.read}; reader reads only)\n")
+        )
+        self.assertNotEqual(logged[0], str(self.read))
+        self.assertEqual(
+            self.accounts((self.read / gh.HOSTS_FILE).read_text()), ["reader"]
+        )
+        rc, out, _logged = self.run_({}, took=("gh's sign-in exited 1",), sign_in=True)
+        self.assertEqual(
+            (rc, out),
+            (
+                4,
+                "REFUSED: github_read: the sign-in did not end in a login (gh's sign-in exited 1); nothing "
+                "changed\n",
+            ),
+        )
+
+    def test_on_a_private_repository_a_login_that_can_write_is_the_read_login(self):
+        """No fine-grained token reads a private repository's check runs, so its read login is gh's sign-in or a
+        classic token, which can write too: taken there, as the monitor only reads with it. On a public repository
+        the same login is refused (test_a_token_that_can_write_is_refused_and_nothing_changes).
+        """
+        writes = {
+            "login": "reader",
+            "private": True,
+            "can_write": True,
+            "why": "a comment and a push: HTTP 422 (validation): allowed",
+        }
+        for sign_in, token in ((True, ""), (False, "ghp_" + "classicQ7")):
+            with self.subTest(sign_in=sign_in):
+                rc, out, _logged = self.run_(writes, token=token, sign_in=sign_in)
+                self.assertEqual(
+                    (rc, out),
+                    (
+                        0,
+                        f"github_read: set ({self.read}; reader can write too, but acme/widgets is private: the "
+                        "monitor only reads with it)\n",
+                    ),
+                )
+
+    def test_a_fine_grained_token_on_a_private_repository_is_refused(self):
+        """A fine-grained token cannot read a private repository's check runs: refused, whatever it may do, with the
+        fix that names gh's sign-in and a classic token; nothing changes."""
+        token = gh.FINE_GRAINED_PREFIX + "invented" + "Q7"
+        for can in (False, True):
+            with self.subTest(can_write=can):
+                rc, out, logged = self.run_(
+                    dict(self.READS_ONLY, private=True, can_write=can), token=token
+                )
+                self.assertEqual(rc, 4, out)
+                self.assertEqual(
+                    one_line(out),
+                    "REFUSED: github_read: nothing changed: FAIL github_read: acme/widgets is private, and a "
+                    "fine-grained token cannot read a private repository's check runs, which the monitor reads fix: "
+                    "./rkmon login github_read (gh's own sign-in), or a classic token with the repo and read:org "
+                    "scopes: ./rkmon login github_read --with-token",
+                )
+                self.assertFalse(os.path.exists(logged[0]))
+                self.assertFalse(self.read.exists())
+
     def test_github_s_404_is_refused_with_the_repository_s_name_or_the_probe_s_issue_as_its_fix(
         self,
     ):
-        """A 404 to the probe: repository.name names no public repository (the monitor watches public ones only, so a
-        private one is a wrong name, not a wrong token), or the probe's issue is gone. Running the command again gets
-        the same answer, and so does another token, so the row names both causes, and its fix is each one's cure:
-        repository.name set to a public repository, then confirm and apply, or another probe issue, which the package's
-        maintainers name in the repository's defaults; nothing changes. A 5xx, no answer in time or no network stay not
-        known, where running it again is the fix (test_what_is_refused_or_not_known_changes_nothing).
+        """A 404 to the probe: repository.name names no repository the login can read (a wrong name, or a private
+        repository the login cannot read), or the probe's issue is gone. The row names the causes, and its fix is each
+        one's cure: repository.name set right, then confirm and apply; for a private repository, a login that can read
+        it; or another probe issue, which the package's maintainers name in the repository's defaults; nothing
+        changes. A 5xx, no answer in time or no network stay not known, where running it again is the fix
+        (test_what_is_refused_or_not_known_changes_nothing).
         """
         rc, out, logged = self.run_(
             {
@@ -1017,15 +1092,101 @@ class TestReadLogin(Base):
         self.assertEqual(rc, 4, out)
         self.assertEqual(
             one_line(out),
-            "REFUSED: github_read: nothing changed: FAIL github_read: repository.name, acme/widgets, names no public "
-            "repository, or GitHub finds no issue 1 in it, which the probe comments on (gh: Not Found (HTTP 404)) "
-            "fix: set repository.name in your deploy settings file to the public repository as GitHub names it, "
-            "<org>/<repo>, then ./rkmon confirm and ./rkmon apply; when repository.name is right, the probe's issue "
-            "is gone: the package's maintainers name another in the repository's defaults",
+            "REFUSED: github_read: nothing changed: FAIL github_read: repository.name, acme/widgets, names no "
+            "repository this login can read, or GitHub finds no issue 1 in it, which the probe comments on (gh: Not "
+            "Found (HTTP 404)) fix: set repository.name in your deploy settings file to the repository as GitHub "
+            "names it, <org>/<repo>, then ./rkmon confirm and ./rkmon apply; for a private repository, a login that "
+            "can read it: authorize the login for acme's single sign-on on GitHub: for a token, Configure SSO beside "
+            "it on GitHub's token page; for gh's own sign-in, grant acme to GitHub CLI among your account's "
+            "authorized OAuth apps, which an acme owner may have to approve first; then ./rkmon login github_read "
+            "(gh's own sign-in), or a classic token with the repo and read:org scopes: ./rkmon login github_read "
+            "--with-token; when both are right, the probe's issue is gone: the package's maintainers name another in "
+            "the repository's defaults",
         )
         self.assertEqual(len(logged), 1)
         self.assertFalse(os.path.exists(logged[0]))
         self.assertFalse(self.read.exists())
+
+    def test_a_login_github_keeps_from_the_repository_is_refused(self):
+        """A login GitHub does not let read the repository (gh.probe's "reads": GET repos/{repo} answers 403, as for a
+        token or a sign-in not authorized for the organization's single sign-on, or 404, as for a private repository
+        it may not see) is refused whatever it may write, the monitor reading nothing with it; the fix names the single
+        sign-on step, then for the 403 the same login again, which GitHub's 403 says nothing of the repository being
+        private, and for the 404 repository.name first, then the private repository's read login; nothing changes. A
+        login that reads a public repository is taken as before."""
+        authorize = (
+            "authorize the login for acme's single sign-on on GitHub: for a token, Configure SSO beside it on "
+            "GitHub's token page; for gh's own sign-in, grant acme to GitHub CLI among your account's authorized "
+            "OAuth apps, which an acme owner may have to approve first; then"
+        )
+        sso = (
+            f"{authorize} ./rkmon login github_read (gh's own sign-in), or a classic token with the repo and read:org "
+            "scopes: ./rkmon login github_read --with-token"
+        )
+        for http, found, fix in (
+            (
+                403,
+                "reader cannot read acme/widgets (HTTP 403), and the monitor reads the repository with it",
+                f"{authorize} ./rkmon login github_read --with-token again",
+            ),
+            (
+                404,
+                "repository.name, acme/widgets, names no repository reader can read (HTTP 404)",
+                "set repository.name in your deploy settings file to the repository as GitHub names it, "
+                "<org>/<repo>, then ./rkmon confirm and ./rkmon apply; for a private repository, a login that can "
+                f"read it: {sso}",
+            ),
+        ):
+            for can in (False, True):
+                with self.subTest(http=http, can_write=can):
+                    p = dict(
+                        self.READS_ONLY,
+                        can_write=can,
+                        reads=False,
+                        read_http=http,
+                        read_why=f"HTTP {http}",
+                    )
+                    rc, out, logged = self.run_(p)
+                    self.assertEqual(rc, 4, out)
+                    self.assertEqual(
+                        one_line(out),
+                        f"REFUSED: github_read: nothing changed: FAIL github_read: {found} fix: {fix}",
+                    )
+                    self.assertFalse(os.path.exists(logged[0]))
+                    self.assertFalse(self.read.exists())
+        # gh's own sign-in: the same sign-in again
+        p = dict(self.READS_ONLY, reads=False, read_http=403, read_why="HTTP 403")
+        rc, out, _logged = self.run_(p, token="", sign_in=True)
+        self.assertEqual(rc, 4, out)
+        self.assertTrue(
+            one_line(out).endswith(f"fix: {authorize} ./rkmon login github_read again"),
+            out,
+        )
+        rc, out, _logged = self.run_(dict(self.READS_ONLY, reads=True, private=False))
+        self.assertEqual(
+            (rc, out), (0, f"github_read: set ({self.read}; reader reads only)\n")
+        )
+
+    def test_the_read_login_s_state_says_whether_it_can_read_the_repository(self):
+        entry = sr.entry(self.cfg, "github_read")
+        for side, want in (
+            (dict(self.READS_ONLY, reads=True), ("SET", "reader reads only")),
+            (
+                {"login": "reader", "can_write": True, "private": True, "reads": True},
+                (
+                    "SET",
+                    "reader can write too, but the repository is private: the monitor only reads with it",
+                ),
+            ),
+            (
+                dict(self.READS_ONLY, reads=False, read_why="HTTP 403"),
+                (
+                    "WRONG",
+                    "reader cannot read the repository (HTTP 403): the monitor reads with it",
+                ),
+            ),
+        ):
+            self.assertEqual(logins.state(self.cfg, entry, {"read": side}), want)
 
     def test_no_temporary_folder_to_try_the_token_in_is_said_in_its_own_words(self):
         """The token is tried in a temporary folder of its own first: when this user may make none there (a container

@@ -12,7 +12,8 @@ the check's job starts (rkmon_lib/prcode.py, `prf` and `fetch_for`); the check t
 
 The checks take the folder of the repository they look at, rocKE's (K), from --rocke-path: `folder_argument` is its
 type, and asks the running configuration for its folder (paths.repository_folder) when none is given. No check keeps
-a folder of its own.
+a folder of its own. They take the ref their merge base is read against from --base the same way: `base_argument` is
+its type, develop's ref (`develop_ref`: the repository's base branch) when none is given.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ import tarfile
 
 from . import gitops
 
-DEVELOP = "refs/remotes/origin/develop"
 # rocKE's import roots, relative to its tree: the checks' PYTHONPATH (platform/python, then library).
 PY_ROOTS = ("platform/python", "library")
 
@@ -55,6 +55,40 @@ def folder_argument(value: str) -> str:
             "no folder given, and the configuration names none (repository.folder)"
         )
     return folder
+
+
+def develop_ref() -> str:
+    """The clone's ref of develop, the repository's base branch (config.develop_ref): the branch the job names
+    (RKMON_BASE_BRANCH, config.env), else the running configuration's, else, with no configuration at all, the
+    setting's default. config.ConfigError when the configuration cannot be read.
+    """
+    name = os.environ.get("RKMON_BASE_BRANCH", "").strip()
+    if name:
+        return gitops.branch_ref(name)
+    # a call-time import: the configuration is read only when the job names no branch
+    from . import config
+
+    try:
+        cfg = config.load(check=False)
+    except config.NoConfiguration:
+        cfg = {}
+    return config.develop_ref(cfg)
+
+
+def base_argument(value: str) -> str:
+    """A check's --base (or --rev), as argparse's type with the default "": VALUE, a ref or a commit; when it is blank,
+    develop's ref (`develop_ref`). argparse.ArgumentTypeError when the configuration cannot be read.
+    """
+    if (value or "").strip():
+        return value.strip()
+    from . import config
+
+    try:
+        return develop_ref()
+    except config.ConfigError as exc:
+        raise argparse.ArgumentTypeError(
+            f"no base given, and the configuration cannot be read: {exc}"
+        ) from None
 
 
 def project_roots(K: str, values: dict) -> list[str]:

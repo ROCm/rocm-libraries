@@ -159,14 +159,18 @@ LINES = [
 def from_events(store, cfg: dict, st: dict, events: list[dict]) -> None:
     """Merges and closures of tracked PRs (merges are counted whoever merged them; LANDED lines would double-count). A
     merge into another PR's branch is `stacked`, not `merged`: only develop merges count (a collapsed stack would
-    otherwise inflate the day's merges)."""
+    otherwise inflate the day's merges). Develop is the repository's base branch (config.base_branch).
+    """
+    from . import config, gitops
+
+    develop = config.base_branch(cfg)
     for e in events:
         if e["kind"] in ("MERGED", "CLOSED") and e.get("pr"):
             rec = st["prs"].get(str(e["pr"])) or {}
-            title, base = rec.get("title", ""), rec.get("base") or "develop"
+            title, base = rec.get("title", ""), rec.get("base")
             if e["kind"] == "CLOSED":
                 add(store, cfg, "closed", e["pr"], title)
-            elif base == "develop":
+            elif gitops.is_develop(base, develop):
                 add(store, cfg, "merged", e["pr"], title)
             else:
                 add(store, cfg, "stacked", e["pr"], f"into {base}: {title}")

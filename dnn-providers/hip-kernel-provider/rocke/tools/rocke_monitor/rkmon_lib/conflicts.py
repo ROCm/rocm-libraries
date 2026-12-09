@@ -29,11 +29,10 @@ import re
 import subprocess
 import time
 
-from . import gitops, idle, paths, registry
+from . import config, gitops, idle, paths, registry
 from .store import minutes_since, now
 
 FILE = "conflicts.jsonl"
-DEVELOP = "refs/remotes/origin/develop"
 UTC = dt.timezone.utc
 DEFAULTS = registry.package_section("conflicts")
 MERGED_PR = re.compile(r"\(#(\d+)\)\s*$")
@@ -53,14 +52,15 @@ def _z(t: dt.datetime) -> str:
     return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def conflicting(rec: dict) -> bool:
-    """An open, non-draft PR into develop that GitHub reports CONFLICTING (while it reads UNKNOWN, its last answer, as
-    for the CONFLICT event). A stacked PR's conflicts are with its base branch, not develop.
+def conflicting(rec: dict, develop: str) -> bool:
+    """An open, non-draft PR into develop (the repository's base branch, named DEVELOP: config.base_branch) that
+    GitHub reports CONFLICTING (while it reads UNKNOWN, its last answer, as for the CONFLICT event). A stacked PR's
+    conflicts are with its base branch, not develop.
     """
     return (
         rec.get("status") == "open"
         and not rec.get("draft")
-        and rec.get("base", "develop") == "develop"
+        and gitops.is_develop(rec.get("base"), develop)
         and "CONFLICTING" in (rec.get("mergeable"), rec.get("mergeable_known"))
     )
 
@@ -140,7 +140,10 @@ def collect(cfg: dict, st: dict, store) -> dict:
 
     # Live: the PRs GitHub reports conflicting, once per (PR, head, develop).
     live = mem.setdefault("live", {})
-    want = {k: r for k, r in st["prs"].items() if conflicting(r) and r.get("head")}
+    develop = config.base_branch(cfg)
+    want = {
+        k: r for k, r in st["prs"].items() if conflicting(r, develop) and r.get("head")
+    }
     for k in [k for k in live if k not in want]:
         del live[
             k
@@ -275,7 +278,7 @@ def collect(cfg: dict, st: dict, store) -> dict:
             mem["offenders"] = {
                 "develop": dev[:12],
                 "files": top,
-                "by": offenders(repo, top, start, end),
+                "by": offenders(repo, top, start, end, config.develop_ref(cfg)),
             }
     except GIT_ERRORS as exc:
         out["errors"].append(f"offenders: {str(exc)[:120]}")
@@ -398,10 +401,11 @@ def offenders(
     files: list[str],
     start: dt.datetime,
     end: dt.datetime,
-    ref: str = DEVELOP,
+    ref: str,
     limit: int = 3,
 ) -> dict[str, list[int]]:
-    """For each file, the PRs merged into develop in [start, end) that last changed it, newest first (one `git log`)."""
+    """For each file, the PRs merged into develop (REF: its ref, config.develop_ref) in [start, end) that last changed
+    it, newest first (one `git log`)."""
     if not files:
         return {}
     fmt = "%Y-%m-%d %H:%M:%S +0000"
@@ -448,6 +452,7 @@ def weekly(cfg: dict, st: dict, store, start: dt.datetime, end: dt.datetime) -> 
             [f["path"] for f in hot["files"]],
             start,
             end,
+            config.develop_ref(cfg),
         )
     except (KeyError, *GIT_ERRORS):
         hot["offenders"] = {}

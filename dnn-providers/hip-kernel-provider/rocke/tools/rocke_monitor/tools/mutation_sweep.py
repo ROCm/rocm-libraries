@@ -92,7 +92,6 @@ sys.dont_write_bytecode = True  # the toolkit's folder is read-only at run time
 sys.path.insert(0, str(ROOT))
 from rkmon_lib import clashes, gitops, nogpu, overlaps, prtree  # noqa: E402
 
-DEVELOP = "refs/remotes/origin/develop"
 # Mutants at most, seconds per mutant, seconds in all (the clean runs too): the sweep holds the checks' heavy slot at
 # about 40 reviews a day.
 CAP, PER_MUTANT_S, BUDGET_S = 25, 120, 600
@@ -707,7 +706,7 @@ def find_checks(
 
 
 def needs(
-    repo: str, head: str, K: str, base: str = DEVELOP, since: str | None = None
+    repo: str, head: str, K: str, base: str, since: str | None = None
 ) -> list[str]:
     """The blobs of the clone the sweep reads (`--fetch`): both sides of the PR's changes under the rocKE tree, of the
     push since `since` and of the test files the base it brings changes (base_moves), and the head's provider tree (its
@@ -780,7 +779,7 @@ def _moved(repo: str, a: str, b: str, K: str) -> list[str]:
 
 
 def base_moves(
-    repo: str, since: str, head: str, K: str, base: str = DEVELOP
+    repo: str, since: str, head: str, K: str, base: str
 ) -> tuple[set[str], dict[str, str]]:
     """What the base brings into the PR since `since` (our last reviewed head): the files under the rocKE tree that its
     commits between the two merge bases change, and the texts of the test files among them (at the head; for one the
@@ -1022,7 +1021,7 @@ def sweep(
     head: str,
     out: pathlib.Path,
     K: str,
-    base: str = DEVELOP,
+    base: str,
     tree: str | None = None,
     python: str = sys.executable,
     cap: int = CAP,
@@ -1657,7 +1656,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="the review's head worktree (copied when it is at the head)",
     )
-    ap.add_argument("--base", default=DEVELOP)
+    ap.add_argument("--base", default="", type=prtree.base_argument)
     ap.add_argument("--rocke-path", default="", type=prtree.folder_argument)
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--cap", type=int, default=CAP)

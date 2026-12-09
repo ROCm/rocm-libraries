@@ -51,7 +51,8 @@ the host's command.
   code is kept or CURRENT names it already; REFUSED, exit 4, nothing changed, when the release kept is not whole;
   FAIL, exit 5, when the code volume fails its check, CURRENT removed first as at the start.
 - `hand-layer`: the layer your confirmed settings make, on stdin, which the host's wrapper hands a one-off container of
-  the logins' walk (docker/rkmon; the entry point takes it from container_layout's HANDED_LAYER_VARIABLE), written as
+  the logins' walk (docker/rkmon; the entry point takes it from container_layout's HANDED_LAYER_VARIABLE), or the layer
+  the checked settings file makes, to the one-off of rkmon check's look at the web host, written as
   LAYER_FILE in HANDED_LAYER_DIR, in the container's own file system, where rk reads it in place of the settings
   volume's layer (rkmon_lib/runtime_config.py handed_layer): the folder made root's, group rkmon, mode 750, and the
   file root's, group rkmon, mode 640, put in place whole (a rename), so that the monitor and the writer read it and no

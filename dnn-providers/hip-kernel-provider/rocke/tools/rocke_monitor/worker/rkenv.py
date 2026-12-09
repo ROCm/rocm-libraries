@@ -8,8 +8,9 @@ run by hand, the toolkit's `rk env` ($RKMON_TOOLKIT, or monitor/ beside this fol
   job gave none.
 - `load()`: the worker scripts' start (mkwt.py, review_agent_run.py, build_native.py, run_suite.py, kill_runner.py).
   Without RKMON_WORKING_DIR it reads the toolkit's `rk env` into this process's environment, so every tool the script
-  runs inherits the same RKMON_* values; then it requires the working folder, the clone, the repository and rocKE's
-  path, and exits 2 with the fix when one is missing.
+  runs inherits the same RKMON_* values; then it requires the working folder, the clone, the repository, its base
+  branch (RKMON_BASE_BRANCH: the branch "develop" names, config base_branch) and rocKE's path, and exits 2 with the
+  fix when one is missing.
 - `clone_since(repo)`: the oldest commit date the shallow clone keeps (config clone_since), else the clone's own
   shallow boundary; "" for a full clone (never a failure).
 - `toolkit()`: the toolkit's folder: $RKMON_TOOLKIT, else monitor/ beside this folder.
@@ -25,7 +26,13 @@ import subprocess
 import sys
 
 _loaded = None
-REQUIRED = ("RKMON_WORKING_DIR", "RKMON_REPO_DIR", "RKMON_REPO", "RKMON_ROCKE_PATH")
+REQUIRED = (
+    "RKMON_WORKING_DIR",
+    "RKMON_REPO_DIR",
+    "RKMON_REPO",
+    "RKMON_BASE_BRANCH",
+    "RKMON_ROCKE_PATH",
+)
 
 
 def toolkit() -> pathlib.Path:

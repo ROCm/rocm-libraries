@@ -595,12 +595,15 @@ Setup and checks (they work before the configuration is complete):
                        model, sent as the session sends its requests (the login's key, never shown, as
                        integrations.claude_code's settings say); its row, PASS, WARN or FAIL with the fix, exit 4 on a
                        FAIL (docker/rkmon login claude runs it once the key is set)
-  read-login           a GitHub token on stdin as the read login, never printed: logged in to a folder of its own
-                       first, where the probe asks whether it can write (a comment with no body and a branch on a
-                       commit that does not exist, each refused either way), then that folder's login takes the read
-                       login's folder's place, whole; one that can write or one GitHub does not take is refused, as is
-                       every token while repository.name names no public repository (the monitor watches public ones
-                       only): exit 4, and nothing changes (docker/rkmon login github_read runs it)
+  read-login [--sign-in]
+                       a GitHub token on stdin as the read login, never printed, or with --sign-in gh's own sign-in:
+                       logged in to a folder of its own first, where the probe asks whether the repository is private
+                       and whether the login can write (a comment with no body and a branch on a commit that does not
+                       exist, each refused either way), then that folder's login takes the read login's folder's place,
+                       whole; refused, exit 4, nothing changed: a login that can write to a public repository, a
+                       fine-grained token on a private one (it cannot read the check runs), one GitHub does not take,
+                       or any login while repository.name names no repository it can read (docker/rkmon login
+                       github_read runs it)
   host-key NAME [--json|--record]
                        the own keys of the host the secret NAME's ssh key is for (web_host_ssh_key: the web host;
                        gpu_ssh_key: the GPU login host), the only keys ssh trusts it by: as ssh-keyscan reads them
@@ -2734,7 +2737,7 @@ def cmd_werror(args, cfg: dict) -> int:
                 f"the review's shared build {shared[0]} is gone (its slot was freed): give --build"
             )
     build = build or pathlib.Path(p["build"]) / tree.name / "core"
-    base = args.base or probes.devbase_rev(tree, "develop")
+    base = args.base or probes.devbase_rev(tree, config.base_branch(cfg))
     argv = [
         sys.executable,
         "-I",
@@ -2793,7 +2796,7 @@ def cmd_probes(args) -> int:
         )
         print("\n".join(lines))
         return code
-    env, dirs, scratch = dict(os.environ), [], None
+    env, dirs, scratch, cfg = dict(os.environ), [], None, {}
     try:
         cfg = config.load(check=False)
         env.update({k: v for k, v in config.env(cfg).items() if v})
@@ -2814,7 +2817,7 @@ def cmd_probes(args) -> int:
         devbase_tree=pathlib.Path(args.devbase_tree) if args.devbase_tree else None,
         simfix=pathlib.Path(args.simfix) if args.simfix else None,
         simfix_tree=pathlib.Path(args.simfix_tree) if args.simfix_tree else None,
-        base=args.base,
+        base=args.base or config.base_branch(cfg),
         dirs=dirs,
         env=env,
         scratch=pathlib.Path(scratch) if scratch else None,
@@ -3425,7 +3428,7 @@ def main(argv=None) -> int:
     p.add_argument("--devbase-tree", default="")
     p.add_argument("--simfix", default="")
     p.add_argument("--simfix-tree", default="")
-    p.add_argument("--base", default="develop")
+    p.add_argument("--base", default="")
     p = sub.add_parser("probe-port")
     p.add_argument("dir")
     p.add_argument("--write", action="store_true")
@@ -3907,11 +3910,12 @@ def main(argv=None) -> int:
         "claude-test",
         help="the claude login's test call, sent as the Claude session sends its requests: its row; exit 4 on a FAIL",
     )
-    sub.add_parser(
+    p = sub.add_parser(
         "read-login",
-        help="a GitHub token on stdin as the read login, refused when it can write (never printed): docker/rkmon "
-        "login github_read runs it",
+        help="a GitHub token on stdin as the read login (never printed), or gh's own sign-in with --sign-in; refused "
+        "when it can write to a public repository: docker/rkmon login github_read runs it",
     )
+    p.add_argument("--sign-in", action="store_true")
     p = sub.add_parser(
         "host-key",
         help="the own keys of the host the secret NAME's ssh key reaches, as read here; --record: those on stdin",
@@ -4239,9 +4243,9 @@ def _run_command(args, cfg: dict, store) -> int:
             row = reach.claude_test(cfg, doctor.claude_login_fix(cfg))
             print(checks.render([row]))
             return 4 if row.status == "FAIL" else 0
-        if (
-            args.cmd == "read-login"
-        ):  # a token on stdin as the read login, never one that can write; never printed
+        if args.cmd == "read-login":  # a token on stdin, never printed, or gh's sign-in
+            if args.sign_in:
+                return ghlogins.set_read(cfg, "", sign_in=True)
             return ghlogins.set_read(cfg, sys.stdin.read())
         if args.cmd == "host-key":  # a host's own keys, read or recorded (--record)
             return cmd_host_key(args, cfg)
@@ -4637,7 +4641,9 @@ def _run_command(args, cfg: dict, store) -> int:
                     print(f"#{args.pr} has no head in the state: give --rev SHA")
                     return 4
                 base = base or (
-                    None if gitops.is_develop(rec.get("base")) else rec.get("base")
+                    None
+                    if gitops.is_develop(rec.get("base"), config.base_branch(cfg))
+                    else rec.get("base")
                 )
             if args.pr is None and not args.targets and not args.scan:
                 print("give the test files to run, or --scan")
@@ -4646,7 +4652,7 @@ def _run_command(args, cfg: dict, store) -> int:
                 cfg,
                 args.targets,
                 rev,
-                gitops.base_ref(base) if base else lanes.prtree.DEVELOP,
+                gitops.branch_ref(base) if base else config.develop_ref(cfg),
                 scan=args.pr is not None or args.scan,
                 only=args.only,
                 budget=args.budget,
@@ -5738,6 +5744,7 @@ def _run_command(args, cfg: dict, store) -> int:
                         [f["path"] for f in hot["files"]],
                         start,
                         end,
+                        config.develop_ref(cfg),
                     )
                 except conflicts.GIT_ERRORS as exc:
                     print(f"(develop's last changes not read: {exc})")

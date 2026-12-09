@@ -431,7 +431,7 @@ class TestClaimsAgainstDevelop(unittest.TestCase):
             rec(11, lanes={"binary": stale}),
             rec(12, lanes={"binary": par}),
         ]
-        L = abi.build_lanes(dev, recs, [10, 11, 12], {10})
+        L = abi.build_lanes(dev, recs, [10, 11, 12], {10}, "develop")
         texts = [abi.claim_text(g) for g in L["binary"]["groups"]]
         self.assertEqual(
             texts,
@@ -445,7 +445,7 @@ class TestClaimsAgainstDevelop(unittest.TestCase):
         self.assertEqual(st, "fail")
         self.assertIn("4–6 taken on develop", note)
         L = abi.build_lanes(
-            dev, recs[1:2], [11], {11}
+            dev, recs[1:2], [11], {11}, "develop"
         )  # the stale claim at the head: renumber, keep develop's line
         st, note = abi.gate_abi(recs[1], L, set())
         self.assertIn("set ROCKE_ABI_VERSION to 7", note)
@@ -467,7 +467,7 @@ class TestLanes(unittest.TestCase):
         ]
 
     def lanes(self, order, ready):
-        return abi.build_lanes(self.dev, self.recs, order, set(ready))
+        return abi.build_lanes(self.dev, self.recs, order, set(ready), "develop")
 
     def test_readiness_order_and_reservations(self):
         L = self.lanes([11, 10, 20, 21, 30, 40, 41], ready=[10, 20])
@@ -506,7 +506,7 @@ class TestLanes(unittest.TestCase):
         self.assertIn("history line", note)
         self.assertIn("restore dropped history lines [2]", note)
         r = rec(50, notes=["abi.h code lines change without a binary bump (2 lines)"])
-        L = abi.build_lanes(self.dev, [r], [50], {50})
+        L = abi.build_lanes(self.dev, [r], [50], {50}, "develop")
         self.assertEqual(abi.gate_abi(r, L, set())[0], "pending")
         self.assertEqual(abi.gate_abi(r, L, {(50, r["head"])})[0], "pass")
 

@@ -221,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", required=True)
     ap.add_argument("--head", required=True)
-    ap.add_argument("--base", default=prtree.DEVELOP)
+    ap.add_argument("--base", default="", type=prtree.base_argument)
     ap.add_argument("--rocke-path", default="", type=prtree.folder_argument)
     ap.add_argument("--reviewed", default="")
     ap.add_argument("--json", default="")

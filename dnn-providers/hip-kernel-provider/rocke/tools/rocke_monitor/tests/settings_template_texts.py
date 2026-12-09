@@ -148,6 +148,9 @@ repository:
   # repository's root. Example: {"needs-ci": "projects/my-project"}: a "needs-ci" pull request is in scope only if it
   # changes files in projects/my-project. Default: none.
   shared_label_folders: {}
+  # The branch the repository's pull requests merge into. Where the guides and the monitor say "develop", they mean
+  # this branch. Example: "main". Default: "develop".
+  base_branch: "develop"
 
 # Host: how much of this host the container may use, and which user it runs as.
 host:
@@ -508,6 +511,9 @@ repository:
   # repository's root. Example: {"needs-ci": "projects/my-project"}: a "needs-ci" pull request is in scope only if it
   # changes files in projects/my-project. Default: none.
   shared_label_folders: {}
+  # The branch the repository's pull requests merge into. Where the guides and the monitor say "develop", they mean
+  # this branch. Example: "main". Default: "develop".
+  base_branch: "develop"
 
 # Host: how much of this host the container may use, and which user it runs as.
 host:
@@ -818,6 +824,9 @@ repository:
   # repository's root. Example: {"needs-ci": "projects/my-project"}: a "needs-ci" pull request is in scope only if it
   # changes files in projects/my-project. Default: none.
   shared_label_folders: {}
+  # The branch the repository's pull requests merge into. Where the guides and the monitor say "develop", they mean
+  # this branch. Example: "main". Default: "develop".
+  base_branch: "develop"
 
 # Host: how much of this host the container may use, and which user it runs as.
 host:
@@ -1058,6 +1067,9 @@ repository:
   # repository's root. Example: {"needs-ci": "projects/my-project"}: a "needs-ci" pull request is in scope only if it
   # changes files in projects/my-project. Default: none.
   shared_label_folders: {}
+  # The branch the repository's pull requests merge into. Where the guides and the monitor say "develop", they mean
+  # this branch. Example: "main". Default: "develop".
+  base_branch: "develop"
 
 # Host: how much of this host the container may use, and which user it runs as.
 host:

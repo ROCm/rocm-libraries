@@ -246,7 +246,7 @@ class TestBaseBranch(unittest.TestCase):
             review.worker_script(CFG, 7, [], "follow-up", base="users/x/y"),
         )
         self.assertNotIn(
-            "RKMON_BASE", review.worker_script(CFG, 7, [], "follow-up", base="develop")
+            "RKMON_BASE=", review.worker_script(CFG, 7, [], "follow-up", base="develop")
         )
 
     def test_a_follow_up_is_classified_against_the_base_branch(self):

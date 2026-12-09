@@ -3,7 +3,7 @@ Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 SPDX-License-Identifier: MIT
 -->
 
-RULES (rocKE, in a public repository: ROCm/rocm-libraries)
+RULES (rocKE, in the ROCm/rocm-libraries repository)
 - Evidence: every claim needs evidence you produced with your tools in this session, recorded with the claim (a
   finding's quote, a prior item's settle) or with record_evidence: an exact quote of whole lines (read_lines and the
   hunks show them numbered) or a tool run (the id its output starts with, such as [R3]). Mark each point (read) for a

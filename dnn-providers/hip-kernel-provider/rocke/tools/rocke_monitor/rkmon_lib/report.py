@@ -622,7 +622,7 @@ def merge_blockers(cfg: dict, st: dict, rec: dict) -> list[dict]:
         out.append(
             {"kind": "label", "what": f"label '{lab}'", "who": "author (remove it)"}
         )
-    if rec.get("base") not in (None, "develop"):
+    if rec.get("base") not in (None, config.base_branch(cfg)):
         out.append(
             {
                 "kind": "stack",
@@ -1668,7 +1668,7 @@ def board(cfg: dict, st: dict, store, plan: list[dict], q: list[dict]) -> dict:
     stages = stage_counts(q, st)
     from . import merges
 
-    landed = merges.board_note(st, store)  # rocKE PRs merged per day
+    landed = merges.board_note(cfg, st, store)  # rocKE PRs merged per day
     rows.append(
         (
             "Merge queue",

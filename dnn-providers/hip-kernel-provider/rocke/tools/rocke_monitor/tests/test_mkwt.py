@@ -66,6 +66,7 @@ class TestMkwt(unittest.TestCase):
             RKMON_WORKING_DIR=str(self.work),
             RKMON_REPO_DIR=str(self.repo),
             RKMON_REPO="o/r",
+            RKMON_BASE_BRANCH="develop",
             RKMON_ROCKE_PATH="p",
             RKMON_SPARSE="p",
             RKMON_CLONE_SINCE="",

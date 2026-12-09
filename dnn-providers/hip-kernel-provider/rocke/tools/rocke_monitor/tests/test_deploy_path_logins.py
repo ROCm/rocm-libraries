@@ -71,7 +71,7 @@ DEVELOP_GUARD = {
 }
 TICKETS = {"project_key": "PROJ", "follow_up_tickets": {"enabled": True}}
 JIRA_SITE = {"atlassian_cli": {"jira_url": "https://jira.example.com"}}
-# The write login's sign-in, gh's own, given each answer gh would ask for (docker/rkmon's GH_SIGN_IN)
+# The write login's sign-in, gh's own, given each answer gh would ask for (gh.SIGN_IN)
 SIGN_IN = "gh-write auth login --hostname github.com --git-protocol https --web --scopes read:org,repo"
 
 
@@ -887,6 +887,52 @@ class TestLogins(DeployPathCase):
             out,
         )
 
+    def test_the_login_walk_offers_gh_s_sign_in_for_the_read_login(self):
+        """The walk's read login: a token, or, when you say no to one, gh's own sign-in, the read login of a private
+        repository (secrets_registry.PRIVATE_READ): `rk read-login --sign-in`, with no token asked for.
+        """
+        w = self.w
+        self.confirmed()
+        self.env.update(
+            FAKE_DOCKER_PROJECT=deploy_folder.NAME,
+            FAKE_DOCKER_WORKDIR=os.path.realpath(self.pkg / "docker"),
+        )
+        made = self.d / "read-set"
+        unset = json.dumps(self.login_rows(github_read="MISSING"))
+        set_ = json.dumps(self.login_rows(github_read=("SET", "reads acme/widgets")))
+        self.answer(
+            [
+                *self.delivered(),
+                [r"image inspect", GOOD, 0],
+                [r"rk logins --json", unset, 0, {}, {"unless": str(made)}],
+                [r"rk logins --json", set_, 0],
+                [
+                    r"rk read-login --sign-in$",
+                    "github_read: set (/secrets/gh-read; reader reads only)",
+                    0,
+                    {},
+                    {"makes": str(made)},
+                ],
+                [r"rk doctor", "", 0],
+            ]
+        )
+        rc, out = sandbox.on_a_terminal(
+            [w, "login"],
+            self.home,
+            self.env,
+            replies=[
+                (b"github_read: set it now? [Y/n] ", b"y\n"),
+                (
+                    b"github_read: with a token? (no: gh's own sign-in, for a private repository) [Y/n] ",
+                    b"n\n",
+                ),
+            ],
+        )
+        self.assertEqual(rc, 0, out)
+        (ran,) = [c for c in self.calls() if "read-login" in c]
+        self.assertTrue(ran.endswith(" rk read-login --sign-in"), ran)
+        self.assertNotIn("not shown", out)  # no token asked for
+
     def test_the_walk_with_each_login_missing_in_prototype_and_live(self):
         """Deploy step 5 with nothing set and each feature on. In prototype the walk needs no login that
         sends: github_write is OFF while review automation and the merge queue are both in prototype, and teams_webhook
@@ -1121,12 +1167,14 @@ class TestLogins(DeployPathCase):
                     ran,
                 )
 
-    def test_the_read_login_takes_a_token_alone_and_refuses_one_that_can_write(self):
-        """`rkmon login github_read`, with --with-token or without: a token alone, typed or on stdin (the read login
-        has no browser flow, whose token could write), which rk read-login logs in, in the walk's one-off container
-        handed your confirmed settings, as the monitor, whose login it is. SET says when the monitor
-        starts using it. A token that can write: rk read-login's own refusal stands, exit 4, then the command again; no
-        token on stdin: FAILED, and rk is not asked. The token is in no output nor docker's log.
+    def test_the_read_login_takes_a_token_or_gh_s_sign_in_and_refuses_one_that_can_write(
+        self,
+    ):
+        """`rkmon login github_read --with-token`: a token, typed or on stdin, which rk read-login logs in, in the
+        walk's one-off container handed your confirmed settings, as the monitor, whose login it is. SET says when the
+        monitor starts using it. A token that can write: rk read-login's own refusal stands, exit 4, then the command
+        again; no token on stdin: FAILED, and rk is not asked. The token is in no output nor docker's log. Without
+        --with-token: gh's own sign-in, `rk read-login --sign-in`, with no token asked for.
         """
         token = "test-read-token-" + "Zq7"
         self.confirmed()
@@ -1139,7 +1187,9 @@ class TestLogins(DeployPathCase):
                 ]
             ]
         )
-        rc, out, err = self.rkmon("login", "github_read", stdin=token + "\n")
+        rc, out, err = self.rkmon(
+            "login", "github_read", "--with-token", stdin=token + "\n"
+        )
         self.assertEqual(rc, 0, out + err)
         (ran,) = [c for c in self.calls() if "read-login" in c]
         self.assertIn(
@@ -1169,12 +1219,28 @@ class TestLogins(DeployPathCase):
         self.assertNotIn(token, out + err + "\n".join(self.calls()))
         self.stdin.unlink(missing_ok=True)
         before = len(self.calls())
-        rc, out, err = self.rkmon("login", "github_read", stdin="")
+        rc, out, err = self.rkmon("login", "github_read", "--with-token", stdin="")
         self.assertEqual(rc, 4, out + err)
         self.assertIn(
             "FAILED: no token on stdin for github_read; nothing changed\n", out
         )
         self.assertEqual([c for c in self.calls()[before:] if "read-login" in c], [])
+        self.answer(
+            [
+                [
+                    r"rk read-login --sign-in",
+                    "github_read: set (/secrets/gh-read; reader reads only)",
+                    0,
+                ]
+            ]
+        )
+        self.stdin.unlink(missing_ok=True)
+        rc, out, err = self.rkmon("login", "github_read", stdin="")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("SET: github_read; the next GitHub read uses it\n", out)
+        (ran,) = [c for c in self.calls()[before:] if "read-login" in c]
+        self.assertTrue(ran.endswith(" rk read-login --sign-in"), ran)
+        self.assertNotIn("rkwrite", ran)
 
     def test_a_secret_from_stdin_goes_in_on_stdin_never_printed(self):
         """`rkmon secret NAME -`, or a value piped in: rk secret-set gets it on its stdin, never in an argument, and it

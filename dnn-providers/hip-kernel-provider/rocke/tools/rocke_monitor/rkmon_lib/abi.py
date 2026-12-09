@@ -30,7 +30,7 @@ import hashlib
 import re
 import subprocess
 
-from . import gitops, paths
+from . import config, gitops, paths
 
 CACHE_VERSION = 6  # bump when the claim logic changes, so cached claims are recomputed (6: generated headers, exports)
 ABI_H = "platform/cpp/include/rocke/abi.h"
@@ -173,9 +173,9 @@ def homes_lines(h: dict) -> list[str]:
     return out
 
 
-def develop_counters(
-    cfg: dict, develop_ref: str = "refs/remotes/origin/develop"
-) -> dict:
+def develop_counters(cfg: dict, develop_ref: str = "") -> dict:
+    """abi.h's counters at DEVELOP_REF (default: develop's ref, config.develop_ref)."""
+    develop_ref = develop_ref or config.develop_ref(cfg)
     return parse_header(
         _show(
             cfg["paths"]["repo"], develop_ref, f"{paths.repository_folder(cfg)}/{ABI_H}"
@@ -413,11 +413,10 @@ def _code_lines(diff: str) -> list[str]:
     return out
 
 
-def pr_claims(
-    cfg: dict, rec: dict, ref: str, develop_ref: str = "refs/remotes/origin/develop"
-) -> dict:
-    """What PR rec claims, relative to its merge base with develop and to develop's own history; cached per head and
-    develop abi.h in rec['abi_cache']."""
+def pr_claims(cfg: dict, rec: dict, ref: str, develop_ref: str = "") -> dict:
+    """What PR rec claims, relative to its merge base with develop (DEVELOP_REF, default config.develop_ref) and to
+    develop's own history; cached per head and develop abi.h in rec['abi_cache']."""
+    develop_ref = develop_ref or config.develop_ref(cfg)
     repo, K = cfg["paths"]["repo"], paths.repository_folder(cfg)
     dev_blob = gitops.git(
         repo, "rev-parse", f"{develop_ref}:{K}/{ABI_H}", check=False
@@ -641,11 +640,12 @@ def lane_claims(open_recs: list[dict]) -> dict[str, list[dict]]:
 
 
 def build_lanes(
-    dev: dict, open_recs: list[dict], order: list[int], ready: set[int]
+    dev: dict, open_recs: list[dict], order: list[int], ready: set[int], develop: str
 ) -> dict:
     """Lanes for the binary and wire counters, plus family strings that change an existing value.
 
-    order: PR numbers in queue order. ready: PRs whose non-ABI gates are green.
+    order: PR numbers in queue order. ready: PRs whose non-ABI gates are green. develop: the repository's base branch
+    (config.base_branch).
     Returns {lane: {"develop": v, "groups": [...], "head": group index or None}}; each group is one claim (a stack or
     PRs with an identical hunk): {"members": [n...], "root": n, "to": v, "reserve": v, "ready": bool}.
     """
@@ -667,7 +667,7 @@ def build_lanes(
             g["members"].sort(key=lambda n: pos.get(n, 10**6))
             root = min(
                 g["members"],
-                key=lambda n: (prs[str(n)]["base"] != "develop", pos.get(n, 10**6)),
+                key=lambda n: (prs[str(n)]["base"] != develop, pos.get(n, 10**6)),
             )
             g.update(root=root, ready=root in ready)
             glist.append(g)

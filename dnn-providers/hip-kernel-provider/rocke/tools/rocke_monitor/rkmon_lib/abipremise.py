@@ -21,7 +21,7 @@ from __future__ import annotations
 import pathlib
 import re
 
-from . import abi, gitops, paths
+from . import abi, config, gitops, paths
 
 NO_BUMP = re.compile(
     r"(?i)\bno (?:ABI |binary |abi\.h )?bump\b|\b(?:needs|requires) no (?:ABI |binary )?bump\b|"
@@ -96,7 +96,7 @@ def develop_counters(cfg: dict, dev: str | None) -> dict:
     """develop's (or the base's) abi.h counters at `dev`, else at the mirror's develop; {} when unreadable."""
     try:
         repo, K = paths.get(cfg, "repo"), paths.repository_folder(cfg)
-        ref = dev or gitops.DEVELOP_REF
+        ref = dev or config.develop_ref(cfg)
         return abi.parse_header(abi._show(repo, ref, f"{K}/{abi.ABI_H}"))
     except (gitops.GitError, KeyError, OSError, paths.PathsError):
         return {}

@@ -54,13 +54,14 @@ class TestMerges(unittest.TestCase):
         daylog.add(
             self.store, self.cfg, "merged", 4, "t4"
         )  # into another PR's branch, not develop
-        s = merges.series(self.st, self.store)
+        s = merges.series(self.cfg, self.st, self.store)
         self.assertEqual(len(s), 14)
         self.assertEqual(s[-1], (day(0), 2, [2, 3]))
         self.assertEqual(s[-2], (day(1), 1, [1]))
         self.assertEqual(sum(c for _, c, _ in s), 3)  # #9 merged before the window
         self.assertEqual(
-            merges.board_note(self.st, self.store), "merged today 2 (last 7 days 3)"
+            merges.board_note(self.cfg, self.st, self.store),
+            "merged today 2 (last 7 days 3)",
         )
 
     def test_a_merge_into_another_prs_branch_is_logged_as_stacked(self):
@@ -84,7 +85,7 @@ class TestMerges(unittest.TestCase):
         )
         self.assertEqual(rows[1]["text"], "into users/x/stack: rides the stack")
         self.assertIn("merged 1 (+1 stacked)", daylog.summary(rows))
-        self.assertEqual(merges.series(self.st, self.store)[-1][2], [5])
+        self.assertEqual(merges.series(self.cfg, self.st, self.store)[-1][2], [5])
 
     def test_github_is_read_at_most_hourly(self):
         calls = []

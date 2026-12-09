@@ -543,7 +543,7 @@ def main(argv: list[str] | None = None) -> int:
     ps = sub.add_parser("scan")
     ps.add_argument("--repo", required=True)
     ps.add_argument("--head", required=True)
-    ps.add_argument("--base", default=prtree.DEVELOP)
+    ps.add_argument("--base", default="", type=prtree.base_argument)
     ps.add_argument("--rocke-path", default="", type=prtree.folder_argument)
     ps.add_argument(
         "--tree",

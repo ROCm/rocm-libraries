@@ -22,7 +22,6 @@ from .snapshot import covers, same_commit
 
 PASS, FAIL, PENDING = "pass", "fail", "pending"
 GOOD_VERDICTS = ("\U0001f7e2", "\U0001f7e1")  # 🟢, 🟡
-DEVELOP = "refs/remotes/origin/develop"
 
 
 def ensure_pr_ref(cfg: dict, rec: dict) -> str:
@@ -36,21 +35,22 @@ def ensure_pr_ref(cfg: dict, rec: dict) -> str:
 
 def base_of(cfg: dict, rec: dict | None, fetch: bool = False) -> str:
     """The ref PR rec's own change is read against: its base branch's (gitops.base_ref; `fetch`: fetched now), else,
-    when that branch is not in the mirror, develop's."""
-    base = (rec or {}).get("base")
-    if gitops.is_develop(base):
-        return DEVELOP
+    when that branch is not in the mirror, develop's (config.develop_ref: the repository's base branch).
+    """
+    base, develop = (rec or {}).get("base"), config.base_branch(cfg)
+    if gitops.is_develop(base, develop):
+        return config.develop_ref(cfg)
     repo = cfg["paths"]["repo"]
     if fetch:
         try:
-            return gitops.fetch_base(repo, base)
+            return gitops.fetch_base(repo, base, develop)
         except gitops.GitError:
             pass
-    ref = gitops.base_ref(base)
+    ref = gitops.base_ref(base, develop)
     return (
         ref
         if gitops.git(repo, "rev-parse", "--verify", "-q", ref, check=False).strip()
-        else DEVELOP
+        else config.develop_ref(cfg)
     )
 
 
@@ -95,7 +95,7 @@ def pr_hotspots(cfg: dict, rec: dict) -> dict:
     ):
         return cache
     ref = ensure_pr_ref(cfg, rec)
-    files = gitops.changed_files(cfg["paths"]["repo"], DEVELOP, ref)
+    files = gitops.changed_files(cfg["paths"]["repo"], config.develop_ref(cfg), ref)
     hot = sorted(
         k
         for k in cfg.get("hot_spots") or {}
@@ -451,7 +451,7 @@ def hold_labels(cfg: dict, rec: dict) -> list[str]:
 
 def gate_deps(cfg: dict, st: dict, rec: dict, open_by_ref: dict) -> tuple:
     deps = []
-    if rec["base"] != "develop":
+    if not gitops.is_develop(rec["base"], config.base_branch(cfg)):
         base_pr = open_by_ref.get(rec["base"])
         deps.append(
             f"stacked on #{base_pr}" if base_pr else f"base branch {rec['base']}"
@@ -480,7 +480,7 @@ def github_conflicting(rec: dict) -> bool:
 
 def gate_fresh_merge(cfg: dict, rec: dict, local: bool) -> tuple:
     if github_conflicting(rec):
-        return FAIL, "conflicts with develop (GitHub)"
+        return FAIL, f"conflicts with {config.base_branch(cfg)} (GitHub)"
     if not local:
         return (
             (PASS, "mergeable (GitHub)")
@@ -489,17 +489,17 @@ def gate_fresh_merge(cfg: dict, rec: dict, local: bool) -> tuple:
         )
     try:
         conflicts = gitops.merge_conflicts(
-            cfg["paths"]["repo"], DEVELOP, ensure_pr_ref(cfg, rec)
+            cfg["paths"]["repo"], config.develop_ref(cfg), ensure_pr_ref(cfg, rec)
         )
     except (gitops.GitError, OSError) as exc:
         return PENDING, f"merge check failed: {str(exc)[:80]}"
     if conflicts is None:
         return PENDING, "merge check undecided"
     if conflicts:
-        return FAIL, "conflicts with today's develop: " + ", ".join(
+        return FAIL, f"conflicts with today's {config.base_branch(cfg)}: " + ", ".join(
             c.rsplit("/", 1)[-1] for c in conflicts[:4]
         )
-    return PASS, "merges cleanly with today's develop"
+    return PASS, f"merges cleanly with today's {config.base_branch(cfg)}"
 
 
 _TREES: dict[str, str] = {}
@@ -920,6 +920,7 @@ def abi_lanes(
         open_recs,
         [r["n"] for r in ordered],
         {r["n"] for r in rows if r["static_ok"] and (r.get("plan_go") or not planned)},
+        config.base_branch(cfg),
     )
     st["abi_lanes"] = lanes
     return lanes

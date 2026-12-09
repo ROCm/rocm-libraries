@@ -38,7 +38,7 @@ import re
 import time
 import urllib.parse
 
-from . import ci_runs, ci_scope, gh, gitops, known_infra, review, snapshot
+from . import ci_runs, ci_scope, config, gh, gitops, known_infra, review, snapshot
 from .store import minutes_since, now
 
 READ_EVERY_MIN = 30  # while a check run still ran at the last read, the check runs are read again at most this often
@@ -293,11 +293,11 @@ def _base(cfg: dict, st: dict, rec: dict, bases: dict) -> tuple[list[str], str]:
     base's name: develop's as the state has them (its latest SHA, then the newest first-parent commits whose CI the
     tick reads), or the base branch's newest commits read from GitHub ([] when they cannot be read).
     """
-    branch = rec.get("base")
-    if gitops.is_develop(branch):
+    branch, develop = rec.get("base"), config.base_branch(cfg)
+    if gitops.is_develop(branch, develop):
         dev = st.get("develop") or {}
         shas = [s for s in dict.fromkeys([dev.get("sha"), *(dev.get("ci") or {})]) if s]
-        return shas[: known_infra.BASE_COMMITS], "develop"
+        return shas[: known_infra.BASE_COMMITS], develop
     if branch not in bases:
         try:
             got = gh.rest(

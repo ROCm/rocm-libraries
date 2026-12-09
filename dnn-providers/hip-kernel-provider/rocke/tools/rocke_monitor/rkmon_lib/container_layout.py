@@ -32,8 +32,10 @@ entry point and the settings' defaults agree with them.
   files over the package's (rkmon_lib/agentic.py).
 - HANDED_LAYER_DIR: the folder of the layer your confirmed settings make, as LAYER_FILE, in a one-off container of the
   logins' walk (deploy step 5) or of `rkmon web-host install` alone, which the host's wrapper (docker/rkmon
-  walk_inside) runs so. The wrapper hands that container the layer by the variable HANDED_LAYER_VARIABLE, its name alone
-  on docker's command line and its value in docker compose's environment: HANDED_LAYER_MAX bytes at most, what one
+  walk_inside) runs so; and in the one-off container of `rkmon check`'s look at the web host, the layer the checked
+  settings file makes (docker/rkmon web_host_rows). The wrapper hands that container the layer by the variable
+  HANDED_LAYER_VARIABLE, its name alone on docker's command line and its value in docker compose's environment:
+  HANDED_LAYER_MAX bytes at most, what one
   variable carries (Linux's limit on a string of the environment, NAME=value and its end, on the host's docker command
   and in the container), and the wrapper refuses a longer layer before any one-off container. The layer holds no secret
   (each secret is a file of its own in the secrets volumes): docker inspect shows the variable, and the container's

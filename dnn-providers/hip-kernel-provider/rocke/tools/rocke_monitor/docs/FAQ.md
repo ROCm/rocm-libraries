@@ -110,10 +110,11 @@ then run step 3 again. See
 
 ### What if a token or login expires?
 
-Run `./rkmon login`: it shows each login and secret your settings need, with the command that sets it, and on a
-terminal offers to run each one that is not set or is wrong. `./rkmon doctor` fails a login that has expired, with its
-fix. `./rkmon login claude` says when the Claude session reads the new key, and the atlassian CLI renews an expired
-access token itself. Each login and secret: [README.md: Logins and secrets](../README.md#logins-and-secrets).
+Run `./rkmon login`: it shows each login and secret your settings need, and on a terminal offers to run each one that
+is not set or is wrong. `./rkmon doctor` fails an expired login, with its fix. Set a GitHub login again as it was made:
+`./rkmon login github_read --with-token` for a token, `./rkmon login github_read` for gh's own sign-in (the write login
+likewise, with `github_write`). `./rkmon login claude` says when the Claude session reads the new key; the atlassian CLI
+renews its own. Each login and secret: [README.md: Logins and secrets](../README.md#logins-and-secrets).
 
 ### Why does ticket creation say `NOT SET UP`?
 

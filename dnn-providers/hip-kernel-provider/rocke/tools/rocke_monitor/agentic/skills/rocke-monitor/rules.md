@@ -35,7 +35,8 @@ after every compaction, and before an outward action you have not taken since th
     pass, its model and effort (max for the local review loop, the binding's own `effort` for the tool loop); with
     none, the verifier's model and effort. The footer names the verifier, and credits a first review pass only when
     one drafted.
-  - Public repo: no internal links, no absolute performance numbers, bare <JIRA_PROJECT> tags only.
+  - Unless the first line of `rk facts N` says the repo is private: no internal links, no absolute performance
+    numbers, bare <JIRA_PROJECT> tags only.
   - What `rk post --premises` stops on, so a slip costs an edit and a re-run: `#` before a number anywhere but the header line
     (write PR numbers bare); `@` before a letter (an @-mention: write decorators without it, `pytest.mark.skipif`); a number
     run into a unit or an `s` ("17s", "the 404s", "5 min", "2 GB": name waits and limits without numbers); "the user";
@@ -133,7 +134,7 @@ after every compaction, and before an outward action you have not taken since th
     - labels: one type's label (CI-red's with its extra labels, or stability's), plus labels like
       `project: hip-kernel-provider`, `rocke: platform`, the platform and arch labels, `code-regression`.
 
-    It is a public repo: the post rules above apply, and line 1 of the body is
+    The post rules above apply (a public repo's among them, unless the repo is private), and line 1 of the body is
     `Automated develop-health report by <AUTOMATED_REVIEWER_NAME>`.
   - **File it without asking** once the break is proven: develop alone reproduces it, and no issue exists. Run
     `rk issue-file FILE`, then tell <user_login> in one line.

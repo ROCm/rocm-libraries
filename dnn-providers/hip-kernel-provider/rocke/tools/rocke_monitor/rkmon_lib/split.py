@@ -39,7 +39,7 @@ import shlex
 from . import config, gitops, paths, prep, registry, verifier_file
 from .hybrid import size
 from .pr_lines import CXX_INCLUDE
-from .queue import DEVELOP, base_of
+from .queue import base_of
 
 # The part limit in changed lines. A part's diff is about 11 tokens a changed line, and its verifier reads around it
 # (callers, the other engine, the tests), about three times that, on top of the verifier's fixed start (the lessons,
@@ -1314,7 +1314,11 @@ def run(
     files = size.parse_patch(text)
     for f in files:
         f["cls"] = reclass(f)
-    base = "develop" if ref == DEVELOP else ref.removeprefix("refs/remotes/origin/")
+    base = (
+        "develop"
+        if ref == config.develop_ref(cfg)
+        else ref.removeprefix("refs/remotes/origin/")
+    )
     note = []
     if rec and rec.get("head") and rec["head"] != head:
         note.append(

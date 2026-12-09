@@ -65,7 +65,7 @@ import subprocess
 import time
 from collections import defaultdict
 
-from . import deploy_tree, idle, paths, report, spend_scan, whole_file
+from . import config, deploy_tree, idle, paths, report, spend_scan, whole_file
 from .store import configured_paths, minutes_since, now
 
 SUMMARY = "spend_summary.json"
@@ -473,10 +473,11 @@ def covered(store) -> dict:
 # --- reviewed size and impact (git only, cached) ------------------------------------------------------------------------
 
 
-def _develop(repo: str) -> str:
+def _develop(repo: str, ref: str) -> str:
+    """develop's commit in the clone REPO (REF: its ref, config.develop_ref); "" when it cannot be read."""
     try:
         r = subprocess.run(
-            ["git", "-C", repo, "rev-parse", "refs/remotes/origin/develop"],
+            ["git", "-C", repo, "rev-parse", ref],
             capture_output=True,
             text=True,
             timeout=30,
@@ -527,7 +528,9 @@ def measure(
             if budget_s is not None and time.monotonic() - t0 > budget_s:
                 left += 1
             else:
-                dev = dev if dev is not None else _develop(repo)
+                dev = (
+                    dev if dev is not None else _develop(repo, config.develop_ref(cfg))
+                )
                 try:
                     measured = size.measure(repo, p["head"], dev, p["old"])
                     rec = measured[0]

@@ -1265,8 +1265,7 @@ TABLE = (
             ),
             Option(
                 ("--with-token",),
-                "a GitHub login's token, from stdin or typed without echo: github_write's in place of gh's own "
-                "sign-in; github_read takes one either way",
+                "a GitHub login's token, from stdin or typed without echo, in place of gh's own sign-in",
             ),
         ),
         usage="[--no-input | NAME [--with-token]]",
@@ -1288,16 +1287,21 @@ TABLE = (
             "NAME, it runs that login's own flow, in a one-off container; "
             "claude's then makes the login's test call, one message sent as the Claude session sends its requests, "
             "and shows its row. gh's write login and the atlassian CLI's run as the writer (in the running container "
-            "when it is up) and stay in the writer's volume, which no other user reads. github_read takes a token "
-            "alone, typed or from stdin, and refuses one that can write: the probe asks in a folder of its own before "
-            "the read login changes. The outcome says when the monitor starts using the login."
+            "when it is up) and stay in the writer's volume, which no other user reads. github_read is gh's own "
+            "sign-in too, or a token with --with-token; it refuses a login that can write to a public repository, and "
+            "a fine-grained token on a private one, which cannot read its check runs: the probe asks in a folder of "
+            "its own before the read login changes. The outcome says when the monitor starts using the login."
         ),
         examples=(
             ("login", "deploy step 5"),
             ("login --no-input", "deploy step 5, asking nothing and setting nothing"),
             (
+                "login github_read --with-token",
+                "the read login, from a token that can only read, typed or from stdin",
+            ),
+            (
                 "login github_read",
-                "the read login: a token that can only read, typed or from stdin",
+                "the read login, by gh's own sign-in (a private repository)",
             ),
             ("login github_write --with-token", "the write login, from a token"),
             (
@@ -1308,7 +1312,7 @@ TABLE = (
         exit=(
             _WALK_CODES
             + "; with NAME: 0 the login is set; 1 its flow failed, no token typed, or claude's test call did not pass "
-            "(the key is set); 4 no token on stdin, or one for github_read that can write. Refused: 3 "
+            "(the key is set); 4 no token on stdin, or a github_read login it refuses. Refused: 3 "
             "an earlier step is not done, such as the image; else 4."
         ),
         states=_LOGIN_STATES,

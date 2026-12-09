@@ -217,16 +217,20 @@ def build(
     live = gh.rest(
         f"repos/{slug}/pulls/{n}", jq="{sha: .head.sha, base: .base.ref, body}"
     )
-    sha, branch = live["sha"], live.get("base") or "develop"
+    develop = config.base_branch(cfg)
+    sha, branch = live["sha"], live.get("base") or develop
     if not sha.startswith(notes["head"]):
         said.append(
             f"{CHECK} the live head is {sha[:10]}, the notes verified {notes['head'][:10]}: re-verify"
         )
     # The base: develop's head as GitHub has it (as the premises read it), or the feature branch's, fetched.
-    if gitops.is_develop(branch):
-        base_sha = gh.rest(f"repos/{slug}/commits/develop", jq=".sha")
+    if gitops.is_develop(branch, develop):
+        base_sha = gh.rest(f"repos/{slug}/commits/{develop}", jq=".sha")
         devbase = notes.get("develop")
-        fetches = (gitops.fetch_develop, lambda r: gitops.fetch_pr(r, n))
+        fetches = (
+            lambda r: gitops.fetch_develop(r, develop),
+            lambda r: gitops.fetch_pr(r, n),
+        )
     else:
         base_sha = ""
         devbase = (
@@ -235,7 +239,7 @@ def build(
             else notes.get("develop")
         )
         fetches = (
-            lambda r: gitops.fetch_base(r, branch),
+            lambda r: gitops.fetch_base(r, branch, develop),
             lambda r: gitops.fetch_pr(r, n),
         )
     for f in fetches:
@@ -244,7 +248,8 @@ def build(
         except gitops.GitError:
             pass
     base_sha = (
-        base_sha or gitops.git(repo, "rev-parse", gitops.base_ref(branch)).strip()
+        base_sha
+        or gitops.git(repo, "rev-parse", gitops.base_ref(branch, develop)).strip()
     )
     if not devbase:
         raise SpecError(

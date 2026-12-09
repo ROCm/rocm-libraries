@@ -76,7 +76,7 @@ class TestCollect(unittest.TestCase):
         g(self.origin, "checkout", "-q", "develop")
         g(self.d.name, "init", "-q", "mirror")
         g(self.mirror, "remote", "add", "origin", self.origin)
-        self.dev = gitops.fetch_develop(self.mirror)
+        self.dev = gitops.fetch_develop(self.mirror, "develop")
         for n in (9, 11):
             gitops.fetch_pr(
                 self.mirror, n
@@ -141,13 +141,13 @@ class TestCollect(unittest.TestCase):
     def test_develop_moves_a_row_only_when_the_paths_change_or_it_is_due(self):
         conflicts.collect(self.cfg, self.st, self.store)
         self.commit({"other/d.txt": "1\n"}, "develop moves elsewhere (#102)")
-        self.st["develop"]["sha"] = gitops.fetch_develop(self.mirror)
+        self.st["develop"]["sha"] = gitops.fetch_develop(self.mirror, "develop")
         out = conflicts.collect(self.cfg, self.st, self.store)
         self.assertEqual(
             (out["checks"], out["live"]), (1, 0)
         )  # checked again, nothing new to say
         self.commit({"other/e.txt": "1\n"}, "and again (#103)")
-        self.st["develop"]["sha"] = gitops.fetch_develop(self.mirror)
+        self.st["develop"]["sha"] = gitops.fetch_develop(self.mirror, "develop")
         out = conflicts.collect(
             dict(self.cfg, conflicts={"refresh_h": 0}), self.st, self.store
         )
@@ -383,23 +383,23 @@ class TestHotFiles(unittest.TestCase):
             "base": "develop",
             "mergeable": "CONFLICTING",
         }
-        self.assertTrue(conflicts.conflicting(rec))
+        self.assertTrue(conflicts.conflicting(rec, "develop"))
         # GitHub recomputes after develop moves: UNKNOWN keeps the last definite answer
         self.assertTrue(
             conflicts.conflicting(
-                dict(rec, mergeable="UNKNOWN", mergeable_known="CONFLICTING")
+                dict(rec, mergeable="UNKNOWN", mergeable_known="CONFLICTING"), "develop"
             )
         )
         self.assertFalse(
             conflicts.conflicting(
-                dict(rec, mergeable="UNKNOWN", mergeable_known="MERGEABLE")
+                dict(rec, mergeable="UNKNOWN", mergeable_known="MERGEABLE"), "develop"
             )
         )
-        self.assertFalse(conflicts.conflicting(dict(rec, draft=True)))
+        self.assertFalse(conflicts.conflicting(dict(rec, draft=True), "develop"))
         self.assertFalse(
-            conflicts.conflicting(dict(rec, base="users/x/stack"))
+            conflicts.conflicting(dict(rec, base="users/x/stack"), "develop")
         )  # conflicts with its base, not develop
-        self.assertFalse(conflicts.conflicting(dict(rec, status="merged")))
+        self.assertFalse(conflicts.conflicting(dict(rec, status="merged"), "develop"))
 
 
 class TestTickStepAndCli(unittest.TestCase):

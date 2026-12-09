@@ -364,7 +364,7 @@ def pr_statistics(
     ]
     found = [
         _rebased(cfg, store, pushes, rows, start, end),
-        _conflicted(st, events, rows, start, end),
+        _conflicted(cfg, st, events, rows, start, end),
         *_rounds(store.ledger(), pushes, start, end),
         _runner_waits(ci_times.summary(store, start, end)),
     ]
@@ -456,14 +456,20 @@ def _rebased(
 
 
 def _conflicted(
-    st: dict, events: list[dict], rows: list[dict], start: dt.datetime, end: dt.datetime
+    cfg: dict,
+    st: dict,
+    events: list[dict],
+    rows: list[dict],
+    start: dt.datetime,
+    end: dt.datetime,
 ) -> dict:
     """Each CONFLICT event opens a conflict with develop. It ends at the PR's next push, merge, close or exit from
     scope, or later when conflicts.jsonl still saw it conflicting after that; one nothing ended lasts while the PR
     still conflicts, else until its last sighting. The conflicts that overlap the window count, with their hours in
     it."""
-    from . import conflicts
+    from . import config, conflicts
 
+    develop = config.base_branch(cfg)
     by_pr: dict[int, list[dict]] = {}
     for e in events:
         if e.get("pr") and e.get("ts"):
@@ -494,7 +500,7 @@ def _conflicted(
             if (
                 not stop
                 and not nxt
-                and conflicts.conflicting(st["prs"].get(str(pr)) or {})
+                and conflicts.conflicting(st["prs"].get(str(pr)) or {}, develop)
             ):
                 finish = end
             else:

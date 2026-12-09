@@ -1171,8 +1171,7 @@ class TestTheTable(unittest.TestCase):
             text,
         )
         self.assertIn(
-            "--with-token a GitHub login's token, from stdin or typed without echo: github_write's in place of gh's "
-            "own sign-in; github_read takes one either way",
+            "--with-token a GitHub login's token, from stdin or typed without echo, in place of gh's own sign-in",
             text,
         )
         self.assertNotIn("browser", text)

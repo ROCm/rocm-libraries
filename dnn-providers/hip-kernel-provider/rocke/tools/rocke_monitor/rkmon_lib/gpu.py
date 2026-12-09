@@ -53,6 +53,7 @@ import subprocess
 import tarfile
 
 from . import (
+    config,
     deploy,
     deploy_tree,
     derived,
@@ -654,7 +655,7 @@ def stage_script(cfg: dict, job: dict) -> str:
     sparse = " ".join(shlex.quote(s) for s in paths.sparse_dirs(cfg))
     n, head, dev = job.get("pr"), job["head"], job["develop"]
     refspecs = ([f"+refs/pull/{n}/head:refs/rkmon/pr{n}"] if n else []) + [
-        "+refs/heads/develop:refs/rkmon/develop"
+        f"+refs/heads/{config.base_branch(cfg)}:refs/rkmon/develop"
     ]
     exclude = sorted(
         (set(g["exclude"]) | set(job.get("excluded") or []))

@@ -60,6 +60,7 @@ NAMES = frozenset(
         # the job, and what the package's tools read in it
         "RKMON_JOB",
         "RKMON_JOBS",
+        "RKMON_BASE_BRANCH",
         "RKMON_BUILD",
         "RKMON_BUILD_DIR",
         "RKMON_HEAD_PYTHONPATH",

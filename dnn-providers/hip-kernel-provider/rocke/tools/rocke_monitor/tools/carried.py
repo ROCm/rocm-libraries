@@ -42,22 +42,26 @@ def _base_owner(st: dict, n: int, branch: str) -> int | None:
     return None
 
 
-def report(repo: str, st: dict, n: int, head: str, base: str) -> list[str]:
-    """The section's lines for PR N at HEAD, its base branch's ref in the clone BASE."""
-    prs = clashes.open_prs(st)
+def report(
+    repo: str, st: dict, n: int, head: str, base: str, develop: str
+) -> list[str]:
+    """The section's lines for PR N at HEAD, its base branch's ref in the clone BASE; DEVELOP the repository's base
+    branch (config.base_branch)."""
+    prs = clashes.open_prs(st, develop)
     stack = (prs.get(n) or {}).get("stack") or set()
-    branch = ((st.get("prs") or {}).get(str(n)) or {}).get("base") or "develop"
-    owner = None if gitops.is_develop(branch) else _base_owner(st, n, branch)
+    branch = ((st.get("prs") or {}).get(str(n)) or {}).get("base")
+    dev = gitops.branch_ref(develop)
+    owner = None if gitops.is_develop(branch, develop) else _base_owner(st, n, branch)
     out, found = [], []
     try:
         if owner is not None:
-            shas = carried.stacked(repo, gitops.DEVELOP_REF, base)
+            shas = carried.stacked(repo, dev, base)
             out.append(
-                f"stacked: the base is #{owner}'s head branch {branch}, with {len(shas)} commits not on develop: "
+                f"stacked: the base is #{owner}'s head branch {branch}, with {len(shas)} commits not on {develop}: "
                 f"#{owner}'s own, which its review reads; this PR's diff does not show them"
             )
         others = [
-            (k, p["head"], clashes.own_base(repo, p, gitops.DEVELOP_REF))
+            (k, p["head"], clashes.own_base(repo, p, dev))
             for k, p in sorted(prs.items())
             if k != n and k not in stack
         ]
@@ -92,8 +96,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--head", required=True)
     ap.add_argument(
         "--base",
-        default=gitops.DEVELOP_REF,
-        help="the PR's base branch's ref in the clone",
+        default="",
+        help="the PR's base branch's ref in the clone (default: develop's, the repository's base branch)",
     )
     ap.add_argument(
         "--state", default=None, help="default: the monitor home's state/state.json"
@@ -110,7 +114,9 @@ def main(argv: list[str] | None = None) -> int:
     st = json.loads(
         pathlib.Path(a.state or config.state_dir() / "state.json").read_text()
     )
-    print("\n".join(report(paths.get(cfg, "repo"), st, a.n, a.head, a.base)))
+    develop = config.base_branch(cfg)
+    base = a.base or gitops.branch_ref(develop)
+    print("\n".join(report(paths.get(cfg, "repo"), st, a.n, a.head, base, develop)))
     return 0
 
 

@@ -37,7 +37,7 @@ import re
 import shutil
 
 from . import config, facts, first_pass, gitops, paths, post, review
-from .queue import DEVELOP, base_of
+from .queue import base_of
 from .snapshot import same_commit
 
 FILES = "files.txt"
@@ -293,7 +293,11 @@ def prepare(
     except gitops.GitError as exc:
         return lines + [f"(head, merge base and files not read: {exc})"], False
     (out / FILES).write_text("".join(f + "\n" for f in files), encoding="utf-8")
-    on = "" if ref == DEVELOP else f" (base {ref.removeprefix('refs/remotes/origin/')})"
+    on = (
+        ""
+        if ref == config.develop_ref(cfg)
+        else f" (base {ref.removeprefix('refs/remotes/origin/')})"
+    )
     return (
         lines
         + [f"head {head[:10]} mb {base[:10]} commits {count}{on}", str(len(files))],

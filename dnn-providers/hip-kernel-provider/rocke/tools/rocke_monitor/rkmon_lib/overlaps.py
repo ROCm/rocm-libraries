@@ -55,7 +55,7 @@ import struct
 import subprocess
 import time
 
-from . import gitops, idle, paths, registry, state_store, whole_file
+from . import config, gitops, idle, paths, registry, state_store, whole_file
 from .conflicts import short
 from .paths import repository_folder
 from .store import minutes_since, now
@@ -64,7 +64,6 @@ CACHE_FILE = "overlap_cache.json.gz"
 DECIDED_FILE = "overlaps_decided.json"
 CACHE_VERSION = 1  # bump when the extractor or the sketch changes, so every head and blob is read again
 SECTION = "Overlapping work in other open PRs (leads; the reviewers decide)"
-DEVELOP = "refs/remotes/origin/develop"
 DEFAULTS = registry.package_section("overlaps")
 GIT_ERRORS = (gitops.GitError, OSError, subprocess.SubprocessError, ValueError)
 
@@ -1754,31 +1753,35 @@ def _open(st: dict) -> dict[str, dict]:
     }
 
 
-def head_keys(st: dict) -> dict[str, tuple[str, str]]:
-    """Each open PR's cache key and diff base: its head (and, stacked on another open PR, that PR's head), and develop
-    or the base PR's head."""
+def head_keys(st: dict, develop: str) -> dict[str, tuple[str, str]]:
+    """Each open PR's cache key and diff base: its head (and, stacked on another open PR, that PR's head), and develop's
+    ref (DEVELOP: the repository's base branch, config.base_branch) or the base PR's head.
+    """
     recs = _open(st)
     by_ref = {r.get("head_ref"): r for r in recs.values() if r.get("head_ref")}
     out = {}
     for k, r in recs.items():
         base = (
-            by_ref.get(r.get("base")) if r.get("base", "develop") != "develop" else None
+            None
+            if gitops.is_develop(r.get("base"), develop)
+            else by_ref.get(r.get("base"))
         )
         if base and base["n"] != r["n"]:
             out[k] = (f"{r['head'][:12]}^{base['head'][:12]}", base["head"])
         else:
-            out[k] = (r["head"][:12], DEVELOP)
+            out[k] = (r["head"][:12], gitops.branch_ref(develop))
     return out
 
 
-def related_pairs(st: dict) -> set:
-    """PR pairs whose shared definitions are by construction: one is stacked on the other."""
+def related_pairs(st: dict, develop: str) -> set:
+    """PR pairs whose shared definitions are by construction: one is stacked on the other (DEVELOP: the repository's
+    base branch, config.base_branch)."""
     recs = _open(st)
     by_ref = {r.get("head_ref"): r["n"] for r in recs.values() if r.get("head_ref")}
     out = set()
     for r in recs.values():
         seen, cur = {r["n"]}, r
-        while cur.get("base", "develop") != "develop" and by_ref.get(
+        while not gitops.is_develop(cur.get("base"), develop) and by_ref.get(
             cur["base"]
         ) not in (None, *seen):
             m = by_ref[cur["base"]]
@@ -1885,7 +1888,8 @@ def refresh(cfg: dict, st: dict, store) -> dict:
     out = {"heads": 0, "fetched": 0, "deferred": 0, "develop_read": 0, "errors": []}
     if not repo or not dev:
         return out
-    keys = head_keys(st)
+    develop = config.base_branch(cfg)
+    keys = head_keys(st, develop)
     prev = st.get("overlaps") or {}
     done, waiting = prev.get("keys") or {}, prev.get("waiting") or {}
 
@@ -1927,12 +1931,14 @@ def refresh(cfg: dict, st: dict, store) -> dict:
     prs = {v["n"]: v["defs"] for v in cache["heads"].values()}
     before = sum(len(v) for v in cache["named"].values())
     try:
-        res = compute(prs, view, related_pairs(st), develop_sketches(repo, cache))
+        res = compute(
+            prs, view, related_pairs(st, develop), develop_sketches(repo, cache)
+        )
     except (
         GIT_ERRORS
     ) as exc:  # a develop body that cannot be read: the name families wait for the next pass
         out["errors"].append(f"name families: {str(exc)[:120]}")
-        res = compute(prs, view, related_pairs(st))
+        res = compute(prs, view, related_pairs(st, develop))
     dirty = dirty or sum(len(v) for v in cache["named"].values()) != before
     secs["groups"] = round(time.monotonic() - t2, 2)
     t3 = time.monotonic()
@@ -2209,7 +2215,8 @@ def view_for(cfg: dict, st: dict, store, n: int) -> dict:
     clone (read-only: no fetch, no state written)."""
     ov = st.get("overlaps") or {}
     rec = st["prs"].get(str(n)) or {}
-    key = head_keys(st).get(str(n), (None, None))
+    develop = config.base_branch(cfg)
+    key = head_keys(st, develop).get(str(n), (None, None))
     if not rec.get("head") or (ov.get("keys") or {}).get(str(n)) == key[0] or not ov:
         return ov
     cache = load_cache(store)
@@ -2241,7 +2248,7 @@ def view_for(cfg: dict, st: dict, store, n: int) -> dict:
                     str(n): f"could not be read: {str(exc)[:80]}",
                 },
             )
-    current = {v[0] for v in head_keys(st).values()}
+    current = {v[0] for v in head_keys(st, develop).values()}
     prs = {
         v["n"]: v["defs"]
         for k, v in cache["heads"].items()
@@ -2250,7 +2257,10 @@ def view_for(cfg: dict, st: dict, store, n: int) -> dict:
     prs[n] = entry["defs"]
     with no_fetch():
         res = compute(
-            prs, develop_view(cache), related_pairs(st), develop_sketches(repo, cache)
+            prs,
+            develop_view(cache),
+            related_pairs(st, develop),
+            develop_sketches(repo, cache),
         )
     return dict(
         ov,
@@ -2269,9 +2279,12 @@ def adds(defs: list[dict], key: str) -> bool:
     return any(d["name"] in names and family(d["path"], d["kind"]) == fam for d in defs)
 
 
-def reminders(st: dict, store, decided: dict, n: int, shown: set) -> list[str]:
+def reminders(
+    st: dict, store, decided: dict, n: int, shown: set, develop: str
+) -> list[str]:
     """Recorded decisions naming PR n as a member, not the owner, that no current group shows, while n still adds what
-    was decided (the owner landed, so develop has the name now and no group forms): n should drop its copy.
+    was decided (the owner landed, so develop has the name now and no group forms): n should drop its copy. DEVELOP:
+    the repository's base branch (config.base_branch).
     """
     todo = {
         k: r
@@ -2280,7 +2293,7 @@ def reminders(st: dict, store, decided: dict, n: int, shown: set) -> list[str]:
     }
     if not todo:
         return []
-    key = head_keys(st).get(str(n), (None,))[0]
+    key = head_keys(st, develop).get(str(n), (None,))[0]
     entry = load_cache(store)["heads"].get(key)
     return [
         f"- [key {k}] " + _decision_line(st, k, r)
@@ -2307,7 +2320,9 @@ def section(cfg: dict, st: dict, store, n: int) -> list[str]:
     lines = [_status_line(st, ov, n)]
     for i, g in enumerate(groups, 1):
         lines += render_group(st, g, i, decided, rocke_path, n)
-    more = reminders(st, store, decided, n, {g["key"] for g in groups})
+    more = reminders(
+        st, store, decided, n, {g["key"] for g in groups}, config.base_branch(cfg)
+    )
     if more:
         lines += [
             "Decisions recorded earlier for shared code this PR also adds:"

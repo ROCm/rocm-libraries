@@ -220,6 +220,17 @@
           "x-used-by": [],
           "x-applies": "new_container",
           "x-internal": "scope.path_labels"
+        },
+        "base_branch": {
+          "description": "The branch the repository's pull requests merge into. Where the guides and the monitor say \"develop\", they mean this branch. Example: \"main\". Default: \"develop\".",
+          "type": "string",
+          "pattern": "^$|^[\\w.-]+(?:/[\\w.-]+)*$",
+          "default": "develop",
+          "x-source": "the branch the repository's pull requests merge into, as GitHub names it, such as \"main\"",
+          "x-class": "public",
+          "x-used-by": [],
+          "x-applies": "new_container",
+          "x-internal": "base_branch"
         }
       }
     },

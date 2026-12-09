@@ -237,7 +237,6 @@ BINDING_NAME = re.compile(r"^(?!(default|none)$)[A-Za-z0-9][A-Za-z0-9_.-]*$")
 STATE_KEYS = (
     "codeowner_teams",
     "clone_since",
-    "base_branch",
     "worker.model_name",
     "worker.chat_path",
     "worker.models_url",

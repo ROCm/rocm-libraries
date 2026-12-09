@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("check", choices=sorted(CHECKS) + ["all"])
     ap.add_argument("--repo")
     ap.add_argument("--head")
-    ap.add_argument("--base", default=prtree.DEVELOP)
+    ap.add_argument("--base", default="", type=prtree.base_argument)
     ap.add_argument(
         "--rocke-path",
         default="",

@@ -441,7 +441,13 @@ class TestSpecPost(unittest.TestCase):
     }
 
     def run_it(
-        self, spec_said, spec_code, check=None, posted=(["posted: u"], 0), devbase=False
+        self,
+        spec_said,
+        spec_code,
+        check=None,
+        posted=(["posted: u"], 0),
+        devbase=False,
+        cfg=None,
     ):
         calls = []
         with mock.patch.object(
@@ -460,7 +466,7 @@ class TestSpecPost(unittest.TestCase):
             dispatch.gitops, "git", return_value=" rk/a.py | 2 +-\n 1 file changed\n"
         ):
             lines, code = dispatch.spec_post(
-                self.CFG,
+                cfg or self.CFG,
                 None,
                 7,
                 "fu2",
@@ -563,6 +569,42 @@ class TestSpecPost(unittest.TestCase):
             "devbase-recheck: the stop is not develop's change to the PR's files: nothing to "
             "re-check",
         )
+
+    def test_devbase_recheck_where_the_base_branch_is_main(self):
+        """Where the base branch is main, the premise stop names main (premises.MOVED), and the recheck reads it back;
+        the notes' premises: line still names its commit `develop <sha>`."""
+        cfg = dict(self.CFG, base_branch="main")
+        stop = [
+            "live: x",
+            "develop: bbbbbbbbbb",
+            "PR files: 3",
+            "rk/a.py",
+            "premise: main changed 1 of this PR's own files since DEVBASE aaaaaaaaaa (above): re-check them at "
+            "bbbbbbbbbb (review_procedure step 4), then set DEVBASE: stop",
+        ]
+        self.assertEqual(
+            dispatch.premises.MOVED.format(name="main", k=1, devbase="aaaaaaaaaa"),
+            stop[-1].split(" (above)")[0],
+        )
+        held = (["live: x", "develop: bbbbbbbbbb", "conflicts: [] "], {"copy": "c"})
+        lines, code, calls = self.run_it(
+            ["wrote s"], 0, check=[(stop, None), held], devbase=True, cfg=cfg
+        )
+        self.assertEqual((code, calls), (4, []))
+        self.assertIn(
+            "devbase-recheck: main changed 1 of the PR's files from aaaaaaaaaa to bbbbbbbbbb:",
+            lines,
+        )
+        self.assertIn(
+            "unchanged: set `develop bbbbbbbbbb` in notes.md's premises: line",
+            lines[-1],
+        )
+        # A PR on a feature branch names its base as before.
+        stop[-1] = stop[-1].replace("premise: main", "premise: the base dev3")
+        lines, code, _ = self.run_it(
+            ["wrote s"], 0, check=[(stop, None), held], devbase=True, cfg=cfg
+        )
+        self.assertIn("unchanged: set `base dev3 bbbbbbbbbb`", lines[-1])
 
 
 class TestWaitQuality(unittest.TestCase):

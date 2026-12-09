@@ -59,8 +59,9 @@ What it finds goes to the internal state through state_store; it writes no confi
 as it is, so a run after one that finished changes nothing, nor a run after one cut short in what that one had done;
 once the record is there, a step makes only what is missing and removes nothing (`_kept`). A step that fails is a FAIL
 row, whose fix names what puts it right: for a failure one of your settings causes, that setting in your deploy settings
-file, then `<wrapper> confirm` and `<wrapper> apply` (a clone of a repository that git does not find, or of one with no
-develop: the repository's name, NO_REPOSITORY; agentic files with no operator login: the login); for any other (the
+file, then `<wrapper> confirm` and `<wrapper> apply` (a clone of a repository that git does not find: the repository's
+name, NO_REPOSITORY; of one with no branch of the base branch's name: the base branch, NO_BASE_BRANCH; agentic files
+with no operator login: the login); for any other (the
 network, the disk), the start again, which runs the steps again once that is put right. The steps after it do not run,
 and no record is written.
 
@@ -240,15 +241,21 @@ class _Cause(NamedTuple):
 
 
 # The clone's: git finds no repository at the address the repository's name gives (GitHub asks a clone with no login
-# for one where it shows none; a path or a file:// address with none), or one with no develop branch.
+# for one where it shows none; a path or a file:// address with none); or the repository has no branch of the name
+# the base branch setting gives (config.base_branch, which the clone checks out).
 NO_REPOSITORY = _Cause(
     re.compile(
         r"repository not found|repository '[^']*' (?:not found|does not exist)|could not read username"
-        r"|does not appear to be a git repository|remote branch develop not found",
+        r"|does not appear to be a git repository",
         re.IGNORECASE,
     ),
-    "git finds no such repository, or one with no develop branch",
+    "git finds no such repository",
     "repo",
+)
+NO_BASE_BRANCH = _Cause(
+    re.compile(r"remote branch \S+ not found", re.IGNORECASE),
+    "the repository has no branch of the base branch's name",
+    "base_branch",
 )
 
 
@@ -261,7 +268,7 @@ def codeowner_teams(cfg: dict) -> dict:
     repo = paths.resolve(cfg)["repo"]
     if not k or not repo:
         return {}
-    text = gitops.codeowners(repo, "refs/remotes/origin/develop")
+    text = gitops.codeowners(repo, config.develop_ref(cfg))
     if text is None:
         return {}
     org = (cfg.get("codeowner_org") or (cfg.get("repo") or "").split("/")[0]).lower()
@@ -383,7 +390,7 @@ def _clone(cfg: dict, home) -> Check:
             "clone",
             f"{url} not cloned into {repo}",
             deploy.clone_commands(cfg, url=url),
-            (NO_REPOSITORY,),
+            (NO_REPOSITORY, NO_BASE_BRANCH),
         )
         clone = f"{url} cloned into {repo}, back to {since}"
     if os.path.lexists(wt):  # its checkout did not finish, or its clone is gone

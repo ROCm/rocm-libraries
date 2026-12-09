@@ -28,7 +28,7 @@ _spec = importlib.util.spec_from_file_location(
 tool = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tool)
 
-DEV = gitops.DEVELOP_REF
+DEV = gitops.branch_ref("develop")
 MISSING = "9" * 40
 PASS = "CARRIED pass carries no other open PR's commits"
 
@@ -71,8 +71,8 @@ class Repo(unittest.TestCase):
         g(r, "checkout", "-q", "-b", "eight")
         s["k1"] = commit(r, {"k/eight.cpp": "k\n"}, "k1")
         g(r, "update-ref", DEV, s["d2"])
-        g(r, "update-ref", gitops.base_ref("a"), s["a2"])
-        g(r, "update-ref", gitops.base_ref("feature"), s["j1"])
+        g(r, "update-ref", gitops.branch_ref("a"), s["a2"])
+        g(r, "update-ref", gitops.branch_ref("feature"), s["j1"])
 
     @classmethod
     def tearDownClass(cls):
@@ -117,7 +117,7 @@ class TestLibrary(Repo):
     def test_stacked_lists_what_the_base_holds_that_the_target_does_not(self):
         s = self.sha
         self.assertEqual(
-            carried.stacked(self.repo, DEV, gitops.base_ref("a")), [s["a2"], s["a1"]]
+            carried.stacked(self.repo, DEV, gitops.branch_ref("a")), [s["a2"], s["a1"]]
         )
         self.assertEqual(carried.stacked(self.repo, DEV, DEV), [])
 
@@ -173,7 +173,9 @@ class TestLibrary(Repo):
 class TestTool(Repo):
     def report(self, n, base=DEV, st=None):
         s = {1: "a2", 2: "b1", 3: "c1", 4: "d1", 5: "e1", 6: "m", 7: "h1", 8: "k1"}
-        return tool.report(self.repo, st or self.state(), n, self.sha[s[n]], base)
+        return tool.report(
+            self.repo, st or self.state(), n, self.sha[s[n]], base, "develop"
+        )
 
     def test_a_pr_carrying_another_prs_commits_lists_them_in_scope(self):
         s = self.sha
@@ -196,7 +198,7 @@ class TestTool(Repo):
         self,
     ):
         self.assertEqual(
-            self.report(3, base=gitops.base_ref("a")),
+            self.report(3, base=gitops.branch_ref("a")),
             [
                 "stacked: the base is #1's head branch a, with 2 commits not on develop: #1's own, which its review "
                 "reads; this PR's diff does not show them",
@@ -205,7 +207,7 @@ class TestTool(Repo):
         )
 
     def test_a_base_branch_no_open_pr_heads_is_not_named(self):
-        self.assertEqual(self.report(8, base=gitops.base_ref("feature")), [PASS])
+        self.assertEqual(self.report(8, base=gitops.branch_ref("feature")), [PASS])
 
     def test_a_merge_of_develop_brings_no_files(self):
         out = self.report(7)
@@ -242,7 +244,7 @@ class TestTool(Repo):
         self.assertEqual(out[1:3], ["  a/one.cpp", "  (+1 more files)"])
 
     def test_an_unreadable_range_skips(self):
-        out = tool.report(self.repo, self.state(), 2, MISSING, DEV)
+        out = tool.report(self.repo, self.state(), 2, MISSING, DEV, "develop")
         self.assertEqual(len(out), 1)
         self.assertTrue(
             out[0].startswith("CARRIED skip the PR's commits were not read ("), out

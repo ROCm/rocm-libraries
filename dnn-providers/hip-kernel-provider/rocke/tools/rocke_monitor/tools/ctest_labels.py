@@ -704,7 +704,7 @@ def changed_tests(repo: str, mb: str, head: str, K: str) -> list[str]:
     return sorted(f[len(K) + 1 :] for f in names if TEST_FILE.search(f))
 
 
-def needs(repo: str, head: str, K: str, base: str = prtree.DEVELOP) -> list[str]:
+def needs(repo: str, head: str, K: str, base: str) -> list[str]:
     """The blobs of the clone the check reads (`--fetch`): what it writes of the merge base's tree and the head's."""
     mb = prtree.merge_base(repo, base, head)
     return [
@@ -719,7 +719,7 @@ def run(
     head: str,
     out: pathlib.Path,
     K: str,
-    base: str = prtree.DEVELOP,
+    base: str,
     python: str | None = None,
     budget: float = BUDGET_S,
     lanes: list[dict] | None = None,
@@ -835,7 +835,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="the configure logs, each tree's entries and ctest_labels.json",
     )
-    ap.add_argument("--base", default=prtree.DEVELOP)
+    ap.add_argument("--base", default="", type=prtree.base_argument)
     ap.add_argument("--rocke-path", default="", type=prtree.folder_argument)
     ap.add_argument(
         "--python", default=None, help="an interpreter with PyYAML, for the YAML parser"

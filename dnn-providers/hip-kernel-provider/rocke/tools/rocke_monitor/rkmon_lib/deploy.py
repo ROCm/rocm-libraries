@@ -251,7 +251,11 @@ def clone_url(cfg: dict) -> str:
 
 def clone_commands(cfg: dict, url: str | None = None) -> list[list[str]]:
     """The commands that make the monitor's clone (nothing when it exists), its settings after it
-    (clone_settings_commands)."""
+    (clone_settings_commands): of the repository's base branch alone (config.base_branch).
+    """
+    # a call-time import: the image's gh layer loads this module with only paths.py beside it
+    from . import config
+
     repo = paths.get(cfg, "repo")
     since = cfg.get("clone_since") or default_since()
     if (pathlib.Path(repo) / ".git").exists():
@@ -264,7 +268,7 @@ def clone_commands(cfg: dict, url: str | None = None) -> list[list[str]]:
             "--no-checkout",
             "--single-branch",
             "--branch",
-            "develop",
+            config.base_branch(cfg),
             f"--shallow-since={since}",
             url or clone_url(cfg),
             repo,
@@ -285,9 +289,10 @@ def clone_settings_commands(cfg: dict) -> list[list[str]]:
 
 
 def wtdev_commands(cfg: dict) -> list[list[str]]:
-    """The develop worktree the checks and the worker read develop from (mkwt.py refreshes it), in a folder made first
-    for a tree PR code reads, as mkwt.py makes it."""
-    from . import prcode
+    """The develop worktree the checks and the worker read develop (the repository's base branch, config.base_branch)
+    from (mkwt.py refreshes it), in a folder made first for a tree PR code reads, as mkwt.py makes it.
+    """
+    from . import config, prcode
 
     wt = paths.worktree(cfg, "wtdev")
     if pathlib.Path(wt).exists():
@@ -305,7 +310,7 @@ def wtdev_commands(cfg: dict) -> list[list[str]]:
             "--no-checkout",
             "--detach",
             wt,
-            "refs/remotes/origin/develop",
+            config.develop_ref(cfg),
         ],
         [
             "git",
@@ -316,12 +321,15 @@ def wtdev_commands(cfg: dict) -> list[list[str]]:
             "--no-cone",
             *paths.sparse_dirs(cfg),
         ],
-        ["git", "-C", wt, "checkout", "-q", "--detach", "refs/remotes/origin/develop"],
+        ["git", "-C", wt, "checkout", "-q", "--detach", config.develop_ref(cfg)],
     ]
 
 
 def clone_check(cfg: dict) -> str | None:
     """Why the existing clone is not the one the toolkit expects, or None."""
+    # a call-time import: the image's gh layer loads this module with only paths.py beside it
+    from . import config
+
     repo = pathlib.Path(paths.get(cfg, "repo"))
     if not (repo / ".git").exists():
         return f"no clone at {repo}"
@@ -337,8 +345,9 @@ def clone_check(cfg: dict) -> str | None:
         and not url.startswith("file:")
     ):
         return f"its origin is {url}, not {want or cfg.get('repo')}"
-    if not run("rev-parse", "--verify", "-q", "refs/remotes/origin/develop"):
-        return "it has no develop (refs/remotes/origin/develop)"
+    ref = config.develop_ref(cfg)
+    if not run("rev-parse", "--verify", "-q", ref):
+        return f"it has no {config.base_branch(cfg)} ({ref})"
     return None
 
 

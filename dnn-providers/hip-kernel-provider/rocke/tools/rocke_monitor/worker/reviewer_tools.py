@@ -61,6 +61,7 @@ class Tree:
         self.pybin = venv if venv.exists() else pathlib.Path(sys.executable)
         self.toolkit = pathlib.Path(get("RKMON_TOOLKIT"))
         self.build = pathlib.Path(get("RKMON_BUILD"))
+        self.develop = get("RKMON_BASE_BRANCH")
         self.tmp = pathlib.Path(get("RKMON_TMP"))
         self.probes = (
             pathlib.Path(get("RKMON_PROBES", required=False) or self.root / "probes")
@@ -85,12 +86,12 @@ class Tree:
         return str(self.toolkit / "rk")
 
     def sha(self, tree: str = "head") -> str:
-        """The commit a tree holds: head (wt<N>), merged (wt<N>m) or base (the head's merge base with develop)."""
+        """The commit a tree holds: head (wt<N>), merged (wt<N>m) or base (the head's merge base with develop, the
+        repository's base branch: the job's RKMON_BASE_BRANCH)."""
         if tree == "base":
             if self._base is None:
-                self._base = _git(
-                    self.wt, "merge-base", "HEAD", "refs/remotes/origin/develop"
-                )
+                develop = f"refs/remotes/origin/{self.develop}"
+                self._base = _git(self.wt, "merge-base", "HEAD", develop)
             return self._base
         return _git(self.wtm if tree == "merged" else self.wt, "rev-parse", "HEAD")
 

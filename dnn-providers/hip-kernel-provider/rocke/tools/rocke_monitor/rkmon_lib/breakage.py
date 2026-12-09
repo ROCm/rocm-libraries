@@ -73,13 +73,18 @@ MENTION = re.compile(r"(?:(?<![\w/])#|[\w.-]+/[\w.-]+#|/(?:issues|pull)/)(\d{4,6
 FIXY = re.compile(
     r"\b(?:hot)?fix(?:e[sd]|ing)?\b|\b(?:repair|restore|revert|unbreak)", re.I
 )
-KNOWN_FAIL = re.compile(
-    r"\bfail\w*\s+(?:identically|also|too)\s+on\s+develop"
-    r"|\bfail\w*\s+on\s+develop\s+(?:too|as\s+well)"
-    r"|\b(?:same|identical(?:ly)?)\s+(?:failures?\s+)?on\s+develop"
-    r"|\b(?:known|pre-?existing|unrelated|remaining)\s+failures?",
-    re.I,
+# A sentence that lists known failures, those a PR shares with the base branch (config.base_branch), BRANCH here.
+KNOWN_FAIL = (
+    r"\bfail\w*\s+(?:identically|also|too)\s+on\s+BRANCH"
+    r"|\bfail\w*\s+on\s+BRANCH\s+(?:too|as\s+well)"
+    r"|\b(?:same|identical(?:ly)?)\s+(?:failures?\s+)?on\s+BRANCH"
+    r"|\b(?:known|pre-?existing|unrelated|remaining)\s+failures?"
 )
+
+
+def known_fail(develop: str) -> re.Pattern:
+    """KNOWN_FAIL where the base branch is DEVELOP."""
+    return re.compile(KNOWN_FAIL.replace("BRANCH", re.escape(develop)), re.I)
 
 
 def named_fixes(body: str) -> set[int]:
@@ -397,13 +402,12 @@ def mentions(text: str) -> set[int]:
     return {int(x) for x in MENTION.findall(text or "")}
 
 
-def fix_names(body: str) -> list[str]:
+def fix_names(body: str, develop: str) -> list[str]:
     """The test names a PR body names as its own work. A sentence that lists known failures ("fail identically on
-    develop", "known failures", "remaining failures") does not count: a PR that lists the failures it shares with
-    develop is no fix to them."""
-    keep = [
-        s for s in re.split(r"(?<=[.!?])\s+|\n", body or "") if not KNOWN_FAIL.search(s)
-    ]
+    develop", "known failures", "remaining failures"; known_fail, where the base branch is DEVELOP) does not count: a
+    PR that lists the failures it shares with develop is no fix to them."""
+    known = known_fail(develop)
+    keep = [s for s in re.split(r"(?<=[.!?])\s+|\n", body or "") if not known.search(s)]
     return sorted(set(TEST_NAME.findall("\n".join(keep))))[:200]
 
 
@@ -468,7 +472,7 @@ def fix_sweep(cfg: dict, st: dict) -> list[str]:
     once per head, and only when its title or files already match an issue. Each candidate prints a FIX_CANDIDATE line
     every tick until the orchestrator verifies it and links it (`rk fix-link`) or dismisses it (`rk fix-dismiss`).
     """
-    from .queue import DEVELOP, ensure_pr_ref
+    from .queue import ensure_pr_ref
 
     issues = [
         i
@@ -496,7 +500,9 @@ def fix_sweep(cfg: dict, st: dict) -> list[str]:
         if sc.get("head") != rec["head"] or sc.get("issues") != fp:
             try:
                 files = gitops.changed_files(
-                    cfg["paths"]["repo"], DEVELOP, ensure_pr_ref(cfg, rec)
+                    cfg["paths"]["repo"],
+                    config.develop_ref(cfg),
+                    ensure_pr_ref(cfg, rec),
                 )
             except (gitops.GitError, OSError):
                 continue
@@ -538,7 +544,7 @@ def fix_sweep(cfg: dict, st: dict) -> list[str]:
                     break  # the next tick tries this PR again
                 sc["body"] = {
                     "refs": sorted(mentions(body))[:100],
-                    "names": fix_names(body),
+                    "names": fix_names(body, config.base_branch(cfg)),
                 }
             sig = signals(cfg, i, rec, sc)
             if sig:

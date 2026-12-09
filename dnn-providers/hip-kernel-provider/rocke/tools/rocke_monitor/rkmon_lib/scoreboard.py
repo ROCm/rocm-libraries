@@ -221,12 +221,13 @@ class Records:
         """In-scope PRs merged into develop: {n: {ts, author, sha, exact}}; `exact`: ts is the merge time."""
         if self._landings is not None:
             return self._landings
+        develop = config.base_branch(self.cfg)
         out: dict[int, dict] = {}
         for e in self.events:
             if e.get("kind") != "MERGED" or not e.get("pr"):
                 continue
             rec = self.prs.get(str(e["pr"])) or {}
-            if rec.get("base", "develop") != "develop":
+            if not gitops.is_develop(rec.get("base"), develop):
                 continue
             out[int(e["pr"])] = {
                 "ts": e.get("merged_at") or e["ts"],
@@ -245,7 +246,7 @@ class Records:
             if (
                 rec.get("status") != "merged"
                 or n in out
-                or rec.get("base", "develop") != "develop"
+                or not gitops.is_develop(rec.get("base"), develop)
             ):
                 continue
             ts = logged.get(n) or rec.get("gone_at")
@@ -838,7 +839,10 @@ def github_merges(
     sc, out, notes = config.scope(cfg), {}, []
     have = R.landings()
     for label in sc.searched():
-        q = f'repo:{cfg["repo"]} is:pr is:merged base:develop label:"{label}" merged:>={since.date().isoformat()}'
+        q = (
+            f'repo:{cfg["repo"]} is:pr is:merged base:{config.base_branch(cfg)} label:"{label}"'
+            f" merged:>={since.date().isoformat()}"
+        )
         try:
             items = gh.rest(
                 f"search/issues?q={quote(q)}&per_page=100",

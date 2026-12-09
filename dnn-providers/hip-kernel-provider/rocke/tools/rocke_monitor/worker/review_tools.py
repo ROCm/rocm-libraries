@@ -53,9 +53,10 @@ PR_CODE = (
 
 
 class Tree:
-    """One PR's trees and the machine's paths."""
+    """One PR's trees and the machine's paths; DEVELOP: develop's ref, the repository's base branch's
+    (config.develop_ref)."""
 
-    def __init__(self, ws, n, root, project_path: str, trees=None):
+    def __init__(self, ws, n, root, project_path: str, develop: str, trees=None):
         self.ws, self.n = pathlib.Path(ws), str(n)
         self.root = pathlib.Path(root)
         base = pathlib.Path(trees) if trees else self.root
@@ -63,6 +64,7 @@ class Tree:
         self.wt = (base / f"wt{n}").resolve()
         self.wtm = (base / f"wt{n}m").resolve()
         self.project_path = project_path.strip("/")
+        self.develop = develop
         self.project = self.wt / self.project_path
         venv = self.root / "venv" / "bin" / "python"
         self.pybin = venv if venv.exists() else pathlib.Path(sys.executable)
@@ -84,9 +86,7 @@ class Tree:
         """The commit a tree holds: head (wt<N>), merged (wt<N>m) or base (the head's merge base with develop)."""
         if tree == "base":
             if self._base is None:
-                self._base = _git(
-                    self.wt, "merge-base", "HEAD", "refs/remotes/origin/develop"
-                )
+                self._base = _git(self.wt, "merge-base", "HEAD", self.develop)
             return self._base
         return _git(self.wtm if tree == "merged" else self.wt, "rev-parse", "HEAD")
 

@@ -200,12 +200,14 @@ def script(
 ) -> str:
     """The job's bash for a tool-loop or none stage (the local worker's is review.worker_script). `base`: the PR's base
     branch, which mkwt.py merges (RKMON_BASE; develop when none)."""
+    from .review import mkwt_env  # a call-time import: review imports the stages
+
     root = (cfg.get("paths") or {}).get("root") or str(MONITOR.parent)
     line1 = bindings.first_line(cfg)
     env = (
         f"REVIEW_ROUND={round_word} REVIEW_LINE1={shlex.quote(line1)} "
         f"SPARSE_EXTRA={shlex.quote(' '.join(extra_sparse))} RKMON_REVIEW_ROOT={shlex.quote(root)} "
-        + ("" if base in (None, "", "develop") else f"RKMON_BASE={shlex.quote(base)} ")
+        + mkwt_env(cfg, base)
     )
     mode = " --retry" if retry else " --stage-only" if stage.name == "none" else ""
     wipe = (

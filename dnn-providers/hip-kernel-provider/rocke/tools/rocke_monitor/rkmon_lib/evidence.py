@@ -35,7 +35,7 @@ import subprocess
 import sys
 import time
 
-from . import bindings, paths, prior_settled
+from . import bindings, config, paths, prior_settled
 from .snapshot import same_commit
 
 WORKER = pathlib.Path(__file__).resolve().parent.parent / "worker"
@@ -110,6 +110,7 @@ def tree_for(cfg: dict, folder: pathlib.Path, n: int, header: dict):
         n,
         (cfg.get("paths") or {}).get("root") or str(folder.parent.parent),
         paths.repository_folder(cfg),
+        config.develop_ref(cfg),
         trees=header.get("trees") or None,
     )
 

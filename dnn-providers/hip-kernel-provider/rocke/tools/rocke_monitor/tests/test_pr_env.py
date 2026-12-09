@@ -13,6 +13,8 @@
   data back as data.
 - `host(env)` is the list's variables and the caller's HOME, TMPDIR and RKMON_RAMDISK: PR code's environment on a
   host; the launcher's data never holds RKMON_RAMDISK.
+- Each setting a worker script requires (worker/rkenv.py REQUIRED) is on the list: a worker script run in a PR
+  runner's slot (build_native.py, run_suite.py) passes its settings check with the environment the launcher hands it.
 """
 
 import io
@@ -276,6 +278,46 @@ class TestMain(unittest.TestCase):
         self.assertEqual(
             pr_env.allowed({**NEEDED, **HOST_ONLY}), {**NEEDED, **pr_env.FIXED}
         )
+
+    def test_a_worker_script_in_a_slot_has_the_settings_it_requires(self):
+        """A job's environment, with each setting a worker script requires, as the launcher hands it to a PR runner
+        (data, then parse) and as `pr_env.py CMD` runs a command on a host: the script's settings check (rkenv.load)
+        passes, with no setting given to the slot directly."""
+        import rkenv
+
+        job = {
+            **SECRET_LIKE,
+            **NEEDED,
+            **{name: f"/w/{name.lower()}" for name in rkenv.REQUIRED},
+        }
+        check = (
+            f"import sys; sys.path.insert(0, {str(ROOT / 'worker')!r}); import rkenv; rkenv.load();"
+            " print('settings ok')"
+        )
+        slot = pr_env.parse(pr_env.data(job))
+        for how, argv, env in (
+            ("in a slot", [sys.executable, "-B", "-c", check], slot),
+            (
+                "on a host",
+                [
+                    sys.executable,
+                    "-I",
+                    str(ROOT / "worker" / "pr_env.py"),
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    check,
+                ],
+                job,
+            ),
+        ):
+            with self.subTest(how=how):
+                p = subprocess.run(
+                    argv, env=env, capture_output=True, text=True, timeout=60
+                )
+                self.assertEqual(
+                    (p.returncode, p.stdout, p.stderr), (0, "settings ok\n", "")
+                )
 
     def test_no_command_is_a_usage_error(self):
         err = io.StringIO()

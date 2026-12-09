@@ -472,8 +472,8 @@ def ci_premise(cfg: dict, store, n: int, ready: dict, notes: str = "") -> list[s
         ).split()
     except gitops.GitError:
         base = [ready["dev"]]
-    branch = ready.get("base")
-    name = "develop" if gitops.is_develop(branch) else f"the base {branch}"
+    branch, develop = ready.get("base"), config.base_branch(cfg)
+    name = develop if gitops.is_develop(branch, develop) else f"the base {branch}"
     why = known_infra.explain(
         cfg,
         store.load() if store is not None else {},
@@ -568,6 +568,29 @@ def new_activity(cfg: dict, slug: str, n: int, since: str) -> tuple[int, int, in
     )
 
 
+# The stop when the PR's base changed some of the PR's own files since DEVBASE: its name is the repository's base
+# branch (config.base_branch), or FEATURE_BASE's for a PR on a feature branch. `rk spec-post --devbase-recheck` reads
+# it back through moved_pattern, which is built from the same text.
+MOVED = "premise: {name} changed {k} of this PR's own files since DEVBASE {devbase}"
+FEATURE_BASE = "the base {branch}"
+
+
+def _pattern(text: str, groups: dict) -> str:
+    """TEXT, a format string, as a pattern: each {field} the pattern GROUPS gives it, the rest matched as it is."""
+    parts = re.split(r"\{(\w+)\}", text)
+    return "".join(groups[p] if i % 2 else re.escape(p) for i, p in enumerate(parts))
+
+
+def moved_pattern(develop: str) -> re.Pattern:
+    """MOVED's pattern where the base branch is DEVELOP: its groups are the name (DEVELOP or FEATURE_BASE's), the
+    count of files and DEVBASE."""
+    feature = _pattern(FEATURE_BASE, {"branch": r"\S+"})
+    name = f"({re.escape(develop)}|{feature})"
+    return re.compile(
+        "^" + _pattern(MOVED, {"name": name, "k": r"(\d+)", "devbase": r"(\S+)"})
+    )
+
+
 def _premises(cfg: dict, n: int, spec: dict, out: list[str]) -> dict:
     """What GitHub and git say now, against the verifier's premises; `out` gets the lines as they come."""
     slug, repo = cfg["repo"], paths.get(cfg, "repo")
@@ -586,18 +609,22 @@ def _premises(cfg: dict, n: int, spec: dict, out: list[str]) -> dict:
         )
     # The PR's base branch (`base.ref`): develop, or the feature branch it targets, read from the
     # mirror once fetched. DEVBASE and CONFLICTS are against it.
-    branch = live.get("base") or "develop"
-    if gitops.is_develop(branch):
-        dev, name = gh.rest(f"repos/{slug}/commits/develop", jq=".sha"), "develop"
+    develop = config.base_branch(cfg)
+    branch = live.get("base") or develop
+    if gitops.is_develop(branch, develop):
+        dev, name = gh.rest(f"repos/{slug}/commits/{develop}", jq=".sha"), develop
         out.append(f"develop: {dev[:10]}")
     else:
-        gitops.fetch_base(repo, branch)
+        gitops.fetch_base(repo, branch, develop)
         dev, name = (
-            gitops.git(repo, "rev-parse", gitops.base_ref(branch)).strip(),
-            f"the base {branch}",
+            gitops.git(repo, "rev-parse", gitops.base_ref(branch, develop)).strip(),
+            FEATURE_BASE.format(branch=branch),
         )
         out.append(f"base {branch}: {dev[:10]}")
-    for fetch in (gitops.fetch_develop, lambda r: gitops.fetch_pr(r, n)):
+    for fetch in (
+        lambda r: gitops.fetch_develop(r, develop),
+        lambda r: gitops.fetch_pr(r, n),
+    ):
         try:
             fetch(repo)
         except gitops.GitError:
@@ -617,9 +644,8 @@ def _premises(cfg: dict, n: int, spec: dict, out: list[str]) -> dict:
     if moved:
         raise Stop(
             *moved[:10],
-            f"premise: {name} changed {len(moved)} of this PR's own files since DEVBASE "
-            f"{spec['DEVBASE']} (above): re-check them at {dev[:10]} (review_procedure step 4), "
-            "then set DEVBASE: stop",
+            MOVED.format(name=name, k=len(moved), devbase=spec["DEVBASE"])
+            + f" (above): re-check them at {dev[:10]} (review_procedure step 4), then set DEVBASE: stop",
         )
     tree, conflicts = gitops.merge_tree(repo, dev, sha)
     if tree is None:

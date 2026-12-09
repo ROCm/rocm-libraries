@@ -52,15 +52,6 @@
           "x-class": "public",
           "x-used-by": [],
           "x-internal": "clone_since"
-        },
-        "base_branch": {
-          "description": "The branch the monitor watches for changes. Default: \"\", which means the repository's default branch.",
-          "type": "string",
-          "default": "",
-          "x-default-means": "the repository's default branch",
-          "x-class": "public",
-          "x-used-by": [],
-          "x-internal": "base_branch"
         }
       }
     },

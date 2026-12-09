@@ -163,6 +163,17 @@ def load_profile(cfg: dict) -> dict:
     return p
 
 
+def develop_note(cfg: dict) -> str:
+    """The line the drafter's and the quality lane's system messages carry, as the review book's does: what
+    "develop" means (config.base_branch)."""
+    from rkmon_lib import config
+
+    return (
+        f"\"develop\" in these instructions and in your tools' output means the repository's base branch, "
+        f"{config.base_branch(cfg)}."
+    )
+
+
 # --- the staged PR data -----------------------------------------------------------------------------------------------
 
 
@@ -510,10 +521,17 @@ class Session:
         self.role = role
         self.clock = clock
         self.profile = profile or load_profile(cfg)
-        from rkmon_lib import paths
+        from rkmon_lib import config, paths
 
         root = (cfg.get("paths") or {}).get("root") or str(MONITOR.parent)
-        self.t = rt.Tree(self.ws, n, root, paths.repository_folder(cfg), trees=trees)
+        self.t = rt.Tree(
+            self.ws,
+            n,
+            root,
+            paths.repository_folder(cfg),
+            config.develop_ref(cfg),
+            trees=trees,
+        )
         self.pr = self.ws / "pr"
         self.meta = parse_meta(_read(self.pr / "meta.md"))
         self.round = round_word or self.meta.get("round") or "First-round"
@@ -563,7 +581,9 @@ class Session:
             f"You are the first-pass reviewer of one pull request to {self.profile['project']}. You work "
             "only through your tools: they read the PR's trees (head; merged with develop; the merge base), "
             "its diff and its staged review data. A stronger reviewer verifies your work, so precision "
-            "beats volume: one real defect with evidence is worth more than five guesses.\n\n"
+            "beats volume: one real defect with evidence is worth more than five guesses. "
+            + develop_note(cfg)
+            + "\n\n"
             + self.profile["rules"]
         )
 
@@ -1636,7 +1656,7 @@ class Session:
             rt.full_sha(wt, self.mk["develop"]) if self.mk.get("develop") else ""
         )
         if not self.dev_now:
-            self.dev_now = rt.full_sha(wt, "refs/remotes/origin/develop")
+            self.dev_now = rt.full_sha(wt, self.t.develop)
         if self.ours:
             self.then_head = rt.full_sha(wt, self.ours["head"])
             if self.then_head and self.dev_now:

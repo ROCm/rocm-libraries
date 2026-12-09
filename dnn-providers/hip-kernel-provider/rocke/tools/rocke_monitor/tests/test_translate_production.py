@@ -574,7 +574,7 @@ class TestTheFixture(_Translation):
         self.assertEqual(
             s[tp.STATE],
             [
-                "codeowner_teams, clone_since, base_branch, worker.model_name, worker.chat_path, worker.models_url, "
+                "codeowner_teams, clone_since, worker.model_name, worker.chat_path, worker.models_url, "
                 "worker.probe, ci_infra_site_signatures, publish.html.host_keys, jira.accounts"
             ],
         )

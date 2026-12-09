@@ -286,7 +286,7 @@ def check(
     repo: str,
     head: str,
     K: str,
-    base: str = prtree.DEVELOP,
+    base: str,
     budget: float = BUDGET_S,
 ) -> dict:
     t0 = time.monotonic()
@@ -372,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", required=True)
     ap.add_argument("--head", required=True)
-    ap.add_argument("--base", default=prtree.DEVELOP)
+    ap.add_argument("--base", default="", type=prtree.base_argument)
     ap.add_argument("--rocke-path", default="", type=prtree.folder_argument)
     ap.add_argument("--budget", type=float, default=BUDGET_S)
     a = ap.parse_args(argv)

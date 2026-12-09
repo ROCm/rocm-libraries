@@ -4,7 +4,8 @@
 """Usage: mkwt.py <PR number>
 
 Fetches the PR head and develop, creates sparse worktrees wt<N> (head) and wt<N>m (head merged with develop),
-refreshes wtdev to develop (made on first use), and lists files that conflict with develop.
+refreshes wtdev to develop (made on first use), and lists files that conflict with develop. "develop" here is the
+repository's base branch, the job's RKMON_BASE_BRANCH (config base_branch).
 RKMON_BASE (optional): the PR's base branch when it is not develop (a feature branch, the PR's base.ref). It is
 fetched too, and wt<N>m merges it instead of develop; the log's develop=, behind/ahead and "conflicting files vs
 develop:" lines are then about it, and base=<branch> ends the first line.
@@ -71,9 +72,10 @@ def main(argv: list) -> int:
 
 def stage(D: str, R: str, N: str) -> int:
     since = rkenv.clone_since(R)
-    B = os.environ.get("RKMON_BASE") or "develop"
+    DEV = os.environ["RKMON_BASE_BRANCH"]
+    B = os.environ.get("RKMON_BASE") or DEV
     BR = f"origin/{B}"
-    extra = [] if B == "develop" else [f"+refs/heads/{B}:refs/remotes/origin/{B}"]
+    extra = [] if B == DEV else [f"+refs/heads/{B}:refs/remotes/origin/{B}"]
     must_fetch(
         git(
             "-C",
@@ -84,7 +86,7 @@ def stage(D: str, R: str, N: str) -> int:
             *([f"--shallow-since={since}"] if since else []),
             "origin",
             f"+refs/pull/{N}/head:refs/remotes/origin/pr{N}",
-            "+develop:refs/remotes/origin/develop",
+            f"+refs/heads/{DEV}:refs/remotes/origin/{DEV}",
             *extra,
         )
     )
@@ -154,7 +156,7 @@ def stage(D: str, R: str, N: str) -> int:
     ):
         echo(f"!! merge with {B} has conflicts in wt{N}m")
     if not os.path.isdir(f"{D}/wtdev"):
-        add_tree(R, f"{D}/wtdev", "origin/develop")
+        add_tree(R, f"{D}/wtdev", f"origin/{DEV}")
         must(
             git(
                 "-C",
@@ -165,11 +167,11 @@ def stage(D: str, R: str, N: str) -> int:
                 *words(sparse),
             )
         )
-    must(git("-C", f"{D}/wtdev", "checkout", "-q", "--detach", "origin/develop"))
+    must(git("-C", f"{D}/wtdev", "checkout", "-q", "--detach", f"origin/{DEV}"))
     rc, mb = capture(git("-C", R, "merge-base", f"origin/pr{N}", BR))
     if rc:
         return rc
-    on = "" if B == "develop" else f" base={B}"
+    on = "" if B == DEV else f" base={B}"
     head = capture(git("-C", R, "rev-parse", "--short=10", f"origin/pr{N}"))[1]
     dev = capture(git("-C", R, "rev-parse", "--short=10", BR))[1]
     echo(f"head={head} develop={dev} merge-base={mb[:10]}{on}")

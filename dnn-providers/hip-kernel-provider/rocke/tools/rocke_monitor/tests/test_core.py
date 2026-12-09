@@ -1070,9 +1070,9 @@ class TestScope(unittest.TestCase):
             self.order.append(f"pr{n}")
             return real_pr(repo, n)
 
-        def fetch_develop(repo):
+        def fetch_develop(repo, develop):
             self.order.append("develop")
-            return real_dev(repo)
+            return real_dev(repo, develop)
 
         for name, fn in (("fetch_pr", fetch_pr), ("fetch_develop", fetch_develop)):
             p = mock.patch.object(gitops, name, fn)
@@ -1309,6 +1309,31 @@ class TestFacts(unittest.TestCase):
     HEAD, OLD, OLDER = "c" * 40, "b" * 40, "a" * 40
     ASK = "These two are still open before this can merge."
 
+    def test_the_repository_is_private_only_when_github_says_so(self):
+        """The title's visibility: "private" only for GitHub's true; false is public, and so is an answer not read or
+        not true or false, with why, so a public history's rules, which hold unless it says private, still hold.
+        """
+        from unittest import mock
+
+        from rkmon_lib import facts
+
+        def failing(*_a, **_k):
+            raise RuntimeError("gh: Bad Gateway (HTTP 502)")
+
+        for answer, want in (
+            ("true", "private"),
+            ("false", "public"),
+            (
+                failing,
+                "public (not read, so taken as public: gh: Bad Gateway (HTTP 502))",
+            ),
+            ("", "public (GitHub said '', so taken as public)"),
+        ):
+            with self.subTest(want=want):
+                rest = answer if callable(answer) else (lambda *_a, _v=answer, **_k: _v)
+                with mock.patch.object(facts.gh, "rest", rest):
+                    self.assertEqual(facts.visibility({"repo": "o/r"}), want)
+
     def gh_fakes(self, threads_fail=False):
         from rkmon_lib import post
 
@@ -1319,6 +1344,7 @@ class TestFacts(unittest.TestCase):
             + self.ASK
         )
         rest = {
+            "repos/ROCm/r": "false",  # .private: the facts' title says public
             "repos/ROCm/r/pulls/7": {
                 "sha": self.HEAD,
                 "state": "open",
@@ -1836,6 +1862,14 @@ class TestFacts(unittest.TestCase):
             self.assertEqual(
                 after, before
             )  # read-only: no state, ledger or journal write
+        # The title: what "develop" means, and whether the repository is public, where a public history's rules hold.
+        self.assertTrue(
+            re.match(
+                r"# Facts for #7, read \S+; develop is the branch develop; the repository is public\n",
+                text,
+            ),
+            text[:200],
+        )
         self.assertIn(
             f"== head and state\n{self.HEAD} open draft=false mergeable=true blocked by dev-a into develop "
             "updated 2026-11-02T10:19:53Z | perf: quad_perm\n(the last tick saw head bbbbbbbbbb: the PR moved "

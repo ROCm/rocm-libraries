@@ -1642,7 +1642,7 @@ def pr_code_callers(p: Proof) -> None:
     )
     drafter = tools_call(
         "review_tools",
-        f"t = rt.Tree({PR7!r}, 7, {L.WORK_DIR!r}, 'rk'); "
+        f"t = rt.Tree({PR7!r}, 7, {L.WORK_DIR!r}, 'rk', 'refs/remotes/origin/develop'); "
         "print(rt.run_tool(t, 'probe', {'name': 'leak', 'tree': 'head'})[0])",
     )
     p.check(

@@ -157,7 +157,9 @@ class GitCase(unittest.TestCase):
 
 class TestMergeOnly(GitCase):
     def mo(self, new):
-        return review.merge_only(str(self.repo), self.old, new, lazy=False)
+        return review.merge_only(
+            str(self.repo), self.old, new, "refs/remotes/origin/develop", lazy=False
+        )
 
     def test_one_merge_and_several_merges(self):
         self.assertEqual(self.mo(self.m1), {"merges": 1, "own": 0})
@@ -190,7 +192,13 @@ class TestMergeOnly(GitCase):
         self.assertIsNone(self.mo(self.retrigger))
         self.assertIsNone(self.mo(self.rebased))
         self.assertIsNone(
-            review.merge_only(str(self.repo), "f" * 40, self.m1, lazy=False)
+            review.merge_only(
+                str(self.repo),
+                "f" * 40,
+                self.m1,
+                "refs/remotes/origin/develop",
+                lazy=False,
+            )
         )  # an old head the clone lacks
 
     def test_a_develop_newer_than_the_mirrors_reads_as_the_prs_own(self):

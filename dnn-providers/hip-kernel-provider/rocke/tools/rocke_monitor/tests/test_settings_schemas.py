@@ -115,6 +115,7 @@ KEYS = {
         "repository.folder",
         "repository.scope_labels",
         "repository.shared_label_folders",
+        "repository.base_branch",
         "host.resources.cpus",
         "host.resources.memory_gib",
         "host.resources.ramdisk_gib",
@@ -250,7 +251,6 @@ STATE_KEYS = {
     "schema_version",
     "repository.codeowner_teams",
     "repository.clone_since",
-    "repository.base_branch",
     "model_bindings",
     "model_bindings.*.display_name",
     "model_bindings.*.chat_path",
@@ -1300,10 +1300,10 @@ class TestTheSchemas(unittest.TestCase):
                 self.assertEqual([r for r in rows if r.status != Status.PASS], [])
 
     def test_the_key_counts(self):
-        """116 deploy keys, the header's two included and each named map counted once, 114 of them in the every-key
+        """117 deploy keys, the header's two included and each named map counted once, 115 of them in the every-key
         text, which comments out the serve block that delivery "publish" does not choose; 21 build keys.
         """
-        self.assertEqual(len(KEYS["deploy"]), 116)
+        self.assertEqual(len(KEYS["deploy"]), 117)
         self.assertEqual(len(KEYS["build"]), 21)
         deploy = file_types.DEPLOY
         with tempfile.TemporaryDirectory() as d:
@@ -1314,7 +1314,7 @@ class TestTheSchemas(unittest.TestCase):
             values = settings_file.read(path, deploy).values
         values = {"kind": deploy.kind, "schema_version": deploy.version, **values}
         shown = [k for k in KEYS["deploy"] if found(values, k)]
-        self.assertEqual(len(shown), 114)
+        self.assertEqual(len(shown), 115)
         self.assertEqual(
             [k for k in KEYS["deploy"] if k not in shown],
             [f"{TEAM}.serve.address", f"{TEAM}.serve.port"],

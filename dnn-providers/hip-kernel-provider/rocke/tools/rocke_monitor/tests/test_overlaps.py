@@ -667,13 +667,15 @@ class TestGroups(unittest.TestCase):
             },
         }
         self.assertEqual(
-            ov.related_pairs(st),
+            ov.related_pairs(st, "develop"),
             {frozenset((1, 2)), frozenset((2, 3)), frozenset((1, 3))},
         )
         self.assertEqual(
-            ov.head_keys(st)["2"], ("b" * 12 + "^" + "a" * 12, "a" * 40)
+            ov.head_keys(st, "develop")["2"], ("b" * 12 + "^" + "a" * 12, "a" * 40)
         )  # read against its base PR
-        self.assertEqual(ov.head_keys(st)["1"], ("a" * 12, ov.DEVELOP))
+        self.assertEqual(
+            ov.head_keys(st, "develop")["1"], ("a" * 12, "refs/remotes/origin/develop")
+        )
 
 
 class TestLandOrder(unittest.TestCase):

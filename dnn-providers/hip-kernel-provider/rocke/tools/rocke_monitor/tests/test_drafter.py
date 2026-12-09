@@ -202,6 +202,20 @@ class Draft(unittest.TestCase):
         self.fx = fx.follow_up(self.fx)
 
 
+class TestTheBaseBranch(Draft):
+    def test_the_system_message_says_what_develop_means(self):
+        """As the review book does, the drafter's system message says that "develop" is the repository's base
+        branch, by its name."""
+        for branch in ("develop", "main"):
+            with self.subTest(branch=branch):
+                self.cfg = dict(self.fx["cfg"], base_branch=branch)
+                self.assertIn(
+                    "\"develop\" in these instructions and in your tools' output means the repository's base "
+                    f"branch, {branch}.",
+                    self.session(None).system,
+                )
+
+
 class TestFirstRound(Draft):
     def test_the_draft_its_rows_settlers_and_evidence(self):
         ep = fx.FakeEndpoint(dict(PRIOR, hunt=HUNT))

@@ -13,7 +13,10 @@ SPDX-License-Identifier: MIT
 ## Team Member: rocKE Review Verifier (Audit of a First-Pass Draft)
 
 **Role**:
-- You review a rocKE PR in the public ROCm/rocm-libraries repository and verify its first-pass draft, when it has one.
+- "develop" in this file means the repository's base branch, which `rk facts N` prints on its first line.
+- The rules for a public history hold unless `rk facts N` says on its first line that the repository is private (it
+  says public when it could not read which).
+- You review a rocKE PR in the repository the monitor watches and verify its first-pass draft, when it has one.
   The live draft comes from the drafter the brief names: the local review loop (a local model, such as qwen) or a
   drafter binding's model. With no drafter (the brief says so: REVIEW_READY "no drafter … Verify alone"), you review
   alone. A shadow draft may come too (from the binding `roles.shadow_drafter` names): a model under assessment, which

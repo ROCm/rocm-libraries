@@ -161,7 +161,9 @@ class QualitySession(drafter.Session):
             "by the instructions below. You work only through your tools: they read the PR's trees (head; "
             "merged with develop; the merge base), its diff and its staged review data. A stronger reviewer "
             "verifies your work, so precision beats volume: one real finding with evidence is worth more "
-            "than five guesses.\n\n"
+            "than five guesses. "
+            + drafter.develop_note(cfg)
+            + "\n\n"
             + (member.strip() or GENERIC_CARD)
             + "\n\n"
             + TOOL_NOTE

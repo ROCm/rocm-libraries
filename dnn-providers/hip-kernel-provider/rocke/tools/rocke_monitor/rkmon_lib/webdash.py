@@ -1148,7 +1148,7 @@ def pipeline(cfg: dict, st: dict, store, plan: list[dict], q: list[dict]) -> lis
             approval.append(r["n"])
     order = [r["n"] for r in m["rows"]]
     cand.sort(key=order.index)  # landing order
-    merged = merges.series(st, store, 1)[-1][
+    merged = merges.series(cfg, st, store, 1)[-1][
         2
     ]  # the tile's and the chart's source: develop merges only
     return [
@@ -1842,7 +1842,7 @@ def render(
     )  # follow-ups waiting for the gap after our last review of their PR
     gap_word = gap_label(cfg)
     saves = daylog.saves_since(store, 7) if admin else {}
-    landed = merges.series(st, store)
+    landed = merges.series(cfg, st, store)
     week = sum(c for _, c, _ in landed[-7:])
     incs = [
         x

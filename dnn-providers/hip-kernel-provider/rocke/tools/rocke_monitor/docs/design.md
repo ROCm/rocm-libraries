@@ -332,8 +332,8 @@ Everything lives in the monitor's home (`/work/monitor` in the container).
 
 ## Guardrails
 
-The monitor works on other people's pull requests, in a public repository, under the operator's GitHub login, so its
-guardrails keep each decision with a person and make every write deliberate:
+The monitor works on other people's pull requests, often in a public repository, under the operator's GitHub login,
+so its guardrails keep each decision with a person and make every write deliberate:
 
 - **People decide.** It never approves, merges directly or dismisses a review, so whether a PR merges stays a
   person's call ([What GitHub guards, and the gap](#what-github-guards-and-the-gap)). What only a person can put right

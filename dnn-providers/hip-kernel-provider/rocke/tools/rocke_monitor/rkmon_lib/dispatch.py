@@ -282,9 +282,6 @@ def pack(
 
 # --- rk spec-post -----------------------------------------------------------------------------------------------------
 
-DEVBASE_STOP = re.compile(
-    r"^premise: (develop|the base \S+) changed (\d+) of this PR's own files since DEVBASE (\S+)"
-)
 BASE_LINE = re.compile(r"^(?:develop|base \S+): ([0-9a-f]{7,40})$")
 
 
@@ -350,7 +347,8 @@ def recheck_devbase(
     """After a premise stop: when it is develop's change to the PR's own files and every other premise is true at
     today's develop, develop's diff stat for those files (nothing posted); else what stops it.
     """
-    m = DEVBASE_STOP.match(lines[-1]) if lines else None
+    develop = config.base_branch(cfg)
+    m = premises.moved_pattern(develop).match(lines[-1]) if lines else None
     dev = next((b.group(1) for b in map(BASE_LINE.match, lines) if b), None)
     if not m or not dev:
         return [
@@ -383,7 +381,8 @@ def recheck_devbase(
     conflicts = next(
         (x for x in again_lines if x.startswith("conflicts: ")), "conflicts: ?"
     )
-    word = "develop" if m.group(1) == "develop" else "base " + m.group(1).split()[-1]
+    # notes.md's premises: line names the base branch's commit `develop <sha>` (spec.notes), whatever its name
+    word = "develop" if m.group(1) == develop else "base " + m.group(1).split()[-1]
     return out + [
         f"devbase-recheck: every other premise is true at {dev} ({conflicts}). Run the saved probes on a merge "
         f"with it if the PR has any (review_procedure step 4); unchanged: set `{word} {dev}` in notes.md's "

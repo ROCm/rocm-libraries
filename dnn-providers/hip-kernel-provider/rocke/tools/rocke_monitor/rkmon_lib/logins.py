@@ -188,8 +188,15 @@ def _state(cfg: dict, entry, gh_sides: dict | None = None) -> tuple[str, str]:
             if not unknown:
                 return "SET", f"{login} {ghlogins.may(side, gh_side)}"
         else:
+            if side.get("reads") is False:
+                return (
+                    "WRONG",
+                    f"{login} cannot read the repository ({side.get('read_why')}): the monitor reads with it",
+                )
             if can is False:
                 return "SET", f"{login} reads only"
+            if can is True and ghlogins.may_write(side):
+                return "SET", ghlogins.private_writer(login, "the repository")
             if can is True:
                 why = f" ({side['why']})" if side.get("why") else ""
                 return (

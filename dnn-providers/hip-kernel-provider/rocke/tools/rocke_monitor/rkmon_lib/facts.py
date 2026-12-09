@@ -13,7 +13,9 @@ post.our_last_review reads it; the time of our last review, posted or kept, afte
 other people's comments listed, by the follow-up gap's rule (plan.last_review_time; in a mirror, the live monitor's
 last post); the ABI lanes from the last queue computation, as `rk abi` prints them; the open develop issues are read
 fresh and listed as `rk breakages` lists them, without saving any state. A section that cannot be read says so, and the
-others still print.
+others still print. The title names the repository's base branch (config.base_branch), which "develop" means in the
+briefs, the review book and the skill, and whether the repository is public or private (visibility: public when not
+read), as the post rules for a public history hold unless it is private.
 
 Also `rk heads N...`: one line per PR, read live.
 """
@@ -403,13 +405,31 @@ SECTIONS = (
 )
 
 
+def visibility(cfg: dict) -> str:
+    """Whether the repository (config `repo`) is public or private, as GitHub says: "private" only when GitHub says
+    so, else "public", with why when GitHub's answer was not read or not true or false. The rules for what a post may
+    say in a public repository's history hold unless this says "private", so a failed read keeps them.
+    """
+    try:
+        private = str(gh.rest(f"repos/{cfg['repo']}", jq=".private")).strip().lower()
+    except Exception as exc:  # noqa: BLE001 - the title still prints
+        return f"public (not read, so taken as public: {str(exc)[:120]})"
+    if private in ("true", "false"):
+        return "private" if private == "true" else "public"
+    return f"public (GitHub said {private!r}, so taken as public)"
+
+
 def render(cfg: dict, st: dict, store, n: int) -> tuple[list[str], int]:
     """The facts for PR n, section by section, and how many sections could not be read."""
     from . import mirror
 
     posts, last = last_review(cfg, st, store, n)
     ctx = {"posts": posts, "last_review": last, "until": mirror.posts_until(cfg, st, n)}
-    out, failed = [f"# Facts for #{n}, read {now()}"], 0
+    develop = config.base_branch(cfg)
+    out = [
+        f"# Facts for #{n}, read {now()}; develop is the branch {develop}; the repository is {visibility(cfg)}"
+    ]
+    failed = 0
     for title, section in SECTIONS:
         out.append("== " + title.format(me=config.operator_login(cfg)))
         try:
