@@ -332,6 +332,9 @@ class KernelWriterAssembly(KernelWriter):
     # initTDMDescriptorWaveSeparated); reset per kernel in getSourceFileString
     self._tfSplitDefer = None
     self._tfSplitPending = []
+    # Why the last getSourceFileString call failed (None when it succeeded); the benchmark
+    # build reports it for each kernel it drops.
+    self.sourceErrorReason = None
 
   def verifyLoopModel(self, kernel) -> int:
     """Run the exact initialized LoopModel pipeline without emitting assembly."""
@@ -403,6 +406,7 @@ class KernelWriterAssembly(KernelWriter):
     assert kernel["KernelLanguage"] == "Assembly"
     self._tfSplitDefer = None
     self._tfSplitPending = []
+    self.sourceErrorReason = None
 
     isCustom = isCustomKernelConfig(kernel)
     try:
@@ -449,6 +453,12 @@ class KernelWriterAssembly(KernelWriter):
       printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
       code = ""
       errcode = -2
+      self.sourceErrorReason = str(e)
+      if not isCustom and self.states.overflowedResources:
+        # No register counts: generation stopped at the first overflow, so the pools are
+        # not at their peak, and kernels dropped for one reason should count as one.
+        self.sourceErrorReason = "%s (errorCode=%d)" % (
+          self.overflowReason(kernel), self.states.overflowedResources)
     return (errcode, code)
 
   def getSgprOccupancy(self, sgprs):
@@ -3397,14 +3407,8 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # printRejectionReason
   ##############################################################################
-  def printRejectionReason(self, kernel, mkb=None, afterAllocation: bool = False) -> None:
-    """Print why overflowedResources rejects the kernel (PrintSolutionRejectionReason only).
-
-    mkb and afterAllocation are applyOverflowVerdict's: with afterAllocation the
-    counts come from the kernel body, next to the pool estimate.
-    """
-    if not self.debugConfig.printSolutionRejectionReason:
-      return
+  def overflowReason(self, kernel) -> str:
+    """What the standing overflowedResources code means."""
     if self.states.overflowedResources == 1:
       msg = "too many vgprs"
     elif self.states.overflowedResources == 2:
@@ -3436,6 +3440,17 @@ class KernelWriterAssembly(KernelWriter):
       msg = "3 LDS buffers need the GIR frame contract, which does not cover this kernel"
     else:
       msg = "unknown"
+    return msg
+
+  def printRejectionReason(self, kernel, mkb=None, afterAllocation: bool = False) -> None:
+    """Print why overflowedResources rejects the kernel (PrintSolutionRejectionReason only).
+
+    mkb and afterAllocation are applyOverflowVerdict's: with afterAllocation the
+    counts come from the kernel body, next to the pool estimate.
+    """
+    if not self.debugConfig.printSolutionRejectionReason:
+      return
+    msg = self.overflowReason(kernel)
 
     if afterAllocation:
       counts = "vgprs=%u, sgprs=%u after register allocation, pool estimate vgprs=%u, sgprs=%u" \

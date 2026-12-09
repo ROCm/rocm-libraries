@@ -25,6 +25,7 @@
 import rocisa
 
 import atexit
+from collections import Counter
 import copy
 import functools
 import gc
@@ -274,6 +275,8 @@ class KernelCodeGenResult(NamedTuple):
     ldsOffsetBias: Optional[int] = None
     ir: Optional[str] = None  # LoopModel θ-IR text dump (only when OutputLoopIR is set)
     gir: Optional[str] = None  # finalized GIR + emit plan (only when OutputLoopIR is set)
+    # Why codegen failed (err != 0), for the dropped-kernel report of a benchmark build.
+    errReason: Optional[str] = None
 
 class KernelMinResult(NamedTuple):
     err: int
@@ -530,7 +533,8 @@ def _emitKernel(kernelWriterAssembly, splitGSU, kernel, compress=False,
         pgr, kernel["MathClocksUnrolledLoop"],
         customKernelDef, kernel._state.get("LdsNumBytes"), kernel._state.get("LoopIters"),
         kernel._state.get("_subtileUnitScaleVgpr"), kernel._state.get("LdsOffsetBias"),
-        irText, girText
+        irText, girText,
+        getattr(kernelWriterAssembly, "sourceErrorReason", None) if err else None,
     )
 
 
@@ -577,6 +581,16 @@ def removeInvalidSolutionsAndKernels(results, kernels, solutions, errorTolerant,
     if any(removeKernelsAndResultsFlag) and not errorTolerant:
         printExit("** kernel generation failure **")
 
+    # A benchmark build carries on without the kernels that failed: say which, and why.
+    droppedReasons = Counter()
+    for invalid, result in zip(removeKernelsAndResultsFlag, results):
+        if invalid:
+            reason = result.errReason or f"error code {result.err}"
+            droppedReasons[reason] += 1
+            printWarning(f"Dropping kernel {result.name}: code generation failed: {reason}")
+    numKernels = len(kernels)
+    numSolutions = len(solutions)
+
     removeKernelNames = {getKernelCompileKey(kernel, splitGSU) for invalid, kernel in zip(removeKernelsAndResultsFlag, kernels) if invalid}
     kernels[:] = [kernel for invalid, kernel in zip(removeKernelsAndResultsFlag, kernels) if not invalid]
 
@@ -597,6 +611,14 @@ def removeInvalidSolutionsAndKernels(results, kernels, solutions, errorTolerant,
 
     solutions[:] = [solut for invalid, solut in zip(removeSolutionsFlag, solutions) if not invalid]
     results[:] = [rel for invalid, rel in zip(removeKernelsAndResultsFlag, results) if not invalid]
+
+    if droppedReasons:
+        byReason = "; ".join(f"{count} x {reason}" for reason, count in droppedReasons.most_common())
+        printWarning(
+            f"Dropped {numKernels - len(kernels)} of {numKernels} kernels and "
+            f"{numSolutions - len(solutions)} of {numSolutions} solutions "
+            f"that failed code generation ({byReason})"
+        )
 
 def passPostKernelInfoToSolution(results, kernels, solutions, splitGSU: bool):
     resultDict = {}
