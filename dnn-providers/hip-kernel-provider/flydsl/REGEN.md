@@ -776,6 +776,9 @@ contractions, packed BSHD operands and FP32 Stats. The matcher limits it
 to measured batch-two BF16 MHA cases: H64 at S8192 or S16384, plain H64
 at S32768, and causal H128 at S16384 or S32768. Neighboring shapes and
 layouts retain the padded incumbent.
+The causal producer uses pinned AMD clang on FlyDSL's device LLVM IR.
+The plain producer retains bundled codegen. This changes neither schedule,
+launch ABI, nor workspace.
 
 Policy 8 selects four-wave Q32/BK16 dK/dV for packed batch-one BF16
 D256 top-left causal square GQA, with contiguous FP32 row statistics

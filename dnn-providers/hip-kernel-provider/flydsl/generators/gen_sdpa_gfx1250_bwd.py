@@ -827,6 +827,9 @@ def uses_pinned_codegen(kind: str, knobs: dict) -> bool:
         return False
     policy = knobs.get("gfx1250_long_causal_bshd")
     policy = GFX1250_BWD_FP16_D128_RING_DONORS.get(policy, policy)
+    # The causal mixed-width producer regresses with FlyDSL 0.6's bundled codegen.
+    if kind == "dkdv" and policy == 5:
+        return knobs.get("causal") == 1
     if policy in (
         GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
         GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
