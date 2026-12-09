@@ -87,11 +87,13 @@ __device__ S syevj_scale_on_overflow(const rocblas_int tid,
     if(!std::isfinite(amax))
         return S(1);
 
-    // scale amax to about 1, keeping the scale itself a normal number
-    int e;
+    // scale amax just below 2^t, the largest power of two with n^2 * 4^t finite, so small
+    // entries stay as far above underflow and the rotation floor as possible (LAPACK's RMAX)
+    int e, ln;
     std::frexp(amax, &e);
-    e = std::min(e, 1 - std::numeric_limits<S>::min_exponent);
-    S scl = std::ldexp(S(1), -e);
+    std::frexp(S(n), &ln);
+    int t = (std::numeric_limits<S>::max_exponent - 2) / 2 - ln;
+    S scl = std::ldexp(S(1), t - e);
 
     S res_t = 0, diag_t = 0;
     if(active)

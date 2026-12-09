@@ -267,7 +267,7 @@ TEST(checkin_lapack, SYEVJ_large_reltol_converges)
 }
 
 /* Input whose squared Frobenius norm overflows still converges to the right eigenpairs.
-   s = 1e38 and 1e308 reach the clamp on the scale; s = 1 and 1e18 (fp32) and 1e150 (fp64)
+   s = 1e38 and 1e308 are near the top of the range; s = 1 and 1e18 (fp32) and 1e150 (fp64)
    do not overflow and take the unscaled path. */
 TEST(checkin_lapack, SYEVJ_overflowing_norm_is_scaled)
 {
@@ -314,6 +314,35 @@ TEST(checkin_lapack, SYEVJ_overflowing_norm_is_scaled_per_matrix)
 
 /* GESVDJ runs SYEVJ on A^H A, whose squared Frobenius norm overflows in fp32 once
    sigma_max exceeds about 4e9, while A^H A itself is still representable. */
+/* Graded diagonal input whose norm overflows, diag(big, big, tiny, 1) and zeros, is already
+   diagonal, so W must be exact: the scaling must not flush tiny to zero. */
+template <typename T>
+void check_graded(rocblas_int n, double big, double tiny)
+{
+    vector<T> hA(size_t(n) * n, T(0));
+    hA[0] = hA[1 + n] = T(big);
+    hA[2 + 2 * n] = T(tiny);
+    hA[3 + 3 * n] = T(1);
+    syevj_result<T> r;
+    run_syevj(r, n, hA);
+    ASSERT_EQ(r.info[0], 0) << "n = " << n << ", big = " << big;
+    vector<double> exact(n, 0.0);
+    exact[n - 4] = tiny;
+    exact[n - 3] = 1;
+    exact[n - 2] = exact[n - 1] = big;
+    for(rocblas_int i = 0; i < n; i++)
+        EXPECT_EQ(r.W[i], T(exact[i])) << "eigenvalue " << i << ", n = " << n << ", big = " << big;
+}
+
+TEST(checkin_lapack, SYEVJ_overflow_scaling_keeps_small_eigenvalues)
+{
+    for(rocblas_int n : {4, 64})
+    {
+        check_graded<float>(n, 1e20, 1e-30);
+        check_graded<double>(n, 1e160, 1e-290);
+    }
+}
+
 TEST(checkin_lapack, GESVDJ_overflowing_gram_norm_is_scaled)
 {
     const rocblas_int n = 4;
