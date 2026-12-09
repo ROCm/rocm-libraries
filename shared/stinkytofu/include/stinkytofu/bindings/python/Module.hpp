@@ -90,6 +90,7 @@
     X(SubGroup1, int)                             \
     X(WaveGroup0, int)                            \
     X(WaveGroup1, int)                            \
+    X(LocalSplitU, int)                           \
     X(VectorWidthA, int)                          \
     X(VectorWidthB, int)                          \
     X(GlobalReadVectorWidthA, int)                \
@@ -141,8 +142,8 @@
     X(ArchName, std::string)                      \
     X(LowerViaLogicalIR, bool)
 
-// Scheduling knobs below default to -1 (= unset), except LockDsReadOrder,
-// EvenSpreadFillers, WaitAluHoldStrictCount, PrefetchLeadWmmas and PrefetchLeadMinStageWmmas,
+// Scheduling knobs below default to -1 (= unset), except LockDsReadOrder, EvenSpreadFillers,
+// WaitAluHoldStrictCount, PrefetchLeadWmmas, PrefetchLeadCycles and PrefetchLeadMinStageWmmas,
 // which have fixed defaults and
 // are not resolved by the heuristics. Gfx1250Backend resolves unset
 // knobs via SchedulingKnobHeuristics before DAG scheduling / cluster-barrier insertion (user value
@@ -158,6 +159,7 @@
     X(WaitAluHoldStrictCount, int, 2)     /* hold s_wait_alu count <= N to next barrier wait */    \
     X(WarGateWmmas, int, -1)              /* WMMA src -> ds_load overwrite gap; -1 = derived */    \
     X(PrefetchLeadWmmas, int, 25)         /* 0 = prefetch issues when ready */                     \
+    X(PrefetchLeadCycles, int, 0)         /* > 0: lead in cycles, replaces PrefetchLeadWmmas */    \
     X(PrefetchLeadMinStageWmmas, int, 64) /* shorter stages run with no lead */                    \
     X(DsSpread, bool, true)               /* even ds_load spread over the WMMAs */                 \
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
@@ -218,6 +220,13 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
         /// mode applies and the configuration allocates scalars. A pass after
         /// allocation that found SGPRs by the producer's numbering asks this.
         bool sgprsCompacted() const;
+
+        /// Waves in the workgroup, the value GemmTileConfig::NumWaves takes:
+        /// WaveGroup0 * WaveGroup1 * LocalSplitU. Each LocalSplitU slice is its
+        /// own set of MIWaveGroup waves, and they all share the LDS. A LocalSplitU
+        /// that is unset (0) counts as 1. The result is 0 when the wave group is
+        /// unset; it is passed through as 0, not defaulted to 1 (see Backend.cpp).
+        uint32_t numWaves() const;
     };
 
     /**
