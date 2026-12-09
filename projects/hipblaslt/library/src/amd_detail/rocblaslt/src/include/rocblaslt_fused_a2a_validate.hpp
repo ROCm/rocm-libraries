@@ -5,8 +5,6 @@
 
 #include "handle.h"
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-
 inline rocblaslt_status validate_a2a_gemm(const _rocblaslt_handle*           handle,
                                           const RocblasltContractionProblem& problem,
                                           const RocblasltFusionInfo&         info)
@@ -71,5 +69,3 @@ inline bool fused_a2a_lacks_sdma_queues(const RocblasltContractionProblem& probl
     RocblasltFusionInfo info;
     return rocblaslt_resolve_fused_a2a(problem, info) && info.a2aSdmaQueues == nullptr;
 }
-
-#endif

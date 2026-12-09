@@ -1,0 +1,72 @@
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
+
+# Host pure-gemm bit (SupportPureGemmArgBit): fused CompactLoopStore kernels (Bias + ScaleAlphaVec + activation),
+# each validated in three calls of the same kernels (PureGemmCall):
+#   Epilogue    bias + ScaleAlphaVec + relu, beta 1    -> host bit 0, epilogue store pass
+#   Pure        bias/ScaleAlphaVec null, no activation, beta 0 -> host bit 1, pure store pass via the bit
+#   PureBetaOne same but beta 1                        -> host bit 0 (beta keeps it off the pure pass)
+# GSU 1 and GSU 2 (MultipleBuffer), edge M/N/K.
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: True
+  BoundsCheck: 0
+  PrintSolutionRejectionReason: True
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeAlpha: 2
+  DataInitTypeBeta: 1
+  DataInitTypeBias: 3
+  DataInitTypeScaleAlphaVec: 3
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  Architecture: gfx1250
+
+BenchmarkProblems:
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseBias: 1
+      SupportUserArgs: True
+      BiasDataTypeList: ['s', 'B']
+      Batched: True
+      UseScaleAlphaVec: 1
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
+          - [16, 16, 32, 1, 1, 1, 4, 1, 4]     # MT16x256
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - TDMInst: [3]
+        - ClusterDim: [[1,1]]
+        - GlobalSplitU: [1, 2]
+        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+        - CompactLoopStore: [true]
+        - ActivationFuncCall: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 1024]
+          - Exact: [255, 257, 1, 200]
+          - Exact: [127, 129, 2, 520]
+        - BiasTypeArgs: ['s']
+        - ActivationArgs:
+          - [Enum: relu]
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]

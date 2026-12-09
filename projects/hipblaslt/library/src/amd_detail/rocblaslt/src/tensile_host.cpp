@@ -41,7 +41,6 @@
 #include "mx_scale_format.hpp"
 #include "rocblaslt_fused_a2a_peers.hpp"
 #include "candidate_preparation.hpp"
-#include "gemm_scheduling_for_test.hpp"
 #include "get_all_search_type_for_test.hpp"
 #include "grouped_predicate_problem.hpp"
 #include "solution_lookup_miss_for_test.hpp"
@@ -50,12 +49,11 @@
 #include "tensile_host.hpp"
 #include "tuning_scratch.hpp"
 
-#include <hipblaslt/hipblaslt-opt-in-features.h>
-
 #ifdef HIPBLASLT_USE_ROCROLLER
 #include "rocroller_host.hpp"
 #endif
 #include "include/mx_scale_setup.hpp"
+#include "include/rocroller_kernel_fields.hpp"
 #include "include/rocroller_selected.hpp"
 
 #ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
@@ -69,9 +67,8 @@
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/Debug.hpp>
 #include <Tensile/EmbeddedLibrary.hpp>
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 #include <Tensile/FusedA2AKernArg.hpp>
-#endif
+#include <Tensile/LocalKernelIndex.hpp>
 #include <Tensile/LongPath.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 #include <Tensile/PlaceholderLibrary.hpp>
@@ -86,9 +83,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <chrono>
 #include <complex>
-#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -121,7 +118,6 @@
 
 #define INTERNAL_HIPHOSTMEM_SIZE 32768
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 // Declared in rocblaslt-auxiliary.h, and defined here because this is the only
 // translation unit that may name the constant it forwards. Reporting the
 // kernel's own number is what keeps the flag region defined in one place; the
@@ -137,11 +133,10 @@ size_t rocblaslt_device_comm_flag_block_bytes(void)
 // the handle, so it cannot be fetched at runtime the way the block size above is.
 // That leaves two independent declarations of one number, which is what this
 // reconciles.
-static_assert(HIPBLASLT_DEVICE_COMM_MAX_WORLD == TensileLite::FUSED_A2A_MAX_RANKS,
+static_assert(HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD == TensileLite::FUSED_A2A_MAX_RANKS,
               "the communicator's maximum world and the kernarg ABI's rank slot count have "
               "diverged: peer slots would be allocated for ranks the kernel cannot address, or "
               "the kernel would scan slots the host never filled");
-#endif
 
 RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     trans_a,
                                                          hipblasOperation_t     trans_b,
@@ -721,7 +716,6 @@ namespace
         }
     }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     TensileLite::FusedA2A toTensileFusedA2A(RocblasltFusionInfo::Mode mode)
     {
         switch(mode)
@@ -747,13 +741,13 @@ namespace
     // Entry j of the kernel's buffer table: for GemmA2A rank j's receive buffer;
     // for A2AGemm rank j's B, except this rank's own entry, which is its gather
     // buffer.
-    std::array<void*, HIPBLASLT_DEVICE_COMM_MAX_WORLD>
+    std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD>
         fusedA2ABufferTable(const RocblasltFusionInfo&         info,
                             const RocblasltContractionProblem& prob)
     {
         const size_t world
-            = std::min<size_t>(prob.fused_a2a_world, HIPBLASLT_DEVICE_COMM_MAX_WORLD);
-        std::array<void*, HIPBLASLT_DEVICE_COMM_MAX_WORLD> table = {};
+            = std::min<size_t>(prob.fused_a2a_world, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD);
+        std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD> table = {};
         if(info.mode != RocblasltFusionInfo::Mode::A2AGemm)
         {
             if(info.a2aRecvPtrs != nullptr)
@@ -766,7 +760,6 @@ namespace
             table[prob.fused_a2a_rank] = info.a2aGatherBuffer;
         return table;
     }
-#endif
 
     /// Shared scale-mode mapping for problem construction and updates.
     inline void setTensileScaleAB(const RocblasltContractionProblem&   prob,
@@ -2469,7 +2462,6 @@ namespace
         tensileProblem.setScaleC(compute_type);
         tensileProblem.setScaleD(compute_type);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
@@ -2477,7 +2469,6 @@ namespace
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
         }
-#endif
 
         // set Actvation
         tensileProblem.setActivationType(is_act_enabled(prob.epilogue)
@@ -2827,7 +2818,6 @@ namespace
         tensileProblem.setScaleC(compute_type);
         tensileProblem.setScaleD(compute_type);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
@@ -2841,7 +2831,6 @@ namespace
             tensileProblem.setFusedA2AExtent(0);
             tensileProblem.setWorld(1);
         }
-#endif
 
         // set Actvation
         tensileProblem.setActivationType(is_act_enabled(prob.epilogue)
@@ -3151,22 +3140,23 @@ namespace
             inputs.beta           = static_cast<float>(std::get<hipblasLtHalf>(inputs.beta));
         }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         // Device-side fused-A2A operands.
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
             const auto buffers     = fusedA2ABufferTable(fusedInfo, prob);
             inputs.fusedA2ACounter = prob.Synchronizer;
-            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(prob.fused_a2a_peer_flag,
-                                                                      buffers.data(),
-                                                                      prob.fused_a2a_world,
-                                                                      fusedInfo.commChannel,
-                                                                      fusedInfo.a2aSdmaQueues);
+            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(
+                prob.fused_a2a_peer_flag,
+                buffers.data(),
+                prob.fused_a2a_world,
+                fusedInfo.commChannel,
+                fusedInfo.a2aSdmaQueues,
+                fusedInfo.mode == RocblasltFusionInfo::Mode::GemmA2A ? prob.fused_a2a_direct
+                                                                       : nullptr);
             inputs.fusedA2AMyRank  = prob.fused_a2a_rank;
             inputs.fusedA2ADrain   = rocblaslt::fusedA2ADrainFor(fusedInfo.a2aCompletionMode);
         }
-#endif
 
         return inputs;
     }
@@ -3871,6 +3861,21 @@ struct TensileDataGemm
 
     // Recent launch-time re-selections of an adaptive heuristic algo.
     AdaptiveReselectionMemo adaptiveReselections;
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+    // The RocblasltContractionProblem this object was last created or set
+    // from. useRocRoller() and the rocRoller-off selector read it; the Tensile
+    // problem above does not carry everything they need.
+    std::optional<RocRollerSelectionProblem> rocProblem;
+
+    RocblasltContractionProblem selectionProblem() const
+    {
+        // applyUniformSummationOrder writes the request onto this problem
+        // after create. The copy kept at create still has the earlier value.
+        return selectionProblemWithUniformSummation(
+            *rocProblem, problem.getParams().uniformSummationOrder());
+    }
+#endif
 };
 
 struct TensileDataGroupedGemm
@@ -4187,56 +4192,17 @@ inline bool onlineTunable(const RocblasltContractionProblem& prob)
     return tuningCacheKeyable(prob) && !prob.adaptive_sm_count && !isFusedAllToAll(prob);
 }
 
-extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_scheduling_for_test(
-    std::shared_ptr<void> gemmData, bool grouped, size_t index, int32_t* smCount, int32_t* mode)
-{
-    if(!gemmData || !smCount || !mode)
-        return false;
-    const TensileLite::ContractionProblemGemm* problem = nullptr;
-    if(grouped)
-    {
-        const auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
-        if(index >= data->problem.gemms.size())
-            return false;
-        problem = &data->problem.gemms[index];
-    }
-    else
-    {
-        if(index != 0)
-            return false;
-        problem = ExtractProblemGemm(gemmData);
-    }
-    *smCount = problem->getParams().smCountTarget();
-    *mode    = problem->getParams().streamKTileSchedulingMode();
-    return true;
-}
-
-extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_argument_for_test(std::shared_ptr<void> gemmData,
-                                                                  const char*           name,
-                                                                  uint32_t*             value)
-{
-    if(!gemmData || !name || !value)
-        return false;
-    const auto data = std::static_pointer_cast<TensileDataGemm>(gemmData);
-    for(const auto& kernel : data->kernels)
-    {
-        const TensileLite::KernelArguments::const_iterator arg(kernel.args, name);
-        if(arg != kernel.args.end() && arg->second == sizeof(*value))
-        {
-            std::memcpy(value, arg->first, sizeof(*value));
-            return true;
-        }
-    }
-    return false;
-}
-
-// The concrete GEMM data types only exist here. A negative mode inherits the
-// setting resolved when the problem was created from its descriptor or defaults.
+// Apply the GemmPreference-supplied StreamK tile scheduling mode onto every
+// contraction problem currently carried by gemmData. Called from
+// rocblaslt_algo_get_heuristic_cpp before solution ranking so the SK5
+// arg-pack and the heuristic-selection paths see the same mode value.
+// Defined here because gemmData's concrete type (TensileDataGemm /
+// TensileDataGroupedGemm) only exists in this translation unit.
 void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                mode)
 {
-    if(!gemmData || mode < 0)
+    if(!gemmData)
         return;
     if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GEMM)
     {
@@ -4361,12 +4327,10 @@ void initTensileGemmData(rocblaslt_handle       handle,
 
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob)
 {
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // Do not use rocRoller for a fused all-to-all
     RocblasltFusionInfo fusedInfo;
     if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         return false;
-#endif
 
     // Do not use rocRoller for FP4 A + FP4 B with pre-swizzled (shuffled) scale layout
     bool isFp4A = (prob.a_type == static_cast<hipDataType>(HIP_R_4F_E2M1));
@@ -5323,13 +5287,8 @@ namespace
     // coordinate a search between them.
     bool isFusedAllToAll(const RocblasltContractionProblem& prob)
     {
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo info;
         return rocblaslt_resolve_fused_a2a(prob, info);
-#else
-        static_cast<void>(prob);
-        return false;
-#endif
     }
 
     /**
@@ -6126,8 +6085,91 @@ namespace rocblaslt
     }
 } // namespace rocblaslt
 
+#ifndef HIPBLASLT_USE_ROCROLLER
+// useRocRoller() for the object API. False when the object holds no
+// RocblasltContractionProblem.
+static bool gemmDataUsesRocRoller(rocblaslt_handle                        handle,
+                                  const std::shared_ptr<TensileDataGemm>& data)
+{
+    return data && data->rocProblem && useRocRoller(handle, data->rocProblem->get());
+}
+
+bool rocblaslt_routed_to_rocroller(rocblaslt_handle handle, const std::shared_ptr<void>& gemmData)
+{
+    return gemmDataUsesRocRoller(handle, std::static_pointer_cast<TensileDataGemm>(gemmData));
+}
+#endif
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+namespace
+{
+    size_t rocRollerHostScalarBytes(hipDataType type)
+    {
+        switch(type)
+        {
+        case HIP_R_16F:
+            return sizeof(hipblasLtHalf);
+        case HIP_R_32F:
+            return sizeof(float);
+        case HIP_R_64F:
+            return sizeof(double);
+        case HIP_R_32I:
+            return sizeof(int32_t);
+        case HIP_C_32F:
+            return sizeof(hipblaslt_complex_float);
+        case HIP_C_64F:
+            return sizeof(hipblaslt_complex_double);
+        default:
+            return sizeof(float);
+        }
+    }
+}
+
+static void storeSelectionProblem(TensileDataGemm& data, const RocblasltContractionProblem& problem)
+{
+    data.rocProblem
+        = selectionProblemKeptFor(problem,
+                                  rocRollerHostScalarBytes(alphaBetaScalarType(
+                                      problem.scale_type, problem.compute_type, problem.a_type)));
+}
+#endif
+
+static bool isCheckedInRocRollerSolution(TensileLite::ContractionSolution const& solution)
+{
+    // unroll > 0 marks rocRoller: getCustomKernelConfig refuses unroll on any other origin.
+    return !solution.customKernel.generated && !solution.customKernel.name.empty()
+           && solution.customKernel.unroll > 0;
+}
+
+static rocblaslt_status
+    requireCheckedInRocRollerSolution(const char*                              caller,
+                                      TensileLite::ContractionSolution const& solution)
+{
+    if(isCheckedInRocRollerSolution(solution))
+        return rocblaslt_status_success;
+    if(!solution.customKernel.generated && !solution.customKernel.name.empty()
+       && solution.customKernel.unroll <= 0)
+    {
+        log_error(caller,
+                  "a GEMM routed to rocRoller was given an algorithm that declares no unroll");
+        return rocblaslt_status_invalid_value;
+    }
+    log_error(caller,
+              "a GEMM routed to rocRoller was given an algorithm that is not a rocRoller kernel");
+    return rocblaslt_status_invalid_value;
+}
+
 static bool readsStreamKFlags(const TensileLite::ContractionSolution& solution)
 {
+    // A handwritten rocRoller Stream-K custom kernel has sizeMapping.isStreamK()
+    // == false. Its Stream-K flags live on customKernel: one int per workgroup,
+    // zeroed before and after each launch, private to the stream. The GSU
+    // region is shared across streams.
+    // Same predicate as ContractionSolution::usesRocRollerStreamK and the
+    // client synchronizer scan: grid, workspace type, or any RR_SK kernarg.
+    if(solution.usesRocRollerStreamK())
+        return true;
+
     // Amax uses Synchronizer for its counter, so retain its GSU region.
     return solution.sizeMapping.isStreamK() && solution.sizeMapping.streamKAtomic == 0
            && !solution.problemType.outputAmaxD;
@@ -6343,6 +6385,15 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             return rocblaslt_status_invalid_pointer;
         }
 
+#ifndef HIPBLASLT_USE_ROCROLLER
+        // A rocRoller-routed problem is served by the checked-in walk. The
+        // Tensile override file, cache replay, adaptive re-rank and tune mode
+        // would replace that pick with a Tensile-ranked kernel.
+        const bool routedToRocRoller = useRocRoller(handle, prob);
+#else
+        const bool routedToRocRoller = false;
+#endif
+
         std::shared_ptr<TensileDataGemm> data = std::static_pointer_cast<TensileDataGemm>(gemmData);
         rocblaslt_matmul_heuristic_result heuristicResult;
 
@@ -6359,7 +6410,10 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         const auto& tuning = TensileLite::TuningModeSingleton::getInstance();
         const bool  keyed  = tuning.reads() && tuningCacheKeyable(prob);
         // Not writes(): online writes the file too but never searches here.
-        const bool tunes = keyed && tuning.mode() == TensileLite::TuningMode::Tune
+        // A rocRoller-off pick is the checked-in kernel, so it does not search
+        // the Tensile cache.
+        const bool tunes = !routedToRocRoller && keyed
+                           && tuning.mode() == TensileLite::TuningMode::Tune
                            && !streamIsCapturing(prob.stream) && !isFusedAllToAll(prob);
 
         // A mode set without a path is otherwise reported by the heuristic
@@ -6374,7 +6428,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         // handlers below clear the last error only when there was none.
         const bool callerErrorPending = hipPeekAtLastError() != hipSuccess;
 
-        if(!callerSuppliedAlgo && keyed)
+        if(!callerSuppliedAlgo && keyed && !routedToRocRoller)
         {
             // Cache replay for a call that passed no algo. hipblasLtMatmul
             // accepts algo == nullptr and then runs getBestSolutions below
@@ -6419,14 +6473,19 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                       SolutionLookup::PerDispatch,
                                       tuningKey ? &*tuningKey : nullptr,
                                       &layoutRuledOut);
+            // Both builds. An ON rocRoller problem already returned at the JIT
+            // call above. A failed lookup here reports that status instead of
+            // falling through to "no algorithm".
             if(status != rocblaslt_status_success)
-                return rocblaslt_status_not_implemented;
+                return status;
             // As hipblasLtMatmulAlgoGetHeuristic does, so a problem the heuristic finds an
             // algorithm for also runs with a null algo. A lookup that returns an error adds
             // nothing, and the call then reports no algorithm. A library shard that fails to
             // load throws instead, and the handler at the end of this function reports an
             // internal error.
-            if(returnAlgoCount == 0 && !layoutRuledOut)
+            // A routed walk already returned every kernel it will serve. The
+            // size-independent top-up would rank the same tiles again and add none.
+            if(returnAlgoCount == 0 && !layoutRuledOut && !routedToRocRoller)
             {
                 RocblasltContractionProblem probe = prob;
                 static_cast<void>(topUpWithSizeIndependentSolutions(
@@ -6522,13 +6581,31 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             }
         }
 
+#ifndef HIPBLASLT_USE_ROCROLLER
+        // A routed problem runs a rocRoller kernel or nothing. A Tensile index
+        // would launch a different kernel.
+        if(routedToRocRoller)
+        {
+            auto chosen = solutionAt(*reinterpret_cast<const int*>(algo->data));
+            if(!chosen)
+            {
+                log_error(__func__, "No solution for a routed rocRoller GEMM");
+                return rocblaslt_status_invalid_value;
+            }
+            if(auto st = requireCheckedInRocRollerSolution(__func__, *chosen);
+               st != rocblaslt_status_success)
+                return st;
+        }
+#endif
+
         // A re-selected solution runs through a copy of the caller's algo with
         // its index replaced; the caller's algo stays as queried.
         rocblaslt_matmul_algo reselectedAlgo;
         int                   atQueryHint = -1;
 
-        algo = reselectForAdaptiveHint(
-            handle, algo, prob, gemmData, *library, *hardware, reselectedAlgo, &atQueryHint);
+        if(!routedToRocRoller)
+            algo = reselectForAdaptiveHint(
+                handle, algo, prob, gemmData, *library, *hardware, reselectedAlgo, &atQueryHint);
 
         // Get the values of static member variables flush and rotating size from UserClientArguments
         UserClientArguments ClientArguments;
@@ -7103,6 +7180,16 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     }
     // Must precede the generic handler: a user-input rejection, not an internal
     // failure.
+    catch(const TensileLite::RocRollerStreamKDataParallelError& e)
+    {
+        log_error(__func__, e.what());
+        status = rocblaslt::statusForRocRollerStreamKDataParallel(e);
+    }
+    catch(const TensileLite::RocRollerStreamKBatchError& e)
+    {
+        log_error(__func__, e.what());
+        status = rocblaslt::statusForRocRollerStreamKBatch(e);
+    }
     catch(const TensileLite::UniformSummationOrderError& e)
     {
         log_error(__func__, e.what());
@@ -7162,6 +7249,9 @@ rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
             updateTensileData(problem, *data);
             data->inputs         = GetTensileInputs(problem);
             data->enableEpilogue = problem.epilogue == ROCBLASLT_EPILOGUE_DEFAULT ? false : true;
+#ifndef HIPBLASLT_USE_ROCROLLER
+            storeSelectionProblem(*data, problem);
+#endif
             if(cacheTuningKey)
                 data->tuningKey = RocblasltContractionProblem2ProblemOverride(problem);
         }
@@ -7172,6 +7262,9 @@ rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
             data.inputs         = GetTensileInputs(problem);
             data.enableEpilogue = problem.epilogue == ROCBLASLT_EPILOGUE_DEFAULT ? false : true;
             data.mxScaleNeed = rocblaslt_mx_scale_need_for(problem.scaleAType, problem.scaleBType);
+#ifndef HIPBLASLT_USE_ROCROLLER
+            storeSelectionProblem(data, problem);
+#endif
             if(cacheTuningKey)
                 data.tuningKey = RocblasltContractionProblem2ProblemOverride(problem);
 
@@ -7341,8 +7434,16 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
             if(auto st = checkPeerDKernelMatch(__func__, data->problem.outputPeerD(), *solution);
                st != rocblaslt_status_success)
                 return st;
-            data->algoIndex = *solutionIndex;
 
+#ifndef HIPBLASLT_USE_ROCROLLER
+            if(gemmDataUsesRocRoller(handle, data))
+            {
+                if(auto st = requireCheckedInRocRollerSolution(__func__, *solution);
+                   st != rocblaslt_status_success)
+                    return st;
+            }
+#endif
+            data->algoIndex = *solutionIndex;
             if(data->problem.getParams().uniformSummationOrder() == 1)
                 warnUniformSummationOrderBypass(__func__, tuning != nullptr);
 
@@ -7595,6 +7696,16 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
             }
         }
         status = rocblaslt_status_success;
+    }
+    catch(const TensileLite::RocRollerStreamKDataParallelError& e)
+    {
+        log_error(__func__, e.what());
+        status = rocblaslt::statusForRocRollerStreamKDataParallel(e);
+    }
+    catch(const TensileLite::RocRollerStreamKBatchError& e)
+    {
+        log_error(__func__, e.what());
+        status = rocblaslt::statusForRocRollerStreamKBatch(e);
     }
     catch(const TensileLite::UniformSummationOrderError& e)
     {
@@ -7906,7 +8017,10 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                     {
                         int gemmCount = 0;
                         memcpy(&gemmCount, arg, sizeof(int));
-                        gemmCount = gemmCount & 0x3FFFFFFF;
+                        // Device user args: the per-gemm epilogue is unknown on the host. These
+                        // calls come from the grouped path, which never sets the pure-gemm bit
+                        // (ContractionSolution::PureGemmArgBit); clearing it is only defensive.
+                        gemmCount = gemmCount & 0x1FFFFFFF;
                         gemmCount = gemmCount | (2 << 30);
                         memcpy(arg, &gemmCount, sizeof(int));
                     }
@@ -8364,69 +8478,80 @@ std::vector<std::shared_ptr<TensileLite::ContractionSolution>>
     return solutions;
 }
 
-static const char* rocRollerTypeToken(hipDataType type)
+static const char* rocRollerWalkStopReason(RocRollerWalkStop stop)
 {
-    if(static_cast<int>(type) == HIP_R_6F_E2M3)
-        return "FP6";
-    if(static_cast<int>(type) == HIP_R_6F_E3M2)
-        return "BF6";
-    if(static_cast<int>(type) == HIP_R_4F_E2M1)
-        return "FP4";
-    switch(type)
+    switch(stop)
     {
-    case HIP_R_16F:
-        return "Half";
-    case HIP_R_32F:
-        return "Float";
-    case HIP_R_16BF:
-        return "BFloat16";
-    case HIP_R_8F_E4M3:
-    case HIP_R_8F_E4M3_FNUZ:
-        return "FP8";
-    case HIP_R_8F_E5M2:
-    case HIP_R_8F_E5M2_FNUZ:
-        return "BF8";
-    default:
-        return "";
+    case RocRollerWalkStop::Exhausted:
+        return "every ranked tile visited";
+    case RocRollerWalkStop::CountReached:
+        return "requested count reached";
+    case RocRollerWalkStop::NoKernel:
+        return "no checked-in kernel for this tile";
+    case RocRollerWalkStop::Ambiguous:
+        return "more than one checked-in kernel for this tile";
+    case RocRollerWalkStop::KernelRefusesProblem:
+        return "the kernel refuses this problem";
     }
+    return "";
 }
 
-static bool matchesRocRollerSelectedKernel(const std::string&                 kernel,
-                             const RocblasltContractionProblem& prob,
-                             const RocRollerSelectedTile&                     tile)
-{
-    if(tile.nonTemporalA || tile.nonTemporalB)
-        return false;
-    if(rocRollerTypeToken(prob.a_type)[0] == '\0' || rocRollerTypeToken(prob.c_type)[0] == '\0')
-        return false;
-
-    const char transA = prob.trans_a == HIPBLAS_OP_T ? 'T' : 'N';
-    const char transB = prob.trans_b == HIPBLAS_OP_T ? 'T' : 'N';
-    const std::string prefix = std::string("RR_GEMM_") + transA + transB + "_"
-                               + rocRollerTypeToken(prob.a_type) + "_" + rocRollerTypeToken(prob.b_type) + "_"
-                               + rocRollerTypeToken(prob.c_type) + "_" + rocRollerTypeToken(prob.d_type)
-                               + "_Float_";
-
-    return rocRollerKernelNameMatchesTile(kernel, prefix, tile);
-}
-
-// rocRoller-off substitute for getRocRollerBestSolutions. Rank order comes from
-// chooseSolutionIndexParameters. A ranked tile is kept only when a checked-in kernel matches it
-// by name and that kernel's own predicates accept the problem.
-// No match yields an empty list, which the caller reports as not implemented.
+// rocRoller-off counterpart of getRocRollerBestSolutions. It walks the same
+// ranked tiles and returns, in the same order, the checked-in kernel for each
+// tile that rocRoller would build and run. A kernel matches a tile only on its
+// declared fields, and only where its own predicates accept the problem. The
+// walk ends at the first tile rocRoller would run that has no such kernel, so
+// no other kernel is substituted for rocRoller's pick. An empty list is
+// reported by the caller as no algorithm.
 // Problems outside useRocRoller() never reach this function.
 static rocblaslt_status
     getRocRollerSelectedSolutions(rocblaslt_handle                   handle,
-                        const RocblasltContractionProblem& prob,
-                        int                                requestedAlgoCount,
-                        rocblaslt_matmul_heuristic_result  heuristicResultsArray[],
-                        size_t                             maxWorkSpaceBytes,
-                        int*                               returnAlgoCount)
+                                  const RocblasltContractionProblem& prob,
+                                  int                                requestedAlgoCount,
+                                  rocblaslt_matmul_heuristic_result  heuristicResultsArray[],
+                                  size_t                             maxWorkSpaceBytes,
+                                  int*                               returnAlgoCount,
+                                  bool*                              layoutRuledOut,
+                                  const std::vector<RocRollerSelectedTile>* rankedAlready = nullptr)
 {
-    std::vector<RocRollerSelectedTile> ranked;
-    rocblaslt_status     status = rankRocRollerSelectedTiles(prob, ranked);
-    if(status != rocblaslt_status_success)
-        return status;
+    if(layoutRuledOut)
+        *layoutRuledOut = false;
+    // Rank before the architecture gate. rankRocRollerSelectedTiles rejects
+    // bias and batch_count != 1 with invalid_value; those problems must not
+    // come back as an empty success on a device that has no block scaling.
+    std::vector<RocRollerSelectedTile> rankedStorage;
+    rocblaslt_status                   status = rocblaslt_status_success;
+    if(rankedAlready == nullptr)
+    {
+        status
+            = rankRocRollerSelectedTiles(prob, handle->device, handle->properties, rankedStorage);
+        if(status != rocblaslt_status_success)
+            return status;
+    }
+    const std::vector<RocRollerSelectedTile>& ranked
+        = rankedAlready != nullptr ? *rankedAlready : rankedStorage;
+    // ON asks HasCapability(HasBlockScaling32). rocRoller's architecture files
+    // list that for gfx950 and gfx1250, not gfx942. gfx1250 never routes, and
+    // the OFF build does not link the architecture library.
+    if((isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType))
+       && std::string(handle->properties.gcnArchName).find("gfx950") == std::string::npos)
+    {
+        if(returnAlgoCount)
+            *returnAlgoCount = 0;
+        log_info(__func__,
+                 "no block-scaled rocRoller kernels for ",
+                 handle->properties.gcnArchName);
+        return rocblaslt_status_success;
+    }
+    // Nothing ranked leaves nothing to look up, so the library is not loaded.
+    if(ranked.empty())
+    {
+        if(returnAlgoCount)
+            *returnAlgoCount = 0;
+        for(int i = 0; i < requestedAlgoCount; i++)
+            heuristicResultsArray[i].state = rocblaslt_status_invalid_value;
+        return rocblaslt_status_success;
+    }
     const auto needed = rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType);
 
     std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
@@ -8441,58 +8566,152 @@ static rocblaslt_status
 
     auto tensileProblem = ConstructTensileProblem(prob);
 
-    std::vector<std::shared_ptr<TensileLite::ContractionSolution>> chosen;
-    const int cap = requestedAlgoCount < 0 ? static_cast<int>(ranked.size()) : requestedAlgoCount;
-    for(const RocRollerSelectedTile& tile : ranked)
+    // The rocRoller candidates of one library do not change between calls.
+    // materializeAll is memoized, but scanning every Tensile solution is not.
+    struct RocRollerCandidates
     {
-        if(static_cast<int>(chosen.size()) >= cap)
-            break;
-        if(tile.m <= 0 || tile.n <= 0 || tile.k <= 0)
-            continue;
-        if(prob.m % tile.m != 0 || prob.n % tile.n != 0 || prob.k % tile.k != 0)
-            continue;
+        std::vector<std::shared_ptr<TensileLite::ContractionSolution>> kernels;
+        std::vector<RocRollerKernelFields>                             fields;
+    };
+    struct RocRollerCandidateCache
+    {
+        // weak_ptr so a library freed and reallocated at the same address,
+        // or two libraries taking turns, cannot be served the other snapshot.
+        std::weak_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                                   library;
+        size_t                                     count = 0;
+        std::shared_ptr<const RocRollerCandidates> snap;
+    };
+    static RocRollerCandidateCache cached;
+    static std::mutex              cachedMu;
 
-        std::shared_ptr<TensileLite::ContractionSolution> found;
+    std::shared_ptr<const RocRollerCandidates> snap;
+    {
+        std::lock_guard<std::mutex> lock(library->solutionsGuard);
+        std::lock_guard<std::mutex> cacheLock(cachedMu);
+        const auto                  live = cached.library.lock();
+        if(live.get() != library.get() || cached.count != library->solutions.size()
+           || !cached.snap)
         {
-            std::lock_guard<std::mutex> lock(library->solutionsGuard);
+            auto built = std::make_shared<RocRollerCandidates>();
+            size_t skippedUnroll = 0;
             for(auto const& entry : library->solutions)
             {
-                if(!entry.second)
+                const auto& solution = entry.second;
+                if(!solution || solution->customKernel.name.empty()
+                   || solution->customKernel.generated)
                     continue;
-                if(!matchesRocRollerSelectedKernel(entry.second->KernelName(), prob, tile)
-                   && !matchesRocRollerSelectedKernel(entry.second->name(), prob, tile))
+                if(solution->customKernel.unroll <= 0)
+                {
+                    ++skippedUnroll;
                     continue;
-                if(!mxScaleLayoutFits(needed, *entry.second))
-                    continue;
-
-                // A name match does not establish eligibility: for example, a
-                // one-sided MX problem must not use a kernel that reads both
-                // scale tensors. Workspace is checked separately below.
-                if(entry.second->hardwarePredicate
-                   && !(*entry.second->hardwarePredicate)(*hardware))
-                    continue;
-                if(entry.second->problemPredicate
-                   && !(*entry.second->problemPredicate)(tensileProblem))
-                    continue;
-
-                found = entry.second;
-                break;
+                }
+                built->kernels.push_back(solution);
+                built->fields.push_back(rocRollerKernelFields(*solution));
             }
+            cached.snap    = std::move(built);
+            cached.library = library;
+            cached.count   = library->solutions.size();
+            if(skippedUnroll > 0)
+                log_info(__func__,
+                         "rocRoller-off walk skipped ",
+                         skippedUnroll,
+                         " kernel(s) that declare no unroll");
         }
-        // Heuristic conversion reports workspace requirements but does not
-        // filter them, so reject kernels that exceed the caller's budget here.
-        if(found && found->requiredWorkspaceSize(tensileProblem, *hardware) > maxWorkSpaceBytes)
-            continue;
-
-        if(found)
-            chosen.push_back(found);
+        snap = cached.snap;
     }
+    std::vector<std::shared_ptr<TensileLite::ContractionSolution>> kernels;
+    std::vector<RocRollerKernelFields>                             fields;
+    std::vector<RocRollerKernelFields>                             layoutRejected;
+    {
+        kernels.reserve(snap->kernels.size());
+        fields.reserve(snap->fields.size());
+        for(size_t i = 0; i < snap->kernels.size(); ++i)
+        {
+            if(!rocRollerKernelAccepts(*snap->kernels[i], tensileProblem, *hardware))
+                continue;
+            if(!mxScaleLayoutFits(needed, *snap->kernels[i]))
+            {
+                layoutRejected.push_back(snap->fields[i]);
+                continue;
+            }
+            kernels.push_back(snap->kernels[i]);
+            fields.push_back(snap->fields[i]);
+        }
+    }
+
+    const size_t budget = std::min(maxWorkSpaceBytes, prob.workspaceSize);
+    // The Stream-K grid reads workspace size. Use the budget the heuristic
+    // is offering, which is the workspace a later launch is asked to pass.
+    tensileProblem.setWorkspaceSize(budget);
+    bool         usoRejected = false;
+    const auto   walk        = walkRocRollerTiles(
+        ranked,
+        prob.m,
+        prob.n,
+        prob.k,
+        fields,
+        requestedAlgoCount,
+        [&](size_t i) {
+            return rocRollerKernelFitsWorkspace(*kernels[i], tensileProblem, *hardware, budget);
+        },
+        [&](size_t i) {
+            const auto why = rocRollerKernelRefusal(*kernels[i], tensileProblem, *hardware);
+            if(why == RocRollerRefusal::UniformSummationOrder)
+                usoRejected = true;
+            return why != RocRollerRefusal::None;
+        });
+
+    if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
+    {
+        std::ostringstream msg;
+        msg << "rocRoller-off walk: " << walk.picks.size()
+            << " kernel(s); stopped: " << rocRollerWalkStopReason(walk.stop);
+        if(walk.stopTile < ranked.size())
+        {
+            const auto& tile = ranked[walk.stopTile];
+            msg << " at rank " << walk.stopTile << " (" << tile.m << "x" << tile.n << "x" << tile.k
+                << " unroll " << tile.unroll << (tile.streamK ? " sk" : "")
+                << (tile.workgroupMapping && !tile.streamK ? " wgm" : "") << ")";
+        }
+        log_info(__func__, msg.str());
+    }
+
+    // A later tile that fails the check does not throw away kernels the walk
+    // already accepted. No algorithm, and the error, only when the first does.
+    // Under uniform summation order rocRoller ranks no Stream-K tile, so the
+    // refusing kernel is a data-parallel one that does not declare
+    // uniformSummationOrder.
+    if(usoRejected && walk.stop == RocRollerWalkStop::KernelRefusesProblem && walk.picks.empty())
+    {
+        log_info(__func__, "rocRoller kernel does not support uniform summation order");
+        return rocblaslt_status_invalid_value;
+    }
+
+    // A tile whose only kernel was dropped by the MX scale layout is #14625's
+    // layout mismatch, not an empty algorithm list. The caller then skips the
+    // size-independent top-up and the log carries the same message.
+    if(layoutRuledOut && walk.stop == RocRollerWalkStop::NoKernel && walk.stopTile < ranked.size()
+       && rocRollerLayoutRejectionCoversTile(layoutRejected, ranked[walk.stopTile]))
+    {
+        *layoutRuledOut = true;
+        log_info(__func__, rocblaslt_mx_scale_mismatch_message(needed));
+    }
+
+    std::vector<std::shared_ptr<TensileLite::ContractionSolution>> chosen;
+    chosen.reserve(walk.picks.size());
+    for(size_t i : walk.picks)
+        chosen.push_back(kernels[i]);
 
     const int convertCount = requestedAlgoCount < 0 ? static_cast<int>(chosen.size())
                                                     : requestedAlgoCount;
-    _convertToHeuristicResultArray(
-        chosen, convertCount, heuristicResultsArray, returnAlgoCount, maxWorkSpaceBytes,
-        tensileProblem, *hardware);
+    _convertToHeuristicResultArray(chosen,
+                                   convertCount,
+                                   heuristicResultsArray,
+                                   returnAlgoCount,
+                                   maxWorkSpaceBytes,
+                                   tensileProblem,
+                                   *hardware);
     return rocblaslt_status_success;
 }
 
@@ -8512,6 +8731,37 @@ extern "C" HIPBLASLT_EXPORT void
 {
     g_solutionLookupMissForTest.store(miss, std::memory_order_relaxed);
 }
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+// getRocRollerSelectedSolutions for the object API, which selects with the
+// workspace budget it is given rather than the one it was created with.
+static rocblaslt_status rocRollerSelectedSolutionsVector(
+    rocblaslt_handle                                handle,
+    RocblasltContractionProblem                     prob,
+    int                                             requestedAlgoCount,
+    size_t                                          maxWorkSpaceBytes,
+    std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
+    bool*                                           layoutRuledOut)
+{
+    heuristicResults.clear();
+    if(layoutRuledOut)
+        *layoutRuledOut = false;
+    if(requestedAlgoCount <= 0)
+        return rocblaslt_status_success;
+
+    prob.workspaceSize = maxWorkSpaceBytes;
+    std::vector<rocblaslt_matmul_heuristic_result> results(requestedAlgoCount);
+    int                                            returnAlgoCount = 0;
+    const rocblaslt_status                         status          = getRocRollerSelectedSolutions(
+        handle, prob, requestedAlgoCount, results.data(), maxWorkSpaceBytes, &returnAlgoCount, layoutRuledOut);
+    if(status != rocblaslt_status_success)
+        return status;
+
+    results.resize(std::clamp(returnAlgoCount, 0, requestedAlgoCount));
+    heuristicResults = std::move(results);
+    return rocblaslt_status_success;
+}
+#endif
 
 rocblaslt_status getBestSolutions(RocblasltContractionProblem const&  prob,
                                   rocblaslt_handle                    handle,
@@ -8542,7 +8792,8 @@ rocblaslt_status getBestSolutions(RocblasltContractionProblem const&  prob,
                                    requestedAlgoCount,
                                    heuristicResultsArray,
                                    maxWorkSpaceBytes,
-                                   returnAlgoCount);
+                                   returnAlgoCount,
+                                   layoutRuledOut);
 #endif
     std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
                                            library;
@@ -8790,10 +9041,16 @@ rocblaslt_status getAllSolutions(RocblasltContractionProblem&                   
 #else
     if(useRocRoller(handle, prob))
     {
-        std::vector<rocblaslt_matmul_heuristic_result> ranked(160);
+        std::vector<RocRollerSelectedTile>             rankedTiles;
+        rocblaslt_status                               status
+            = rankRocRollerSelectedTiles(prob, handle->device, handle->properties, rankedTiles);
+        if(status != rocblaslt_status_success)
+            return status;
+        std::vector<rocblaslt_matmul_heuristic_result> ranked(rankedTiles.size());
         int                                            count = 0;
-        rocblaslt_status                               status = getRocRollerSelectedSolutions(
-            handle, prob, -1, ranked.data(), maxWorkSpaceBytes, &count);
+        if(!ranked.empty())
+            status = getRocRollerSelectedSolutions(
+                handle, prob, -1, ranked.data(), maxWorkSpaceBytes, &count, nullptr, &rankedTiles);
         if(status != rocblaslt_status_success)
             return status;
         ranked.resize(static_cast<size_t>(std::max(count, 0)));
@@ -8841,12 +9098,20 @@ rocblaslt_status getAllSolutions(std::shared_ptr<void>                          
     if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GEMM)
     {
         std::shared_ptr<TensileDataGemm> data = std::static_pointer_cast<TensileDataGemm>(gemmData);
-        status                                = getAllSolutions(data->problem,
-                                                                handle,
-                                                                heuristicResults,
-                                                                maxWorkSpaceBytes,
-                                                                data->mxScaleNeed,
-                                                                searchType);
+#ifndef HIPBLASLT_USE_ROCROLLER
+        if(gemmDataUsesRocRoller(handle, data))
+        {
+            RocblasltContractionProblem prob = data->selectionProblem();
+            prob.workspaceSize               = maxWorkSpaceBytes;
+            return getAllSolutions(prob, handle, heuristicResults, maxWorkSpaceBytes, searchType);
+        }
+#endif
+        status = getAllSolutions(data->problem,
+                                 handle,
+                                 heuristicResults,
+                                 maxWorkSpaceBytes,
+                                 data->mxScaleNeed,
+                                 searchType);
     }
     else if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
     {
@@ -8949,7 +9214,8 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
                                      rocblaslt_matmul_algo*  algo,
                                      const Tuning*           tuning,
                                      size_t*                 workspaceSizeInBytes,
-                                     rocblaslt_mx_scale_need mxScaleNeed)
+                                     rocblaslt_mx_scale_need mxScaleNeed,
+                                     bool                    routedToRocRoller = false)
 {
     GemmMasterLibraryPtr                   library;
     std::shared_ptr<hipDeviceProp_t>       deviceProp;
@@ -8986,6 +9252,12 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         if(auto st = checkMxScaleLayout(__func__, mxScaleNeed, *solution);
            st != rocblaslt_status_success)
             return st;
+        if(routedToRocRoller)
+        {
+            if(auto st = requireCheckedInRocRollerSolution(__func__, *solution);
+               st != rocblaslt_status_success)
+                return st;
+        }
         if(auto st = checkPeerDKernelMatch(__func__, tensile_prob.outputPeerD(), *solution);
            st != rocblaslt_status_success)
             return st;
@@ -9075,6 +9347,13 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
             }
 
             log_error(__func__, "Solution is not supported");
+            return rocblaslt_status_invalid_value;
+        }
+        if(solution->rocRollerStreamKHasDataParallelTiles(tensile_prob, *hardware))
+        {
+            log_error(__func__,
+                      "rocRoller Stream-K solution would run data-parallel tiles for this "
+                      "problem; not supported");
             return rocblaslt_status_invalid_value;
         }
         *workspaceSizeInBytes = solution->requiredWorkspaceSize(tensile_prob, *hardware);
@@ -9231,7 +9510,13 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle             handle,
                                algo,
                                tuning,
                                workspaceSizeInBytes,
-                               rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType));
+                               rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType),
+#ifndef HIPBLASLT_USE_ROCROLLER
+                               useRocRoller(handle, prob)
+#else
+                               false
+#endif
+    );
 }
 
 rocblaslt_status isSolutionSupportedNoMutation(rocblaslt_handle                   handle,
@@ -9287,7 +9572,13 @@ rocblaslt_status isSolutionSupportedInPlace(rocblaslt_handle                   h
                                   algo,
                                   tuning,
                                   workspaceSizeInBytes,
-                                  rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType));
+                                  rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType),
+#ifndef HIPBLASLT_USE_ROCROLLER
+                                  useRocRoller(handle, prob)
+#else
+                                  false
+#endif
+            );
         restore();
         return status;
     }
@@ -9362,7 +9653,13 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle              handle,
                                        &algo,
                                        tuning,
                                        &workspaceSizeInBytes,
-                                       data->mxScaleNeed);
+                                       data->mxScaleNeed,
+#ifndef HIPBLASLT_USE_ROCROLLER
+                                       gemmDataUsesRocRoller(handle, data)
+#else
+                                       false
+#endif
+            );
         };
 
         return dispatchByComputeType(data->problem.computeType(), checkSupportForTypeTag);
@@ -9446,6 +9743,15 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
     if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GEMM)
     {
         std::shared_ptr<TensileDataGemm> data = std::static_pointer_cast<TensileDataGemm>(gemmData);
+#ifndef HIPBLASLT_USE_ROCROLLER
+        if(gemmDataUsesRocRoller(handle, data))
+            return rocRollerSelectedSolutionsVector(handle,
+                                                       data->selectionProblem(),
+                                                       requestedAlgoCount,
+                                                       workspaceBytes,
+                                                       heuristicResults,
+                                                       layoutRuledOut);
+#endif
         data->problem.setWorkspaceSize(workspaceBytes);
         bool ruledOut  = false;
         auto solutions = getSolutions(data->inputs,
@@ -9738,6 +10044,33 @@ int getMXScaleFormatFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmu
 
     auto solution = library->getSolutionByIndex(*hardware, *solutionIndex);
     return solution ? solution->problemType.mxScaleFormat : -1;
+}
+
+uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo)
+{
+    int* solutionIndex = (int*)algo.data;
+
+    // A negative index is not a TensileLite solution. An index at or above
+    // JitKernelIndexBase is a JIT or a registered local kernel, and neither is in
+    // the shipped UID map, so a UID reported for it could not be looked up again.
+    if(*solutionIndex < 0 || *solutionIndex >= TensileLite::JitKernelIndexBase)
+        return 0;
+
+    std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                           library;
+    std::shared_ptr<hipDeviceProp_t>       deviceProp;
+    std::shared_ptr<TensileLite::Hardware> hardware;
+
+    auto adapter = get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+
+    // get_library_and_adapter can set the library and then fail to find the hardware.
+    if(!library || !hardware)
+        return 0;
+
+    auto solution = library->resolveSolutionByIndex(*hardware, *solutionIndex);
+    if(!solution)
+        return 0;
+    return solution->solutionUid;
 }
 
 /***************************************************************
