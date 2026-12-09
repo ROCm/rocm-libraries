@@ -5,12 +5,13 @@
 
 #include "ck_tile/host.hpp"
 #include "gdpa_fwd.hpp"
-#include "reference_gdpa.hpp"
+#include "mask.hpp"
 #include "utils.hpp"
 
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,14 +34,20 @@ struct gdpa_fwd_problem
     int hdim               = 128;
     float scale            = 1.f;
     std::string activation = "fast_gelu";
+    // an activation a query head (names; empty: `activation` for every head)
+    std::vector<std::string> head_activations;
+    // P = act(scale S) * out_scale, and the mask (gdpa_fwd_args)
+    float out_scale = 1.f;
+    mask_info mask;
     // the fused norms (gdpa_fwd_traits), with weights (and a bias) or not, and a residual
     // past the RMS norm
-    bool rms_norm     = false;
-    bool q_residual   = false;
-    bool layernorm    = false;
-    bool norm_weights = false;
-    int norm_residual = 0; // 1: a tensor of its own, 2: Q (the tensor the kernel reads)
-    float norm_eps    = 1e-5f;
+    bool prenorm          = false;
+    bool norm_weights     = false;
+    bool prenorm_residual = false; // O = Q + RMSNorm(...): the block's residual
+    float norm_eps        = 1e-5f;
+    // Q encoding tables (gdpa_fwd_args::q_encoding_ptr): this many, of random rows and
+    // buckets, every other one with a row a head
+    int q_encodings = 0;
 };
 
 struct gdpa_fwd_run_config
@@ -53,6 +60,26 @@ struct gdpa_fwd_run_config
     bool print_kname = false;               // the selected instance's name in the result line
     std::string* selected_kernel = nullptr; // set to the selected instance's name
 };
+
+// an activation's ck_tile::AttentionActivationId, -1: no such activation
+inline int32_t gdpa_fwd_activation_id(const std::string& name)
+{
+    static const char* const names[] = {"raw",
+                                        "gelu",
+                                        "gelu_approx",
+                                        "fast_gelu",
+                                        "leaky_relu",
+                                        "relu",
+                                        "fast_gelu_bf16",
+                                        "silu",
+                                        "fast_silu",
+                                        "hardswish",
+                                        "relu_square"};
+    for(int32_t i = 0; i < ck_tile::kAttentionActivationIds; ++i)
+        if(name == names[i])
+            return i;
+    return -1;
+}
 
 // The relative L2 error the reference allows: P rounded to the input type, its products summed
 // in fp32 in another order.
@@ -94,7 +121,9 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     const auto seqlens_q = expand_seqlens(p.seqlen_q, p.batch, p.mode);
     const auto seqlens_k = expand_seqlens(seqlen_k_arg, p.batch, p.mode);
     if(p.batch <= 0 || p.nhead_q <= 0 || nhead_k <= 0 || p.nhead_q % nhead_k != 0 || !seqlens_q ||
-       !seqlens_k || p.hdim <= 0 || p.activation != "fast_gelu")
+       !seqlens_k || p.hdim <= 0 || gdpa_fwd_activation_id(p.activation) < 0 ||
+       (!p.head_activations.empty() && static_cast<int>(p.head_activations.size()) != p.nhead_q) ||
+       p.q_encodings < 0 || p.q_encodings > gdpa_fwd_args::kQEncodings)
     {
         std::cerr << "invalid arguments" << std::endl;
         return gdpa_fwd_result::invalid_args;
@@ -127,17 +156,17 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     seqstart_k_buf.ToDevice(seqstart_k.data());
     o_buf.SetBytePattern(0xff); // NaN: rows the kernel leaves unwritten fail the check
 
-    // the norms' weights and bias [nhead_q * d] (around 1 and 0) and residual (O's layout)
+    // the norms' weights and bias [nhead_q * d] (around 1 and 0); the residual, Q
     const size_t row_values = static_cast<size_t>(p.nhead_q) * d;
     std::vector<T> rms_w, ln_w, ln_b, residual;
-    if(p.norm_weights && p.rms_norm)
+    if(p.norm_weights && p.prenorm)
     {
         rms_w.resize(row_values);
         gdpa_fwd_fill(rms_w, "uf", 0.5f, c.seed + 3);
         for(auto& w : rms_w)
             w = ck_tile::type_convert<T>(1.f + ck_tile::type_convert<float>(w));
     }
-    if(p.norm_weights && p.layernorm)
+    if(p.norm_weights && p.prenorm)
     {
         ln_w.resize(row_values);
         ln_b.resize(row_values);
@@ -146,19 +175,11 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         for(auto& w : ln_w)
             w = ck_tile::type_convert<T>(1.f + ck_tile::type_convert<float>(w));
     }
-    if(p.norm_residual == 1)
-    {
-        residual.resize(o.size());
-        gdpa_fwd_fill(residual, c.init, 1.f, c.seed + 6);
-    }
-    else if(p.norm_residual == 2)
-        residual = q; // (the reference's copy: q becomes its layer norm there)
     const auto buf_bytes = [](const std::vector<T>& x) {
         return std::max<size_t>(x.size(), 1) * sizeof(T);
     };
     ck_tile::DeviceMem rms_w_buf(buf_bytes(rms_w)), ln_w_buf(buf_bytes(ln_w)),
-        ln_b_buf(buf_bytes(ln_b)),
-        residual_buf(p.norm_residual == 1 ? buf_bytes(residual) : sizeof(T));
+        ln_b_buf(buf_bytes(ln_b));
     if(!rms_w.empty())
         rms_w_buf.ToDevice(rms_w.data());
     if(!ln_w.empty())
@@ -166,14 +187,24 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         ln_w_buf.ToDevice(ln_w.data());
         ln_b_buf.ToDevice(ln_b.data());
     }
-    if(p.norm_residual == 1)
-        residual_buf.ToDevice(residual.data());
 
     const bool group = p.mode == mode_enum::group;
+    std::vector<int32_t> head_acts;
+    for(const auto& name : p.head_activations)
+    {
+        head_acts.push_back(gdpa_fwd_activation_id(name));
+        if(head_acts.back() < 0)
+        {
+            std::cerr << "invalid arguments" << std::endl;
+            return gdpa_fwd_result::invalid_args;
+        }
+    }
+    const int32_t act_id = gdpa_fwd_activation_id(p.activation);
+    ck_tile::DeviceMem head_acts_buf(std::max<std::size_t>(head_acts.size(), 1) * sizeof(int32_t));
+    if(!head_acts.empty())
+        head_acts_buf.ToDevice(head_acts.data());
     gdpa_fwd_traits traits{d, d, prec, group, ck_tile::BlockAttentionActivationEnum::FAST_GELU};
-    traits.fused_rms_norm       = p.rms_norm;
-    traits.fused_q_residual_add = p.q_residual;
-    traits.fused_layernorm      = p.layernorm;
+    traits.fused_prenorm = p.prenorm;
     gdpa_fwd_args args{};
     args.q_ptr                = q_buf.GetDeviceBuffer();
     args.k_ptr                = k_buf.GetDeviceBuffer();
@@ -206,21 +237,61 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     args.rms_norm_weight_ptr  = rms_w.empty() ? nullptr : rms_w_buf.GetDeviceBuffer();
     args.layernorm_weight_ptr = ln_w.empty() ? nullptr : ln_w_buf.GetDeviceBuffer();
     args.layernorm_bias_ptr   = ln_b.empty() ? nullptr : ln_b_buf.GetDeviceBuffer();
-    args.norm_residual_ptr    = p.norm_residual == 2   ? args.q_ptr
-                                : p.norm_residual == 1 ? residual_buf.GetDeviceBuffer()
-                                                       : nullptr;
+    args.prenorm_residual     = p.prenorm_residual;
     // (the layer norm's eps twice the RMS norm's: one taken for the other shows)
-    args.rms_norm_eps  = p.norm_eps;
-    args.layernorm_eps = 2 * p.norm_eps;
+    args.rms_norm_eps      = p.norm_eps;
+    args.layernorm_eps     = 2 * p.norm_eps;
+    args.out_scale         = p.out_scale;
+    args.mask_type         = static_cast<ck_tile::index_t>(p.mask.type);
+    args.window_size_left  = p.mask.left;
+    args.window_size_right = p.mask.right;
+    args.activation_id     = act_id;
+    args.head_activation_ptr =
+        head_acts.empty() ? nullptr : static_cast<const int32_t*>(head_acts_buf.GetDeviceBuffer());
+    // (the fused norms on more than three heads: the kernel's scratch)
+    const std::size_t scratch_floats =
+        p.prenorm ? gdpa_fwd_norm_scratch_floats(p.nhead_q, group ? rows_q : p.batch * max_seqlen_q)
+                  : 0;
+    ck_tile::DeviceMem norm_scratch_buf(scratch_floats * sizeof(float));
+    args.norm_scratch_ptr = scratch_floats > 0 ? norm_scratch_buf.GetDeviceBuffer() : nullptr;
+    // The Q encoding tables: table t has 37 + t buckets, a row a head when t is odd, and a
+    // random bucket each query row.
+    std::vector<std::vector<T>> enc_tables(p.q_encodings);
+    std::vector<std::vector<int32_t>> enc_buckets(p.q_encodings);
+    std::vector<std::unique_ptr<ck_tile::DeviceMem>> enc_bufs;
+    const auto enc_buckets_of = [](int t) { return 37 + t; };
+    const auto enc_heads_of   = [&](int t) { return t % 2 == 1 ? p.nhead_q : 1; };
+    for(int t = 0; t < p.q_encodings; ++t)
+    {
+        enc_tables[t].resize(static_cast<size_t>(enc_buckets_of(t)) * enc_heads_of(t) * d);
+        gdpa_fwd_fill(enc_tables[t], c.init, 0.25f, c.seed + 16 + t);
+        enc_buckets[t].resize(static_cast<size_t>(rows_q));
+        uint32_t state = c.seed + 97 * (t + 1);
+        for(auto& bucket : enc_buckets[t])
+        {
+            state  = state * 1664525u + 1013904223u;
+            bucket = static_cast<int32_t>((state >> 8) % enc_buckets_of(t));
+        }
+        enc_bufs.push_back(std::make_unique<ck_tile::DeviceMem>(enc_tables[t].size() * sizeof(T)));
+        enc_bufs.back()->ToDevice(enc_tables[t].data());
+        args.q_encoding_ptr[t] = enc_bufs.back()->GetDeviceBuffer();
+        enc_bufs.push_back(
+            std::make_unique<ck_tile::DeviceMem>(enc_buckets[t].size() * sizeof(int32_t)));
+        enc_bufs.back()->ToDevice(enc_buckets[t].data());
+        args.q_encoding_bucket_ptr[t] =
+            static_cast<const int32_t*>(enc_bufs.back()->GetDeviceBuffer());
+        args.q_encoding_stride[t]       = enc_heads_of(t) * d;
+        args.q_encoding_nhead_stride[t] = enc_heads_of(t) > 1 ? d : 0;
+    }
     std::string kname;
     args.selected_kernel_name = &kname;
 
     // the result line, in tile_example_fmha_fwd's style
     std::cout << "[" << prec << "|" << p.mode << "] b:" << p.batch << ", h:" << p.nhead_q << "/"
               << nhead_k << ", s:" << max_seqlen_q << "/" << max_seqlen_k << ", d:" << d << "/" << d
-              << ", scale_s:" << p.scale << ", act:" << p.activation << ", rms_norm:" << p.rms_norm
-              << ", q_residual:" << p.q_residual << ", layernorm:" << p.layernorm
-              << ", norm_weights:" << p.norm_weights << ", norm_residual:" << p.norm_residual
+              << ", scale_s:" << p.scale << ", mask:" << p.mask << ", act:" << p.activation
+              << ", prenorm:" << p.prenorm << ", norm_weights:" << p.norm_weights
+              << ", prenorm_residual:" << p.prenorm_residual << ", q_enc:" << p.q_encodings
               << std::flush;
 
     // one untimed run for the check (it prints the instance's name at log level 1), then the
@@ -257,33 +328,60 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         return gdpa_fwd_result::success;
     }
     const int n = static_cast<int>(row_values);
-    if(p.layernorm)
-        q = reference_gdpa_layernorm(q.data(),
-                                     static_cast<size_t>(rows_q),
-                                     n,
-                                     2 * p.norm_eps,
-                                     ln_w.empty() ? nullptr : ln_w.data(),
-                                     ln_b.empty() ? nullptr : ln_b.data());
+    // (the reference's Q with its encodings: added in fp32, rounded once)
+    if(p.q_encodings > 0)
+    {
+        for(int row = 0; row < rows_q; ++row)
+            for(int h = 0; h < p.nhead_q; ++h)
+                for(int j = 0; j < d; ++j)
+                {
+                    const size_t at = (static_cast<size_t>(row) * p.nhead_q + h) * d + j;
+                    float sum       = ck_tile::type_convert<float>(q[at]);
+                    for(int t = 0; t < p.q_encodings; ++t)
+                        sum += ck_tile::type_convert<float>(
+                            enc_tables[t]
+                                      [(static_cast<size_t>(enc_buckets[t][row]) * enc_heads_of(t) +
+                                        (enc_heads_of(t) > 1 ? h : 0)) *
+                                           d +
+                                       j]);
+                    q[at] = ck_tile::type_convert<T>(sum);
+                }
+    }
+    if(p.prenorm_residual)
+        residual = q; // (the reference's copy: q becomes its layer norm below)
+    if(p.prenorm)
+        q = ck_tile::reference_gdpa_layernorm(q.data(),
+                                              static_cast<size_t>(rows_q),
+                                              n,
+                                              2 * p.norm_eps,
+                                              ln_w.empty() ? nullptr : ln_w.data(),
+                                              ln_b.empty() ? nullptr : ln_b.data());
     std::vector<float> ref(o.size());
-    reference_gdpa(q.data(),
-                   k.data(),
-                   v.data(),
-                   ref.data(),
-                   seqstart_q,
-                   seqstart_k,
-                   p.nhead_q,
-                   nhead_k,
-                   d,
-                   d,
-                   p.scale);
-    if(p.rms_norm)
-        reference_gdpa_rms_norm(ref.data(),
-                                p.q_residual ? q.data() : nullptr,
-                                static_cast<size_t>(rows_q),
-                                n,
-                                p.norm_eps,
-                                rms_w.empty() ? nullptr : rms_w.data(),
-                                residual.empty() ? nullptr : residual.data());
+    ck_tile::reference_gdpa(q.data(),
+                            k.data(),
+                            v.data(),
+                            ref.data(),
+                            seqstart_q,
+                            seqstart_k,
+                            p.nhead_q,
+                            nhead_k,
+                            d,
+                            d,
+                            p.scale,
+                            act_id,
+                            head_acts,
+                            p.out_scale,
+                            p.mask.type != mask_enum::no_mask ? p.mask.left : -1,
+                            p.mask.type != mask_enum::no_mask ? p.mask.right : -1,
+                            p.mask.type == mask_enum::mask_bottom_right);
+    if(p.prenorm)
+        ck_tile::reference_gdpa_rms_norm(ref.data(),
+                                         p.prenorm ? q.data() : nullptr,
+                                         static_cast<size_t>(rows_q),
+                                         n,
+                                         p.norm_eps,
+                                         rms_w.empty() ? nullptr : rms_w.data(),
+                                         residual.empty() ? nullptr : residual.data());
     double err2 = 0, ref2 = 0, max_err = 0;
     for(size_t i = 0; i < o.size(); ++i)
     {

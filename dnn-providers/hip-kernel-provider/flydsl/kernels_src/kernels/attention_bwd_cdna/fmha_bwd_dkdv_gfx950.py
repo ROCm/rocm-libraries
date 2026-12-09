@@ -149,6 +149,7 @@ from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import (
     ParityKernelContext,
     ParityKvGmemToLdsLoader,
     ParitySoftmaxHelper,
+    store_o_chunk_exact,
     traits_cache_key,
     _bias_slab_num_records_bytes,
     _ds_read_tr_v4f16_imm,
@@ -193,6 +194,14 @@ _waitcnt_vm_n = dualwave._waitcnt_vm_n
 _COMPILED = weakref.WeakKeyDictionary()
 
 
+# No `grow-region-complexity-budget` bound here, unlike the dQ and merged
+# modules (see `fmha_bwd_dq_gfx950._COMPILE_HINTS`). That bound exists because
+# the SGPR-tuple spill defect leaves the dQ element-exact tail store losing
+# valid stores on padded dropout objects. This module's docstring records that
+# nothing in this file reaches the underlying backend defect (only a backend
+# fix closes it), so a region-split bound is no lever here; and no dK/dV store
+# has been lost on device: 439/439 padded-dropout dK/dV repeat launches with
+# alternating poison passed (Slurm jobs 68663288 and 68696737).
 _COMPILE_HINTS = {
     "fast_fp_math": True,
     "unsafe_fp_math": True,
@@ -1962,10 +1971,17 @@ class BwdDkDvStoreHelper(dualwave.DualwaveStoreHelper):
 
         **Address the chunk from its global column, not its local one.** Under
         sharding `dc` restarts at 0 while the columns it addresses do not, and
-        a padded-head suppression derived from the local index goes wrong: the descriptor spans the
+        a padded-head bound derived from the local index goes wrong: the descriptor spans the
         whole tensor rather than one row, so a store past the row pitch lands
         in the *next row* and corrupts it -- head_dim 300 came out at 0.58
         absolute error, finite and with no fault.
+
+        **Element-exact on a padded head.** A chunk wholly inside `hdim` is one
+        16-byte store, a chunk straddling it writes only its live elements, a
+        chunk at or past it writes nothing (`store_o_chunk_exact`): no column
+        past `hdim` is written on any row, the last included, so the output
+        needs no padding after its rows. An unpadded head stores every chunk
+        with the 16-byte store, unchanged.
         """
         traits = self.traits
         div = self.dk_div if which == "dk" else self.dv_div
@@ -1976,32 +1992,37 @@ class BwdDkDvStoreHelper(dualwave.DualwaveStoreHelper):
             + self.dkv_col_base
             + self.lane_div_32 * fx.Index(8)
         )
-        cols = MaskedAxis(fx.Index(hdim)) if const_expr(self.PADDED_HEAD) else None
         for dc in range_constexpr(traits.D_CHUNKS_PER_SHARD):
             for g in range_constexpr(2):
                 off = base + fx.Index(dc * traits.D_CHUNK + 2 * g * 8)
+                pack = dualwave._packed_o_128_vec(
+                    traits, accs, dc, g, self.lane_div_32, self.elem_dtype
+                )
                 if const_expr(self.PADDED_HEAD):
-                    # A 128-bit store is all-or-nothing, so a chunk straddling
-                    # `hdim` writes into the caller's own 8-element pad, which
-                    # the input contract permits. Only a chunk *starting* at or
-                    # past `hdim` must be dropped, and pushing its offset past
-                    # `num_records` is what drops it -- one select on a
-                    # lane-varying value instead of an `scf.if` around a store.
                     col = (
                         self.dkv_col_base
                         + fx.Index(dc * traits.D_CHUNK + 2 * g * 8)
                         + self.lane_div_32 * fx.Index(8)
                     )
-                    off = fx.Index(cols.valid(col).select(fx.Index(off), oob_off))
-                dualwave._buffer_store_128(
-                    dualwave._packed_o_128_vec(
-                        traits, accs, dc, g, self.lane_div_32, self.elem_dtype
-                    ),
-                    off,
-                    _o_store_reg_128=self.o_store_reg_128,
-                    _store_atom_128=self.store_atom_128,
-                    o_div=div,
-                )
+                    store_o_chunk_exact(
+                        pack,
+                        div=div,
+                        off=off,
+                        col=col,
+                        hdim=hdim,
+                        oob_off=oob_off,
+                        elem_dtype=self.elem_dtype,
+                        reg_128=self.o_store_reg_128,
+                        atom_128=self.store_atom_128,
+                    )
+                else:
+                    dualwave._buffer_store_128(
+                        pack,
+                        off,
+                        _o_store_reg_128=self.o_store_reg_128,
+                        _store_atom_128=self.store_atom_128,
+                        o_div=div,
+                    )
 
 
 class BwdDkDvTileBody(dualwave.DualwaveKernelContext):
@@ -3514,12 +3535,15 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
     def _check_8x_d_contract(named):
         """Refuse a layout the kernel's 8-wide accesses would overrun.
 
-        **The input contract is 8xD, not 32xD.** Loads and stores are 8 columns
+        **The input contract is 8xD, not 32xD.** Loads are 8 columns
         wide, so a head_dim that is a multiple of 8 is a whole number of chunks
         and a plainly contiguous `(B, H, S, 24)` needs no padding of any kind.
         An odd head_dim still works, but only in an allocation with slack: the
-        kernel touches `ceil8(hdim)` columns per row, so those extra elements
-        must belong to the caller.
+        kernel reads `ceil8(hdim)` columns per row, so those extra elements
+        must belong to the caller. Output stores are element-exact and write
+        no column past `hdim`; the same pitch is still required of DK and DV,
+        because their store suppression redirects a partly live chunk to
+        `rows * stride_seq`, which must not fall inside the buffer.
 
         **The grant covers the D axis and no other.** What the caller promises
         is that `t[b, h, s, :]` is `ceil8(hdim)` contiguous elements, for every
@@ -3540,7 +3564,7 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
         after a row is the smallest non-D stride, which for a BHSD tensor is
         the D pitch but for a BSHD one is `D` itself -- consecutive heads of the
         same token are adjacent, so a pitch check alone waves that through
-        while the store corrupts the next head.
+        while the 16-byte load reads the next head.
         """
         for name, t in named:
             d = t.shape[3]
@@ -3553,8 +3577,9 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
             if not aligned or slack < need:
                 raise ValueError(
                     f"{name} has shape {tuple(t.shape)} strides {tuple(t.stride())}, which cannot hold "
-                    f"a head_dim of {d}. {d} is not a multiple of 8, so the kernel reads and writes "
-                    f"{need} columns per row and needs the D axis innermost, every other stride a "
+                    f"a head_dim of {d}. {d} is not a multiple of 8, so the kernel addresses "
+                    f"{need} columns per row (an input is read that wide; an output's store-suppression offset "
+                    f"`rows * stride_seq` must lie past its last row) and needs the D axis innermost, every other stride a "
                     f"multiple of 8, and {need - d} unused element(s) after each row. Allocate the last "
                     f"dimension as {need} and pass a [..., :{d}] view -- or use a head_dim that is a "
                     f"multiple of 8, which needs no padding at all."
