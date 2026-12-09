@@ -1449,8 +1449,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         static_assert(!Carry::kEnabled || (kDoubleV && !kSingleK && !Layout::kQOnBothV &&
                                            !kHasSink && !QuantScales::kStagesTrips),
                       "qr_tdm_pingpong: carried transfers take the double-V tile, Q apart");
-        static_assert(Base::kIsSoftmax,
-                      "qr_tdm_pingpong: softmax only (GDPA runs on qr_tdm_gdpa_qloop)");
+        static_assert(Base::kIsSoftmax, "qr_tdm_pingpong: softmax only (GDPA runs on qr_tdm_gdpa)");
 
         static_assert(
             std::is_same_v<QDataType, remove_cvref_t<typename QDramBlockWindowTmp::DataType>> &&

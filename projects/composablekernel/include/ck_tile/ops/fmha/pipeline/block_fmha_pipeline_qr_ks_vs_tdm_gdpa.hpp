@@ -373,7 +373,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     static constexpr index_t kQkReadAheadWmma = kKvStaged ? 16 : 8;
     static constexpr index_t kPvReadAheadWmma = kKvStaged ? 16 : 12;
 
-    static_assert(!Base::kIsSoftmax, "qr_tdm_gdpa_qloop: GDPA only");
+    static_assert(!Base::kIsSoftmax, "qr_tdm_gdpa: GDPA only");
     static_assert(
         [] {
             if constexpr(kResident)
@@ -381,14 +381,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             else
                 return true;
         }(),
-        "qr_tdm_gdpa_qloop: the arena holds a Q / O region a team");
+        "qr_tdm_gdpa: the arena holds a Q / O region a team");
     static_assert(kResident || Policy::template LdsArenaLayout<Problem>::kArenaBytes <=
                                    Policy::template LdsArenaLayout<Problem>::kStreamArenaBudget,
-                  "qr_tdm_gdpa_qloop: three workgroups on a WGP");
+                  "qr_tdm_gdpa: three workgroups on a WGP");
     // its own main loop: of qr_tdm_pingpong's schedule only the two V buffers carry over
-    static_assert(PingPong::kDoubleV && kNWarp == 1,
-                  "qr_tdm_gdpa_qloop: the double-V 128-row tile");
-    static_assert(!FmhaMask::IsMasking, "qr_tdm_gdpa_qloop: no mask");
+    static_assert(PingPong::kDoubleV && kNWarp == 1, "qr_tdm_gdpa: the double-V 128-row tile");
+    static_assert(!FmhaMask::IsMasking, "qr_tdm_gdpa: no mask");
 
     // Stores a query tile's O: staged in LDS (o_lds) in the O tile's distribution, then copied
     // to o_dram_window with async_store_tile_from_lds, each wave the rows it staged (so the
