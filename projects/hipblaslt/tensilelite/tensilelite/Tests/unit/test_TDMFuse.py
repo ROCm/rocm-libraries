@@ -3230,6 +3230,47 @@ def test_persistent_kernels_release_a_folded_scale_stagger_sgprs(
     assert_assembles(k.source, "tdmfuse%d-w%d-a%d-b%d-%s" % (fuse, numWaves, mxA, mxB, policy))
 
 
+# A and B on one descriptor set (TDMFuse 0): the odd member's WrapU is folded into the even member's,
+# and every increment into tdmABIncs / tdmMXSAMXSBIncs.
+_ONE_SET_CELLS = [(0, numWaves, mxA, mxB, policy)
+                  for numWaves in (2, 4) for mxA, mxB in ((0, 0), (32, 0), (0, 32), (32, 32))
+                  for policy in ("dp", "streamk")]
+
+
+@pytest.mark.parametrize("fuse, numWaves, mxA, mxB, policy", _ONE_SET_CELLS,
+                         ids=["tdmfuse%d-w%d-a%d-b%d-%s" % cell for cell in _ONE_SET_CELLS])
+def test_persistent_one_set_kernels_release_stagger_only_sgprs(
+        gfx1250_iim, tmp_path_factory, fuse, numWaves, mxA, mxB, policy):
+    """A persistent kernel that folds the K tail emits no removeStaggerAB, the one reader left for the
+    folded WrapU and for GlobalReadIncs* once the main loop starts. They are given back before the
+    loop, nothing names them afterwards, and each tile writes them before it reads them."""
+    from config_harness import assert_assembles
+
+    k = _policyKernel(gfx1250_iim, tmp_path_factory, fuse, numWaves, mxA, mxB, policy)
+    lines = [line.split("//")[0].strip() for line in k.source.splitlines()]
+    loop = next(i for i, line in enumerate(lines) if line.startswith("label_LoopBeginL"))
+    tile = next(i for i, line in enumerate(lines) if line.startswith("label_PersistentLoopStart"))
+    released = {}
+    for i, line in enumerate(lines[tile:loop], tile):
+        match = re.match(r"\.set\s+sgpr((?:WrapU|GlobalReadIncs)\w+),\s*UNDEF", line)
+        if match:
+            released[match.group(1)] = i
+    # A scale alone on its set rides every wave and steps by its own increment in the loop.
+    expected = {"GlobalReadIncsA", "GlobalReadIncsB"}
+    if mxA and mxB:
+        expected |= {"GlobalReadIncsMXSA", "GlobalReadIncsMXSB"}
+    assert expected == {name for name in released if name.startswith("GlobalReadIncs")}, sorted(released)
+    assert len({"WrapUA", "WrapUB"} & set(released)) == 1, sorted(released)
+    for name, undef in released.items():
+        assert not any("sgpr" + name in line for line in lines[undef + 1:]), name
+        for word in ("%s\\+0" % name, "%s\\+1" % name) if name.startswith("WrapU") else ("%s(?:\\+0)?" % name,):
+            ref = re.compile(r"s\[sgpr%s\]" % word)
+            first = next(line for line in lines[tile:undef] if ref.search(line))
+            dst, _, sources = first.partition(",")
+            assert ref.search(dst) and not ref.search(sources), (name, first)
+    assert_assembles(k.source, "tdmfuse%d-w%d-a%d-b%d-%s" % (fuse, numWaves, mxA, mxB, policy))
+
+
 @pytest.mark.parametrize("policy", [_STREAMK, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
 @pytest.mark.parametrize("mx", sorted(_ONE_SCALE))
 @pytest.mark.parametrize("fuse", _ONE_SIDED_FUSES)
