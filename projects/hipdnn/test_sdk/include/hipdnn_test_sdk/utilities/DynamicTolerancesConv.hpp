@@ -662,6 +662,11 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
     const double partialResultError = lambda == 0.0 ? 0.0 : lambda * eps * sigma0;
     tolerance.atol = summationError * sigma0 + partialResultError
                      + ROUNDING_POINT_MARGIN * roundingPointError + minNormal;
+    if(std::isnan(tolerance.atol) || !std::isfinite(tolerance.rtol))
+    {
+        throw std::overflow_error(std::string(caller)
+                                  + ": the computed tolerance overflowed or is not a number.");
+    }
     hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tolerance.atol);
     return tolerance;
 }
@@ -701,8 +706,8 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  *
  * The terms cover the two roundings of the float result to the output type (2 * eps), the order of
  * the float summation (c * sqrt(K) * u32, on sigma0 and for float on |ref|), partial results that
- * some kernels keep in half or bfloat16 (lambda * eps * M), the roundings of intermediates to
- * half or bfloat16 (the rounding points; see RoundingPoint) and flushed denormals (minNormal).
+ * some kernels keep in half or bfloat16 (lambda(K) * eps * sigma0), the roundings of intermediates
+ * to half or bfloat16 (the rounding points; see RoundingPoint) and flushed denormals (minNormal).
  * The derivation, the calibration of lambda and c and the comparison with
  * calculateConvFpropTolerance() are in tolerances.md in the documentation of the integration
  * tests.
@@ -716,8 +721,9 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  * the summation-order coefficient is not finite or not positive, lambda,
  * lambdaPerQuarticRootK or lambdaMax is negative or not finite, lambdaPerQuarticRootK or
  * lambdaMax is set without lambda, or lambdaMax is below lambda.
- * @throws std::overflow_error if atol exceeds the largest value of OutputType, or if sigma0 is
- * not a number (an overflowing product of the statistics against a zero factor).
+ * @throws std::overflow_error if atol exceeds the largest value of OutputType, if sigma0 or atol
+ * is not a number (an overflowing or underflowing product of extreme statistics or coefficients
+ * against a zero or infinite factor), or if rtol is not finite.
  */
 template <typename OutputType>
 AbsRelTolerance calculateConvFpropOutputTolerance(const ConvFpropErrorScale& scale,

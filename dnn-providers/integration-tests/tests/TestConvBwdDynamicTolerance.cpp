@@ -68,6 +68,7 @@ struct GraphSpec
     std::optional<int64_t> graded; ///< the graded output, when not the default (gradedOutput)
     bool activationOperandsSwapped = false; ///< the conv result as the forward input (in_1)
     DataType outType = DataType::HALF; ///< the stored type of the activation's result
+    DataType actXType = DataType::HALF; ///< the stored type of the activation's forward input
     bool activationReadsForwardInput = true; ///< false: a one-operand mode such as IDENTITY
 };
 
@@ -104,7 +105,7 @@ fb::GraphWrapper buildGraph(flatbuffers::FlatBufferBuilder& b, const GraphSpec& 
               wrwResultIsRead,
               wrwResultIsRead ? spec.resultType : DataType::HALF);
     addTensor(OUT_UID, "out", spec.xDims, false, spec.outType);
-    addTensor(ACT_X_UID, "act_x", spec.xDims, false);
+    addTensor(ACT_X_UID, "act_x", spec.xDims, false, spec.actXType);
     addTensor(Y_UID, "y", spec.dyDims, false);
 
     std::vector<flatbuffers::Offset<Node>> nodes;
@@ -426,9 +427,9 @@ TEST(TestConvBwdDynamicTolerance, DgradFollowedByABackwardActivationIsModeled)
 }
 
 // The dgrad result stored in half before the activation reads it is rounded there: a rounding
-// point at the size of that result. dy is 3 and w 0.5 everywhere, so with K = 16 * 3 * 3 = 144
-// the result is 18, its zero-mean spread sqrt(144 * 9 * 0.25), and relu passes an error on with
-// slope 1.
+// point at its modeled zero-mean spread. dy is 3 and w 0.5 everywhere, so with K = 16 * 3 * 3
+// = 144 the modeled zero-mean spread sqrt(144 * 9 * 0.25) is 18 (while the constant output
+// itself is 216), and relu passes an error on with slope 1.
 TEST(TestConvBwdDynamicTolerance, DgradResultStoredInHalfAndReadByAnActivationIsARoundingPoint)
 {
     GraphSpec spec;
@@ -442,10 +443,11 @@ TEST(TestConvBwdDynamicTolerance, DgradResultStoredInHalfAndReadByAnActivationIs
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].slope, 1.0);
 }
 
-// Catches a mean term entering the magnitude of a rounding point behind a dgrad. The constant
-// operands of the test above cannot: their mean square equals their squared mean. dy and w are
-// uniform on [0, 2] (mean square 4/3, mean 1); w has 4 output channels in 2
-// groups of 1x1 taps, so K = 2.
+// Catches a mean term or max-abs term entering the magnitude of a rounding point behind a
+// dgrad. dy and w are uniform on [0, 2] (mean square 4/3, squared mean 1, max-abs squared 4),
+// which distinguishes meanSquare from both mean^2 and maxAbs^2 while catching any mean term
+// entering the rounding-point magnitude; w has 4 output channels in 2 groups of 1x1 taps, so
+// K = 2.
 TEST(TestConvBwdDynamicTolerance, DgradResultMagnitudeLeavesOutTheMeansOfTheOperands)
 {
     GraphSpec spec;
@@ -554,6 +556,66 @@ TEST(TestConvBwdDynamicTolerance, BackwardActivationComputingInHalfRoundsTheDgra
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].epsilon, std::ldexp(1.0, -10));
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].magnitude, 18.0);
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].slope, 1.0);
+}
+
+// Catches a half-compute backward activation querying moments for or emitting a rounding point
+// on its forward input (in_1) when in_1 is stored in a different type (float): only the
+// gradient (in_0) carries an error to the result, so in_1 has slope 0 and must be skipped.
+TEST(TestConvBwdDynamicTolerance, BackwardActivationComputingInHalfDoesNotQueryOrRoundForwardInput)
+{
+    const GraphSpec shapes;
+    std::unordered_map<int64_t, std::shared_ptr<ITensor>> byUid;
+    byUid[DY_UID] = filled(shapes.dyDims, 3.0f);
+    byUid[W_UID] = filled(shapes.wDims, 0.5f);
+
+    bool queriedActX = false;
+    const auto lookup = [&](int64_t uid) -> std::optional<tol::InputMoments> {
+        if(uid == ACT_X_UID)
+        {
+            queriedActX = true;
+            return std::nullopt;
+        }
+        const auto it = byUid.find(uid);
+        if(it == byUid.end())
+        {
+            return std::nullopt;
+        }
+        return tol::hostMoments(*it->second, DataType::HALF);
+    };
+
+    GraphSpec spec;
+    spec.fusedBackwardActivation = true;
+    spec.activationCompute = DataType::HALF;
+    spec.actXType = DataType::FLOAT;
+    spec.outType = DataType::HALF;
+
+    flatbuffers::FlatBufferBuilder b;
+    const auto scale = tol::convErrorScale(buildGraph(b, spec), lookup, gradedOutput(spec));
+    EXPECT_FALSE(queriedActX);
+    ASSERT_TRUE(scale.has_value());
+    ASSERT_TRUE(std::holds_alternative<sdk::ConvDgradErrorScale>(*scale));
+    const auto& dgrad = std::get<sdk::ConvDgradErrorScale>(*scale);
+    // Only in_0 (float dgrad result converted to half) is a rounding point; in_1 (act_x) is not.
+    ASSERT_EQ(dgrad.roundingPoints.size(), 1u);
+    EXPECT_DOUBLE_EQ(dgrad.roundingPoints[0].epsilon, std::ldexp(1.0, -10));
+    EXPECT_DOUBLE_EQ(dgrad.roundingPoints[0].magnitude, 18.0);
+    EXPECT_DOUBLE_EQ(dgrad.roundingPoints[0].slope, 1.0);
+
+    // Storing the half-computed activation result in float adds the output rounding point at
+    // 18 while still skipping act_x.
+    spec.outType = DataType::FLOAT;
+    const auto floatOutScale = tol::convErrorScale(buildGraph(b, spec), lookup, gradedOutput(spec));
+    EXPECT_FALSE(queriedActX);
+    ASSERT_TRUE(floatOutScale.has_value());
+    ASSERT_TRUE(std::holds_alternative<sdk::ConvDgradErrorScale>(*floatOutScale));
+    const auto& floatOutDgrad = std::get<sdk::ConvDgradErrorScale>(*floatOutScale);
+    ASSERT_EQ(floatOutDgrad.roundingPoints.size(), 2u);
+    for(const auto& point : floatOutDgrad.roundingPoints)
+    {
+        EXPECT_DOUBLE_EQ(point.epsilon, std::ldexp(1.0, -10));
+        EXPECT_DOUBLE_EQ(point.magnitude, 18.0);
+        EXPECT_DOUBLE_EQ(point.slope, 1.0);
+    }
 }
 
 // Catches the graded output being ignored: the result graded itself has no point of its own.

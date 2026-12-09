@@ -14,6 +14,7 @@
 #include <set>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -657,8 +658,9 @@ inline std::optional<ConvErrorScale>
         double scaleMax = 1.0;
         size_t scaleSlot = 0;
         // How much of an error in each operand reaches the node's result: the scale's largest
-        // magnitude for the carried operand of a multiply, 1 otherwise. The scale operand of a
-        // multiply is the exception: an error in the scale is multiplied by the size of
+        // magnitude for the carried operand of a multiply, {1, 0, 0} for a backward activation
+        // (only the gradient in_0 carries an error to the result), 1 otherwise. The scale operand
+        // of a multiply is the exception: an error in the scale is multiplied by the size of
         // `carried`, which is worked out when a rounding point needs it.
         std::array<double, 3> gain = {1.0, 1.0, 1.0};
     };
@@ -735,7 +737,7 @@ inline std::optional<ConvErrorScale>
     };
     for(const auto n : walk)
     {
-        const auto& node = info[n];
+        auto& node = info[n];
         double result = 0.0;
         bool depends = false;
         const auto* pw = pointwise[n].attrs;
@@ -754,6 +756,7 @@ inline std::optional<ConvErrorScale>
             {
                 return std::nullopt;
             }
+            node.gain = {1.0, 0.0, 0.0};
             result = factorOf(pw->in_0_tensor_uid());
             depends = true;
         }
@@ -979,6 +982,10 @@ inline std::optional<ConvErrorScale>
                     return std::nullopt;
                 }
                 operandSlope = out * *gain;
+            }
+            if(operandSlope == 0.0)
+            {
+                continue;
             }
             if(!addPoint(node.compute, *operands[k], operandSlope))
             {

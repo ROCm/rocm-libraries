@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>

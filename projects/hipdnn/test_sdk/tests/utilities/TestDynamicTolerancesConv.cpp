@@ -11,6 +11,7 @@
 #include <random>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace hipdnn_test_sdk::utilities;
@@ -1377,10 +1378,14 @@ TEST(TestConvFpropOutputToleranceFp16, AllowanceIsThatOfKernelsThatRoundOnce)
     s.inputMeanSquare = 1.0 / 3.0;
     s.weightMeanSquare = 1.0 / 3.0;
     const auto tol = calculateConvFpropOutputTolerance<half>(s);
-    const double epsSigma = std::ldexp(1.0, -10) * 4.0;
+    const double sigma = 4.0;
+    const double expectedAtol
+        = std::sqrt(static_cast<double>(s.accumulationLength)) * std::ldexp(1.0, -24) * sigma
+          + static_cast<double>(std::numeric_limits<half>::min());
+    const double epsSigma = std::ldexp(1.0, -10) * sigma;
     for(const double sign : {1.0, -1.0})
     {
-        EXPECT_TRUE(withinTolerance<half>(sign * 0.9 * tol.atol, 0.0, tol));
+        EXPECT_TRUE(withinTolerance<half>(sign * 0.9 * expectedAtol, 0.0, tol));
         EXPECT_FALSE(withinTolerance<half>(sign * 0.25 * epsSigma, 0.0, tol));
     }
 }
@@ -1810,6 +1815,7 @@ struct DotScale
     double firstMeanSquare = 0.0;
     double secondMeanSquare = 0.0;
     double outputScale = 1.0;
+    std::vector<RoundingPoint> roundingPoints;
 };
 
 DotScale statisticsOf(const DotProblem& p)
@@ -1826,7 +1832,10 @@ DotScale statisticsOf(const DotProblem& p)
 }
 
 // K = 144 and mean squares 1/3, so sigma = 4.
-constexpr DotScale UNIFORM_144{144, 1.0 / 3.0, 1.0 / 3.0};
+DotScale uniform144()
+{
+    return {144, 1.0 / 3.0, 1.0 / 3.0, 1.0, {}};
+}
 
 // One direction of the convolution and one output type.
 template <ConvDirection Direction, typename Out>
@@ -1845,6 +1854,7 @@ struct OutputCase
             scale.inputMeanSquare = s.firstMeanSquare;
             scale.weightMeanSquare = s.secondMeanSquare;
             scale.outputScale = s.outputScale;
+            scale.roundingPoints = s.roundingPoints;
             return calculateConvFpropOutputTolerance<Out>(scale, coefficients);
         }
         else if constexpr(Direction == ConvDirection::DGRAD)
@@ -1854,6 +1864,7 @@ struct OutputCase
             scale.dyMeanSquare = s.firstMeanSquare;
             scale.weightMeanSquare = s.secondMeanSquare;
             scale.outputScale = s.outputScale;
+            scale.roundingPoints = s.roundingPoints;
             return calculateConvDgradOutputTolerance<Out>(scale, coefficients);
         }
         else
@@ -1863,6 +1874,7 @@ struct OutputCase
             scale.inputMeanSquare = s.firstMeanSquare;
             scale.dyMeanSquare = s.secondMeanSquare;
             scale.outputScale = s.outputScale;
+            scale.roundingPoints = s.roundingPoints;
             return calculateConvWrwOutputTolerance<Out>(scale, coefficients);
         }
     }
@@ -1967,7 +1979,7 @@ TYPED_TEST(ConvBackwardOutputToleranceFixture, ZeroInputsGradeOnlyDenormals)
 TYPED_TEST(ConvBackwardOutputToleranceFixture, ConstantsAtAFixedScale)
 {
     using T = typename TypeParam::OutputType;
-    const auto tol = TypeParam::tolerance(UNIFORM_144);
+    const auto tol = TypeParam::tolerance(uniform144());
 
     const auto allowances = calibratedAllowances<TypeParam>();
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -1984,7 +1996,7 @@ TYPED_TEST(ConvBackwardOutputToleranceFixture, OutputScaleWidensAtolNotRtol)
 {
     using T = typename TypeParam::OutputType;
     const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
-    auto s = UNIFORM_144;
+    auto s = uniform144();
     const auto unit = TypeParam::tolerance(s);
 
     s.outputScale = -2.0;
@@ -1996,14 +2008,14 @@ TYPED_TEST(ConvBackwardOutputToleranceFixture, OutputScaleWidensAtolNotRtol)
 // A scale that does not describe a convolution is rejected.
 TYPED_TEST(ConvBackwardOutputToleranceFixture, InvalidScaleIsRejected)
 {
-    ASSERT_NO_THROW(TypeParam::tolerance(UNIFORM_144));
+    ASSERT_NO_THROW(TypeParam::tolerance(uniform144()));
     EXPECT_THROW(TypeParam::tolerance(DotScale{}), std::invalid_argument);
 
-    auto negativeMoment = UNIFORM_144;
+    auto negativeMoment = uniform144();
     negativeMoment.firstMeanSquare = -1.0;
     EXPECT_THROW(TypeParam::tolerance(negativeMoment), std::invalid_argument);
 
-    auto infiniteScale = UNIFORM_144;
+    auto infiniteScale = uniform144();
     infiniteScale.outputScale = std::numeric_limits<double>::infinity();
     EXPECT_THROW(TypeParam::tolerance(infiniteScale), std::invalid_argument);
 
@@ -2013,22 +2025,53 @@ TYPED_TEST(ConvBackwardOutputToleranceFixture, InvalidScaleIsRejected)
     EXPECT_THROW(TypeParam::tolerance(overflowing), std::overflow_error);
 }
 
-template <typename Case>
-class ConvBackwardSingleTermToleranceFixture : public ::testing::Test
+// Each rounding point adds slope * eps * magnitude to atol, summed over the points, and leaves
+// rtol alone.
+TYPED_TEST(ConvBackwardOutputToleranceFixture, RoundingPointsAddSlopeTimesEpsilonTimesMagnitude)
 {
-};
+    auto s = uniform144();
+    const auto without = TypeParam::tolerance(s);
 
-// Every backward case but bfloat16 wrw: its lambda of 9 is about 0.8 at this scale and, with the
-// rounding of the output, hides a single product of up to 1 (tolerances.md, limits).
-using ConvBackwardSingleTermCases = ::testing::Types<OutputCase<ConvDirection::DGRAD, float>,
-                                                     OutputCase<ConvDirection::DGRAD, half>,
-                                                     OutputCase<ConvDirection::DGRAD, bfloat16>,
-                                                     OutputCase<ConvDirection::WRW, float>,
-                                                     OutputCase<ConvDirection::WRW, half>>;
-TYPED_TEST_SUITE(ConvBackwardSingleTermToleranceFixture, ConvBackwardSingleTermCases, );
+    const double bfloat16Eps = std::ldexp(1.0, -7);
+    const double halfEps = std::ldexp(1.0, -10);
+    s.roundingPoints = {{bfloat16Eps, 1.5, 2.0}};
+    const auto one = TypeParam::tolerance(s);
+    EXPECT_NEAR(one.atol - without.atol, 2.0 * bfloat16Eps * 1.5, 1e-12);
+    EXPECT_DOUBLE_EQ(one.rtol, without.rtol);
+
+    s.roundingPoints.push_back({halfEps, 0.25, 1.0});
+    const auto two = TypeParam::tolerance(s);
+    EXPECT_NEAR(two.atol - without.atol, 2.0 * bfloat16Eps * 1.5 + halfEps * 0.25, 1e-12);
+    EXPECT_DOUBLE_EQ(two.rtol, without.rtol);
+}
+
+// A rounding point that is not a finite non-negative number is rejected, as the statistics are.
+TYPED_TEST(ConvBackwardOutputToleranceFixture, InvalidRoundingPointIsRejected)
+{
+    auto valid = uniform144();
+    valid.roundingPoints = {{std::ldexp(1.0, -7), 1.0, 1.0}};
+    ASSERT_NO_THROW(TypeParam::tolerance(valid));
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    for(const RoundingPoint& bad : {RoundingPoint{-1.0, 1.0, 1.0},
+                                    RoundingPoint{nan, 1.0, 1.0},
+                                    RoundingPoint{inf, 1.0, 1.0},
+                                    RoundingPoint{0.01, -1.0, 1.0},
+                                    RoundingPoint{0.01, nan, 1.0},
+                                    RoundingPoint{0.01, inf, 1.0},
+                                    RoundingPoint{0.01, 1.0, -1.0},
+                                    RoundingPoint{0.01, 1.0, nan},
+                                    RoundingPoint{0.01, 1.0, inf}})
+    {
+        auto scale = valid;
+        scale.roundingPoints.push_back(bad);
+        EXPECT_THROW(TypeParam::tolerance(scale), std::invalid_argument);
+    }
+}
 
 // Leaving out the largest of 1152 products is detected.
-TYPED_TEST(ConvBackwardSingleTermToleranceFixture, MissingTermFails)
+TYPED_TEST(ConvBackwardOutputToleranceFixture, MissingTermFails)
 {
     using T = typename TypeParam::OutputType;
     const uint64_t k = 1152;
@@ -2075,11 +2118,13 @@ TYPED_TEST(ConvBackwardLowPrecisionToleranceFixture, AllowanceIsZeroAtEveryReduc
     for(const uint64_t k : {uint64_t{2}, uint64_t{1568}, uint64_t{65536}, uint64_t{2765952}})
     {
         const auto tol = TypeParam::tolerance(DotScale{k, 1.0 / 3.0, 1.0 / 3.0});
-        const double epsSigma = static_cast<double>(std::numeric_limits<T>::epsilon())
-                                * std::sqrt(static_cast<double>(k)) / 3.0;
+        const double sigma = std::sqrt(static_cast<double>(k)) / 3.0;
+        const double expectedAtol = std::sqrt(static_cast<double>(k)) * std::ldexp(1.0, -24) * sigma
+                                    + static_cast<double>(std::numeric_limits<T>::min());
+        const double epsSigma = static_cast<double>(std::numeric_limits<T>::epsilon()) * sigma;
         for(const double sign : {1.0, -1.0})
         {
-            EXPECT_TRUE(withinTolerance<T>(sign * 0.9 * tol.atol, 0.0, tol)) << "K=" << k;
+            EXPECT_TRUE(withinTolerance<T>(sign * 0.9 * expectedAtol, 0.0, tol)) << "K=" << k;
             EXPECT_FALSE(withinTolerance<T>(sign * 0.5 * epsSigma, 0.0, tol)) << "K=" << k;
         }
     }
@@ -2282,6 +2327,52 @@ TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaMaxBelowLambdaIsRejected)
     equal.lambda = 5.0;
     equal.lambdaMax = 5.0;
     EXPECT_NO_THROW(TypeParam::tolerance(scale, equal));
+}
+
+// Extreme finite statistics, coefficients, or rounding points that overflow to infinity or
+// underflow to zero against a zero or infinite factor must throw std::overflow_error rather
+// than returning a NaN atol or non-finite rtol.
+TYPED_TEST(ConvEngineToleranceFixture, OverflowingOrNotANumberToleranceThrows)
+{
+    // Overflowing lambda against sigma0 = 0 produces inf * 0 = NaN atol.
+    {
+        const DotScale zeroSigma{144, 0.0, 1.0};
+        ConvToleranceCoefficients overflowingLambda;
+        overflowingLambda.lambda = 1e308;
+        overflowingLambda.lambdaPerQuarticRootK = 1e308;
+        EXPECT_THROW(TypeParam::tolerance(zeroSigma, overflowingLambda), std::overflow_error);
+    }
+
+    // Subnormal lambda with overflowing sigma0 = +inf: lambda * eps underflows to 0 and
+    // 0 * inf produces NaN atol.
+    {
+        const DotScale infiniteSigma{144, 1e300, 1e300};
+        ConvToleranceCoefficients subnormalLambda;
+        subnormalLambda.lambda = std::numeric_limits<double>::denorm_min();
+        EXPECT_THROW(TypeParam::tolerance(infiniteSigma, subnormalLambda), std::overflow_error);
+    }
+
+    // Huge summationOrder overflows summationError to +inf: against sigma0 = 0 (or positive
+    // mean squares whose product underflows sigma0 to 0) atol becomes NaN, and on float rtol
+    // becomes +inf.
+    {
+        constexpr uint64_t LARGE_K = uint64_t{1} << 50;
+        ConvToleranceCoefficients hugeSummation;
+        hugeSummation.summationOrder = 1e308;
+        EXPECT_THROW(TypeParam::tolerance(DotScale{LARGE_K, 0.0, 1.0}, hugeSummation),
+                     std::overflow_error);
+        EXPECT_THROW(TypeParam::tolerance(DotScale{LARGE_K, 1e-200, 1e-200}, hugeSummation),
+                     std::overflow_error);
+        EXPECT_THROW(TypeParam::tolerance(DotScale{LARGE_K, 1.0, 1.0}, hugeSummation),
+                     std::overflow_error);
+    }
+
+    // Overflowing rounding-point product against a zero magnitude produces inf * 0 = NaN atol.
+    {
+        auto scale = uniform144();
+        scale.roundingPoints = {{1e308, 0.0, 1e308}};
+        EXPECT_THROW(TypeParam::tolerance(scale), std::overflow_error);
+    }
 }
 
 // C/groups times the filter volume, for 1D, 2D and 3D weights.

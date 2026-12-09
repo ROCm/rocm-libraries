@@ -655,9 +655,9 @@ TEST_F(TestConvFwdToleranceGradingFixture, Bfloat16OutputIsGradedWithTheBfloat16
                    dynamicTolerance(false, defaultFillScale()));
 }
 
-// Half at |ref| = 8: the band is about 0.022 (atol 0.006 + rtol 0.002 * 8), the fixed default's
-// 0.9. Two half steps (0.0156) are inside the dynamic band, four (0.03125) outside it and far
-// inside the fixed one.
+// Half at |ref| = 8 (K = 36, sigma = 2, SDK lambda = 0): atol is about 6.2e-5 and rtol * 8 is
+// 0.015625, so the band is about 0.0157 versus the fixed default's 0.9. Two half steps
+// (0.015625) are inside the dynamic band, four (0.03125) outside it and far inside the fixed one.
 TEST_F(TestConvFwdToleranceGradingFixture, HalfOutputInsideTheDynamicBandPassesAndOutsideFails)
 {
     Spec spec;
@@ -680,8 +680,9 @@ TEST_F(TestConvFwdToleranceGradingFixture, Bfloat16OutputInsideTheDynamicBandPas
 
 // The graph here has K = 36, so the fills are widened until sigma, the typical output magnitude,
 // is that of A = 18,432 products (the longest reduction of the conv-fwd test plan) over inputs
-// uniform on [-1, 1]: sigma^2 = K * E[x^2] * E[w^2] = 36 * 256/3 * 2/3 = 2048. The half atol is
-// then about 0.53, five times the fixed 0.1 that the dynamic tolerance replaces.
+// uniform on [-1, 1]: sigma^2 = K * E[x^2] * E[w^2] = 36 * 256/3 * 2/3 = 2048 (sigma ~ 45.25).
+// With SDK lambda = 0, the half atol is sqrt(36) * 2^-24 * sqrt(2048) + 2^-14, about 7.7e-5,
+// far below the fixed 0.1 that the dynamic tolerance replaces.
 //
 // The engine value is the reference moved by 1.05 and by 0.95 times the band that
 // calculateConvFpropOutputTolerance() computes, to the nearest value of the output type, so the
