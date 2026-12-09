@@ -33,7 +33,7 @@ class _Writer(KernelWriterAssembly):
     def __init__(self, kernel):
         self.states = SimpleNamespace(kernel=kernel, laneSGPRCount=1, unrollIdx=0,
                                       asmCaps={"HasSMulHi": True},
-                                      indexChars=INDEX_CHARS, IncLdsBufSwitch=False,
+                                      indexChars=INDEX_CHARS, IncLdsBufSwitch=False, tileRegOverride={},
                                       staggerUCode=False, numSgprSizesSum=1,
                                       batchOffsetAKernArgOffset=8, batchOffsetBKernArgOffset=16)
         self.vgprPool = RegisterPool(0, RegisterType.Vgpr, defaultPreventOverflow=False)
@@ -215,17 +215,22 @@ def _tail_folded_streamk(scales):
     return kernel, tensors
 
 
+@pytest.mark.parametrize("record", [False, True])
 @pytest.mark.parametrize("scales", [False, True])
-def test_tail_folding_streamk_refresh_starts_the_k_dim_at_the_unit(scales):
+def test_tail_folding_streamk_refresh_starts_the_k_dim_at_the_unit(scales, record):
     """Tail folding on StreamK: the refresh rewrites the K dim to K, so it takes off the next
     unit's start k-tile as the tile start does; otherwise a unit whose first iteration is the
     partial one is not clamped at K. The start comes from the register the refreshed address's
     StreamK K offset reads, once per descriptor set and after the last tensor dim setter, and
     no deferred split start is left for a later flush."""
-    # The handoff borrows the tile identity: StreamKLocalStart holds the next unit's start here.
-    start = "StreamKLocalStart"
+    # The borrowing handoff holds the next unit's start in StreamKLocalStart; the record-driven
+    # issue reads it from the record (papTileRegisters).
     kernel, tensors = _tail_folded_streamk(scales)
     writer = _Writer(kernel)
+    start = "StreamKLocalStart"
+    if record:
+        start = "PapNextStreamKLocalStart"
+        writer.states.tileRegOverride = {"StreamKLocalStart": start}
     pairs = [("A", "B")] + ([("MXSA", "MXSB")] if scales else [])
     text = "\n".join(str(writer.papTdmUpdateDescriptor(kernel, tensors[a], tensors[b])) for a, b in pairs)
     assert writer._tfSplitDefer is None and writer._tfSplitPending == []

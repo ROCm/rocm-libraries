@@ -169,6 +169,7 @@ class _ClassicPapWriter:
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
 _ClassicPapWriter._nextLdsToken = KernelWriter._nextLdsToken
 _ClassicPapWriter._papWriteToken = KernelWriter._papWriteToken
+_ClassicPapWriter.papZeroIterGuard = KernelWriter.papZeroIterGuard
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
@@ -427,6 +428,9 @@ class _ClassicPapWrapperWriter:
 
     def papRestoreCurrentTileIdentity(self, kernel, prev_tile, subtile=False):
         return _module_with_comment("papRestoreCurrentTileIdentity", "unit: restore tile")
+
+    def papNgllDecodeUnsupportedReason(self, kernel):
+        return "unit: the borrow path is under test"
 
 
 class _StubStreamK:
