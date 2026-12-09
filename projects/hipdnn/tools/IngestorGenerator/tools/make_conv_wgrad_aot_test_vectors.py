@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Write the golden vectors the native wgrad AOT engine tests compare with.
+
+gfx950 only. The native pack (``packs/ConvWgradAotGeometry.hpp``) ports the launch
+plan of the rocKE adapter (``builders/common/convolution_backward_filter.py``,
+``gfx950_conv_wgrad_aot_plan``). This tool runs the adapter over the shipped catalog
+(``configs/gfx950_conv_wgrad_aot_<dtype>.instances.json``) and a seeded set of
+synthetic problems -- including two-stage, grouped-gather and asymmetric-filter
+``direct_wgrad_tiled`` cases, the paths this engine adds over the dgrad exemplar --
+and writes, for the C++ tests:
+
+* every catalog instance's KMD metadata, as the descriptor states it;
+* the problems, and per problem the instances of its dtype that serve it with one
+  digest folding the digest (``Gfx950ConvWgradPlan.digest``) of each one's plan;
+* a few plans in full (``Gfx950ConvWgradPlan.serialize``), one of each kind, so a
+  mismatch can be read rather than only detected.
+
+Regenerate after a catalog or adapter change::
+
+    PACKS="$PROVIDER"/src/tests/engines/kernel_ingestor_engine/packs
+    python tools/make_conv_wgrad_aot_test_vectors.py --rocke-root "$ROCKE" \\
+        --instances configs/gfx950_conv_wgrad_aot_{fp16,bf16}.instances.json \\
+        --output "$PACKS"/Gfx950ConvWgradAotTestVectors.hpp
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import make_conv_wgrad_aot_config as _cfg  # noqa: E402
+
+_SEED = 950
+_NAMESPACE = "gfx950_wgrad_test_vectors"
+
+
+def _problem(**kw):
+    from builders.common.convolution_backward_filter import Gfx950ConvWgradProblem
+
+    return Gfx950ConvWgradProblem(**kw)
+
+
+def _shape(
+    n, c, k, hi, wi, y, x, s=1, p=0, d=1, g=1, dtype="fp16", sw=None, pw=None, dw=None
+):
+    return _problem(
+        N=n,
+        Hi=hi,
+        Wi=wi,
+        C=c,
+        K=k,
+        Y=y,
+        X=x,
+        sH=s,
+        sW=s if sw is None else sw,
+        pH=p,
+        pW=p if pw is None else pw,
+        dH=d,
+        dW=d if dw is None else dw,
+        groups=g,
+        dtype=dtype,
+    )
+
+
+def synthetic_problems(specs) -> list:
+    """A seeded problem set reaching every family and launch mode of the catalog,
+    including two-stage, grouped-gather and asymmetric-filter direct_wgrad_tiled --
+    none of which the old reference PR's seed set had any of."""
+    rng = random.Random(_SEED)
+    rows = [
+        _shape(2, 64, 64, 14, 14, 3, 3, 1, 1),
+        _shape(2, 32, 48, 15, 15, 3, 3, 2, 1),
+        _shape(4, 64, 128, 28, 28, 1, 1, 2, 0),
+        _shape(2, 128, 256, 32, 32, 2, 2, 2, 0),
+        _shape(2, 3, 64, 64, 64, 4, 4, 4, 0),
+        _shape(2, 3, 128, 224, 224, 16, 16, 16, 0),
+        _shape(1, 24, 40, 20, 20, 3, 3, 1, 2, 2),
+        _shape(16, 256, 256, 768, 768, 3, 3, 1, 1, dtype="bf16"),
+        _shape(1, 8, 320, 32, 32, 3, 3, 1, 1),
+        _shape(2, 8, 1280, 16, 16, 3, 3, 1, 1, g=4),
+    ]
+    # Depthwise group-merge candidates (implicit-GEMM group_merge > 1 needs
+    # cpg == kpg == 1), covering the two-stage path explicitly.
+    for groups in (4, 8, 16, 64, 128):
+        for dtype in ("fp16", "bf16"):
+            rows.append(
+                _shape(16, groups, groups, 56, 56, 3, 3, 1, 1, g=groups, dtype=dtype)
+            )
+            rows.append(
+                _shape(8, groups, groups, 28, 28, 3, 3, 2, 1, g=groups, dtype=dtype)
+            )
+    # Grouped-gather shapes: cpg == kpg in {4, 8, 16}.
+    for cpg in (4, 8, 16):
+        for groups in (2, 4, 8):
+            rows.append(
+                _shape(8, cpg * groups, cpg * groups, 56, 56, 3, 3, 1, 1, g=groups)
+            )
+            rows.append(
+                _shape(
+                    8,
+                    cpg * groups,
+                    cpg * groups,
+                    56,
+                    56,
+                    3,
+                    3,
+                    2,
+                    1,
+                    g=groups,
+                    dtype="bf16",
+                )
+            )
+    # Asymmetric-filter direct_wgrad_tiled shapes (rectangular filter + per-axis pad).
+    rows.append(_shape(8, 64, 64, 56, 56, 1, 3, 1, 0, pw=1))
+    rows.append(_shape(8, 64, 64, 56, 56, 3, 1, 1, 1, pw=0))
+    rows.append(_shape(4, 32, 32, 40, 48, 1, 3, 1, 0, pw=1, dtype="bf16"))
+    directs = [s for s in specs if s.is_direct and not s.is_helper]
+    for spec in directs:
+        for _ in range(2):
+            cpg = spec.cpg or rng.choice((4, 8, 16, 32, 64))
+            kpg = spec.kpg or cpg
+            groups = rng.choice((1, 2, 4, 8, 16, 32, 64, 128))
+            hw = rng.choice((8, 14, 16, 28, 32, 56, 64))
+            rows.append(
+                _shape(
+                    rng.choice((1, 2, 4, 8, 16)),
+                    cpg * groups,
+                    kpg * groups,
+                    hw,
+                    rng.choice((hw, hw + 3)),
+                    spec.filter_h,
+                    spec.filter_w,
+                    spec.stride_h,
+                    spec.pad_h,
+                    g=groups,
+                    pw=spec.pad_w,
+                    dtype=spec.dtype,
+                )
+            )
+    for _ in range(80):
+        y = rng.choice((1, 1, 3, 3, 5, 7))
+        s = rng.choice((1, 1, 1, 2, 2)) if y > 1 else rng.choice((1, 2))
+        p = rng.choice((0, (y - 1) // 2, y // 2))
+        groups = rng.choice((1, 1, 1, 2, 4, 8))
+        cpg = rng.choice((1, 4, 8, 16, 32, 64, 96, 128))
+        kpg = rng.choice((8, 16, 32, 64, 128))
+        hw = rng.choice((7, 8, 14, 16, 28, 32, 56))
+        rows.append(
+            _shape(
+                rng.choice((1, 2, 4, 8, 16)),
+                cpg * groups,
+                kpg * groups,
+                hw,
+                rng.choice((hw, hw + 1)),
+                y,
+                y,
+                s,
+                p,
+                g=groups,
+                dtype=rng.choice(("fp16", "bf16")),
+            )
+        )
+    seen, out = set(), []
+    for row in rows:
+        if row not in seen:
+            seen.add(row)
+            out.append(row)
+    return out
+
+
+def _cpp_int(value: int) -> str:
+    return f"{value}LL" if not -(1 << 31) <= value < (1 << 31) else str(value)
+
+
+def _defaults() -> dict:
+    return {
+        field["name"]: field["default_value"]
+        for field in _cfg.kmd_fields()
+        if "default_value" in field
+    }
+
+
+def _string_fields() -> tuple:
+    return tuple(
+        field["name"] for field in _cfg.kmd_fields() if field["type"] == "string"
+    )
+
+
+def _instance_fields(spec) -> str:
+    defaults = _defaults()
+    parts = []
+    for field in _cfg.kmd_fields():
+        name = field["name"]
+        value = getattr(spec, name)
+        if name in defaults and value == defaults[name]:
+            continue
+        parts.append(f"{name}={value}")
+    return ";".join(parts)
+
+
+def _problem_values(problem) -> list:
+    return [
+        problem.N,
+        problem.Hi,
+        problem.Wi,
+        problem.C,
+        problem.K,
+        problem.Y,
+        problem.X,
+        problem.sH,
+        problem.sW,
+        problem.pH,
+        problem.pW,
+        problem.dH,
+        problem.dW,
+        problem.groups,
+    ]
+
+
+def _fold(digests) -> int:
+    h = 0xCBF29CE484222325
+    for digest in digests:
+        for byte in digest.to_bytes(8, "little"):
+            h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def render(specs, problems) -> str:
+    from builders.common.convolution_backward_filter import gfx950_conv_wgrad_aot_plan
+
+    string_fields = _string_fields()
+    by_dtype = {
+        dtype: [s for s in specs if s.dtype == dtype] for dtype in ("fp16", "bf16")
+    }
+    rows = []
+    full = {}
+    for index, problem in enumerate(problems):
+        served = []
+        digests = []
+        for spec in by_dtype[problem.dtype]:
+            if spec.is_helper:
+                served.append("0")
+                continue
+            plan, _ = gfx950_conv_wgrad_aot_plan(spec, problem)
+            served.append("1" if plan is not None else "0")
+            if plan is None:
+                continue
+            digests.append(plan.digest())
+            kind = (
+                spec.direct_variant,
+                bool(spec.two_stage),
+                len(plan.steps) > 1,
+                plan.zero_dw,
+                plan.zero_ws,
+            )
+            if kind not in full:
+                full[kind] = (
+                    index,
+                    by_dtype[problem.dtype].index(spec),
+                    plan.serialize(),
+                )
+        rows.append((index, "".join(served), digests))
+
+    out = [
+        "// Copyright © Advanced Micro Devices, Inc., or its affiliates.",
+        "// SPDX-License-Identifier:  MIT",
+        "",
+        "#pragma once",
+        "",
+        "// clang-format off",
+        "// GENERATED test data, do not edit: projects/hipdnn/tools/IngestorGenerator/tools/",
+        "// make_conv_wgrad_aot_test_vectors.py. The shipped catalog's KMD metadata, and the",
+        "// launch plans of the rocKE adapter rocke/library/builders/common/",
+        "// convolution_backward_filter.py (gfx950_conv_wgrad_aot_plan) on synthetic problems.",
+        "",
+        "#include <array>",
+        "#include <cstdint>",
+        "#include <vector>",
+        "",
+        f"namespace hip_kernel_provider::kernel_ingestor_engine::{_NAMESPACE}",
+        "{",
+        "",
+        "/// N, Hi, Wi, C, K, Y, X, sH, sW, pH, pW, dH, dW, groups.",
+        "using ProblemValues = std::array<int64_t, 14>;",
+        "",
+        "struct CatalogInstance",
+        "{",
+        "    const char* dtype;",
+        "    const char* fields;",
+        "};",
+        "",
+        "inline constexpr std::array<const char*, "
+        + str(len(string_fields))
+        + "> STRING_FIELDS{"
+        + ", ".join(f'"{f}"' for f in string_fields)
+        + "};",
+        "",
+        'inline constexpr const char* DEFAULT_FIELDS = "'
+        + ";".join(f"{k}={v}" for k, v in _defaults().items())
+        + '";',
+        "",
+        "inline const std::vector<CatalogInstance>& catalogInstances()",
+        "{",
+        "    static const std::vector<CatalogInstance> s_instances{",
+    ]
+    for spec in specs:
+        out.append(f'        {{"{spec.dtype}", "{_instance_fields(spec)}"}},')
+    out += [
+        "    };",
+        "    return s_instances;",
+        "}",
+        "",
+        "struct ServedRow",
+        "{",
+        "    ProblemValues problem;",
+        "    const char* dtype;",
+        "    const char* served;",
+        "    uint64_t digest;",
+        "};",
+        "",
+        "inline const std::vector<ServedRow>& servedMatrix()",
+        "{",
+        "    static const std::vector<ServedRow> s_rows{",
+    ]
+    for index, served, digests in rows:
+        problem = problems[index]
+        values = ", ".join(str(v) for v in _problem_values(problem))
+        out.append(
+            f'        {{{{{values}}}, "{problem.dtype}", "{served}", {_fold(digests)}ULL}},'
+        )
+    out += [
+        "    };",
+        "    return s_rows;",
+        "}",
+        "",
+        "struct FullPlan",
+        "{",
+        "    size_t row;",
+        "    size_t instance;",
+        "    std::vector<int64_t> serialized;",
+        "};",
+        "",
+        "inline const std::vector<FullPlan>& fullPlans()",
+        "{",
+        "    static const std::vector<FullPlan> s_plans{",
+    ]
+    for kind in sorted(full, key=repr):
+        row, instance, serialized = full[kind]
+        values = ", ".join(_cpp_int(v) for v in serialized)
+        out.append(f"        {{{row}, {instance}, {{{values}}}}},")
+    out += [
+        "    };",
+        "    return s_plans;",
+        "}",
+        "",
+        f"}} // namespace hip_kernel_provider::kernel_ingestor_engine::{_NAMESPACE}",
+        "",
+    ]
+    return "\n".join(out)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--rocke-root", type=Path, default=_cfg.DEFAULT_ROCKE_ROOT)
+    parser.add_argument("--instances", type=Path, nargs="+", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=8)
+    args = parser.parse_args(argv)
+    _cfg._bind_rocke(args.rocke_root)
+    identities = []
+    for path in args.instances:
+        for entry in json.loads(path.read_text()):
+            identities.append(entry.get("identity", entry))
+    specs = []
+    seen = set()
+    for spec, reason in _cfg.instance_specs(identities, args.jobs):
+        if spec is None:
+            print(f"unsupported instance: {reason}", file=sys.stderr)
+            return 1
+        if spec.instance_id not in seen:
+            seen.add(spec.instance_id)
+            specs.append(spec)
+    specs.sort(key=lambda s: (s.dtype, s.instance_id))
+    problems = synthetic_problems(specs)
+    args.output.write_text(render(specs, problems), encoding="utf-8")
+    print(f"{len(specs)} instances, {len(problems)} problems written to {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
