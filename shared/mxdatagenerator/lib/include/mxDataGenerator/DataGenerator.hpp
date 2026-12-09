@@ -2259,10 +2259,12 @@ namespace DGen
         }
         else
         {
+            // uniform_real_distribution also needs a finite span dataMax - dataMin.
             if(!std::isfinite(mode.dataMin) || !std::isfinite(mode.dataMax)
-               || !(mode.dataMin < mode.dataMax))
+               || !(mode.dataMin < mode.dataMax) || !std::isfinite(mode.dataMax - mode.dataMin))
                 throw std::invalid_argument("DataGenerator::generate_data_maf2_1: dataMin and "
-                                            "dataMax must be finite with dataMin < dataMax");
+                                            "dataMax must be finite with dataMin < dataMax and a "
+                                            "finite dataMax - dataMin");
             if(!std::isfinite(mode.scaleMax) || !(mode.scaleMin >= 0.0)
                || !(mode.scaleMin < mode.scaleMax))
                 throw std::invalid_argument("DataGenerator::generate_data_maf2_1: scaleMin and "

@@ -156,6 +156,8 @@ namespace
         };
         EXPECT_THROW(run(Maf2_1{1.0, -1.0}), std::invalid_argument);
         EXPECT_THROW(run(Maf2_1{-1.0, INFINITY}), std::invalid_argument);
+        // Finite bounds whose span overflows.
+        EXPECT_THROW(run(Maf2_1{-1e308, 1e308}), std::invalid_argument);
         EXPECT_THROW(run(Maf2_1{-1.0, 1.0, -0.5, 1.0}), std::invalid_argument);
         EXPECT_THROW(run(Maf2_1{-1.0, 1.0, 1.0, 1.0}), std::invalid_argument);
     }
