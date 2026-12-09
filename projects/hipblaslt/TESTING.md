@@ -53,7 +53,8 @@ a place most people do not look first: TensileLite, the Python code generator th
 (see [tensilelite/TESTING.md](tensilelite/TESTING.md)).
 
 **What gates a merge.** The build on both platforms, which quietly includes a validation pass over
-the library logic YAML; the client GTest suite on gfx90a, gfx942, gfx950 and gfx12; the TensileLite
+the library logic YAML; the client GTest suite on gfx94X, gfx90a and gfx12, and on gfx950 for pull
+requests that touch hipBLASLt; the TensileLite
 Python unit and characterization suites, and their coverage floor; and `pre-commit`.
 
 **What does not gate, despite appearances.** The AddressSanitizer lanes run on every hipBLASLt pull
@@ -332,7 +333,19 @@ the space lives in `matmul_gtest.yaml` and `hipblaslt_common.yaml`. Coverage inc
 datatypes and epilogues, grouped GEMM, matrix transform, auxiliary and descriptor APIs, extension
 operations such as layernorm and amax, ULP-level numerical checks, and Stream-K.
 
-Each case validates against a CPU reference computation with tolerance checks, so a failure means a
+`ClientScheduling` and `BenchScheduling` in `clients/tests/src/matmul_gtest.cpp` check
+the effective SM-count and scheduling requests on single and grouped C++ problems.
+The benchmark tests check both rotating-buffer instances with sizes-and-strides and
+descriptor setup through heuristic, all-algorithm and explicit-index selection,
+stopping before launch. The explicit-index cases use a single-GEMM index so the
+grouped case can reach the support check even when the catalog has no grouped candidate.
+The API tests cover mode validation, descriptor inheritance, preference precedence,
+and mode propagation before both initialization overloads reject an unknown index.
+On gfx950, `ClientSchedulingHybrid` requires a supported BF16 Hybrid kernel and checks
+the packed scheduling-mode bit after successful calls to both overloads. Their `smoke_`
+names include them in the quick shared CI lane.
+
+Each YAML case validates against a CPU reference computation with tolerance checks, so a failure means a
 real numerical disagreement rather than a crash only.
 
 **What requires GPU hardware:** effectively all of the above.
@@ -666,15 +679,19 @@ Math CI's configuration lives in an AMD-internal repository rather than in this 
 contributor reading this repository cannot see what it runs. For hipBLASLt it defines roughly a dozen
 job types, of which exactly three are configured as gating:
 
-- **`precheckin`** builds hipBLASLt from source and runs its client test suite on gfx90a, gfx942,
-  gfx950, and gfx12, plus a compile-only gfx1250 configuration and a two-GPU gfx950 node that runs
-  the multi-GPU cases. This is the broadest hardware coverage hipBLASLt gets on a pull request.
+- **`precheckin`** builds hipBLASLt from source and runs its full, unfiltered client test suite on
+  gfx90a and gfx12, plus a compile-only gfx1250 configuration and a two-GPU gfx950 node that runs
+  the multi-GPU cases. As of December 2026 it no longer runs on a single gfx942 or gfx950 GPU; on a
+  pull request those two get their client testing from TheRock Multi-Arch CI instead (see
+  [PR Test Classification](#pr-test-classification)). Math CI still runs the full suite on gfx942
+  and gfx950 in the non-gating `precheckin-lowresource` and `precheckin-screening-mainline` jobs,
+  on `develop` only.
 - **`static-analysis`** is not what its name suggests. It scans the working tree and the git log for
   a list of sensitive words maintained in the CI system rather than in this repository, and fails on
   any match. It is a disclosure gate protecting a public repository, not a code-quality analyzer. See
   [Static Analysis](#static-analysis) for what that means in practice.
-- **`preliminary`** is the functional gate for TensileLite: two stages on gfx12, gfx90a, gfx942, and
-  gfx950 (unit tests, then the GEMM-selection `common` suite, only if the unit stage passed), skipped
+- **`preliminary`** is the functional gate for TensileLite: two stages on gfx12, gfx90a and gfx950
+  (unit tests, then the GEMM-selection `common` suite, only if the unit stage passed), skipped
   when nothing under `tensilelite/`, `shared/stinkytofu/`, or `shared/origami/` changed, and
   droppable entirely when the same PR also touches rocroller. The full stage order and trigger
   conditions are in
@@ -712,7 +729,7 @@ the C++ build and test.
 | Sensitive-word scan (the Math CI job named `static-analysis`) | Yes | CI / DevOps | Gating, but it is a disclosure gate rather than code analysis |
 | Code-quality static analysis (C++) | No | Unowned | **Nothing runs.** No clang-tidy or cppcheck configuration exists for hipBLASLt, and CodeQL does not cover C++ |
 | Code-quality static analysis (Python) | No | Component team | `tox -e lint` exists but no CI job invokes it, and it is narrowed to pyflakes checks |
-| Client test suite on gfx90a / gfx942 / gfx950 / gfx12 | Yes | Component team | Gating Math CI job (`precheckin`) |
+| Client test suite on gfx90a / gfx12, plus the multi-GPU cases on two gfx950 GPUs | Yes | Component team | Gating Math CI job (`precheckin`). gfx942 and gfx950 client testing on a pull request comes from TheRock Multi-Arch CI |
 | Performance | No | Component team | Pull requests are not benchmarked. Benchmarking runs nightly, outside this repository (see above) |
 | rocjitsu race checks | No | Component team | Not running on PRs yet; planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914). The installed [`rocjitsu_race_smoke.py`](clients/scripts/rocjitsu/rocjitsu_race_smoke.py) runs a small hipblaslt-bench GEMM and a small TensileLite GEMM, emulating gfx942 or gfx950 on a CPU. TheRock must first select a rocm-libraries revision containing the runner; rocm-libraries CI must then select TheRock's integration. The planned test is advisory (`expect_failure`). The script's unit tests already run in the `Component CI: hipBLASLt rocjitsu scripts` lane |
 | rocjitsu GEMM workload runner unit tests (`clients/scripts/rocjitsu`) | Yes, when that directory changes | Component team | `Component CI: hipBLASLt rocjitsu scripts` lane, which rolls up to the required `Component CI Summary`. Stand-in benchmark and emulator, CPU only, seconds per run. The race workload itself runs nightly; see [Nightly Validation](#nightly-validation) |
@@ -738,10 +755,9 @@ tracked as a gap.
 - Client GTest `standard` tier on gfx94X-dcgpu and gfx950-dcgpu (Linux) and gfx110X (Windows),
   through Multi-Arch CI; gfx950 only for pull requests that touch `projects/hipblaslt/`,
   `shared/origami/` or `shared/stinkytofu/`
-- The Math CI client suite on gfx90a, gfx942, gfx950 and gfx12, plus the multi-GPU cases on two
-  gfx950 GPUs
+- The Math CI client suite on gfx90a and gfx12, plus the multi-GPU cases on two gfx950 GPUs
 - The Math CI sensitive-word scan, the job named `static-analysis`
-- TensileLite Python unit and characterization suites: on GPU across four architectures via
+- TensileLite Python unit and characterization suites: on GPU across three architectures via
   `preliminary`, against installed artifacts via TheRock, and on CPU in the coverage lane
 - The TensileLite coverage floor and per-file ratchet, through `Component CI Summary`
 - The logic corpus checks on logic-only changes, through `Component CI Summary`
@@ -930,9 +946,12 @@ Beyond PR validation, the following run on a nightly or postsubmit cadence rathe
   reductions.
   Manual artifact replay and local validation are documented in
   [random GEMM testing](docs/rocjitsu-gemm-race-testing.md).
-- **Additional hardware.** This repository's own nightly runs the same Linux families as a pull
-  request (gfx94X and gfx950) plus Windows gfx1151. TheRock's nightly, which tests rocm-libraries at
-  the commit TheRock pins, adds more families (gfx90a, gfx103X, gfx110X, gfx115X, gfx120X).
+- **Additional hardware.** This repository's own nightly
+  (`therock-multi-arch-ci-nightly.yml`) runs the GEMM tests on Linux gfx94X and Windows gfx1151
+  only. Its gfx950 test stage has no GPU runner, so only CPU-only components run there, and gfx950
+  gets no nightly GEMM testing from this repository. TheRock has no nightly of its own; its daily
+  compiler bump tests rocm-libraries at the commit TheRock pins, at the `standard` tier, on gfx90a,
+  gfx94X, gfx950, Linux gfx1151 and Windows gfx110X. No lane runs GEMM tests on gfx103X or gfx120X.
 - **Wider test tiers.** Nightly runs use the `comprehensive` tier; prerelease runs use `full`.
 - **Full ASAN on more architectures.** The nightly Multi-Arch ASAN lane builds full ASAN, with
   device-side instrumentation, for gfx94X and gfx950. No pull-request lane runs device-side ASAN;
@@ -952,17 +971,18 @@ the set of architectures the library supports or builds for.
 
 | Configuration | Validation level | Frequency | Notes |
 | --- | --- | --- | --- |
-| Linux, gfx90a / gfx942 / gfx950 / gfx12 | Client test suite | PR, via Math CI `precheckin` | Broadest per-PR hardware coverage. Also compiles for gfx1250 |
+| Linux, gfx90a / gfx12 | Client test suite, unfiltered | PR, via Math CI `precheckin` | Also compiles for gfx1250 |
+| Linux, gfx942 / gfx950 | Client test suite, unfiltered | `develop` only, via the non-gating Math CI `precheckin-lowresource` (gfx942, plus gfx1151 and gfx12) and `precheckin-screening-mainline` (gfx950, plus gfx90a and gfx1200) jobs | Not run on pull requests |
 | Linux, two gfx950 HIP devices | Multi-GPU cases (`*multi_gpu*`) | PR, via Math CI `precheckin` | Built with fused GEMM plus all-to-all. Runs those cases and the `PartitionedGemm` cases across the two devices. Skipped on `develop` runs |
-| Linux, gfx90a / gfx942 / gfx950 / gfx12 | TensileLite's whole unit and characterization tree, then the `common` GEMM-selection suite | PR, via Math CI `preliminary` | Skipped unless `tensilelite/` changed, and the second stage needs the first to pass. See [tensilelite/TESTING.md#pre-submit--ci-gates](tensilelite/TESTING.md#pre-submit--ci-gates) |
+| Linux, gfx90a / gfx950 / gfx12 | TensileLite's whole unit and characterization tree, then the `common` GEMM-selection suite | PR, via Math CI `preliminary` | Skipped unless `tensilelite/` changed, and the second stage needs the first to pass. See [tensilelite/TESTING.md#pre-submit--ci-gates](tensilelite/TESTING.md#pre-submit--ci-gates) |
 | Linux, gfx94X-dcgpu | Full | PR (`standard`), nightly (`comprehensive`), via TheRock Multi-Arch CI | Primary GitHub Actions test target. 6 shards |
-| Linux, gfx950-dcgpu | Full | PR (`standard`), nightly (`comprehensive`), via TheRock Multi-Arch CI | On the pull-request path since the TheRock pin of 2026-10-02. Also covered per PR by Math CI |
-| Linux, gfx90a | Partial | TheRock nightly | Per-PR client testing remains in Math CI |
+| Linux, gfx950-dcgpu | Full | PR (`standard`) via TheRock Multi-Arch CI, for pull requests that touch `projects/hipblaslt/`, `shared/origami/` or `shared/stinkytofu/` | On the pull-request path since the TheRock pin of 2026-10-02. Not in this repository's nightly or `develop` postsubmit runs, whose gfx950 test stage has no GPU runner. Math CI covers it per PR only through the two-GPU multi-GPU cases |
+| Linux, gfx90a | Partial | TheRock's daily compiler bump (`standard`) | Per-PR client testing remains in Math CI |
 | Linux, gfx942 / gfx950 | Partial | Relevant PRs and pushes to `develop` (host-only ASAN, quick tier); nightly (standard tier); manual (selected tier); not a required check | Separate hipBLASLt and hipSPARSELt GPU jobs share one build per architecture |
 | Windows, gfx110X | Partial | PR, via TheRock Multi-Arch CI | 1 shard |
 | Windows, gfx1151 | Partial | Nightly | Forced to the quick tier regardless of requested tier, for memory reasons |
 | Linux, gfx950 (MI350) | Benchmarks only | Nightly, in the rocPTS lane outside this repository | Non-gating, and not surfaced on a pull request. See [Performance and Benchmarking Testing](#performance-and-benchmarking-testing) |
-| Linux, gfx103X / gfx120X | Partial | Nightly, in TheRock's own nightly | |
+| Linux, gfx103X / gfx120X | None | | No CI lane runs GEMM tests on these families, though gfx120X runners exist |
 | Linux CPU, and Linux gfx942 | Python bindings suite | PR, when `projects/hipblaslt/python/` or the public headers change, via Component CI | Informational until 20 green runs per lane. Builds against the TheRock nightly pinned in `component-ci-hipblaslt-python.yml`, not against the PR's own hipBLASLt |
 | Linux, gfx950 | Python bindings suite | PR with the `ci:run-gfx950` label, or a manual Component CI run | Same pinned nightly |
 | Windows CPU, and Windows gfx1151 | Python bindings build, import and CPU tests; GPU tests on gfx1151 | CPU on every bindings PR; GPU only when the lanes change or on a manual Component CI run | Never required checks |
