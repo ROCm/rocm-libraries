@@ -183,8 +183,8 @@ class UnifiedAttention3DTiledSpec(Tiled3DSpecMixin):
 
     def __post_init__(self):
         require_bool("use_alibi", self.use_alibi)
-        # Bottom-right causal only on gfx942; the LSE pair is the reduce
-        # spec's, which carries no ALiBi.
+        # Bottom-right causal only on gfx942. The reduce kernel writes the
+        # LSE, so reduce_spec_for refuses ALiBi with it, not this spec.
         why = alibi_mask_reason(
             use_alibi=self.use_alibi,
             use_sinks=self.use_sinks,

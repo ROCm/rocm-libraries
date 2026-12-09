@@ -165,7 +165,8 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "use_additive_bias is not implemented on gfx942 yet");
         return false;
     }
-    /* The LSE pair is the reduce spec's, which carries no ALiBi. */
+    /* The reduce kernel writes the LSE, so the unified gates refuse ALiBi with
+     * it, not this spec. */
     {
         const char* why = rocke_attn_alibi_mask_reason(s->use_alibi, s->use_sinks, false, false);
         if(why != NULL)
