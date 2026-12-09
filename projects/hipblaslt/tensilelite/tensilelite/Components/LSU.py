@@ -29,7 +29,7 @@ from rocisa.functions import vectorStaticDivide
 from copy import deepcopy
 from ..Common import log2, ceilDivide, DataDirection
 from ..Component import Component
-from ..ExecutionPolicy import isPersistent
+from ..ExecutionPolicy import isPersistent, isPersistentDataParallel
 from ..KernelWriterModules import *
 from ..AsmStoreState import StoreState, VectorDataTypes
 #import abc
@@ -217,6 +217,13 @@ class LSUOn(LSU):
         maxLDSConstOffset = writer.states.regCaps["maxLDSConstOffset"]
         # Nonzero only with PAP: the reduction scratch sits after the compute banks.
         ldsOffsetLSU = kernel.get("LdsOffsetLSU", 0)
+        # A DataParallel tile has no branch between the reduction and the epilogue vector
+        # stores, so both sit in one basic block. The vectors reuse the reduction's LDS and
+        # carry the epilogue token; StinkyTofu refuses a block that mixes tagged and
+        # untagged LDS accesses, so the reduction takes the same token there.
+        scratchToken = None
+        if kernel.get("_PersistentVectorEpilogueLds", False) and isPersistentDataParallel(kernel):
+            scratchToken = MemTokenData([writer.states.memTokenEpilogue])
         # computeStoreVgprs
         if kernel["EnableMatrixInstruction"]:
             module.add(writer.computeStoreVgprs(kernel))
@@ -365,9 +372,12 @@ class LSUOn(LSU):
                     continue
                 if waitStates > 0:
                     module.add(SNop(waitState=waitStates-1, comment="2 wait states required before reading vgpr"))
-                module.add(DSStoreBX(dstAddr=vgpr(addr), src=vgpr(buf, regsPerStore), \
+                lsuStore = DSStoreBX(dstAddr=vgpr(addr), src=vgpr(buf, regsPerStore), \
                         ds=DSModifiers(offset=(dstIdx * regsPerStore * (bpr * kernel["WavefrontSize"]))), \
-                        comment="arch[%d]"%dstIdx))
+                        comment="arch[%d]"%dstIdx)
+                if scratchToken is not None:
+                    lsuStore.setMemToken(scratchToken)
+                module.add(lsuStore)
 
             # Release local write resource
             for buf in storeBufs:
@@ -419,9 +429,12 @@ class LSUOn(LSU):
                             vgprStr = "LsuReduction+%u"%(localReadVgprIdx)
                         else:
                             vgprStr = inLoopTmpVgpr + (numVgprPerLSU * (r - 1) + regIdx)
-                        module.add(DSLoadBX(dst=vgpr(vgprStr, regsPerStore), src=srcvgpr, \
+                        lsuLoad = DSLoadBX(dst=vgpr(vgprStr, regsPerStore), src=srcvgpr, \
                                     ds=DSModifiers(offset=(offset)), \
-                                    comment="r=%u i=%u, from acc[%d]"%(r, (i * numInstPerVW + v), neededAccVGPRIdx[0][(i * numInstPerVW + v)])))
+                                    comment="r=%u i=%u, from acc[%d]"%(r, (i * numInstPerVW + v), neededAccVGPRIdx[0][(i * numInstPerVW + v)]))
+                        if scratchToken is not None:
+                            lsuLoad.setMemToken(scratchToken)
+                        module.add(lsuLoad)
                         # Generate Reduction code at the same time.
                         if r == 0:
                             # Insert waitcnt code here
