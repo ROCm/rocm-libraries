@@ -22843,15 +22843,15 @@ class KernelWriterAssembly(KernelWriter):
 
   def setOccupancyLimits(self, kernel, maxVgprs, occupancy):
     """Cap register-pool growth so codegen cannot drop below the modeled occupancy."""
-    # TODO: Support gfx12 and gfx117x
-    if kernel["ISA"][0] == 12 or kernel["ISA"][:2] == (11, 7):
+    # TODO: Support gfx12 and gfx117x (SkipsOccupancyVgprLimit; see hardware_caps.hpp initArchCaps)
+    if self.states.archCaps["SkipsOccupancyVgprLimit"]:
       return
     # gfx11 occupancy counts workgroups, each taking several waves per SIMD, so
     # PhysicalMaxVgpr // occupancy over-allows; cap at the model's per-wave budget.
     # If even the current allocation does not fit, keep the legacy (non-binding) limit.
     # TODO: CDNA has the same over-allowance for >256-thread workgroups (and ignores the
     # allocation granule); move it to maxVgprs too once its codegen change is benchmarked.
-    if kernel["ISA"][0] == 11 and \
+    if self.states.archCaps["UsesModeledVgprOccupancyLimit"] and \
        self.getVgprOccupancy(kernel["NumThreads"], maxVgprs, self.states.doubleVgpr) > 0:
       vgprLimit = maxVgprs
     else:
