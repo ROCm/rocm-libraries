@@ -826,7 +826,7 @@ TEST_F(PrecondTriangularScenariosBsr, bsrsm_unit_solve_after_a_reused_analysis)
     ASSERT_NO_FATAL_FAILURE(p.init());
     ASSERT_EQ(p.sv_analysis(p.L, rocsparse_analysis_policy_force), rocsparse_status_success);
     ASSERT_EQ(p.sm_analysis(p.L, rocsparse_analysis_policy_reuse), rocsparse_status_success);
-    const auto            b = right_hand_side(p.n(), block_problem::nrhs);
+    const auto             b = right_hand_side(p.n(), block_problem::nrhs);
     device_vector<double>  B(b), X(sentinel(b.size()));
     const rocsparse_status solved = p.sm_solve(p.L, B, X);
     // The hipMemcpyAsync of the reset pivot into the unallocated position fails and
@@ -1682,7 +1682,7 @@ TEST_F(PrecondTriangularScenariosBsr, conjugate_transpose)
         const auto today
             = on_A ? host_lower_solve(p.scalar, b, nrhs)
                    : transposed(
-                         host_lower_solve(p.scalar, transposed(b, nrhs, p.n()), nrhs), p.n(), nrhs);
+                       host_lower_solve(p.scalar, transposed(b, nrhs, p.n()), nrhs), p.n(), nrhs);
         expect_close(to_host(X), today, tolerance<double>(max_row_length(p.scalar)));
     }
 }
