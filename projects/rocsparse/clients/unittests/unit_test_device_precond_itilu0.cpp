@@ -1584,3 +1584,35 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
 }
+
+// A negative iteration count is refused by both compute entry points, as by buffer_size
+// and preprocess.
+TEST_F(PrecondItilu0, compute_rejects_a_negative_iteration_count)
+{
+    for(const auto alg : algorithms)
+    {
+        SCOPED_TRACE("alg " + std::to_string(alg));
+        const auto         a = make_band_matrix<double>(16, 2);
+        itilu0_run<double> r;
+        ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, 0, 10));
+        r.nmaxiter_in = -1;
+        EXPECT_EQ(r.compute(handle, 1.0e-12).compute_status, rocsparse_status_invalid_value);
+
+        rocsparse_int nmaxiter = -1;
+        EXPECT_EQ(plain_compute<double>(handle,
+                                        alg,
+                                        0,
+                                        &nmaxiter,
+                                        1.0e-12,
+                                        a.n,
+                                        a.nnz(),
+                                        r.drow,
+                                        r.dcol,
+                                        r.dval,
+                                        r.dilu,
+                                        rocsparse_index_base_zero,
+                                        r.buffer_size,
+                                        r.buffer.ptr),
+                  rocsparse_status_invalid_value);
+    }
+}
