@@ -7,8 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <roc/hostnumerics/scalar_storage.hpp>
 #include <span>
+
+#include <roc/hostnumerics/scalar_storage.hpp>
 
 namespace roc::hostnumerics::detail {
 // Internal codecs for offsets in validated storage. The decode target must be

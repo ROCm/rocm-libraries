@@ -8,9 +8,14 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * gfx1251 support.
 
-## Resolved issues
+### Changed
+
+* Temporary storage size now includes padding so its pointers are aligned.
+
+### Resolved issues
 
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+* Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 * Fixed `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and the segmented radix sorts ordering 32-bit and 64-bit keys by the wrong bits when `end_bit` is the key width and `begin_bit` is greater than 0.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
