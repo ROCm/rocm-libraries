@@ -1578,13 +1578,16 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffleV3
 
         // The custom transform reports the GEMM padding through a poison of the Ho coordinate. The
         // 2GB checks are in bytes and do not bound the number of elements of 8-bit types, so the
-        // range of the poison is checked explicitly.
+        // range of the poison and of the offsets of the lower coordinates (also of the N, K and Wo
+        // terms) is checked explicitly.
         if(!arg.padding_range_supported_)
         {
             if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
             {
-                std::cout << "Ho is too big for the custom transform!" << " In " << __FILE__ << ":"
-                          << __LINE__ << ", in function: " << __func__ << std::endl;
+                std::cout << "The lower coordinates or their offsets are out of the range of "
+                             "the custom transform!"
+                          << " In " << __FILE__ << ":" << __LINE__ << ", in function: " << __func__
+                          << std::endl;
             }
 
             return false;
