@@ -18,7 +18,7 @@ from .SubtileLREmit import (
 )
 from .SubtileScaleEmit import (
     emitScaleDsRead, globalReadDoScaleSubtile, globalReadScalePtrUpdates, scaleLdsReadBytes, scaleOpSel,
-    scalePhaseShiftBits, SCALE_SUBTILES_PER_GROUP,
+    scalePhaseShiftBits, SCALE_SUBTILES_PER_GROUP, OddScaleSchemeError, scaleFixIsIdentity,
 )
 from rocisa.code import Module
 from rocisa.instruction import (
@@ -450,7 +450,8 @@ class InstructionEmitter:
         Per pair register: R = perm(src0=S, src1=R, sel), with S the register
         its upper tile's bytes come from, still as read (ScaleFixOp.fixes).
         The selector is the identity for a wave that starts on a group
-        boundary.
+        boundary.  A 2D A scale register fixed from itself is left alone
+        (scaleFixIsIdentity).
         """
         # Dual-period: the reads this op follows are issued at unroll_iter 0
         # only (see emit_lr); the other bodies reuse the fixed dwords.
@@ -465,6 +466,11 @@ class InstructionEmitter:
             tiles = self.vgprTilesSA if tensor == 'SA' else self.vgprTilesSB
             for i, dstId, srcId in perUnroll[unroll_iter % len(perUnroll)]:
                 r, nxt = next(iter(tiles[dstId])), next(iter(tiles[srcId]))
+                if scaleFixIsIdentity(ti, r, nxt):
+                    continue
+                if ti.scalePermSelVgpr is None:
+                    raise OddScaleSchemeError("%s: scale%s: byte fix-up without a selector register"
+                                              % (self.writer.states.kernelName, ti.tc))
                 module.add(VPermB32(
                     dst=vgpr(r), src0=vgpr(nxt), src1=vgpr(r), src2=vgpr(ti.scalePermSelVgpr),
                     comment=(f"scale{ti.tc}[modtile]: byte fix-up for the 2nd half of the shared group"

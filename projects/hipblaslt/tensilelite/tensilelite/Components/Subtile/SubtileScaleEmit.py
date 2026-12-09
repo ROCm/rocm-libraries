@@ -84,6 +84,8 @@ SCALE_PERM_SEL_IDENTITY = 0x03020100
 SCALE_PERM_SEL_DELTA = 0x03010301
 # 2D A scale: a lane's u16 read is [S(ph0), S(ph1), 0, 0] and every row of a group shares it, so the
 # fix-up only picks the group of the upper tile: [b0, b1, b0, b1], or [b0, b1, next.b0, next.b1].
+# A fix-up of a register from itself (scaleFixIsIdentity) is skipped: bytes 0 and 1 stay, and its
+# bytes 2 and 3 are never read, because only a register with an upper tile has an odd tile read them.
 SCALE_PERM_SEL_IDENTITY_2D = 0x01000100
 SCALE_PERM_SEL_DELTA_2D = 0x04040000
 
@@ -318,6 +320,16 @@ from .SubtileLsu import (
 def isScale2D(ti):
   """True for the 2D A scale: the TileInfo-side view of isMx2DSubtileScale, read from the selected geometry."""
   return ti.scaleRowsPerGroup == 1
+
+
+def scaleFixIsIdentity(ti, dstReg, srcReg):
+  """True when a "perm" fix-up needs no instruction: the 2D A scale fixing a register from itself.
+
+  The result keeps bytes 0 and 1, the only ones consumed: scaleOpSel reads byte 2 or 3 only for the odd
+  tile of a pair, and a register that is its own source has none (a one-tile dimension, the last pair of
+  an odd one, the mod tile).  The 1D scale rotates its bytes for a start mid-group, so it never skips.
+  """
+  return isScale2D(ti) and dstReg == srcReg
 
 
 def scaleLdsReadBytes(ti):
@@ -633,7 +645,8 @@ def _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveId):
       numWaves = int(kernel["MIWaveGroup"][index])
       vMod = ti_.sharedVgprLROffset[1]
       # (the parity goes into the selector register, as below)
-      module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: mod tile is the 2nd half of its swizzle group?"%tc))
+      if ti_.scalePermNeedsSelector:
+        module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: mod tile is the 2nd half of its swizzle group?"%tc))
       module.add(VLShiftRightB32(dst=vgpr(vMod), shiftHex=hex(groupShift), src=vgpr(tmp), comment="scale%s: wave / 2"%tc))
       module.add(VAddU32(dst=vgpr(vMod), src0=vgpr(vMod), src1=numWaves * (waveTiles - 1) // SCALE_SUBTILES_PER_GROUP, comment="scale%s: swizzle group of the mod tile"%tc))
       module.add(SMovB32(dst=sgpr(tmpSgpr), src=groupBytes, comment="scale%s: LDS bytes per swizzle group"%tc))
@@ -647,7 +660,8 @@ def _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveId):
     # setup (_scaleGroupReadSetup) turns into the selector in place.
     module.add(SMovB32(dst=sgpr(tmpSgpr), src=waveTiles, comment="scale%s: MMA tiles per wave"%tc))
     module.add(VMulLOU32(dst=vgpr(tmp), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: wave's first tile in the macrotile"%tc))
-    module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: wave starts in the 2nd half of a swizzle group?"%tc))
+    if ti_.scalePermNeedsSelector:
+      module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: wave starts in the 2nd half of a swizzle group?"%tc))
     module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(groupShift), src=vgpr(tmp), comment="scale%s: wave's first swizzle group"%tc))
     module.add(SMovB32(dst=sgpr(tmpSgpr), src=groupBytes, comment="scale%s: LDS bytes per swizzle group"%tc))
     module.add(VMulLOU32(dst=vgpr(ti_.sharedVgprLROffset[0]), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: partition offset"%tc))
@@ -784,16 +798,18 @@ def _scaleGroupReadSetup(writer, ti_):
   if perWave == (sPar in writer.sgprs):
     raise OddScaleSchemeError("%s: scale%s: exactly one start-parity source expected (%s)"
                               % (writer.states.kernelName, tc_, "per wave and per workgroup" if perWave else "none"))
-  if not perWave:
-    module.add(VMovB32(dst=vgpr(vSel), src=sgpr(sPar), comment="scale%s: p (workgroup starts mid-group)" % tc_))
-  # Reads stay at the aligned group base for both parities; only the byte
-  # selector of the fix-up depends on p ("modtile": of the mod tile's one).
-  selDelta, selIdentity = (SCALE_PERM_SEL_DELTA_2D, SCALE_PERM_SEL_IDENTITY_2D) if isScale2D(ti_) \
-      else (SCALE_PERM_SEL_DELTA, SCALE_PERM_SEL_IDENTITY)
-  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(selDelta), comment="scale%s: selector delta for a start mid-group" % tc_))
-  module.add(VMulLOU32(dst=vgpr(vSel), src0=vgpr(vSwapE), src1=vgpr(vSel), comment="scale%s: p * delta" % tc_))
-  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(selIdentity), comment="scale%s: identity byte selector" % tc_))
-  module.add(VAddU32(dst=vgpr(vSel), src0=vgpr(vSel), src1=vgpr(vSwapE), comment="scale%s: v_perm selector" % tc_))
+  # Without a selector every fix-up of the dimension is skipped (scaleFixIsIdentity).
+  if ti_.scalePermNeedsSelector:
+    if not perWave:
+      module.add(VMovB32(dst=vgpr(vSel), src=sgpr(sPar), comment="scale%s: p (workgroup starts mid-group)" % tc_))
+    # Reads stay at the aligned group base for both parities; only the byte
+    # selector of the fix-up depends on p ("modtile": of the mod tile's one).
+    selDelta, selIdentity = (SCALE_PERM_SEL_DELTA_2D, SCALE_PERM_SEL_IDENTITY_2D) if isScale2D(ti_) \
+        else (SCALE_PERM_SEL_DELTA, SCALE_PERM_SEL_IDENTITY)
+    module.add(VMovB32(dst=vgpr(vSwapE), src=hex(selDelta), comment="scale%s: selector delta for a start mid-group" % tc_))
+    module.add(VMulLOU32(dst=vgpr(vSel), src0=vgpr(vSwapE), src1=vgpr(vSel), comment="scale%s: p * delta" % tc_))
+    module.add(VMovB32(dst=vgpr(vSwapE), src=hex(selIdentity), comment="scale%s: identity byte selector" % tc_))
+    module.add(VAddU32(dst=vgpr(vSel), src0=vgpr(vSel), src1=vgpr(vSwapE), comment="scale%s: v_perm selector" % tc_))
   for i in range(len(ti_.sharedVgprLROffset)):
     vgprId     = ti_.sharedVgprLROffset[i]
     vgprSwapId = ti_.sharedVgprLROffsetSwap[i]

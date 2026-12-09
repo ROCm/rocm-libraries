@@ -130,7 +130,7 @@ from .SubtileScaleEmit import (
     globalReadDoScaleSubtile, localReadDoScaleSubtile,
     globalReadScalePtrUpdates, globalReadScaleSwizzledDTLInitCommonSgpr,
     emitSubtileScaleDsRead,
-    SCALE_SUBTILES_PER_GROUP,
+    SCALE_SUBTILES_PER_GROUP, isScale2D,
 )
 
 class ABGRTile:
@@ -863,10 +863,11 @@ class TileInfo:
       self._sharedVgprGROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprGROffset")]
       numLR = 1
       if self.oddTileScale:
-        # Aligned pair reads through one address register (+ its LDS swap) and a
-        # persistent byte selector for the v_perm fix-up.
+        # Aligned pair reads through one address register (+ its LDS swap) and, when
+        # a fix-up is emitted, a persistent byte selector for its v_perm.
         numLR = 2 if self.scaleMode == "modtile" else 1   # modtile: pair part, mod tile
-        self._scalePermSelVgpr = writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_scalePermSel")
+        if self.scalePermNeedsSelector:
+          self._scalePermSelVgpr = writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_scalePermSel")
       self._sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffset") for _ in range(numLR)]
       self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap") for _ in range(numLR)]
 
@@ -996,6 +997,19 @@ class TileInfo:
   def scalePermSelVgpr(self):
     """The vgpr holding the byte selector of an odd scale dimension's v_perm fix-up (None without a scheme)."""
     return getattr(self, '_scalePermSelVgpr', None)
+
+  @property
+  def scalePermNeedsSelector(self):
+    """True when an odd scale dimension emits a v_perm fix-up, which needs the byte selector.
+
+    The 2D A scale skips the fix-ups of a register from itself (scaleFixIsIdentity): the mod tile's and
+    the last pair's. Another fix-up exists only in a "perm" dimension of three tiles or more.
+    """
+    if not self.oddTileScale:
+      return False
+    if not isScale2D(self):
+      return True
+    return self.scaleMode == "perm" and self.localMMATileGrid[0] >= 3
 
   @property
   def sharedVgprLROffset(self):

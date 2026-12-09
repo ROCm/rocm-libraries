@@ -991,7 +991,8 @@ class ScaleFixOp(BaseOp):
     (not yet fixed), the register itself for the last pair of a dimension, or,
     for the last pair of a partition piece, the register holding the dword of
     the group behind the piece.  "modtile": one fix-up, of the mod tile's
-    register from itself.
+    register from itself.  A fix-up of a register from itself is not emitted
+    for the 2D A scale (scaleFixIsIdentity), only for the 1D scale.
     """
     fixes: Dict[str, List[List[Tuple[int, int, int]]]] = field(default_factory=dict)
 

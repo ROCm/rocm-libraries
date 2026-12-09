@@ -140,14 +140,69 @@ def test_the_2d_fixup_selects_the_group_of_the_upper_tile(parity):
     assert _vPermB32(self_, self_, selector) == [own, own1, own, own1]
 
 
+def _needsSelector(scheme, tilesM):
+    """The 2D A scale keeps a fix-up only for a "perm" dimension of three or more tiles."""
+    return scheme == "perm" and tilesM >= 3
+
+
 def test_the_fixup_selectors_are_the_2d_ones(kernels):
-    (_, _, _, _, _, scheme), (asm2d, asm1d) = kernels
+    (_, mi, _, _, _, scheme), (asm2d, asm1d) = kernels
     constants = _selector_constants(asm2d)
-    if scheme is None:
+    if not _needsSelector(scheme, mi[5]):
         assert not constants
-        return
-    assert constants == {SSE.SCALE_PERM_SEL_DELTA_2D, SSE.SCALE_PERM_SEL_IDENTITY_2D}
-    assert _selector_constants(asm1d) == {SSE.SCALE_PERM_SEL_DELTA, SSE.SCALE_PERM_SEL_IDENTITY}
+    else:
+        assert constants == {SSE.SCALE_PERM_SEL_DELTA_2D, SSE.SCALE_PERM_SEL_IDENTITY_2D}
+    if scheme is not None:
+        assert _selector_constants(asm1d) == {SSE.SCALE_PERM_SEL_DELTA, SSE.SCALE_PERM_SEL_IDENTITY}
+
+
+_SCALE_PERM = re.compile(r"^v_perm_b32 (v\d+), (v\d+), (v\d+), v\d+ +// scale(MXS[AB])", re.M)
+
+
+def _scalePerms(asm, tc):
+    """(dst, src0, src1) of the scale v_perm_b32 of one tensor."""
+    return [m.groups()[:3] for m in _SCALE_PERM.finditer(asm) if m.group(4) == tc]
+
+
+def test_the_2d_a_scale_has_no_fixup_from_a_register_to_itself(kernels):
+    (_, mi, _, _, _, scheme), (asm2d, asm1d) = kernels
+    perms2d = _scalePerms(asm2d, "MXSA")
+    assert all(dst != src0 for dst, src0, _ in perms2d)
+    assert bool(perms2d) == _needsSelector(scheme, mi[5])
+    # The 1D twin keeps the self-fix of its last register.
+    assert any(dst == src0 for dst, src0, _ in _scalePerms(asm1d, "MXSA")) == (scheme is not None)
+
+
+def test_the_selector_setup_of_the_a_scale_goes_with_its_fixups(kernels):
+    (_, mi, _, _, _, scheme), (asm2d, asm1d) = kernels
+    setup = ("scaleMXSA: p * delta", "scaleMXSA: v_perm selector")
+    assert all((text in asm2d) == _needsSelector(scheme, mi[5]) for text in setup)
+    assert all((text in asm1d) == (scheme is not None) for text in setup)
+
+
+def test_the_b_scale_keeps_its_fixups(kernels):
+    (_, mi, _, _, _, _), (asm2d, asm1d) = kernels
+    # (the registers differ: the 2D A scale frees its selector register.)
+    assert len(_scalePerms(asm2d, "MXSB")) == len(_scalePerms(asm1d, "MXSB"))
+    assert ("scaleMXSB: v_perm selector" in asm2d) == (mi[6] % 2 == 1)
+
+
+def test_the_fixup_helper_skips_only_the_2d_self_fixup():
+    from types import SimpleNamespace
+    ti2d, ti1d = SimpleNamespace(scaleRowsPerGroup=1), SimpleNamespace(scaleRowsPerGroup=32)
+    assert SSE.scaleFixIsIdentity(ti2d, 4, 4)
+    assert not SSE.scaleFixIsIdentity(ti2d, 4, 5)
+    assert not SSE.scaleFixIsIdentity(ti1d, 4, 4)
+
+
+@pytest.mark.parametrize("rows, scheme, tiles, expected", [
+    (1, "perm", 1, False), (1, "perm", 3, True), (1, "perm", 5, True), (1, "modtile", 5, False), (1, None, 3, False),
+    (32, "perm", 1, True), (32, "modtile", 5, True), (32, None, 4, False)])
+def test_the_selector_predicate(rows, scheme, tiles, expected):
+    from types import SimpleNamespace
+    from tensilelite.Components.Subtile.Kernel import TileInfo
+    ti = SimpleNamespace(scaleRowsPerGroup=rows, scaleMode=scheme, oddTileScale=scheme is not None, localMMATileGrid=[tiles, 1])
+    assert TileInfo.scalePermNeedsSelector.fget(ti) == expected
 
 
 def test_the_mod_tile_address_takes_the_2d_lane_term(kernels):
