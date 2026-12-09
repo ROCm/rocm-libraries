@@ -14,6 +14,7 @@ using V8 = T __attribute__((ext_vector_type(8)));
 template <class T>
 using V16 = T __attribute__((ext_vector_type(16)));
 using U4  = uint32_t __attribute__((ext_vector_type(4)));
+using U8  = uint32_t __attribute__((ext_vector_type(8)));
 using I4  = int32_t __attribute__((ext_vector_type(4)));
 using I8  = int32_t __attribute__((ext_vector_type(8)));
 
@@ -62,7 +63,7 @@ load_strided(T* lds, const T* global, int remaining, uint32_t row_stride, int va
 #pragma unroll
     for(int i = 0; i < 8; ++i)
         g1[i] = __builtin_amdgcn_readfirstlane(g1[i]);
-    __builtin_amdgcn_tensor_load_to_lds(g0, g1, I4{}, I4{}, I8{}, CacheHint);
+    __builtin_amdgcn_tensor_load_to_lds(g0, bit_cast<U8>(g1), U4{}, U4{}, U8{}, CacheHint);
 #else
     (void)lds;
     (void)global;
@@ -109,7 +110,7 @@ __device__ __forceinline__ void store_strided(T* lds, T* global, int remaining, 
     // Keep descriptor preparation and LDS writes ahead of the wait/issue pair.
     __builtin_amdgcn_sched_barrier(0);
     ck_tile::s_wait_dscnt<0>();
-    __builtin_amdgcn_tensor_store_from_lds(g0, g1, g2, I4{}, I8{}, 0);
+    __builtin_amdgcn_tensor_store_from_lds(g0, bit_cast<U8>(g1), bit_cast<U4>(g2), U4{}, U8{}, 0);
 #else
     (void)lds;
     (void)global;
