@@ -22,6 +22,24 @@ def _default_gpu_check_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.device, "main", lambda _device_count: 0)
 
 
+@pytest.fixture(autouse=True)
+def bound_tensile_paths(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Record the checkouts dispatch binds tensilelite from, without touching sys.path.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The hipBLASLt paths passed to ``ensure_tensile_importable``, in call order.
+
+    Raises:
+        None.
+    """
+    bound: list[Path] = []
+    monkeypatch.setattr(cli, "ensure_tensile_importable", bound.append)
+    return bound
+
+
 def test_parse_cli_args_defaults_with_bench_and_workload(tmp_path: Path) -> None:
     workload = tmp_path / "wkld.yaml"
     workload.write_text("[]\n")
@@ -342,7 +360,9 @@ def test_parse_cli_args_surfaces_device_parse_error(monkeypatch: pytest.MonkeyPa
         ])
 
 
-def test_dispatch_bench_workflow_calls_run_bench(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_dispatch_bench_workflow_calls_run_bench(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bound_tensile_paths: list[Path]
+) -> None:
     workload = tmp_path / "wkld.yaml"
     workload.write_text("[]\n")
 
@@ -390,6 +410,7 @@ def test_dispatch_bench_workflow_calls_run_bench(monkeypatch: pytest.MonkeyPatch
     assert rc == 0
     assert called["log"] == str(workload)
     assert called["kwargs"]["devices"] == [0]
+    assert bound_tensile_paths == [tmp_path]
 
 
 def _bench_args(tmp_path: Path, workload: Path, **overrides) -> cli.CliArgs:

@@ -26,6 +26,10 @@ from pathlib import Path
 from typing import Set, List, Tuple, Sequence
 
 from geko.library import Library
+from geko.library.solution_uid import (
+    decode_solution_uid,
+    decode_solution_uid_column,
+)
 from geko.constants import GEMM_FIELDS
 from geko import bench
 from geko.search import SEARCH_PROFILES
@@ -135,6 +139,31 @@ def _scale_tol(flops, tol, c=9.0, cap=2.5, max_delta=0.03):
     # Prevent overly permissive pruning when base tolerance is already high.
     return min(scaled_tol, tol + max_delta)
 
+def _solutions_by_uid(lib: Library, cluster_dir: Path) -> dict:
+    """Map each SolutionUID of the cluster to its solution in ``lib``.
+
+    ``prune_library`` gives every solution a UID before a cluster is built, so
+    the build keeps them and the benchmark reports them.
+
+    Args:
+        lib: The cluster library that was built and benchmarked.
+        cluster_dir: Working directory of the cluster, for messages.
+
+    Returns:
+        Mapping from decoded SolutionUID to solution dict.
+
+    Raises:
+        ValueError: If a solution records no SolutionUID.
+    """
+    missing = [s.get("SolutionIndex") for s in lib.solutions if not s.get("SolutionUID")]
+    if missing:
+        raise ValueError(
+            f"Cluster '{cluster_dir}': solutions with SolutionIndex {missing} record no "
+            "SolutionUID"
+        )
+    return {decode_solution_uid(s["SolutionUID"]): s for s in lib.solutions}
+
+
 def min_assigment(
     hipblaslt_path: Path,
     lib: Library,
@@ -198,31 +227,30 @@ def min_assigment(
 
     bench.log.dump(bench_data, bench_file)
 
+    solutions_by_uid = _solutions_by_uid(lib, cluster_dir)
     log_file = cluster_dir / "latency.out"
-    try:
-        df = bench.utils.parse_benchmark_output(log_file)
-        if len(df.groupby(list(GEMM_FIELDS))) != len(bench_data):
-            raise ValueError()
-    except (FileNotFoundError, ValueError):
-        df = bench.run(
-            hipblaslt_path,
-            bench_file,
-            log_file,
-            custom_lib_dir=custom_lib_dir,
-            devices=devices,
-            cache=False,
-            silent=True if len(devices) == 1 else False,  # Only mute for single-device runs
-        )
+    # A log of an earlier run may time another build of the cluster.
+    bench.utils.invalidate_output(log_file)
+    df = bench.run(
+        hipblaslt_path,
+        bench_file,
+        log_file,
+        custom_lib_dir=custom_lib_dir,
+        devices=devices,
+        cache=False,
+        silent=True if len(devices) == 1 else False,  # Only mute for single-device runs
+    )
 
+    bench.utils.require_solution_uids(df, log_file)
     df = df.drop_duplicates().reset_index(drop=True)
-    df["solutionIdx"] = df["solutionIdx"].astype(int)
+    df["solutionUid"] = decode_solution_uid_column(df["solutionUid"], str(log_file))
 
     df["GEMMID"] = df.groupby(list(GEMM_FIELDS)).ngroup()
     df["EFF"] = df.groupby(list(GEMM_FIELDS))["hipblaslt-Gflops"].transform(lambda x: x / x.max())
     df = df[df["EFF"] > (1.0 - tol)]
 
     valid_sols = []
-    for gsi, row in df.groupby("solutionIdx"):
+    for gsi, row in df.groupby("solutionUid"):
         valid_sols.append((gsi, set(row["GEMMID"].values.tolist())))
 
     keep_indices = solve_set_cover(set(df["GEMMID"]), valid_sols)
@@ -234,11 +262,17 @@ def min_assigment(
         )
         return copy.deepcopy(lib.solutions), copy.deepcopy(lib.sizes)
 
+    unknown = [uid for uid in keep_indices if uid not in solutions_by_uid]
+    if unknown:
+        raise ValueError(
+            f"Cluster '{cluster_dir}' benchmark reported SolutionUIDs {unknown} that "
+            "no solution of the cluster has"
+        )
     new_sizes = []
-    new_sols = copy.deepcopy([lib.solutions[i] for i in keep_indices])
+    new_sols = copy.deepcopy([solutions_by_uid[uid] for uid in keep_indices])
     for i, (_, gemm) in enumerate(df.groupby("GEMMID")):
-        gemm = gemm[gemm["solutionIdx"].isin(keep_indices)]  # Filter non-picked solutions
-        best_sol_idx = gemm.iloc[gemm["EFF"].argmax()]["solutionIdx"]  # Max perf from picked solutions
+        gemm = gemm[gemm["solutionUid"].isin(keep_indices)]  # Filter non-picked solutions
+        best_sol_idx = gemm.iloc[gemm["EFF"].argmax()]["solutionUid"]  # Max perf from picked solutions
         new_sol_idx = keep_indices.index(best_sol_idx)  # New solution index
         size = [[int(dim) for dim in gemm.iloc[0][["m", "n", "batch_count", "k"]].values], [new_sol_idx, 0.0]]
         new_sizes.append(size)

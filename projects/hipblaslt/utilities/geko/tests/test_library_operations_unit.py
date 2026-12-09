@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 import types
 from pathlib import Path
@@ -14,6 +15,7 @@ import yaml
 
 from geko.library import Library
 from geko.library import operations
+from geko.library.solution_uid import encode_solution_uid
 from tests.uid_codec import install_codec, remove_codec
 
 
@@ -92,8 +94,12 @@ def _write_library_yaml(path: Path, lib_name: str = "lib.yaml") -> Path:
 
 
 def _write_match_table(path: Path, entries) -> Path:
+    match_table = {
+        encode_solution_uid(uid): [library_path, solution_index]
+        for uid, (library_path, solution_index) in enumerate(entries, start=1)
+    }
     p = path / "MatchTable.yaml"
-    yaml.safe_dump(entries, p.open("w"), sort_keys=False)
+    yaml.safe_dump(match_table, p.open("w"), sort_keys=False)
     return p
 
 
@@ -265,12 +271,68 @@ def test_create_invokes_tensile_create_library(monkeypatch: pytest.MonkeyPatch, 
 
     called = {}
 
-    def _fake_run(cmd):
+    def _fake_run(cmd, cwd=None):
         called["cmd"] = cmd
+        called["cwd"] = cwd
 
     monkeypatch.setattr(operations, "run_silent_command", _fake_run)
-    operations.create(hip, libs, tmp_path / "out")
+    monkeypatch.chdir(tmp_path)
+    operations.create(hip, libs, "out")
     assert "TensileCreateLibrary" in called["cmd"][0]
+    # The build's MatchTable.yaml lands in its own output directory.
+    out = (tmp_path / "out").resolve()
+    assert called["cwd"] == out and out.is_dir()
+    assert called["cmd"][called["cmd"].index(out) - 1] == libs.resolve()
+
+
+def test_create_accepts_a_relative_hipblaslt_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A checkout path relative to the caller's directory still names TensileCreateLibrary.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the command and change directory.
+        tmp_path: Temporary directory holding the checkout, logic and output.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the command is relative and so would be looked up in ``out``.
+    """
+    hip = tmp_path / "repo" / "projects" / "hipblaslt"
+    tool = hip / "tensilelite/tensilelite/bin/TensileCreateLibrary"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("")
+    libs = tmp_path / "libs"
+    libs.mkdir()
+    _write_library_yaml(libs, "x.yaml")
+    called = {}
+
+    def _fake_run(cmd: list, cwd: Path | None = None) -> None:
+        """Record the command and its directory.
+
+        Args:
+            cmd: The command.
+            cwd: Its working directory.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        called["cmd"] = cmd
+        called["cwd"] = cwd
+
+    monkeypatch.setattr(operations, "run_silent_command", _fake_run)
+    monkeypatch.chdir(tmp_path / "repo")
+    operations.create("projects/hipblaslt", libs, "out")
+
+    command = Path(called["cmd"][0])
+    assert command.is_absolute()
+    assert command == tool.resolve()
+    assert (called["cwd"] / command).is_file()
 
 
 def test_from_dataframe_requires_lib_column(tmp_path: Path) -> None:
@@ -386,7 +448,8 @@ def test_from_full_dataframe_replaces_a_copied_reference_uid(tmp_path: Path) -> 
         "Origami",
     ]
     yaml.safe_dump(origami_data, origami.open("w"), sort_keys=False)
-    match_table = _write_match_table(tmp_path, {0: [str(origami), 0]})
+    match_table = tmp_path / "MatchTable.yaml"
+    yaml.safe_dump({"0u5": [str(origami), 0]}, match_table.open("w"))
 
     df = pd.DataFrame(
         [
@@ -406,7 +469,7 @@ def test_from_full_dataframe_replaces_a_copied_reference_uid(tmp_path: Path) -> 
                 "scaleA": 1,
                 "scaleB": 1,
                 "winner": "reference",
-                "solutionIdx_reference": 0,
+                "solutionUid_reference": "0u5",
             }
         ]
     )
@@ -416,6 +479,290 @@ def test_from_full_dataframe_replaces_a_copied_reference_uid(tmp_path: Path) -> 
     uid = libs[0].solutions[0]["SolutionUID"]
     assert uid != "0u5"
     assert uid.startswith("0u")
+
+
+def _reference_row(m: int, uid: str) -> dict:
+    """Make a ``from_full_dataframe`` row whose winner is a reference solution.
+
+    Args:
+        m: Size used for M, N and K.
+        uid: Encoded UID of the reference solution.
+
+    Returns:
+        Row as a dict.
+
+    Raises:
+        None.
+    """
+    return {
+        "lib": "a.yaml",
+        "M": m,
+        "N": m,
+        "K": m,
+        "batch_count": 1,
+        "transA": "N",
+        "transB": "N",
+        "a_type": "f16_r",
+        "b_type": "f16_r",
+        "c_type": "f16_r",
+        "d_type": "f16_r",
+        "compute_type": "f32_r",
+        "scaleA": 1,
+        "scaleB": 1,
+        "winner": "reference",
+        "solutionUid_reference": uid,
+    }
+
+
+def _write_reference_fixture(tmp_path: Path) -> tuple:
+    """Write a tuned library, a reference library and a MatchTable.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        Tuple ``(lib_dir, match_table_path)``.
+
+    Raises:
+        None.
+    """
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    problem_type = {
+        "TransposeA": 0,
+        "TransposeB": 0,
+        "DataType": 0,
+        "DestDataType": 0,
+        "ComputeDataType": 0,
+    }
+    for path, kind, solution in (
+        (lib_dir / "a.yaml", "Equality", {"SolutionIndex": 0, "StaggerU": 0}),
+        (tmp_path / "origami.yaml", "Origami", {"SolutionIndex": 0, "SolutionUID": "0u1"}),
+    ):
+        data = [
+            None,
+            None,
+            "gfx950",
+            None,
+            problem_type,
+            [solution],
+            [2, 3, 0, 1],
+            [[[16, 16, 1, 16], [0, 100.0]]],
+            None,
+            None,
+            "DeviceEfficiency",
+            kind,
+        ]
+        yaml.safe_dump(data, path.open("w"), sort_keys=False)
+    return lib_dir, _write_match_table(tmp_path, [[str(tmp_path / "origami.yaml"), 0]])
+
+
+def test_from_full_dataframe_reuses_a_reference_solution_across_sizes(tmp_path: Path) -> None:
+    """Two sizes that pick the same reference UID share one copied solution.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the solution is copied twice.
+    """
+    lib_dir, match_table = _write_reference_fixture(tmp_path)
+    df = pd.DataFrame([_reference_row(16, "0u1"), _reference_row(32, "0u1")])
+
+    libs = operations.from_full_dataframe(df, lib_dir, match_table)
+
+    assert len(libs[0].solutions) == 1
+    assert [size[1][0] for size in libs[0].sizes] == [0, 0]
+
+
+def test_from_full_dataframe_rejects_an_unknown_reference_uid(tmp_path: Path) -> None:
+    """A reference UID that is not in the MatchTable is an error.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    lib_dir, match_table = _write_reference_fixture(tmp_path)
+    df = pd.DataFrame([_reference_row(16, "0u9")])
+
+    with pytest.raises(ValueError, match="not found in MatchTable"):
+        operations.from_full_dataframe(df, lib_dir, match_table)
+
+
+def test_from_full_dataframe_keeps_the_tuned_solution_when_the_reference_has_no_uid(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A reference win without a SolutionUID names no solution to copy.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+        caplog: Pytest fixture capturing the warning.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the GEMM does not keep its tuned solution with a warning.
+    """
+    lib_dir, match_table = _write_reference_fixture(tmp_path)
+    df = pd.DataFrame([_reference_row(16, None)])
+
+    with caplog.at_level("WARNING", logger="GEKO"):
+        libs = operations.from_full_dataframe(df, lib_dir, match_table)
+
+    assert "has no SolutionUID; keeping the tuned solution" in caplog.text
+    assert libs[0].solutions[0]["StaggerU"] == 0
+    assert "SolutionUID" in libs[0].solutions[0]
+    assert libs[0].sizes == [[[16, 16, 1, 16], [0, 100.0]]]
+
+
+def _write_reordered_reference(tmp_path: Path, stored_uids: tuple) -> Path:
+    """Write a reference library whose solutions are listed as ``[1, 0]``.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+        stored_uids: SolutionUIDs stored on the solutions declaring index 1 and 0.
+
+    Returns:
+        A MatchTable mapping ``0u1`` to SolutionIndex 0 and ``0u2`` to 1.
+
+    Raises:
+        None.
+    """
+    reference = tmp_path / "reference.yaml"
+    data = [
+        None,
+        None,
+        "gfx950",
+        None,
+        {"TransposeA": 0, "TransposeB": 0, "DataType": 0, "DestDataType": 0, "ComputeDataType": 0},
+        [
+            {"SolutionIndex": 1, "SolutionUID": stored_uids[0], "StaggerU": 1},
+            {"SolutionIndex": 0, "SolutionUID": stored_uids[1], "StaggerU": 0},
+        ],
+        [2, 3, 0, 1],
+        [[[16, 16, 1, 16], [0, 100.0]]],
+        None,
+        None,
+        "DeviceEfficiency",
+        "Equality",
+    ]
+    yaml.safe_dump(data, reference.open("w"), sort_keys=False)
+    return _write_match_table(tmp_path, [[str(reference), 0], [str(reference), 1]])
+
+
+def test_from_full_dataframe_resolves_the_declared_solution_index(tmp_path: Path) -> None:
+    """MatchTable's index is the declared SolutionIndex, not a list position.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the solution at list position 0 is copied.
+    """
+    lib_dir, _ = _write_reference_fixture(tmp_path)
+    match_table = _write_reordered_reference(tmp_path, ("0u2", "0u1"))
+
+    libs = operations.from_full_dataframe(
+        pd.DataFrame([_reference_row(16, "0u1")]), lib_dir, match_table
+    )
+
+    assert libs[0].solutions[0]["StaggerU"] == 0
+
+
+def test_from_full_dataframe_rejects_a_table_that_disagrees_with_the_stored_uid(
+    tmp_path: Path,
+) -> None:
+    """A stored SolutionUID other than the one the table maps is an error.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    lib_dir, _ = _write_reference_fixture(tmp_path)
+    match_table = _write_reordered_reference(tmp_path, ("0u2", "0u7"))
+
+    with pytest.raises(ValueError, match="SolutionIndex 0 stores SolutionUID 0u7"):
+        operations.from_full_dataframe(
+            pd.DataFrame([_reference_row(16, "0u1")]), lib_dir, match_table
+        )
+
+
+def test_extract_solutions_resolves_the_declared_solution_index(tmp_path: Path) -> None:
+    """With records ordered ``[1, 0]``, each UID extracts the solution declaring its index.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a solution is taken by list position.
+    """
+    match_table = _write_reordered_reference(tmp_path, ("0u2", "0u1"))
+    df = pd.DataFrame([{"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionUid": "0u1"}])
+
+    libs = operations.extract_solutions(df, match_table)
+
+    assert [s["StaggerU"] for s in libs[0].solutions] == [0]
+
+
+def test_extract_solutions_rejects_a_table_that_disagrees_with_the_stored_uid(
+    tmp_path: Path,
+) -> None:
+    """A table entry whose solution stores another UID is an error.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    match_table = _write_reordered_reference(tmp_path, ("0u2", "0u7"))
+    df = pd.DataFrame([{"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionUid": "0u1"}])
+
+    with pytest.raises(ValueError, match="maps UID 1 to it"):
+        operations.extract_solutions(df, match_table)
+
+
+def test_extract_solutions_rejects_an_index_no_solution_declares(tmp_path: Path) -> None:
+    """A table entry naming an index that no solution declares is an error.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` is raised.
+    """
+    p = _write_library_yaml(tmp_path, "a.yaml")
+    match_table = _write_match_table(tmp_path, [[str(p), 3]])
+    df = pd.DataFrame([{"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionUid": "0u1"}])
+
+    with pytest.raises(ValueError, match="has no solution with SolutionIndex 3"):
+        operations.extract_solutions(df, match_table)
 
 
 def test_from_dataframe_reuses_solution_for_multiple_sizes(tmp_path: Path) -> None:
@@ -551,7 +898,7 @@ def test_from_full_dataframe_reuses_tuned_solution_for_multiple_sizes(tmp_path: 
                 "scaleA": 1,
                 "scaleB": 1,
                 "winner": "tuned",
-                "solutionIdx_reference": 0,
+                "solutionUid_reference": "0u1",
             },
             {
                 "lib": "a.yaml",
@@ -569,7 +916,7 @@ def test_from_full_dataframe_reuses_tuned_solution_for_multiple_sizes(tmp_path: 
                 "scaleA": 1,
                 "scaleB": 1,
                 "winner": "tuned",
-                "solutionIdx_reference": 0,
+                "solutionUid_reference": "0u1",
             },
         ]
     )
@@ -584,10 +931,77 @@ def test_from_full_dataframe_reuses_tuned_solution_for_multiple_sizes(tmp_path: 
     assert libs[0].sizes[1][1][0] == 0
 
 
-def test_extract_solutions_requires_solution_idx(tmp_path: Path) -> None:
+def test_extract_solutions_requires_solution_uid(tmp_path: Path) -> None:
+    """Results without a ``solutionUid`` column are an error.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` names the column.
+    """
     df = pd.DataFrame([{"m": 16}])
-    with pytest.raises(ValueError, match="solutionIdx"):
+    with pytest.raises(ValueError, match="missing the 'solutionUid' column"):
         operations.extract_solutions(df, tmp_path / "MatchTable.yaml")
+
+
+def test_extract_solutions_rejects_index_only_results(tmp_path: Path) -> None:
+    """Results Geko wrote before it recorded UIDs are rejected with what to do.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If no ``ValueError`` says to benchmark again.
+    """
+    df = pd.DataFrame([{"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionIdx": 7}])
+    with pytest.raises(ValueError, match="'solutionIdx'.*must be benchmarked again"):
+        operations.extract_solutions(df, tmp_path / "MatchTable.yaml")
+
+
+def test_extract_solutions_keeps_a_uid_above_2_53_exact_and_the_frame_unchanged(
+    tmp_path: Path,
+) -> None:
+    """A UID above 2^53 next to float columns resolves exactly, and the caller's frame is kept.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the lookup fails, the frame changes, or a second call fails.
+    """
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    p = _write_library_yaml(lib_dir, "a.yaml")
+    big = 2**53 + 1
+    mt = tmp_path / "MatchTable.yaml"
+    # The neighbour a float would round to maps elsewhere, so rounding would pick it.
+    yaml.safe_dump(
+        {encode_solution_uid(big): [str(p), 0], encode_solution_uid(big - 1): ["other.yaml", 0]},
+        mt.open("w"),
+    )
+    df = pd.DataFrame(
+        [{"m": 16, "n": 16, "batch_count": 1, "k": 16, "us": 1.5,
+          "solutionUid": encode_solution_uid(big)}]
+    )
+    before = df.copy()
+
+    first = operations.extract_solutions(df, mt)
+    pd.testing.assert_frame_equal(df, before)
+    second = operations.extract_solutions(df, mt)
+
+    for libs in (first, second):
+        assert [lib.name for lib in libs] == ["a.yaml"]
+        assert libs[0].sizes == [[[16, 16, 1, 16], [0, 0.0]]]
 
 
 def test_extract_solutions_happy_path(tmp_path: Path) -> None:
@@ -603,7 +1017,7 @@ def test_extract_solutions_happy_path(tmp_path: Path) -> None:
                 "n": 16,
                 "batch_count": 1,
                 "k": 16,
-                "solutionIdx": 0,
+                "solutionUid": "0u1",
             }
         ]
     )
@@ -626,7 +1040,7 @@ def test_extract_solutions_ignores_measured_gflops(tmp_path: Path) -> None:
                 "n": 16,
                 "batch_count": 1,
                 "k": 16,
-                "solutionIdx": 0,
+                "solutionUid": "0u1",
                 "compute_type": "f32_r",
                 "hipblaslt-Gflops": 123.4,
             }
@@ -641,12 +1055,18 @@ def test_extract_solutions_ignores_measured_gflops(tmp_path: Path) -> None:
         operations.extract_solutions(df, mt, fill_perf=True)
 
 
-def test_extract_solutions_all_numeric_dataframe(tmp_path: Path) -> None:
-    # All-numeric (int + float) DataFrame, with no string columns. This makes
-    # df.iterrows() upcast each row to a common float64 dtype, so solutionIdx,
-    # m, n, batch_count, and k all arrive as numpy.float64 inside the loop.
-    # extract_solutions must int()-cast them before using them as list/dict
-    # indices (e.g. match_table[solutionIdx]) or storing them as size dims.
+def test_extract_solutions_float_size_columns(tmp_path: Path) -> None:
+    """Float-typed size columns still become integer size dimensions.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a size dimension is not an integer.
+    """
     lib_dir = tmp_path / "libs"
     lib_dir.mkdir()
     p = _write_library_yaml(lib_dir, "a.yaml")
@@ -655,16 +1075,15 @@ def test_extract_solutions_all_numeric_dataframe(tmp_path: Path) -> None:
     df = pd.DataFrame(
         [
             {
-                "m": 16,
-                "n": 16,
-                "batch_count": 1,
-                "k": 16,
-                "solutionIdx": 0,
+                "m": 16.0,
+                "n": 16.0,
+                "batch_count": 1.0,
+                "k": 16.0,
+                "solutionUid": "0u1",
                 "hipblaslt-Gflops": 123.4,
             }
         ]
     )
-    assert df.dtypes.apply(lambda dt: dt.kind in "if").all()
 
     libs = operations.extract_solutions(df, mt)
     assert len(libs) == 1
@@ -773,6 +1192,119 @@ def test_prune_library_uses_non_cluster_path(monkeypatch: pytest.MonkeyPatch, tm
 
     out = operations.prune_library(hip, lib, workdir=tmp_path / "w", cluster=False, devices=[0])
     assert out.name == lib.name
+
+
+def test_every_prune_run_rebuilds_the_cluster_from_its_current_logic(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each run rebuilds every cluster, and solutions without a UID get one first.
+
+    A build or latency log left by an earlier run may come from other cluster
+    logic, such as a replaced solution at the same local index, so nothing of
+    it may survive into the next run's build.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the build, benchmark and runner.
+        tmp_path: Temporary directory for the working directory.
+        caplog: Pytest fixture capturing the warning.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a run reuses a build, or a solution reaches the
+            build without a UID.
+    """
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    lib = _make_min_library()
+    lib.solutions = [lib.solutions[0], dict(lib.solutions[0], SolutionIndex=1)]
+    lib.sizes = [[[16, 16, 1, 16], [0, 0.0]], [[32, 32, 1, 32], [1, 0.0]]]
+    builds = []
+    built_uids = []
+
+    def _create(_hip: Path, lib_dir: Path, out: Path) -> None:
+        """Record a build and the UIDs of its logic, and write a built library.
+
+        Args:
+            _hip: Unused hipBLASLt path.
+            lib_dir: Logic directory of the cluster.
+            out: Build output directory.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        stale = Path(out) / "stale"
+        builds.append(stale.exists())
+        for path in Path(lib_dir).glob("*.yaml"):
+            built_uids.append([s.get("SolutionUID") for s in yaml.safe_load(path.read_text())[5]])
+        dat = Path(out) / "library" / "gfx942" / "TensileLibrary_lazy_gfx942.dat.zlib"
+        dat.parent.mkdir(parents=True, exist_ok=True)
+        dat.write_text("built")
+        stale.write_text("from this run")
+
+    def _min_assigment(_hip, cluster_lib, cluster_dir, *_a, **_k):
+        """Return the cluster unpruned.
+
+        Args:
+            _hip: Unused hipBLASLt path.
+            cluster_lib: The cluster library.
+            cluster_dir: Unused cluster directory.
+            *_a: Unused.
+            **_k: Unused.
+
+        Returns:
+            The cluster's solutions and sizes, unpruned.
+
+        Raises:
+            None.
+        """
+        return cluster_lib.solutions, cluster_lib.sizes
+
+    class _PassRunner:
+        def __init__(self, items, worker_impl, devices, n_slots=1):
+            self.items = items
+            self.worker_impl = worker_impl
+            self.device = devices[0]
+
+        def __call__(self, workdir):
+            for item in self.items:
+                w = self.worker_impl(item, self.device, 0, None, None)
+                w.setup()
+                w.run()
+                w.teardown()
+            return self.items
+
+    monkeypatch.setattr(operations, "create", _create)
+    monkeypatch.setattr(operations._bank, "min_assigment", _min_assigment)
+    monkeypatch.setattr(operations, "Runner", _PassRunner)
+    monkeypatch.setattr(operations, "merge_solutions", lambda *_a, **_k: [lib])
+    workdir = tmp_path / "w"
+
+    def _prune() -> None:
+        """Prune the library without clustering.
+
+        Args:
+            None.
+
+        Returns:
+            None.
+
+        Raises:
+            RuntimeError: If pruning fails.
+        """
+        operations.prune_library(hip, lib, workdir=workdir, cluster=False, devices=[0])
+
+    with caplog.at_level("WARNING", logger="GEKO"):
+        _prune()
+    assert "added SolutionUIDs to 2 solutions" in caplog.text
+    assert all(uid for uid in built_uids[0]) and len(set(built_uids[0])) == 2
+    assert all("SolutionUID" not in s for s in lib.solutions)
+    _prune()
+    assert builds == [False, False]
 
 
 def test_prune_library_uses_non_cluster_path_with_dict_library(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1077,8 +1609,8 @@ def test_extract_solutions_raises_on_default_solution_mismatch(tmp_path: Path) -
     mt = _write_match_table(tmp_path, [[str(p1), 0], [str(p2), 0]])
     df = pd.DataFrame(
         [
-            {"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionIdx": 0},
-            {"m": 32, "n": 32, "batch_count": 1, "k": 32, "solutionIdx": 1},
+            {"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionUid": "0u1"},
+            {"m": 32, "n": 32, "batch_count": 1, "k": 32, "solutionUid": "0u2"},
         ]
     )
 
@@ -1111,8 +1643,8 @@ def test_extract_solutions_falls_back_on_default_solution_mismatch(
     mt = _write_match_table(tmp_path, [[str(p1), 0], [str(p2), 0]])
     df = pd.DataFrame(
         [
-            {"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionIdx": 0},
-            {"m": 32, "n": 32, "batch_count": 1, "k": 32, "solutionIdx": 1},
+            {"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionUid": "0u1"},
+            {"m": 32, "n": 32, "batch_count": 1, "k": 32, "solutionUid": "0u2"},
         ]
     )
     calls: list[Path] = []
@@ -1170,8 +1702,8 @@ def test_extract_solutions_ok_with_matching_default_solution(tmp_path: Path) -> 
     mt = _write_match_table(tmp_path, [[str(p1), 0], [str(p2), 0]])
     df = pd.DataFrame(
         [
-            {"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionIdx": 0},
-            {"m": 32, "n": 32, "batch_count": 1, "k": 32, "solutionIdx": 1},
+            {"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionUid": "0u1"},
+            {"m": 32, "n": 32, "batch_count": 1, "k": 32, "solutionUid": "0u2"},
         ]
     )
 
@@ -1192,8 +1724,8 @@ def test_extract_solutions_ok_when_both_default_solution_none(tmp_path: Path) ->
     mt = _write_match_table(tmp_path, [[str(p1), 0], [str(p2), 0]])
     df = pd.DataFrame(
         [
-            {"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionIdx": 0},
-            {"m": 32, "n": 32, "batch_count": 1, "k": 32, "solutionIdx": 1},
+            {"m": 16, "n": 16, "batch_count": 1, "k": 16, "solutionUid": "0u1"},
+            {"m": 32, "n": 32, "batch_count": 1, "k": 32, "solutionUid": "0u2"},
         ]
     )
 

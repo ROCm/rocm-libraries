@@ -23,7 +23,7 @@ import time
 from collections import defaultdict
 from threading import Lock
 from pathlib import Path
-from typing import Sequence, List, Dict
+from typing import Sequence, List, Dict, Tuple
 from geko import bench
 from geko.bench.utils import is_built_custom_library
 from geko.constants import GEMM_LOG_FIELDS, GEMM_FIELDS
@@ -104,6 +104,69 @@ def _load_processed_df(processed_file: Path) -> pd.DataFrame:
     df = df[list(GEMM_FIELDS)].copy()
     df["compute_type"] = df["compute_type"].apply(_normalize_compute_type)
     return df
+
+
+def _with_solution_uids(res: pd.DataFrame) -> pd.DataFrame:
+    """Keep the measurements that name their solution by SolutionUID.
+
+    A winner must be found again by its UID, so a candidate without one can
+    neither win nor be shortlisted; a faster one is passed over.
+
+    Args:
+        res: Parsed benchmark output.
+
+    Returns:
+        The rows with a ``solutionUid``.
+
+    Raises:
+        KeyError: If ``res`` has no ``solutionUid`` column.
+    """
+    return res[res["solutionUid"].notna()]
+
+
+def _read_saved_results(data_dir: Path) -> Tuple[pd.DataFrame, pd.DataFrame, List[Path]]:
+    """Read the saved winner CSVs of a search, splitting off those that record no SolutionUID.
+
+    A CSV written before Geko recorded UIDs has no ``solutionUid`` column, or
+    empty cells in it. Its rows cannot name a solution, so they must neither
+    win nor mark their GEMMs as done. Nothing is deleted here; ``run`` first
+    saves the completion record without those GEMMs.
+
+    Args:
+        data_dir: Directory of the saved winner CSVs.
+
+    Returns:
+        Tuple ``(valid, stale, stale_paths)``: the rows of the CSVs that record
+        UIDs, the rows of the others, and the paths of the others. Either frame
+        is an empty DataFrame when there are none.
+
+    Raises:
+        None.
+    """
+    valid, stale, stale_paths = [], [], []
+    for path in sorted(data_dir.glob("*.csv")):
+        df = pd.read_csv(path, dtype={"solutionUid": str})
+        if "solutionUid" not in df.columns or df["solutionUid"].isna().any():
+            stale.append(df)
+            stale_paths.append(path)
+            continue
+        valid.append(df)
+
+    def _concat(frames: List[pd.DataFrame]) -> pd.DataFrame:
+        """Concatenate frames, or make an empty one.
+
+        Args:
+            frames: Frames to concatenate.
+
+        Returns:
+            The concatenation, or an empty DataFrame for no frames.
+
+        Raises:
+            None.
+        """
+        return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+    return _concat(valid), _concat(stale), stale_paths
 
 
 def configure(
@@ -324,6 +387,35 @@ def run(
     configs = [(cfg, i) for i, cfg in enumerate(configs)]
     processed_file = output_dir / "processed.csv"
     processed_df = _load_processed_df(processed_file)
+    def _frame_keys(df: pd.DataFrame) -> set:
+        """GEMM keys of the rows of a saved-results frame.
+
+        Args:
+            df: Saved-results rows.
+
+        Returns:
+            Set of keys, empty when ``df`` lacks a GEMM field.
+
+        Raises:
+            None.
+        """
+        if not set(GEMM_FIELDS) <= set(df.columns):
+            return set()
+        return set(_res_row_to_gemm_key(row) for _, row in df.iterrows())
+
+    valid_df, stale_df, stale_paths = _read_saved_results(data_dir)
+    if stale_paths:
+        # A GEMM whose only saved row records no UID is benchmarked again. The
+        # completion record is saved before the files are deleted, so a resume
+        # interrupted in between does not skip the GEMM.
+        stale_keys = _frame_keys(stale_df) - _frame_keys(valid_df)
+        if not processed_df.empty and stale_keys:
+            keep = [_res_row_to_gemm_key(row) not in stale_keys for _, row in processed_df.iterrows()]
+            processed_df = processed_df[keep].reset_index(drop=True)
+            processed_df.to_csv(processed_file, index=False)
+        for path in stale_paths:
+            logger.warning(f"Saved results '{path}' record no SolutionUID; deleting file.")
+            path.unlink(missing_ok=True)
     if not processed_df.empty:
         processed_keys = set(
             tuple(row[c] for c in GEMM_FIELDS)
@@ -335,11 +427,10 @@ def run(
         )
 
     if len(configs) == 0:
-        existing = sorted(data_dir.glob("*.csv"))
-        if len(existing) == 0:
+        df, _, _ = _read_saved_results(data_dir)
+        if df.empty:
             logger.warning(f"No succesful configs found; returning empty DataFrame")
             return pd.DataFrame()
-        df = pd.concat([pd.read_csv(p) for p in existing], ignore_index=True).reset_index(drop=True)
         idx = df.groupby(list(GEMM_FIELDS))["us"].idxmin()
         return df.loc[idx].reset_index(drop=True)
 
@@ -400,13 +491,17 @@ def run(
 
         def _stage_b_configs(self, stage_a_log: Path) -> List[dict]:
             # Rank each GEMM's own stage_a candidates by measured latency (ascending) 
-            # and shortlist the first top_k distinct solution indices per GEMM.
-            res = bench.utils.parse_benchmark_output(stage_a_log).sort_values("us")
-            shortlist: Dict[tuple, List[int]] = defaultdict(list)
+            # and shortlist the first top_k distinct SolutionUIDs per GEMM. A GEMM
+            # with no candidate that has a UID gets no stage_b row, and
+            # teardown() sends it to the retry list.
+            res = _with_solution_uids(
+                bench.utils.parse_benchmark_output(stage_a_log)
+            ).sort_values("us")
+            shortlist: Dict[tuple, List[str]] = defaultdict(list)
             for _, row in res.iterrows():
                 key = _res_row_to_gemm_key(row)
                 sols = shortlist[key]
-                sol = int(row["solutionIdx"])
+                sol = str(row["solutionUid"])
                 if sol in sols:
                     continue
                 if len(sols) < top_k:
@@ -417,8 +512,8 @@ def run(
                 key = _config_to_gemm_key(cfg)
                 for sol in shortlist.get(key, []):
                     row = dict(cfg)
-                    row["algo_method"] = 2
-                    row["solution_index"] = sol
+                    row["algo_method"] = 3
+                    row["solution_uid"] = sol
                     row.pop("requested_solution_num", None)
                     row.update(stage_b_adaptive)
                     rows.append(row)
@@ -487,24 +582,37 @@ def run(
         def teardown(self) -> None:
             if self.log_file.is_file() and self.passed:
                 try:
-                    res = bench.utils.parse_benchmark_output(self.log_file)
+                    # Each GEMM's winner is its fastest candidate with a UID.
+                    res = _with_solution_uids(bench.utils.parse_benchmark_output(self.log_file))
                     idx = res.groupby(list(GEMM_FIELDS))["us"].idxmin()
                     winners = res.loc[idx].reset_index(drop=True)
+                    won = {_res_row_to_gemm_key(row) for _, row in winners.iterrows()}
+                    unnamed = [cfg for cfg in self.configs if _config_to_gemm_key(cfg[0]) not in won]
 
-                    with io_lock:
-                        ts = str(time.time_ns())
-                        winners.to_csv(data_dir / f"{ts}.csv", index=False)
+                    if not winners.empty:
+                        with io_lock:
+                            ts = str(time.time_ns())
+                            winners.to_csv(data_dir / f"{ts}.csv", index=False)
 
-                        processed_chunk = winners[list(GEMM_FIELDS)].drop_duplicates().reset_index(drop=True)
-                        processed_chunk["compute_type"] = processed_chunk["compute_type"].apply(_normalize_compute_type)
+                            processed_chunk = winners[list(GEMM_FIELDS)].drop_duplicates().reset_index(drop=True)
+                            processed_chunk["compute_type"] = processed_chunk["compute_type"].apply(_normalize_compute_type)
 
-                        processed_df = _load_processed_df(processed_file)
-                        processed_df = pd.concat([processed_df, processed_chunk], ignore_index=True)
-                        processed_df = processed_df[list(GEMM_FIELDS)].drop_duplicates().reset_index(drop=True)
-                        processed_df.to_csv(processed_file, index=False)
+                            processed_df = _load_processed_df(processed_file)
+                            processed_df = pd.concat([processed_df, processed_chunk], ignore_index=True)
+                            processed_df = processed_df[list(GEMM_FIELDS)].drop_duplicates().reset_index(drop=True)
+                            processed_df.to_csv(processed_file, index=False)
 
+                    if unnamed:
+                        logger.warning(
+                            f"{self.chunk_id}: {len(unnamed)} GEMMs have no candidate with a "
+                            "SolutionUID; adding them to the retry list"
+                        )
+                        with failed_lock:
+                            failed_configs.extend(unnamed)
                 except Exception as e:
                     logger.warning(f"Failed to persist {self.chunk_id} results: {e}")
+                    with failed_lock:
+                        failed_configs.extend(self.configs)
             else:
                 logger.warning(f"{self.chunk_id} failed or missing log; skipping result persistence")
                 if not self.keep_failed_logs:
@@ -567,11 +675,10 @@ def run(
         )
         bench.log.dump([cfg[0] for cfg in failed_configs], output_dir / "failed_gemms.yaml")
 
-    data_files = sorted(data_dir.glob("*.csv"))
-    if len(data_files) == 0:
+    df, _, _ = _read_saved_results(data_dir)
+    if df.empty:
         logger.warning(f"No succesful configs found; returning empty DataFrame")
         return pd.DataFrame()
 
-    df = pd.concat([pd.read_csv(p) for p in data_files], ignore_index=True).reset_index(drop=True)
     idx = df.groupby(list(GEMM_FIELDS))["us"].idxmin()
     return df.loc[idx].reset_index(drop=True)

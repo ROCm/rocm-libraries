@@ -33,9 +33,11 @@ import itertools
 import os
 import random
 import shutil
+import stat
 import subprocess
 import sys
 import pickle
+import tempfile
 import sys
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -152,6 +154,9 @@ def _baseArchs(archs: Collection[str]) -> List[str]:
 # run they must not disturb, so only they have to leave siblings alone; every
 # other run owns build_tmp outright and clears it as it always did.
 _GROUP_BUILD_ENV = "TENSILE_GROUP_BUILD"
+# Set on the children of a fan-out that writes a MatchTable: the directory, made
+# for that fan-out alone, its children write their MatchTable parts to.
+_MATCH_TABLE_PARTS_ENV = "TENSILE_MATCH_TABLE_PARTS"
 # Fixed seed for the kernel-order shuffle in writeSolutionsAndKernelsTCL: the
 # order is arbitrary but must be the same on every run of the same inputs.
 _KERNEL_ORDER_SEED = 0x7E45
@@ -1579,14 +1584,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         itertools.repeat(args["LazyLibraryLoading"]),
     )
 
-    def libraryIter(lib: MasterSolutionLibrary):
-        if len(lib.solutions):
-            for i, s in enumerate(lib.solutions.items()):
-                yield (i, *s)
-        else:
-            for _, lazyLib in lib.lazyLibraries.items():
-                yield from libraryIter(lazyLib)
-
     def mergeTypeMismatchSnapshot(
         aggregate: dict,
         snapshot: dict,
@@ -1666,14 +1663,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
             for _, sol in lib.solutions.items():
                 sol.index = solnReIndex
                 solnReIndex += 1
-
-    if args["GenSolTable"]:
-        matchTable = {}
-        # Match yaml file solutions to solution index
-        for _, masterLibrary in masterLibraries.items():
-            for _, _, s in libraryIter(masterLibrary):
-                matchTable[s.index] = [s.srcName, s.libraryLogicIndex]
-        LibraryIO.write("MatchTable", matchTable)
 
     fallbackAdded = "fallback" in masterLibraries.keys()
     if fallbackAdded:
@@ -1801,7 +1790,9 @@ def _childEnvironment() -> Dict[str, str]:
     return env
 
 
-def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=None) -> None:
+def _buildGroupsSeparately(
+    groups: List[List[str]], requestedJobs: int, argv=None, matchTableParts: Optional[str] = None
+) -> None:
     """Builds each group in its own process, concurrently.
 
     A run names its target by the ISA it parses out of the gfx name, so a
@@ -1816,6 +1807,9 @@ def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=Non
     ``argv`` is this run's own arguments, the ones main parsed. Not sys.argv:
     behind the ``tensilelite`` dispatcher that still starts with the command
     name, which a child would take for its LogicPath.
+
+    ``matchTableParts`` is the directory the children write their MatchTable
+    parts to, or None when the build writes no MatchTable.
     """
     print1(
         f"# Architectures requested need {len(groups)} builds to cover: "
@@ -1824,6 +1818,8 @@ def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=Non
     argv = sys.argv[1:] if argv is None else list(argv)
     jobs = _jobsPerGroup(requestedJobs, groups)
     env = _childEnvironment()
+    if matchTableParts is not None:
+        env[_MATCH_TABLE_PARTS_ENV] = matchTableParts
     # Spawned inside the try so that a failure to start the second one still
     # reaches the cleanup below: the first is already running, and a spawn can
     # fail for reasons that have nothing to do with the build (fork under
@@ -1918,6 +1914,219 @@ def buildSolutionUidMappings(
     return uidMappingPerArch
 
 
+def collectMatchTableLocations(
+    masterLibraries: Dict[str, MasterSolutionLibrary],
+) -> Dict[str, List[list]]:
+    """Map each SolutionUID to every logic location that defines it.
+
+    Must run after :func:`buildSolutionUidMappings`, so a UID drawn for this
+    build is the one the library carries.
+
+    Args:
+        masterLibraries: Assembled master library of each architecture.
+
+    Returns:
+        Mapping from canonical ``0u`` base62 SolutionUID text to its distinct
+        ``[logic file path, SolutionIndex in that file, architecture]``
+        locations, the first architecture that has each.
+
+    Raises:
+        None.
+    """
+    locations: Dict[str, List[list]] = {}
+    for archName, masterLibrary in masterLibraries.items():
+        for library in (masterLibrary, *masterLibrary.lazyLibraries.values()):
+            for solution in library.solutions.values():
+                uid = encode_solution_uid(solution.solutionUid)
+                known = locations.setdefault(uid, [])
+                location = [solution.srcName, solution.libraryLogicIndex]
+                if all(entry[:2] != location for entry in known):
+                    known.append(location + [archName])
+    return locations
+
+
+def mergeMatchTableLocations(parts: List[Dict[str, List[list]]]) -> Dict[str, List[list]]:
+    """Merge the locations that several runs collected, keeping each once.
+
+    Args:
+        parts: Outputs of :func:`collectMatchTableLocations`.
+
+    Returns:
+        The locations of every UID across all parts.
+
+    Raises:
+        None.
+    """
+    merged: Dict[str, List[list]] = {}
+    for part in parts:
+        for uid, entries in part.items():
+            known = merged.setdefault(uid, [])
+            for entry in entries:
+                if all(k[:2] != entry[:2] for k in known):
+                    known.append(list(entry))
+    return merged
+
+
+def resolveMatchTable(locations: Dict[str, List[list]]) -> Dict[str, list]:
+    """The MatchTable: each SolutionUID that names one logic location.
+
+    The runtime UID maps are per architecture, so two architectures can each
+    accept a UID for a different solution. Such a UID is left out with a
+    warning, so a tool that selects it by UID fails by name rather than read
+    the other architecture's logic file.
+
+    Args:
+        locations: Output of :func:`collectMatchTableLocations` or
+            :func:`mergeMatchTableLocations`.
+
+    Returns:
+        Mapping from SolutionUID text to ``[logic file path, SolutionIndex]``.
+
+    Raises:
+        None.
+    """
+    matchTable: Dict[str, list] = {}
+    for uid, entries in locations.items():
+        if len(entries) == 1:
+            matchTable[uid] = list(entries[0][:2])
+            continue
+        named = "; ".join(f"{e[0]} index {e[1]} ({e[2]})" for e in entries)
+        printWarning(
+            f"MatchTable: SolutionUID {uid} names {len(entries)} logic locations: {named}. "
+            "It is left out of the table, so selecting it by UID fails."
+        )
+    return matchTable
+
+
+def buildMatchTable(masterLibraries: Dict[str, MasterSolutionLibrary]) -> Dict[str, list]:
+    """Map each SolutionUID to the logic file and local index that define it.
+
+    Args:
+        masterLibraries: Assembled master library of each architecture.
+
+    Returns:
+        Mapping from canonical ``0u`` base62 SolutionUID text to
+        ``[logic file path, SolutionIndex in that file]``, without the UIDs
+        that name more than one location (see :func:`resolveMatchTable`).
+
+    Raises:
+        None.
+    """
+    return resolveMatchTable(collectMatchTableLocations(masterLibraries))
+
+
+_MATCH_TABLE = "MatchTable"
+
+
+def matchTablePartName(architecture: str) -> str:
+    """The file, without extension, a fan-out child writes its UID locations to.
+
+    Args:
+        architecture: The child's ``--architecture`` text, the group's specs
+            joined with ``;``.
+
+    Returns:
+        A name distinct for each group of one fan-out.
+
+    Raises:
+        None.
+    """
+    safe = "".join(c if c.isalnum() or c in "-" else "_" for c in architecture)
+    return f"{_MATCH_TABLE}.{safe}.part"
+
+
+def publishMatchTable(matchTable: Dict[str, list]) -> None:
+    """Write MatchTable.yaml in the working directory by renaming a complete file.
+
+    The table is written to a file of this run's own and then renamed, so a run
+    started in the same directory reads either table whole, never a part of one.
+    The file is a plain mapping, with no YAML document start or end marker.
+    It keeps the mode of the table it replaces; a first table gets the mode the
+    process's umask gives a new file.
+
+    Args:
+        matchTable: Output of :func:`resolveMatchTable`.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the file cannot be written or renamed.
+    """
+    target = _MATCH_TABLE + ".yaml"
+    try:
+        mode = stat.S_IMODE(os.stat(target).st_mode)
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, staged = tempfile.mkstemp(prefix=_MATCH_TABLE + ".", suffix=".tmp", dir=".")
+    os.close(fd)
+    try:
+        LibraryIO.writeYAML(staged, matchTable, explicit_start=False, explicit_end=False)
+        # mkstemp creates the file 0600, and the rename keeps that mode.
+        os.chmod(staged, mode)
+        os.replace(staged, target)
+    except BaseException:
+        Path(staged).unlink(missing_ok=True)
+        raise
+
+
+def _writeMatchTableOutput(
+    arguments: Dict, masterLibraries: Dict[str, MasterSolutionLibrary]
+) -> None:
+    """Write this run's MatchTable, or its part of a fan-out's.
+
+    Args:
+        arguments: The parsed arguments; ``Architecture`` names a child's group.
+        masterLibraries: The run's master libraries, with UIDs settled.
+
+    Returns:
+        None.
+
+    Raises:
+        SystemExit: If a fan-out child was given no parts directory.
+    """
+    if not os.environ.get(_GROUP_BUILD_ENV):
+        publishMatchTable(buildMatchTable(masterLibraries))
+        return
+    partsDir = os.environ.get(_MATCH_TABLE_PARTS_ENV)
+    if not partsDir:
+        printExit(
+            f"{_GROUP_BUILD_ENV} is set without {_MATCH_TABLE_PARTS_ENV}, so this "
+            "build has nowhere to write its MatchTable part"
+        )
+    LibraryIO.write(
+        os.path.join(partsDir, matchTablePartName(arguments["Architecture"])),
+        collectMatchTableLocations(masterLibraries),
+    )
+
+
+def writeMergedMatchTable(groups: List[List[str]], partsDir: str) -> None:
+    """Write MatchTable.yaml from the parts every group of a fan-out wrote.
+
+    Each child writes its own part, since the children run concurrently and the
+    last writer of one shared file would win. The parts are in a directory made
+    for this fan-out alone, so another build started in the same directory for
+    the same groups neither reads nor removes them.
+
+    Args:
+        groups: The architecture groups the fan-out built, all successfully.
+        partsDir: The directory the fan-out's children wrote their parts to.
+
+    Returns:
+        None.
+
+    Raises:
+        FileNotFoundError: If a group wrote no part.
+    """
+    paths = [
+        Path(partsDir) / (matchTablePartName(";".join(group)) + ".yaml") for group in groups
+    ]
+    parts = [LibraryIO.readYAML(str(path)) or {} for path in paths]
+    publishMatchTable(resolveMatchTable(mergeMatchTableLocations(parts)))
+
+
 def main(argv: Optional[List[str]] = None) -> Optional[int]:
     """Run TensileCreateLibrary.
 
@@ -1958,7 +2167,18 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     # takes the one path below, unchanged.
     groups = isaCollisionFreeGroups(archs)
     if len(groups) > 1:
-        _buildGroupsSeparately(groups, arguments["CpuThreads"], argv)
+        partsDir = (
+            tempfile.mkdtemp(prefix=_MATCH_TABLE + ".parts.", dir=".")
+            if arguments["GenSolTable"]
+            else None
+        )
+        try:
+            _buildGroupsSeparately(groups, arguments["CpuThreads"], argv, partsDir)
+            if partsDir is not None:
+                writeMergedMatchTable(groups, partsDir)
+        finally:
+            if partsDir is not None:
+                shutil.rmtree(partsDir, ignore_errors=True)
         return
 
     archs = expandAllArchitectures(archs)
@@ -2174,6 +2394,11 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
                          return_as="list")
     stop_msl = timer()
     print(f"Time to write master solution libraries (s): {(stop_msl-start_msl):3.2f}")
+
+    # Last, so a build that fails before its library and UID maps are written
+    # leaves the previous MatchTable, which names the previous library's UIDs.
+    if arguments["GenSolTable"]:
+        _writeMatchTableOutput(arguments, masterLibraries)
 
     if not arguments["KeepBuildTmp"]:
         # Left over from an older layout. With an OutputPath ending in "library"
