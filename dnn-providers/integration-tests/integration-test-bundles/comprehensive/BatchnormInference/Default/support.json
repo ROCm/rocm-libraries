@@ -499,19 +499,13 @@
           "l6_3d_i7x27x27_n4c32_fp16_cf",
           "m10_2d_i112x112_n1c64_bf16_cf",
           "m12_2d_i512x512_n1c16_fp32_cf",
-          "m1_2d_i112x112_n8c64_fp32_cf",
           "m2_2d_i56x56_n8c256_fp16_cf",
-          "m3_2d_i7x7_n32c2048_bf16_cf",
           "m4_2d_i56x56_n8c96_fp32_cl",
-          "m5_3d_i32x32x32_n2c32_fp16_cl",
           "m6_3d_i8x56x56_n2c64_bf16_cl",
           "m7_1d_i128_n8c256_fp16_cl",
-          "m7_1d_i128_n8c256_fp32_cf",
-          "s1_1d_i64_n2c16_bf16_cf_tinyvar",
           "s1_1d_i64_n2c16_bf16_yfp32_cf",
           "s1_1d_i64_n2c16_fp16_cf_tinyvar",
           "s1_1d_i64_n2c16_fp32_cf_midvar",
-          "s1_1d_i64_n2c16_fp32_cf_tinyvar",
           "s1_2d_i16x16_n2c16_fp32_cl_large",
           "s1_3d_i8x8x8_n2c16_bf16_cl_large",
           "s1_3d_i8x8x8_n2c16_bf16_yfp32_cf",
@@ -571,6 +565,9 @@
         ],
         "support": {
           "gfx1030": [
+            "linux"
+          ],
+          "gfx1100": [
             "linux"
           ],
           "gfx1101": [
@@ -1035,6 +1032,45 @@
             "linux"
           ],
           "gfx1200": [
+            "linux",
+            "windows"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "m1_2d_i112x112_n8c64_fp32_cf",
+          "m3_2d_i7x7_n32c2048_bf16_cf",
+          "m5_3d_i32x32x32_n2c32_fp16_cl",
+          "m7_1d_i128_n8c256_fp32_cf",
+          "s1_1d_i64_n2c16_bf16_cf_tinyvar",
+          "s1_1d_i64_n2c16_fp32_cf_tinyvar"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ],
+          "gfx1101": [
+            "linux",
+            "windows"
+          ],
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
             "linux",
             "windows"
           ],

@@ -81,11 +81,13 @@
     "hipkernel:BatchnormInference": [
       {
         "cases": [
-          "s1_1d_i64_n2c16_bf16_cf_clamp",
-          "s1_2d_i16x16_n2c16_fp32_cf_relu"
+          "s1_1d_i64_n2c16_bf16_cf_clamp"
         ],
         "support": {
           "gfx1030": [
+            "linux"
+          ],
+          "gfx1100": [
             "linux"
           ],
           "gfx1101": [
@@ -143,6 +145,44 @@
           ],
           "gfx1201": [
             "linux"
+          ],
+          "gfx90a": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "s1_2d_i16x16_n2c16_fp32_cf_relu"
+        ],
+        "support": {
+          "gfx1030": [
+            "linux"
+          ],
+          "gfx1101": [
+            "linux",
+            "windows"
+          ],
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx1170": [
+            "linux",
+            "windows"
+          ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux",
+            "windows"
           ],
           "gfx90a": [
             "linux"

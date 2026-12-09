@@ -488,6 +488,9 @@
           "gfx1030": [
             "linux"
           ],
+          "gfx1100": [
+            "linux"
+          ],
           "gfx1101": [
             "linux",
             "windows"
