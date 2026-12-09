@@ -22,6 +22,7 @@ from ._dtypes import DTYPE_TO_NUMPY, from_numpy, to_numpy  # noqa: E402
 
 _core.DeviceArray.to_numpy = to_numpy
 
+from ._ext import all_algos_for, find_algo_by_uid, format_uid, parse_uid  # noqa: E402
 from ._gemm import gemm  # noqa: E402
 
 __version__ = _core.__version__
@@ -35,7 +36,11 @@ __all__ = [
     "HipblasLtLoadError",
     "HipblasLtLoadWarning",
     "__version__",
+    "all_algos_for",
+    "find_algo_by_uid",
+    "format_uid",
     "from_numpy",
     "gemm",
     "library",
+    "parse_uid",
 ]
