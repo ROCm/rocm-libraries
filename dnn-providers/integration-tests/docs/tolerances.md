@@ -644,14 +644,18 @@ bundles, which are mostly zero-mean.
 
 ### Where the tolerance can exceed the output
 
-`sigma` is the size of the convolution's output. An activation after it can
-bound the graph's output, and then a half `atol` sized by `sigma` can be larger
-than the range of that output, so no value in the range fails it. bfloat16 is
-not affected: its `atol` stays below 0.011 in the same cases.
+`sigma` is the size of the convolution's output. At an engine allowance of
+MIOpen's size (`lambda` = 12 for half), an activation after the convolution can
+bound the graph's output while the half `atol` sized by `sigma` grows larger
+than the range of that output, so no value in the range fails it. At the SDK's
+allowance of 0 the half `atol` is only the summation term plus `minNormal`
+(0.0014 on the largest sigmoid case below), and bfloat16 is not affected either:
+its `atol` stays below 0.011 in the same cases.
 
-Recomputed from the sweeps of the test-plan bundles (nominal fill moments, the
-formula above), the 268 half cases with a bounded activation (sigmoid, tanh,
-relu clipped at 6, relu clipped to [0.1, 0.5]) have 43 with an `atol` above
+Recomputed from the sweeps of the test-plan bundles (nominal fill moments, with
+MIOpen's forward half allowance `lambda` = 12), the 268 half cases with a
+bounded activation (sigmoid, tanh, relu clipped at 6, relu clipped to [0.1, 0.5])
+have 43 with an `atol` above
 the fixed 0.1 that the dynamic tolerance replaces. In the sigmoid
 case `L19_1d_i1024_n1c64k64_f1024_fp16_cl_sigmoid` of the full level
 (`K` = 65,536, `sigma` about 85) the `atol` is 1.0014 against an output in
@@ -1114,8 +1118,9 @@ and p99 over outputs, units `sqrt(K) * u32 * (sigma + |y|)`):
 The reference itself needs up to 2.24 (p99 1.7) against float64, 2.05 up to
 `K` of 64, 2.22 up to 512, 2.24 up to 4,608 and 1.57 above: a sequential float32
 sum errs as much as the engines do. The `c` that the engines need does not fall
-when the oracle is exact (at most 12 % for the non-Winograd families, and
-Winograd's needs the same): their summation is a float sum of the same size,
+when the oracle is exact (at most 22 % for the non-Winograd families — rocBLAS
+GEMM falls from 2.36 to 1.85, the rest by at most 11 % — and Winograd's needs
+the same): their summation is a float sum of the same size,
 not a better ordered one. So `c` = 4 and 9 keep their headroom (at least 1.54
 and 1.58), and no detection comes back at long `K`: a missing filter tap, a
 missing input channel and a shifted input are caught in every non-Winograd output
@@ -1455,7 +1460,7 @@ in brackets; "none" is 0 or less):
 | 64 | - | 7.01 (201) | 8.92 (29) | 1.11 | 2,048 to 71,874 |
 | 128 | - | 13.69 (287) | 13.66 (42) | 1.21 | 1,024 to 524,288 |
 
-The need grows about as `sqrt(G)` (0.8 to 1.3 times it at every `G`), and the
+The need grows about as `sqrt(G)` (0.79 to 1.33 times it at every `G`), and the
 MI308X and the MI325X agree at each `G`; the MI250's CK kernels do not split.
 At a fixed `G` it is flat in `K` above 4,096: at `G` = 128 the largest need is
 14.12 for half and 13.69 for bfloat16 up to `K` = 65,536, and 13.91 and 13.52
@@ -1475,6 +1480,12 @@ bfloat16 and, on gfx90a, 62 for half. Each is the largest need at a headroom of
 0.053 and 0.19 `sigma`. Without a ceiling the bfloat16 allowance, 2 + 2
 `K^(1/4)`, would pass a quarter of `sigma`, the calibration's rule for a wrong
 output, from `K` of about 51,000 on; 24 keeps it below.
+Of the three ceilings, only bfloat16's 24 rests directly on split-K saturation
+at `G` = 128 (`L49_3d`, CK split-K, `K` = 65,536, split 128). Half's 54 comes
+from an unnamed assembly kernel (`R153`, `K` = 2,765,952) whose split count is
+not in the log and gfx90a's 62 from the non-split-K fp16 alternate
+implementation (`M2`, `K` = 25,088), so those two rest on the largest need
+observed on the measured GPUs rather than a saturation proof.
 
 On gfx90a the half kernels have a second class. MIOpen's backward fp16
 alternate implementation, which the GEMM and xdlops implicit-GEMM solvers use
@@ -1527,9 +1538,10 @@ and against the float64 result:
 
 (One seed, every element; the reference itself needs up to 1.90 against
 float64.) As for forward, the exact oracle lowers the need by at most about
-0.5 for the non-Winograd families and not at all for Winograd, whose error is
-its own: `c` stays 4. These are the data of the earlier calibration, one seed
-and the solver families of a find run; on the same-run data of "Calibration:
+0.4 for the non-Winograd families and by 0.68 for backward-data Winograd
+(4.59 to 3.91; backward-weights Winograd stays at 10.1): `c` stays 4. These
+are the data of the earlier calibration, one seed and the solver families of a
+find run; on the same-run data of "Calibration:
 backward data and backward weights" (every seed, K above 64) the largest `c`
 needed against the reference is 2.69 for backward data (rocBLAS GEMM; Winograd
 3.79) and 2.16 for backward weights (assembly implicit GEMM; Winograd 1.84),
@@ -1549,8 +1561,9 @@ would show whether an engine needs more.
 
 The worst-case bound (`calculateConvDgradTolerance<T, T, float>()` and
 `calculateConvWrwTolerance<T, T, float>()`, as `atol` and `rtol`, with the
-true input maxima) fails 177 correct outputs of 33 cases, all at `K` = 1 to 16,
-and no bfloat16 output (outputs, with cases in brackets):
+true input maxima) fails 177 correct outputs across 33 distinct cases (51
+per-GPU case-slots; 24 of the outputs are float backward weights and none are
+bfloat16), all at `K` = 1 to 16 (outputs, with cases on that GPU in brackets):
 
 | GPU | Backward data, half | Backward weights, half | Backward weights, float |
 |---|---|---|---|
