@@ -5590,12 +5590,12 @@ Tests:
   fast_check: 1
   gpu_arch: '950|1250'
 
-# Every PR: every supported xf32 solution on one small problem, in every layout. The heuristic
-# reaches only a few kernels per shape, so a TF32 pack-code change that breaks only some kernels
-# passes every heuristic case. On gfx1250's temp-register path, the first bf16 pack of each group
-# of 8 writes the register its first input came from; a variant that wrote it before reading the
-# input broke 45 of the 400 NN kernels, and only every-solution cases catch that (ROCM-35883).
-# Runtime under the rocJitsu gfx1250 emulator: NN, 400 solutions, about 47 s.
+# Every PR: every supported xf32 solution on one small problem, in every layout. Heuristic cases
+# reach only a few kernels per shape, and the TF32 pack code differs from kernel to kernel: on
+# gfx1250's temp-register path, the first bf16 pack of each group of 8 writes the register its
+# first input came from. A pack-code change can then break some kernels and pass every heuristic
+# case (ROCM-35883). The nightly case above covers NN only, at a larger shape.
+# Runtime under the rocJitsu gfx1250 emulator: 4 cases, about 205 s.
 - name: matmul_fast_check_every_solution_xf32_small
   category: pre_checkin
   function:
