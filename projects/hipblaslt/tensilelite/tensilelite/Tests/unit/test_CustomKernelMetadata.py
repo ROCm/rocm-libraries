@@ -36,7 +36,7 @@ import yaml
 import tensilelite
 import tensilelite.CustomKernels as ck_mod
 import tensilelite.logic.handle_custom_kernel as hck_mod
-from tensilelite.resources import custom_kernel_text
+from tensilelite.resources import custom_kernel_names, custom_kernel_text
 from tensilelite.AddCustomConfig import (
     _fmt_yaml_args,
     _fmt_yaml_inline,
@@ -1735,6 +1735,17 @@ _VLLM_WVSPLITKQ = [
 ]
 _VLLM_WVSPLITKQ_NAMES = [f"wvSplitKQ_vllm_f8_{dt}_tn_n{n}_{tile}" for dt, n, tile in _VLLM_WVSPLITKQ]
 
+# The vLLM wvSplitKrc kernels that ship, (type, n tile, K block). Which ones ship
+# follows the measured Range rows, so the set is read from the tree, and
+# test_skinny_tn_range_logic ties it to the rows.
+_VLLM_WVSPLITKRC_NAME = re.compile(r"^wvSplitKrc_vllm_(bf16|f16)_tn_n(16|32|64|128)_k(256|512)$")
+_VLLM_WVSPLITKRC = sorted(
+    (m.group(1), int(m.group(2)), int(m.group(3)))
+    for m in map(_VLLM_WVSPLITKRC_NAME.match, custom_kernel_names())
+    if m
+)
+_VLLM_WVSPLITKRC_NAMES = [f"wvSplitKrc_vllm_{dt}_tn_n{n}_k{s}" for dt, n, s in _VLLM_WVSPLITKRC]
+
 _SKINNY_TN_ARGS = [
     "SizeSum",
     "SizeFree0",
@@ -1756,7 +1767,9 @@ _SKINNY_TN_ARGS = [
 _WVSPLTK_NAMES = ["wvSpltK_bf16_tn_m1", "wvSpltK_bf16_tn_m2", "wvSpltK_bf16_tn_m4"]
 
 
-@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES, *_VLLM_WVSPLITKQ_NAMES])
+@pytest.mark.parametrize(
+    "name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES, *_VLLM_WVSPLITKQ_NAMES, *_VLLM_WVSPLITKRC_NAMES]
+)
 def test_wvspltk_code_object_version_matches_library_build(name):
     """Library logic references these kernels, so TensileCreateLibrary links each
     into one code object with Tensile's kernels, which hipBLASLt assembles at its
@@ -1769,7 +1782,9 @@ def test_wvspltk_code_object_version_matches_library_build(name):
 _ARG_BYTES = {"int32": 4, "float32": 4, "address": 8}
 
 
-@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES, *_VLLM_WVSPLITKQ_NAMES])
+@pytest.mark.parametrize(
+    "name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES, *_VLLM_WVSPLITKQ_NAMES, *_VLLM_WVSPLITKRC_NAMES]
+)
 def test_skinny_tn_args_match_kernarg_layout(name):
     """hipBLASLt packs these kernels' arguments from custom.config alone, back to
     back, so the list must match the kernel's own argument metadata: an argument
@@ -1901,6 +1916,60 @@ def test_vllm_wvsplitkq_shipped_config(dt, n, tile):
     assert ck["uniformSummationOrder"] is True
 
 
+@pytest.mark.parametrize("dt,n,shard", _VLLM_WVSPLITKRC)
+def test_vllm_wvsplitkrc_shipped_config(dt, n, shard):
+    """TN with up to n tokens, and a bias of D's type on each row of D or a null
+    bias address. A workgroup reduces 64 / min(n / 16, 4) rows over one block of
+    `shard` elements of K for every token; the grid is the row blocks by the K
+    blocks, and the last block of a row block to arrive sums the FP32 partials
+    in K-block order. The partials take one macrotile per workgroup of the
+    caller's workspace, and the arrival counters, m * n / 4 ints, the first
+    409,600-int slot of the handle's Synchronizer, hence the bound on m. Each
+    wave reduces whole 16-row groups, and each lane loads 8 elements of K."""
+    name = f"wvSplitKrc_vllm_{dt}_tn_n{n}_k{shard}"
+    ck_root = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
+    valid, msg = validateCustomKernelMetadata(name, ck_root)
+    assert valid, msg
+
+    config = getCustomKernelConfig(name, {}, ck_root)
+    pt = config["ProblemType"]
+    d = {"bf16": "b", "f16": "h"}[dt]
+    assert (pt["DataType"], pt["DestDataType"], pt["ComputeDataType"]) == (d, d, "s")
+    assert (pt["TransposeA"], pt["TransposeB"]) == (True, False)
+    assert not pt.get("Activation") and not pt.get("UseScaleAlphaVec")
+    assert (pt["UseBias"], pt["BiasSrc"], pt["BiasDataTypeList"]) == (1, "D", [d])
+    assert readCustomKernelConfig(name, ck_root)["Features"]["SupportsBias"] is True
+    assert config["AssertSizeEqual"] == {2: 1}
+    assert config["AssertSizeLessThan"] == {0: 409600 * 4 // n + 1, 1: n + 1}
+    assert "AssertSizeGreaterThan" not in config
+    assert config["AssertFree0ElementMultiple"] == 16
+    assert config["AssertSummationElementMultiple"] == 8
+    assert config["StaggerU"] == 0
+    for key in _UNIT_STRIDE_KEYS:
+        assert config[key] == {0: 1}, key
+    assert config["WavefrontSize"] == 64
+    ck = config["CustomKernel"]
+    assert ck["grid"] == ["TilesX", "TilesK", "One"]
+    assert ck["threads"] == [64, 4, 1]
+    assert ck["macrotile"] == [64 // min(n // 16, 4), n, shard]
+    assert (ck["workspaceType"], ck["workspaceSizePerElemC"]) == ("TilesKPartials", 4)
+    assert [a["semantic"] for a in ck["args"]] == [
+        "SizeSum", "SizeFree0", "AddressA", "AddressB", "AddressC", "AddressD", "AddressBias",
+        "AddressWorkspace", "AddressSynchronizer", "SizeFree1", "StrideA0", "StrideB0",
+        "StrideC0", "StrideD0", "Alpha", "Beta"]
+    assert ck["uniformSummationOrder"] is True
+
+
+@pytest.mark.parametrize("name", _VLLM_WVSPLITKRC_NAMES)
+def test_vllm_wvsplitkrc_reads_no_dispatch_packet(name):
+    """At code object v4, gridDim and blockDim come from the dispatch packet,
+    loaded through the dispatch pointer. Reading gridDim made a call through
+    hipBLASLt take 18.6 us instead of 7.1 us (BF16 256 x 32 x 7168, rocprofv3
+    kernel time on MI355X), so the kernels take the row-block count from m."""
+    text = custom_kernel_text(name)
+    assert re.search(r"^\s*\.amdhsa_user_sgpr_dispatch_ptr\s+0\s*$", text, re.M)
+
+
 _HALF = 4
 _FLOAT8 = 15
 _BFLOAT16 = 7
@@ -1970,25 +2039,26 @@ _F8_RANGE = "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_{}_UserArgs.yaml"
         (
             _PLAIN_RANGE[7],
             _plain_tn_problem_type(_BFLOAT16),
-            set(_WVSPLTK_NAMES) | {name for name in _VLLM_WVSPLITK_NAMES if "_bf16_" in name},
+            set(_WVSPLTK_NAMES)
+            | {name for name in _VLLM_WVSPLITK_NAMES + _VLLM_WVSPLITKRC_NAMES if "_bf16_" in name},
             None,
         ),
         (
             _PLAIN_RANGE[_HALF],
             _plain_tn_problem_type(_HALF),
-            {name for name in _VLLM_WVSPLITK_NAMES if "_f16_" in name},
+            {name for name in _VLLM_WVSPLITK_NAMES + _VLLM_WVSPLITKRC_NAMES if "_f16_" in name},
             None,
         ),
         (
             "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_BBS_BH_Bias_B_UserArgs.yaml",
             _with_bias(_plain_tn_problem_type(_BFLOAT16)),
-            {name for name in _VLLM_WVSPLITK_BIAS_NAMES if "_bf16_" in name},
+            {name for name in _VLLM_WVSPLITK_BIAS_NAMES + _VLLM_WVSPLITKRC_NAMES if "_bf16_" in name},
             _PLAIN_RANGE[7],
         ),
         (
             "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_HHS_BH_Bias_H_UserArgs.yaml",
             _with_bias(_plain_tn_problem_type(_HALF)),
-            {name for name in _VLLM_WVSPLITK_BIAS_NAMES if "_f16_" in name},
+            {name for name in _VLLM_WVSPLITK_BIAS_NAMES + _VLLM_WVSPLITKRC_NAMES if "_f16_" in name},
             _PLAIN_RANGE[_HALF],
         ),
         (

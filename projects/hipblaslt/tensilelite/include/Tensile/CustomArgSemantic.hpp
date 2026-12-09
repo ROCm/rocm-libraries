@@ -226,6 +226,8 @@ namespace TensileLite
         // enumerator belongs to CustomWorkspaceType. Logic files still
         // serialize it as "RocRollerStreamK".
         RocRollerStreamKGrid,
+        // ceil(K / macrotile.z), for a kernel that splits K over workgroups.
+        TilesK,
         CustomGridSize_Count,
     };
 
@@ -250,6 +252,7 @@ namespace TensileLite
                 {CustomGridSize::TilesYGSU, "TilesYGSU"},
                 {CustomGridSize::ComputeUnits, "ComputeUnits"},
                 {CustomGridSize::RocRollerStreamKGrid, "RocRollerStreamK"},
+                {CustomGridSize::TilesK, "TilesK"},
             });
     };
 
@@ -264,6 +267,9 @@ namespace TensileLite
         StreamKWithReduction,
         // rocRoller partials: one tile per workgroup, including an even split.
         RocRollerStreamK,
+        // One partial macrotile per workgroup of a TilesX x TilesY x TilesK grid
+        // per batch, for a kernel that reduces its K splits itself.
+        TilesKPartials,
         CustomWorkspaceType_Count,
     };
 
@@ -278,6 +284,7 @@ namespace TensileLite
                 {CustomWorkspaceType::StreamK, "StreamK"},
                 {CustomWorkspaceType::StreamKWithReduction, "StreamKWithReduction"},
                 {CustomWorkspaceType::RocRollerStreamK, "RocRollerStreamK"},
+                {CustomWorkspaceType::TilesKPartials, "TilesKPartials"},
             });
     };
 

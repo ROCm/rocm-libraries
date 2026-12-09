@@ -2122,6 +2122,17 @@ namespace TensileLite
         tiles.y = CeilDivide(tiles.y, customKernel.macrotile.y);
     }
 
+    size_t ContractionSolution::customTilesK(ContractionSolution::Problem const& problem) const
+    {
+        if(customKernel.macrotile.z == 0)
+            throw std::runtime_error(concatenate(
+                "Custom kernel ", customKernel.name, " splits K but has no macrotile depth"));
+        size_t k = 1;
+        for(size_t i = 0; i < problem.boundIndices().size(); i++)
+            k *= problem.boundSize(i);
+        return CeilDivide<size_t>(k, customKernel.macrotile.z);
+    }
+
     void ContractionSolution::calculateGrid(dim3&                               workGroupSize,
                                             dim3&                               numWorkGroups,
                                             ContractionSolution::Problem const& problem) const
@@ -2667,6 +2678,9 @@ namespace TensileLite
                     break;
                 case CustomGridSize::RocRollerStreamKGrid:
                     dim = static_cast<size_t>(rrSKGrid());
+                    break;
+                case CustomGridSize::TilesK:
+                    dim = customTilesK(problem);
                     break;
                 default:
                     throw std::runtime_error(concatenate("Invalid CustomGridSize value: ", static_cast<int>(size)));
@@ -5889,6 +5903,14 @@ namespace TensileLite
             size += sizeMapping.macroTile.x * sizeMapping.macroTile.y
                     * sizeMapping.workspaceSizePerElemC
                     * rocRollerStreamKGrid(problem, hardware);
+        }
+        else if(workspaceType == CustomWorkspaceType::TilesKPartials)
+        {
+            dim3 tiles;
+            calculateTiles(tiles, problem);
+            size += size_t(customKernel.macrotile.x) * customKernel.macrotile.y
+                    * customKernel.workspaceSizePerElemC * tiles.x * tiles.y * tiles.z
+                    * customTilesK(problem);
         }
         else if(workspaceType == CustomWorkspaceType::SplitK)
         {

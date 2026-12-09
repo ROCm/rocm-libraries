@@ -1510,6 +1510,636 @@ Solutions:
   _PersistentLoop: false
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 0
+- SolutionIndex: 15
+  SolutionUID: 0uag5ZY5cmUG
+  KernelNameMin: wvSplitKrc_vllm_f16_tn_n16_k512
+  SolutionNameMin: wvSplitKrc_vllm_f16_tn_n16_k512
+  AssertFree0ElementMultiple: 16
+  AssertSizeEqual: {2: 1}
+  AssertSizeLessThan: {0: 102401, 1: 17}
+  AssertStrideAEqual: {0: 1}
+  AssertStrideBEqual: {0: 1}
+  AssertStrideCEqual: {0: 1}
+  AssertStrideDEqual: {0: 1}
+  AssertSummationElementMultiple: 8
+  AssignedDerivedParameters: false
+  AssignedProblemIndependentDerivedParameters: false
+  BaseName: wvSplitKrc_vllm_f16_tn_n16_k512
+  CUCount: null
+  CUOccupancy: 1
+  CodeObjectVersion: '4'
+  CustomKernel:
+    args:
+    - {type: int32, semantic: SizeSum}
+    - {type: int32, semantic: SizeFree0}
+    - {type: address, semantic: AddressA}
+    - {type: address, semantic: AddressB}
+    - {type: address, semantic: AddressC}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressBias}
+    - {type: address, semantic: AddressWorkspace}
+    - {type: address, semantic: AddressSynchronizer}
+    - {type: int32, semantic: SizeFree1}
+    - {type: int32, semantic: StrideA0}
+    - {type: int32, semantic: StrideB0}
+    - {type: int32, semantic: StrideC0}
+    - {type: int32, semantic: StrideD0}
+    - {type: float32, semantic: Alpha}
+    - {type: float32, semantic: Beta}
+    grid: [TilesX, TilesK, One]
+    macrotile: [64, 16, 512]
+    name: wvSplitKrc_vllm_f16_tn_n16_k512
+    threads: [64, 4, 1]
+    uniformSummationOrder: true
+    workspaceSizePerElemC: 4
+    workspaceType: TilesKPartials
+  DepthU: 512
+  DirectToLdsA: false
+  DirectToLdsB: false
+  EnableF32XdlMathOp: false
+  EnableMatrixInstruction: true
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  ISA: [9, 5, 0]
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: false, SupportOccupancyProbe: false, SupportPureGemmArgBit: false,
+    SupportStreamKArrivalFixup: false, SupportStreamKDynamicUnevenParts: false, SupportStreamKPerTileExtraIters: false,
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  Kernel: true
+  LocalSplitU: 1
+  MFMA_BF16_1K: false
+  MIBlock: [16, 16, 32, 1, 1, 1]
+  MIInputPerThread: 8
+  MIInputPerThreadA: 8
+  MIInputPerThreadB: 8
+  MIInputPerThreadMetadata: 8
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [1, 1]
+  MacroTile0: 64
+  MacroTile1: 16
+  MathClocksUnrolledLoop: 0
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstruction: [16, 16, 32, 1]
+  NumElementsPerThread: 4
+  NumThreads: 256
+  PackedC0IndicesX: []
+  StaggerU: 0
+  StoreVectorWidth: 1
+  ThreadTile: [1, 1]
+  ThreadTile0: 0
+  ThreadTile1: 0
+  Valid: true
+  WavefrontSize: 64
+  WorkGroup: [64, 4, 1]
+  _GlobalAccumulation: MultipleBuffer
+  _PersistentLoop: false
+  _WorkspaceSizePerElemBias: 0
+  _WorkspaceSizePerElemC: 4
+- SolutionIndex: 16
+  SolutionUID: 0uag5ZY6CcyW
+  KernelNameMin: wvSplitKrc_vllm_f16_tn_n32_k256
+  SolutionNameMin: wvSplitKrc_vllm_f16_tn_n32_k256
+  AssertFree0ElementMultiple: 16
+  AssertSizeEqual: {2: 1}
+  AssertSizeLessThan: {0: 51201, 1: 33}
+  AssertStrideAEqual: {0: 1}
+  AssertStrideBEqual: {0: 1}
+  AssertStrideCEqual: {0: 1}
+  AssertStrideDEqual: {0: 1}
+  AssertSummationElementMultiple: 8
+  AssignedDerivedParameters: false
+  AssignedProblemIndependentDerivedParameters: false
+  BaseName: wvSplitKrc_vllm_f16_tn_n32_k256
+  CUCount: null
+  CUOccupancy: 1
+  CodeObjectVersion: '4'
+  CustomKernel:
+    args:
+    - {type: int32, semantic: SizeSum}
+    - {type: int32, semantic: SizeFree0}
+    - {type: address, semantic: AddressA}
+    - {type: address, semantic: AddressB}
+    - {type: address, semantic: AddressC}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressBias}
+    - {type: address, semantic: AddressWorkspace}
+    - {type: address, semantic: AddressSynchronizer}
+    - {type: int32, semantic: SizeFree1}
+    - {type: int32, semantic: StrideA0}
+    - {type: int32, semantic: StrideB0}
+    - {type: int32, semantic: StrideC0}
+    - {type: int32, semantic: StrideD0}
+    - {type: float32, semantic: Alpha}
+    - {type: float32, semantic: Beta}
+    grid: [TilesX, TilesK, One]
+    macrotile: [32, 32, 256]
+    name: wvSplitKrc_vllm_f16_tn_n32_k256
+    threads: [64, 4, 1]
+    uniformSummationOrder: true
+    workspaceSizePerElemC: 4
+    workspaceType: TilesKPartials
+  DepthU: 256
+  DirectToLdsA: false
+  DirectToLdsB: false
+  EnableF32XdlMathOp: false
+  EnableMatrixInstruction: true
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  ISA: [9, 5, 0]
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: false, SupportOccupancyProbe: false, SupportPureGemmArgBit: false,
+    SupportStreamKArrivalFixup: false, SupportStreamKDynamicUnevenParts: false, SupportStreamKPerTileExtraIters: false,
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  Kernel: true
+  LocalSplitU: 1
+  MFMA_BF16_1K: false
+  MIBlock: [16, 16, 32, 1, 1, 1]
+  MIInputPerThread: 8
+  MIInputPerThreadA: 8
+  MIInputPerThreadB: 8
+  MIInputPerThreadMetadata: 8
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [1, 1]
+  MacroTile0: 32
+  MacroTile1: 32
+  MathClocksUnrolledLoop: 0
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstruction: [16, 16, 32, 1]
+  NumElementsPerThread: 4
+  NumThreads: 256
+  PackedC0IndicesX: []
+  StaggerU: 0
+  StoreVectorWidth: 1
+  ThreadTile: [1, 1]
+  ThreadTile0: 0
+  ThreadTile1: 0
+  Valid: true
+  WavefrontSize: 64
+  WorkGroup: [64, 4, 1]
+  _GlobalAccumulation: MultipleBuffer
+  _PersistentLoop: false
+  _WorkspaceSizePerElemBias: 0
+  _WorkspaceSizePerElemC: 4
+- SolutionIndex: 17
+  SolutionUID: 0uag5ZY67VB4
+  KernelNameMin: wvSplitKrc_vllm_f16_tn_n32_k512
+  SolutionNameMin: wvSplitKrc_vllm_f16_tn_n32_k512
+  AssertFree0ElementMultiple: 16
+  AssertSizeEqual: {2: 1}
+  AssertSizeLessThan: {0: 51201, 1: 33}
+  AssertStrideAEqual: {0: 1}
+  AssertStrideBEqual: {0: 1}
+  AssertStrideCEqual: {0: 1}
+  AssertStrideDEqual: {0: 1}
+  AssertSummationElementMultiple: 8
+  AssignedDerivedParameters: false
+  AssignedProblemIndependentDerivedParameters: false
+  BaseName: wvSplitKrc_vllm_f16_tn_n32_k512
+  CUCount: null
+  CUOccupancy: 1
+  CodeObjectVersion: '4'
+  CustomKernel:
+    args:
+    - {type: int32, semantic: SizeSum}
+    - {type: int32, semantic: SizeFree0}
+    - {type: address, semantic: AddressA}
+    - {type: address, semantic: AddressB}
+    - {type: address, semantic: AddressC}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressBias}
+    - {type: address, semantic: AddressWorkspace}
+    - {type: address, semantic: AddressSynchronizer}
+    - {type: int32, semantic: SizeFree1}
+    - {type: int32, semantic: StrideA0}
+    - {type: int32, semantic: StrideB0}
+    - {type: int32, semantic: StrideC0}
+    - {type: int32, semantic: StrideD0}
+    - {type: float32, semantic: Alpha}
+    - {type: float32, semantic: Beta}
+    grid: [TilesX, TilesK, One]
+    macrotile: [32, 32, 512]
+    name: wvSplitKrc_vllm_f16_tn_n32_k512
+    threads: [64, 4, 1]
+    uniformSummationOrder: true
+    workspaceSizePerElemC: 4
+    workspaceType: TilesKPartials
+  DepthU: 512
+  DirectToLdsA: false
+  DirectToLdsB: false
+  EnableF32XdlMathOp: false
+  EnableMatrixInstruction: true
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  ISA: [9, 5, 0]
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: false, SupportOccupancyProbe: false, SupportPureGemmArgBit: false,
+    SupportStreamKArrivalFixup: false, SupportStreamKDynamicUnevenParts: false, SupportStreamKPerTileExtraIters: false,
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  Kernel: true
+  LocalSplitU: 1
+  MFMA_BF16_1K: false
+  MIBlock: [16, 16, 32, 1, 1, 1]
+  MIInputPerThread: 8
+  MIInputPerThreadA: 8
+  MIInputPerThreadB: 8
+  MIInputPerThreadMetadata: 8
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [1, 1]
+  MacroTile0: 32
+  MacroTile1: 32
+  MathClocksUnrolledLoop: 0
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstruction: [16, 16, 32, 1]
+  NumElementsPerThread: 4
+  NumThreads: 256
+  PackedC0IndicesX: []
+  StaggerU: 0
+  StoreVectorWidth: 1
+  ThreadTile: [1, 1]
+  ThreadTile0: 0
+  ThreadTile1: 0
+  Valid: true
+  WavefrontSize: 64
+  WorkGroup: [64, 4, 1]
+  _GlobalAccumulation: MultipleBuffer
+  _PersistentLoop: false
+  _WorkspaceSizePerElemBias: 0
+  _WorkspaceSizePerElemC: 4
+- SolutionIndex: 18
+  SolutionUID: 0uag5ZY6dqgA
+  KernelNameMin: wvSplitKrc_vllm_f16_tn_n64_k256
+  SolutionNameMin: wvSplitKrc_vllm_f16_tn_n64_k256
+  AssertFree0ElementMultiple: 16
+  AssertSizeEqual: {2: 1}
+  AssertSizeLessThan: {0: 25601, 1: 65}
+  AssertStrideAEqual: {0: 1}
+  AssertStrideBEqual: {0: 1}
+  AssertStrideCEqual: {0: 1}
+  AssertStrideDEqual: {0: 1}
+  AssertSummationElementMultiple: 8
+  AssignedDerivedParameters: false
+  AssignedProblemIndependentDerivedParameters: false
+  BaseName: wvSplitKrc_vllm_f16_tn_n64_k256
+  CUCount: null
+  CUOccupancy: 1
+  CodeObjectVersion: '4'
+  CustomKernel:
+    args:
+    - {type: int32, semantic: SizeSum}
+    - {type: int32, semantic: SizeFree0}
+    - {type: address, semantic: AddressA}
+    - {type: address, semantic: AddressB}
+    - {type: address, semantic: AddressC}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressBias}
+    - {type: address, semantic: AddressWorkspace}
+    - {type: address, semantic: AddressSynchronizer}
+    - {type: int32, semantic: SizeFree1}
+    - {type: int32, semantic: StrideA0}
+    - {type: int32, semantic: StrideB0}
+    - {type: int32, semantic: StrideC0}
+    - {type: int32, semantic: StrideD0}
+    - {type: float32, semantic: Alpha}
+    - {type: float32, semantic: Beta}
+    grid: [TilesX, TilesK, One]
+    macrotile: [16, 64, 256]
+    name: wvSplitKrc_vllm_f16_tn_n64_k256
+    threads: [64, 4, 1]
+    uniformSummationOrder: true
+    workspaceSizePerElemC: 4
+    workspaceType: TilesKPartials
+  DepthU: 256
+  DirectToLdsA: false
+  DirectToLdsB: false
+  EnableF32XdlMathOp: false
+  EnableMatrixInstruction: true
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  ISA: [9, 5, 0]
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: false, SupportOccupancyProbe: false, SupportPureGemmArgBit: false,
+    SupportStreamKArrivalFixup: false, SupportStreamKDynamicUnevenParts: false, SupportStreamKPerTileExtraIters: false,
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  Kernel: true
+  LocalSplitU: 1
+  MFMA_BF16_1K: false
+  MIBlock: [16, 16, 32, 1, 1, 1]
+  MIInputPerThread: 8
+  MIInputPerThreadA: 8
+  MIInputPerThreadB: 8
+  MIInputPerThreadMetadata: 8
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [1, 1]
+  MacroTile0: 16
+  MacroTile1: 64
+  MathClocksUnrolledLoop: 0
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstruction: [16, 16, 32, 1]
+  NumElementsPerThread: 4
+  NumThreads: 256
+  PackedC0IndicesX: []
+  StaggerU: 0
+  StoreVectorWidth: 1
+  ThreadTile: [1, 1]
+  ThreadTile0: 0
+  ThreadTile1: 0
+  Valid: true
+  WavefrontSize: 64
+  WorkGroup: [64, 4, 1]
+  _GlobalAccumulation: MultipleBuffer
+  _PersistentLoop: false
+  _WorkspaceSizePerElemBias: 0
+  _WorkspaceSizePerElemC: 4
+- SolutionIndex: 19
+  SolutionUID: 0uag5ZY6bci1
+  KernelNameMin: wvSplitKrc_vllm_f16_tn_n64_k512
+  SolutionNameMin: wvSplitKrc_vllm_f16_tn_n64_k512
+  AssertFree0ElementMultiple: 16
+  AssertSizeEqual: {2: 1}
+  AssertSizeLessThan: {0: 25601, 1: 65}
+  AssertStrideAEqual: {0: 1}
+  AssertStrideBEqual: {0: 1}
+  AssertStrideCEqual: {0: 1}
+  AssertStrideDEqual: {0: 1}
+  AssertSummationElementMultiple: 8
+  AssignedDerivedParameters: false
+  AssignedProblemIndependentDerivedParameters: false
+  BaseName: wvSplitKrc_vllm_f16_tn_n64_k512
+  CUCount: null
+  CUOccupancy: 1
+  CodeObjectVersion: '4'
+  CustomKernel:
+    args:
+    - {type: int32, semantic: SizeSum}
+    - {type: int32, semantic: SizeFree0}
+    - {type: address, semantic: AddressA}
+    - {type: address, semantic: AddressB}
+    - {type: address, semantic: AddressC}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressBias}
+    - {type: address, semantic: AddressWorkspace}
+    - {type: address, semantic: AddressSynchronizer}
+    - {type: int32, semantic: SizeFree1}
+    - {type: int32, semantic: StrideA0}
+    - {type: int32, semantic: StrideB0}
+    - {type: int32, semantic: StrideC0}
+    - {type: int32, semantic: StrideD0}
+    - {type: float32, semantic: Alpha}
+    - {type: float32, semantic: Beta}
+    grid: [TilesX, TilesK, One]
+    macrotile: [16, 64, 512]
+    name: wvSplitKrc_vllm_f16_tn_n64_k512
+    threads: [64, 4, 1]
+    uniformSummationOrder: true
+    workspaceSizePerElemC: 4
+    workspaceType: TilesKPartials
+  DepthU: 512
+  DirectToLdsA: false
+  DirectToLdsB: false
+  EnableF32XdlMathOp: false
+  EnableMatrixInstruction: true
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  ISA: [9, 5, 0]
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: false, SupportOccupancyProbe: false, SupportPureGemmArgBit: false,
+    SupportStreamKArrivalFixup: false, SupportStreamKDynamicUnevenParts: false, SupportStreamKPerTileExtraIters: false,
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  Kernel: true
+  LocalSplitU: 1
+  MFMA_BF16_1K: false
+  MIBlock: [16, 16, 32, 1, 1, 1]
+  MIInputPerThread: 8
+  MIInputPerThreadA: 8
+  MIInputPerThreadB: 8
+  MIInputPerThreadMetadata: 8
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [1, 1]
+  MacroTile0: 16
+  MacroTile1: 64
+  MathClocksUnrolledLoop: 0
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstruction: [16, 16, 32, 1]
+  NumElementsPerThread: 4
+  NumThreads: 256
+  PackedC0IndicesX: []
+  StaggerU: 0
+  StoreVectorWidth: 1
+  ThreadTile: [1, 1]
+  ThreadTile0: 0
+  ThreadTile1: 0
+  Valid: true
+  WavefrontSize: 64
+  WorkGroup: [64, 4, 1]
+  _GlobalAccumulation: MultipleBuffer
+  _PersistentLoop: false
+  _WorkspaceSizePerElemBias: 0
+  _WorkspaceSizePerElemC: 4
+- SolutionIndex: 20
+  SolutionUID: 0uag5ZY6ZZkQ
+  KernelNameMin: wvSplitKrc_vllm_f16_tn_n128_k256
+  SolutionNameMin: wvSplitKrc_vllm_f16_tn_n128_k256
+  AssertFree0ElementMultiple: 16
+  AssertSizeEqual: {2: 1}
+  AssertSizeLessThan: {0: 12801, 1: 129}
+  AssertStrideAEqual: {0: 1}
+  AssertStrideBEqual: {0: 1}
+  AssertStrideCEqual: {0: 1}
+  AssertStrideDEqual: {0: 1}
+  AssertSummationElementMultiple: 8
+  AssignedDerivedParameters: false
+  AssignedProblemIndependentDerivedParameters: false
+  BaseName: wvSplitKrc_vllm_f16_tn_n128_k256
+  CUCount: null
+  CUOccupancy: 1
+  CodeObjectVersion: '4'
+  CustomKernel:
+    args:
+    - {type: int32, semantic: SizeSum}
+    - {type: int32, semantic: SizeFree0}
+    - {type: address, semantic: AddressA}
+    - {type: address, semantic: AddressB}
+    - {type: address, semantic: AddressC}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressBias}
+    - {type: address, semantic: AddressWorkspace}
+    - {type: address, semantic: AddressSynchronizer}
+    - {type: int32, semantic: SizeFree1}
+    - {type: int32, semantic: StrideA0}
+    - {type: int32, semantic: StrideB0}
+    - {type: int32, semantic: StrideC0}
+    - {type: int32, semantic: StrideD0}
+    - {type: float32, semantic: Alpha}
+    - {type: float32, semantic: Beta}
+    grid: [TilesX, TilesK, One]
+    macrotile: [16, 128, 256]
+    name: wvSplitKrc_vllm_f16_tn_n128_k256
+    threads: [64, 4, 1]
+    uniformSummationOrder: true
+    workspaceSizePerElemC: 4
+    workspaceType: TilesKPartials
+  DepthU: 256
+  DirectToLdsA: false
+  DirectToLdsB: false
+  EnableF32XdlMathOp: false
+  EnableMatrixInstruction: true
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  ISA: [9, 5, 0]
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: false, SupportOccupancyProbe: false, SupportPureGemmArgBit: false,
+    SupportStreamKArrivalFixup: false, SupportStreamKDynamicUnevenParts: false, SupportStreamKPerTileExtraIters: false,
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  Kernel: true
+  LocalSplitU: 1
+  MFMA_BF16_1K: false
+  MIBlock: [16, 16, 32, 1, 1, 1]
+  MIInputPerThread: 8
+  MIInputPerThreadA: 8
+  MIInputPerThreadB: 8
+  MIInputPerThreadMetadata: 8
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [1, 1]
+  MacroTile0: 16
+  MacroTile1: 128
+  MathClocksUnrolledLoop: 0
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstruction: [16, 16, 32, 1]
+  NumElementsPerThread: 8
+  NumThreads: 256
+  PackedC0IndicesX: []
+  StaggerU: 0
+  StoreVectorWidth: 1
+  ThreadTile: [1, 1]
+  ThreadTile0: 0
+  ThreadTile1: 0
+  Valid: true
+  WavefrontSize: 64
+  WorkGroup: [64, 4, 1]
+  _GlobalAccumulation: MultipleBuffer
+  _PersistentLoop: false
+  _WorkspaceSizePerElemBias: 0
+  _WorkspaceSizePerElemC: 4
+- SolutionIndex: 21
+  SolutionUID: 0uag5ZY5a02Q
+  KernelNameMin: wvSplitKrc_vllm_f16_tn_n128_k512
+  SolutionNameMin: wvSplitKrc_vllm_f16_tn_n128_k512
+  AssertFree0ElementMultiple: 16
+  AssertSizeEqual: {2: 1}
+  AssertSizeLessThan: {0: 12801, 1: 129}
+  AssertStrideAEqual: {0: 1}
+  AssertStrideBEqual: {0: 1}
+  AssertStrideCEqual: {0: 1}
+  AssertStrideDEqual: {0: 1}
+  AssertSummationElementMultiple: 8
+  AssignedDerivedParameters: false
+  AssignedProblemIndependentDerivedParameters: false
+  BaseName: wvSplitKrc_vllm_f16_tn_n128_k512
+  CUCount: null
+  CUOccupancy: 1
+  CodeObjectVersion: '4'
+  CustomKernel:
+    args:
+    - {type: int32, semantic: SizeSum}
+    - {type: int32, semantic: SizeFree0}
+    - {type: address, semantic: AddressA}
+    - {type: address, semantic: AddressB}
+    - {type: address, semantic: AddressC}
+    - {type: address, semantic: AddressD}
+    - {type: address, semantic: AddressBias}
+    - {type: address, semantic: AddressWorkspace}
+    - {type: address, semantic: AddressSynchronizer}
+    - {type: int32, semantic: SizeFree1}
+    - {type: int32, semantic: StrideA0}
+    - {type: int32, semantic: StrideB0}
+    - {type: int32, semantic: StrideC0}
+    - {type: int32, semantic: StrideD0}
+    - {type: float32, semantic: Alpha}
+    - {type: float32, semantic: Beta}
+    grid: [TilesX, TilesK, One]
+    macrotile: [16, 128, 512]
+    name: wvSplitKrc_vllm_f16_tn_n128_k512
+    threads: [64, 4, 1]
+    uniformSummationOrder: true
+    workspaceSizePerElemC: 4
+    workspaceType: TilesKPartials
+  DepthU: 512
+  DirectToLdsA: false
+  DirectToLdsB: false
+  EnableF32XdlMathOp: false
+  EnableMatrixInstruction: true
+  GlobalReadVectorWidthA: 1
+  GlobalReadVectorWidthB: 1
+  ISA: [9, 5, 0]
+  InternalSupportParams: {PersistentLoopArgsVersion: 0, SupportCustomStaggerU: true,
+    SupportCustomWGM: false, SupportOccupancyProbe: false, SupportPureGemmArgBit: false,
+    SupportStreamKArrivalFixup: false, SupportStreamKDynamicUnevenParts: false, SupportStreamKPerTileExtraIters: false,
+    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  Kernel: true
+  LocalSplitU: 1
+  MFMA_BF16_1K: false
+  MIBlock: [16, 16, 32, 1, 1, 1]
+  MIInputPerThread: 8
+  MIInputPerThreadA: 8
+  MIInputPerThreadB: 8
+  MIInputPerThreadMetadata: 8
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [1, 1]
+  MacroTile0: 16
+  MacroTile1: 128
+  MathClocksUnrolledLoop: 0
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+  MatrixInstK: 32
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstruction: [16, 16, 32, 1]
+  NumElementsPerThread: 8
+  NumThreads: 256
+  PackedC0IndicesX: []
+  StaggerU: 0
+  StoreVectorWidth: 1
+  ThreadTile: [1, 1]
+  ThreadTile0: 0
+  ThreadTile1: 0
+  Valid: true
+  WavefrontSize: 64
+  WorkGroup: [64, 4, 1]
+  _GlobalAccumulation: MultipleBuffer
+  _PersistentLoop: false
+  _WorkspaceSizePerElemBias: 0
+  _WorkspaceSizePerElemC: 4
 IndexOrder: [0, 1, 2, 3, 4, 5, 6, 7]
 ExactLogic:
 - - [9, 6144, 1, 1, 1, 1, 449, 1280]
@@ -1648,6 +2278,60 @@ ExactLogic:
   - [12, 0.0]
 - - [9, 3072, 5, 5, 1, 1, 20481, -1]
   - [13, 0.0]
+- - [129, 2048, 10, 16, 1, 1, 2049, 3072]
+  - [15, 0.0]
+- - [16, 2048, 10, 16, 1, 1, 3073, 4096]
+  - [15, 0.0]
+- - [16, 1024, 10, 16, 1, 1, 4097, 8192]
+  - [15, 0.0]
+- - [16, 512, 10, 16, 1, 1, 8193, 12288]
+  - [15, 0.0]
+- - [129, 512, 10, 16, 1, 1, 12289, 16384]
+  - [15, 0.0]
+- - [513, 1024, 17, 32, 1, 1, 513, 1024]
+  - [16, 0.0]
+- - [129, 512, 17, 32, 1, 1, 1025, 2048]
+  - [16, 0.0]
+- - [129, 256, 17, 32, 1, 1, 2049, 3072]
+  - [16, 0.0]
+- - [257, 1024, 17, 32, 1, 1, 2049, 3072]
+  - [17, 0.0]
+- - [129, 1024, 17, 32, 1, 1, 3073, 4096]
+  - [17, 0.0]
+- - [16, 256, 17, 32, 1, 1, 4097, 6144]
+  - [16, 0.0]
+- - [257, 512, 17, 32, 1, 1, 4097, 6144]
+  - [17, 0.0]
+- - [129, 512, 17, 32, 1, 1, 6145, 8192]
+  - [17, 0.0]
+- - [16, 256, 17, 32, 1, 1, 8193, 16384]
+  - [17, 0.0]
+- - [16, 128, 33, 64, 1, 1, 2049, 3072]
+  - [18, 0.0]
+- - [129, 512, 33, 64, 1, 1, 2049, 3072]
+  - [19, 0.0]
+- - [16, 1024, 33, 64, 1, 1, 3073, 4096]
+  - [19, 0.0]
+- - [16, 128, 33, 64, 1, 1, 4097, 6144]
+  - [18, 0.0]
+- - [129, 512, 33, 64, 1, 1, 4097, 6144]
+  - [19, 0.0]
+- - [16, 512, 33, 64, 1, 1, 6145, 8192]
+  - [19, 0.0]
+- - [16, 256, 33, 64, 1, 1, 8193, 12288]
+  - [19, 0.0]
+- - [16, 128, 33, 64, 1, 1, 12289, 16384]
+  - [19, 0.0]
+- - [129, 256, 65, 128, 1, 1, 2049, 3072]
+  - [20, 0.0]
+- - [513, 1024, 65, 128, 1, 1, 2049, 3072]
+  - [21, 0.0]
+- - [129, 512, 65, 128, 1, 1, 3073, 4096]
+  - [21, 0.0]
+- - [16, 128, 65, 128, 1, 1, 4097, 6144]
+  - [20, 0.0]
+- - [129, 256, 65, 128, 1, 1, 4097, 8192]
+  - [21, 0.0]
 RangeLogic: null
 TileSelectionIndices: null
 PerfMetric: DeviceEfficiency

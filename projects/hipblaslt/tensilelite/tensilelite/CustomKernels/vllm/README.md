@@ -476,3 +476,137 @@ python -m tensilelite.AddCustomConfig \
   --repository https://github.com/vllm-project/vllm \
   --version 392ed873c7fed4c41fafaad022f83f7d0fe9f57a
 ```
+
+## `wvSplitKrc_vllm_{bf16,f16}_tn_n<N>_k<SHARD>`
+
+BF16 or FP16 I/O, FP32 accumulate, hipBLASLt TN with up to `N` tokens, and
+hipBLASLt's bias vector of D's type or none:
+
+```
+D[m + n*ldd] = alpha * sum_k A[m*lda + k] * B[n*ldb + k] + beta * C[m + n*ldc] + bias[m]
+```
+
+These are vLLM's `wvSplitKrc_` from `csrc/rocm/skinny_gemms.cuh` at commit
+`79ad9928c7e2765a35ee1cc3eb845935c1766245` (Apache-2.0), which vLLM runs on
+gfx950 for 10 to 128 tokens, in its single-pass deterministic mode. A
+workgroup of (64, 4) threads reduces `64 / G` rows of D, `G = min(N / 16, 4)`,
+over one block of `SHARD` elements of K for all `N` tokens, with gfx950's
+`v_mfma_f32_16x16x32_bf16` or `v_mfma_f32_16x16x32_f16`, and stores its FP32
+partial sums. The grid is the row blocks by the K blocks. The workgroups of a
+row block count themselves in, and the last to arrive sums the partials in
+K-block order, applies the epilogue, writes D and resets the counters. Changes
+from vLLM:
+
+- alpha/beta epilogue with separate C and D and their own leading dimensions;
+  C is not read when `beta == 0`;
+- the bias is hipBLASLt's bias vector, one value per row of D, added in FP32
+  after alpha and before the conversion to D's type; a null bias address adds
+  nothing;
+- the weights' leading dimension is a kernarg, and row offsets are 64-bit;
+- the tokens are read only up to the last element of the last token (vLLM's
+  clamp reads up to `ldb - K` elements past it), and staged with plain loads
+  when a token row is not 16-byte aligned, which LDS DMA needs;
+- a grid of row blocks by K blocks replaces vLLM's grid of one workgroup per
+  CU, so the kernels also run shapes that need more workgroups than there are
+  CUs, which vLLM gives to other kernels;
+- the partials go in the caller's workspace and the counters in the handle's
+  Synchronizer (below).
+
+| n tile `N` | Rows per workgroup | K block `SHARD` |
+| ---------- | ------------------ | --------------- |
+| 16 | 64 | 512 |
+| 32 | 32 | 512, 256 |
+| 64, 128 | 16 | 512, 256 |
+
+gfx950 only: the workgroup takes all 160 KB of LDS, and the MFMA instructions
+are gfx950's.
+
+Predicated in `custom.config`: `batch == 1`, `n <= N`, `m % 16 == 0`,
+`K % 8 == 0`, `m * N / 4 <= 409600` (the counters, below), and unit strides on
+all four tensors.
+
+The `CustomKernel` block declares the grid `[TilesX, TilesK, One]`, where
+`TilesK` is `ceil(K / SHARD)`, and the workspace type `TilesKPartials` with 4
+bytes per element: one FP32 macrotile per workgroup, `ceil(m / (64 / G)) *
+(64 / G) * N * ceil(K / SHARD) * 4` bytes. hipBLASLt reports that size as the
+GEMM's workspace and does not pick a kernel the caller's workspace cannot hold.
+The counters, `m * N / 4` ints, sit at the start of the handle's GSU
+Synchronizer, which hipBLASLt zeroes when it creates the handle and which every
+kernel that uses it leaves at zero; the last workgroup of each row block
+resets its counters. The predicate keeps them inside the 409,600 ints of the
+first problem's slot.
+
+Each element of D is the sum of its row block's partials in K-block order, and
+each partial is reduced by the same MFMA sequence, whichever workgroup computes
+it; the epilogue is compiled without contraction. The kernels therefore declare
+`uniformSummationOrder: true`.
+
+The kernels take 92 bytes of arguments, without kernarg preload: K, m, the A,
+B, C, D, bias, workspace and Synchronizer addresses, n, the four leading
+dimensions, alpha and beta.
+
+### Library logic
+
+hipBLASLt picks these kernels through rows in the gfx950 `Range` files of the
+wvSplitK kernels above: `gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml` and
+`gfx950_Cijk_Alik_Bljk_HHS_BH_UserArgs.yaml` without a bias, and their
+`_Bias_B` and `_Bias_H` siblings with a bias of D's type. Each row covers one
+tile's range of n (10 to 16, 17 to 32, 33 to 64 or 65 to 128), `batch == 1`,
+m up to 2048 and K from 513 to 16384. The rows need up to 3 MiB of workspace;
+with less, hipBLASLt keeps its previous kernels. They use 13 of the 14
+variants vLLM builds, which are the ones that ship: BF16 at n = 128 uses only
+the 512-element K blocks.
+
+The rows were measured on MI355X, over decode shapes of current models (among
+them MoE routers and MLA `kv_a_proj`), a sweep (m = 16 and powers of two to
+8192, K from 768 to 16384) and random shapes, at both ends of each tile's
+range of n, each with the weights in cache and streamed from HBM: every
+kernel forced by solution index against hipBLASLt's previous pick, through
+hipblaslt-bench. For each type, tile and cell of
+
+- m: 16 to 128, 256, 512, 1024, 2048, 4096, 8192, 16384, and above;
+- K: 513 to 1024, 2048, 3072, 4096, 6144, 8192, 12288, 16384, and above;
+
+a cell takes a kernel when it is at least 3% faster than hipBLASLt's previous
+pick over the cell's shapes, hot and cold together, no slower at either end of
+the range of n, and no shape more than 10% slower. The tile's K block is the
+one best over its winning cells, unless the other is at least 3% faster in a
+cell. A cell without measurements takes a kernel only if the cells on both
+sides of it in m or in K agree. The bias rows follow the same rule on the same
+shapes with a bias, within the plain rows and with their kernels, so a GEMM
+without a bias never takes a bias row.
+
+With the rows built, every measured shape inside them and 450 held-out random
+shapes (any n from 10 to 128, 300 without and 150 with a bias) went through
+hipblaslt-bench on both libraries, the shapes more than 5% slower four more
+times, alternating libraries. A cell keeps its rows only if hipBLASLt is at
+least 3% faster there and none of its shapes is more than 5% slower: that
+drops 15 cells. On the shapes the rows take, develop's time over the new one
+(geometric mean, with the weights in cache / streamed from HBM):
+
+| Type | No bias | Bias of D's type | Held-out shapes |
+| ---- | ------- | ---------------- | --------------- |
+| BF16 | 1.33 / 1.33 | 1.36 / 1.36 | 1.31 / 1.29 |
+| FP16 | 1.35 / 1.36 | 1.37 / 1.36 | 1.37 / 1.34 |
+
+The median GEMM goes from 9.9 to 7.0 us. By tile, n = 10 to 64 gains 1.31 to
+1.42, and n = 65 to 128 gains 1.22 to 1.29. On the model decode shapes the
+rows take (the MoE routers of DeepSeek-V3, Qwen3-235B and GPT-OSS, DeepSeek-V3's
+MLA `kv_a_proj`, and tensor-parallel slices of attention and MLP projections),
+the gain is 1.35 to 1.42.
+
+### Tensile metadata
+
+Each `.s` embeds its Tensile `custom.config`, generated from the Tensile YAML
+for its type and tile, `custom_vllm_wvsplitkrc_{bf16,f16}_tn_bias_n<N>.yaml`,
+whose `_tn_n<N>.yaml` sibling runs the same kernels without a bias.
+`AddCustomConfig` writes `SupportsBias: false`; these kernels set it to `true`.
+
+```bash
+python -m tensilelite.AddCustomConfig \
+  tensilelite/CustomKernels/vllm/wvSplitKrc_vllm_bf16_tn_n32_k512.s \
+  --yaml tensilelite/Tests/custom/custom_vllm_wvsplitkrc_bf16_tn_bias_n32.yaml \
+  --origin vllm \
+  --repository https://github.com/vllm-project/vllm \
+  --version 79ad9928c7e2765a35ee1cc3eb845935c1766245
+```

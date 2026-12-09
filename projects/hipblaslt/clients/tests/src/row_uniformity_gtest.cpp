@@ -879,6 +879,12 @@ namespace
             return HIPBLAS_STATUS_SUCCESS;
         }
 
+        // D of the last run.
+        const std::vector<uint8_t>& lastD() const
+        {
+            return m_hostD;
+        }
+
         // Index of the first row of the last run that differs bitwise from row
         // 0, or -1 when every row is identical. A row of a column-major D is
         // strided, but "every row equals row 0" is the same statement as "every
@@ -1543,6 +1549,35 @@ namespace
                                   << " with uniform summation order enabled";
         }
 
+        // Runs the gfx950 kernel whose name starts with gfx950Kernel three times on
+        // one handle. wvSplitKrc keeps per-row-block counters in the handle's
+        // Synchronizer and the last K block to arrive clears them; a counter left
+        // set would keep the next call from writing D, which run() zeroes first.
+        void checkNamedAlgoRepeats(const Problem& problem, const char* gfx950Kernel)
+        {
+            if(gpuArchName().rfind("gfx950", 0) != 0)
+                GTEST_SKIP() << gfx950Kernel << " is a gfx950 kernel";
+            RowUniformityHarness harness(problem);
+            prepare(harness, /*requireOrderSensitiveFill=*/false);
+            if(IsSkipped() || HasFailure())
+                return;
+
+            hipblasLtMatmulHeuristicResult_t candidate{};
+            ASSERT_TRUE(harness.namedAlgo(gfx950Kernel, candidate))
+                << "No runnable " << gfx950Kernel << " algorithm for this problem";
+            ASSERT_EQ(harness.run(candidate, /*uniformMode=*/true), HIPBLAS_STATUS_SUCCESS);
+            const std::vector<uint8_t> first = harness.lastD();
+            ASSERT_TRUE(std::any_of(first.begin(), first.end(), [](uint8_t b) { return b != 0; }))
+                << "D is zero after the first call of " << harness.solutionName(candidate);
+            for(int call = 2; call <= 3; ++call)
+            {
+                ASSERT_EQ(harness.run(candidate, /*uniformMode=*/true), HIPBLAS_STATUS_SUCCESS);
+                EXPECT_TRUE(harness.lastD() == first)
+                    << "Call " << call << " of " << harness.solutionName(candidate)
+                    << " on the same handle does not reproduce D";
+            }
+        }
+
         // Whether the launch of candidate split its tiles; adds a failure saying
         // how it did not.
         bool launchSplit(const hipblasLtMatmulHeuristicResult_t&    candidate,
@@ -1872,6 +1907,34 @@ namespace
         problem.alpha    = 0.7f;
         problem.scaleAB  = true;
         checkNamedAlgoUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_");
+    }
+
+    // vLLM's wvSplitKrc: K split over workgroups, the last of a row block to
+    // arrive summing the partials in K-block order. A bias of D's type with alpha
+    // 0.7, and m not a multiple of the 32-row block.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcBf16BiasTail_272x32x7168)
+    {
+        Problem problem{272, 32, 7168, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
+        problem.biasType = HIP_R_16BF;
+        problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKrc_vllm_bf16_tn_n32_k512"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // n below the 128-token tile.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcF16_208x100x7168)
+    {
+        Problem problem{208, 100, 7168, HIP_R_16F, 0, false, HIPBLAS_OP_T, HIP_R_16F};
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKrc_vllm_f16_tn_n128_k512"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // The counters the kernel leaves in the handle's Synchronizer are clear for
+    // the next call.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcF16Repeats_256x64x7168)
+    {
+        checkNamedAlgoRepeats({256, 64, 7168, HIP_R_16F, 0, false, HIPBLAS_OP_T, HIP_R_16F},
+                              "wvSplitKrc_vllm_f16_tn_n64_k512");
     }
 
     // OCP FP6 code of halves / 2. Every |halves| <= 8 is exact in both E2M3 and E3M2.
