@@ -249,14 +249,23 @@ CK_TILE_DEVICE void attention_activation(
             p(i)          = settled(g(x, scaled ? x : x * in_scale, led ? x * lead : x));
         });
     };
-    // h(x) = x f(w) where that is a max or a min of x itself (w and x of one sign, or of
-    // opposite ones), then the lead
+    // h(x) = x f(w) where that is a max or a min of x and other(x) (w and x of one sign, or of
+    // opposite ones), then the lead. On gfx125 the two are one instruction, the median of x,
+    // other(x) and a bound at +inf or -inf: which one is the bound's sign, not a branch or a
+    // select an element.
     const bool same_sign = scaled || in_scale >= 0.f;
-    const auto on_x      = [&](const auto& above, const auto& below) {
+    const auto on_x      = [&](const auto& other) {
+#if defined(__gfx125__)
+        const float bound = same_sign ? __builtin_inff() : -__builtin_inff();
+#endif
         static_for<0, kN, 1>{}([&](auto i) {
             const float x = s[i];
-            const float r = same_sign ? above(x) : below(x);
-            p(i)          = settled(led ? r * lead : r);
+#if defined(__gfx125__)
+            const float r = __builtin_amdgcn_fmed3f(x, other(x), bound);
+#else
+            const float r = same_sign ? __builtin_fmaxf(x, other(x)) : __builtin_fminf(x, other(x));
+#endif
+            p(i) = settled(led ? r * lead : r);
         });
     };
     switch(static_cast<AttentionActivationId>(id))
@@ -269,14 +278,8 @@ CK_TILE_DEVICE void attention_activation(
     case AttentionActivationId::FAST_GELU_BF16: on_tanh(2.42163707f, 1.f, 0.f, 0.f); break;
     case AttentionActivationId::SILU:
     case AttentionActivationId::FAST_SILU: on_tanh(1.f, 0.f, 0.f, 0.f); break;
-    case AttentionActivationId::LEAKY_RELU:
-        on_x([](float x) { return __builtin_fmaxf(x, 0.01f * x); },
-             [](float x) { return __builtin_fminf(x, 0.01f * x); });
-        break;
-    case AttentionActivationId::RELU:
-        on_x([](float x) { return __builtin_fmaxf(x, 0.f); },
-             [](float x) { return __builtin_fminf(x, 0.f); });
-        break;
+    case AttentionActivationId::LEAKY_RELU: on_x([](float x) { return 0.01f * x; }); break;
+    case AttentionActivationId::RELU: on_x([](float) { return 0.f; }); break;
     case AttentionActivationId::HARDSWISH:
         each([](float, float w, float l) {
 #if defined(__gfx125__)
