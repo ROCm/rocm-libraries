@@ -30,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -196,25 +197,50 @@ namespace TensileLite
             std::shared_ptr<std::vector<Element> const> rows;
         };
 
-        /// The table's rows for a search that ignores the problem size, with one
-        /// SingleSolutionLibrary per solution index. A table lists a solution at every
-        /// size it won, often as a separate leaf per entry, and those leaves resolve to
-        /// the same solution. Built on first use, because the table does not change
-        /// after loading.
+        /// The table's rows for a search that ignores the problem size, keeping one
+        /// SingleSolutionLibrary per resolved solution target (solution pointer for
+        /// eager leaves, or (blobCache, index) for lazy leaves, without resolving
+        /// lazy blobs). A table lists a solution at every size it won, often as a
+        /// separate leaf per entry. Built on first use, because the table does not
+        /// change after loading.
         std::shared_ptr<std::vector<Element> const> sizeIndependentRows() const
         {
             std::lock_guard<std::mutex> lock(m_sizeIndependentRows->mutex);
             if(m_sizeIndependentRows->builtFor != table)
             {
-                using Single                 = SingleSolutionLibrary<MyProblem, MySolution>;
-                auto                    rows = std::make_shared<std::vector<Element>>();
-                std::unordered_set<int> indices;
+                using Single    = SingleSolutionLibrary<MyProblem, MySolution>;
+                using BlobCache = SolutionBlobCache<MySolution>;
+                auto                                                    rows = std::make_shared<std::vector<Element>>();
+                std::unordered_set<MySolution const*>                   seenSolutions;
+                std::unordered_map<BlobCache const*, std::unordered_set<int>> seenLazy;
+                BlobCache const*                                        lastCache        = nullptr;
+                std::unordered_set<int>*                                lastCacheIndices = nullptr;
                 for(auto const& row : table->GetAll())
                 {
                     auto single = dynamic_cast<Single const*>(row.get());
-                    if(!single || single->solutionIndex() < 0
-                       || indices.insert(single->solutionIndex()).second)
+                    if(!single)
+                    {
                         rows->push_back(row);
+                    }
+                    else if(single->solution)
+                    {
+                        if(seenSolutions.insert(single->solution.get()).second)
+                            rows->push_back(row);
+                    }
+                    else if(auto const* cache = single->blobCache())
+                    {
+                        if(cache != lastCache)
+                        {
+                            lastCache        = cache;
+                            lastCacheIndices = &seenLazy[cache];
+                        }
+                        if(lastCacheIndices->insert(single->solutionIndex()).second)
+                            rows->push_back(row);
+                    }
+                    else
+                    {
+                        rows->push_back(row);
+                    }
                 }
                 m_sizeIndependentRows->rows     = std::move(rows);
                 m_sizeIndependentRows->builtFor = table;
@@ -226,4 +252,3 @@ namespace TensileLite
             = std::make_shared<SizeIndependentRows>();
     };
 } // namespace TensileLite
-

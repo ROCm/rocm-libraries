@@ -14,10 +14,12 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <Tensile/AMDGPU.hpp>
@@ -27,6 +29,7 @@
 #include <Tensile/MatchingLibrary.hpp>
 #include <Tensile/PropertyMatching.hpp>
 #include <Tensile/SingleSolutionLibrary.hpp>
+#include <Tensile/SolutionBlobCache.hpp>
 
 using namespace TensileLite;
 
@@ -241,4 +244,111 @@ TEST(GetAllAlgosSearch, smoke_ConcurrentSearchesEachVisitEachSolutionOnce)
     for(auto const& solutions : results)
         EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
     EXPECT_EQ(t.counts(), (std::map<int, int>{{7, threads}, {9, threads}}));
+}
+
+// Distinct solutions that happen to share an index (including the default index 0, or lazy leaves
+// backed by different blob caches) must all be returned; lazy leaves backed by the same blob cache
+// and index are deduplicated without re-parsing.
+TEST(GetAllAlgosSearch, smoke_DeduplicatesByResolvedTargetNotBareIndex)
+{
+    using Cache = SolutionBlobCache<ContractionSolution>;
+
+    auto makeTable = [](std::vector<std::shared_ptr<ContractionLibrary>> leaves) {
+        auto freeA   = std::make_shared<Contraction::FreeSizeA>();
+        auto freeB   = std::make_shared<Contraction::FreeSizeB>();
+        auto batch   = std::make_shared<Contraction::BatchSize>();
+        auto bound   = std::make_shared<Contraction::BoundSize>();
+        freeA->index = freeB->index = batch->index = bound->index = 0;
+
+        auto table        = std::make_shared<Table>();
+        table->properties = {freeA, freeB, batch, bound};
+        int64_t size      = 64;
+        for(auto& leaf : leaves)
+        {
+            table->table.push_back({Key{size, size, 1, size}, std::move(leaf), 0.0});
+            size *= 2;
+        }
+        return table;
+    };
+
+    // Two distinct eager solutions with default index 0.
+    {
+        auto solA = std::make_shared<ContractionSolution>();
+        auto solB = std::make_shared<ContractionSolution>();
+        ASSERT_EQ(solA->index, 0);
+        ASSERT_EQ(solB->index, 0);
+
+        ContractionProblemMatchingLibrary library;
+        library.table = makeTable({std::make_shared<SingleContractionLibrary>(solA),
+                                   std::make_shared<SingleContractionLibrary>(solB),
+                                   std::make_shared<SingleContractionLibrary>(solA)});
+
+        auto solutions = library.findAllSolutions(
+            makeProblem(1), makeGpu(), SolutionLibrarySearchType::HARDWARE_ONLY);
+        EXPECT_EQ(solutions, (SolutionSet<ContractionSolution>{solA, solB}));
+    }
+
+    // Two lazy leaves with the same index from distinct blob caches, plus duplicates within one
+    // cache.
+    {
+        auto solA   = std::make_shared<ContractionSolution>();
+        solA->index = 0;
+        auto solB   = std::make_shared<ContractionSolution>();
+        solB->index = 0;
+        auto solC   = std::make_shared<ContractionSolution>();
+        solC->index = 5;
+        auto solE   = std::make_shared<ContractionSolution>();
+        solE->index = 0;
+
+        std::atomic<int> parsesA{0};
+        auto             cacheA = std::make_shared<Cache>(
+            std::vector<uint8_t>{0, 5},
+            std::unordered_map<int, Cache::Slice>{{0, {0, 1}}, {5, {1, 1}}},
+            [&](const uint8_t* data, size_t) {
+                ++parsesA;
+                return *data == 0 ? solA : solC;
+            });
+        auto cacheB = std::make_shared<Cache>(
+            std::vector<uint8_t>{0},
+            std::unordered_map<int, Cache::Slice>{{0, {0, 1}}},
+            [&](const uint8_t*, size_t) { return solB; });
+
+        struct CountingLazyLibrary : public SingleContractionLibrary
+        {
+            CountingLazyLibrary(int index, std::shared_ptr<Cache> cache, std::atomic<int>& visits)
+                : SingleContractionLibrary(index, std::move(cache))
+                , visits(visits)
+            {
+            }
+
+            std::atomic<int>& visits;
+
+            SolutionSet<ContractionSolution>
+                findAllSolutions(ContractionProblemGemm const& problem,
+                                 Hardware const&               hardware,
+                                 SolutionLibrarySearchType     searchType) const override
+            {
+                ++visits;
+                return SingleContractionLibrary::findAllSolutions(problem, hardware, searchType);
+            }
+        };
+
+        std::atomic<int> visitsA{0};
+        std::atomic<int> visitsB{0};
+        ContractionProblemMatchingLibrary library;
+        library.table = makeTable({std::make_shared<CountingLazyLibrary>(0, cacheA, visitsA),
+                                   std::make_shared<CountingLazyLibrary>(0, cacheB, visitsB),
+                                   std::make_shared<CountingLazyLibrary>(0, cacheA, visitsA),
+                                   std::make_shared<CountingLazyLibrary>(5, cacheA, visitsA),
+                                   std::make_shared<CountingLazyLibrary>(5, cacheA, visitsA),
+                                   std::make_shared<SingleContractionLibrary>(solE)});
+
+        auto solutions = library.findAllSolutions(
+            makeProblem(1), makeGpu(), SolutionLibrarySearchType::HARDWARE_ONLY);
+        EXPECT_EQ(solutions, (SolutionSet<ContractionSolution>{solA, solB, solC, solE}));
+        EXPECT_EQ(visitsA.load(), 2);
+        EXPECT_EQ(visitsB.load(), 1);
+        EXPECT_EQ(parsesA.load(), 2);
+        EXPECT_EQ(cacheA->materializedCount(), 2u);
+    }
 }
