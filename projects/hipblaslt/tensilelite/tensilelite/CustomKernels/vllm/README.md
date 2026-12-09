@@ -511,8 +511,8 @@ from vLLM:
   CUs, which vLLM gives to other kernels. They take the row-block count from
   m, not `gridDim.x`: at code object v4, `gridDim` is loaded from the dispatch
   packet, which made a call through hipBLASLt 2.6 times slower;
-- the partials go in the caller's workspace and the counters in the handle's
-  Synchronizer (below).
+- the partials go in the caller's workspace and the counters in a flag block
+  hipBLASLt keeps for each stream (below).
 
 | n tile `N` | Rows per workgroup | K block `SHARD` |
 | ---------- | ------------------ | --------------- |
@@ -524,7 +524,7 @@ gfx950 only: the workgroup takes all 160 KB of LDS, and the MFMA instructions
 are gfx950's.
 
 Predicated in `custom.config`: `batch == 1`, `n <= N`, `m % 16 == 0`,
-`K % 8 == 0`, `m * N / 4 <= 409600` (the counters, below), and unit strides on
+`K % 8 == 0`, `m * N / 4 <= 32768` (the counters, below), and unit strides on
 all four tensors.
 
 The `CustomKernel` block declares the grid `[TilesX, TilesK, One]`, where
@@ -532,17 +532,14 @@ The `CustomKernel` block declares the grid `[TilesX, TilesK, One]`, where
 bytes per element: one FP32 macrotile per workgroup, `ceil(m / (64 / G)) *
 (64 / G) * N * ceil(K / SHARD) * 4` bytes. hipBLASLt reports that size as the
 GEMM's workspace and does not pick a kernel the caller's workspace cannot hold.
-The counters, `m * N / 4` ints, sit at the start of the handle's GSU
-Synchronizer, which hipBLASLt zeroes when it creates the handle and which every
-kernel that uses it leaves at zero; the last workgroup of each row block
-resets its counters. The predicate keeps them inside the 409,600 ints of the
-first problem's slot. Every stream on a handle shares that buffer, so, like
-the split-K kernels that use it, these kernels must not run at the same time
-on two streams with one handle, which hipBLASLt does not allow (`hipblaslt.h`
-asks for one handle per stream). Another kernel's counters would make a row
-block sum its partials too early or never, so D would come back wrong or
-unwritten, with no error. hipBLASLt's previous kernels for these shapes do not
-use the buffer: they split K and reduce in a second kernel, or do not split.
+The counters, `m * N / 4` ints, take the stream's block of the handle's
+Stream-K flag table, which hipBLASLt passes as the Synchronizer to
+`TilesKPartials` kernels: 32,768 ints that no other stream uses, zeroed when
+hipBLASLt creates the handle and left at zero by every kernel that uses them.
+The last workgroup of each row block resets its counters, and the predicate
+keeps them inside the block. Two streams that share a handle, as PyTorch has
+them, therefore never meet in the counters; each still needs its own
+workspace for the partials.
 
 Each element of D is the sum of its row block's partials in K-block order, and
 each partial is reduced by the same MFMA sequence, whichever workgroup computes

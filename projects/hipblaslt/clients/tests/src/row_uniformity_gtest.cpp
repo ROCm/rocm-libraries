@@ -1991,6 +1991,186 @@ namespace
                               "wvSplitKrc_vllm_f16_tn_n64_k512");
     }
 
+    // Two wvSplitKrc GEMMs with different K on two streams of one handle, with a
+    // workspace each: how PyTorch shares a handle across streams. Their arrival
+    // counters must not meet, so every call gives the D the GEMM gives alone, and
+    // so does a call on the handle afterwards.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcTwoStreamsOneHandle)
+    {
+        if(gpuArchName().rfind("gfx950", 0) != 0)
+            GTEST_SKIP() << "wvSplitKrc is a gfx950 kernel";
+        if(currentCUCount() != 256)
+            GTEST_SKIP() << "The wvSplitKrc rows are for 256-CU gfx950";
+
+        struct Handle
+        {
+            hipblasLtHandle_t h = nullptr;
+            ~Handle()
+            {
+                if(h)
+                    hipblasLtDestroy(h);
+            }
+        } handle;
+        ASSERT_EQ(hipblasLtCreate(&handle.h), HIPBLAS_STATUS_SUCCESS);
+
+        struct Gemm
+        {
+            int64_t                          m, n, k;
+            const char*                      kernel;
+            hipblasLtMatmulDesc_t            desc = nullptr;
+            hipblasLtMatrixLayout_t          layA = nullptr, layB = nullptr, layD = nullptr;
+            hipblasLtMatmulHeuristicResult_t pick{};
+            hipStream_t                      stream = nullptr;
+            void *                           a = nullptr, *b = nullptr, *ws = nullptr;
+            std::vector<void*>               d;
+            std::vector<uint16_t>            alone;
+
+            ~Gemm()
+            {
+                for(void* p : d)
+                    static_cast<void>(hipFree(p));
+                for(void* p : {a, b, ws})
+                    static_cast<void>(hipFree(p));
+                if(stream)
+                    static_cast<void>(hipStreamDestroy(stream));
+                for(auto layout : {layA, layB, layD})
+                    if(layout)
+                        hipblasLtMatrixLayoutDestroy(layout);
+                if(desc)
+                    hipblasLtMatmulDescDestroy(desc);
+            }
+        };
+        // 14 and 8 K blocks; together 254 workgroups, so both fit on the CUs at once.
+        Gemm          gemms[2] = {{272, 32, 7168, "wvSplitKrc_vllm_bf16_tn_n32_k512"},
+                                  {1024, 16, 4096, "wvSplitKrc_vllm_bf16_tn_n16_k512"}};
+        constexpr int kCalls   = 32;
+
+        std::mt19937                       rng(5126);
+        std::uniform_int_distribution<int> value(-1, 1);
+        auto                               bf16Values = [&](size_t count) {
+            std::vector<uint16_t> bits(count);
+            for(auto& x : bits)
+            {
+                const hip_bfloat16 v(static_cast<float>(value(rng)));
+                std::memcpy(&x, &v, sizeof(x));
+            }
+            return bits;
+        };
+
+        const hipblasOperation_t opT = HIPBLAS_OP_T, opN = HIPBLAS_OP_N;
+        for(auto& g : gemms)
+        {
+            ASSERT_EQ(hipblasLtMatmulDescCreate(&g.desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          g.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opT, sizeof(opT)),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          g.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN)),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&g.layA, HIP_R_16BF, g.k, g.m, g.k),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&g.layB, HIP_R_16BF, g.k, g.n, g.k),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&g.layD, HIP_R_16BF, g.m, g.n, g.m),
+                      HIPBLAS_STATUS_SUCCESS);
+
+            hipblasLtMatmulPreference_t pref = nullptr;
+            ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+            const uint64_t budget = kWorkspaceBytes;
+            hipblasLtMatmulPreferenceSetAttribute(
+                pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &budget, sizeof(budget));
+            int        returned = 0;
+            const auto status   = hipblasLtMatmulAlgoGetHeuristic(
+                handle.h, g.desc, g.layA, g.layB, g.layD, g.layD, pref, 1, &g.pick, &returned);
+            hipblasLtMatmulPreferenceDestroy(pref);
+            ASSERT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(returned, 1);
+            hipblasLtMatmulAlgo_t algo = g.pick.algo;
+            const std::string     name = hipblaslt_ext::getSolutionNameFromAlgo(handle.h, algo);
+            ASSERT_EQ(name.rfind(g.kernel, 0), 0u)
+                << "The default pick is " << name << ", not " << g.kernel;
+
+            const auto a = bf16Values(static_cast<size_t>(g.k * g.m));
+            const auto b = bf16Values(static_cast<size_t>(g.k * g.n));
+            ASSERT_EQ(hipMalloc(&g.a, a.size() * sizeof(uint16_t)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&g.b, b.size() * sizeof(uint16_t)), hipSuccess);
+            ASSERT_EQ(hipMemcpy(g.a, a.data(), a.size() * sizeof(uint16_t), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMemcpy(g.b, b.data(), b.size() * sizeof(uint16_t), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMalloc(&g.ws, g.pick.workspaceSize), hipSuccess);
+            for(int call = 0; call <= kCalls; ++call)
+            {
+                void* d = nullptr;
+                ASSERT_EQ(hipMalloc(&d, static_cast<size_t>(g.m * g.n) * sizeof(uint16_t)),
+                          hipSuccess);
+                g.d.push_back(d);
+            }
+            ASSERT_EQ(hipStreamCreate(&g.stream), hipSuccess);
+        }
+
+        const float alpha = 1.0f, beta = 0.0f;
+        auto        launch = [&](Gemm& g, void* d) {
+            hipblasLtMatmulAlgo_t algo = g.pick.algo;
+            return hipblasLtMatmul(handle.h,
+                                   g.desc,
+                                   &alpha,
+                                   g.a,
+                                   g.layA,
+                                   g.b,
+                                   g.layB,
+                                   &beta,
+                                   d,
+                                   g.layD,
+                                   d,
+                                   g.layD,
+                                   &algo,
+                                   g.ws,
+                                   g.pick.workspaceSize,
+                                   g.stream);
+        };
+        auto readD = [](const Gemm& g, void* d) {
+            std::vector<uint16_t> host(static_cast<size_t>(g.m * g.n));
+            EXPECT_EQ(
+                hipMemcpy(host.data(), d, host.size() * sizeof(uint16_t), hipMemcpyDeviceToHost),
+                hipSuccess);
+            return host;
+        };
+
+        for(auto& g : gemms)
+        {
+            ASSERT_EQ(launch(g, g.d[0]), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipStreamSynchronize(g.stream), hipSuccess);
+            g.alone = readD(g, g.d[0]);
+        }
+
+        for(int call = 1; call <= kCalls; ++call)
+            for(auto& g : gemms)
+                ASSERT_EQ(launch(g, g.d[call]), HIPBLAS_STATUS_SUCCESS);
+        for(auto& g : gemms)
+            ASSERT_EQ(hipStreamSynchronize(g.stream), hipSuccess);
+        for(auto& g : gemms)
+        {
+            int wrong = 0;
+            for(int call = 1; call <= kCalls; ++call)
+                wrong += readD(g, g.d[call]) != g.alone;
+            EXPECT_EQ(wrong, 0) << g.kernel << ": " << wrong << " of " << kCalls
+                                << " calls running beside the other GEMM gave another D";
+        }
+
+        // Counters left set would break every later call on the handle.
+        for(auto& g : gemms)
+        {
+            ASSERT_EQ(hipMemset(g.d[0], 0, static_cast<size_t>(g.m * g.n) * sizeof(uint16_t)),
+                      hipSuccess);
+            ASSERT_EQ(launch(g, g.d[0]), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipStreamSynchronize(g.stream), hipSuccess);
+            EXPECT_TRUE(readD(g, g.d[0]) == g.alone)
+                << g.kernel << " gives another D after the calls on two streams";
+        }
+    }
+
     // OCP FP6 code of halves / 2. Every |halves| <= 8 is exact in both E2M3 and E3M2.
     uint8_t fp6Code(int halves, bool e3m2)
     {

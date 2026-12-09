@@ -1923,9 +1923,9 @@ def test_vllm_wvsplitkrc_shipped_config(dt, n, shard):
     `shard` elements of K for every token; the grid is the row blocks by the K
     blocks, and the last block of a row block to arrive sums the FP32 partials
     in K-block order. The partials take one macrotile per workgroup of the
-    caller's workspace, and the arrival counters, m * n / 4 ints, the first
-    409,600-int slot of the handle's Synchronizer, hence the bound on m. Each
-    wave reduces whole 16-row groups, and each lane loads 8 elements of K."""
+    caller's workspace, and the arrival counters, m * n / 4 ints, the 32,768-int
+    flag block hipBLASLt keeps for each stream, hence the bound on m. Each wave
+    reduces whole 16-row groups, and each lane loads 8 elements of K."""
     name = f"wvSplitKrc_vllm_{dt}_tn_n{n}_k{shard}"
     ck_root = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
     valid, msg = validateCustomKernelMetadata(name, ck_root)
@@ -1940,7 +1940,7 @@ def test_vllm_wvsplitkrc_shipped_config(dt, n, shard):
     assert (pt["UseBias"], pt["BiasSrc"], pt["BiasDataTypeList"]) == (1, "D", [d])
     assert readCustomKernelConfig(name, ck_root)["Features"]["SupportsBias"] is True
     assert config["AssertSizeEqual"] == {2: 1}
-    assert config["AssertSizeLessThan"] == {0: 409600 * 4 // n + 1, 1: n + 1}
+    assert config["AssertSizeLessThan"] == {0: 32768 * 4 // n + 1, 1: n + 1}
     assert "AssertSizeGreaterThan" not in config
     assert config["AssertFree0ElementMultiple"] == 16
     assert config["AssertSummationElementMultiple"] == 8

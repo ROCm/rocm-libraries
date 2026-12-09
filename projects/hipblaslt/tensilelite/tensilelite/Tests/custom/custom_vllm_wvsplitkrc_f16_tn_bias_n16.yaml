@@ -78,9 +78,9 @@ BenchmarkProblems:
         - AssertFree0ElementMultiple: [16]
         # batch == 1: the kernel has no batch stride arguments.
         - AssertSizeEqual: [{2: 1}]
-        # n <= 16, the tile; m * 16 / 4 counters fit one 409,600-int slot
-        # of the handle's Synchronizer.
-        - AssertSizeLessThan: [{0: 102401, 1: 17}]
+        # n <= 16, the tile; m <= 8192 keeps the arrival counters, m * 16 / 4
+        # ints, inside the 32,768 ints of the handle's per-stream flag block.
+        - AssertSizeLessThan: [{0: 8193, 1: 17}]
         # Unit stride along K for A and B and along m for C and D; the leading
         # dimensions are kernargs.
         - AssertStrideAEqual: [{0: 1}]
@@ -104,7 +104,7 @@ BenchmarkProblems:
           # Token rows off a 16-byte boundary: staged without LDS DMA.
           - Exact: [4096, 16, 1, 2048, 4096, 4096, 2048, 2052]
           # m at the counter bound.
-          - Exact: [102400, 16, 1, 256]
+          - Exact: [8192, 16, 1, 256]
         - BiasTypeArgs: [H]
 
 LibraryLogic:

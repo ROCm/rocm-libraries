@@ -130,10 +130,10 @@ set to false make that solution reject bias, activation and scale-alpha-vector p
   `workspaceType: TilesKPartials` with `workspaceSizePerElemC: <bytes>` declares that many bytes for each element of
   one macrotile per workgroup of a `TilesX` x `TilesY` x `TilesK` grid, per batch. hipBLASLt reports that size as
   the GEMM's workspace and does not select the kernel when the caller's workspace is smaller. The kernel gets the
-  workspace through an `AddressWorkspace` argument. An `AddressSynchronizer` argument gets the handle's GSU
-  Synchronizer, which other kernels expect to find zero, so a kernel that uses it must leave it at zero. Every
-  stream on a handle shares the buffer, so such a kernel also relies on the handle not being used on two streams
-  at once, which `hipblaslt.h` forbids.
+  workspace through an `AddressWorkspace` argument. Its `AddressSynchronizer` argument gets the stream's
+  32,768-int block of the handle's Stream-K flag table, which no other stream uses and which other kernels expect
+  to find zero, so the kernel must leave it at zero. (Other kernels' `AddressSynchronizer` gets the handle's GSU
+  Synchronizer, which every stream on the handle shares.)
 
 Under uniform summation order, which hipBLASLt applies unless the caller turns
 it off, hipBLASLt refuses an external kernel unless its `CustomKernel` block

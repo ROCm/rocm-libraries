@@ -357,8 +357,8 @@ Tests:
 # wvSplitKrc custom kernels on gfx950, each kernel in at least one shape: padded
 # leading dimensions (ldb 7180 and 5124 also keep the tokens off 16-byte
 # boundaries, so they are staged with plain loads), m not a multiple of the row
-# block (272 rows in blocks of 32), n below the kernel's tile, and for BF16 24 K
-# blocks at n = 128, more than one readback batch of partials stages. Fall-backs
+# block (272 rows in blocks of 32), n below the kernel's tile, and 24 K blocks at
+# n = 128, more than one readback batch of partials stages. Fall-backs
 # to other kernels: m not a multiple of 16, K not a multiple of 8,
 # general-batched problems, and (below) no workspace for the partials.
 - name: matmul_skinny_krc_bf16_tn
@@ -399,6 +399,7 @@ Tests:
     - { M: 512, N: 40, K: 7168, lda: 7168, ldb: 7168, ldc: 512, ldd: 512 }
     - { M: 208, N: 100, K: 7168, lda: 7168, ldb: 7172, ldc: 208, ldd: 208 }
     - { M: 128, N: 128, K: 5120, lda: 5120, ldb: 5120, ldc: 128, ldd: 128 }
+    - { M: 128, N: 128, K: 6144, lda: 6144, ldb: 6144, ldc: 128, ldd: 128 }
     - { M: 256, N: 128, K: 7168, lda: 7168, ldb: 7168, ldc: 256, ldd: 256 }
     - { M: 392, N: 32, K: 7168, lda: 7168, ldb: 7168, ldc: 392, ldd: 392 }
     - { M: 512, N: 16, K: 7164, lda: 7164, ldb: 7164, ldc: 512, ldd: 512 }

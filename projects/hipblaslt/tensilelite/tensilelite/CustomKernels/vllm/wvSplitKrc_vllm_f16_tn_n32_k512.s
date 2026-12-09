@@ -1003,7 +1003,7 @@ custom.config:
   AssertFree0ElementMultiple: 16
   AssertSummationElementMultiple: 8
   AssertSizeEqual: { 2: 1 }
-  AssertSizeLessThan: { 0: 51201, 1: 33 }
+  AssertSizeLessThan: { 0: 4097, 1: 33 }
   AssertStrideAEqual: { 0: 1 }
   AssertStrideBEqual: { 0: 1 }
   AssertStrideCEqual: { 0: 1 }

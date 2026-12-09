@@ -1516,7 +1516,7 @@ Solutions:
   SolutionNameMin: wvSplitKrc_vllm_f16_tn_n16_k512
   AssertFree0ElementMultiple: 16
   AssertSizeEqual: {2: 1}
-  AssertSizeLessThan: {0: 102401, 1: 17}
+  AssertSizeLessThan: {0: 8193, 1: 17}
   AssertStrideAEqual: {0: 1}
   AssertStrideBEqual: {0: 1}
   AssertStrideCEqual: {0: 1}
@@ -1606,7 +1606,7 @@ Solutions:
   SolutionNameMin: wvSplitKrc_vllm_f16_tn_n32_k256
   AssertFree0ElementMultiple: 16
   AssertSizeEqual: {2: 1}
-  AssertSizeLessThan: {0: 51201, 1: 33}
+  AssertSizeLessThan: {0: 4097, 1: 33}
   AssertStrideAEqual: {0: 1}
   AssertStrideBEqual: {0: 1}
   AssertStrideCEqual: {0: 1}
@@ -1696,7 +1696,7 @@ Solutions:
   SolutionNameMin: wvSplitKrc_vllm_f16_tn_n32_k512
   AssertFree0ElementMultiple: 16
   AssertSizeEqual: {2: 1}
-  AssertSizeLessThan: {0: 51201, 1: 33}
+  AssertSizeLessThan: {0: 4097, 1: 33}
   AssertStrideAEqual: {0: 1}
   AssertStrideBEqual: {0: 1}
   AssertStrideCEqual: {0: 1}
@@ -1786,7 +1786,7 @@ Solutions:
   SolutionNameMin: wvSplitKrc_vllm_f16_tn_n64_k256
   AssertFree0ElementMultiple: 16
   AssertSizeEqual: {2: 1}
-  AssertSizeLessThan: {0: 25601, 1: 65}
+  AssertSizeLessThan: {0: 2049, 1: 65}
   AssertStrideAEqual: {0: 1}
   AssertStrideBEqual: {0: 1}
   AssertStrideCEqual: {0: 1}
@@ -1876,7 +1876,7 @@ Solutions:
   SolutionNameMin: wvSplitKrc_vllm_f16_tn_n64_k512
   AssertFree0ElementMultiple: 16
   AssertSizeEqual: {2: 1}
-  AssertSizeLessThan: {0: 25601, 1: 65}
+  AssertSizeLessThan: {0: 2049, 1: 65}
   AssertStrideAEqual: {0: 1}
   AssertStrideBEqual: {0: 1}
   AssertStrideCEqual: {0: 1}
@@ -1966,7 +1966,7 @@ Solutions:
   SolutionNameMin: wvSplitKrc_vllm_f16_tn_n128_k256
   AssertFree0ElementMultiple: 16
   AssertSizeEqual: {2: 1}
-  AssertSizeLessThan: {0: 12801, 1: 129}
+  AssertSizeLessThan: {0: 1025, 1: 129}
   AssertStrideAEqual: {0: 1}
   AssertStrideBEqual: {0: 1}
   AssertStrideCEqual: {0: 1}
@@ -2056,7 +2056,7 @@ Solutions:
   SolutionNameMin: wvSplitKrc_vllm_f16_tn_n128_k512
   AssertFree0ElementMultiple: 16
   AssertSizeEqual: {2: 1}
-  AssertSizeLessThan: {0: 12801, 1: 129}
+  AssertSizeLessThan: {0: 1025, 1: 129}
   AssertStrideAEqual: {0: 1}
   AssertStrideBEqual: {0: 1}
   AssertStrideCEqual: {0: 1}
