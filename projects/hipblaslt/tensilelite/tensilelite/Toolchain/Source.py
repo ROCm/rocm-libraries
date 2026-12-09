@@ -25,16 +25,18 @@
 import re
 import shutil
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from textwrap import shorten
 from timeit import default_timer as timer
 from typing import List, NamedTuple, Sequence, Union
 
 from ..Common import print1, printWarning, ensurePath
+from ..Common.Architectures import gfxToIsa, isaToGfx
 from ..Common.TimingInstrumentation import timing_context
 
 from .Component import Compiler, Bundler
-from .HelperKernelCache import HelperKernelCache
+from .HelperKernelCache import HELPER_ASM_DIR, HelperKernelCache, helperAsmSources
 from .HelperKernelChunks import compileHelperChunks, supportsChunkedCompile
 from .HelperKernelPch import HelperKernelPch
 
@@ -115,8 +117,10 @@ def _compileHelperSource(
         cmdlineArchs: List[str],
         kernelPath: str,
         objPath: str,
+        deviceLinkInputs: Sequence[str] = (),
     ):
-    """Compiles the helper-kernel source, with pchPath (from pch.get) unless it is None.
+    """Compiles the helper-kernel source, with pchPath (from pch.get) unless it is None,
+    linking deviceLinkInputs into the code object of every arch in cmdlineArchs.
 
     If the compile with the PCH fails, compiles without it: a PCH the compiler rejects (e.g. a
     damaged cache entry) must never fail a build. If that compile succeeds, the PCH
@@ -124,13 +128,14 @@ def _compileHelperSource(
     rejection turns the PCH off for the rest of the process, see HelperKernelPch.discard); if it
     fails too, its error is raised.
     """
+    link = {"deviceLinkInputs": deviceLinkInputs} if deviceLinkInputs else {}
     if pchPath is not None:
         try:
-            compiler(includeDir, cmdlineArchs, kernelPath, objPath, pch_path=str(pchPath))
+            compiler(includeDir, cmdlineArchs, kernelPath, objPath, pch_path=str(pchPath), **link)
             return
         except RuntimeError as err:
             print1(f"# Helper kernel compile with the PCH failed, retrying without it: {err}")
-    compiler(includeDir, cmdlineArchs, kernelPath, objPath)
+    compiler(includeDir, cmdlineArchs, kernelPath, objPath, **link)
     if pchPath is not None:
         pch.discard(pchPath)
 
@@ -225,47 +230,61 @@ def buildSourceCodeObjectFiles(
             print1(f"buildSourceCodeObjectFile time (s): {(timer()-start):3.2f}  [cache hit]")
         return hit, paths
 
-    chunked = len(chunkPaths) >= 2 and supportsChunkedCompile(compiler, cmdlineArchs)
+    # Architectures with helper kernels generated in assembly (helper_asm/<gfx>/) are
+    # compiled on their own, linking those kernels' objects into their device code
+    # object, and in one piece; the others are compiled together as before.
+    asmSources = helperAsmSources(includeDir)
+    asmGfx = lambda arch: isaToGfx(gfxToIsa(arch)) if gfxToIsa(arch) else None
+    asmArchs = [arch for arch in cmdlineArchs if asmGfx(arch) in asmSources]
+
+    chunked = (not asmArchs and len(chunkPaths) >= 2
+               and supportsChunkedCompile(compiler, cmdlineArchs))
     hit, coPaths = restore(chunked=chunked)
     if hit:
         return coPaths
 
-    objPath = str(tmpObjDir / objFilename)
     pch = HelperKernelPch()
-    with timing_context("python_kernel_build_src_co.pch"):
-        pchPath = pch.get(compiler, cmdlineArchs, includeDir)
-    with timing_context("python_kernel_build_src_co.compile"):
-        chunkError = None
-        if chunked:
-            chunkError = _compileHelperChunks(
-                compiler, pchPath, str(includeDir), cmdlineArchs, chunkPaths, objPath
-            )
+    if asmArchs:
+        objPaths = _compileWithAsmHelpers(compiler, pch, Path(includeDir), cmdlineArchs, asmArchs,
+                                          asmSources, asmGfx, kernelPath, tmpObjDir, objFilename)
+    else:
+        objPath = str(tmpObjDir / objFilename)
+        objPaths = [objPath]
+        with timing_context("python_kernel_build_src_co.pch"):
+            pchPath = pch.get(compiler, cmdlineArchs, includeDir)
+        with timing_context("python_kernel_build_src_co.compile"):
+            chunkError = None
+            if chunked:
+                chunkError = _compileHelperChunks(
+                    compiler, pchPath, str(includeDir), cmdlineArchs, chunkPaths, objPath
+                )
+                if chunkError is not None:
+                    # Retry under the one-piece key, both for this lookup and the store on a miss.
+                    hit, coPaths = restore(chunked=False)
+                    if hit:
+                        _warnChunkedCompileFallback(chunkError)
+                        return coPaths
+            if not chunked or chunkError is not None:
+                _compileHelperSource(
+                    compiler, pch, pchPath, str(includeDir), cmdlineArchs, str(kernelPath), objPath
+                )
             if chunkError is not None:
-                # Retry under the one-piece key, both for this lookup and the store on a miss.
-                hit, coPaths = restore(chunked=False)
-                if hit:
-                    _warnChunkedCompileFallback(chunkError)
-                    return coPaths
-        if not chunked or chunkError is not None:
-            _compileHelperSource(
-                compiler, pch, pchPath, str(includeDir), cmdlineArchs, str(kernelPath), objPath
-            )
-        if chunkError is not None:
-            _warnChunkedCompileFallback(chunkError)
+                _warnChunkedCompileFallback(chunkError)
 
     with timing_context("python_kernel_build_src_co.unbundle"):
-        for target in bundler.targets(objPath):
-          match = re.search("gfx.*$", target)
-          if match:
-            arch, baseArch = _archNamesFromBundlerTarget(match.group())
-            coPathRaw = _computeSourceCodeObjectFilename(target, kernelPath.stem, tmpObjDir, arch)
-            if not coPathRaw: continue
-            bundler(target, objPath, str(coPathRaw))
+        for objPath in objPaths:
+          for target in bundler.targets(objPath):
+            match = re.search("gfx.*$", target)
+            if match:
+              arch, baseArch = _archNamesFromBundlerTarget(match.group())
+              coPathRaw = _computeSourceCodeObjectFilename(target, kernelPath.stem, tmpObjDir, arch)
+              if not coPathRaw: continue
+              bundler(target, objPath, str(coPathRaw))
 
-            destDir = Path(ensurePath(destRoot / baseArch))
-            coPath = str(destDir / coPathRaw.stem)
-            coPathsRaw.append(coPathRaw)
-            coPaths.append(coPath)
+              destDir = Path(ensurePath(destRoot / baseArch))
+              coPath = str(destDir / coPathRaw.stem)
+              coPathsRaw.append(coPathRaw)
+              coPaths.append(coPath)
 
     with timing_context("python_kernel_build_src_co.move"):
         for src, dst in zip(coPathsRaw, coPaths):
@@ -280,3 +299,34 @@ def buildSourceCodeObjectFiles(
     print1(f"buildSourceCodeObjectFile time (s): {(stop-start):3.2f}")
 
     return coPaths
+
+
+def _compileWithAsmHelpers(compiler, pch, includeDir, cmdlineArchs, asmArchs, asmSources, asmGfx,
+                           kernelPath, tmpObjDir, objFilename):
+    """Compiles the helper-kernel source once for the archs without assembly helpers and
+    once per arch with them, assembling those and linking them into its code object.
+    Returns the object paths."""
+    jobs = []  # (archs, object path, device link inputs)
+    plainArchs = [arch for arch in cmdlineArchs if arch not in asmArchs]
+    if plainArchs:
+        jobs.append((plainArchs, str(tmpObjDir / objFilename), []))
+    with timing_context("python_kernel_build_src_co.assemble"):
+        for arch in asmArchs:
+            tag = re.sub(r"[^A-Za-z0-9_+-]", "_", arch)
+            asmObjDir = Path(ensurePath(tmpObjDir / HELPER_ASM_DIR / tag))
+            linkInputs = []
+            for src in asmSources[asmGfx(arch)]:
+                obj = str(asmObjDir / (src.stem + ".o"))
+                compiler.assemble(arch, str(src), obj)
+                linkInputs.append(obj)
+            jobs.append(([arch], str(tmpObjDir / f"{kernelPath.stem}-{tag}.o"), linkInputs))
+    with timing_context("python_kernel_build_src_co.pch"):
+        pchPaths = [pch.get(compiler, archs, includeDir) for archs, _, _ in jobs]
+    with timing_context("python_kernel_build_src_co.compile"):
+        with ThreadPoolExecutor(max_workers=len(jobs)) as executor:
+            futures = [executor.submit(_compileHelperSource, compiler, pch, pchPath, str(includeDir),
+                                       archs, str(kernelPath), objPath, linkInputs)
+                       for (archs, objPath, linkInputs), pchPath in zip(jobs, pchPaths)]
+            for future in futures:
+                future.result()
+    return [objPath for _, objPath, _ in jobs]

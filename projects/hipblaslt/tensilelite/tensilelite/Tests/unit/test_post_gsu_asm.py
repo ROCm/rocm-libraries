@@ -1,0 +1,56 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""The assembly PostGSU kernels (KernelWriterConversionAsm) assemble for every
+variant the HIP writer emits for their problem type, keep its kernel argument
+sizes, and are only used for the problem types they cover."""
+
+import re
+import subprocess
+
+import pytest
+
+from tensilelite.Common.DataType import DataType
+from tensilelite.KernelWriterConversionAsm import (
+    PostGSUAsmSpec, PostGSUAsmWriter, supportsProblemType,
+)
+from tensilelite.SolutionStructs.Problem import ProblemType
+
+GFX1250 = (12, 5, 0)
+
+_PLAIN = {"OperationType": "GEMM", "DataType": "F8", "DestDataType": "B", "ComputeDataType": "S",
+          "HighPrecisionAccumulate": True, "TransposeA": True, "TransposeB": False,
+          "UseBeta": True, "Batched": True}
+
+
+@pytest.mark.parametrize("groupedGemm", [False, True])
+@pytest.mark.parametrize("vw", [1, 2, 4])
+@pytest.mark.parametrize("gsu", [2, 4, 8, 16])
+def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, groupedGemm):
+    name = "Cijk_SB_%sPostGSU%u_VW%u" % ("GG_" if groupedGemm else "", gsu, vw)
+    spec = PostGSUAsmSpec(kernelName=name, isa=GFX1250, vw=vw, gsu=gsu, unrollOnly=gsu != 16,
+                          groupedGemm=groupedGemm, destDataType=DataType("B"))
+    src = PostGSUAsmWriter(spec).generate()
+
+    assert ".amdhsa_kernel %s\n" % name in src
+    # The HIP kernels' explicit arguments: the packed struct plus batch_mode,
+    # additionalPaddingPerBatch, batchOffsetD, batchOffsetC; or wiTablePtr,
+    # deviceUserArgsPtr, argsPtr, gemm_count.
+    size = int(re.search(r"\.kernarg_segment_size:\s+(\d+)", src).group(1))
+    assert size == (32 if groupedGemm else 96)
+    assert ("label_GSULoop" in src) == (gsu == 16)
+
+    path = tmp_path / (name + ".s")
+    path.write_text(src)
+    subprocess.run([str(cxx_compiler), "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
+                    "-mcpu=gfx1250", "-c", str(path), "-o", str(tmp_path / (name + ".o"))],
+                   check=True, capture_output=True)
+
+
+def test_supported_problem_types(gp_gfx1250):
+    assert supportsProblemType(ProblemType(dict(_PLAIN), False))
+    assert supportsProblemType(ProblemType(dict(_PLAIN, GroupedGemm=True), False))
+    for extra in ({"UseBias": 1}, {"UseScaleAlphaVec": 1}, {"UseScaleAB": "Scalar"},
+                  {"UseScaleCD": True}, {"Activation": True, "ActivationType": "hipblaslt_all"},
+                  {"DestDataType": "H"}, {"DataType": "I8", "DestDataType": "I8", "ComputeDataType": "I"}):
+        assert not supportsProblemType(ProblemType(dict(_PLAIN, **extra), False)), extra
