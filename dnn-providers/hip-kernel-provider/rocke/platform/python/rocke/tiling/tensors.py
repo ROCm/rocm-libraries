@@ -53,6 +53,8 @@ class HeadMatrix:
         (`batch * seq * (stride * bytes)`), or from the head count (`batch * seq * heads * (dim * bytes)`).
         The kernels of the control use one each; the value is the same."""
         c = b.const_i32
+        if heads is None and token_stride is None:
+            raise ValueError("nbytes needs token_stride or heads")
         if heads is not None:
             return b.mul(b.mul(b.mul(batch, seq), heads), c(self.dim * self.elem_bytes))
         return b.mul(b.mul(batch, seq), b.mul(token_stride, c(self.elem_bytes)))

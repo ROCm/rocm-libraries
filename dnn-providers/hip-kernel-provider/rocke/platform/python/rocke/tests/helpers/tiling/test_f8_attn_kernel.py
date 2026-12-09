@@ -169,6 +169,28 @@ def test_kernel_refuses_a_bad_shape():
         _build(False, Hq=6, Hkv=4)
 
 
+@pytest.mark.parametrize("module", ["atom_attn_fwd", "atom_attn_fwd_gfx950"])
+def test_builder_and_runner_guards(module):
+    import importlib
+
+    m = importlib.import_module(f"rocke.kernels.attention.{module}")
+    build = getattr(m, "build_" + module)
+    arch = "gfx942" if module == "atom_attn_fwd" else "gfx950"
+    for scale in (-0.1, 0.0, 100.0, float("nan")):
+        with pytest.raises(ValueError, match="scale must be in"):
+            m.check_scale(scale)
+    m.check_scale(128**-0.5)
+    m.check_scale(16.0)
+    with pytest.raises(ValueError, match="positive multiple"):
+        build(1, 0, 64, 1, 1, arch=arch)
+    with pytest.raises(ValueError, match="positive multiple"):
+        build(1, 256, 0, 1, 1, arch=arch)
+    with pytest.raises(
+        ValueError, match="32-bit offsets"
+    ):  # 64 * 32768 * 8 * 128 * 2 bytes = 4 GiB of K
+        build(64, 256, 32768, 8, 8, arch=arch)
+
+
 def test_atoms_refuse_a_target_without_the_instruction():
     """The kernels hold no arch check: the atoms refuse a target that lacks an instruction."""
     from rocke.kernels.attention.atom_attn_fwd_gfx950 import build_atom_attn_fwd_gfx950

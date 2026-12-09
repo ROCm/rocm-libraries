@@ -164,7 +164,9 @@ class SyncLedger:
         for counter in Counter:
             wanted = [t for t in tokens if t.counter is counter]
             pend = self.pending(counter)
-            live = [t for t in wanted if t in pend]
+            # A group that a wait cut keeps its serial and loses operations: match by serial.
+            in_flight = {t.serial for t in pend}
+            live = [t for t in wanted if t.serial in in_flight]
             if not live:
                 continue
             newest = max(t.serial for t in live)
@@ -217,6 +219,13 @@ class SyncLedger:
         when no `required` group is in flight. Retires the groups that complete; a group that the wait cuts
         keeps only the operations still in flight.
         """
+        if keep < 0:
+            raise WaitError(f"keep must be at least 0, got {keep}")
+        other = [t for t in required if t.counter is not counter]
+        if other:
+            raise WaitError(
+                f"the awaited group is of counter {other[0].counter.value}, not {counter.value}"
+            )
         derived = self.derived_counts(*required).get(counter)
         if derived is None:
             return {}
@@ -226,6 +235,10 @@ class SyncLedger:
                 f"allows at most {derived}"
             )
         value = min(keep, self._limits[counter])
+        if (
+            value != keep
+        ):  # above the counter width: a stronger wait, recorded as for `wait`
+            self.clamps.append((counter, keep, value))
         b.s_waitcnt(**{counter.value: value})
         self._retire_keeping(counter, value)
         return {counter: value}
@@ -294,6 +307,23 @@ class SyncLedger:
         at the end of a trip.
         """
         if entry is not None:
+            counters = {counter for counter, _ops, _ring in entry}
+            held = [
+                t for t in self._pending if t.counter not in counters or not t.ordered
+            ]
+            if held:
+                raise WaitError(
+                    f"the loop entry omits groups in flight before the loop ({held[0].counter.value}, "
+                    f"{held[0].ring or '?'}): drain them first"
+                )
+            for counter in counters:
+                before = sum(t.ops for t in self.pending(counter))
+                steady = sum(ops for c, ops, _ring in entry if c is counter)
+                if before > steady:
+                    raise WaitError(
+                        f"{before} {counter.value} operations are in flight before the loop, the steady "
+                        f"state holds {steady}: the entry must cover what the prologue leaves"
+                    )
             self._pending = []
             for counter, ops, ring in entry:
                 self.issue(counter, ops, ring=ring)

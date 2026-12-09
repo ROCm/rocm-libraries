@@ -240,18 +240,29 @@ def test_slot_offset():
     )  # the K slot of the control: 17408 bytes
 
 
-def test_tr_reader_lane_map_is_the_control_formula():
-    """`pv32_v_load_paired`: row = 16 k + 4 h + (m / 4) % 4 (+ 8), col = 32 n + 16 (m / 16) + 4 (m % 4)."""
+def test_tr_reader_lane_map_is_the_control_helper():
+    """The control helper `pv32_v_load_paired` (helpers/attention.py) is the oracle: same indices for every
+    lane, dim tile and key step."""
+    from rocke.helpers.attention import pv32_v_load_paired
+
     reader = MmaOperandTrReader32(make_lds_tile(64, 128, F16, pad=32), "gfx950")
     b = Rec()
     for h in range(2):
         for m in range(32):
             for n in range(4):
                 for k in range(4):
-                    (_t0, i0), (_t1, i1) = reader.read(b, "V", 1, h, m, n, k)
-                    row = 16 * k + 4 * h + (m // 4) % 4
-                    col = 32 * n + 16 * (m // 16) + 4 * (m % 4)
-                    assert i0 == (1, row, col) and i1 == (1, row + 8, col)
+                    got = reader.read(b, "V", 1, h, m, n, k)
+                    want = pv32_v_load_paired(
+                        b,
+                        V_lds="V",
+                        v_buf=1,
+                        n=n,
+                        k=k,
+                        lane_half32=h,
+                        lane_col32=m,
+                        dtype=F16,
+                    )
+                    assert got == want
 
 
 def test_tr_reader_refuses_a_swizzled_tile():
@@ -303,14 +314,20 @@ def test_softmax_add_sum():
 
 @pytest.mark.parametrize("causal", [False, True])
 def test_gfx950_level_b_kernel(causal):
-    """Level B builds; the causal kernel has the two loops of the diagonal split, the lazy rescale loops
-    and the scheduling hints."""
+    """Level B has the lazy-rescale votes, the scheduling hints (4 per PV step), the fence and the priority;
+    the causal kernel has two KV loops (diagonal split), so twice the hints and votes of the loop. Level A has
+    none of them."""
+    import re
+
     from rocke.core.lower_llvm import lower_kernel_to_llvm
     from rocke.kernels.attention.atom_attn_fwd_gfx950 import (
         LEVEL_A,
         LEVEL_B,
         build_atom_attn_fwd_gfx950,
     )
+
+    def calls(text, name):
+        return len(re.findall(r"call [^\n]*@llvm\.amdgcn\." + name + r"\b", text))
 
     texts = {}
     for name, level in (("A", LEVEL_A), ("B", LEVEL_B)):
@@ -319,15 +336,60 @@ def test_gfx950_level_b_kernel(causal):
         )
         texts[name] = lower_kernel_to_llvm(kern, arch="gfx950")
         assert tuple(grid) == ((1, 16, 4) if causal else (4, 16, 1))
-    assert "llvm.amdgcn.sched.group.barrier" not in texts["A"]
+    loops = 2 if causal else 1
+    a, b_ = texts["A"], texts["B"]
     assert (
-        texts["B"].count("llvm.amdgcn.sched.group.barrier(") >= 16 * 4
-    )  # 16 PV steps, 4 hints each
-    assert (
-        "llvm.amdgcn.s.setprio" in texts["B"]
-        and "llvm.amdgcn.s.setprio" not in texts["A"]
+        calls(a, "sched\\.group\\.barrier")
+        == calls(a, "ballot")
+        == calls(a, "s\\.setprio")
+        == 0
     )
-    assert "llvm.amdgcn.sched.barrier" in texts["B"]
-    assert "llvm.amdgcn.s.setprio" not in texts["A"]
-    # The lazy vote (`wave_all`) is in B only.
-    assert ("ballot" in texts["B"] or "wave" in texts["B"]) and texts["B"] != texts["A"]
+    assert (
+        calls(b_, "sched\\.group\\.barrier") == 16 * 4 * loops
+    )  # 16 PV steps, 4 hints each, per loop
+    assert calls(b_, "ballot") == 1 + loops  # the prologue vote and one vote per loop
+    assert calls(b_, "s\\.setprio") == 2 * loops  # up to 1, back to 0, per loop
+    assert calls(b_, "sched\\.barrier") == loops  # the fence of each loop
+
+
+def test_wait_keeping_does_not_lose_a_cut_group():
+    """A token kept from `issue` stays valid after a wait cut its group: waiting for it still emits."""
+    led = SyncLedger("gfx950")
+    k = led.issue(Counter.VM, 8, ring="K")
+    v = led.issue(Counter.VM, 8, ring="V")
+    led.wait_keeping(Rec(), Counter.VM, 2, k)
+    b = Rec()
+    assert led.wait(b, v) == {Counter.VM: 0} and b.log == [
+        ("wait", {"vmcnt": 0, "lgkmcnt": -1})
+    ]
+
+
+def test_wait_keeping_input_checks():
+    led = SyncLedger("gfx950")
+    k = led.issue(Counter.VM, 8)
+    lg = led.issue(Counter.LGKM, 4)
+    with pytest.raises(WaitError, match="at least 0"):
+        led.wait_keeping(Rec(), Counter.VM, -1, k)
+    with pytest.raises(WaitError, match="counter lgkmcnt"):
+        led.wait_keeping(Rec(), Counter.VM, 0, lg)
+    big = SyncLedger("gfx950")
+    t = big.issue(Counter.VM, 200)
+    big.issue(Counter.VM, 100)
+    assert big.wait_keeping(Rec(), Counter.VM, 100, t) == {
+        Counter.VM: 63
+    }  # the counter width
+    assert big.clamps == [(Counter.VM, 100, 63)]
+
+
+def test_loop_entry_must_cover_what_is_in_flight():
+    led = SyncLedger("gfx950")
+    led.issue(Counter.VM, 8, ring="K")
+    led.issue(Counter.VM, 8, ring="V")
+    with pytest.raises(WaitError, match="entry must cover"):
+        with led.loop(entry=[(Counter.VM, 8, "K")]):
+            pass
+    other = SyncLedger("gfx950")
+    other.issue(Counter.LGKM, 2)
+    with pytest.raises(WaitError, match="omits groups"):
+        with other.loop(entry=[(Counter.VM, 8, "K")]):
+            pass

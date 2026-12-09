@@ -100,12 +100,12 @@ the ids A3 to A7.
 |---|---|---|---|
 | A1 layout | `lds_tile.py`, `swizzle.py`, `kpack.py`; `tensor_transforms.chain_graphs`, `TensorDesc.reinterpret` | `LdsTile`, `XorSwizzle`, `KPermutation` | Where an element sits in LDS. Which K order a wide read gives. Graph and byte-view operations. |
 | A2 tensor and view | `descriptors.py`, `fragments.py` (operand layer) | `make_tensor_desc`, `make_window`, `TileDesc` | Where a tensor sits and which box a tile covers. See the note below the table. |
-| A3 copy | `copy.py` | `G2R`, `R2L`, `L2R`, `G2L`, `L2RT`, `RegStagedTileCopy`, `AsyncLdsTileCopy`, `AsyncLdsKRowCopy`, `MmaOperandReader`, `MmaOperandTrReader` | Move a tile between memory spaces. |
+| A3 copy | `copy.py` | `G2R`, `R2L`, `L2R`, `G2L`, `L2RT`, `RegStagedTileCopy`, `AsyncLdsTileCopy`, `AsyncLdsKRowCopy`, `AsyncLdsRowCopy`, `RegTransposeTileCopy`, `MmaOperandReader`, `MmaOperandTrReader`, `MmaOperandTrReader32`, `MmaOperandVReader`, `MmaOperandLoad` | Move a tile between memory spaces. Read the operands of an MMA. |
 | A3 R2G movers | `epilogue.py` | `DirectStore`, `LdsStagedStore`, `PermlaneWideStore`, `FragmentStore` | Store the accumulators to C. |
-| A4 compute | `mma_atom.py`, `epilogue.py` | `MmaAtom`, `KPack`, `BiasActivation`, `cast` | One matrix instruction. Elementwise work on the accumulators. |
-| A5 sync | `sync.py` | `SyncLedger`, `Token`, `barrier`, `fence`, `priority` | Waits derived from issue order. Barriers and fences. |
-| A6 placement | `pipeline.py` | `KLoop`, five pipeline classes, `*Placement` | Where each operation of a loop trip goes. |
-| A7 grid | `grid.py` | `BlockMap`, `WaveGrid` | Workgroup tile order. Wave layout. |
+| A4 compute | `mma_atom.py`, `epilogue.py`, `reduce.py`, `softmax.py`, `predicate.py` | `MmaAtom`, `KPack`, `AccToOperand`, `QkProduct`, `AccLayout`, `Elementwise`, `BiasActivation`, `cast`, `RowReduce`, `OnlineSoftmax`, `CausalMask` | One matrix instruction. The layout of its accumulators. Elementwise work, row reductions, the online softmax, the causal mask. |
+| A5 sync | `sync.py` | `SyncLedger`, `Token`, `barrier`, `fence`, `priority` | Waits derived from issue order (`wait`, `drain`, `wait_keeping`). Barriers and fences. |
+| A6 placement | `pipeline.py`, `scheduling.py` | `KLoop`, five GEMM pipeline classes, `LagRing`, `MmaStream`, `*Placement`, `InstrClass` | Where each operation of a loop trip goes. |
+| A7 grid | `grid.py`, `tensors.py` | `BlockMap`, `WaveGrid`, `HeadTileMap`, `WaveLanes`, `HeadMatrix` | Workgroup tile order. Wave layout. Attention grid decode and tensor offsets. |
 | A8 facts and budget | `device.py`, `budget.py` | `DeviceProfile`, `checked_budget`, `ResourceError` | Device facts as an argument. LDS and thread budget before compilation. |
 
 **A2 has no atom module.** The atoms use the existing operand-layer descriptors without change. The
@@ -139,6 +139,8 @@ from rocke.tiling.pipeline import KLoop, RingPipeline, RingPlacement
 | `rocke.kernels.gemm.atom_dma` | `build_atom_dma` | gfx950, f16 | `RingPipeline`, `MidBarrierRing`, `PingPongRing` | `build_dma_gemm` |
 | `rocke.kernels.gemm.atom_dma_f8` | `build_atom_dma_f8` | gfx950, f8 | `RingPipeline` | `build_dma_gemm_f8` |
 | `rocke.kernels.gemm.atom_gemm_bias_act` | `build_atom_gemm_bias_act` | gfx950, f16, layouts TN NT NN TT, bias, relu, gelu | `RingPipeline`, `MidBarrierRing` | none (reference: hipBLASLt) |
+| `rocke.kernels.attention.atom_attn_fwd` | `build_atom_attn_fwd` | gfx942, fp16, D128, causal or not | `KLoop.tiles` with `SyncLedger` | `build_attention_dense` (gfx942) |
+| `rocke.kernels.attention.atom_attn_fwd_gfx950` | `build_atom_attn_fwd_gfx950` | gfx950, fp16, D128, causal or not, `LEVEL_A` and `LEVEL_B` | `LagRing`, `MmaStream` | `build_attention_dense` (gfx950) |
 
 The controls live in `rocke.helpers.tiling.kernels`. They stay unchanged. The atom kernels are
 compared with them.
@@ -355,7 +357,7 @@ Equal-value IR forms can give different machine code. `LdsTile.index(xor_on=...)
 
 | Item | State |
 |---|---|
-| Atom kernels | 5 builders. E1 = E2 = E3 = E4 = 0 for each kernel file. |
+| Atom kernels | 7 builders (5 GEMM, 2 attention-forward). E1 = E2 = E3 = E4 = 0 for each kernel file. |
 | Correctness | The atom kernels are bit-exact against the controls on gfx942 and gfx950. `atom_gemm_bias_act` is exact against an f32 host reference on integer data. |
 | Hot loop | Equal to the control up to register renaming for the tuning tier. |
 | Author tier | Slower than the tuned control. A shape-class default table is planned. |
@@ -369,7 +371,10 @@ Equal-value IR forms can give different machine code. `LdsTile.index(xor_on=...)
   `k_swap23` as a separate row permutation. A bit-matrix swizzle is planned.
 - MN-major operands exist only for 16-bit types on gfx950 (`ds_read_b64_tr_b16`).
 - `DeviceProfile` holds concrete numbers at build time. No symbolic target facts exist.
-- No reduce unit and no attention kernel exist in the atom style.
+- The attention kernels cover fp16, head size 128 and one tile size. No bf16, D64, window, ragged, sinks,
+  persistent grid, paged K and V, or LSE.
+- The gfx950 attention loop has the control IR but not the control schedule (VGPR 166 against 170 at
+  level A). Throughput is equal within about 1 %.
 - Python cannot force a kernel to call `RingPipeline.drain()`. Without the call, the final wait and
   the steady-state check are missing.
 - Loop start alignment has no per-loop control. The kernel attribute `block_align` maps to the

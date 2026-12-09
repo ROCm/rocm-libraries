@@ -29,7 +29,7 @@ store_fragment(b, c_ptr, make_window(c_td, (m, n)), acc, lane)
 - **Atom style** -- copy atoms, movers, `MmaAtom`, `SyncLedger` and a pipeline class, imported from
   their modules (`rocke.tiling.copy`, `.pipeline`, ...). The atoms fix the hot-loop instruction order.
   The kernel file holds no wait count, LDS offset, swizzle formula or architecture branch. Examples:
-  `rocke/kernels/gemm/atom_*.py`.
+  `rocke/kernels/gemm/atom_*.py` (GEMM) and `rocke/kernels/attention/atom_attn_fwd*.py` (attention-forward).
 
 ## Documentation
 - `docs/tiling_architecture.md` -- the layers, the dependency rules, the data flow of a GEMM, the
@@ -84,7 +84,7 @@ lds_conflict.py     LDS bank-conflict models and simulators
 layout_optimizer.py min-cost transform search
 tiling_recorder.py  emit recorder for the visualization pipeline
 ```
-Kernels: the atom kernels are in `rocke/kernels/gemm/`; the demo and control kernels are in
+Kernels: the atom kernels are in `rocke/kernels/gemm/` and `rocke/kernels/attention/`; the demo and control kernels are in
 `rocke/helpers/tiling/kernels/`. The old import path `rocke.helpers.tiling.<module>` is an alias of
 `rocke.tiling.<module>`. Tests mirror the package at `platform/python/rocke/tests/helpers/tiling/`.
 

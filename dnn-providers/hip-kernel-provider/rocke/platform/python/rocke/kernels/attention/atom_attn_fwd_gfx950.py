@@ -104,6 +104,32 @@ LEVEL_B = AttnPlacement(
 )
 
 
+SCALE_MIN, SCALE_MAX = (
+    2.0**-64,
+    16.0,
+)  # the range of the control runner; `scale_at="max"` and the mask fill need it
+
+
+def check_scale(scale: float) -> None:
+    """The softmax scale must be in `[2^-64, 16]` (as the control): the fold of the scale into the max and
+    the mask fill are valid only for a positive scale of this size."""
+    if not SCALE_MIN <= scale <= SCALE_MAX:
+        raise ValueError(f"scale must be in [2^-64, 16], got {scale}")
+
+
+def check_offsets(B: int, Sq: int, Skv: int, Hq: int, Hkv: int) -> None:
+    """The kernel uses 32-bit offsets (as the control): K and V must be smaller than 2 GiB in bytes, Q and O
+    must have fewer than 2^31 elements."""
+    if B * Skv * Hkv * D * 2 >= 2**31:
+        raise ValueError(
+            f"K and V of {B * Skv * Hkv * D * 2} bytes exceed the 32-bit offsets (2 GiB)"
+        )
+    if B * Sq * Hq * D >= 2**31:
+        raise ValueError(
+            f"Q and O of {B * Sq * Hq * D} elements exceed the 32-bit offsets"
+        )
+
+
 def _head_map(B: int, Sq: int, Hq: int, Hkv: int, causal: bool) -> HeadTileMap:
     return HeadTileMap(
         "bt_hkv_minor" if causal else "qb_minor",
@@ -143,10 +169,11 @@ def build_atom_attn_fwd_gfx950(
     """
     from rocke.core.ir import F16, F32, I32, IRBuilder, PtrType
 
-    if Sq % BLOCK_M or Skv % BN:
-        raise ValueError(f"Sq must be a multiple of {BLOCK_M} and Skv of {BN}")
+    if Sq <= 0 or Skv <= 0 or Sq % BLOCK_M or Skv % BN:
+        raise ValueError(f"Sq must be a positive multiple of {BLOCK_M} and Skv of {BN}")
     if Hkv <= 0 or Hq % Hkv:
         raise ValueError(f"{Hq} query heads are not a multiple of {Hkv}")
+    check_offsets(B, Sq, Skv, Hq, Hkv)
     dtype = F16
     n_threads = WAVES * 64
 
@@ -469,6 +496,7 @@ def run_atom_attn_fwd_gfx950_torch(
 ):
     """Compile (cached) and launch the kernel on torch tensors: `q` and `out` are `[B, Sq, Hq, 128]`,
     `k` and `v` are `[B, Skv, Hkv, 128]`, f16, contiguous. Returns `out`. Host code."""
+    check_scale(scale)
     from rocke.helpers.compile import compile_kernel
     from rocke.helpers.spec import SignatureBuilder
     from rocke.runtime import KernelLauncher, LaunchConfig
