@@ -39,6 +39,20 @@
 
 namespace rocsparse
 {
+    // Stores the convergence info of a run without norms, read by the history query.
+    template <typename J>
+    ROCSPARSE_KERNEL(1)
+    void kernel_store_light_run_info(J* __restrict__ options_,
+                                     J* __restrict__ nmaxiter_,
+                                     J* __restrict__ iter_,
+                                     J options,
+                                     J niter)
+    {
+        *options_  = options;
+        *nmaxiter_ = niter;
+        *iter_     = niter;
+    }
+
     template <typename I, typename J>
     static rocsparse_status inclusive_scan(rocsparse_handle handle, J m_, I* ptr_)
     {
@@ -1640,11 +1654,20 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
             }
             else
             {
-                // The history query reads the options and the iteration count stored here.
-                rocsparse::itilu0x_convergence_info_t<floating_data_t<T>, J> setup;
-                setup.init(handle_, p_buffer, nmaxiter_[0], options_);
-                RETURN_IF_HIP_ERROR(
-                    rocsparse::on_device(setup.info.iter, nmaxiter_, handle_->stream));
+                // The history query reads the options and the iteration count stored here;
+                // they are passed by value, so the caller can reuse nmaxiter on return.
+                rocsparse::itilu0x_info_t<floating_data_t<T>, J> info;
+                info.init(p_buffer);
+                RETURN_IF_HIPLAUNCHKERNELGGL_ERROR((rocsparse::kernel_store_light_run_info<J>),
+                                                   dim3(1),
+                                                   dim3(1),
+                                                   0,
+                                                   handle_->stream,
+                                                   info.options,
+                                                   info.nmaxiter,
+                                                   info.iter,
+                                                   options_,
+                                                   nmaxiter_[0]);
 
                 RETURN_IF_ROCSPARSE_ERROR(
                     (compute_iter<BLOCKSIZE, T, I, J>::light_run)(handle_,
