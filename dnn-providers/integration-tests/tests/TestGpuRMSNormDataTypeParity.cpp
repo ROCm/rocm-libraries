@@ -71,7 +71,7 @@ const Types& scaleTypes()
 
 const Types& biasTypes()
 {
-    static const Types s_types = {DataType::FLOAT, DataType::HALF};
+    static const Types s_types = {DataType::FLOAT, DataType::HALF, DataType::FP8_E5M2};
     return s_types;
 }
 
@@ -227,7 +227,7 @@ TEST(TestGpuRMSNormDataTypeParity, FwdWithoutOptionalTensorsBothExecutorsFollowR
                 {combo[0], combo[1], DataType::UNSET, combo[2], DataType::UNSET, combo[3]}));
         });
 
-    EXPECT_EQ(accepted, 4U * 3U * 4U * 4U);
+    EXPECT_EQ(accepted, 4U * 2U * 4U * 4U);
 }
 
 namespace
@@ -247,7 +247,8 @@ const Types& inputTypes()
 
 const Types& backwardScaleTypes()
 {
-    static const Types s_types = {DataType::FLOAT, DataType::HALF, DataType::UNSET};
+    static const Types s_types
+        = {DataType::FLOAT, DataType::HALF, DataType::UNSET, DataType::FP8_E5M2};
     return s_types;
 }
 

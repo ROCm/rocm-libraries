@@ -174,6 +174,7 @@ public:
         if(nodeAttributes->inv_variance_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_variance_tensor_uid().value());
+            operandUids.push_back(nodeAttributes->inv_variance_tensor_uid().value());
         }
 
         if(!hipdnn_test_sdk::utilities::reference_rules::acceptsLayernormFwd(

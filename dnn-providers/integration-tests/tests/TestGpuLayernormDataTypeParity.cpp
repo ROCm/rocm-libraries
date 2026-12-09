@@ -71,7 +71,7 @@ const Types& scaleTypes()
 const Types& statisticsTypes()
 {
     static const Types s_types
-        = {DataType::FLOAT, DataType::HALF, DataType::DOUBLE, DataType::INT8};
+        = {DataType::FLOAT, DataType::HALF, DataType::DOUBLE, DataType::INT8, DataType::FP8_E4M3};
     return s_types;
 }
 
@@ -208,12 +208,12 @@ TEST(TestGpuLayernormDataTypeParity, FwdBothExecutorsFollowRule)
         });
 
     // The probe reaches the accepted set, not only declines: x and y in FLOAT, HALF, BFLOAT16 or
-    // fp8 (four each), scale in FLOAT, HALF or fp8 (three), statistics in FLOAT or HALF (two) and
-    // four compute types.
-    EXPECT_EQ(accepted, 4U * 4U * 3U * 2U * 4U);
+    // fp8 (four each), scale in FLOAT or HALF (two), statistics in FLOAT or HALF (two) and four
+    // compute types.
+    EXPECT_EQ(accepted, 4U * 4U * 2U * 2U * 4U);
 }
 
-// The same without the statistics, which then take x's type. A combination is (x, scale and
+// The same without the statistics, which then take scale's type. A combination is (x, scale and
 // bias, y, compute).
 TEST(TestGpuLayernormDataTypeParity, FwdWithoutStatisticsBothExecutorsFollowRule)
 {
@@ -232,7 +232,7 @@ TEST(TestGpuLayernormDataTypeParity, FwdWithoutStatisticsBothExecutorsFollowRule
                                                                      combo[3]}));
         });
 
-    EXPECT_EQ(accepted, 4U * 4U * 3U * 4U);
+    EXPECT_EQ(accepted, 4U * 4U * 2U * 4U);
 }
 
 namespace
@@ -264,13 +264,14 @@ const Types& scaleGradientTypes()
 
 const Types& backwardScaleTypes()
 {
-    static const Types s_types = {DataType::FLOAT, DataType::HALF, DataType::UNSET};
+    static const Types s_types
+        = {DataType::FLOAT, DataType::HALF, DataType::UNSET, DataType::FP8_E5M2};
     return s_types;
 }
 
 const Types& backwardStatisticsTypes()
 {
-    static const Types s_types = {DataType::FLOAT, DataType::DOUBLE};
+    static const Types s_types = {DataType::FLOAT, DataType::DOUBLE, DataType::FP8_E4M3};
     return s_types;
 }
 
@@ -319,7 +320,7 @@ TEST(TestGpuLayernormDataTypeParity, BwdBothExecutorsFollowRule)
     EXPECT_EQ(accepted, 2U * 2U * 2U * 2U * 1U * 1U * 1U * 3U);
 }
 
-// The same without the statistics, which then take x's type. A combination is (dy, x, scale, dx,
+// The same without the statistics, which then take scale's type. A combination is (dy, x, scale,
 // dscale, dbias, compute).
 TEST(TestGpuLayernormDataTypeParity, BwdWithoutStatisticsBothExecutorsFollowRule)
 {
@@ -532,12 +533,26 @@ INSTANTIATE_TEST_SUITE_P(Standard,
                                                           DataType::BFLOAT16,
                                                           DataType::BFLOAT16,
                                                           DataType::BFLOAT16,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"HalfStorageBfloatCompute",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::BFLOAT16,
+                                                          TensorLayout::NCHW},
+                                         FwdAgreementCase{"BfloatStorageHalfCompute",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::HALF,
                                                           TensorLayout::NCHW}),
                          caseName<FwdAgreementCase>);
 
 // The rest of the sample, as the cases of the standard tier cover each data type already: float
 // compute, mixed precision (half or bfloat16 activations with float scale and statistics), and
-// the inference phase, whose statistics take x's type. The BFLOAT16 cases without statistics
+// the inference phase, whose statistics take scale's type. The BFLOAT16 cases without statistics
 // have float scale and bias.
 INSTANTIATE_TEST_SUITE_P(Comprehensive,
                          TestGpuLayernormFwdDataTypeAgreementDevice,
@@ -633,7 +648,23 @@ INSTANTIATE_TEST_SUITE_P(Standard,
                                                           DataType::BFLOAT16,
                                                           DataType::UNSET,
                                                           DataType::BFLOAT16,
-                                                          TensorLayout::NHWC}),
+                                                          TensorLayout::NHWC},
+                                         BwdAgreementCase{"HalfStorageBfloatCompute",
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::HALF,
+                                                          DataType::BFLOAT16,
+                                                          TensorLayout::NCHW},
+                                         BwdAgreementCase{"BfloatStorageHalfComputeNoStatistics",
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::BFLOAT16,
+                                                          DataType::UNSET,
+                                                          DataType::HALF,
+                                                          TensorLayout::NCHW}),
                          caseName<BwdAgreementCase>);
 
 // The rest of the sample, as the cases of the standard tier cover each data type already. The

@@ -20,9 +20,9 @@ constexpr bool isLayernormComputeType(hipdnn_flatbuffers_sdk::data_objects::Data
 }
 
 /// The type an absent LayerNorm statistic takes: the type of the statistic the node does carry,
-/// else x's type.
+/// else scale's type.
 constexpr hipdnn_flatbuffers_sdk::data_objects::DataType
-    defaultLayernormStatisticsType(hipdnn_flatbuffers_sdk::data_objects::DataType x,
+    defaultLayernormStatisticsType(hipdnn_flatbuffers_sdk::data_objects::DataType scale,
                                    hipdnn_flatbuffers_sdk::data_objects::DataType mean,
                                    hipdnn_flatbuffers_sdk::data_objects::DataType invVariance)
 {
@@ -31,7 +31,7 @@ constexpr hipdnn_flatbuffers_sdk::data_objects::DataType
     {
         return mean;
     }
-    return invVariance != DataType::UNSET ? invVariance : x;
+    return invVariance != DataType::UNSET ? invVariance : scale;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -85,23 +85,24 @@ inline LayernormFwdDataTypes
 inline LayernormFwdDataTypes resolveLayernormFwdDataTypes(LayernormFwdDataTypes types)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    const auto statistics = defaultLayernormStatisticsType(types.x, types.mean, types.invVariance);
+    const auto statistics
+        = defaultLayernormStatisticsType(types.scale, types.mean, types.invVariance);
     types.mean = types.mean == DataType::UNSET ? statistics : types.mean;
     types.invVariance = types.invVariance == DataType::UNSET ? statistics : types.invVariance;
     return types;
 }
 
-/// LayerNorm forward, on types after resolveLayernormFwdDataTypes: x, scale, bias, y, mean and
-/// invVariance each FLOAT, HALF, BFLOAT16 or an fp8 type; the arithmetic runs in the node's
-/// compute type (FLOAT, DOUBLE, HALF or BFLOAT16). The kernels share one type for scale and bias
-/// and one for the two statistics.
+/// LayerNorm forward, on types after resolveLayernormFwdDataTypes: x and y each FLOAT, HALF,
+/// BFLOAT16 or an fp8 type; scale, bias, mean and invVariance each FLOAT, HALF or BFLOAT16; the
+/// arithmetic runs in the node's compute type (FLOAT, DOUBLE, HALF or BFLOAT16). The kernels share
+/// one type for scale and bias and one for the two statistics.
 inline bool acceptsLayernormFwd(const LayernormFwdDataTypes& types)
 {
-    return isReferenceFloatStorageType(types.x) && isReferenceFloatStorageType(types.scale)
-           && isReferenceFloatStorageType(types.bias) && isReferenceFloatStorageType(types.y)
-           && isReferenceFloatStorageType(types.mean)
-           && isReferenceFloatStorageType(types.invVariance) && types.bias == types.scale
-           && types.invVariance == types.mean && isLayernormComputeType(types.compute);
+    return isReferenceFloatStorageType(types.x) && isFloatStorageType(types.scale)
+           && isFloatStorageType(types.bias) && isReferenceFloatStorageType(types.y)
+           && isFloatStorageType(types.mean) && isFloatStorageType(types.invVariance)
+           && types.bias == types.scale && types.invVariance == types.mean
+           && isLayernormComputeType(types.compute);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -159,26 +160,26 @@ inline LayernormBwdDataTypes
 inline LayernormBwdDataTypes resolveLayernormBwdDataTypes(LayernormBwdDataTypes types)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    const auto statistics = defaultLayernormStatisticsType(types.x, types.mean, types.invVariance);
+    const auto statistics
+        = defaultLayernormStatisticsType(types.scale, types.mean, types.invVariance);
     types.mean = types.mean == DataType::UNSET ? statistics : types.mean;
     types.invVariance = types.invVariance == DataType::UNSET ? statistics : types.invVariance;
     return types;
 }
 
-/// LayerNorm backward, on types after resolveLayernormBwdDataTypes: dy, x, dx, scale, dscale,
-/// dbias, mean and invVariance each FLOAT, HALF, BFLOAT16 or an fp8 type; dy, x and dx are
-/// independent; the arithmetic runs in the node's compute type (FLOAT, DOUBLE, HALF or
-/// BFLOAT16). The kernels share one type for scale, dscale and dbias and one for the two
+/// LayerNorm backward, on types after resolveLayernormBwdDataTypes: dy, x and dx each FLOAT, HALF,
+/// BFLOAT16 or an fp8 type (dy, x and dx independent); scale, dscale, dbias, mean and invVariance
+/// each FLOAT, HALF or BFLOAT16; the arithmetic runs in the node's compute type (FLOAT, DOUBLE, HALF
+/// or BFLOAT16). The kernels share one type for scale, dscale and dbias and one for the two
 /// statistics.
 inline bool acceptsLayernormBwd(const LayernormBwdDataTypes& types)
 {
     return isReferenceFloatStorageType(types.dy) && isReferenceFloatStorageType(types.x)
-           && isReferenceFloatStorageType(types.dx) && isReferenceFloatStorageType(types.scale)
-           && isReferenceFloatStorageType(types.dscale) && isReferenceFloatStorageType(types.dbias)
+           && isReferenceFloatStorageType(types.dx) && isFloatStorageType(types.scale)
+           && isFloatStorageType(types.dscale) && isFloatStorageType(types.dbias)
            && types.dscale == types.scale && types.dbias == types.scale
-           && isReferenceFloatStorageType(types.mean)
-           && isReferenceFloatStorageType(types.invVariance) && types.invVariance == types.mean
-           && isLayernormComputeType(types.compute);
+           && isFloatStorageType(types.mean) && isFloatStorageType(types.invVariance)
+           && types.invVariance == types.mean && isLayernormComputeType(types.compute);
 }
 
 } // namespace hipdnn_test_sdk::utilities::reference_rules

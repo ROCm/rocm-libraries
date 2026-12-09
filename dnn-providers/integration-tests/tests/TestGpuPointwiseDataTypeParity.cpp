@@ -401,6 +401,10 @@ const std::vector<AgreementCase>& standardAgreementCases()
         {"AddDouble", PointwiseMode::ADD, {D, D, NONE, D, D}, 1e-12},
         {"MaxFp8E4m3", PointwiseMode::MAX_OP, {E4, E4, NONE, E4, F}, 0.0},
         {"BinarySelectInt32", PointwiseMode::BINARY_SELECT, {I, I, B, I, F}, 0.0},
+        {"SigmoidFwdHalfBfloatCompute", PointwiseMode::SIGMOID_FWD, {H, NONE, NONE, H, BF}, 5e-2},
+        {"ReluFwdBfloatHalfCompute", PointwiseMode::RELU_FWD, {BF, NONE, NONE, BF, H}, 2e-2},
+        {"AddHalfBfloatCompute", PointwiseMode::ADD, {H, BF, NONE, H, BF}, 5e-2},
+        {"CmpGtHalfBfloatCompute", PointwiseMode::CMP_GT, {H, BF, NONE, B, H}, 0.0},
     };
     return s_cases;
 }
@@ -415,6 +419,9 @@ const std::vector<AgreementCase>& comprehensiveAgreementCases()
         {"SigmoidFwdFloatToHalf", PointwiseMode::SIGMOID_FWD, {F, NONE, NONE, H, H}, 1e-2},
         {"ReluFwdInt32", PointwiseMode::RELU_FWD, {I, NONE, NONE, I, F}, 0.0},
         {"CmpGtBoolean", PointwiseMode::CMP_GT, {F, H, NONE, B, F}, 0.0},
+        {"EluFwdHalfBfloatCompute", PointwiseMode::ELU_FWD, {H, NONE, NONE, H, BF}, 5e-2},
+        {"SoftplusFwdHalfBfloatCompute", PointwiseMode::SOFTPLUS_FWD, {H, NONE, NONE, H, BF}, 5e-2},
+        {"MulBfloatHalfCompute", PointwiseMode::MUL, {BF, H, NONE, BF, H}, 5e-2},
     };
     return s_cases;
 }

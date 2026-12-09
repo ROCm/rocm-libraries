@@ -62,15 +62,15 @@ inline RMSNormFwdDataTypes resolveRMSNormFwdDataTypes(RMSNormFwdDataTypes types)
     return types;
 }
 
-/// RMSNorm forward, on types after resolveRMSNormFwdDataTypes: x, scale, bias and y each FLOAT,
-/// HALF, BFLOAT16 or an fp8 type; the arithmetic runs in the node's compute type (FLOAT, DOUBLE,
-/// HALF or BFLOAT16). The kernels share one type for scale and bias. The inverse RMS is FLOAT,
-/// DOUBLE, HALF or BFLOAT16, independent of the compute type: it is computed in the compute type and
-/// converted when stored.
+/// RMSNorm forward, on types after resolveRMSNormFwdDataTypes: x and y each FLOAT, HALF, BFLOAT16
+/// or an fp8 type; scale and bias each FLOAT, HALF or BFLOAT16; the arithmetic runs in the node's
+/// compute type (FLOAT, DOUBLE, HALF or BFLOAT16). The kernels share one type for scale and bias.
+/// The inverse RMS is FLOAT, DOUBLE, HALF or BFLOAT16, independent of the compute type: it is
+/// computed in the compute type and converted when stored.
 inline bool acceptsRMSNormFwd(const RMSNormFwdDataTypes& types)
 {
-    return isReferenceFloatStorageType(types.x) && isReferenceFloatStorageType(types.scale)
-           && isReferenceFloatStorageType(types.bias) && types.bias == types.scale
+    return isReferenceFloatStorageType(types.x) && isFloatStorageType(types.scale)
+           && isFloatStorageType(types.bias) && types.bias == types.scale
            && isReferenceFloatStorageType(types.y) && isReferenceComputeType(types.compute)
            && isReferenceComputeType(types.invRms);
 }
@@ -130,16 +130,16 @@ inline RMSNormBwdDataTypes resolveRMSNormBwdDataTypes(RMSNormBwdDataTypes types)
     return types;
 }
 
-/// RMSNorm backward, on types after resolveRMSNormBwdDataTypes: dy, x, scale, dx, dscale and
-/// dbias each FLOAT, HALF, BFLOAT16 or an fp8 type (dy, x and dx independent); the arithmetic
-/// runs in the node's compute type (FLOAT, DOUBLE, HALF or BFLOAT16). The kernels share one type
-/// for scale, dscale and dbias. The inverse RMS is FLOAT, DOUBLE, HALF or BFLOAT16, independent of
-/// the compute type: it is converted to the compute type when read.
+/// RMSNorm backward, on types after resolveRMSNormBwdDataTypes: dy, x and dx each FLOAT, HALF,
+/// BFLOAT16 or an fp8 type (dy, x and dx independent); scale, dscale and dbias each FLOAT, HALF or
+/// BFLOAT16; the arithmetic runs in the node's compute type (FLOAT, DOUBLE, HALF or BFLOAT16). The
+/// kernels share one type for scale, dscale and dbias. The inverse RMS is FLOAT, DOUBLE, HALF or
+/// BFLOAT16, independent of the compute type: it is converted to the compute type when read.
 inline bool acceptsRMSNormBwd(const RMSNormBwdDataTypes& types)
 {
     return isReferenceFloatStorageType(types.dy) && isReferenceFloatStorageType(types.x)
-           && isReferenceFloatStorageType(types.scale) && isReferenceFloatStorageType(types.dx)
-           && isReferenceFloatStorageType(types.dscale) && isReferenceFloatStorageType(types.dbias)
+           && isFloatStorageType(types.scale) && isReferenceFloatStorageType(types.dx)
+           && isFloatStorageType(types.dscale) && isFloatStorageType(types.dbias)
            && types.dscale == types.scale && types.dbias == types.scale
            && isReferenceComputeType(types.compute) && isReferenceComputeType(types.invRms);
 }

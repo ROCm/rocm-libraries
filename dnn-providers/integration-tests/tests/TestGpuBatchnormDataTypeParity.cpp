@@ -466,6 +466,8 @@ std::vector<InferenceCase> standardInferenceCases()
     return {{E4M3, FP32, FP32, FP16, FP32, false},
             {FP32, FP32, FP32, E5M2, FP32, true},
             {BF16, BF16, BF16, BF16, BF16, true},
+            {FP16, FP16, FP16, FP16, BF16, false},
+            {BF16, BF16, BF16, BF16, FP16, true},
             {FP32, FP32, FP32, FP32, FP64, false}};
 }
 

@@ -45,6 +45,11 @@ bool isStorage(DataType type)
            || type == DataType::FP8_E4M3_FNUZ || type == DataType::FP8_E5M2_FNUZ;
 }
 
+bool isParameter(DataType type)
+{
+    return type == DataType::FLOAT || type == DataType::HALF || type == DataType::BFLOAT16;
+}
+
 bool isCompute(DataType type)
 {
     return type == DataType::FLOAT || type == DataType::DOUBLE || type == DataType::HALF
@@ -67,9 +72,9 @@ struct SerializedGraph
 } // namespace
 
 // The set both references accept. A change here changes what the CPU and GPU references grade,
-// so it is a contract, not a detail: x, scale (and bias), y and the statistics (mean and inverse
-// variance) each FLOAT, HALF, BFLOAT16 or an fp8 type, in any combination, with FLOAT, DOUBLE,
-// HALF or BFLOAT16 compute.
+// so it is a contract, not a detail: x and y each FLOAT, HALF, BFLOAT16 or an fp8 type, and scale
+// (and bias) and the statistics (mean and inverse variance) each FLOAT, HALF or BFLOAT16, in any
+// combination, with FLOAT, DOUBLE, HALF or BFLOAT16 compute.
 TEST(TestLayernormRules, FwdAcceptsExactlyTheReferenceSet)
 {
     size_t accepted = 0;
@@ -83,8 +88,8 @@ TEST(TestLayernormRules, FwdAcceptsExactlyTheReferenceSet)
                 {
                     for(const auto compute : probedTypes())
                     {
-                        const bool expected = isStorage(x) && isStorage(scaleBias) && isStorage(y)
-                                              && isStorage(statistics) && isCompute(compute);
+                        const bool expected = isStorage(x) && isParameter(scaleBias) && isStorage(y)
+                                              && isParameter(statistics) && isCompute(compute);
                         EXPECT_EQ(
                             acceptsLayernormFwd(
                                 {x, scaleBias, scaleBias, y, statistics, statistics, compute}),
@@ -107,20 +112,21 @@ TEST(TestLayernormRules, FwdKeepsEveryPreviouslyAcceptedCombination)
     constexpr DataType H = DataType::HALF;
     constexpr DataType B = DataType::BFLOAT16;
     // x, scale/bias, statistics, y, compute
-    const std::vector<std::vector<DataType>> previous = {{F, F, F, F, F},
-                                                         {H, F, F, H, F},
-                                                         {B, F, F, B, F},
-                                                         {H, F, F, F, F},
-                                                         {B, F, F, F, F},
-                                                         {H, H, H, H, H},
-                                                         {B, B, B, B, B},
-                                                         {H, H, H, H, F},
-                                                         {B, B, B, B, F},
-                                                         // inference phase, statistics default to x
-                                                         {H, F, H, H, F},
-                                                         {B, F, B, B, F},
-                                                         {H, F, H, F, F},
-                                                         {B, F, B, F, F}};
+    const std::vector<std::vector<DataType>> previous
+        = {{F, F, F, F, F},
+           {H, F, F, H, F},
+           {B, F, F, B, F},
+           {H, F, F, F, F},
+           {B, F, F, F, F},
+           {H, H, H, H, H},
+           {B, B, B, B, B},
+           {H, H, H, H, F},
+           {B, B, B, B, F},
+           // inference phase, previously defaulted to x
+           {H, F, H, H, F},
+           {B, F, B, B, F},
+           {H, F, H, F, F},
+           {B, F, B, F, F}};
     for(const auto& t : previous)
     {
         EXPECT_TRUE(acceptsLayernormFwd({t[0], t[1], t[1], t[3], t[2], t[2], t[4]}))
@@ -133,9 +139,12 @@ TEST(TestLayernormRules, FwdScaleAndBiasShareOneTypeAndStatisticsShareOne)
 {
     constexpr DataType F = DataType::FLOAT;
     constexpr DataType H = DataType::HALF;
+    constexpr DataType E4 = DataType::FP8_E4M3;
     EXPECT_TRUE(acceptsLayernormFwd({F, F, F, F, F, F, F}));
     EXPECT_FALSE(acceptsLayernormFwd({F, F, H, F, F, F, F})) << "bias differs from scale";
     EXPECT_FALSE(acceptsLayernormFwd({F, F, F, F, F, H, F})) << "inv variance differs from mean";
+    EXPECT_FALSE(acceptsLayernormFwd({F, E4, E4, F, F, F, F})) << "fp8 scale and bias";
+    EXPECT_FALSE(acceptsLayernormFwd({F, F, F, F, E4, E4, F})) << "fp8 statistics";
 }
 
 TEST(TestLayernormRules, FwdDataTypesReadsEveryRole)
@@ -191,10 +200,10 @@ TEST(TestLayernormRules, FwdDataTypesLeavesAbsentStatisticsUnset)
     EXPECT_EQ(types.mean, DataType::UNSET);
     EXPECT_EQ(types.invVariance, DataType::UNSET);
 
-    // Both executors run with x's type for the absent statistics
+    // Both executors run with scale's type for the absent statistics
     const auto resolved = resolveLayernormFwdDataTypes(types);
-    EXPECT_EQ(resolved.mean, DataType::HALF);
-    EXPECT_EQ(resolved.invVariance, DataType::HALF);
+    EXPECT_EQ(resolved.mean, DataType::FLOAT);
+    EXPECT_EQ(resolved.invVariance, DataType::FLOAT);
     EXPECT_TRUE(acceptsLayernormFwd(resolved));
 }
 
@@ -222,12 +231,20 @@ TEST(TestLayernormRules, ResolveFwdStatisticsDefaults)
     constexpr DataType F = DataType::FLOAT;
     constexpr DataType H = DataType::HALF;
     constexpr DataType B = DataType::BFLOAT16;
+    constexpr DataType E4 = DataType::FP8_E4M3;
+    constexpr DataType E5 = DataType::FP8_E5M2;
     constexpr DataType U = DataType::UNSET;
 
-    // Neither statistic: x's type
+    // Neither statistic: scale's type
     auto resolved = resolveLayernormFwdDataTypes({B, F, F, B, U, U, F});
-    EXPECT_EQ(resolved.mean, B);
-    EXPECT_EQ(resolved.invVariance, B);
+    EXPECT_EQ(resolved.mean, F);
+    EXPECT_EQ(resolved.invVariance, F);
+
+    // FP8 activations with absent statistics resolve to scale's type and are accepted
+    resolved = resolveLayernormFwdDataTypes({E4, F, F, E5, U, U, F});
+    EXPECT_EQ(resolved.mean, F);
+    EXPECT_EQ(resolved.invVariance, F);
+    EXPECT_TRUE(acceptsLayernormFwd(resolved));
 
     // Only one: the other takes its type
     resolved = resolveLayernormFwdDataTypes({B, F, F, B, H, U, F});
@@ -246,7 +263,8 @@ TEST(TestLayernormRules, ResolveFwdStatisticsDefaults)
 }
 
 // dy, x and dx each FLOAT, HALF, BFLOAT16 or an fp8 type, independently; scale, dscale and dbias
-// one such type; the statistics one such type; FLOAT, DOUBLE, HALF or BFLOAT16 compute.
+// one FLOAT, HALF or BFLOAT16 type; the statistics one FLOAT, HALF or BFLOAT16 type; FLOAT, DOUBLE,
+// HALF or BFLOAT16 compute.
 TEST(TestLayernormRules, BwdAcceptsExactlyTheReferenceSet)
 {
     size_t accepted = 0;
@@ -263,8 +281,8 @@ TEST(TestLayernormRules, BwdAcceptsExactlyTheReferenceSet)
                         for(const auto compute : probedTypes())
                         {
                             const bool expected = isStorage(dy) && isStorage(x) && isStorage(dx)
-                                                  && isStorage(scaleBias) && isStorage(statistics)
-                                                  && isCompute(compute);
+                                                  && isParameter(scaleBias)
+                                                  && isParameter(statistics) && isCompute(compute);
                             EXPECT_EQ(acceptsLayernormBwd({dy,
                                                            x,
                                                            scaleBias,
@@ -304,8 +322,8 @@ TEST(TestLayernormRules, BwdKeepsEveryPreviouslyAcceptedCombination)
                                                          {B, B, B, B, B},
                                                          {H, H, H, H, F},
                                                          {B, B, B, B, F},
-                                                         // without statistics they default to x's
-                                                         // type (dx's, which is x's, on the GPU)
+                                                         // previously defaulted statistics to x's
+                                                         // type
                                                          {H, F, H, H, F},
                                                          {B, F, B, B, F},
                                                          {F, F, H, H, F},
@@ -337,10 +355,14 @@ TEST(TestLayernormRules, BwdScaleGradientsShareScalesTypeAndStatisticsShareOne)
 {
     constexpr DataType F = DataType::FLOAT;
     constexpr DataType H = DataType::HALF;
+    constexpr DataType E4 = DataType::FP8_E4M3;
     EXPECT_TRUE(acceptsLayernormBwd({F, F, F, F, F, F, F, F, F}));
     EXPECT_FALSE(acceptsLayernormBwd({F, F, F, F, H, F, F, F, F})) << "dscale differs from scale";
     EXPECT_FALSE(acceptsLayernormBwd({F, F, F, F, F, H, F, F, F})) << "dbias differs from scale";
     EXPECT_FALSE(acceptsLayernormBwd({F, F, F, F, F, F, F, H, F})) << "inv variance differs";
+    EXPECT_FALSE(acceptsLayernormBwd({F, F, E4, F, E4, E4, F, F, F}))
+        << "fp8 scale and scale gradients";
+    EXPECT_FALSE(acceptsLayernormBwd({F, F, F, F, F, F, E4, E4, F})) << "fp8 statistics";
 }
 
 TEST(TestLayernormRules, BwdDataTypesReadsEveryRole)
@@ -376,7 +398,7 @@ TEST(TestLayernormRules, BwdDataTypesReadsEveryRole)
     EXPECT_THROW(layernormBwdDataTypes(wrapper.getNode(0), withoutDbias), std::invalid_argument);
 }
 
-TEST(TestLayernormRules, BwdDataTypesLeavesAbsentStatisticsUnsetAndResolvesThemToX)
+TEST(TestLayernormRules, BwdDataTypesLeavesAbsentStatisticsUnsetAndResolvesThemToScale)
 {
     const std::vector<int64_t> dims = {2, 3, 4, 4};
     const auto graph = buildLayernormBpropGraph(DataType::FLOAT,
@@ -397,9 +419,22 @@ TEST(TestLayernormRules, BwdDataTypesLeavesAbsentStatisticsUnsetAndResolvesThemT
     EXPECT_EQ(types.invVariance, DataType::UNSET);
 
     const auto resolved = resolveLayernormBwdDataTypes(types);
-    EXPECT_EQ(resolved.mean, DataType::HALF);
-    EXPECT_EQ(resolved.invVariance, DataType::HALF);
+    EXPECT_EQ(resolved.mean, DataType::FLOAT);
+    EXPECT_EQ(resolved.invVariance, DataType::FLOAT);
     EXPECT_TRUE(acceptsLayernormBwd(resolved));
+
+    const auto fp8Resolved = resolveLayernormBwdDataTypes({DataType::FP8_E4M3,
+                                                           DataType::FP8_E5M2,
+                                                           DataType::HALF,
+                                                           DataType::FP8_E4M3,
+                                                           DataType::HALF,
+                                                           DataType::HALF,
+                                                           DataType::UNSET,
+                                                           DataType::UNSET,
+                                                           DataType::FLOAT});
+    EXPECT_EQ(fp8Resolved.mean, DataType::HALF);
+    EXPECT_EQ(fp8Resolved.invVariance, DataType::HALF);
+    EXPECT_TRUE(acceptsLayernormBwd(fp8Resolved));
 }
 
 TEST(TestLayernormRules, BwdDataTypesRejectsAnotherOperation)

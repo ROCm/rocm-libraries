@@ -24,7 +24,7 @@
 //   <op>DataTypes(node, tensorMap)   reads them; throws std::invalid_argument for a missing
 //                                    required tensor or a node of another operation
 //   resolve<Op>DataTypes(types)      (when the op has defaults) fills the type an absent tensor
-//                                    takes, e.g. LayerNorm statistics default to x's type; both
+//                                    takes, e.g. LayerNorm statistics default to scale's type; both
 //                                    executors run with the resolved types
 //   accepts<Op>(types)               the rule: which combinations both references compute
 //
