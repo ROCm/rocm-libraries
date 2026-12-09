@@ -1201,7 +1201,8 @@ TEST_F(PrecondItilu0, stopping_criterion_with_unreachable_tolerance)
 }
 
 // The stopping criteria without any norm option are evaluated on the residual (not logged),
-// and no option at all runs the requested number of sweeps, for every algorithm.
+// and no option at all runs the requested number of sweeps, for every algorithm. With the
+// correction norm alone, the asynchronous algorithms still stop on the residual.
 TEST_F(PrecondItilu0, stopping_criteria_without_a_norm_option)
 {
     for(const auto alg : algorithms)
@@ -1210,7 +1211,8 @@ TEST_F(PrecondItilu0, stopping_criteria_without_a_norm_option)
             using T = decltype(tag);
             SCOPED_TRACE("alg " + std::to_string(alg));
             const auto a = make_band_matrix<T>(40, 2);
-            for(const rocsparse_int options : {stopping, stopping | history_opt})
+            for(const rocsparse_int options :
+                {stopping, stopping | history_opt, stopping | nrm_correction})
             {
                 SCOPED_TRACE("options " + std::to_string(options));
                 itilu0_run<T> r;
@@ -1220,6 +1222,22 @@ TEST_F(PrecondItilu0, stopping_criteria_without_a_norm_option)
                 EXPECT_GT(out.nmaxiter, 1);
                 EXPECT_LT(out.nmaxiter, 200);
                 expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<T>(true, 5));
+
+                if(options == (stopping | history_opt))
+                {
+                    // No norm was requested: the count matches and no entry is written.
+                    rocsparse_int           niter = -1;
+                    std::vector<real_of<T>> log(2 * 200, real_of<T>(-1));
+                    ASSERT_EQ(
+                        history<T>(handle, alg, &niter, log.data(), r.buffer_size, r.buffer.ptr),
+                        rocsparse_status_success);
+                    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+                    EXPECT_EQ(niter, out.nmaxiter);
+                    for(size_t i = 0; i < log.size(); ++i)
+                    {
+                        EXPECT_EQ(log[i], real_of<T>(-1)) << "history[" << i << "]";
+                    }
+                }
             }
 
             itilu0_run<T> r;
