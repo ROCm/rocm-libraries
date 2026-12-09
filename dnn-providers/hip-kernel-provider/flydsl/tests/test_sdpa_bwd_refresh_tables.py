@@ -17,8 +17,10 @@ FLYDSL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FLYDSL))
 sys.path.insert(0, str(FLYDSL / "tools"))
 
+import analyze  # noqa: E402
 import sdpa_bwd_pins as pins_data  # noqa: E402
 import sdpa_bwd_refresh_tables as refresh_tool  # noqa: E402
+from generators import _sdpa_bwd_cdna_build as cdna_build  # noqa: E402
 from generators import _sdpa_bwd_nondet as nondet  # noqa: E402
 from generators._sdpa_bwd_spec import Spec  # noqa: E402
 from sdpa_bwd_pin_build import COLUMNS as MANIFEST_COLUMNS  # noqa: E402
@@ -275,14 +277,48 @@ def test_vgpr_spill_regression_fails_unless_allowed(tmp_path: Path) -> None:
 def test_two_x_determinism_clean_and_varying(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(pins_data, "function_sha256", lambda blob: _sha(b"fn:" + blob))
+    s_prep = Spec.parse("prep,bf16,128,plain,bk,0,0,tail,0,1")
+    s_merged = Spec.parse("merged,bf16,64,bias,bk,1,0,tail,0,1")
+    reduce_sym = cdna_build.reduce_symbol_of(s_merged)
+    assert reduce_sym is not None
+
+    kernel_symbols = {
+        b"prep_old": ["kernel_prep"],
+        b"prep_run1": ["kernel_prep"],
+        b"prep_run2_diff": ["kernel_prep"],
+        b"merged_old": ["kernel_merged_main", reduce_sym],
+        b"merged_run1": ["kernel_merged_main", reduce_sym],
+        b"merged_run2_diff": ["kernel_merged_main", reduce_sym],
+    }
+    monkeypatch.setattr(analyze, "amdgpu_metadata", lambda blob: {"blob": blob})
+    monkeypatch.setattr(
+        analyze, "kernels", lambda meta: list(kernel_symbols[meta["blob"]])
+    )
+    monkeypatch.setattr(
+        analyze,
+        "function_bytes",
+        lambda blob, sym: f"fn:{sym}:".encode("utf-8") + blob,
+    )
+
     data_dir = tmp_path / "data"
     nondet_csv = data_dir / "sdpa_bwd_nondeterministic.csv"
-    s1 = Spec.parse("prep,bf16,128,plain,bk,0,0,tail,0,1")
-    _write_baseline(data_dir, "gfx950", [(s1, b"old", {})])
+    _write_baseline(
+        data_dir,
+        "gfx950",
+        [(s_prep, b"prep_old", {}), (s_merged, b"merged_old", {})],
+        pin_fn_map={s_merged.hash(): _sha(b"fn:kernel_merged_main:merged_old")},
+    )
 
-    run1 = _write_sweep(tmp_path / "r1", "gfx950", [(s1, b"same", {})])
-    run2_clean = _write_sweep(tmp_path / "r2_clean", "gfx950", [(s1, b"same", {})])
+    run1 = _write_sweep(
+        tmp_path / "r1",
+        "gfx950",
+        [(s_prep, b"prep_run1", {}), (s_merged, b"merged_run1", {})],
+    )
+    run2_clean = _write_sweep(
+        tmp_path / "r2_clean",
+        "gfx950",
+        [(s_prep, b"prep_run1", {}), (s_merged, b"merged_run1", {})],
+    )
     refresh_tool.refresh(
         {"gfx950": run1},
         second_sweeps={"gfx950": run2_clean},
@@ -293,19 +329,37 @@ def test_two_x_determinism_clean_and_varying(
     assert nondet_csv.read_text(encoding="utf-8").splitlines() == [
         ",".join(nondet.COLUMNS)
     ]
+    pf = pins_data.read_pin_functions(data_dir / pins_data.PIN_FUNCTIONS_CSV.name)
+    assert set(pf) == {s_merged.hash()}
+    assert pf[s_merged.hash()]["function_sha256"] == _sha(
+        b"fn:kernel_merged_main:merged_run1"
+    )
 
-    run2_diff = _write_sweep(tmp_path / "r2_diff", "gfx950", [(s1, b"diff", {})])
+    run2_diff = _write_sweep(
+        tmp_path / "r2_diff",
+        "gfx950",
+        [(s_prep, b"prep_run2_diff", {}), (s_merged, b"merged_run2_diff", {})],
+    )
     refresh_tool.refresh(
         {"gfx950": run1},
         second_sweeps={"gfx950": run2_diff},
         data_dir=data_dir,
         nondet_csv=nondet_csv,
     )
-    rows = nondet.read_rows(nondet_csv)
-    assert len(rows) == 1
-    assert rows[0].hash == s1.hash()
-    assert rows[0].pin_sha256 == _sha(b"same")
-    assert rows[0].variant_sha256s == (_sha(b"diff"),)
+    by_hash = {row.hash: row for row in nondet.read_rows(nondet_csv)}
+    assert set(by_hash) == {s_prep.hash(), s_merged.hash()}
+
+    prep_row = by_hash[s_prep.hash()]
+    assert prep_row.pin_sha256 == _sha(b"prep_run1")
+    assert prep_row.variant_sha256s == (_sha(b"prep_run2_diff"),)
+    assert prep_row.variant_function_sha256s == ()
+
+    merged_row = by_hash[s_merged.hash()]
+    assert merged_row.pin_sha256 == _sha(b"merged_run1")
+    assert merged_row.variant_sha256s == (_sha(b"merged_run2_diff"),)
+    assert merged_row.variant_function_sha256s == (
+        _sha(b"fn:kernel_merged_main:merged_run2_diff"),
+    )
 
 
 def test_rmir_strict_validation_run1(tmp_path: Path) -> None:

@@ -372,12 +372,9 @@ resource row is recorded in the companion entry. The pin steps above (reference 
 exceptions) apply to every other object and are skipped for tail-zero rows. To build the tail-zero objects alone, for inspection:
 
 ```bash
-ROCM_PATH=$ROCM_PATH_BWD PYTHONDONTWRITEBYTECODE=1 \
+PYTHONDONTWRITEBYTECODE=1 \
   $PY -m generators.gen_sdpa_bwd_tailzero --arch gfx950 --out-dir "$SCRATCH"   # also gfx11-generic, gfx12-generic
 ```
-
-The gfx950 dQ op builds at `FLYDSL_GEN_JOBS=8` (wider worker counts flip nondeterministic dQ rows); the tail-zero objects
-build in the same run, so they inherit the dQ worker count.
 
 **Packed tile.** `gen_descriptors.py` writes the resolved `block_q` of every packed (`gqa_pack` 1) dK/dV and merged row into
 its KMD and KDP and refuses a row whose value is missing or above `PACK_MAX_BLOCK_Q`, which it reads from
@@ -405,9 +402,12 @@ installs `generators/_generic_targets.py`, a shim pinned to `0.6.0` that patches
 to pass the family's lowest member (`gfx1100`) as `chipset=` while building and
 stamping the object for `gfx11-generic`. The manifest's toolchain block records it
 (`generic_target_shim`). On `gfx11-generic`, `gen_sdpa_rdna` uses
-`amdgpu-sched-strategy=iterative-ilp` on `head_dim == 128` / `head_dim_max == 128`
-rows (fitting all 312 objects with 0 VGPR spills), and `gen_sdpa_rdna_decode` uses
-`amdgpu-use-amdgpu-trackers=True` on `dmax == 512` rows only.
+`amdgpu-sched-strategy=iterative-ilp` on `head_dim == 128` non-causal
+`block_m == 64` rows, keeps default LLVM options on `bf16`
+`head_dim_max == 128` `has_bias` rows, and sets
+`amdgpu-use-amdgpu-trackers=True` on the remaining rows (fitting all 312
+objects with 0 VGPR spills); `gen_sdpa_rdna_decode` uses
+`amdgpu-use-amdgpu-trackers=True` on `head_dim_max == 512` rows only.
 
 **`gfx12-generic`** (gfx1200, gfx1201) works the same way, with one more step.
 FlyDSL 0.6.0's own arch checks classify RDNA by name prefix (`gfx120`), which

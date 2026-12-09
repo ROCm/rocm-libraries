@@ -1215,6 +1215,30 @@ TEST(TestFlydslSdpaBwdMergedKernel,
     EXPECT_TRUE(serves(graph(100, {2, 8, 100, 16}), row));
 }
 
+TEST(TestFlydslSdpaBwdMergedGraph, BindsBiasRowBroadcastToken)
+{
+    constexpr std::string_view TOKEN = "flydsl_sdpa_bwd_merged.bias_row_broadcast";
+    const auto plain = graphMatch(baseSpec());
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{0}});
+
+    Shape shape;
+    shape.batch = 2;
+    shape.heads = 8;
+    shape.kvHeads = 8;
+    shape.seqQ = 100;
+    shape.seqKv = 16;
+    const auto denseBias
+        = graphMatch(withBias(specOf(shape, DataType::BFLOAT16), false, {2, 8, 100, 16}));
+    ASSERT_TRUE(denseBias.has_value());
+    EXPECT_EQ(denseBias->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{0}});
+
+    const auto rowBroadcast
+        = graphMatch(withBias(specOf(shape, DataType::BFLOAT16), false, {2, 8, 1, 16}));
+    ASSERT_TRUE(rowBroadcast.has_value());
+    EXPECT_EQ(rowBroadcast->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{1}});
+}
+
 TEST(TestFlydslSdpaBwdMergedGraph, BI8AppliesToABiasGraphNotAPlainOne)
 {
     // The same 12-wide rows: only a bias graph needs the staging contract.

@@ -365,7 +365,7 @@ def refresh(
                         arch, spec.dtype, spec.kernel
                     ) == "cdna" and bool(cdna_build.reduce_symbol_of(spec))
                     fn_variants = (
-                        (pins_data.function_sha256(obj2.read_bytes()),)
+                        (_pin_function_sha256(obj2.read_bytes(), spec),)
                         if is_combined
                         else ()
                     )

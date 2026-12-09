@@ -645,10 +645,13 @@ the one object set; the GPU suites (`TestGpuFlydsl*`) pass on gfx1100, gfx1101
 and gfx1151, and the other five members rest on the loader's generic-target rule,
 the ELF machine check and the shard check.
 FlyDSL 0.6.0 needs the `_generic_targets.py` shim to lower for a generic target
-(REGEN.md §3); `gen_sdpa_rdna` uses `amdgpu-sched-strategy=iterative-ilp` on
-`head_dim` 128 rows so all 312 objects compile with 0 VGPR spills despite the
-generic ISA lacking gfx115x's scalar-float instructions. **gfx1170/gfx1171** need
-`gfx11-7-generic` objects.
+(REGEN.md §3); on `gfx11-generic`, `gen_sdpa_rdna` uses
+`amdgpu-sched-strategy=iterative-ilp` on `head_dim == 128` non-causal
+`block_m == 64` rows, default LLVM options on `bf16` `head_dim_max == 128`
+`has_bias` rows, and `amdgpu-use-amdgpu-trackers=True` on the remaining rows so
+all 312 objects compile with 0 VGPR spills despite the generic ISA lacking
+gfx115x's scalar-float instructions. **gfx1170/gfx1171** need `gfx11-7-generic`
+objects.
 **gfx12** (gfx1200, gfx1201) has its own `gfx12-generic` object set from the same
 sources: its WMMA operand layout differs, so one object cannot span both families,
 but each kernel branches on the layout at the few sites that depend on it

@@ -151,6 +151,9 @@ constexpr std::string_view SEQ_Q_TOKEN = "flydsl_sdpa_bwd_merged.seq_q";
 constexpr std::string_view SEQ_KV_TOKEN = "flydsl_sdpa_bwd_merged.seq_kv";
 /// The reduce launch's grid y extent; 0 when the graph's dBias is not broadcast.
 constexpr std::string_view REDUCE_PLANES_TOKEN = "flydsl_sdpa_bwd_merged.reduce_planes";
+/// 1 when the graph's bias is one row for every query row (row stride 0); consumed by the
+/// shipped gfx950 heuristic models.
+constexpr std::string_view BIAS_ROW_BROADCAST_TOKEN = "flydsl_sdpa_bwd_merged.bias_row_broadcast";
 // ---------------------------------------------------------------------------
 // Kernel records
 // ---------------------------------------------------------------------------
@@ -359,6 +362,8 @@ std::optional<BoundTokens> flydslSdpaBwdMergedGraphMatches(const MatchContext& c
     bound[std::string(SEQ_Q_TOKEN)] = problem.seqLenQ;
     bound[std::string(SEQ_KV_TOKEN)] = problem.seqLenKv;
     bound[std::string(REDUCE_PLANES_TOKEN)] = reducePlanes(problem);
+    bound[std::string(BIAS_ROW_BROADCAST_TOKEN)]
+        = int64_t{problem.biasUid != bwd::NO_UID && problem.biasStrides.seq == 0 ? 1 : 0};
     return bound;
 }
 
