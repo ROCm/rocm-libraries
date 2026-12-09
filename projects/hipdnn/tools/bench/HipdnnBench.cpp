@@ -105,12 +105,12 @@ struct Options
     int64_t offset = 0;
     int64_t limit = 10000;
     std::vector<std::pair<std::string, int64_t>> knobs;
-    int maxIterations = 100;
     /// Enough warmup to keep first-run kernel compilation out of the timed loop.
     int warmup = 10;
-    float stability = 0.05F;
-    /// Immediate collection only: keep timing past the stability loop up to this floor.
-    hipdnn_bench::TimedFloor timedFloor;
+    /// The stability loop's settings, which `--collect-immediate` measures with as they are.
+    /// A sweep's autotuner takes maxIterations and stability; the floor is immediate
+    /// collection's only.
+    hipdnn_bench::ImmediateSettings timing{100, AutotuneConfig{}.windowSize, 0.05F, {}};
     bool haveMaxTimedIterations = false;
     std::string problemId;
 
@@ -286,7 +286,7 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
         }
         else if(arg == "--max-iterations")
         {
-            reader.integer(options.maxIterations, 1);
+            reader.integer(options.timing.maxIterations, 1);
         }
         else if(arg == "--warmup")
         {
@@ -294,15 +294,15 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
         }
         else if(arg == "--stability")
         {
-            reader.real(options.stability, 0.0);
+            reader.real(options.timing.stability, 0.0);
         }
         else if(arg == "--min-timed-ms")
         {
-            reader.real(options.timedFloor.minTimedMs, 0.0);
+            reader.real(options.timing.floor.minTimedMs, 0.0);
         }
         else if(arg == "--max-timed-iterations")
         {
-            reader.integer(options.timedFloor.maxTimedIterations, 1);
+            reader.integer(options.timing.floor.maxTimedIterations, 1);
             options.haveMaxTimedIterations = true;
         }
         else if(arg == "--query")
@@ -364,14 +364,14 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
     }
     // Only immediate collection runs its own timed loop; a sweep times through the runtime's
     // autotuner, which has no floor to extend.
-    if((options.timedFloor.minTimedMs > 0.0 || options.haveMaxTimedIterations)
+    if((options.timing.floor.minTimedMs > 0.0 || options.haveMaxTimedIterations)
        && options.engineMode != EngineMode::COLLECT_IMMEDIATE)
     {
         throw std::invalid_argument("--min-timed-ms and --max-timed-iterations apply to "
                                     "--collect-immediate only");
     }
-    if(options.timedFloor.minTimedMs > 0.0
-       && options.timedFloor.maxTimedIterations < options.maxIterations)
+    if(options.timing.floor.minTimedMs > 0.0
+       && options.timing.floor.maxTimedIterations < options.timing.maxIterations)
     {
         throw std::invalid_argument("--max-timed-iterations caps every timing of a "
                                     "measurement, so it must be at least --max-iterations");
@@ -412,9 +412,9 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
                                         "global.benchmarking=0");
         }
         if(options.engineMode == EngineMode::COLLECT_IMMEDIATE
-           && (options.warmup < 1 || options.maxIterations < AutotuneConfig{}.windowSize
-               || !std::isfinite(options.stability) || options.stability <= 0.0F
-               || options.stability >= 1.0F))
+           && (options.warmup < 1 || options.timing.maxIterations < options.timing.windowSize
+               || !std::isfinite(options.timing.stability) || options.timing.stability <= 0.0F
+               || options.timing.stability >= 1.0F))
         {
             throw std::invalid_argument(
                 "Immediate collection requires positive warmup, "
@@ -719,13 +719,6 @@ hipdnn_frontend::Error
     return {};
 }
 
-/// What `--collect-immediate` measures with.
-hipdnn_bench::ImmediateSettings immediateSettings(const Options& options)
-{
-    return {
-        options.maxIterations, AutotuneConfig{}.windowSize, options.stability, options.timedFloor};
-}
-
 hipdnn_frontend::Error collectImmediate(hipdnnHandle_t handle,
                                         hipdnn_frontend::graph::Graph& graph,
                                         const Options& options,
@@ -802,7 +795,7 @@ hipdnn_frontend::Error collectImmediate(hipdnnHandle_t handle,
         return {};
     };
     if(const auto failure = hipdnn_bench::writeImmediateMeasurement(
-           output, immediateSettings(options), timeDeviceOnly, timeUnstalled))
+           output, options.timing, timeDeviceOnly, timeUnstalled))
     {
         return {hipdnn_frontend::ErrorCode::HIPDNN_BACKEND_ERROR, *failure};
     }
@@ -852,7 +845,7 @@ int runEngineMode(hipdnnHandle_t handle,
     }
     if(collect)
     {
-        hipdnn_bench::writeImmediateSettings(output, immediateSettings(options));
+        hipdnn_bench::writeImmediateSettings(output, options.timing);
     }
     // Engine inspection is not part of the consumer Graph API, so use the descriptor directly.
     hipdnn_frontend::EnginePrediction description;
@@ -1288,8 +1281,8 @@ int runBench(const std::vector<std::string>& args)
     config.mode = TuneMode::STANDARD;
     config.strategy = AutotuneStrategy::RUN_UNTIL_STABLE;
     config.warmupIterations = options.warmup;
-    config.maxIterations = options.maxIterations;
-    config.stabilityThreshold = options.stability;
+    config.maxIterations = options.timing.maxIterations;
+    config.stabilityThreshold = options.timing.stability;
     config.engineIdFilter = {options.engineId};
 
     std::vector<AutotuneResult> results;

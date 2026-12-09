@@ -274,8 +274,12 @@ bool recordOneSample(TimedRunOutcome& outcome,
 struct TimedFloor
 {
     double minTimedMs = 0.0;
-    // Ceiling on all timings of one pass, so a device that never accumulates minTimedMs
-    // (or reads near zero) cannot keep the loop going forever.
+    // Bound on the floor's samples: the floor measures only while the pass has fewer than
+    // this many timings, so a device that never accumulates minTimedMs (or reads near zero)
+    // cannot keep the loop going forever. The stability loop is bounded by maxIterations
+    // alone, so a pass takes at most max(maxIterations, maxTimedIterations) timings, and a
+    // cap at or below the loop's timings adds none. hipdnn_bench refuses a cap below its
+    // --max-iterations.
     int maxTimedIterations = 10000;
 };
 
@@ -304,12 +308,16 @@ inline double timedTotalMs(const std::vector<float>& timings)
 // passed to onIteration: they have no bearing on convergence, and a floor can add
 // thousands of them. converged keeps the loop's verdict unless the floor's samples end in a
 // failure or restart request, which set benchmarkFailed / restartUnstalled as in the loop.
-// A floored pass takes up to floor.maxTimedIterations samples, so the whole pass shares one
-// negative-reading retry budget scaled by that count, stalled or not: a fixed stalled budget
-// of two would restart a long stalled floor unstalled (and so label it host-inclusive)
-// almost every time at the steady negative rate negativeReadingRetryBudget describes. A
-// stalled floor still restarts once it reads negative more often than it may take samples.
-// With no floor the budget and every other behavior are those of the plain loop.
+// The loop's samples have the plain loop's negative-reading retry budget, so a stalled span
+// that keeps reading negative restarts the pass unstalled after two retries, floor or not.
+// When the floor's samples start, the slots left to them (floor.maxTimedIterations less the
+// timings taken) add an allowance scaled by that count, stalled or not, to what the loop
+// left: a fixed stalled allowance of two would restart a long stalled floor unstalled (and
+// so label it host-inclusive) almost every time at the steady negative rate
+// negativeReadingRetryBudget describes. A stalled floor still restarts once it reads
+// negative more often than it may take samples. discardedNegativeSamples counts the
+// retries of both. With no floor the budget and every other behavior are those of the
+// plain loop.
 template <typename TimeOnceFn, typename OnIterationFn>
 TimedRunOutcome runUntilStable(int maxIterations,
                                int windowSize,
@@ -323,9 +331,7 @@ TimedRunOutcome runUntilStable(int maxIterations,
     outcome.timings.reserve(static_cast<size_t>(maxIterations));
 
     const bool floored = floor.minTimedMs > 0.0;
-    const int retryBudget
-        = floored ? negativeReadingRetryBudget(floor.maxTimedIterations, /*stalled=*/false)
-                  : negativeReadingRetryBudget(maxIterations, stalled);
+    int retryBudget = negativeReadingRetryBudget(maxIterations, stalled);
     int extraAttemptsRemaining = retryBudget;
     bool converged = false;
     for(int t = 0; t < maxIterations; ++t)
@@ -363,6 +369,11 @@ TimedRunOutcome runUntilStable(int maxIterations,
 
     if(floored && !outcome.benchmarkFailed && !outcome.restartUnstalled)
     {
+        const int floorSlots
+            = std::max(floor.maxTimedIterations - static_cast<int>(outcome.timings.size()), 0);
+        const int floorRetryBudget = negativeReadingRetryBudget(floorSlots, /*stalled=*/false);
+        retryBudget += floorRetryBudget;
+        extraAttemptsRemaining += floorRetryBudget;
         double total = timedTotalMs(outcome.timings);
         while(total < floor.minTimedMs
               && static_cast<int>(outcome.timings.size()) < floor.maxTimedIterations)

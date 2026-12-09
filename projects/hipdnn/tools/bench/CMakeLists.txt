@@ -60,10 +60,35 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
             "graph_list_without_engine_mode|--graph-list,l.txt|1|takes the place of --graph"
             "graph_list_with_problem_id|--graph-list,l.txt,--collect-immediate,--problem-id,p|1|takes the place of --graph"
             "graph_list_with_query|--graph-list,l.txt,--collect-immediate,--query,q.n=1|1|takes the place of --graph")
-        # The tests run a CMake driver script, so their one run-time prerequisite (the tool
-        # binary) is appended to CHECK_DEPENDS_GLOBAL by hand, as for hipdnn_list_engines_smoke.
-        # Build-tree only.
-        set(CHECK_DEPENDS_GLOBAL ${CHECK_DEPENDS_GLOBAL} hipdnn_bench_tool
+
+        # One real --collect-immediate measurement to a timing floor, on a device: the test
+        # autotune plugin's first engine (id -18, TestPluginEngineIdMap.hpp) times a device
+        # fill on any graph, here a small pointwise one hipdnn_corpus_gen writes. With no GPU
+        # visible the driver says so and the test reports Skipped.
+        add_test(NAME hipdnn_bench_gpu_collect_immediate_floor
+            COMMAND ${CMAKE_COMMAND} "-DBENCH=$<TARGET_FILE:hipdnn_bench_tool>"
+                    "-DCORPUS_GEN=$<TARGET_FILE:hipdnn_corpus_gen_tool>"
+                    "-DOPERATIONS=${CMAKE_CURRENT_SOURCE_DIR}/../corpus_gen/operations"
+                    "-DPLUGIN=$<TARGET_FILE:${TEST_AUTOTUNE_PLUGIN_NAME}>" "-DENGINE_ID=-18"
+                    "-DMIN_TIMED_MS=2" "-DMAX_ITERATIONS=20" "-DMAX_TIMED_ITERATIONS=5000"
+                    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/hipdnn_bench_gpu_collect_immediate_floor"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CollectImmediateFloor.cmake")
+        set_tests_properties(hipdnn_bench_gpu_collect_immediate_floor PROPERTIES
+            TIMEOUT 120 SKIP_REGULAR_EXPRESSION "SKIPPED: No GPU devices available")
+        if(DEFINED TEST_ENVIRONMENT)
+            set_tests_properties(hipdnn_bench_gpu_collect_immediate_floor PROPERTIES
+                ENVIRONMENT "${TEST_ENVIRONMENT}")
+        endif()
+        if(DEFINED TEST_ENVIRONMENT_MODIFICATION)
+            set_tests_properties(hipdnn_bench_gpu_collect_immediate_floor PROPERTIES
+                ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+        endif()
+        _apply_hipdnn_test_category_labels(hipdnn_bench_gpu_collect_immediate_floor)
+        # The tests run CMake driver scripts, so their run-time prerequisites (the tool
+        # binaries and the test plugin) are appended to CHECK_DEPENDS_GLOBAL by hand, as for
+        # hipdnn_list_engines_smoke. Build-tree only.
+        set(CHECK_DEPENDS_GLOBAL ${CHECK_DEPENDS_GLOBAL} hipdnn_bench_tool hipdnn_corpus_gen_tool
+            ${TEST_AUTOTUNE_PLUGIN_NAME}
             CACHE INTERNAL "Accumulated global dependencies for test name validation" FORCE
         )
     endif()
