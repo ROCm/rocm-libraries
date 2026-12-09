@@ -199,6 +199,10 @@ def test_fold_persistent_halfplr_pap_empty_unit(tmp_path):
     assert lines[discard - 1] == "s_cmp_eq_u32 s[sgprLoopCounterL], 0"
     merge = next(i for i, l in enumerate(lines) if re.match(r"label_SK_PrefetchPrimedMerge\w*:$", l))
     assert any(lines[i].startswith("s_cbranch_scc1 label_LoopEndL") for i in range(discard, merge))
+    # The last trip cannot issue the next tile's group here (StaggerU wrap, zero-iteration guard): the block does
+    block = lines[lines.index("label_HalfPlrPrefetchAcrossPersistent:"):]
+    block = block[:next(i for i, l in enumerate(block) if l.startswith("label_PersistentSkipPrefetch"))]
+    assert any(l.startswith("tensor_load_to_lds") for l in block)
     # Every tile divide, the PAP block's serial decode of the next unit included, reads the magic number and the
     # magic shift from different SGPRs
     raw = asm.split("\n")
