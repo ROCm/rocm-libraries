@@ -33,6 +33,7 @@ namespace rocsparse
     template <uint32_t BLOCKSIZE, typename I, typename J>
     ROCSPARSE_KERNEL(BLOCKSIZE)
     void kernel_count_missing_diagonal(J m,
+                                       const I* __restrict__ ptr_,
                                        const I* __restrict__ ptr_diag_,
                                        J ptr_shift_,
                                        const J* __restrict__ ind_,
@@ -43,7 +44,10 @@ namespace rocsparse
         for(J tid = rocsparse::csritsv_grid_index<BLOCKSIZE>(); tid < m;
             tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
         {
-            const J c = (((ind_[ptr_diag_[tid] - base_ + ptr_shift_] - base_) != tid) ? 1 : 0);
+            // The candidate must lie in row tid: an empty row would borrow from its neighbor.
+            const I    k      = ptr_diag_[tid] - base_ + ptr_shift_;
+            const bool in_row = (k >= ptr_[tid] - base_) && (k < ptr_[tid + 1] - base_);
+            const J    c      = (in_row && ((ind_[k] - base_) == tid)) ? 0 : 1;
             if(c > 0)
             {
                 const J p = (tid + base_);
@@ -66,7 +70,10 @@ namespace rocsparse
             tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
         {
             static constexpr int shift = (FILL_MODE == rocsparse_fill_mode_lower) ? 1 : 0;
-            const J c = (((ind_[ptr_[tid + shift] - shift - base_] - base_) != tid) ? 1 : 0);
+            // The candidate must lie in row tid: an empty row would borrow from its neighbor.
+            const I    k      = ptr_[tid + shift] - shift - base_;
+            const bool in_row = (k >= ptr_[tid] - base_) && (k < ptr_[tid + 1] - base_);
+            const J    c      = (in_row && ((ind_[k] - base_) == tid)) ? 0 : 1;
             if(c > 0)
             {
                 const J p = (tid + base_);
@@ -88,7 +95,9 @@ namespace rocsparse
             tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
         {
             static constexpr int shift = (FILL_MODE == rocsparse_fill_mode_lower) ? 1 : 0;
-            const J c = (((ind_[ptr_[tid + shift] - shift - base_] - base_) == tid) ? 1 : 0);
+            const I              k      = ptr_[tid + shift] - shift - base_;
+            const bool           in_row = (k >= ptr_[tid] - base_) && (k < ptr_[tid + 1] - base_);
+            const J              c      = (in_row && ((ind_[k] - base_) == tid)) ? 1 : 0;
             if(c > 0)
             {
                 rocsparse::atomic_add(count, c);
@@ -285,6 +294,7 @@ namespace rocsparse
                     0,
                     handle->stream,
                     m,
+                    csr_row_ptr,
                     (const I*)info->ptr_end,
                     ptr_shift,
                     csr_col_ind,

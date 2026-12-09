@@ -452,6 +452,90 @@ namespace
                 }
     }
 
+    // Issue #15945: a numerical zero pivot found by one solve must not outlive the value
+    // that caused it. Diagonal 2x2 [2, d], b = [2, 6], analysed once with d = 3.
+    TEST_F(L2DeviceCsritsv, numerical_pivot_cleared_after_the_value_is_repaired)
+    {
+        mat_descr descr;
+        mat_info  info;
+        ASSERT_TRUE(descr.d && info.d);
+        ASSERT_EQ(rocsparse_set_mat_fill_mode(descr.d, rocsparse_fill_mode_lower),
+                  rocsparse_status_success);
+        device_vector<rocsparse_int> dptr(std::vector<rocsparse_int>{0, 1, 2});
+        device_vector<rocsparse_int> dind(std::vector<rocsparse_int>{0, 1});
+        device_vector<float>         dval(std::vector<float>{2.0f, 3.0f});
+        device_vector<float>         db(std::vector<float>{2.0f, 6.0f});
+        device_vector<float>         dy(std::vector<float>(2, 0.25f));
+        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && db.ptr && dy.ptr);
+
+        const auto trans = rocsparse_operation_none;
+        size_t     bytes = 0;
+        ASSERT_EQ(rocsparse_scsritsv_buffer_size(
+                      handle, trans, 2, 2, descr.d, dval, dptr, dind, info.d, &bytes),
+                  rocsparse_status_success);
+        ASSERT_GT(bytes, size_t{0});
+        device_vector<char> dbuf(bytes);
+        ASSERT_TRUE(dbuf.ptr);
+        ASSERT_EQ(rocsparse_scsritsv_analysis(handle,
+                                              trans,
+                                              2,
+                                              2,
+                                              descr.d,
+                                              dval,
+                                              dptr,
+                                              dind,
+                                              info.d,
+                                              rocsparse_analysis_policy_force,
+                                              rocsparse_solve_policy_auto,
+                                              dbuf),
+                  rocsparse_status_success);
+
+        // {d, expected y, expected pivot}; the analysis is never repeated.
+        const std::tuple<float, std::vector<float>, rocsparse_int> steps[]
+            = {{3.0f, {1.0f, 2.0f}, -1},
+               {0.0f, {0.25f, 0.25f}, 1},
+               {3.0f, {1.0f, 2.0f}, -1},
+               {6.0f, {1.0f, 1.0f}, -1}};
+        for(const auto& [d, want, want_pivot] : steps)
+        {
+            SCOPED_TRACE(::testing::Message() << "d = " << d);
+            const std::vector<float> val{2.0f, d};
+            ASSERT_EQ(hipMemcpy(dval.ptr, val.data(), sizeof(float) * 2, hipMemcpyHostToDevice),
+                      hipSuccess);
+            const std::vector<float> y0(2, 0.25f);
+            ASSERT_EQ(hipMemcpy(dy.ptr, y0.data(), sizeof(float) * 2, hipMemcpyHostToDevice),
+                      hipSuccess);
+            rocsparse_int iterations = 5;
+            const float   alpha      = 1.0f;
+            ASSERT_EQ(rocsparse_scsritsv_solve_ex(handle,
+                                                  &iterations,
+                                                  0,
+                                                  nullptr,
+                                                  nullptr,
+                                                  trans,
+                                                  2,
+                                                  2,
+                                                  &alpha,
+                                                  descr.d,
+                                                  dval,
+                                                  dptr,
+                                                  dind,
+                                                  info.d,
+                                                  db,
+                                                  dy,
+                                                  rocsparse_solve_policy_auto,
+                                                  dbuf),
+                      rocsparse_status_success);
+            const std::vector<float> got = to_host(dy);
+            for(size_t i = 0; i < want.size(); ++i)
+                EXPECT_NEAR(got[i], want[i], 1.0e-6f) << "y[" << i << "]";
+            rocsparse_int pivot = 123;
+            EXPECT_EQ(rocsparse_csritsv_zero_pivot(handle, descr.d, info.d, &pivot),
+                      want_pivot == -1 ? rocsparse_status_success : rocsparse_status_zero_pivot);
+            EXPECT_EQ(pivot, want_pivot);
+        }
+    }
+
     TEST_F(L2DeviceCsritsv, empty_matrices)
     {
         mat_descr descr;
@@ -1046,6 +1130,250 @@ namespace
                                 return;
                         }
         EXPECT_EQ(seen.size(), size_t{32});
+    }
+
+    // An empty row is a structural pivot whatever its neighbors hold: with lower fill,
+    // row_ptr = [0, 2, 2] and col_ind = [0, 1], A(0, 1) must not pass for the diagonal of
+    // row 1, before or after its value changes from 0 to 3.
+    TEST_F(L2DeviceCsritsv, structural_pivot_survives_an_off_diagonal_value_change)
+    {
+        mat_descr descr;
+        mat_info  info;
+        ASSERT_TRUE(descr.d && info.d);
+        ASSERT_EQ(rocsparse_set_mat_fill_mode(descr.d, rocsparse_fill_mode_lower),
+                  rocsparse_status_success);
+        const std::vector<float>     y0(2, 0.25f);
+        device_vector<rocsparse_int> dptr(std::vector<rocsparse_int>{0, 2, 2});
+        device_vector<rocsparse_int> dind(std::vector<rocsparse_int>{0, 1});
+        device_vector<float>         dval(std::vector<float>{2.0f, 0.0f});
+        device_vector<float>         db(std::vector<float>{2.0f, 6.0f});
+        device_vector<float>         dy(y0);
+        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && db.ptr && dy.ptr);
+
+        const auto trans = rocsparse_operation_none;
+        size_t     bytes = 0;
+        ASSERT_EQ(rocsparse_scsritsv_buffer_size(
+                      handle, trans, 2, 2, descr.d, dval, dptr, dind, info.d, &bytes),
+                  rocsparse_status_success);
+        ASSERT_GT(bytes, size_t{0});
+        device_vector<char> dbuf(bytes);
+        ASSERT_TRUE(dbuf.ptr);
+        ASSERT_EQ(rocsparse_scsritsv_analysis(handle,
+                                              trans,
+                                              2,
+                                              2,
+                                              descr.d,
+                                              dval,
+                                              dptr,
+                                              dind,
+                                              info.d,
+                                              rocsparse_analysis_policy_force,
+                                              rocsparse_solve_policy_auto,
+                                              dbuf),
+                  rocsparse_status_success);
+        rocsparse_int pivot = 123;
+        EXPECT_EQ(rocsparse_csritsv_zero_pivot(handle, descr.d, info.d, &pivot),
+                  rocsparse_status_zero_pivot);
+        EXPECT_EQ(pivot, 1);
+
+        for(const float off_diagonal : {0.0f, 3.0f})
+        {
+            SCOPED_TRACE(::testing::Message() << "A(0, 1) = " << off_diagonal);
+            const std::vector<float> val{2.0f, off_diagonal};
+            ASSERT_EQ(hipMemcpy(dval.ptr, val.data(), sizeof(float) * 2, hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMemcpy(dy.ptr, y0.data(), sizeof(float) * 2, hipMemcpyHostToDevice),
+                      hipSuccess);
+            rocsparse_int iterations = 5;
+            const float   alpha      = 1.0f;
+            ASSERT_EQ(rocsparse_scsritsv_solve_ex(handle,
+                                                  &iterations,
+                                                  0,
+                                                  nullptr,
+                                                  nullptr,
+                                                  trans,
+                                                  2,
+                                                  2,
+                                                  &alpha,
+                                                  descr.d,
+                                                  dval,
+                                                  dptr,
+                                                  dind,
+                                                  info.d,
+                                                  db,
+                                                  dy,
+                                                  rocsparse_solve_policy_auto,
+                                                  dbuf),
+                      rocsparse_status_success);
+            EXPECT_EQ(to_host(dy), y0);
+            pivot = 123;
+            EXPECT_EQ(rocsparse_csritsv_zero_pivot(handle, descr.d, info.d, &pivot),
+                      rocsparse_status_zero_pivot);
+            EXPECT_EQ(pivot, 1);
+        }
+    }
+
+    // A missing diagonal entry (row 1) is a structural pivot for every index width: the
+    // solve must not update the output, as with 32-bit indices.
+    template <typename I, typename J>
+    void run_spitsv_missing_diagonal(rocsparse_handle handle)
+    {
+        SCOPED_TRACE(std::string(index_name(rocsparse_ut::it_of<I>())) + "/"
+                     + index_name(rocsparse_ut::it_of<J>()));
+        const std::vector<float> y0{0.25f, 0.25f, 0.25f};
+        device_vector<I>         dptr(std::vector<I>{0, 1, 2, 5});
+        device_vector<J>         dind(std::vector<J>{0, 0, 0, 1, 2});
+        device_vector<float>     dval(std::vector<float>{4.0f, 0.5f, -0.25f, 0.5f, 6.0f});
+        device_vector<float>     dx(std::vector<float>{4.0f, 0.5f, 16.75f}), dy(y0);
+        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dx.ptr && dy.ptr);
+
+        spmat_guard mat;
+        ASSERT_EQ(rocsparse_create_csr_descr(&mat.d,
+                                             3,
+                                             3,
+                                             5,
+                                             dptr.ptr,
+                                             dind.ptr,
+                                             dval.ptr,
+                                             rocsparse_ut::it_of<I>(),
+                                             rocsparse_ut::it_of<J>(),
+                                             rocsparse_index_base_zero,
+                                             rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        const rocsparse_fill_mode fill = rocsparse_fill_mode_lower;
+        const rocsparse_diag_type diag = rocsparse_diag_type_non_unit;
+        ASSERT_EQ(
+            rocsparse_spmat_set_attribute(mat.d, rocsparse_spmat_fill_mode, &fill, sizeof(fill)),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spmat_set_attribute(mat.d, rocsparse_spmat_diag_type, &diag, sizeof(diag)),
+            rocsparse_status_success);
+        dnvec_guard vx, vy;
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, 3, dx, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, 3, dy, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+
+        rocsparse_int iterations = 3;
+        const float   tol = 1.0e-5f, alpha = 1.0f;
+        auto          call = [&](rocsparse_spitsv_stage stage, size_t* bytes, void* buffer) {
+            return rocsparse_spitsv(handle,
+                                    &iterations,
+                                    &tol,
+                                    nullptr,
+                                    rocsparse_operation_none,
+                                    &alpha,
+                                    mat.d,
+                                    vx.d,
+                                    vy.d,
+                                    rocsparse_datatype_f32_r,
+                                    rocsparse_spitsv_alg_default,
+                                    stage,
+                                    bytes,
+                                    buffer);
+        };
+        size_t bytes = 0;
+        ASSERT_EQ(call(rocsparse_spitsv_stage_buffer_size, &bytes, nullptr),
+                  rocsparse_status_success);
+        ASSERT_GT(bytes, size_t{0});
+        device_vector<char> dbuf(bytes);
+        ASSERT_TRUE(dbuf.ptr);
+        ASSERT_EQ(call(rocsparse_spitsv_stage_preprocess, nullptr, dbuf), rocsparse_status_success);
+        ASSERT_EQ(call(rocsparse_spitsv_stage_compute, nullptr, dbuf), rocsparse_status_success);
+        EXPECT_EQ(to_host(dy), y0);
+    }
+
+    TEST_F(L2DeviceSpitsv, missing_diagonal_for_every_index_width)
+    {
+        run_spitsv_missing_diagonal<int32_t, int32_t>(handle);
+        run_spitsv_missing_diagonal<int64_t, int32_t>(handle);
+        run_spitsv_missing_diagonal<int64_t, int64_t>(handle);
+    }
+
+    // Issue #15936 with reuse: a stored zero on the diagonal stops the solve for every index
+    // width, and repairing that value in place lets the next compute solve without a new
+    // preprocess. Lower [[4], [0.5, d], [-0.25, 0.5, 6]] with d = 2 gives y = [1, 1, 1].
+    template <typename I, typename J>
+    void run_spitsv_repaired_stored_zero(rocsparse_handle handle)
+    {
+        SCOPED_TRACE(std::string(index_name(rocsparse_ut::it_of<I>())) + "/"
+                     + index_name(rocsparse_ut::it_of<J>()));
+        const std::vector<float> y0{0.25f, 0.25f, 0.25f};
+        device_vector<I>         dptr(std::vector<I>{0, 1, 3, 6});
+        device_vector<J>         dind(std::vector<J>{0, 0, 1, 0, 1, 2});
+        device_vector<float>     dval(std::vector<float>{4.0f, 0.5f, 0.0f, -0.25f, 0.5f, 6.0f});
+        device_vector<float>     dx(std::vector<float>{4.0f, 2.5f, 6.25f}), dy(y0);
+        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dx.ptr && dy.ptr);
+
+        spmat_guard mat;
+        ASSERT_EQ(rocsparse_create_csr_descr(&mat.d,
+                                             3,
+                                             3,
+                                             6,
+                                             dptr.ptr,
+                                             dind.ptr,
+                                             dval.ptr,
+                                             rocsparse_ut::it_of<I>(),
+                                             rocsparse_ut::it_of<J>(),
+                                             rocsparse_index_base_zero,
+                                             rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        const rocsparse_fill_mode fill = rocsparse_fill_mode_lower;
+        const rocsparse_diag_type diag = rocsparse_diag_type_non_unit;
+        ASSERT_EQ(
+            rocsparse_spmat_set_attribute(mat.d, rocsparse_spmat_fill_mode, &fill, sizeof(fill)),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spmat_set_attribute(mat.d, rocsparse_spmat_diag_type, &diag, sizeof(diag)),
+            rocsparse_status_success);
+        dnvec_guard vx, vy;
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, 3, dx, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, 3, dy, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+
+        rocsparse_int iterations = 10;
+        const float   tol = 1.0e-6f, alpha = 1.0f;
+        auto          call = [&](rocsparse_spitsv_stage stage, size_t* bytes, void* buffer) {
+            return rocsparse_spitsv(handle,
+                                    &iterations,
+                                    &tol,
+                                    nullptr,
+                                    rocsparse_operation_none,
+                                    &alpha,
+                                    mat.d,
+                                    vx.d,
+                                    vy.d,
+                                    rocsparse_datatype_f32_r,
+                                    rocsparse_spitsv_alg_default,
+                                    stage,
+                                    bytes,
+                                    buffer);
+        };
+        size_t bytes = 0;
+        ASSERT_EQ(call(rocsparse_spitsv_stage_buffer_size, &bytes, nullptr),
+                  rocsparse_status_success);
+        ASSERT_GT(bytes, size_t{0});
+        device_vector<char> dbuf(bytes);
+        ASSERT_TRUE(dbuf.ptr);
+        ASSERT_EQ(call(rocsparse_spitsv_stage_preprocess, nullptr, dbuf), rocsparse_status_success);
+        ASSERT_EQ(call(rocsparse_spitsv_stage_compute, nullptr, dbuf), rocsparse_status_success);
+        EXPECT_EQ(to_host(dy), y0) << "stored zero";
+
+        const float d = 2.0f;
+        ASSERT_EQ(hipMemcpy(dval.ptr + 2, &d, sizeof(float), hipMemcpyHostToDevice), hipSuccess);
+        iterations = 10;
+        ASSERT_EQ(call(rocsparse_spitsv_stage_compute, nullptr, dbuf), rocsparse_status_success);
+        const std::vector<float> y = to_host(dy);
+        for(size_t i = 0; i < y.size(); ++i)
+            EXPECT_NEAR(y[i], 1.0f, 1.0e-5f) << "repaired, y[" << i << "]";
+    }
+
+    TEST_F(L2DeviceSpitsv, repaired_stored_zero_for_every_index_width)
+    {
+        run_spitsv_repaired_stored_zero<int32_t, int32_t>(handle);
+        run_spitsv_repaired_stored_zero<int64_t, int32_t>(handle);
+        run_spitsv_repaired_stored_zero<int64_t, int64_t>(handle);
     }
 
     TEST_F(L2DeviceSpitsv, empty_matrix)
