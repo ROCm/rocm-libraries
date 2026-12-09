@@ -4,7 +4,14 @@ Documentation for hipSPARSE is available at
 [https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/](https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/).
 
 
-## (Unreleased) hipSPARSE
+## (Unreleased) hipSPARSE 4.10.0
+
+### Resolved issues
+* Fixed `hipsparseXgebsr2gebsc` on AMD GPUs writing through a null `bscColPtr` when the matrix has block rows and block columns but no stored blocks (`mb > 0`, `nb > 0`, `nnzb == 0`). It now returns `HIPSPARSE_STATUS_SUCCESS` without writing, as it already did for `mb == 0` or `nb == 0` and as cuSPARSE does. The documentation now states that the array arguments may be null when `mb`, `nb`, or `nnzb` is zero.
+* Fixed `hipsparse.h` not compiling as C99, C11, or C17 with `-pedantic-errors`, or as C++11 or C++14 with Clang and `-pedantic-errors`. Using a deprecated function or enumerator still warns with its message. The documentation now marks `HIPSPARSE_ORDER_COLUMN` and `hipsparseSpSM_solve` as deprecated, and the `HIPSPARSE_ORDER_COLUMN` message now says it will be removed in a future release.
+* Fixed `hipsparseSpMV` after `hipsparseCsrSetPointers` or `hipsparseCscSetPointers` replaced the arrays of a matrix descriptor that SpMV had already analyzed. It returned an error for new row or column arrays, also after `hipsparseSpMV_preprocess`, and it used the analysis of the old arrays when the same pointers were set again after their contents changed. With the rocSPARSE backend, these routines and `hipsparseCooSetPointers` now retire the SpMV state cached on the descriptor, which frees nothing, and the next `hipsparseSpMV_bufferSize`, `hipsparseSpMV_preprocess`, or `hipsparseSpMV` destroys it and analyzes the new arrays. That synchronizes the device, so while the handle stream is being captured, that call returns `HIPSPARSE_STATUS_INVALID_VALUE`, whatever the algorithm, and leaves the capture valid; the next call made outside the capture proceeds. A capture of another stream is not detected, and a graph that captured `hipsparseSpMV` on the old arrays must not be launched after that call. `hipsparseSpMatSetValues` keeps the cached state. The CUDA backend is unchanged.
+
+## (Unreleased) hipSPARSE 4.9.0
 
 ### Changed
 * Build dependency and test-data handling has changed:
@@ -17,7 +24,6 @@ Documentation for hipSPARSE is available at
 * Removed the no-op `deps` CMake project and the unused `deps/external-gtest.cmake`.
 
 ### Resolved issues
-* Fixed `hipsparseSpMV` after `hipsparseCsrSetPointers` or `hipsparseCscSetPointers` replaced the arrays of a matrix descriptor that SpMV had already analyzed. It returned an error for new row or column arrays, also after `hipsparseSpMV_preprocess`, and it used the analysis of the old arrays when the same pointers were set again after their contents changed. With the rocSPARSE backend, these routines and `hipsparseCooSetPointers` now retire the SpMV state cached on the descriptor, which frees nothing, and the next `hipsparseSpMV_bufferSize`, `hipsparseSpMV_preprocess`, or `hipsparseSpMV` destroys it and analyzes the new arrays. That synchronizes the device, so while the handle stream is being captured, that call returns `HIPSPARSE_STATUS_INVALID_VALUE`, whatever the algorithm, and leaves the capture valid; the next call made outside the capture proceeds. A capture of another stream is not detected, and a graph that captured `hipsparseSpMV` on the old arrays must not be launched after that call. `hipsparseSpMatSetValues` keeps the cached state. The CUDA backend is unchanged.
 * Fixed `hipsparseGetVersion`, which crashed when `version` was a null pointer. It now returns `HIPSPARSE_STATUS_INVALID_VALUE`.
 * Fixed missing documentation in IDEs, clangd and libclang-based binding generators. Every S/D/C/Z variant of a routine family now carries the family's documentation instead of only the first variant. Documentation for generic API functions and the `hipsparseStatus_t` and `hipsparseCsr2CscAlg_t` types is now attached to their declarations. Corrected the documentation of `hipsparseXgtsv2_bufferSizeExt`, `hipsparseXgebsr2gebsc_bufferSize`, `hipsparseXgebsr2gebsc`, `hipsparseXpruneDense2csr_bufferSizeExt`, `hipsparseXcsric02`, `hipsparseXbsric02`, `hipsparseXcsrsv2_solve`, and `hipsparseXgpsvInterleavedBatch`.
 * Fixed an integer overflow in `hipsparseXcsr2hyb` when processing matrices whose padded ELL part exceeds `INT32_MAX` (~2.1 billion) elements. The overflow caused the ELL element count to wrap to an incorrect value, resulting in undersized ELL device allocations and out-of-bounds device writes during CSR-to-HYB conversion.

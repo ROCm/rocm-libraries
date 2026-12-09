@@ -65,10 +65,13 @@ inline uint64_t fnv1aHash(const char* str) noexcept
 
 /**
  * @brief Overload for std::string
+ *
+ * Hashes every byte of the string, including embedded NUL characters, so it
+ * agrees with the std::string_view overload.
  */
 inline uint64_t fnv1aHash(const std::string& str) noexcept
 {
-    return fnv1aHash(str.c_str());
+    return fnv1aHash(reinterpret_cast<const uint8_t*>(str.data()), str.size());
 }
 
 /**
@@ -90,6 +93,8 @@ inline std::string bufferToString(const std::vector<char>& buf, size_t len)
     return {buf.data(), len};
 }
 
+// Copies a C string and stops at its first NUL, so it does not preserve embedded NUL bytes. Use a
+// counted copy when the source can contain them.
 inline void copyMaxSizeWithNullTerminator(char* destination, const char* source, size_t maxSize)
 {
     if(source == nullptr || destination == nullptr || maxSize == 0)

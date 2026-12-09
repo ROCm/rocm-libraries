@@ -101,6 +101,8 @@ UNSET_MEANINGS = {
     "graph.nodes[*].left_bound": -1.0,  # unbounded
     "graph.nodes[*].right_bound": -1.0,  # unbounded
     "graph.nodes[*].max_seq_len_kv": -1.0,  # not declared
+    "graph.nodes[*].max_total_seq_len_q": -1.0,  # not declared (SdpaBackwardAttributes.hpp)
+    "graph.nodes[*].max_total_seq_len_kv": -1.0,  # not declared
     "graph.nodes[*].relu_lower_clip": 0.0,  # cuDNN pointwise defaults
     # cuDNN's unset upper clip is the float maximum (numpy.finfo(numpy.float32).max)
     "graph.nodes[*].relu_upper_clip": 3.4028234663852886e38,
@@ -113,6 +115,7 @@ UNSET_MEANINGS = {
     "graph.nodes[*].generate_index": 0.0,  # false
     "graph.nodes[*].scale": 1 / math.sqrt(64),  # 1/sqrt(K) with K the node's q.dims[2]
     "graph.nodes[*].gate_lower_bound": -5.0,  # kda_attributes.fbs: "absent: -5.0"
+    "graph.nodes[*].declared_flops": -1.0,  # custom op work not declared: a marker
     "graph.nodes[*].pre_padding[*]": 0.0,  # a dimension the node does not have:
     "graph.nodes[*].post_padding[*]": 0.0,  # neither pads,
     "graph.nodes[*].stride[*]": 1.0,  # strides,
