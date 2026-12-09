@@ -453,6 +453,27 @@ TEST_CASE("GEMM: W4A16 Stream-K sharing tiles is not charged whole waves", "[gem
   REQUIRE(latency(1024 * 4, 3) >= 0.9 * latency(1024 * 4, 0));
 }
 
+TEST_CASE("GEMM: gfx115x Stream-K workgroups run their share of all tiles' iterations", "[gemm][w4a16]") {
+  // 4096 x 1 x 11008 int4 on gfx1151 with 64 x 32 tiles: Stream-K launches more workgroups than the
+  // 64 tiles, and each runs tiles x iterations / workgroups iterations.  Charging iterations /
+  // splitting_factor put the kernel below the time to stream its weights once from DRAM.
+  const auto hardware = make_w4a16_gfx1151_hardware();
+  auto problem        = make_problem(4096, 1, 11008);
+  problem.a_dtype     = origami::data_type_t::Int4;
+  problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype = origami::data_type_t::BFloat16;
+  problem.num_cus = 40;
+  auto config     = make_config(64, 32, 128, 16, 16, 16, false, 1, 2, 0, 0, 3);
+  config.workspace_size            = std::numeric_limits<size_t>::max() / 2;
+  config.workspace_size_per_elem_c = 4;
+  const origami::gemm::context_t ctx(problem, hardware, config);
+  REQUIRE(ctx.num_wgs > ctx.num_output_tiles);
+  REQUIRE(ctx.num_wgs % ctx.num_output_tiles != 0);
+  const double weight_cycles = 4096.0 * 11008.0 / 2.0 / hardware.mem3_perf_ratio;
+  const double latency       = origami::gemm::compute_total_latency(problem, hardware, config);
+  CAPTURE(ctx.num_wgs, ctx.num_output_tiles, weight_cycles, latency);
+  CHECK(latency > weight_cycles);
+}
+
 TEST_CASE("GEMM: W4A16 Stream-K charges the partial tiles of a split", "[gemm][w4a16]") {
   auto hardware = make_w4a16_gfx1151_hardware();
   auto latency  = [&](size_t mt_m, size_t mt_n) {

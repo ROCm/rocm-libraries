@@ -3051,10 +3051,18 @@ static double tile_latency_impl(const problem_t&      problem,
   // split-K shards the full iters across WGs.  The tail iter is charged to
   // every WG (a uniform charge that models better than StreamK's per-tile tail).
   const long total_full_iters = static_cast<long>(K / MT_K);
-  const long k_iters          = (splitting_factor > 1)
+  long k_iters                = (splitting_factor > 1)
                                     ? static_cast<long>(math::safe_ceil_div(
                                  static_cast<size_t>(total_full_iters), splitting_factor))
                                     : total_full_iters;
+  // gfx115x Stream-K with more workgroups than tiles: each workgroup runs tiles x iterations /
+  // workgroups iterations, more than iterations / splitting_factor unless the workgroups are a
+  // multiple of the tiles (80 workgroups on 64 tiles run 1.6 tiles' iterations per CU, not 1).
+  if (config.stream_k > 0 && is_gfx115X(hardware) && context.num_wgs > context.num_output_tiles)
+    k_iters = std::max<long>(k_iters,
+                             static_cast<long>(math::safe_ceil_div(
+                                 context.num_output_tiles * static_cast<size_t>(total_full_iters),
+                                 context.num_wgs)));
   const long num_main_iters = std::max<long>(k_iters - pgr, 0);
   const long num_ngll_iters = (k_iters > 0 && pgr > 1)
       ? std::min<long>(pgr - 1, k_iters - 1) : 0;
