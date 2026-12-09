@@ -457,7 +457,6 @@ INSTANTIATE_TEST_SUITE_P(StandardBatchPaddingFits,
                          testing::Combine(testing::Values(GetInRangeParams()),
                                           testing::Values(GetBatchPaddingFitsConvCase())));
 
-
 TEST(CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE, Fp16OverInt32ForcesFp32AtomicReduction)
 {
     const auto conv_case = GetFp16NchwInWindowConvCase();
