@@ -1593,6 +1593,51 @@ TEST_F(PrecondItilu0, sync_split_returns_the_last_sweep)
     }
     check(double{}, 1, 2);
     check(double{}, 2, 1);
+    check(double{}, 1, 1);
+}
+
+// (nmaxiter, nfreeiter) = (1, 1) runs two sweeps in one outer iteration: compute_ex must
+// match two one-sweep calls of the plain compute. From A = [[4, 2], [2, 5]], D(1) is 1
+// after the first sweep and 4 after the second.
+TEST_F(PrecondItilu0, sync_split_free_sweep_matches_two_plain_sweeps)
+{
+    const auto         alg = rocsparse_itilu0_alg_sync_split;
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {4.0, 2.0, 2.0, 5.0};
+
+    itilu0_run<double> one_call;
+    ASSERT_NO_FATAL_FAILURE(one_call.prepare(handle, alg, a, 0, 1));
+    ASSERT_EQ(one_call.compute(handle, default_tol<double>(), 1).compute_status,
+              rocsparse_status_success);
+
+    itilu0_run<double> plain;
+    ASSERT_NO_FATAL_FAILURE(plain.prepare(handle, alg, a, 0, 1));
+    for(const double want_d1 : {1.0, 4.0})
+    {
+        SCOPED_TRACE("D(1) = " + std::to_string(want_d1));
+        rocsparse_int nmaxiter = 1;
+        ASSERT_EQ(plain_compute<double>(handle,
+                                        alg,
+                                        0,
+                                        &nmaxiter,
+                                        default_tol<double>(),
+                                        a.n,
+                                        a.nnz(),
+                                        plain.drow,
+                                        plain.dcol,
+                                        plain.dval,
+                                        plain.dilu,
+                                        rocsparse_index_base_zero,
+                                        plain.buffer_size,
+                                        plain.buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_EQ(to_host(plain.dilu)[3], want_d1);
+    }
+    EXPECT_EQ(to_host(one_call.dilu), to_host(plain.dilu));
 }
 
 // A residual-only stop returns the factor whose residual it measured. From the start
