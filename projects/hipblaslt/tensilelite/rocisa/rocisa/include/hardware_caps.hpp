@@ -547,6 +547,13 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["UsesWave64OccupancyDivisor"] = rv["UsesLegacyOccupancyModel"] || isaVersion[0] == 12;
     // (c) gfx11 (RDNA) shares a 128 KB LDS pool across the WGP (2x the per-workgroup cap).
     rv["SharesLdsPoolAcrossWGP"]     = isaVersion[0] == 11;
+    // setOccupancyLimits (KernelWriterAssembly): gfx12 and gfx117x have no modeled binding VGPR
+    // occupancy limit yet, so they skip the register-pool cap entirely (TODO: model them).
+    rv["SkipsOccupancyVgprLimit"]    = isaVersion[0] == 12
+                                       || (isaVersion[0] == 11 && isaVersion[1] == 7);
+    // gfx11 occupancy counts workgroups, so PhysicalMaxVgpr/occupancy over-allows; it caps the
+    // VGPR pool at the modeled per-wave budget (maxVgprs) instead of the legacy divisor.
+    rv["UsesModeledVgprOccupancyLimit"] = isaVersion[0] == 11;
     // gfx125x: s_wait_dscnt 0 alone does not order a DS store against a later tensor access of
     // the same LDS bytes, so those kernels emit an LDS no-op atomic (AsmMemoryHelpers) to force
     // the ordering. True for gfx1250 (12.5.0 and 12.5.1), false elsewhere.

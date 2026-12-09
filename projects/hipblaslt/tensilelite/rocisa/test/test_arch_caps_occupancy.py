@@ -37,20 +37,20 @@ def _assembler():
 # (by construction == original KernelWriterAssembly literals)
 _CASES = [
     # gfx90a / gfx942 / gfx950 (CDNA): modern model, per-workgroup LDS pool
-    ((9, 0, 10), 64, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=0, SharesLdsPoolAcrossWGP=0)),
-    ((9, 4, 2),  64, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=0, SharesLdsPoolAcrossWGP=0)),
-    ((9, 5, 0),  64, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=0, SharesLdsPoolAcrossWGP=0)),
+    ((9, 0, 10), 64, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=0, SharesLdsPoolAcrossWGP=0, SkipsOccupancyVgprLimit=0, UsesModeledVgprOccupancyLimit=0)),
+    ((9, 4, 2),  64, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=0, SharesLdsPoolAcrossWGP=0, SkipsOccupancyVgprLimit=0, UsesModeledVgprOccupancyLimit=0)),
+    ((9, 5, 0),  64, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=0, SharesLdsPoolAcrossWGP=0, SkipsOccupancyVgprLimit=0, UsesModeledVgprOccupancyLimit=0)),
     # gfx1030 (gfx10): legacy model + wave64 divisor, no shared WGP pool
-    ((10, 3, 0), 32, dict(UsesLegacyOccupancyModel=1, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=0)),
-    # gfx1100 (gfx11, non-117x): modern model but WGP shares the LDS pool (2x)
-    ((11, 0, 0), 32, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=0, SharesLdsPoolAcrossWGP=1)),
-    # gfx117x: legacy model + wave64 divisor + shared WGP pool (all three)
-    ((11, 7, 0), 32, dict(UsesLegacyOccupancyModel=1, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=1)),
-    ((11, 7, 1), 32, dict(UsesLegacyOccupancyModel=1, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=1)),
-    # gfx1200 (gfx12, non-12.5): modern model but gfx12 keeps the wave64 divisor
-    ((12, 0, 0), 32, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=0)),
-    # gfx1250 (gfx12.5): legacy model + wave64 divisor, per-workgroup LDS pool
-    ((12, 5, 0), 32, dict(UsesLegacyOccupancyModel=1, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=0)),
+    ((10, 3, 0), 32, dict(UsesLegacyOccupancyModel=1, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=0, SkipsOccupancyVgprLimit=0, UsesModeledVgprOccupancyLimit=0)),
+    # gfx1100 (gfx11, non-117x): modern model, WGP shares the LDS pool (2x) and caps VGPR to the model
+    ((11, 0, 0), 32, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=0, SharesLdsPoolAcrossWGP=1, SkipsOccupancyVgprLimit=0, UsesModeledVgprOccupancyLimit=1)),
+    # gfx117x: legacy model + wave64 divisor + shared WGP pool + caps VGPR + skips the occupancy VGPR limit
+    ((11, 7, 0), 32, dict(UsesLegacyOccupancyModel=1, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=1, SkipsOccupancyVgprLimit=1, UsesModeledVgprOccupancyLimit=1)),
+    ((11, 7, 1), 32, dict(UsesLegacyOccupancyModel=1, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=1, SkipsOccupancyVgprLimit=1, UsesModeledVgprOccupancyLimit=1)),
+    # gfx1200 (gfx12, non-12.5): modern model, gfx12 keeps the wave64 divisor and skips the occupancy VGPR limit
+    ((12, 0, 0), 32, dict(UsesLegacyOccupancyModel=0, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=0, SkipsOccupancyVgprLimit=1, UsesModeledVgprOccupancyLimit=0)),
+    # gfx1250 (gfx12.5): legacy model + wave64 divisor, per-workgroup LDS pool, skips the occupancy VGPR limit
+    ((12, 5, 0), 32, dict(UsesLegacyOccupancyModel=1, UsesWave64OccupancyDivisor=1, SharesLdsPoolAcrossWGP=0, SkipsOccupancyVgprLimit=1, UsesModeledVgprOccupancyLimit=0)),
 ]
 
 
