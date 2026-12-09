@@ -489,12 +489,13 @@ def read_key(cfg: dict) -> str:
 
 def logins_env(cfg: dict) -> dict[str, str]:
     """Where gh's read login lives (GH_CONFIG_DIR), as rk gives its own children (config.env): the session's own gh
-    calls, its subagents' too, run logged in, and only read. Nothing of the atlassian CLI's: the session's JIRA calls
-    are `rk atlassian`, which runs the CLI with its login (in the container, as the writer).
+    calls, its subagents' too, run logged in, and only read; and git's login to GitHub with it (git_auth.env), so that
+    their git reads a private repository too. Nothing of the atlassian CLI's: the session's JIRA calls are
+    `rk atlassian`, which runs the CLI with its login (in the container, as the writer).
     """
-    from . import gh
+    from . import gh, git_auth
 
-    return dict(gh.settings(cfg)[1])
+    return {**gh.settings(cfg)[1], **git_auth.env(cfg)}
 
 
 def session_env(cfg: dict) -> dict[str, str]:

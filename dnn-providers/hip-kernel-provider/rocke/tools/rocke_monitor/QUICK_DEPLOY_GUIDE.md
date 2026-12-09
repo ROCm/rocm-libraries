@@ -160,6 +160,9 @@ one there. Make the read login one of these instead:
 Either may be able to write too. On a private repository that is allowed: the monitor only reads with the read login.
 The write login is made as above.
 
+The monitor's own git clones and fetches the repository with the read login too: gh answers git when GitHub asks for a
+login. The PR code the monitor runs never gets it.
+
 ## With Claude Code
 
 If Claude Code is on this host, it can walk you through steps 1 and 2: run `claude` in the package folder and type

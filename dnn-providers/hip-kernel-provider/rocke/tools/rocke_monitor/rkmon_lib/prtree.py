@@ -188,7 +188,17 @@ def blobs(repo: str, rev: str, paths: list[str]) -> list[str]:
     fetched. No path, no blob."""
     if not paths:
         return []
-    listing = gitops.git(repo, "ls-tree", "-r", "-z", rev, "--", *paths, lazy=False)
+    listing = gitops.git(
+        repo,
+        "ls-tree",
+        "-r",
+        "-z",
+        rev,
+        "--",
+        *paths,
+        lazy=False,
+        errors="surrogateescape",  # file names need not be UTF-8
+    )
     return [
         e.split("\t", 1)[0].split()[2]
         for e in listing.split("\0")
@@ -210,6 +220,7 @@ def diff_blobs(repo: str, a: str, b: str, paths: list[str] | None = None) -> lis
         b,
         *(["--", *paths] if paths else []),
         lazy=False,
+        errors="surrogateescape",  # file names need not be UTF-8
     ).split("\0")
     ids = []
     for meta in out[0::2]:  # each entry: its modes, ids and status, then its path

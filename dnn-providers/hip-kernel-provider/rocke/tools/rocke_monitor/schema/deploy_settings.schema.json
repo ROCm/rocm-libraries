@@ -1021,7 +1021,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "work_folder": {
-                      "description": "The folder on the cluster for the monitor's copy of the repository and each job's files, on one line: relative to ssh_user's home folder, or absolute. The GPU nodes must be able to read it, for example on a shared home folder. Default: \"rkmon-gpu\".",
+                      "description": "The folder on the cluster for each job's files (the trees the monitor sends it among them), on one line: relative to ssh_user's home folder, or absolute. The GPU nodes must be able to read it, for example on a shared home folder. Default: \"rkmon-gpu\".",
                       "type": "string",
                       "pattern": "^[^\\n\\r\\x00]*[^\\s\\x00][^\\n\\r\\x00]*$",
                       "default": "rkmon-gpu",
@@ -1078,10 +1078,10 @@
                       "x-internal": "gpu.env"
                     },
                     "clone_url": {
-                      "description": "Where the cluster clones the repository from, if not GitHub (for example, a mirror inside your network): an address with no spaces. Leave blank to clone from GitHub.",
+                      "description": "Not read: the cluster clones nothing, as the GPU jobs get their trees from the monitor's own clone over ssh. A value here, an address with no spaces, changes nothing. Leave blank as nothing reads it.",
                       "type": "string",
                       "pattern": "^[^\\s\\x00]*$",
-                      "x-blank": "to clone from GitHub",
+                      "x-blank": "as nothing reads it",
                       "default": "",
                       "x-class": "private",
                       "x-used-by": [

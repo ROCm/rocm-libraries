@@ -669,10 +669,13 @@ def env_data(entry: dict, site: str, plugins: str, path: str) -> dict:
     env = run_env(entry, site, plugins)
     with open(path, "wb") as fh:
         fh.write(pr_env.data(env))
+    written = pr_env.allowed(
+        env
+    )  # the file's names: the listed ones, and pr_env.FIXED's
     return {
         k: v
         for k, v in sorted(env.items())
-        if not pr_env.listed(k) and os.environ.get(k) != v
+        if k not in written and os.environ.get(k) != v
     }
 
 

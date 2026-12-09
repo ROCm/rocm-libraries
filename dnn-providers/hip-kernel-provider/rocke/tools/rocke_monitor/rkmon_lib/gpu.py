@@ -10,11 +10,13 @@ The operator's rules:
 - GPU work only. A job runs only the cases the review's local checks skipped for want of a GPU (their skip reason
   matches gpu.skip_pattern, such as one that names a GPU or a device), on the PR's head merged with the develop the
   checks used. Builds, CPU tests, lint and goldens stay local.
-- Queue, never wait inline. Staging and submitting run as a local background job: the login host fetches the PR's head
-  and develop from GitHub itself (nothing is pushed from here), checks rocKE's provider folder out at the merge and at
-  develop, and submits one batch job with sbatch: gpu.gpus_per_job GPUs of the target's type, under the quality of
-  service gpu.qos names (the account's default when it names none). The Slurm job ID is recorded and the review goes
-  on.
+- Queue, never wait inline. Staging and submitting run as a local background job (`stage_body`): it packs rocKE's
+  provider folder at the merge (the head alone when the merge conflicts) and at develop from the monitor's own clone
+  (rkmon_lib/gpu_pack.py: develop's tree, and the files the merge changes against it), sends them over the ssh
+  connection that runs the login host's script (`stage_script`), which unpacks them in the job's folder, and submits
+  one batch job with sbatch: gpu.gpus_per_job GPUs of the target's type, under the quality of service gpu.qos names
+  (the account's default when it names none). The login host reads nothing from GitHub and needs no git, so a private
+  repository needs no login there. The Slurm job ID is recorded and the review goes on.
 - Never block a review. `rk post` adds a "GPU tests" row to the review's first table, pending (which cases, which
   target); `rk gpu-row N` updates that row in place once the job ends (the tick's GPU_DONE line says when).
 - Before blaming the PR, develop runs on the same node: in the same job, every failing case runs again on develop's
@@ -54,9 +56,7 @@ import tarfile
 
 from . import (
     config,
-    deploy,
     deploy_tree,
-    derived,
     file_types,
     host_keys,
     jobs,
@@ -425,7 +425,7 @@ def _sh(value: str) -> str:
 
 
 def remote_dir(cfg: dict) -> str:
-    """The login host's folder for the monitor's clone and job folders, as a bash word."""
+    """The login host's folder for the job folders, as a bash word."""
     d = str(registry.value(cfg, "gpu.remote_dir", registry.FALSY)).rstrip("/")
     if d.startswith(("/", "~/")):
         return _sh(d)
@@ -644,19 +644,14 @@ def job_script(cfg: dict, job: dict) -> str:
 
 
 def stage_script(cfg: dict, job: dict) -> str:
-    """For the login host (bash -s): fetch the PR's head and develop from GitHub into the monitor's blobless clone
-    there, check rocKE's provider folder out at the merge (or the head alone, when the merge conflicts) and at
-    develop, write the job's files, and submit it, trying each account in turn. Prints SUBMITTED <id> <account>,
-    ACCOUNT_REFUSED <account> <why>, or STAGE_FAIL / SUBMIT_FAIL <why>. One staging at a time on the login host
-    (flock)."""
+    """For the login host (bash -s), which reads it from the staging's ssh connection, then the trees after it: SIZE
+    bytes (its first line sets SIZE), the payload rkmon_lib/gpu_pack.py packs from the monitor's clone. The script is
+    one function, run once bash has read all of it, so the bytes after it are left for `head -c` to read: the payload
+    unpacked into the job's folder (develop's tree in dev/, the job's in pr/: develop's with the PR's files over it, or
+    a develop job's own in pr/ alone), the job's files written, and the job submitted, trying each account in turn.
+    Prints SUBMITTED <id> <account>, ACCOUNT_REFUSED <account> <why>, or STAGE_FAIL / SUBMIT_FAIL <why>. Each staging
+    writes its own job's folder alone. The login host reads nothing from GitHub."""
     g = settings(cfg)
-    url = g["clone_url"] or derived.github_address(cfg["repo"])
-    since = cfg.get("clone_since") or deploy.default_since()
-    sparse = " ".join(shlex.quote(s) for s in paths.sparse_dirs(cfg))
-    n, head, dev = job.get("pr"), job["head"], job["develop"]
-    refspecs = ([f"+refs/pull/{n}/head:refs/rkmon/pr{n}"] if n else []) + [
-        f"+refs/heads/{config.base_branch(cfg)}:refs/rkmon/develop"
-    ]
     exclude = sorted(
         (set(g["exclude"]) | set(job.get("excluded") or []))
         - {job.get("nodelist") or ""}
@@ -686,31 +681,29 @@ def stage_script(cfg: dict, job: dict) -> str:
         sb.append(f"--nodelist={shlex.quote(job['nodelist'])}")
     tools = paths.PACKAGE / "tools"
     lines = [
+        "stage() {",
         "set -u",
-        "export LC_ALL=C GIT_TERMINAL_PROMPT=0",
-        f"D={remote_dir(cfg)}; J=\"$D/jobs/{job['id']}\"; HEAD={head}; DEV={dev}; MODE={job['mode']}",
+        "export LC_ALL=C",
+        f"D={remote_dir(cfg)}; J=\"$D/jobs/{job['id']}\"; I=\"$J/in\"",
         'mkdir -p "$D/jobs" || { echo "STAGE_FAIL cannot make the remote folder"; exit 0; }',
-        'if command -v flock >/dev/null 2>&1; then exec 9>"$D/.stage.lock"; flock -w 900 9 || '
-        '{ echo "STAGE_FAIL the remote clone stayed busy for 15 min"; exit 0; }; fi',
-        'if [ ! -d "$D/repo/.git" ]; then rm -rf "$D/repo"; '
-        f'git clone -q --filter=blob:none --no-checkout --shallow-since={since} {shlex.quote(url)} "$D/repo" '
-        '> "$D/clone.log" 2>&1 || { echo "STAGE_FAIL clone: $(tail -1 "$D/clone.log" | cut -c1-200)"; exit 0; }; '
-        'git -C "$D/repo" config extensions.worktreeConfig true; fi',
-        f'git -C "$D/repo" fetch -q --filter=blob:none --shallow-since={since} origin {" ".join(refspecs)} '
-        '> "$D/fetch.log" 2>&1 || { echo "STAGE_FAIL fetch: $(tail -1 "$D/fetch.log" | cut -c1-200)"; exit 0; }',
-        'for C in "$HEAD" "$DEV"; do git -C "$D/repo" cat-file -e "$C^{commit}" 2>/dev/null || '
-        'git -C "$D/repo" fetch -q --filter=blob:none origin "$C" >/dev/null 2>&1 || '
-        '{ echo "STAGE_FAIL ${C:0:10} is not on GitHub (the PR moved, or develop was rewritten)"; exit 0; }; done',
-        'rm -rf "$J"; git -C "$D/repo" worktree prune; mkdir -p "$J/out" "$J/tools/pytest_plugins"',
-        f'add() {{ git -C "$D/repo" worktree add -q --no-checkout --detach "$J/$1" "$2" && git -C "$J/$1" '
-        f'sparse-checkout set --no-cone {sparse} && git -C "$J/$1" checkout -q --detach "$2"; }}',
-        'add pr "$HEAD" > "$J/stage.log" 2>&1 || { echo "STAGE_FAIL checkout of ${HEAD:0:10}: $(tail -1 "$J/stage.log" '
-        '| cut -c1-200)"; exit 0; }',
-        'if [ "$MODE" = merge ]; then git -C "$J/pr" -c user.name=rkmon -c user.email=rkmon@localhost merge -q --no-ff '
-        '--no-edit "$DEV" >> "$J/stage.log" 2>&1 || { git -C "$J/pr" merge --abort >/dev/null 2>&1; MODE=head; }; fi',
-        'if [ "$MODE" != develop ]; then add dev "$DEV" >> "$J/stage.log" 2>&1 || { echo "STAGE_FAIL checkout of '
-        'develop ${DEV:0:10}"; exit 0; }; fi',
-        'echo "$MODE" > "$J/mode"',
+        'rm -rf "$J"; mkdir -p "$J/out" "$J/tools/pytest_plugins" "$I" || '
+        '{ echo "STAGE_FAIL cannot make the job folder"; exit 0; }',
+        'head -c "$SIZE" > "$I/payload.tar"',
+        '[ "$(wc -c < "$I/payload.tar")" -eq "$SIZE" ] || '
+        '{ echo "STAGE_FAIL the trees did not arrive whole"; exit 0; }',
+        'tar -xf "$I/payload.tar" -C "$I" && MODE=$(cat "$I/mode") || '
+        '{ echo "STAGE_FAIL the trees cannot be unpacked"; exit 0; }',
+        # develop's tree in dev/ (a develop job's own in pr/); the job's in pr/: develop's, less the files it deletes
+        # and the folders that leaves empty (as a checkout has none), with its own files over it (or its whole tree,
+        # when the payload says `whole`)
+        'T=dev; [ "$MODE" = develop ] && T=pr',
+        'mkdir "$J/$T" && tar -xzf "$I/base.tar.gz" -C "$J/$T" || '
+        '{ echo "STAGE_FAIL the develop tree cannot be unpacked"; exit 0; }',
+        'if [ "$MODE" != develop ]; then { if [ -e "$I/whole" ]; then mkdir "$J/pr"; else cp -a "$J/dev" "$J/pr" && '
+        '(cd "$J/pr" && xargs -0 -r rm -f -- < "$I/deleted" && { grep -z / "$I/deleted" | sed -z "s|/[^/]*\\$||" | '
+        "sort -zu | xargs -0 -r rmdir -p --ignore-fail-on-non-empty -- 2>/dev/null; true; }); fi; } && "
+        'tar -xzf "$I/pr.tar.gz" -C "$J/pr" || { echo "STAGE_FAIL the tree of the PR cannot be made"; exit 0; }; fi',
+        'rm -rf "$I"; echo "$MODE" > "$J/mode"',
         *_heredoc('"$J/cases.txt"', "\n".join(job["cases"]) + "\n"),
         *_heredoc('"$J/job.sh"', job_script(cfg, job), "755"),
         *_heredoc(
@@ -733,6 +726,8 @@ def stage_script(cfg: dict, job: dict) -> str:
         'else echo "SUBMIT_FAIL $WHY"; exit 0; fi',
         "done",
         'echo "SUBMIT_FAIL every account was refused"',
+        "}",
+        "stage; exit 0",
     ]
     return "\n".join(lines) + "\n"
 
@@ -797,6 +792,58 @@ def start(
     return out
 
 
+PAYLOAD = "payload.tar"  # the trees, in the job's local folder while the staging runs (rkmon_lib/gpu_pack.py)
+# What the login host must have: Slurm's tools, and tar and gzip for the trees the staging sends (no git: it reads no
+# repository).
+TOOLS = {"sbatch", "squeue", "scancel", "tar", "gzip"}
+# A clone of the repository the remote folder may hold, which no job reads: the monitor's own (its git settings turn
+# worktreeConfig on, and its refs are under refs/rkmon/), with its logs and its lock. _collect removes them, once
+# (state `older_clone_checked`); a `repo` folder without both marks is never touched.
+OLDER_CLONE = (
+    'R="$D/repo/.git"; if grep -qis "^[[:space:]]*worktreeconfig[[:space:]]*=[[:space:]]*true" "$R/config" && '
+    '{ [ -d "$R/refs/rkmon" ] || grep -qs " refs/rkmon/" "$R/packed-refs"; }; then '
+    'rm -rf "$D/repo" "$D/clone.log" "$D/fetch.log" "$D/.stage.lock"; fi; echo OLDER_CLONE_CHECKED\n'
+)
+
+
+def stage_body(cfg: dict, job: dict, d: pathlib.Path) -> str:
+    """The local staging job, in the job's folder D: the trees packed from the monitor's clone (tools/gpu_pack.py: the
+    PR's head merged with develop, or the head alone, and develop's; a develop job's own), then over one ssh
+    connection the login host's script (stage.sh, `stage_script`) and the trees after it. A packing that fails is the
+    staging's STAGE_FAIL line, and nothing goes to the login host."""
+    argv = " ".join(shlex.quote(a) for a in ssh_argv(cfg, "bash -s"))
+    pack = [
+        "python3",
+        "-I",
+        "-B",
+        str(paths.PACKAGE / "tools" / "gpu_pack.py"),
+        "--repo",
+        paths.get(cfg, "repo"),
+        "--out",
+        str(d / PAYLOAD),
+        "--mode",
+        job["mode"],
+        "--head",
+        job["head"],
+        "--develop",
+        job["develop"],
+        "--base-branch",
+        config.base_branch(cfg),
+        *(["--pr", str(job["pr"])] if job.get("pr") else []),
+        "--",
+        *paths.sparse_dirs(cfg),
+    ]
+    return (
+        f'O={shlex.quote(str(d))}; P="$O/{PAYLOAD}"\n'
+        f'{" ".join(shlex.quote(a) for a in pack)} > "$O/pack.out" 2> "$O/pack.err"\n'
+        'if ! grep -q "^MODE " "$O/pack.out"; then rm -f "$P"; { grep "^STAGE_FAIL " "$O/pack.out" || '
+        'echo "STAGE_FAIL the trees were not packed: $(tail -1 "$O/pack.err" | cut -c1-200)"; } > "$O/stage.out"; '
+        "exit 0; fi\n"
+        f'{{ echo "SIZE=$(stat -c %s "$P")"; cat "$O/stage.sh" "$P"; }} | {argv} > "$O/stage.out" 2> "$O/stage.err"\n'
+        'echo "ssh rc=$?" >> "$O/stage.err"; rm -f "$P"\n'
+    )
+
+
 def _stage(cfg: dict, store, job: dict) -> str:
     d = local_dir(cfg, job["id"])
     d.mkdir(parents=True, exist_ok=True)
@@ -804,14 +851,14 @@ def _stage(cfg: dict, store, job: dict) -> str:
         "notice.md",
         "stage.out",
         "stage.err",
+        "pack.out",
+        "pack.err",
+        PAYLOAD,
+        PAYLOAD + ".part",
     ):  # a resend keeps nothing of its last try
         (d / name).unlink(missing_ok=True)
     (d / "stage.sh").write_text(stage_script(cfg, job), encoding="utf-8")
-    argv = " ".join(shlex.quote(a) for a in ssh_argv(cfg, "bash -s"))
-    body = (
-        f'O={shlex.quote(str(d))}\n{argv} < "$O/stage.sh" > "$O/stage.out" 2> "$O/stage.err"\n'
-        'echo "ssh rc=$?" >> "$O/stage.err"\n'
-    )
+    body = stage_body(cfg, job, d)
     # Each try its own local job: job ids count seconds, and a resend can come within the second of the first try.
     job["stage_job"] = jobs.start(
         store,
@@ -1238,7 +1285,8 @@ def _leftovers(cfg: dict, st: dict, store, queue: dict) -> list[str]:
 
 
 def _collect(cfg: dict, st: dict, store, ended: list[dict]) -> list[str]:
-    """Copy each ended job's results here, then remove its folder (and worktrees) on the login host."""
+    """Copy each ended job's results here, then remove its folder on the login host (and, once, the clone OLDER_CLONE
+    names)."""
     names = " ".join(shlex.quote(j["id"]) for j in ended)
     wanted = " ".join(shlex.quote(f) for f in RESULT_FILES)
     script = (
@@ -1261,12 +1309,14 @@ def _collect(cfg: dict, st: dict, store, ended: list[dict]) -> list[str]:
     gone = [j["id"] for j in ended if j["state"] not in ACTIVE]
     if gone:
         names = " ".join(shlex.quote(i) for i in gone)
-        remote(
+        older = not state(st).get("older_clone_checked")
+        p = remote(
             cfg,
-            f'D={remote_dir(cfg)}; for j in {names}; do for w in pr dev; do [ -d "$D/jobs/$j/$w" ] && '
-            f'git -C "$D/repo" worktree remove --force "$D/jobs/$j/$w" >/dev/null 2>&1; done; '
-            f'rm -rf "$D/jobs/$j"; done; git -C "$D/repo" worktree prune >/dev/null 2>&1; true\n',
+            f'D={remote_dir(cfg)}; for j in {names}; do rm -rf "$D/jobs/$j"; done\n'
+            + (OLDER_CLONE if older else "true\n"),
         )
+        if older and p.returncode == 0 and "OLDER_CLONE_CHECKED" in p.stdout:
+            state(st)["older_clone_checked"] = True
     return out
 
 
@@ -1816,8 +1866,8 @@ def queue_lines(cfg: dict) -> list[str]:
 
 def check(cfg: dict) -> list[str]:
     """`rk gpu-check` (and rk doctor's GPU cluster row, reach.gpu_cluster): what the login host has, read-only: the
-    partition's nodes by GPU type (with the constraint), the login's accounts, the Slurm tools, git and the remote
-    Python with pytest.
+    partition's nodes by GPU type (with the constraint), the login's accounts, the Slurm tools, tar (the staging
+    unpacks the trees with it: no git there) and the remote Python with pytest.
     """
     why = host_keys.unrecorded(cfg, host_keys.GPU)
     if why:
@@ -1825,9 +1875,8 @@ def check(cfg: dict) -> list[str]:
     g = settings(cfg)
     py = _sh(g["remote_python"]) if g["remote_python"] else "python3"
     script = (
-        f'for t in sbatch squeue sacct scancel sinfo git; do command -v $t >/dev/null 2>&1 && echo "TOOL $t"; '
-        "done\n"
-        'echo "GIT $(git --version 2>/dev/null)"\n'
+        f'for t in {" ".join(sorted(TOOLS | {"sacct", "sinfo"}))}; do command -v $t >/dev/null 2>&1 && '
+        'echo "TOOL $t"; done\n'
         f"echo \"PY $({py} -c 'import sys, pytest; print(sys.version.split()[0], pytest.__version__)' 2>&1 | "
         'tail -1)"\n'
         f"sinfo -h -p {shlex.quote(g['partition'] or 'none')} -N -o '%N|%G|%t|%f' 2>&1 | sed 's/^/NODE /'\n"
@@ -1840,16 +1889,11 @@ def check(cfg: dict) -> list[str]:
         ]
     tools = {ln.split()[1] for ln in p.stdout.splitlines() if ln.startswith("TOOL ")}
     out = [
-        ("PASS" if {"sbatch", "squeue", "scancel", "git"} <= tools else "FAIL")
+        ("PASS" if TOOLS <= tools else "FAIL")
         + " tools on the login host: "
         + ", ".join(sorted(tools))
+        + (f" (missing: {', '.join(sorted(TOOLS - tools))})" if TOOLS - tools else "")
     ]
-    gv = next((ln[4:] for ln in p.stdout.splitlines() if ln.startswith("GIT ")), "")
-    v = tuple(int(x) for x in re.findall(r"\d+", gv)[:2])
-    out.append(
-        ("PASS" if v >= (2, 25) else "FAIL")
-        + f" git there: {gv or 'missing'} (sparse worktrees need 2.25)"
-    )
     pv = next((ln[3:] for ln in p.stdout.splitlines() if ln.startswith("PY ")), "")
     out.append(
         ("PASS" if re.match(r"\d+\.\d+", pv) else "FAIL")

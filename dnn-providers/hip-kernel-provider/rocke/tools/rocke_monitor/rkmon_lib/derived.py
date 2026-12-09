@@ -54,7 +54,7 @@ each after the keys it reads. VALUES holds every key computed so far, by dotted 
 
 GitHub's address of the repository REPO, <org>/<repo>: `github_address(repo)`, GITHUB/<org>/<repo>, "" for a blank
 REPO. `clone_address(given, repo)`: where the monitor clones REPO from, GIVEN (a mirror's address or a local path,
-file://...), else GitHub's address of REPO. The monitor's clone (deploy.clone_url), the GPU nodes' clone (gpu), the
+file://...), else GitHub's address of REPO. The monitor's clone (deploy.clone_url), the
 repository `rkmon package update` fetches from (package_update.fetch) and update.repo (deploy_tree's rule) take them
 from here.
 

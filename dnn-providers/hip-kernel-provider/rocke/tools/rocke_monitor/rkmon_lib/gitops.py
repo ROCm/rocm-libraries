@@ -82,20 +82,51 @@ def clone_lock(repo: str, wait_s: float = CLONE_LOCK_WAIT_S):
 
 
 def git(
-    repo: str, *args: str, check: bool = True, timeout: int = 300, lazy: bool = True
+    repo: str,
+    *args: str,
+    check: bool = True,
+    timeout: int = 300,
+    lazy: bool = True,
+    errors: str = "strict",
 ) -> str:
-    """`lazy=False`: never fetch a missing object on demand (NO_LAZY_FETCH). A fetch holds the clone's lock."""
+    """`lazy=False`: never fetch a missing object on demand (NO_LAZY_FETCH). ERRORS: how the output is decoded
+    ("surrogateescape" for file names that need not be UTF-8). A fetch holds the clone's lock. A failure
+    whose words are a login GitHub did not take (a fetch, or a read's fetch of a blob the partial clone lacks) says so
+    (git_auth.failure), when git read GitHub."""
     with clone_lock(repo) if args[:1] == ("fetch",) else contextlib.nullcontext():
         p = subprocess.run(
             ["git", "-C", repo, *args],
             capture_output=True,
             text=True,
+            errors=errors,
             timeout=timeout,
             env=None if lazy else {**os.environ, **NO_LAZY_FETCH},
         )
     if check and p.returncode:
-        raise GitError(f"git {' '.join(args[:3])}: {p.stderr.strip()[:300]}")
+        from . import git_auth  # a call-time import: git_auth reads gh's settings
+
+        login = git_auth.failure(p.stderr) if _from_github(repo, p.stderr) else None
+        why = f" ({login.words})" if login else ""
+        raise GitError(f"git {' '.join(args[:3])}: {p.stderr.strip()[:300]}{why}")
     return p.stdout
+
+
+def _from_github(repo: str, said: str) -> bool:
+    """Whether git read GitHub: its words name GitHub's address, or the clone's origin is GitHub's."""
+    from . import git_auth
+
+    if git_auth.NAMED.search(said):
+        return True
+    try:
+        p = subprocess.run(
+            ["git", "-C", repo, "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return git_auth.github(p.stdout.strip())
 
 
 def grep_lines(

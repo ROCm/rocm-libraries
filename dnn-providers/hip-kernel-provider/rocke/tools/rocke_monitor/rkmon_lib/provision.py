@@ -58,12 +58,12 @@ Its steps, in order, each a row (checks.render) printed as soon as it is done, a
 What it finds goes to the internal state through state_store; it writes no config.json. A step that is in place is left
 as it is, so a run after one that finished changes nothing, nor a run after one cut short in what that one had done;
 once the record is there, a step makes only what is missing and removes nothing (`_kept`). A step that fails is a FAIL
-row, whose fix names what puts it right: for a failure one of your settings causes, that setting in your deploy settings
-file, then `<wrapper> confirm` and `<wrapper> apply` (a clone of a repository that git does not find: the repository's
-name, NO_REPOSITORY; of one with no branch of the base branch's name: the base branch, NO_BASE_BRANCH; agentic files
-with no operator login: the login); for any other (the
-network, the disk), the start again, which runs the steps again once that is put right. The steps after it do not run,
-and no record is written.
+row, whose fix names what puts it right: for a clone from GitHub that GitHub refuses the read login (git_auth.failure),
+that login; for a failure one of your settings causes, that setting in your deploy settings file, then
+`<wrapper> confirm` and `<wrapper> apply` (a clone of a repository that git does not find: the repository's name,
+NO_REPOSITORY; of one with no branch of the base branch's name: the base branch, NO_BASE_BRANCH; agentic files with no
+operator login: the login); for any other (the network, the disk), the start again, which runs the steps again once
+that is put right. The steps after it do not run, and no record is written.
 
 The record: `provisioned` in the internal state (RECORD), `package_version` and then `at`, written when every
 step has run: when the last run finished, and with which package. It is this work volume's: `rkmon adopt` leaves an
@@ -112,6 +112,7 @@ from . import (
     checks,
     config,
     deploy,
+    git_auth,
     gitops,
     image,
     one_time_move,
@@ -240,13 +241,20 @@ class _Cause(NamedTuple):
     key: str
 
 
-# The clone's: git finds no repository at the address the repository's name gives (GitHub asks a clone with no login
-# for one where it shows none; a path or a file:// address with none); or the repository has no branch of the name
-# the base branch setting gives (config.base_branch, which the clone checks out).
+# The clone's: git finds no repository at the address the repository's name gives (a path or a file:// address with
+# none, or git's words for a repository not found or a login it had none of, git_auth's; a clone from GitHub reads git's
+# words for a login GitHub did not take first, git_auth.failure, as GitHub answers a repository it shows the login none
+# of as it answers one there is none of); or the repository has no branch of the
+# name the base branch setting gives (config.base_branch, which the clone checks out).
 NO_REPOSITORY = _Cause(
     re.compile(
-        r"repository not found|repository '[^']*' (?:not found|does not exist)|could not read username"
-        r"|does not appear to be a git repository",
+        "|".join(
+            (
+                git_auth.NOT_FOUND.pattern.pattern,
+                git_auth.NO_LOGIN.pattern.pattern,
+                r"repository '[^']*' does not exist|does not appear to be a git repository",
+            )
+        ),
         re.IGNORECASE,
     ),
     "git finds no such repository",
@@ -300,15 +308,24 @@ class _Failed(Exception):
         self.row = row
 
 
-def _run(name: str, what: str, cmds: list, causes: tuple = ()) -> None:
-    """CMDS, run (deploy.run); a failure is the step NAME's FAIL row, WHAT not done: its fix is the setting of the
-    first of CAUSES whose pattern the failure's words match, else the start again."""
+def _run(
+    name: str, what: str, cmds: list, causes: tuple = (), github: str = ""
+) -> None:
+    """CMDS, run (deploy.run); a failure is the step NAME's FAIL row, WHAT not done. With GITHUB, the repository
+    <org>/<repo> CMDS read from GitHub: a failure whose words are a login GitHub did not take (git_auth.failure) is
+    fixed with the read login. Else its fix is the setting of the first of CAUSES whose pattern the failure's words
+    match, else the start again."""
     try:
         deploy.run(cmds)
     except RuntimeError as exc:
+        login = git_auth.failure(str(exc)) if github else None
         cause = next((c for c in causes if c.pattern.search(str(exc))), None)
-        found = f"{what}: {cause.words}: {exc}" if cause else f"{what}: {exc}"
-        fix = _settings_fix(cause.key) if cause else _again()
+        if login is not None:
+            found, fix = f"{what}: {login.words}: {exc}", login.fix(github, os.environ)
+        elif cause is not None:
+            found, fix = f"{what}: {cause.words}: {exc}", _settings_fix(cause.key)
+        else:
+            found, fix = f"{what}: {exc}", _again()
         raise _Failed(Check(name, Status.FAIL, found, fix)) from None
 
 
@@ -391,6 +408,7 @@ def _clone(cfg: dict, home) -> Check:
             f"{url} not cloned into {repo}",
             deploy.clone_commands(cfg, url=url),
             (NO_REPOSITORY, NO_BASE_BRANCH),
+            github=(cfg.get("repo") or "") if git_auth.github(url) else "",
         )
         clone = f"{url} cloned into {repo}, back to {since}"
     if os.path.lexists(wt):  # its checkout did not finish, or its clone is gone
@@ -734,8 +752,14 @@ def main(check: bool = False, out=print) -> int:
             out(words(rec) if rec is not None else NOT_YET.format(program=_program()))
             return 0 if rec is not None else 1
         cfg = config.load()
-        if not run(cfg, home, out):
-            return 1
+        git_auth.configure(
+            cfg
+        )  # the clone reads a private repository with the read login
+        try:
+            if not run(cfg, home, out):
+                return 1
+        finally:
+            git_auth.configure({})
     except config.ConfigError as exc:
         return applied.refuse(exc, out)
     out(DONE)

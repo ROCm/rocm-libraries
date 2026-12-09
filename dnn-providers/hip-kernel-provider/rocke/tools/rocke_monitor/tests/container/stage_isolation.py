@@ -93,7 +93,15 @@ import time
 PKG = "/opt/rocke_monitor"
 sys.path.insert(0, PKG)
 from rkmon_lib import container_layout as L  # noqa: E402
-from rkmon_lib import code_volume, control, gh, paths, prcode, writer_run  # noqa: E402
+from rkmon_lib import (
+    code_volume,
+    control,
+    gh,
+    git_auth,
+    paths,
+    prcode,
+    writer_run,
+)  # noqa: E402
 from rkmon_lib import secrets_registry as sr  # noqa: E402
 
 pr_env = paths.worker_module("pr_env")  # the environment PR code gets
@@ -184,10 +192,16 @@ pc() { local c=(); if [ "${1:-}" = -C ]; then c=(-C "$2"); shift 2; fi
 other() { if [ "$SLOT" = @LAST@ ]; then echo @BEFORE_LAST@; else echo @LAST@; fi; }
 """
 RAN = f"RAN as {L.PR_GROUP}"
-# A job script's start, as a check job's: its job folder, a key its environment should never pass on, and a slot.
+# git's login to GitHub as rk gives its jobs (git_auth.env): PR code never gets it.
+GIT_LOGIN = git_auth.with_settings(
+    {}, [(git_auth.KEY, ""), (git_auth.KEY, git_auth.helper("gh", READ_LOGIN))]
+)
+# A job script's start, as a check job's: its job folder, a key and git's login its environment should never pass on,
+# and a slot.
 SLOT7 = (
-    f"export RKMON_JOB={JOB} ANTHROPIC_API_KEY={KEY}; . {FUNCS}; "
-    "prslot 7 || { echo NO-SLOT; exit 99; }; "
+    f"export RKMON_JOB={JOB} ANTHROPIC_API_KEY={KEY} "
+    + " ".join(f"{k}={shlex.quote(v)}" for k, v in GIT_LOGIN.items())
+    + f"; . {FUNCS}; prslot 7 || {{ echo NO-SLOT; exit 99; }}; "
 )
 # What the launcher sets itself, and what a shell adds, beside the listed variables (worker/pr_env.py).
 LAUNCHER_NAMES = {"HOME", "TMPDIR", "RKMON_OUT", "RKMON_BUILD", "USER", "LOGNAME"}
@@ -211,7 +225,9 @@ ENV_PROBE = (
     "import os; e = os.environ; print('NAMES', *sorted(e)); "
     "print('VALUES', *(e.get(k) for k in "
     "('GIT_NO_LAZY_FETCH', 'USER', 'HOME', 'TMPDIR', 'RKMON_OUT', 'RKMON_BUILD'))); "
-    f"print('FIXED', *(k + '=' + str(e.get(k)) for k in {sorted(pr_env.FIXED)!r}))"
+    f"print('FIXED', *(k + '=' + str(e.get(k)) for k in {sorted(pr_env.FIXED)!r})); "
+    "print('GITKEYS', *(e[k] for k in sorted(e) if k.startswith('GIT_CONFIG_KEY_')), "
+    "*(k for k, v in e.items() if 'git-credential' in v))"
 )
 CMAKE = """cmake_minimum_required(VERSION 3.20)
 project(isolation NONE)
@@ -965,6 +981,13 @@ def pr_runners(p: Proof) -> None:
     )
     fixed = next(
         (ln.split()[1:] for ln in out.splitlines() if ln.startswith("FIXED ")), []
+    )
+    gitkeys = next(
+        (ln.split()[1:] for ln in out.splitlines() if ln.startswith("GITKEYS")), None
+    )
+    p.expect(
+        gitkeys is not None and not [k for k in gitkeys if not k.startswith("safe.")],
+        f"git's login to GitHub the job has is not in it (git settings: {' '.join(gitkeys or []) or 'none'})",
     )
     odd = [
         n

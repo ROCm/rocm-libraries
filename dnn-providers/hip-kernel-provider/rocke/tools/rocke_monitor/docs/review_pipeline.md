@@ -474,9 +474,10 @@ of a Slurm cluster reached over SSH (`rkmon_lib/gpu.py`). Every site value is a 
    whose reason names a GPU, a device, a gfx target, HIP or ROCm go, each to the target its reason names (else
    `features.review_automation.remote_gpu_tests.cluster.default_target`). Builds, CPU tests, lint and goldens stay
    local.
-2. **Queue, never wait.** When the checks end, a local background job asks the login host to fetch the PR's head and
-   develop from GitHub itself, check rocKE's provider folder out at their merge and at develop, and submit one batch job
-   per target (one GPU). The accounts are tried in order. The draft goes on to verification at once.
+2. **Queue, never wait.** When the checks end, a local background job packs rocKE's provider folder at the PR's merge
+   with develop (its head alone when the merge conflicts) and at develop from the monitor's own clone, sends them to
+   the login host over its ssh connection, and submits one batch job per target (one GPU). The login host reads nothing
+   from GitHub and needs no git. The accounts are tried in order. The draft goes on to verification at once.
 3. **Post on time.** `rk post` adds a "GPU tests" row to the review's first table: pending, with the cases and the
    target.
 4. **Judge on the node.** The job probes the node (the target's device is visible; hipcc, when there is one, compiles

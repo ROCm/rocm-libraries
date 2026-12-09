@@ -48,8 +48,11 @@ TOKEN_VARS = (
 JOB_DROP = ("GH_CONFIG_DIR", *TOKEN_VARS, "ATLASSIAN_CONFIG_DIR", "ATLASSIAN_PROXY_URL")
 # The model credentials, which a job that asks no model never gets either (job_env): the model gateways' and the Claude
 # session's variables (their keys, headers and addresses, Claude Code's login folder), by these prefixes, and any name
-# shaped like a secret's (worker/pr_env.py secret_shaped), since a model binding's key may have any name.
+# shaped like a secret's (worker/pr_env.py secret_shaped), since a model binding's key may have any name; but git's
+# settings, whose names hold KEY (GIT_SETTING: a job's git keeps every setting rk's has, git's login to GitHub among
+# them, git_auth.py, or git refuses a count with no key).
 MODEL_CREDENTIALS = ("ANTHROPIC_", "CLAUDE_", "OPENAI_")
+GIT_SETTING = re.compile(r"GIT_CONFIG_(?:KEY|VALUE)_\d+")
 # Set in the environment of the rk the broker runs as the write user (docker/rk_write.py).
 BROKERED = "RKMON_GH_BROKER"
 HOSTS_FILE = "hosts.yml"  # the file in a login's folder that keeps gh's login
@@ -186,6 +189,8 @@ def model_credential(name: str) -> bool:
     from . import paths
 
     pr_env = paths.worker_module("pr_env")
+    if GIT_SETTING.fullmatch(name):
+        return False
     return name.startswith(MODEL_CREDENTIALS) or pr_env.secret_shaped(name)
 
 

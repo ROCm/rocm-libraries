@@ -701,6 +701,7 @@ from rkmon_lib import events as ev_mod  # noqa: E402
 from rkmon_lib import prcode, review_keep, rules_tick, slots, verify_stale  # noqa: E402
 from rkmon_lib import (
     gh,
+    git_auth,
     gitops,
     jobs,
     plan as plan_mod,
@@ -2843,6 +2844,7 @@ def cmd_stop(args, cfg: dict, store) -> int:
                 print(line)
         else:
             gh.configure(whole)
+            git_auth.configure(whole)
     return control.stop(
         cfg if whole is None else whole,
         store,
@@ -4103,13 +4105,15 @@ def main(argv=None) -> int:
             cfg = load_config()
     except config.ConfigError as exc:
         return config_refused(exc)
-    gh.configure(
-        cfg
-    )  # the gh binary and its login's folder, for every gh call of this command
+    # the gh binary and its login's folder, for every gh call of this command, and git's login to GitHub with them
+    # (none in the write broker: git_auth.entries)
+    gh.configure(cfg)
+    git_auth.configure(cfg)
     try:
         return run_command(args, cfg)
     finally:
         gh.configure({})
+        git_auth.configure({})
 
 
 # The long-running commands register their process while they run (rkmon_lib/procs.py), so rk stop, rk kill and

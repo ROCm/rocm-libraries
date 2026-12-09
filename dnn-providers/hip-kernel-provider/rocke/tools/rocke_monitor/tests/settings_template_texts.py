@@ -1262,7 +1262,7 @@ features:
         excluded_nodes: []
       # Node: where jobs keep their files on the cluster, and how each GPU node is prepared.
       node:
-        # The folder on the cluster for the monitor's copy of the repository and each job's files, on one line:
+        # The folder on the cluster for each job's files (the trees the monitor sends it among them), on one line:
         # relative to ssh_user's home folder, or absolute. The GPU nodes must be able to read it, for example on a
         # shared home folder. Default: "rkmon-gpu".
         work_folder: "rkmon-gpu"
@@ -1275,8 +1275,8 @@ features:
         # Environment variables each job sets, as NAME: "value": each NAME letters, digits and '_', starting with a
         # letter or '_', and each value on one line. Example: {"HIP_VISIBLE_DEVICES": "0"}. Default: none.
         environment: {}
-        # Where the cluster clones the repository from, if not GitHub (for example, a mirror inside your network): an
-        # address with no spaces. Leave blank to clone from GitHub.
+        # Not read: the cluster clones nothing, as the GPU jobs get their trees from the monitor's own clone over ssh.
+        # A value here, an address with no spaces, changes nothing. Leave blank as nothing reads it.
         clone_url: ""
       # The most GPU targets one review runs tests on, one job each. The cluster's own limits decide how many jobs run
       # at the same time. Default: 2.

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Remote GPU tests (rkmon_lib/gpu.py), against fakes only: an ssh that runs the
 login host's side here and answers only an example host, a fake Slurm (tests/fakes/gpu/), and a local repository that
-stands in for GitHub. No real host is ever contacted.
+stands in for GitHub, which the monitor's own clone reads (the login host gets the trees from it: gpu_pack.py). No
+real host is ever contacted.
 
 What the operator's rules ask of it, each tested here: only the GPU-only cases go (those the checks skipped for want
 of a GPU); jobs queue and never hold a review (the post carries a pending row); the row is updated in place when the
@@ -19,6 +20,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -37,6 +39,8 @@ from rkmon_lib import (  # noqa: E402
     features,
     gh,
     gpu,
+    gpu_pack,
+    paths,
     post,
     report,
     settings_file,
@@ -181,6 +185,23 @@ def make_origin(base: pathlib.Path) -> tuple[str, str, str]:
     return o.resolve().as_uri(), git(o, "rev-parse", "develop"), head
 
 
+def older_clone(d: pathlib.Path, packed: bool = False) -> None:
+    """In D, the clone the monitor's staging kept there, with its logs and its lock: git settings that turn
+    worktreeConfig on, and its refs under refs/rkmon/ (in packed-refs when PACKED)."""
+    g = d / "repo" / ".git"
+    (g / "refs" / "heads").mkdir(parents=True)
+    (g / "config").write_text(
+        "[core]\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n"
+    )
+    if packed:
+        (g / "packed-refs").write_text(f"{'1' * 40} refs/rkmon/develop\n")
+    else:
+        (g / "refs" / "rkmon").mkdir()
+        (g / "refs" / "rkmon" / "develop").write_text("1" * 40 + "\n")
+    for name in ("clone.log", "fetch.log", ".stage.lock"):
+        (d / name).write_text("x\n")
+
+
 class _Base(unittest.TestCase):
     """A working folder, a state store, a fake cluster and its login host, and (once asked) the origin repository."""
 
@@ -227,7 +248,25 @@ class _Base(unittest.TestCase):
         self.tmp.cleanup()
 
     def origin(self):
+        """The repository GitHub would serve, and the monitor's own clone of it (a blobless one, of develop alone, as
+        the provision makes it): the staging packs the trees from that clone, fetching what it lacks.
+        """
         self.url, self.dev, self.head = make_origin(self.base)
+        subprocess.run(
+            [
+                "git",
+                "clone",
+                "-q",
+                "--filter=blob:none",
+                "--no-checkout",
+                "--single-branch",
+                "--branch",
+                "develop",
+            ]
+            + [self.url, paths.get(self.cfg(), "repo")],
+            check=True,
+            capture_output=True,
+        )
 
     def raw(self, mode: str = "live", **over) -> dict:
         """A configuration with the remote GPU tests on (gpu.enabled, review automation in `mode`) against the fake
@@ -252,7 +291,6 @@ class _Base(unittest.TestCase):
             accounts=["acct-a", "acct-b"],
             gres={"gfx942": "type-a", "gfx950": "type-b"},
             remote_python=str(self.base / "node" / "bin" / "python"),
-            clone_url=self.url,
             env={"FAKE_GPU": "gfx942"},
         )
         c["gpu"].update(over)
@@ -623,6 +661,23 @@ class TestFlow(_Base):
         )
         url = "https://github.com/ROCm/r/pull/7#issuecomment-4242"
         gpu.mark_posted(self.st, 7, self.head, url, body)
+        # The trees came from the monitor's clone: develop's, and the merge's (the PR's change and develop's own).
+        # The login host has no repository.
+        folder = self.remote_home / "rkmon-gpu" / "jobs" / j["id"]
+        read = {
+            t: [
+                (folder / t / K / f).read_text()
+                for f in ("platform/python/kern.py", "library/README")
+            ]
+            for t in ("dev", "pr")
+        }
+        self.assertEqual(
+            read, {"dev": ["VALUE = 1\n", "l2\n"], "pr": ["VALUE = 2\n", "l2\n"]}
+        )
+        self.assertEqual((folder / "mode").read_text(), "merge\n")
+        self.assertTrue((folder / "pr" / ".github" / "CODEOWNERS").is_file())
+        self.assertFalse((folder / "in").exists())
+        older_clone(self.remote_home / "rkmon-gpu")
         # The node runs it: the merge fails test_value, develop passes it there.
         self.run_job("1001", "node-a01")
         lines = gpu.tick(cfg, self.st, self.store)
@@ -656,10 +711,14 @@ class TestFlow(_Base):
             ),
             [],
         )
-        # Cleaned up: the job folder on the login host is gone, and so are its worktrees.
+        # Cleaned up: the job folder on the login host is gone, and so is the monitor's clone there with its logs and
+        # its lock, once.
         self.assertFalse((self.remote_home / "rkmon-gpu" / "jobs" / j["id"]).exists())
-        wts = git(self.remote_home / "rkmon-gpu" / "repo", "worktree", "list")
-        self.assertEqual(len(wts.splitlines()), 1, wts)
+        self.assertEqual(
+            sorted(x.name for x in (self.remote_home / "rkmon-gpu").iterdir()),
+            ["jobs"],
+        )
+        self.assertTrue(gpu.state(self.st)["older_clone_checked"])
         self.assertEqual(gpu.queue_lines(cfg), ["no job of op in the queue: clean"])
         # The row, in place: in prototype it journals only; live, it edits our comment, once.
         calls = []
@@ -954,6 +1013,26 @@ class TestFlow(_Base):
             self.assertIn(f"--{key}={value}", argv)
         self.assertIn("--account=acct-a", argv)
 
+    def test_a_head_github_does_not_have_is_not_queued_and_nothing_is_sent(self):
+        cfg = self.cfg()
+        self.st["prs"]["7"]["head"] = "f" * 40
+        gpu.after_checks(cfg, self.st, self.store, 7, "f" * 40)
+        self.staged()
+        lines = gpu.tick(cfg, self.st, self.store)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(
+            lines[0].startswith(
+                "GPU_NOT_QUEUED #7 gfx942: the trees were not packed: ffffffffff is not on GitHub (the PR moved, or "
+                "develop was rewritten)"
+            ),
+            lines,
+        )
+        j = gpu.records(self.st)[0]
+        self.assertFalse(
+            (self.remote_home / "rkmon-gpu" / "jobs" / j["id"]).exists()
+        )  # nothing was staged there
+        self.assertFalse(list(gpu.local_dir(cfg, j["id"]).glob(gpu.PAYLOAD + "*")))
+
     def test_only_the_configured_host_is_ever_contacted(self):
         raw = self.raw("live", login_host="other.example.com")
         # Its own key recorded: one recorded for the login host named before is none of its keys (host_keys.recorded).
@@ -971,6 +1050,310 @@ class TestFlow(_Base):
             ),
             lines,
         )
+
+
+class TestTrees(_Base):
+    """The trees a job gets: packed from the monitor's clone (rkmon_lib/gpu_pack.py: develop's tree, and the files the
+    job's tree adds, changes and deletes against it), sent after the login host's script and unpacked there by it, in
+    each mode: the merge, the head alone when the merge conflicts, a develop job's own tree, and the whole tree when the
+    changed files are too many to list. The sparse folders alone go."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin()
+        o = self.base / "origin"
+        # PR 8 deletes a file develop has; PR 9 changes, from develop's first commit, the file develop changed since
+        git(o, "checkout", "-qb", "pr8", "develop")
+        git(o, "rm", "-q", f"{K}/library/README")
+        git(o, "commit", "-qm", "pr: delete the README")
+        git(o, "update-ref", "refs/pull/8/head", "pr8")
+        git(o, "checkout", "-qb", "pr9", "develop~1")
+        (o / K / "library/README").write_text("l9\n")
+        git(o, "commit", "-qam", "pr: the README, again")
+        git(o, "update-ref", "refs/pull/9/head", "pr9")
+        git(o, "checkout", "-q", "develop")
+        # a folder no job reads: never sent
+        (o / "outside").mkdir()
+        (o / "outside/big.txt").write_text("x" * 1000)
+        git(o, "add", "-A")
+        git(o, "commit", "-qm", "develop: outside the provider")
+        self.dev = git(o, "rev-parse", "develop")
+        self.heads = {n: git(o, "rev-parse", f"pr{n}") for n in (7, 8, 9)}
+
+    def pack(self, n, mode="merge"):
+        """The payload of PR N's job (develop's own with N None), and the mode it says."""
+        cfg = self.cfg()
+        out = self.base / f"payload-{n}.tar"
+        head = self.heads[n] if n else self.dev
+        got = gpu_pack.build(
+            paths.get(cfg, "repo"),
+            out,
+            mode if n else "develop",
+            head,
+            self.dev,
+            paths.sparse_dirs(cfg),
+            n,
+            "develop",
+        )
+        return out, got
+
+    @staticmethod
+    def members(payload, name=None) -> list:
+        with tarfile.open(payload) as t:
+            if name is None:
+                return sorted(t.getnames())
+            inner = t.extractfile(name).read()
+        if name == "deleted":
+            return sorted(x.decode() for x in inner.split(b"\0") if x)
+        with tarfile.open(fileobj=io.BytesIO(inner), mode="r:gz") as t:
+            return sorted(m.name for m in t.getmembers() if m.isfile())
+
+    def stage(self, n, payload) -> pathlib.Path:
+        """The login host's side, run here as the fake ssh runs it: the script, then the payload, on its standard
+        input. The job's folder."""
+        cfg = self.cfg()
+        job = {
+            "id": f"rkmon-abc-pr{n}-gfx942-1",
+            "pr": n,
+            "head": self.heads[n] if n else self.dev,
+            "develop": self.dev,
+            "arch": "gfx942",
+            "gres": "type-a",
+            "cases": CASES,
+            "mode": "merge" if n else "develop",
+            "what": f"#{n}",
+        }
+        data = (
+            f"SIZE={payload.stat().st_size}\n".encode()
+            + gpu.stage_script(cfg, job).encode()
+            + payload.read_bytes()
+        )
+        # A git that fails, first on the PATH: the login host needs none.
+        nogit = self.base / "nogit"
+        nogit.mkdir(exist_ok=True)
+        ran = self.base / "git_ran"
+        (nogit / "git").write_text(f"#!/bin/sh\ntouch '{ran}'\nexit 97\n")
+        (nogit / "git").chmod(0o755)
+        env = dict(
+            os.environ,
+            HOME=str(self.remote_home),
+            USER="op",
+            PATH=f"{nogit}:{FAKES / 'bin'}:{os.environ['PATH']}",
+        )
+        p = subprocess.run(
+            ["bash", "-s"],
+            input=data,
+            capture_output=True,
+            env=env,
+            cwd=self.remote_home,
+            timeout=120,
+        )
+        self.assertIn("SUBMITTED ", p.stdout.decode(), p.stderr.decode())
+        self.assertFalse(ran.exists(), "the login host's side ran git")
+        return self.remote_home / "rkmon-gpu" / "jobs" / job["id"]
+
+    def tree(self, d: pathlib.Path) -> dict:
+        return {
+            str(f.relative_to(d)): f.read_text()
+            for f in sorted(d.rglob("*"))
+            if f.is_file()
+        }
+
+    def test_the_merge_sends_develop_and_the_files_the_merge_changes(self):
+        payload, mode = self.pack(7)
+        self.assertEqual(mode, "merge")
+        self.assertEqual(
+            self.members(payload), ["base.tar.gz", "deleted", "mode", "pr.tar.gz"]
+        )
+        self.assertEqual(
+            self.members(payload, "pr.tar.gz"), [f"{K}/platform/python/kern.py"]
+        )
+        self.assertEqual(self.members(payload, "deleted"), [])
+        base = self.members(payload, "base.tar.gz")
+        self.assertIn(".github/CODEOWNERS", base)
+        self.assertFalse([m for m in base if m.startswith("outside/")])
+        d = self.stage(7, payload)
+        self.assertEqual((d / "mode").read_text(), "merge\n")
+        dev, pr = self.tree(d / "dev"), self.tree(d / "pr")
+        self.assertEqual(
+            pr, dict(dev, **{f"{K}/platform/python/kern.py": "VALUE = 2\n"})
+        )
+        self.assertEqual(dev[f"{K}/library/README"], "l2\n")
+        self.assertFalse((d / "in").exists())
+
+    def test_a_file_the_pr_deletes_is_not_in_its_tree(self):
+        payload, mode = self.pack(8)
+        self.assertEqual(mode, "merge")
+        self.assertEqual(self.members(payload, "deleted"), [f"{K}/library/README"])
+        self.assertEqual(self.members(payload, "pr.tar.gz"), [])
+        d = self.stage(8, payload)
+        dev, pr = self.tree(d / "dev"), self.tree(d / "pr")
+        self.assertEqual(
+            pr, {k: v for k, v in dev.items() if k != f"{K}/library/README"}
+        )
+
+    def test_a_merge_that_conflicts_sends_the_head_alone(self):
+        payload, mode = self.pack(9)
+        self.assertEqual(mode, "head")
+        d = self.stage(9, payload)
+        self.assertEqual((d / "mode").read_text(), "head\n")
+        pr = self.tree(d / "pr")
+        self.assertEqual(
+            (pr[f"{K}/library/README"], pr[f"{K}/platform/python/kern.py"]),
+            ("l9\n", "VALUE = 1\n"),
+        )
+        self.assertEqual(self.tree(d / "dev")[f"{K}/library/README"], "l2\n")
+
+    def test_a_develop_job_sends_its_own_tree_alone(self):
+        payload, mode = self.pack(None)
+        self.assertEqual(mode, "develop")
+        self.assertEqual(self.members(payload), ["base.tar.gz", "mode"])
+        d = self.stage(None, payload)
+        self.assertFalse((d / "dev").exists())
+        self.assertEqual(self.tree(d / "pr")[f"{K}/library/README"], "l2\n")
+
+    def test_too_many_changed_files_send_the_whole_tree(self):
+        with mock.patch.object(gpu_pack, "MAX_LISTED", 1):
+            payload, mode = self.pack(7)
+        self.assertEqual(
+            self.members(payload), ["base.tar.gz", "mode", "pr.tar.gz", "whole"]
+        )
+        self.assertIn(".github/CODEOWNERS", self.members(payload, "pr.tar.gz"))
+        d = self.stage(7, payload)
+        dev, pr = self.tree(d / "dev"), self.tree(d / "pr")
+        self.assertEqual(
+            pr, dict(dev, **{f"{K}/platform/python/kern.py": "VALUE = 2\n"})
+        )
+
+    def test_files_with_odd_names_are_deleted_and_folders_left_empty_go(self):
+        """Names with a space, a newline, a leading dash or bytes that are not UTF-8 are deleted as they are; a folder
+        the PR empties is gone from its tree, as from a checkout, and develop's tree keeps it.
+        """
+        o = self.base / "origin"
+        odd = ["sp ace.txt", "new\nline.txt", "-dash.txt", "\udcff.txt"]
+        for name in [*odd, "keep.txt"]:
+            (o / K / "odd").mkdir(exist_ok=True)
+            (o / K / "odd" / name).write_text("o\n")
+        (o / K / "gone" / "deep").mkdir(parents=True)
+        (o / K / "gone" / "deep" / "only.txt").write_text("g\n")
+        git(o, "add", "-A")
+        git(o, "commit", "-qm", "develop: odd names")
+        git(o, "checkout", "-qb", "pr10", "develop")
+        git(o, "rm", "-q", "-r", f"{K}/gone", *(f"{K}/odd/{x}" for x in odd))
+        git(o, "commit", "-qm", "pr: delete them")
+        git(o, "update-ref", "refs/pull/10/head", "pr10")
+        git(o, "checkout", "-q", "develop")
+        self.dev = git(o, "rev-parse", "develop")
+        self.heads[10] = git(o, "rev-parse", "pr10")
+        payload, mode = self.pack(10)
+        self.assertEqual(mode, "merge")
+        d = self.stage(10, payload)
+        dev, pr = self.tree(d / "dev"), self.tree(d / "pr")
+        gone = {f"{K}/odd/{x}" for x in odd} | {f"{K}/gone/deep/only.txt"}
+        self.assertTrue(gone <= set(dev), sorted(dev))
+        self.assertEqual(pr, {k: v for k, v in dev.items() if k not in gone})
+        self.assertFalse((d / "pr" / K / "gone").exists())
+        self.assertTrue((d / "pr" / K / "odd" / "keep.txt").is_file())
+        self.assertTrue((d / "dev" / K / "gone" / "deep").is_dir())
+
+    def test_a_merge_git_cannot_make_is_an_error_not_the_head_alone(self):
+        """A merge git refuses (here: no common history; or a blob it cannot fetch) fails the packing: never the head
+        alone, which is for a conflict."""
+        o = self.base / "origin"
+        git(o, "checkout", "-q", "--orphan", "pr11")
+        git(o, "commit", "-qm", "pr: no common history")
+        git(o, "update-ref", "refs/pull/11/head", "pr11")
+        git(o, "checkout", "-q", "-f", "develop")
+        self.heads[11] = git(o, "rev-parse", "pr11")
+        with self.assertRaisesRegex(gpu_pack.PackError, "cannot be merged"):
+            self.pack(11)
+        self.assertFalse((self.base / "payload-11.tar").exists())
+
+    def test_a_payload_cut_short_is_refused(self):
+        payload, _mode = self.pack(7)
+        whole = payload.read_bytes()
+        payload.write_bytes(whole[: len(whole) // 2])
+        cfg = self.cfg()
+        job = {
+            "id": "rkmon-abc-pr7-gfx942-2",
+            "pr": 7,
+            "head": self.heads[7],
+            "develop": self.dev,
+            "arch": "gfx942",
+            "gres": "type-a",
+            "cases": CASES,
+            "mode": "merge",
+            "what": "#7",
+        }
+        data = (
+            f"SIZE={len(whole)}\n".encode()
+            + gpu.stage_script(cfg, job).encode()
+            + payload.read_bytes()
+        )
+        p = subprocess.run(
+            ["bash", "-s"],
+            input=data,
+            capture_output=True,
+            env=dict(os.environ, HOME=str(self.remote_home)),
+            cwd=self.remote_home,
+            timeout=120,
+        )
+        self.assertEqual(
+            p.stdout.decode().strip(), "STAGE_FAIL the trees did not arrive whole"
+        )
+        self.assertEqual(self.slurm_job_count(), 0)
+
+    def slurm_job_count(self) -> int:
+        return (
+            len(list((self.slurm / "jobs").glob("*.json")))
+            if (self.slurm / "jobs").exists()
+            else 0
+        )
+
+
+class TestOlderClone(unittest.TestCase):
+    """The clone the remote folder may hold goes only when it is the monitor's own (gpu.OLDER_CLONE): a `repo` folder
+    without both its marks, such as the login's own clone when the remote folder is the home folder, stays.
+    """
+
+    def check(self, d: pathlib.Path) -> str:
+        p = subprocess.run(
+            ["bash", "-c", f"D='{d}'\n{gpu.OLDER_CLONE}"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_the_monitors_clone_goes_with_its_logs_and_lock(self):
+        for packed in (False, True):
+            with tempfile.TemporaryDirectory() as t:
+                d = pathlib.Path(t)
+                older_clone(d, packed)
+                (d / "jobs").mkdir()
+                self.assertEqual(self.check(d), "OLDER_CLONE_CHECKED\n")
+                self.assertEqual([x.name for x in d.iterdir()], ["jobs"], packed)
+
+    def test_a_clone_without_both_marks_stays(self):
+        for drop in ("worktreeConfig", "refs/rkmon"):
+            with tempfile.TemporaryDirectory() as t:
+                d = pathlib.Path(t)
+                older_clone(d)
+                g = d / "repo" / ".git"
+                if drop == "worktreeConfig":
+                    (g / "config").write_text("[core]\n\tbare = false\n")
+                else:
+                    (g / "refs" / "rkmon" / "develop").unlink()
+                    (g / "refs" / "rkmon").rmdir()
+                    (g / "packed-refs").write_text(f"{'1' * 40} refs/heads/main\n")
+                self.check(d)
+                self.assertEqual(
+                    sorted(x.name for x in d.iterdir()),
+                    [".stage.lock", "clone.log", "fetch.log", "repo"],
+                    drop,
+                )
+                self.assertTrue((g / "config").is_file())
 
 
 class TestTheSettings(unittest.TestCase):
@@ -1196,7 +1579,13 @@ class TestStartingAndSkipping(_Base):
         self.assertIn("for A in acct-a acct-b; do", s)
         self.assertIn("--constraint=SITE-A --exclude=node-x1,node-y2", s)
         self.assertIn("--gres=gpu:type-a:1", s)
-        self.assertIn("+refs/pull/7/head:refs/rkmon/pr7", s)
+        # the login host reads its trees from the connection, and nothing from GitHub: no git runs there
+        self.assertIn('head -c "$SIZE" > "$I/payload.tar"', s)
+        own = s.split("<<'RKMON_EOF'")[
+            0
+        ]  # the script's own lines, before the files it writes
+        self.assertNotRegex(own, r"\bgit\b")
+        self.assertNotIn("github", own.lower())
         self.assertNotIn(str(self.key), s)  # the key never leaves this machine
         js = gpu.job_script(cfg, job)
         self.assertIn("export FAKE_GPU=gfx942", js)
