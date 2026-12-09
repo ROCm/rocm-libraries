@@ -951,6 +951,14 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
             f"K/V extent is {kv_bytes} B, at or past the 32-bit buffer-resource "
             f"limit ({INT32_LIMIT} B)"
         )
+    if getattr(spec, "scalar_dma_offset", False):
+        kv_row_bytes = spec.num_kv_heads * spec.head_size * spec.kv_elem_bytes
+        if kv_bytes + 2 * spec.block_n * kv_row_bytes >= INT32_LIMIT:
+            return False, (
+                f"K/V extent + prefetch headroom ({kv_bytes} + "
+                f"{2 * spec.block_n * kv_row_bytes} B) reaches the 32-bit "
+                f"scalar_dma_offset soff_bytes limit ({INT32_LIMIT} B)"
+            )
     qo_elems = spec.batch * spec.seqlen_q * spec.num_query_heads * spec.head_size
     if spec.ragged:
         # A ragged Q goes through a buffer resource whose num_records AND voffset
