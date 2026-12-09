@@ -268,6 +268,9 @@ def _gdpa_check(name, q, k, v, activation, norm_tensors=()):
         raise NotImplementedError(f"{name} is forward only")
 
 
+# The query heads the fused norms' kernel takes (a cluster of 16 workgroups of three)
+GDPA_FUSED_NORM_HEADS = 48
+
 # The tables a query row may take an encoding from
 GDPA_Q_ENCODINGS = (
     "ts_encoding",
@@ -350,7 +353,8 @@ def gdpa_varlen_func(
     kernels). No gradient: inputs that need one raise. Arguments no kernel of this build
     serves raise NotImplementedError.
 
-    Fused norms (up to 48 query heads): with ``fused_rms_norm`` the kernel also normalizes each
+    Fused norms (in the kernel up to 48 query heads; more run the attention's kernel and the
+    norms as PyTorch operators): with ``fused_rms_norm`` the kernel also normalizes each
     query row over all its heads (nheads * d values),
 
         q' = layer_norm(q) * layernorm_weight + layernorm_bias    (fused_layernorm)
@@ -395,6 +399,57 @@ def gdpa_varlen_func(
         d = k.shape[-1] // 2
         k, v = k[..., :d], k[..., d : 2 * d]
     q = _gdpa_encoded_q("gdpa_varlen_func", q, q_encodings)
+    if fused_rms_norm and q.shape[1] > GDPA_FUSED_NORM_HEADS:
+        # more heads than the fused kernel's cluster of workgroups: the norms around the
+        # attention's kernel, as PyTorch operators
+        if broadcast_q or output_offset is not None or use_start_end_offsets:
+            raise NotImplementedError(
+                f"gdpa_varlen_func: the fused norms on more than {GDPA_FUSED_NORM_HEADS} "
+                "query heads take the batches' rows as they are"
+            )
+        n, c = q.shape[0], q.shape[1] * q.shape[2]
+
+        def per_row(t):
+            return None if t is None else t.float().view(-1, c)
+
+        if fused_layernorm:
+            lw, lb = per_row(layernorm_weight), per_row(layernorm_bias)
+            q = (
+                torch.nn.functional.layer_norm(
+                    q.reshape(n, c).float(),
+                    [c],
+                    None if lw is None else lw.view(c),
+                    None if lb is None else lb.view(c),
+                    float(layernorm_eps),
+                )
+                .to(q.dtype)
+                .view(q.shape)
+            )
+        x = gdpa_varlen_func(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            scale=scale,
+            activation=activation,
+            ensemble_activation_list=ensemble_activation_list,
+            ad_to_request_offset=ad_to_request_offset,
+            out_scale=out_scale,
+            window_size=window_size,
+            causal=causal,
+        )
+        x = x.reshape(n, c).float()
+        if fused_q_residual_add:
+            x = x + q.reshape(n, c).float()
+        x = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + float(rms_norm_eps))
+        if rms_norm_weight is not None:
+            x = x * per_row(rms_norm_weight)
+        if residual is not None:
+            x = x + per_row(residual)
+        return x.to(q.dtype).view(q.shape)
     activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[1])
     _gdpa_check(
         "gdpa_varlen_func",

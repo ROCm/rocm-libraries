@@ -2341,9 +2341,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             return attention_activation_selected_out(norm.activation) *
                                    norm.out_scale;
                     }();
-                    scale_tiles(
-                        k_lds_view, k_res, kResStrides[0], k_factor, number<kSubQKHeaddim>{});
-                    scale_tiles(v_lds_view, v_res, kResStrides[1], v_factor, number<kN1>{});
+                    // (the general copy: a factor of 1 is no pass, as RELU's are at a scale of 1)
+                    if(default_call || k_factor != 1.f)
+                        scale_tiles(
+                            k_lds_view, k_res, kResStrides[0], k_factor, number<kSubQKHeaddim>{});
+                    if(default_call || v_factor != 1.f)
+                        scale_tiles(v_lds_view, v_res, kResStrides[1], v_factor, number<kN1>{});
                 }
             }
             else
