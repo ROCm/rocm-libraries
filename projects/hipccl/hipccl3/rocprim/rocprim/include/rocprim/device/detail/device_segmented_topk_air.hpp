@@ -203,11 +203,12 @@ struct device_segmented_topk_air_impl : BaseType
     {
         if constexpr(Adaptive)
         {
-            return {(iteration > 1) && storage.adaptive_buf_size,
+            const auto adaptive_buf_size = iteration == 0 ? 0 : storage.adaptive_buf_size;
+            return {(iteration > 1) && adaptive_buf_size,
                     (iteration >= 1)
                         && (storage.N
                             <= (segment_size / static_cast<SizeIn>(candidate_buffer_coefficient))),
-                    storage.adaptive_buf_size};
+                    adaptive_buf_size};
         }
         else
         {
@@ -218,7 +219,7 @@ struct device_segmented_topk_air_impl : BaseType
     /// \brief This function calculates the histogram and calls `record_to_histogram_fn`
     /// to store the results into the histogram.
     /// It also writes data to keys_output (or values_output when using pairs).
-    template<unsigned int Iteration, class F, class B>
+    template<unsigned int Iteration, bool StoreAdaptive, class F, class B>
     inline ROCPRIM_DEVICE
     static void thread_histogram_and_filter_prev(
         storage_type&                                 storage,
@@ -232,7 +233,6 @@ struct device_segmented_topk_air_impl : BaseType
         const SizeIn                                  block_index,
         const SizeIn                                  begin_offset,
         const bool                                    load_adaptive,
-        const bool                                    store_adaptive,
         F                                             record_to_histogram_fn,
         B&                                            thread_out_buf,
         std::remove_cv_t<decltype(items_per_thread)>& thread_out_buf_size)
@@ -268,13 +268,10 @@ struct device_segmented_topk_air_impl : BaseType
             {
                 case BaseType::candidate_category::input:
                     record_to_histogram_fn(candidate_digit);
-                    if constexpr(Adaptive)
+                    if constexpr(Adaptive && StoreAdaptive)
                     {
-                        if(store_adaptive)
-                        {
-                            thread_out_buf[thread_out_buf_size] = index;
-                            ++thread_out_buf_size;
-                        }
+                        thread_out_buf[thread_out_buf_size] = index;
+                        ++thread_out_buf_size;
                     }
                     break;
 
@@ -287,7 +284,7 @@ struct device_segmented_topk_air_impl : BaseType
         }
     }
 
-    template<unsigned int Iteration>
+    template<unsigned int Iteration, bool StoreAdaptive>
     inline ROCPRIM_DEVICE
     static void launch_thread_histogram_and_filter_prev(storage_type&        storage,
                                                         SizeIn*              in_buf,
@@ -300,10 +297,11 @@ struct device_segmented_topk_air_impl : BaseType
                                                         Decomposer           decomposer,
                                                         const SizeIn         block_index,
                                                         const SizeIn         begin_offset,
-                                                        const bool           load_adaptive,
-                                                        const bool           store_adaptive)
+                                                        const bool           load_adaptive)
     {
-        std::conditional_t<Adaptive, SizeIn[items_per_thread], rocprim::empty_type> thread_out_buf;
+        // We won't actually use thread_out_buf unless StoreAdaptive = true
+        std::conditional_t<Adaptive && StoreAdaptive, SizeIn[items_per_thread], rocprim::empty_type>
+        thread_out_buf;
         std::remove_cv_t<decltype(items_per_thread)> thread_out_buf_size = 0;
 
         if constexpr(UseThreadCounter
@@ -346,21 +344,20 @@ struct device_segmented_topk_air_impl : BaseType
                     ++thread_counter_size;
                 }
             };
-            thread_histogram_and_filter_prev<Iteration>(storage,
-                                                        in_buf,
-                                                        keys_input,
-                                                        keys_output,
-                                                        values_input,
-                                                        values_output,
-                                                        K,
-                                                        decomposer,
-                                                        block_index,
-                                                        begin_offset,
-                                                        load_adaptive,
-                                                        store_adaptive,
-                                                        record_to_counter_fn,
-                                                        thread_out_buf,
-                                                        thread_out_buf_size);
+            thread_histogram_and_filter_prev<Iteration, StoreAdaptive>(storage,
+                                                                       in_buf,
+                                                                       keys_input,
+                                                                       keys_output,
+                                                                       values_input,
+                                                                       values_output,
+                                                                       K,
+                                                                       decomposer,
+                                                                       block_index,
+                                                                       begin_offset,
+                                                                       load_adaptive,
+                                                                       record_to_counter_fn,
+                                                                       thread_out_buf,
+                                                                       thread_out_buf_size);
 
             // Store counter into shared memory
             ROCPRIM_UNROLL
@@ -377,27 +374,26 @@ struct device_segmented_topk_air_impl : BaseType
         {
             auto record_to_histogram_fn = [&](auto digit)
             { ::rocprim::detail::atomic_add(&storage.block_local_histogram[digit], 1); };
-            thread_histogram_and_filter_prev<Iteration>(storage,
-                                                        in_buf,
-                                                        keys_input,
-                                                        keys_output,
-                                                        values_input,
-                                                        values_output,
-                                                        K,
-                                                        decomposer,
-                                                        block_index,
-                                                        begin_offset,
-                                                        load_adaptive,
-                                                        store_adaptive,
-                                                        record_to_histogram_fn,
-                                                        thread_out_buf,
-                                                        thread_out_buf_size);
+            thread_histogram_and_filter_prev<Iteration, StoreAdaptive>(storage,
+                                                                       in_buf,
+                                                                       keys_input,
+                                                                       keys_output,
+                                                                       values_input,
+                                                                       values_output,
+                                                                       K,
+                                                                       decomposer,
+                                                                       block_index,
+                                                                       begin_offset,
+                                                                       load_adaptive,
+                                                                       record_to_histogram_fn,
+                                                                       thread_out_buf,
+                                                                       thread_out_buf_size);
         }
 
         // Store adaptive output indices into out_buf
-        if constexpr(Adaptive)
+        if constexpr(Adaptive && StoreAdaptive)
         {
-            if(store_adaptive && thread_out_buf_size)
+            if(thread_out_buf_size)
             {
                 auto adaptive_buf_outpos
                     = ::rocprim::detail::atomic_add(&storage.adaptive_buf_outpos,
@@ -733,23 +729,46 @@ choose_pivot_bin(
 
                 const auto num_valid = load_adaptive ? segment_size_adaptive : segment_size;
 
-                auto reduce_op = [&](auto block_index)
+                if(store_adaptive)
                 {
-                    launch_thread_histogram_and_filter_prev<Iteration>(storage,
-                                                                       in_buf,
-                                                                       out_buf,
-                                                                       keys_input,
-                                                                       keys_output,
-                                                                       values_input,
-                                                                       values_output,
-                                                                       K,
-                                                                       decomposer,
-                                                                       block_index,
-                                                                       begin_offset,
-                                                                       load_adaptive,
-                                                                       store_adaptive);
-                };
-                block_for_in_range(num_valid, reduce_op);
+                    auto reduce_op = [&](auto block_index)
+                    {
+                        launch_thread_histogram_and_filter_prev<Iteration, true /*StoreAdaptive*/>(
+                            storage,
+                            in_buf,
+                            out_buf,
+                            keys_input,
+                            keys_output,
+                            values_input,
+                            values_output,
+                            K,
+                            decomposer,
+                            block_index,
+                            begin_offset,
+                            load_adaptive);
+                    };
+                    block_for_in_range(num_valid, reduce_op);
+                }
+                else
+                {
+                    auto reduce_op = [&](auto block_index)
+                    {
+                        launch_thread_histogram_and_filter_prev<Iteration, false /*StoreAdaptive*/>(
+                            storage,
+                            in_buf,
+                            out_buf,
+                            keys_input,
+                            keys_output,
+                            values_input,
+                            values_output,
+                            K,
+                            decomposer,
+                            block_index,
+                            begin_offset,
+                            load_adaptive);
+                    };
+                    block_for_in_range(num_valid, reduce_op);
+                }
 
                 // Make sure block_local_histogram write is finished
                 ::rocprim::syncthreads();
@@ -770,6 +789,7 @@ choose_pivot_bin(
                                               thread_bins,
                                               storage.scan,
                                               ::rocprim::plus<SizeOut>{});
+
                 // Store data into shared memory
                 block_store_direct_blocked(thread_id,
                                            storage.block_local_histogram,
@@ -791,7 +811,7 @@ choose_pivot_bin(
                 // Setup the buffer size of next iteration if needed
                 if constexpr(Adaptive && Iteration >= 1)
                 {
-                    if(thread_id == 0)
+                    if(thread_id == 0 && store_adaptive)
                     {
                         storage.adaptive_buf_size = storage.adaptive_buf_outpos;
                     }
