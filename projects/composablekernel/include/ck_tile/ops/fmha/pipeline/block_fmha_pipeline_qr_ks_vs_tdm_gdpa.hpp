@@ -254,6 +254,25 @@ struct QrTdmGdpaRunArgs
     float inv_row_heads           = 1.f / 3;
 };
 
+// Q encoding tables, of the kernels without the fused norms (their run-time copy): a query row
+// takes Q + the sum over the tables of its bucket's row of each, added in fp32 and rounded to
+// Q's type once.
+struct QrTdmGdpaQEncodings
+{
+    static constexpr index_t kTables = 5;
+    // table t: its first bucket's row of this head, of Q's type (null: no table), and the
+    // elements from a bucket's row to the next one's
+    const void* table[kTables] = {};
+    index_t stride[kTables]    = {};
+    // ... and the bucket of each query row, from the batch's first row on
+    const int32_t* bucket[kTables] = {};
+    // the batch's last query row (a tile's rows past it take that row's buckets: no bucket is
+    // read past the batch's)
+    index_t last_row = 0;
+    // the tables given, a bit each
+    uint32_t tables = 0;
+};
+
 namespace detail {
 // (the policies that keep a tile's Q in LDS, their keys streaming: kQKept)
 template <typename Policy, typename = void>
@@ -332,6 +351,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     // a head a team (the pre-norm kernel): the teams take the same query tiles, each its head
     static constexpr bool kHeadTeams         = detail::qr_tdm_gdpa_head_teams<Policy>::value;
     using NormArgs                           = QrTdmGdpaRunArgs; // (RunQTiles')
+    using QEncodings                         = QrTdmGdpaQEncodings;
     static constexpr index_t kQTilesPerBlock = kHeadTeams ? kTeamQTiles : kTeamQTiles * kTeams;
     // three workgroups per WGP (the arena takes a third of the LDS), one wave per SIMD each
     // (resident: one workgroup of three teams): the kernel's launch bound holds the registers
@@ -1626,6 +1646,100 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             round_tile(bool_constant<false>{});
     }
 
+    // The general copy's Q encodings (QrTdmGdpaQEncodings) wait in LDS, where a query tile reads
+    // them: no register holds them over the trips. (The kernels without a head a team: their
+    // run-time arguments are in registers, and the team's park region is free. Every wave
+    // writes its team's, the same values.)
+    CK_TILE_DEVICE static void
+    ParkQEncodings(char* arena, index_t team, const QrTdmGdpaQEncodings& encodings)
+    {
+        using Layout = typename Policy::template LdsArenaLayout<Problem>;
+        static_assert(!kHeadTeams && sizeof(QrTdmGdpaQEncodings) <= Layout::kParkBytes);
+#if defined(__gfx125__)
+        auto* slot = to_lds(reinterpret_cast<QrTdmGdpaQEncodings*>(arena + Layout::kParkOffset +
+                                                                   team * Layout::kParkBytes));
+        *slot      = encodings;
+        s_wait_dscnt<0>();
+#else
+        ignore = arena;
+        ignore = team;
+        ignore = encodings;
+#endif
+    }
+    // The parked Q encodings on a query tile's Q in the QK gemm's registers: each lane adds the
+    // tables' rows to the columns it holds of its rows, kNormLaneN columns at a time (the
+    // registers hold a row's columns in runs of that many, an M iteration's row after
+    // another's: QBlockOfSlices), in fp32, and rounds once. row0: the tile's first row of
+    // the batch's.
+    template <typename QTile>
+    CK_TILE_DEVICE static void AddQEncodings(QTile& q_tile, index_t row0, char* arena, index_t team)
+    {
+#if defined(__gfx125__)
+        using Layout = typename Policy::template LdsArenaLayout<Problem>;
+        using Dstr   = remove_cvref_t<decltype(q_tile.get_tile_distribution())>;
+        using QkGemm = remove_cvref_t<decltype(Policy::template GetQKBlockGemm<Problem>())>;
+        const volatile auto* const parked = to_lds(reinterpret_cast<QrTdmGdpaQEncodings*>(
+            arena + Layout::kParkOffset + team * Layout::kParkBytes));
+        // (a wave's lanes read one value: a scalar)
+        const uint32_t tables  = amd_wave_read_first_lane(static_cast<uint32_t>(parked->tables));
+        const index_t last_row = amd_wave_read_first_lane(static_cast<index_t>(parked->last_row));
+        constexpr index_t kTables      = QrTdmGdpaQEncodings::kTables;
+        constexpr index_t kRun         = kNormLaneN;
+        auto& q                        = q_tile.get_thread_buffer();
+        constexpr index_t kElements    = std::remove_reference_t<decltype(q)>::size();
+        constexpr index_t kRowElements = kElements / QkGemm::MIterPerWarp;
+        static_assert(kElements % QkGemm::MIterPerWarp == 0 && kRowElements % kRun == 0);
+        // (this lane's row of each table)
+        array<const QDataType*, kTables> rows{};
+        constexpr auto spans = QTile::get_distributed_spans();
+        sweep_tile_span(spans[I0], [&](auto idx0) {
+            sweep_tile_span(spans[I1], [&](auto idx1) {
+                constexpr auto idx  = make_tuple(idx0, idx1);
+                constexpr index_t e = Dstr{}.get_ys_to_d_descriptor().calculate_offset(
+                    Dstr::get_y_indices_from_distributed_indices(idx));
+                if constexpr(e % kRun == 0)
+                {
+                    const auto x = get_x_indices_from_distributed_indices(Dstr{}, idx);
+                    if constexpr(e % kRowElements == 0)
+                    {
+                        const index_t row = min(row0 + x.at(I0), last_row);
+                        static_for<0, kTables, 1>{}([&](auto t) {
+                            if(tables & (1u << t))
+                            {
+                                const auto* const table = amd_wave_read_first_lane(
+                                    static_cast<const QDataType*>(parked->table[t]));
+                                const auto* const bucket = amd_wave_read_first_lane(
+                                    static_cast<const int32_t*>(parked->bucket[t]));
+                                const index_t stride = amd_wave_read_first_lane(
+                                    static_cast<index_t>(parked->stride[t]));
+                                rows(t) = table + static_cast<long_index_t>(bucket[row]) * stride;
+                            }
+                        });
+                    }
+                    array<float, kRun> sum;
+                    static_for<0, kRun, 1>{}(
+                        [&](auto j) { sum(j) = type_convert<float>(q[e + j]); });
+                    static_for<0, kTables, 1>{}([&](auto t) {
+                        if(tables & (1u << t))
+                        {
+                            const QDataType* const p = rows[t] + x.at(I1);
+                            static_for<0, kRun, 1>{}(
+                                [&](auto j) { sum(j) += type_convert<float>(p[j]); });
+                        }
+                    });
+                    static_for<0, kRun, 1>{}(
+                        [&](auto j) { q(e + j) = type_convert<QDataType>(sum[j]); });
+                }
+            });
+        });
+#else
+        ignore = q_tile;
+        ignore = row0;
+        ignore = arena;
+        ignore = team;
+#endif
+    }
+
     // The workgroup's query tiles, one trip per (query tile, key tile) pair: a trip's head (a
     // barrier, every wave done with the last trip's buffers) waits for the transfers issued
     // before the last head (its V and K, and the next trip's K: its first slice is read under
@@ -1666,7 +1780,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                                   float scale_s,
                                   void* smem_arena,
                                   StoreO&& store_o,
-                                  [[maybe_unused]] const QrTdmGdpaRunArgs& norm) const
+                                  [[maybe_unused]] const QrTdmGdpaRunArgs& norm,
+                                  [[maybe_unused]] const QrTdmGdpaQEncodings& encodings = {}) const
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
 
@@ -1817,6 +1932,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         constexpr bool default_call = kDefaultCall;
         if constexpr(kHeadTeams)
             ParkNormArgs(arena, team, norm);
+        else if constexpr(!default_call)
+        {
+            if(encodings.tables != 0)
+                ParkQEncodings(arena, team, encodings);
+        }
         // The general copy's arguments where a trip reads them, and the query tile of its
         // trips: parked in LDS for a head a team, whose registers are short (NormArgOf,
         // ParkTile); in registers for the other kernels, which have them to spare.
@@ -2065,6 +2185,19 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         // the PV gemm. Resident: then on to the next staged key tile, the first after the last.
         auto q_tile = decltype(load_tile(q_lds_read_window)){};
         index_t i_k = 0; // key tile of this trip
+        // (the general copy: the Q encodings on query tile i_tile of this team, in the registers)
+        // (whether there are any stays in a register: a call without them reads nothing)
+        [[maybe_unused]] const bool has_q_encodings = encodings.tables != 0;
+        [[maybe_unused]] const auto encode_q        = [&]([[maybe_unused]] index_t i_tile) {
+            if constexpr(!default_call && !kHeadTeams)
+            {
+                // (unlikely: the calls without a table keep their registers and their code's
+                // layout)
+                if(__builtin_expect(has_q_encodings, false))
+                    AddQEncodings(
+                        q_tile, q_origin.at(I0) + (first_q_tile + i_tile) * kM0, arena, team);
+            }
+        };
 
         // (prefetch: the trip reads the next trip's first K slice under its PV gemm. A head a
         // team keeps no K slice across a tile's end, where the registers are short: it reads
@@ -2539,7 +2672,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                         if(mine)
                         {
                             if(t0 == 0)
+                            {
                                 q_tile = load_tile(q_lds_read_window);
+                                encode_q(i_q);
+                            }
                             // (the chunk's tiles this query tile takes)
                             const KRange kr     = k_range(i_q);
                             const index_t first = max(t0, kr.lo);
@@ -2619,6 +2755,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         // (resident: read, before a trip issues the next Q over these rows)
         if constexpr(kResident)
             s_wait_dscnt<0>();
+        encode_q(0);
         KRange kr = k_range(0); // this query tile's key tiles
         i_k       = kr.lo;
         if constexpr(kResident && !default_call)
@@ -2692,6 +2829,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                         tile_elementwise_inout([&](auto& o) { o *= f; }, o_acc);
                     }
                 store_o_tile(o_acc, i_q);
+                // (the next tile's Q encodings, while the registers of O are free)
+                if(i_q + 1 < num_q_tiles)
+                    encode_q(i_q + 1);
                 clear_tile(o_acc);
                 ++i_q;
             }

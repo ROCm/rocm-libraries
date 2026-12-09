@@ -39,6 +39,11 @@ for prec in $PRECS; do
             *_resident_*) ;;
             *) echo "not the resident kernel" >&2; exit 1 ;;
         esac
+        # Q encoding tables, added to Q in the kernel: keys streaming (with a mask and another
+        # activation too) and resident
+        run -prec=$prec -mode=$mode -b=3 -h=3 -s=300 -s_k=500 -q_enc=2
+        run -prec=$prec -mode=$mode -b=3 -h=3 -s=300 -s_k=200 -q_enc=5 -act=relu -mask=b
+        run -prec=$prec -mode=$mode -b=768 -h=3 -s=200 -s_k=256 -q_enc=1
         # the fused norms, the pre-norm block (the layer norm, the Q residual, the RMS norm):
         # keys staged (up to 128) and streaming, without and with the norms' weights
         norms="-prenorm=1"

@@ -701,6 +701,22 @@ struct FmhaFwdKernel
         int32_t mask_type         = 0;
     };
     static constexpr bool kHasGdpaKargs = detail::selectable_activation_v<FmhaPipeline>;
+    // GDPA's Q encoding tables (the kernels without the fused norms, their run-time copy): query
+    // row i takes Q[i] + the sum over the tables of table[bucket[i]], added in fp32 and rounded
+    // to Q's type once. Table t (null: none) has a row of hdim_q values of Q's type a bucket and
+    // head: its buckets q_encoding_stride[t] elements apart, a bucket's heads
+    // q_encoding_nhead_stride[t] (0: one row for every head). q_encoding_bucket_ptr[t] has a
+    // bucket each query row, as the rows of Q are counted (group mode: the packed rows; batch
+    // mode: seqlen_q a batch).
+    static constexpr ck_tile::index_t kGdpaQEncodings = 5;
+    struct FmhaFwdGdpaQEncodingKargs
+    {
+        const void* q_encoding_ptr[kGdpaQEncodings]               = {};
+        const int32_t* q_encoding_bucket_ptr[kGdpaQEncodings]     = {};
+        ck_tile::index_t q_encoding_stride[kGdpaQEncodings]       = {};
+        ck_tile::index_t q_encoding_nhead_stride[kGdpaQEncodings] = {};
+    };
+    static constexpr bool kHasGdpaQEncodingKargs = kHasGdpaKargs && !kHasGdpaNormKargs;
 
     struct FmhaFwdBatchModeKargs
         : FmhaFwdCommonKargs,
@@ -728,7 +744,10 @@ struct FmhaFwdKernel
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
           std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<7>>,
           std::conditional_t<kHasGdpaNormKargs, FmhaFwdGdpaNormKargs, FmhaFwdEmptyKargs<8>>,
-          std::conditional_t<kHasGdpaKargs, FmhaFwdGdpaKargs, FmhaFwdEmptyKargs<9>>
+          std::conditional_t<kHasGdpaKargs, FmhaFwdGdpaKargs, FmhaFwdEmptyKargs<9>>,
+          std::conditional_t<kHasGdpaQEncodingKargs,
+                             FmhaFwdGdpaQEncodingKargs,
+                             FmhaFwdEmptyKargs<10>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -771,7 +790,10 @@ struct FmhaFwdKernel
                              FmhaFwdPingPongGroupKargs,
                              FmhaFwdEmptyKargs<9>>,
           std::conditional_t<kHasGdpaNormKargs, FmhaFwdGdpaNormKargs, FmhaFwdEmptyKargs<10>>,
-          std::conditional_t<kHasGdpaKargs, FmhaFwdGdpaKargs, FmhaFwdEmptyKargs<11>>
+          std::conditional_t<kHasGdpaKargs, FmhaFwdGdpaKargs, FmhaFwdEmptyKargs<11>>,
+          std::conditional_t<kHasGdpaQEncodingKargs,
+                             FmhaFwdGdpaQEncodingKargs,
+                             FmhaFwdEmptyKargs<12>>
     {
         const int32_t* seqstart_q_ptr;
         const int32_t* seqstart_k_ptr;
@@ -893,6 +915,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for split-kv
                     {},               // placeholder for the GDPA row norms
                     {},               // placeholder for the GDPA activation
+                    {},               // placeholder for the GDPA Q encodings
                     batch_stride_q,
                     batch_stride_k,
                     batch_stride_v,
@@ -1371,6 +1394,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for qr_tdm_pingpong's group hints
                     {},               // placeholder for the GDPA row norms
                     {},               // placeholder for the GDPA activation
+                    {},               // placeholder for the GDPA Q encodings
                     reinterpret_cast<const int32_t*>(seqstart_q_ptr),
                     reinterpret_cast<const int32_t*>(seqstart_k_ptr),
                     reinterpret_cast<const int32_t*>(seqlen_q_ptr),
@@ -2198,6 +2222,36 @@ struct FmhaFwdKernel
         }
         return norm;
     }
+    // GDPA's Q encodings of head i_nhead (FmhaFwdGdpaQEncodingKargs), for the batch whose first
+    // query row is q_row_base of Q's rows; general: not the default call's kernel, which has
+    // none (IsDefaultCall).
+    CK_TILE_DEVICE static auto QEncodingArgs([[maybe_unused]] const Kargs& kargs,
+                                             [[maybe_unused]] index_t i_nhead,
+                                             [[maybe_unused]] long_index_t q_row_base,
+                                             [[maybe_unused]] bool general)
+    {
+        typename FmhaPipeline::QEncodings encodings{};
+        if constexpr(kHasGdpaQEncodingKargs)
+        {
+            static_assert(kGdpaQEncodings == FmhaPipeline::QEncodings::kTables);
+            if(general)
+            {
+                for(index_t t = 0; t < kGdpaQEncodings; ++t)
+                {
+                    if(kargs.q_encoding_ptr[t] == nullptr)
+                        continue;
+                    encodings.table[t] =
+                        static_cast<const QDataType*>(kargs.q_encoding_ptr[t]) +
+                        static_cast<long_index_t>(i_nhead) * kargs.q_encoding_nhead_stride[t];
+                    encodings.stride[t] = kargs.q_encoding_stride[t];
+                    encodings.bucket[t] = kargs.q_encoding_bucket_ptr[t] + q_row_base;
+                    encodings.tables |= 1u << t;
+                }
+                encodings.last_row = kargs.seqlen_q - 1;
+            }
+        }
+        return encodings;
+    }
     // A head a team (is_head_teams_v): the workgroups a query tile's nhead heads take, kTeams
     // heads each. More than one are launched as a cluster along grid x (the caller's part:
     // make_kernel_in_clusters with HeadGroups workgroups a cluster), kHeadClusterMax at most.
@@ -2589,12 +2643,23 @@ struct FmhaFwdKernel
         else
             return true;
     }
+    // (a Q encoding table: the run-time copy's)
+    CK_TILE_HOST static bool HasQEncodings([[maybe_unused]] const Kargs& kargs)
+    {
+        if constexpr(kHasGdpaQEncodingKargs)
+        {
+            for(index_t t = 0; t < kGdpaQEncodings; ++t)
+                if(kargs.q_encoding_ptr[t] != nullptr)
+                    return true;
+        }
+        return false;
+    }
     CK_TILE_HOST static bool IsDefaultCall([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kHasGdpaKargs)
             return kargs.head_activation_ptr == nullptr && kargs.kv_batch_ptr == nullptr &&
                    kargs.seqstart_o_ptr == nullptr && !kargs.seqstart_pairs && !kargs.broadcast_q &&
-                   DefaultHeads(kargs.num_head_q) &&
+                   DefaultHeads(kargs.num_head_q) && !HasQEncodings(kargs) &&
                    FmhaPipeline::DefaultCall(kargs.activation,
                                              kargs.out_scale,
                                              kargs.window_size_left,
@@ -3646,6 +3711,8 @@ struct FmhaFwdKernel
             long_index_t batch_offset_o    = 0;
             // (the batch's first row among O's rows: the GDPA norms' scratch)
             [[maybe_unused]] long_index_t row_base = 0;
+            // (the batch's first row among Q's rows: the GDPA Q encodings' buckets)
+            [[maybe_unused]] long_index_t q_row_base = 0;
             // (qr_tdm_pingpong's dropout)
             [[maybe_unused]] long_index_t batch_offset_randval = 0;
             // index_t kv_l2p_offset =
@@ -3678,7 +3745,8 @@ struct FmhaFwdKernel
                     out_start = kargs.seqstart_o_ptr != nullptr ? kargs.seqstart_o_ptr[i_batch]
                                                                 : query_start;
                 }
-                row_base = out_start;
+                row_base   = out_start;
+                q_row_base = query_start;
 
                 batch_offset_q = query_start * kargs.stride_q;
                 batch_offset_k = key_start * kargs.stride_k;
@@ -4807,7 +4875,13 @@ struct FmhaFwdKernel
                                 i_m0,
                                 kIsGroupMode ? row_base
                                              : static_cast<long_index_t>(i_batch) * kargs.seqlen_q,
-                                !kDefaultCall));
+                                !kDefaultCall),
+                    QEncodingArgs(kargs,
+                                  i_nhead,
+                                  kIsGroupMode
+                                      ? q_row_base
+                                      : static_cast<long_index_t>(i_batch) * kargs.seqlen_q,
+                                  !kDefaultCall));
                 return;
             }
 

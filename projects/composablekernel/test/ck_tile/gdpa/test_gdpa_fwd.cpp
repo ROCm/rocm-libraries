@@ -386,6 +386,77 @@ INSTANTIATE_TEST_SUITE_P(Heads,
                                           testing::Values(1, 2, 4, 7, 12, 48),
                                           testing::Values(100, 300)));
 
+// The Q encoding tables, added to Q in the kernels' run-time copy: where the keys stream and
+// where they stay resident (a grid that fills the CUs twice over; 384 keys are staged a part
+// at a time), with another activation and a mask.
+// (dtype, group mode, tables, activation, mask, keys, grid big enough for the resident kernel)
+using QEncodingParam = std::tuple<std::string, bool, int, std::string, std::string, int, bool>;
+
+class GdpaFwdQEncodings : public testing::TestWithParam<QEncodingParam>
+{
+};
+
+TEST_P(GdpaFwdQEncodings, MatchesReference)
+{
+    const auto [dtype, group, tables, activation, mask, keys, big_grid] = GetParam();
+
+    gdpa_fwd_problem p;
+    p.mode        = group ? mode_enum::group : mode_enum::batch;
+    p.nhead_q     = 3;
+    p.batch       = big_grid ? (2 * num_cus() + 2) / 3 : 4;
+    p.scale       = 1.f / 16;
+    p.activation  = activation;
+    p.mask        = mask_info::decode(mask);
+    p.q_encodings = tables;
+    if(group)
+    {
+        p.seqlen_q.clear();
+        p.seqlen_k.clear();
+        for(int b = 0; b < p.batch; ++b)
+        {
+            p.seqlen_q.push_back(b == 0 ? 300 : 300 - 43 * (b % 5));
+            p.seqlen_k.push_back(b == 0 ? keys : std::max(1, keys - b % 5));
+        }
+    }
+    else
+    {
+        p.seqlen_q = {300};
+        p.seqlen_k = {keys};
+    }
+    if(dtype == "fp16")
+        run_case<GdpaFwdFp16>(p, 300, keys);
+    else
+        run_case<GdpaFwdBf16>(p, 300, keys);
+}
+
+INSTANTIATE_TEST_SUITE_P(Stream,
+                         GdpaFwdQEncodings,
+                         testing::Combine(testing::Values("bf16", "fp16"),
+                                          testing::Values(true),
+                                          testing::Values(2),
+                                          testing::Values("fast_gelu"),
+                                          testing::Values("0", "b"),
+                                          testing::Values(100, 900),
+                                          testing::Values(false)));
+INSTANTIATE_TEST_SUITE_P(Resident,
+                         GdpaFwdQEncodings,
+                         testing::Combine(testing::Values("bf16"),
+                                          testing::Values(true),
+                                          testing::Values(1, 5),
+                                          testing::Values("relu"),
+                                          testing::Values("0"),
+                                          testing::Values(256, 384),
+                                          testing::Values(true)));
+INSTANTIATE_TEST_SUITE_P(BatchMode,
+                         GdpaFwdQEncodings,
+                         testing::Combine(testing::Values("bf16"),
+                                          testing::Values(false),
+                                          testing::Values(3),
+                                          testing::Values("silu"),
+                                          testing::Values("0", "t:20,5"),
+                                          testing::Values(300),
+                                          testing::Values(false, true)));
+
 TEST(GdpaFwdEdge, EmptyBatches)
 {
     for(bool big_grid : {false, true})

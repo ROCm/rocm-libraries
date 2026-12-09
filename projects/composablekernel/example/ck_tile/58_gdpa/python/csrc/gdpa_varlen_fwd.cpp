@@ -49,7 +49,9 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                       float out_scale,
                       int window_size_left,
                       int window_size_right,
-                      int mask_type)
+                      int mask_type,
+                      std::vector<at::Tensor> q_encoding_params,
+                      std::vector<at::Tensor> q_encoding_buckets)
 {
     // a name, or one a query head, comma-separated (ck_tile::AttentionActivationId's)
     std::vector<int32_t> activation_ids;
@@ -295,6 +297,37 @@ at::Tensor varlen_fwd(const at::Tensor& q,
         head_activations =
             at::tensor(activation_ids, at::TensorOptions().dtype(at::kInt)).to(q.device());
         args.head_activation_ptr = static_cast<const int32_t*>(head_activations.data_ptr());
+    }
+    // the Q encoding tables: [buckets, head_size] (every head) or [buckets, num_heads,
+    // head_size], and an int32 bucket a query row
+    TORCH_CHECK(q_encoding_params.size() == q_encoding_buckets.size() &&
+                    q_encoding_params.size() <= gdpa_fwd_args::kQEncodings,
+                "a Q encoding table comes with its buckets, at most ",
+                int{gdpa_fwd_args::kQEncodings},
+                " tables");
+    TORCH_CHECK_NOT_IMPLEMENTED(q_encoding_params.empty() || !fused_rms_norm,
+                                "No GDPA forward kernel takes Q encoding tables with the fused "
+                                "norms");
+    for(std::size_t i = 0; i < q_encoding_params.size(); ++i)
+    {
+        const at::Tensor& params  = q_encoding_params[i];
+        const at::Tensor& buckets = q_encoding_buckets[i];
+        TORCH_CHECK(params.is_cuda() && params.device() == q.device() &&
+                        params.scalar_type() == q_dtype && params.is_contiguous() &&
+                        (params.dim() == 2 || (params.dim() == 3 && params.size(1) == num_heads)) &&
+                        params.size(-1) == head_size && params.size(0) > 0,
+                    "a Q encoding table must be a contiguous [buckets, head_size] or [buckets, "
+                    "num_heads, head_size] tensor of query's dtype on its device");
+        TORCH_CHECK(buckets.is_cuda() && buckets.device() == q.device() &&
+                        buckets.scalar_type() == at::ScalarType::Int && buckets.is_contiguous() &&
+                        buckets.numel() == total_q,
+                    "a Q encoding table's buckets must be a contiguous int32 tensor of a bucket "
+                    "a query row on query's device");
+        args.q_encoding_ptr[i]        = params.data_ptr();
+        args.q_encoding_bucket_ptr[i] = static_cast<const int32_t*>(buckets.data_ptr());
+        args.q_encoding_stride[i] =
+            static_cast<ck_tile::index_t>(params.dim() == 3 ? num_heads * head_size : head_size);
+        args.q_encoding_nhead_stride[i] = params.dim() == 3 ? head_size : 0;
     }
     // (the fused norms on more than three heads: the kernel's scratch)
     at::Tensor norm_scratch;

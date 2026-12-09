@@ -36,5 +36,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
           pybind11::arg("out_scale")             = 1.f,
           pybind11::arg("window_size_left")      = -1,
           pybind11::arg("window_size_right")     = -1,
-          pybind11::arg("mask_type")             = 0);
+          pybind11::arg("mask_type")             = 0,
+          pybind11::arg("q_encoding_params")     = std::vector<at::Tensor>{},
+          pybind11::arg("q_encoding_buckets")    = std::vector<at::Tensor>{});
 }

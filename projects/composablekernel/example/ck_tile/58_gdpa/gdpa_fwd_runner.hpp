@@ -11,6 +11,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,9 @@ struct gdpa_fwd_problem
     bool norm_weights     = false;
     bool prenorm_residual = false; // O = Q + RMSNorm(...): the block's residual
     float norm_eps        = 1e-5f;
+    // Q encoding tables (gdpa_fwd_args::q_encoding_ptr): this many, of random rows and
+    // buckets, every other one with a row a head
+    int q_encodings = 0;
 };
 
 struct gdpa_fwd_run_config
@@ -118,7 +122,8 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     const auto seqlens_k = expand_seqlens(seqlen_k_arg, p.batch, p.mode);
     if(p.batch <= 0 || p.nhead_q <= 0 || nhead_k <= 0 || p.nhead_q % nhead_k != 0 || !seqlens_q ||
        !seqlens_k || p.hdim <= 0 || gdpa_fwd_activation_id(p.activation) < 0 ||
-       (!p.head_activations.empty() && static_cast<int>(p.head_activations.size()) != p.nhead_q))
+       (!p.head_activations.empty() && static_cast<int>(p.head_activations.size()) != p.nhead_q) ||
+       p.q_encodings < 0 || p.q_encodings > gdpa_fwd_args::kQEncodings)
     {
         std::cerr << "invalid arguments" << std::endl;
         return gdpa_fwd_result::invalid_args;
@@ -251,6 +256,35 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
                   : 0;
     ck_tile::DeviceMem norm_scratch_buf(scratch_floats * sizeof(float));
     args.norm_scratch_ptr = scratch_floats > 0 ? norm_scratch_buf.GetDeviceBuffer() : nullptr;
+    // The Q encoding tables: table t has 37 + t buckets, a row a head when t is odd, and a
+    // random bucket each query row.
+    std::vector<std::vector<T>> enc_tables(p.q_encodings);
+    std::vector<std::vector<int32_t>> enc_buckets(p.q_encodings);
+    std::vector<std::unique_ptr<ck_tile::DeviceMem>> enc_bufs;
+    const auto enc_buckets_of = [](int t) { return 37 + t; };
+    const auto enc_heads_of   = [&](int t) { return t % 2 == 1 ? p.nhead_q : 1; };
+    for(int t = 0; t < p.q_encodings; ++t)
+    {
+        enc_tables[t].resize(static_cast<size_t>(enc_buckets_of(t)) * enc_heads_of(t) * d);
+        gdpa_fwd_fill(enc_tables[t], c.init, 0.25f, c.seed + 16 + t);
+        enc_buckets[t].resize(static_cast<size_t>(rows_q));
+        uint32_t state = c.seed + 97 * (t + 1);
+        for(auto& bucket : enc_buckets[t])
+        {
+            state  = state * 1664525u + 1013904223u;
+            bucket = static_cast<int32_t>((state >> 8) % enc_buckets_of(t));
+        }
+        enc_bufs.push_back(std::make_unique<ck_tile::DeviceMem>(enc_tables[t].size() * sizeof(T)));
+        enc_bufs.back()->ToDevice(enc_tables[t].data());
+        args.q_encoding_ptr[t] = enc_bufs.back()->GetDeviceBuffer();
+        enc_bufs.push_back(
+            std::make_unique<ck_tile::DeviceMem>(enc_buckets[t].size() * sizeof(int32_t)));
+        enc_bufs.back()->ToDevice(enc_buckets[t].data());
+        args.q_encoding_bucket_ptr[t] =
+            static_cast<const int32_t*>(enc_bufs.back()->GetDeviceBuffer());
+        args.q_encoding_stride[t]       = enc_heads_of(t) * d;
+        args.q_encoding_nhead_stride[t] = enc_heads_of(t) > 1 ? d : 0;
+    }
     std::string kname;
     args.selected_kernel_name = &kname;
 
@@ -259,7 +293,8 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
               << nhead_k << ", s:" << max_seqlen_q << "/" << max_seqlen_k << ", d:" << d << "/" << d
               << ", scale_s:" << p.scale << ", mask:" << p.mask << ", act:" << p.activation
               << ", prenorm:" << p.prenorm << ", norm_weights:" << p.norm_weights
-              << ", prenorm_residual:" << p.prenorm_residual << std::flush;
+              << ", prenorm_residual:" << p.prenorm_residual << ", q_enc:" << p.q_encodings
+              << std::flush;
 
     // one untimed run for the check (it prints the instance's name at log level 1), then the
     // timed ones
@@ -295,6 +330,25 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         return gdpa_fwd_result::success;
     }
     const int n = static_cast<int>(row_values);
+    // (the reference's Q with its encodings: added in fp32, rounded once)
+    if(p.q_encodings > 0)
+    {
+        for(int row = 0; row < rows_q; ++row)
+            for(int h = 0; h < p.nhead_q; ++h)
+                for(int j = 0; j < d; ++j)
+                {
+                    const size_t at = (static_cast<size_t>(row) * p.nhead_q + h) * d + j;
+                    float sum       = ck_tile::type_convert<float>(q[at]);
+                    for(int t = 0; t < p.q_encodings; ++t)
+                        sum += ck_tile::type_convert<float>(
+                            enc_tables[t]
+                                      [(static_cast<size_t>(enc_buckets[t][row]) * enc_heads_of(t) +
+                                        (enc_heads_of(t) > 1 ? h : 0)) *
+                                           d +
+                                       j]);
+                    q[at] = ck_tile::type_convert<T>(sum);
+                }
+    }
     if(p.prenorm)
         q = ck_tile::reference_gdpa_layernorm(q.data(),
                                               static_cast<size_t>(rows_q),

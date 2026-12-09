@@ -143,8 +143,67 @@ def test_gdpa_q_encoding_tables(per_head):
     )
     add = ts[ts_b.long()].float().view(n, -1, 128) + pos[pos_b.long()].float().view(n, -1, 128)
     q_enc = (q.float() + add).to(q.dtype)
-    assert torch.equal(out, gdpa_varlen_func(q_enc, k, v, qo, ko, 300, 200, scale=1 / 16))
+    # (the kernel adds them: the values of the same kernel on the encoded q, the one of the
+    # calls with run-time arguments)
+    listed = dict(ensemble_activation_list=["fast_gelu"] * 3)
+    assert torch.equal(
+        out, gdpa_varlen_func(q_enc, k, v, qo, ko, 300, 200, scale=1 / 16, **listed)
+    )
     assert rel_l2(out, gdpa_ref(q_enc, k, v, q_lens, k_lens, 1 / 16)) < tolerance(q.dtype)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(causal=True),
+        dict(activation="relu", out_scale=0.5),
+        dict(window_size=(40, 3), activation="silu"),
+    ],
+)
+def test_gdpa_q_encoding_tables_with_run_time_arguments(options, dtype):
+    # the tables with a mask, another activation and a scale past it; int64 buckets and every
+    # table (one a head every other)
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 1, 130], [200, 64, 129]
+    q, k, v = jagged(q_lens, k_lens, 3, 3, dtype)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    n = q.shape[0]
+    names = ("ts_encoding", "ts_event_request_even", "ts_event_request_log",
+             "ts_adjacent_event_log", "pos_emb")
+    tables, add = {}, 0
+    for i, name in enumerate(names):
+        shape = (4 + i, 3, 128) if i % 2 else (4 + i, 128)
+        params = 0.25 * torch.randn(shape, device="cuda", dtype=dtype)
+        buckets = torch.randint(0, 4 + i, (n,), device="cuda")
+        tables[name + "_params"], tables[name + "_bucket_values"] = params, buckets
+        add = add + params[buckets].float().view(n, -1, 128)
+    q_enc = (q.float() + add).to(q.dtype)
+    out = gdpa_varlen_func(q, k, v, qo, ko, 300, 200, scale=1 / 16, **options, **tables)
+    assert torch.equal(out, gdpa_varlen_func(q_enc, k, v, qo, ko, 300, 200, scale=1 / 16, **options))
+
+
+def test_gdpa_q_encoding_tables_under_the_fused_norms():
+    # the fused norms' kernel takes no table: PyTorch adds them ahead of it, ahead of the layer
+    # norm (also where the norms run as PyTorch operators around the kernel)
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 130], [100, 64]
+    q, k, v = jagged(q_lens, k_lens, 3, 3, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    n = q.shape[0]
+    pos = torch.randn((5, 128), device="cuda", dtype=torch.bfloat16)
+    pos_b = torch.randint(0, 5, (n,), device="cuda", dtype=torch.int32)
+    q_enc = (q.float() + pos[pos_b.long()].float().view(n, 1, 128)).to(q.dtype)
+    for norms in (
+        dict(fused_rms_norm=True, fused_q_residual_add=True, fused_layernorm=True),
+        dict(fused_rms_norm=True, fused_layernorm=True),
+    ):
+        out = gdpa_varlen_func(
+            q, k, v, qo, ko, 300, 100, scale=1 / 16,
+            pos_emb_params=pos, pos_emb_bucket_values=pos_b, **norms,
+        )
+        ref = gdpa_varlen_func(q_enc, k, v, qo, ko, 300, 100, scale=1 / 16, **norms)
+        assert torch.equal(out, ref)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])

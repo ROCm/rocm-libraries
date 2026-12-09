@@ -88,6 +88,9 @@ def _op_when_compiling(op, impl):
 # (fused_rms_norm, fused_q_residual_add, fused_layernorm, rms_norm_weight, layernorm_weight,
 #  layernorm_bias, residual, rms_norm_eps, layernorm_eps)
 _NO_NORMS = (False, False, False, None, None, None, None, 1e-5, 1e-5)
+# (ad_to_request_offset, output_offset, broadcast_q, use_start_end_offsets, total_num_objects,
+#  out_scale, window_size_left, window_size_right, mask_type)
+_NO_MAPS = (None, None, False, False, -1, 1.0, -1, -1, 0)
 
 
 def _gdpa_varlen_fwd(
@@ -103,11 +106,30 @@ def _gdpa_varlen_fwd(
     out,
     norms=_NO_NORMS,
     maps=(),
+    encodings=(),
 ):
     """The GDPA binding call; out: None, or the output tensor the kernel writes. maps: the
     batches' rows (ad_to_request_offset, output_offset, broadcast_q, use_start_end_offsets,
-    total_num_objects), or none of them."""
+    total_num_objects), or none of them. encodings: the Q encoding tables the kernel adds,
+    (params, int32 buckets) pairs."""
     q, k, v = [maybe_contiguous(x) for x in (q, k, v)]
+    if encodings:
+        return gdpa_gpu.varlen_fwd(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            scale,
+            activation,
+            out,
+            *norms,
+            *(maps or _NO_MAPS),
+            [params for params, _ in encodings],
+            [buckets for _, buckets in encodings],
+        )
     return gdpa_gpu.varlen_fwd(
         q,
         k,
@@ -311,6 +333,17 @@ def _gdpa_norms_around(fn):
                 raise
         norms = {name: kwargs.pop(name) for name in _GDPA_NORM_ARGS if name in kwargs}
         out = kwargs.pop("out", None)
+        # (the Q encodings are Q's, ahead of its layer norm)
+        encodings = {
+            name: kwargs.pop(name)
+            for name in [
+                table + part
+                for table in GDPA_Q_ENCODINGS
+                for part in ("_params", "_bucket_values")
+            ]
+            if name in kwargs
+        }
+        q = _gdpa_add_encodings(q, _gdpa_q_encodings(fn.__name__, q, encodings))
         c = q.shape[-2] * q.shape[-1]
 
         def rows(t):
@@ -361,11 +394,11 @@ GDPA_Q_ENCODINGS = (
 )
 
 
-def _gdpa_encoded_q(name, q, encodings):
-    """q with its encodings: row i takes params[bucket_values[i]] of each table given, a
-    [buckets, d] table for every head or a [buckets, nheads, d] one, added in fp32 and rounded
-    to q's dtype once."""
-    add = None
+def _gdpa_q_encodings(name, q, encodings):
+    """The Q encoding tables given, (params, bucket_values) pairs: row i takes
+    params[bucket_values[i]] of each, a [buckets, d] table for every head or a
+    [buckets, nheads, d] one."""
+    tables = []
     for table in GDPA_Q_ENCODINGS:
         params = encodings.pop(table + "_params", None)
         buckets = encodings.pop(table + "_bucket_values", None)
@@ -378,11 +411,37 @@ def _gdpa_encoded_q(name, q, encodings):
                 f"{name}: {table}_bucket_values is a bucket a query row and {table}_params "
                 f"[buckets, d] or [buckets, nheads, d]"
             )
-        rows = params[buckets.long()].float().view(q.shape[0], -1, q.shape[-1])
-        add = rows if add is None else add + rows
+        tables.append((params, buckets))
     if encodings:
         raise TypeError(f"{name}: unexpected arguments {sorted(encodings)}")
+    return tables
+
+
+def _gdpa_add_encodings(q, tables):
+    """q with its encodings (_gdpa_q_encodings), added in fp32 and rounded to q's dtype once: the
+    PyTorch operators of the calls whose kernel does not add them."""
+    add = None
+    for params, buckets in tables:
+        rows = params[buckets.long()].float().view(q.shape[0], -1, q.shape[-1])
+        add = rows if add is None else add + rows
     return q if add is None else (q.float() + add).to(q.dtype)
+
+
+def _gdpa_kernel_encodings(q, tables):
+    """The tables as the kernel takes them (contiguous, of q's dtype, int32 buckets), or None
+    where it does not: a table of another dtype or head count, or one a gradient is asked of."""
+    taken = []
+    for params, buckets in tables:
+        if (
+            params.dtype != q.dtype
+            or params.dim() not in (2, 3)
+            or (params.dim() == 3 and params.shape[1] != q.shape[1])
+            or buckets.dtype.is_floating_point
+            or _needs_grad((params,))
+        ):
+            return None
+        taken.append((params.contiguous(), buckets.to(torch.int32).contiguous()))
+    return taken
 
 
 @_gdpa_norms_around
@@ -469,8 +528,10 @@ def gdpa_varlen_func(
     Q encodings (GDPA_Q_ENCODINGS: ts_encoding, ts_event_request_even, ts_event_request_log,
     ts_adjacent_event_log, pos_emb), each a pair <name>_params, <name>_bucket_values: query row
     i takes <name>_params[<name>_bucket_values[i]] ahead of the attention, the table
-    [buckets, d] (every head) or [buckets, nheads, d], the buckets an integer a row. A PyTorch
-    operator adds them before the kernel.
+    [buckets, d] (every head) or [buckets, nheads, d], the buckets an integer a row (each
+    within its table: the kernel does not check them). They are added in fp32 and q rounded
+    once. The kernel adds them (eager calls without the fused norms, tables of q's dtype);
+    otherwise PyTorch operators do before the kernel.
     """
     # fused inputs: k (and v) None, q's last dim holding them one after another
     if k is None:
@@ -481,7 +542,17 @@ def gdpa_varlen_func(
     elif v is None:
         d = k.shape[-1] // 2
         k, v = k[..., :d], k[..., d : 2 * d]
-    q = _gdpa_encoded_q("gdpa_varlen_func", q, q_encodings)
+    # The Q encodings: the kernels without the fused norms add them (their run-time copy; eager
+    # calls); any other call adds them here.
+    tables = _gdpa_q_encodings("gdpa_varlen_func", q, q_encodings)
+    encodings = None
+    if tables and not fused_rms_norm and q.shape[0] > 0 and q.shape[-1] == 128:
+        tensors = [q, k, v, cu_seqlens_q, cu_seqlens_k]
+        tensors += [t for pair in tables for t in pair]
+        if _plain_eager(tensors) and not _needs_grad((q, k, v)):
+            encodings = _gdpa_kernel_encodings(q, tables)
+    if encodings is None:
+        q = _gdpa_add_encodings(q, tables)
     activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[1])
     _gdpa_check(
         "gdpa_varlen_func",
@@ -499,6 +570,7 @@ def gdpa_varlen_func(
         or out_scale != 1.0
         or window_size is not None
         or causal
+        or encodings
     ):
         return _gdpa_varlen_fwd(
             q,
@@ -531,6 +603,7 @@ def gdpa_varlen_func(
                 float(out_scale),
                 *_gdpa_window(window_size, causal),
             ),
+            encodings or (),
         )
     return _wrapped_gdpa_varlen_forward(
         q,

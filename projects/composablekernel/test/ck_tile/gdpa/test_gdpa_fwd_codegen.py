@@ -173,6 +173,9 @@ struct gdpa_fwd_args {
     void* norm_scratch_ptr = nullptr;
     const void* q_ptr = nullptr; long stride_q = 0; long nhead_stride_q = 0; long batch_stride_q = 0;
     int seqlen_q = 0; int seqlen_k = 0; float scale_s = 1;
+    static constexpr int kQEncodings = 5;
+    const void* q_encoding_ptr[kQEncodings] = {};
+    const int* q_encoding_bucket_ptr[kQEncodings] = {};
 };
 template <ck_tile::index_t HDim_, typename DataType_, bool kIsGroupMode_, ck_tile::index_t kBlockPerCu_,
           bool kPadS_, bool kPadSK_, ck_tile::BlockAttentionActivationEnum Activation_,
@@ -191,7 +194,7 @@ int main(int argc, char** argv) {
     // dtype hdim group activation batch nhead max_seqlen_q max_seqlen_k o_misalign nhead_k
     // norms (1: the pre-norm block; arguments: 8: an RMS norm weight,
     // 16: a layer norm weight, 32: a layer norm bias, 64: the block's residual, Q,
-    // 256: Q at another row stride than O)
+    // 256: Q at another row stride than O, 512: a Q encoding table, 1024: its buckets)
     gdpa_fwd_traits t{std::atoi(argv[2]), std::atoi(argv[2]), argv[1], std::atoi(argv[3]) != 0,
                       static_cast<ck_tile::BlockAttentionActivationEnum>(std::atoi(argv[4]))};
     const int norms = std::atoi(argv[11]);
@@ -209,6 +212,9 @@ int main(int argc, char** argv) {
     a.q_ptr = o + 32;
     a.stride_q = a.stride_o + ((norms & 256) ? 8 : 0);
     a.nhead_stride_q = a.nhead_stride_o; a.batch_stride_q = a.batch_stride_o;
+    static int buckets[4];
+    if(norms & 512) a.q_encoding_ptr[1] = o;
+    if(norms & 1024) a.q_encoding_bucket_ptr[1] = buckets;
     if(gdpa_fwd(t, a, ck_tile::stream_config{}) < 0) std::printf("none\\n");
     return 0;
 }
@@ -366,6 +372,14 @@ class TestDispatch(unittest.TestCase):
         self.assertIsNone(sel(norms=1, nhead=6, nhead_k=3))
         # without the norms: the plain kernels
         self.assertEqual(sel(), "resident")
+
+    def test_q_encodings_select_the_plain_kernels(self):
+        # a Q encoding table (512) with its buckets (1024): the kernels without the fused norms
+        self.assertEqual(self.select(norms=512 + 1024)[2], "resident")
+        self.assertEqual(self.select(norms=512 + 1024, seqlen_k=385)[2], "stream")
+        self.assertIsNone(self.select(norms=512))
+        self.assertIsNone(self.select(norms=1 + 512 + 1024))
+        self.assertIsNone(self.select(norms=1 + 512 + 1024, seqlen_k=129))
 
     def test_unsupported_select_nothing(self):
         self.assertIsNone(self.select(hdim=64))

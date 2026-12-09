@@ -52,6 +52,11 @@ at::Tensor varlen_fwd(const at::Tensor& q,            // total_q x num_heads x h
                       // the mask (gdpa_fwd_args): bounds below 0 are none
                       int window_size_left  = -1,
                       int window_size_right = -1,
-                      int mask_type         = 0);
+                      int mask_type         = 0,
+                      // Q encoding tables (gdpa_fwd_args; not with the fused norms): table i is
+                      // [buckets, head_size] or [buckets, num_heads, head_size] of query's
+                      // dtype, q_encoding_buckets[i] an int32 bucket a query row
+                      std::vector<at::Tensor> q_encoding_params  = {},
+                      std::vector<at::Tensor> q_encoding_buckets = {});
 
 } // namespace ck_tile::gdpa::torch_api

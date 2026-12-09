@@ -160,6 +160,20 @@ struct gdpa_fwd_args
     bool seqstart_pairs           = false;
     bool broadcast_q              = false;
 
+    // Q encoding tables (not with fused_prenorm): query row i takes
+    //   Q[i] + sum over the tables t of q_encoding_ptr[t][q_encoding_bucket_ptr[t][i]],
+    // added in fp32 and rounded to Q's type once. Table t (null: none; device memory, of Q's
+    // type) has a row of hdim_q values a bucket and head: a bucket's rows q_encoding_stride[t]
+    // elements after the last one's, a head's q_encoding_nhead_stride[t] after the last head's
+    // (0: one row for every head). q_encoding_bucket_ptr[t] (a device array of int32) has the
+    // bucket of each query row, as Q's rows are counted: the packed rows in group mode (a
+    // batch's first row at its seqstart_q), seqlen_q a batch in batch mode.
+    static constexpr int kQEncodings                      = 5;
+    const void* q_encoding_ptr[kQEncodings]               = {};
+    const int32_t* q_encoding_bucket_ptr[kQEncodings]     = {};
+    ck_tile::index_t q_encoding_stride[kQEncodings]       = {};
+    ck_tile::index_t q_encoding_nhead_stride[kQEncodings] = {};
+
     // The fused norms on more than three query heads: scratch memory of
     // gdpa_fwd_norm_scratch_floats() floats, whatever its contents (the workgroups of a row's
     // heads tell each other their sums through it).
@@ -325,6 +339,17 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
             kargs.max_seqlen_q   = args.max_seqlen_q;
         }
     }
+    if constexpr(Kernel::kHasGdpaQEncodingKargs)
+    {
+        static_assert(gdpa_fwd_args::kQEncodings == Kernel::kGdpaQEncodings);
+        for(int t = 0; t < gdpa_fwd_args::kQEncodings; ++t)
+        {
+            kargs.q_encoding_ptr[t]          = args.q_encoding_ptr[t];
+            kargs.q_encoding_bucket_ptr[t]   = args.q_encoding_bucket_ptr[t];
+            kargs.q_encoding_stride[t]       = args.q_encoding_stride[t];
+            kargs.q_encoding_nhead_stride[t] = args.q_encoding_nhead_stride[t];
+        }
+    }
     if constexpr(Kernel::kHasGdpaNormKargs)
     {
         kargs.rms_norm_weight_ptr  = args.rms_norm_weight_ptr;
@@ -369,6 +394,7 @@ float gdpa_fwd_(const ck_tile::stream_config&, gdpa_fwd_args);
 
 // Runs the GDPA instance the arguments select; -1 when none supports them (other data types,
 // head dims or activations, a bad O layout, nhead_q not a positive multiple of a positive
-// nhead_k, negative lengths, norm arguments without their norm). With no batches or no queries it
+// nhead_k, negative lengths, norm arguments without their norm, Q encoding tables with the fused
+// norms or without their buckets). With no batches or no queries it
 // launches nothing and returns 0.
 float gdpa_fwd(gdpa_fwd_traits, gdpa_fwd_args, const ck_tile::stream_config&);

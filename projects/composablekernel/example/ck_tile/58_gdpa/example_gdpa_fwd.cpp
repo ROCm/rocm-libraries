@@ -48,6 +48,10 @@ int main(int argc, char* argv[])
         .insert("norm_weights", "0", "1: the norms take weights (the layer norm a bias too)")
         .insert("prenorm_residual", "0", "1: O = Q + RMSNorm(...), the pre-norm block's residual")
         .insert("norm_eps", "1e-5", "eps of the norms")
+        .insert("q_enc",
+                "0",
+                "Q encoding tables added to Q in the kernel (0 to 5): random rows and buckets, "
+                "every other table with a row a head")
         .insert("prec", "bf16", "data type: fp16/bf16")
         .insert("init", "nf", "init method. uf: uniform floats, ui: uniform integers, nf: normal")
         .insert("seed", "11939", "random seed of the inputs")
@@ -84,6 +88,7 @@ int main(int argc, char* argv[])
     problem.norm_weights     = arg_parser.get_bool("norm_weights");
     problem.prenorm_residual = arg_parser.get_bool("prenorm_residual");
     problem.norm_eps         = arg_parser.get_float("norm_eps");
+    problem.q_encodings      = arg_parser.get_int("q_enc");
 
     gdpa_fwd_run_config config;
     config.verify      = arg_parser.get_int("v");
