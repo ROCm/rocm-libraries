@@ -355,6 +355,10 @@ def layout_rule(dtype, extents, stride, dim, query):
     reach = (rows - 1) * stride
     if (reach + padded) * elem >= UINT32_BYTES_LIMIT:
         return "DT-9"
+    # Key-axis gfx950 dK/dV D-tail store-suppression sentinel (seqlen_kv * stride_seq) is a 32-bit
+    # byte offset and must stay below 2^32 bytes (FlydslSdpaBwdCommon.hpp, checkTensorLayout).
+    if not query and seq * stride * elem >= UINT32_BYTES_LIMIT:
+        return "DT-9"
     return ""
 
 

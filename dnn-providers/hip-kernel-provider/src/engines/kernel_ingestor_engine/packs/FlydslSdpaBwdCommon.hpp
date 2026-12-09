@@ -853,7 +853,8 @@ private:
     /// DT-9: whether a per-(batch, head) slab of @p rows + 1 rows at @p rowStride elements, the
     /// last @p width elements wide, of elements @p elementBytes wide, fits below @p byteLimit
     /// (4 GiB for data tensors, 2 GiB for bias and dBias). Callers pass the rows the kernels
-    /// address (addressedQueryRows, addressedKeyRows), padding included. DT-7: this is the only
+    /// address (addressedQueryRows, addressedKeyRows), padding included, and on the key axis
+    /// also the store-suppression sentinel row (seqlen_kv, width 0). DT-7: this is the only
     /// bound on sequence length and tensor size; a tensor larger than 4 GiB in total is served
     /// when every slab fits.
     static bool slabFits(
@@ -873,8 +874,8 @@ private:
     /// more than one row has a non-zero stride on every operand (padding rows read zero through
     /// the row bound, and an aliased row would feed them data). DT-8: a head dim that is not a
     /// multiple of 8 (4 for FLOAT) needs a smallest stride of at least ceil8(D) (ceil4(D)).
-    /// DT-9: the per-head slab,
-    /// padding rows included, fits. LY-5: output elements do not overlap.
+    /// DT-9: the per-head slab, padding rows and (on the key axis) the store-suppression
+    /// sentinel included, fits. LY-5: output elements do not overlap.
     Verdict checkTensorLayout(
         const Operand& operand, int64_t headDim, bool isOutput, bool ragged, bool queryAxis)
     {
@@ -946,11 +947,21 @@ private:
         }
         const int64_t addressed = queryAxis ? addressedQueryRows(dims.Get(SEQ_AXIS))
                                             : addressedKeyRows(dims.Get(SEQ_AXIS));
+        // The gfx950 dK/dV D-tail store-suppression sentinel (seqlen_kv * stride_seq) is a
+        // 32-bit byte offset and must stay below 2^32 bytes even when addressedKeyRows(seqlen_kv)
+        // == seqlen_kv and stride > padded (query axis already satisfies this because
+        // addressedQueryRows(Sq) >= Sq + 192).
         if(!slabFits(addressed - 1,
                      strides.Get(SEQ_AXIS),
                      padded,
                      _problem.elementBytes,
-                     UINT32_BYTES_LIMIT))
+                     UINT32_BYTES_LIMIT)
+           || (!queryAxis
+               && !slabFits(dims.Get(SEQ_AXIS),
+                            strides.Get(SEQ_AXIS),
+                            0,
+                            _problem.elementBytes,
+                            UINT32_BYTES_LIMIT)))
         {
             return Decline{"layout",
                            describe(operand) + " per-head slab of " + std::to_string(addressed)
