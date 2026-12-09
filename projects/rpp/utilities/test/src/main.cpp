@@ -38,11 +38,10 @@ int main(int argc, char** argv) {
 
     const int result = RUN_ALL_TESTS();
 
-    // A --gtest_filter that selects nothing is a success as far as GTest is concerned. CTest
-    // registers one test per suite by filter (cmake/grouped_tests.cmake), so a filter gone stale
-    // -- a suite renamed against a generated test list that was not regenerated -- would report a
-    // green run that executed no cases. Treat selecting nothing as a failure instead. The count
-    // is only meaningful after the run: GTest applies the filter inside RUN_ALL_TESTS.
+    // A --gtest_filter that selects nothing is a success as far as GTest is concerned, so a stale
+    // filter (e.g. a test category pattern after a suite rename) would report a green run that
+    // executed no cases. Treat selecting nothing as a failure instead. The count is only
+    // meaningful after the run: GTest applies the filter inside RUN_ALL_TESTS.
     if (result == 0 && ::testing::UnitTest::GetInstance()->test_to_run_count() == 0) {
         std::fprintf(stderr, "error: --gtest_filter=%s selected no tests\n",
                      GTEST_FLAG_GET(filter).c_str());

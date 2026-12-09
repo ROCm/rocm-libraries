@@ -22,7 +22,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ]]
 
-cmake_minimum_required(VERSION 3.18)
+cmake_minimum_required(VERSION 3.14)
 
 project(rpp-test CXX)
 
@@ -57,10 +57,8 @@ else()
 endif()
 
 include(cmake/gtest.cmake)
-include(cmake/grouped_tests.cmake)
 
 enable_testing()
-include(GoogleTest)
 include(CTest)
 
 file(GLOB_RECURSE RPP_TEST_SOURCES CONFIGURE_DEPENDS
@@ -81,16 +79,6 @@ target_compile_options(rpp_tests PRIVATE -Wall -Wextra -Werror)
 
 # src/main.cpp provides main() (it installs the suite's own reporter), so gtest_main is not used.
 target_link_libraries(rpp_tests PRIVATE ${RPP_TEST_LINK_LIB} GTest::gtest)
-
-# One CTest test per GTest suite (per operator) by default; see cmake/grouped_tests.cmake.
-# Per-case registration isolates each case in its own process, at the cost of one start per case.
-option(RPP_TEST_CTEST_PER_CASE "Register one CTest test per GTest case (slow: one process each)" OFF)
-
-if(RPP_TEST_CTEST_PER_CASE)
-    gtest_discover_tests(rpp_tests DISCOVERY_MODE PRE_TEST)
-else()
-    rpp_discover_grouped_tests(rpp_tests)
-endif()
 
 # Installed next to the ROCm libraries, so librpp and the HIP runtime resolve from ../lib.
 include(GNUInstallDirs)
