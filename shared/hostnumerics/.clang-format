@@ -1,0 +1,11 @@
+BasedOnStyle: InheritParentConfig
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^<((gtest|nanobind)/|omp\.h>)'
+    Priority: 1
+  - Regex: '^<roc/hostnumerics/'
+    Priority: 3
+  - Regex: '^<'
+    Priority: 2
+  - Regex: '^"'
+    Priority: 4
