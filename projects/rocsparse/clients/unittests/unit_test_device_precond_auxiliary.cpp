@@ -176,6 +176,45 @@ TEST_F(PrecondAuxiliary, copy_mat_info_owns_the_csric0_tolerance)
     check_copy_mat_info_owns_the_tolerance(handle, true);
 }
 
+// The copy rebases a tolerance stored in the source onto its own storage, and keeps
+// sharing a caller-owned tolerance together with its pointer mode and datatype.
+TEST_F(PrecondAuxiliary, singular_info_copy_rebases_only_a_stored_tolerance)
+{
+    // Stored in the source: the copy must own its value afterwards.
+    {
+        rocsparse::singular_info_t src, dest;
+        src.set_tolerance_legacy(0.1);
+        ASSERT_EQ(dest.copy_singular_info_async(&src, nullptr), rocsparse_status_success);
+
+        src.set_tolerance_legacy(1.0); // must not leak into the copy
+        EXPECT_NE(dest.get_tolerance_pointer(), src.get_tolerance_pointer());
+        EXPECT_EQ(*static_cast<const double*>(dest.get_tolerance_pointer()), 0.1);
+    }
+
+    // Borrowed from the caller (host and device): the copy keeps pointing at the
+    // caller's storage and keeps the pointer mode and datatype.
+    const float          htol = 0.25f;
+    device_vector<float> dtol{std::vector<float>{0.25f}};
+    ASSERT_TRUE(dtol.ptr);
+
+    const std::pair<const void*, rocsparse_pointer_mode> borrowed[]
+        = {{&htol, rocsparse_pointer_mode_host}, {dtol.ptr, rocsparse_pointer_mode_device}};
+    for(const auto& [p, mode] : borrowed)
+    {
+        rocsparse::singular_info_t src, dest;
+        src.set_tolerance_pointer(p, mode, rocsparse_datatype_f32_r);
+        ASSERT_EQ(dest.copy_singular_info_async(&src, nullptr), rocsparse_status_success);
+
+        EXPECT_EQ(dest.get_tolerance_pointer(), p);
+        EXPECT_EQ(dest.get_tolerance_pointer_mode(), mode);
+        EXPECT_EQ(dest.get_tolerance_datatype(), rocsparse_datatype_f32_r);
+
+        // The legacy setter stores a double, whatever the copied datatype was.
+        dest.set_tolerance_legacy(1.0);
+        EXPECT_EQ(dest.get_tolerance_datatype(), rocsparse_datatype_f64_r);
+    }
+}
+
 TEST_F(PrecondAuxiliary, copy_mat_info_keeps_the_iterative_triangular_solve_analysis)
 {
     // Lower triangular matrix, strictly diagonally dominant.
