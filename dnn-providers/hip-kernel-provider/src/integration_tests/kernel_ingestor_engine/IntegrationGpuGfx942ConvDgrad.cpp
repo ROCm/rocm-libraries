@@ -149,6 +149,16 @@ TEST_F(IntegrationGpuGfx942ConvDgradAot, ServesGraphsDeclaringWiderAlignments)
     servesGraphsDeclaringWiderAlignments();
 }
 
+TEST_F(IntegrationGpuGfx942ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCaptureValid)
+{
+    buildingAPlanKeepsAnotherThreadsCaptureValid();
+}
+
+TEST_F(IntegrationGpuGfx942ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryReplay)
+{
+    aCapturedPlanRestoresItsTablesOnEveryReplay();
+}
+
 // ---- Per dtype: every catalog instance pinned and checked ----
 
 class IntegrationGpuGfx942ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx942Traits>

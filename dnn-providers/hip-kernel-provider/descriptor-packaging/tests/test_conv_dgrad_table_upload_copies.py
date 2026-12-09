@@ -4,8 +4,8 @@
 
 Each conv dgrad AOT bundle carries its own copy of `ConvDgradTableUpload.cpp` and
 its launch contract, so that the bundle packs from its own folder alone (the UHD
-pipeline packs one engine's folder). The native pack launches both engines'
-kernels against the gfx950 copy of the contract, so a copy that drifts launches
+pipeline packs one engine's folder). The native pack launches every engine's
+kernel against the gfx950 copy of the contract, so a copy that drifts launches
 a kernel with an argument block the host does not write.
 """
 
@@ -23,7 +23,7 @@ _ROCKE = (
     / "descriptors"
     / "rocKE"
 )
-_BUNDLES = ("gfx950_conv_dgrad_aot", "gfx1250_conv_dgrad_aot")
+_BUNDLES = ("gfx950_conv_dgrad_aot", "gfx942_conv_dgrad_aot", "gfx1250_conv_dgrad_aot")
 
 
 @pytest.mark.parametrize(
