@@ -76,6 +76,10 @@ _CODEGEN_DIR = os.path.join(
 GFX1250 = "gfx1250"
 GFX1250_STRICT = "gfx1250-strict"
 ISA_GFX1250 = IsaVersion(12, 5, 0)
+# Its own ISA tuple and no strict stepping: nothing below the name has to tell
+# it apart from another target.
+GFX1251 = "gfx1251"
+ISA_GFX1251 = IsaVersion(12, 5, 1)
 
 # The two capabilities v0 lacks. Absent from the probed table, so every consumer
 # reads them with a True default and no other architecture changes behavior.
@@ -772,6 +776,9 @@ _XCNT_DRAIN_MARKER = "drain xnacks before volatile VMEM"
 def _emit_streamk_srcs(stepping, *, caps_from_map=False):
     """Emit the gfx1250 StreamK config's kernels, optionally under a v0 stepping.
 
+    The config is arch-agnostic, so a gfx1251 spec emits the same kernels for
+    gfx1251: the ISA the spec names selects the toolchain map.
+
     Mirrors ``config_harness.emit_kernels_from_config`` but sets
     ``globalParameters["StinkyTofuArchName"]`` inside the isolated globals so the
     codegen seam sees the stepping (the harness never sets it). Returns the list
@@ -790,12 +797,13 @@ def _emit_streamk_srcs(stepping, *, caps_from_map=False):
         processKernelSource,
     )
 
-    assembler, iim = cfgh._toolchain_for(GFX1250)
+    isa = gfxToIsa(stepping or GFX1250)
+    assembler, iim = cfgh._toolchain_for(isaToGfx(isa))
     iim = copy_isa_info_map(iim)
     if caps_from_map:
         applyArchCapOverrides(iim, [stepping or GFX1250])
-    if not iim[ISA_GFX1250].asmCaps["SupportedISA"]:
-        pytest.skip("amdclang++ in this environment does not support gfx1250")
+    if not iim[isa].asmCaps["SupportedISA"]:
+        pytest.skip(f"amdclang++ in this environment does not support {isaToGfx(isa)}")
 
     srcs = []
     with cfgh._isolated_globals_with_isa(iim):
@@ -3985,6 +3993,23 @@ def test_overrides_do_not_outlive_the_build_that_asked_for_them(monkeypatch, tar
     assert second[ISA_GFX1250].asmCaps[CAP_FP4_32X16] is True
 
 
+@pytest.mark.parametrize("target", [
+    "gfx1251",
+    "gfx1251:xnack+",
+    "gfx1251:xnack-",
+    "gfx1251:xnack-:sramecc+[cu=64]",
+])
+def test_no_gfx1251_spelling_overrides_the_probed_memory_type(monkeypatch, target):
+    """gfx1251 has no strict stepping, so the probe alone answers MTypeNC and a
+    qualifier or predicate on the name must not reach gfx1250-strict's delta."""
+    _withSharedCacheBackend(monkeypatch)
+    from tensilelite.Common.Capabilities import applyArchCapOverrides, makeIsaInfoMap
+
+    iim = makeIsaInfoMap([ISA_GFX1251], "/stand-in/amdclang++")
+    applyArchCapOverrides(iim, [target])
+    assert iim[ISA_GFX1251].archCaps["MTypeNC"] is False
+
+
 # ---------------------------------------------------------------------------
 # The xnack qualifier on the two paths that carry a build's identity onward:
 # the argument handed to the re-spawned TensileCreateLibrary, and the benchmark
@@ -4298,6 +4323,8 @@ def test_config_allows_two_entries_with_the_same_effective_capabilities():
     ("gfx1250:xnack-", False),
     ("gfx1250-strict", True),
     ("gfx1250-strict:xnack-:sramecc+[cu=64]", True),
+    ("gfx1251", False),
+    ("gfx1251:xnack+", False),
 ])
 def test_streamk_fences_follow_target_memory_types(gfx1250_cxx, target, mtype_nc, caps_from_map):
     """Exercise both channels that carry a shared-ISA target into the real writer."""
@@ -4320,16 +4347,17 @@ def test_streamk_fences_follow_target_memory_types(gfx1250_cxx, target, mtype_nc
         assert src.count("// acquire: wait for global_inv") == len(invalidations)
 
 
+@pytest.mark.parametrize("isa", [ISA_GFX1250, ISA_GFX1251], ids=[GFX1250, GFX1251])
 @pytest.mark.parametrize("mtype_nc", [None, True, False], ids=["missing", "nc", "coherent"])
-def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc):
+def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc, isa):
     from types import SimpleNamespace
     import rocisa
     from tensilelite.Components.StreamK import StreamKMemoryOrderingDevScopeFences
 
     caps = {} if mtype_nc is None else {"MTypeNC": mtype_nc}
     writer = SimpleNamespace(states=SimpleNamespace(archCaps=caps))
-    rocisa.rocIsa.getInstance().init(ISA_GFX1250, str(gfx1250_cxx), False)
-    rocisa.rocIsa.getInstance().setKernel(ISA_GFX1250, 32)
+    rocisa.rocIsa.getInstance().init(isa, str(gfx1250_cxx), False)
+    rocisa.rocIsa.getInstance().setKernel(isa, 32)
     ordering = StreamKMemoryOrderingDevScopeFences()
     release = str(ordering.releaseFence(writer))
     acquire = str(ordering.acquireFence(writer))

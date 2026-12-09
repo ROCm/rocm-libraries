@@ -222,11 +222,11 @@ class StreamKMemoryOrdering(Component):
       ordering between L1/L2 and the device-scope coherence point is
       implicit.
 
-    - gfx1250: flag reads use VMEM because SMEM is not coherent with the
-      VMEM flag store. When MTypeNC is True (e.g. gfx1250-strict), release
+    - gfx1250/gfx1251: flag reads use VMEM because SMEM is not coherent with
+      the VMEM flag store. When MTypeNC is True (e.g. gfx1250-strict), release
       needs DEV writeback and acquire needs DEV invalidation. Non-strict
-      gfx1250 excludes NC mappings: hardware keeps L2 coherent, so release
-      retains only completion waits and acquire uses SE invalidation.
+      gfx1250 and gfx1251 exclude NC mappings: hardware keeps L2 coherent, so
+      release retains only completion waits and acquire uses SE invalidation.
       XNACK-replay can still reorder volatile/atomic VMEM past in-flight
       VMEM, so the separate `s_wait_xcnt 0` drains remain necessary.
 
@@ -236,7 +236,7 @@ class StreamKMemoryOrdering(Component):
       `global_wb`/`global_inv` (that ISA is gfx1250-only), so the handshake
       uses VMEM flags with glc+slc and waitcnt fences instead.
 
-    Selection is driven by `HasInvWbDevFences` (gfx1250) and
+    Selection is driven by `HasInvWbDevFences` (gfx1250, gfx1251) and
     `HasXCDSplitL2` (gfx950). The XNACK-replay drain in
     `preVolatileVmem` is gated separately on `RequiresXCntForVolatileVMEM`
     and lives on the abstract base so a future arch needing only one of
