@@ -382,6 +382,7 @@ class StateValues:
   startVgprIdentityMatrix: int           = -1
   startVgprInfCheck: int                 = -1
   startVgprWmmaSecondAcc: int            = -1
+  wmmaAccRing: bool                      = False
 
   numSgprSizesSum: int                   = 0
   numSgprSizesFree: int                  = 0
@@ -669,6 +670,8 @@ class CodeModules:
   perIterGlobalRead: Optional[List[Module]]                           = None
   perIterLocalWrite: Optional[List[Tuple[List[int], Module]]]         = None
   perIterLocalWriteCodeNGLL: Optional[List[Tuple[List[int], Module]]] = None
+  ## Entry of the tail loop of a single-tile kernel (see wmmaTailEntryFillerNeeded)
+  wmmaTailEntry: Optional[Module]                                     = None
 
 @dataclass
 class ExternClasses:
@@ -3449,7 +3452,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       emitInitCHere = self.states.doShadowInit != 2
       # The skip-branch reads LoopCounterL in assembly, so initC must be emitted AFTER
       # calculateLoopNumIter
-      deferInitC = emitInitCHere and bool(kernel["InitCIterWmma"])
+      deferInitC = emitInitCHere and self.initCIterWmmaEnabled(kernel)
 
       def emitInitC(skipVMov):
         module.add(self.initC(kernel, skipVMov))
@@ -6079,7 +6082,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     preLoopLocalReadDrainEmitted = False
 
     # InitCIterWmma is resolved to 0/1 in SolutionStructs/Solution.py (-1 auto path).
-    initCIterWmma = bool(kernel["InitCIterWmma"])
+    initCIterWmma = self.initCIterWmmaEnabled(kernel)
 
     if kernel["PrefetchGlobalRead"]:
       if self.states.doShadowInit:
@@ -7441,6 +7444,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # tail: macs
       module.addComment1("tail loop: macs")
+      # Filled with a WMMA into the second accumulator by the first WMMA of the
+      # tail loop (see wmmaTailEntryFillerNeeded).
+      self.codes.wmmaTailEntry = None
+      if self.states.startVgprWmmaSecondAcc >= 0 and self.wmmaTailEntryFillerNeeded(kernel):
+        self.codes.wmmaTailEntry = Module("tail loop entry")
+        module.add(self.codes.wmmaTailEntry)
       module.add(self.openLoop(kernel, tensorParametersA, tensorParametersB, -1, None))
 
       # Try to use InnerUnroll in the tail loop if allowed:
@@ -7591,6 +7600,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # tail: close
       self.states.inTailLoop = False
+      self.codes.wmmaTailEntry = None
 
       # FIXME: Add back.
       if mEnd == 1:
@@ -7852,7 +7862,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # Region-clone jobs for StinkyTofu RegionClonePass.
       cloneList = []
-      if kernel.get("InitCIterWmma", 0) == 1:
+      if self.initCIterWmmaEnabled(kernel):
         cloneList.append(rocisa.CloneSpec(name="InitCIterWmma",
                                           startLabel="label_LoopBeginL"))
         if kernel["ReuseAcrossPersistent"]:
@@ -10421,10 +10431,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   
       # Second accumulator of the WMMAs (see wmmaSecondAccNeeded).
       self.states.startVgprWmmaSecondAcc = -1
+      self.states.wmmaAccRing = False
       if self.wmmaSecondAccNeeded(kernel):
         vgprIdx = ((vgprIdx + 1) // 2) * 2  # even, like ValuC and every 64-bit operand
         self.states.startVgprWmmaSecondAcc = vgprIdx
         vgprIdx += self.wmmaAccNumVgprs(kernel)
+        self.states.wmmaAccRing = self.wmmaAccRingPossible(kernel)
 
       # The prefetch addresses start on an even register. From an odd index, Serial takes
       # the slot that alignment would leave empty.
@@ -11941,11 +11953,65 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     tile. On WMMA v3 the first WMMA of each pair writes its sum to the second
     accumulator and the second WMMA adds onto it into the tile's accumulator
     (see mfmaIter), so consecutive WMMAs never write the same accumulator.
+
+    With a single tile per wave (MIWaveTile [1,1]) every WMMA of the kernel
+    accumulates into the same 16x16 accumulator. On WMMA v3, the WMMAs of an
+    unrolled loop body with an even number of them pass the running sum between
+    ValuC and the second accumulator (see wmmaAccRingPossible). Kernels with
+    one WMMA per unrolled loop body wait on local reads between consecutive
+    WMMAs and keep accumulating in place. The results do not change.
+
+    F32X emulation orders its WMMAs over several tiles instead.
     """
-    return bool(self.states.asmCaps["HasWMMA_V3"]
-                and kernel["EnableMatrixInstruction"]
-                and not kernel.get("UseSubtileImpl", False)
-                and kernel["ProblemType"]["DataType"].isComplex())
+    if not (self.states.asmCaps["HasWMMA_V3"]
+            and kernel["EnableMatrixInstruction"]
+            and not kernel.get("UseSubtileImpl", False)):
+      return False
+    if kernel["ProblemType"]["DataType"].isComplex():
+      return True
+    if tuple(kernel["MIWaveTile"]) != (1, 1) or kernel["UseF32XEmulation"]:
+      return False
+    return self.wmmaAccRingPossible(kernel)
+
+  def wmmaAccRingPossible(self, kernel) -> bool:
+    """True if the unrolled loops of a single-tile kernel can use an accumulator ring.
+
+    The WMMAs of an unrolled loop body pass the running sum between ValuC and
+    the second accumulator: WMMA j reads ValuC and writes the second accumulator
+    when j is even, and reads the second accumulator and writes ValuC when j is
+    odd. Consecutive WMMAs then write different accumulators and each one reads
+    the result of the one before, so the sums are added in the same order as
+    before. A body has to hold an even number of WMMAs for the sum to be back
+    in ValuC at its end, on the back-edge and on every exit. The tail loop
+    accumulates in ValuC in place (see wmmaTailEntryFillerNeeded).
+
+    SWMMAC accumulates into its destination and so cannot pass the sum on. The
+    InitCIterWmma clone zeroes the C operand of the first WMMA reading each
+    register in the first iteration, which would also drop the sum passed in
+    the second accumulator, so ring kernels zero ValuC in initC instead.
+    """
+    return bool(not kernel["ProblemType"]["Sparse"]
+                and not kernel["ProblemType"]["DataType"].isComplex()
+                and (kernel["LoopIters"] * kernel["InnerUnroll"]) % 2 == 0
+                and not kernel["UseCustomMainLoopSchedule"])
+
+  def wmmaTailEntryFillerNeeded(self, kernel) -> bool:
+    """True if a filler WMMA goes in front of the tail loop of a ring kernel.
+
+    The tail loop accumulates in ValuC in place, and the unrolled loops before
+    it end with a WMMA into ValuC (see wmmaAccRingPossible). FP32 WMMAs take the
+    longest, so with eight or more of them per unrolled loop body a filler WMMA
+    into the second accumulator, on the sources of the first WMMA of the tail
+    loop, goes between the two. It runs once per tile that enters the tail loop,
+    and nothing reads its result.
+    """
+    return bool(self.states.wmmaAccRing
+                and kernel["ProblemType"]["DataType"].isSingle()
+                and kernel["LoopIters"] * kernel["InnerUnroll"] >= 8)
+
+  def initCIterWmmaEnabled(self, kernel) -> bool:
+    """True if the first loop iteration is cloned to zero C (InitCIterWmma)."""
+    return bool(kernel.get("InitCIterWmma", 0)) and not self.states.wmmaAccRing
 
   def wmmaAccNumVgprs(self, kernel) -> int:
     """VGPRs of the accumulator of one WMMA tile."""
