@@ -12,8 +12,8 @@ from pathlib import Path
 import pandas as pd
 
 from .bench_timing import (
-    BENCH_DEFAULTS,
-    BENCH_OPTIONS,
+    BASIS_COLUMNS,
+    BASIS_DEFAULTS,
     RESPONSE_FIELDS,
     shortest_bench_float,
 )
@@ -374,24 +374,25 @@ def normalize_row(value: dict) -> dict:
         row["timingQuality"] = quality
     # What the label was timed under, so training can record it (`bench_timing.training_bases`):
     # under a floor, the sum of the timings (`timed_total_ms` in a bench response), and the
-    # --bench-* options a collection recorded on its rows. A raw bench response carries no
-    # such column but reports the options it ran under (`RESPONSE_FIELDS`); a recorded column
-    # wins. A reported value equal to the bench's default adds no column, as a collection that
-    # did not pass the option records none.
+    # --bench-* options a collection recorded on its rows, with the floor's cap on its timings
+    # (`benchMaxTimedIterations`). A raw bench response carries no such column but reports the
+    # options it ran under (`RESPONSE_FIELDS`); a recorded column wins. A reported value equal
+    # to the bench's default adds no column, as a collection that did not pass the option
+    # records none.
     total = _optional_spread(
         value.get("timedTotalMs", value.get("timed_total_ms")), "timedTotalMs"
     )
     if total is not None:
         row["timedTotalMs"] = total
-    for _, _, key, column in BENCH_OPTIONS:
-        whole = isinstance(BENCH_DEFAULTS[key], int)
+    for key, column in BASIS_COLUMNS.items():
+        whole = isinstance(BASIS_DEFAULTS[key], int)
         check = _optional_count if whole else _optional_spread
         option = check(value.get(column), column)
         if option is None:
             option = check(value.get(RESPONSE_FIELDS[key]), RESPONSE_FIELDS[key])
             if option is not None and key == "stability":
                 option = shortest_bench_float(option)
-            if option == BENCH_DEFAULTS[key]:
+            if option == BASIS_DEFAULTS[key]:
                 continue
         if option is not None:
             row[column] = option

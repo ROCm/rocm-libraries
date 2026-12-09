@@ -145,27 +145,38 @@ def test_a_label_keeps_what_it_was_timed_under_through_every_normalization():
 
 
 def test_a_raw_bench_response_keeps_the_options_it_reports_it_ran_under():
-    """A `--collect-immediate` response names its floor, warmup, stability and iteration
-    ceiling; normalizing it records them as the bench* columns a collection writes, the
-    stability as the request gave it rather than the float the bench printed. A column a
-    collection recorded wins, and a reported default adds no column."""
+    """A `--collect-immediate` response names its floor and the floor's cap, warmup,
+    stability and iteration ceiling; normalizing it records them as the bench* columns a
+    collection writes, the stability as the request gave it rather than the float the bench
+    printed. A column a collection recorded wins, and a reported default adds no column.
+    """
     response = {
         **measurement(),
         "min_timed_ms": 5.0,
-        "max_timed_iterations": 10000,
+        "max_timed_iterations": 50,
         "timed_total_ms": 5.02,
         "warmup_iterations": 20,
         "stability_threshold": 0.019999999552965164,
         "max_iterations": 50,
     }
-    columns = ("benchMinTimedMs", "benchWarmup", "benchStability", "benchMaxIterations")
+    columns = (
+        "benchMinTimedMs",
+        "benchWarmup",
+        "benchStability",
+        "benchMaxIterations",
+        "benchMaxTimedIterations",
+    )
     row = normalize_row(response)
     assert {key: row.get(key) for key in columns} == {
         "benchMinTimedMs": 5.0,
         "benchWarmup": 20,
         "benchStability": 0.02,
         "benchMaxIterations": 50,
+        "benchMaxTimedIterations": 50,
     }
+    assert "benchMaxTimedIterations" not in normalize_row(
+        {**response, "max_timed_iterations": 10000}
+    )
     assert (
         normalize_row({**response, "benchMaxIterations": 60})["benchMaxIterations"]
         == 60

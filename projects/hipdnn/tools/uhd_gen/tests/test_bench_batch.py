@@ -24,11 +24,15 @@ pytest.importorskip("pandas")
 # stdout before its answer in a --graph-list process; one naming "poison" is measured but
 # fails every graph a --graph-list process measures after it, as a broken device or handle
 # would; one naming "bad" fails on its own. Every process start is appended to calls.txt
-# beside the script, and its arguments, as a JSON line, to argv.jsonl. Under --min-timed-ms
-# a response reports timed_total_ms as hipdnn_bench does. A graph naming "host" is timed
-# unstalled (timing_quality "unstalled": the stall could not hold), any other device-only.
+# beside the script, and its arguments, as a JSON line, to argv.jsonl. A response reports
+# the settings it ran under as hipdnn_bench does (TimedFloor.hpp `writeImmediateSettings`):
+# warmup_iterations, stability_threshold (the bench's float at double precision),
+# max_iterations and, under a nonzero --min-timed-ms, min_timed_ms, max_timed_iterations
+# and timed_total_ms; each valid one is also appended to responses.jsonl. A graph naming
+# "host" is timed unstalled (timing_quality "unstalled": the stall could not hold), any
+# other device-only.
 _BENCH = r"""
-import json, os, subprocess, sys, time
+import json, os, struct, subprocess, sys, time
 from pathlib import Path
 
 SLOW_SECONDS = 1.2
@@ -101,9 +105,20 @@ def answer(path, listed):
         "is_valid": True, "selection_mode": "immediate", "timing_statistic": "robustMeanMs",
         "timing_quality": "unstalled" if "host" in graph["id"] else "device_only",
     }
-    if "--min-timed-ms" in argv:
-        line["min_timed_ms"] = float(argv[argv.index("--min-timed-ms") + 1])
+
+    def option(flag, default, kind):
+        return kind(argv[argv.index(flag) + 1]) if flag in argv else default
+
+    stability = option("--stability", 0.05, float)
+    line["warmup_iterations"] = option("--warmup", 10, int)
+    line["stability_threshold"] = struct.unpack("f", struct.pack("f", stability))[0]
+    line["max_iterations"] = option("--max-iterations", 100, int)
+    if option("--min-timed-ms", 0.0, float) > 0:
+        line["min_timed_ms"] = option("--min-timed-ms", 0.0, float)
+        line["max_timed_iterations"] = option("--max-timed-iterations", 10000, int)
         line["timed_total_ms"] = line["min_timed_ms"] + 0.25
+    with open(here / "responses.jsonl", "a", encoding="utf-8") as responses:
+        responses.write(json.dumps(line) + "\n")
     if listed:
         line["graph_path"] = path
     print(json.dumps(line), flush=True)
@@ -149,6 +164,7 @@ def _world(tmp_path: Path, ids: list[str]) -> dict:
         "bench": _bench(bench_dir),
         "calls": bench_dir / "calls.txt",
         "argv": bench_dir / "argv.jsonl",
+        "responses": bench_dir / "responses.jsonl",
     }
 
 
@@ -158,10 +174,9 @@ def _collect(world: dict, output: Path, batch: int, *extra: str) -> int:
     pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
-    if world["calls"].exists():
-        world["calls"].unlink()
-    if world["argv"].exists():
-        world["argv"].unlink()
+    for log in ("calls", "argv", "responses"):
+        if world[log].exists():
+            world[log].unlink()
     return main(
         [
             "generate",
@@ -582,8 +597,71 @@ def test_without_bench_timing_options_the_bench_command_is_unchanged(
         "benchWarmup",
         "benchStability",
         "benchMaxIterations",
+        "benchMaxTimedIterations",
     )
     assert not set(row) & {*recorded, "timedTotalMs"}
+
+
+@pytest.mark.parametrize(
+    "typed, ran, recorded_before",
+    [
+        # The bench's default float: the default basis.
+        ("0.050000001", 0.05, {}),
+        ("0.10000000149011612", 0.1, {"stability": 0.1}),
+        # Recorded as typed by an earlier run, before the stability was held to the float.
+        ("0.123456789", 0.12345679, {"stability": 0.123456789}),
+    ],
+)
+def test_a_stability_is_passed_and_recorded_as_the_bench_runs_it(
+    tmp_path, monkeypatch, typed, ran, recorded_before
+):
+    """The bench holds --stability as a float, so a request is passed, recorded in the
+    manifest and on each row, and compared as the shortest decimal of that float: it is one
+    timing basis with any request the bench runs as the same float, and with the bench's
+    own report of the run read by `import-immediate`."""
+    import pandas as pd
+
+    from uhd_gen.__main__ import main
+    from uhd_gen.bench_timing import (
+        BENCH_DEFAULTS,
+        timing_basis_warning,
+        training_bases,
+    )
+
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["g0", "g1"])
+    output = tmp_path / "out"
+
+    assert _collect(world, output, 1, "--bench-stability", typed) == 0
+
+    for argv in _bench_argvs(world):
+        assert argv[argv.index("--stability") + 1] == str(ran)
+    manifest = json.loads(
+        (output / "collection_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["bench_options"] == {"stability": ran}
+    assert timing_basis_warning([manifest, {"bench_options": recorded_before}]) is None
+    corpus = json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    assert [row["benchStability"] for row in corpus] == [ran, ran]
+    responses = tmp_path / "responses.json"
+    responses.write_text(
+        json.dumps(
+            [
+                json.loads(line)
+                for line in world["responses"].read_text(encoding="utf-8").splitlines()
+            ]
+        ),
+        encoding="utf-8",
+    )
+    imported = tmp_path / "imported.json"
+    assert (
+        main(["import-immediate", "--input", str(responses), "--output", str(imported)])
+        == 0
+    )
+    rows = corpus + json.loads(imported.read_text(encoding="utf-8"))
+    assert training_bases(pd.DataFrame(rows)) == [
+        {"bench_options": {**BENCH_DEFAULTS, "stability": ran}, "rows": 4}
+    ]
 
 
 @pytest.mark.parametrize(

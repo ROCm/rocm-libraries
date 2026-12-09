@@ -228,8 +228,9 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         type=_nonnegative_real,
         metavar="CV",
         help="hipdnn_bench --stability: the coefficient of variation the trailing timings "
-        "must fall below. Recorded as benchStability (default: not passed; the bench's own "
-        "default)",
+        "must fall below. Passed and recorded as benchStability as the bench holds it, the "
+        "shortest decimal of its single-precision float (default: not passed; the bench's "
+        "own default)",
     )
     parser.add_argument(
         "--bench-max-iterations",

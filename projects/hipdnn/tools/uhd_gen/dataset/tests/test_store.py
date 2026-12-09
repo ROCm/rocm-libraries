@@ -227,6 +227,42 @@ def test_contributions_timed_under_different_bench_options_join_with_a_warning(
 
 
 @pytest.mark.parametrize(
+    "first, second, warned",
+    [
+        # The bench holds the stability as a float: these run its default, and one float.
+        ({"stability": 0.050000001}, {}, None),
+        ({"stability": 0.1}, {"stability": 0.10000000149011612}, None),
+        # A floor's cap on its timings is part of its basis; the bench's default is 10000.
+        (
+            {"min_timed_ms": 5.0, "max_timed_iterations": 50},
+            {"min_timed_ms": 5.0, "max_timed_iterations": 10000},
+            "max_timed_iterations=50, min_timed_ms=5.0 (1 contribution); "
+            "min_timed_ms=5.0 (1 contribution)",
+        ),
+        # Without a floor the bench applies no cap.
+        ({"max_timed_iterations": 50}, {}, None),
+    ],
+    ids=["default-float", "one-float", "floor-caps", "unfloored-cap"],
+)
+def test_contributions_compare_by_the_timing_the_bench_ran(
+    tmp_path, capsys, first, second, warned
+):
+    """Recorded options, as typed by any run, compare by what the bench ran under them."""
+    dataset = tmp_path / "ds"
+    for name, options in (("first", first), ("second", second)):
+        collection = _collection(tmp_path, name, bench_options=options)
+        assert (
+            store.main(["--into", str(dataset), "--collection", str(collection)]) == 0
+        )
+        warnings = json.loads(capsys.readouterr().out)["warnings"]
+    if warned is None:
+        assert warnings == []
+    else:
+        (warning,) = warnings
+        assert warned in warning
+
+
+@pytest.mark.parametrize(
     "holdout, training",
     [
         (

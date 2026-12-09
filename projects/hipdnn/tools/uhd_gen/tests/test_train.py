@@ -541,6 +541,7 @@ def test_a_model_records_each_timing_basis_and_quality_of_a_mixed_corpus(
                 "min_timed_ms": 5.0,
                 "warmup": 20,
                 "max_iterations": 200,
+                "max_timed_iterations": 10000,
             },
             "rows": 4,
         },
@@ -555,14 +556,16 @@ def test_an_imported_floored_bench_response_trains_on_its_own_timing_basis(
     tmp_path, evaluator
 ):
     """`import-immediate` of raw `--collect-immediate` responses keeps the options they
-    report, so the model records the floor its labels were timed under."""
+    report, so the model records the floor its labels were timed under and the cap on its
+    timings: a floor capped at 50 timings is not the basis of one capped at the default.
+    """
     from uhd_gen.bench_timing import BENCH_DEFAULTS
 
     rows = json.loads(_l1_corpus(tmp_path / "rows.json").read_text(encoding="utf-8"))
-    for row in rows:
+    for index, row in enumerate(rows):
         row.update(
             min_timed_ms=5.0,
-            max_timed_iterations=10000,
+            max_timed_iterations=50 if index < 3 else 10000,
             timed_total_ms=5.02,
             warmup_iterations=10,
             stability_threshold=0.05000000074505806,
@@ -578,9 +581,32 @@ def test_an_imported_floored_bench_response_trains_on_its_own_timing_basis(
     output = tmp_path / "model"
     assert _l1_train(corpus, output, "--feature-evaluator", evaluator) == 0
 
+    floored = {**BENCH_DEFAULTS, "min_timed_ms": 5.0}
     assert _manifest(output)["bench_timing"] == [
-        {"bench_options": {**BENCH_DEFAULTS, "min_timed_ms": 5.0}, "rows": len(rows)}
+        {"bench_options": {**floored, "max_timed_iterations": 50}, "rows": 3},
+        {
+            "bench_options": {**floored, "max_timed_iterations": 10000},
+            "rows": len(rows) - 3,
+        },
     ]
+
+
+def test_the_floor_s_cap_is_no_part_of_an_unfloored_rows_timing_basis():
+    """Without a floor the bench applies no cap, so a row's recorded cap does not split the
+    basis of rows timed without one."""
+    import pandas as pd
+
+    from uhd_gen.bench_timing import BENCH_DEFAULTS, training_bases
+
+    frame = pd.DataFrame(
+        [
+            {"benchMaxTimedIterations": 50},
+            {"benchMaxTimedIterations": 10000},
+            {"benchMaxTimedIterations": None},
+            {"benchMinTimedMs": 0.0, "benchMaxTimedIterations": 50},
+        ]
+    )
+    assert training_bases(frame) == [{"bench_options": BENCH_DEFAULTS, "rows": 4}]
 
 
 def test_train_prints_the_promote_command_for_its_output(tmp_path, evaluator, capsys):

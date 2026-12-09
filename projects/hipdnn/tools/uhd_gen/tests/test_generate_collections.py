@@ -371,9 +371,9 @@ def test_a_one_shot_runs_bench_options_reach_its_manifest_contribution_and_model
         (one_shot / "model" / "train_manifest.json").read_text(encoding="utf-8")
     )
     samples = trained["num_samples"]
-    assert trained["bench_timing"] == [
-        {"bench_options": {**BENCH_DEFAULTS, "min_timed_ms": 5.0}, "rows": samples}
-    ]
+    # generate passes no cap, so its floored rows ran the bench's default one.
+    floored = {**BENCH_DEFAULTS, "min_timed_ms": 5.0, "max_timed_iterations": 10000}
+    assert trained["bench_timing"] == [{"bench_options": floored, "rows": samples}]
     assert trained["timing_quality"] == {"device_only": samples}
 
 

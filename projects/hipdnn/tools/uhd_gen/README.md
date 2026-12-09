@@ -1200,19 +1200,27 @@ hold, is a usage error. For L1, values the bench refuses for immediate collectio
 0, stability outside (0, 1) once rounded to the bench's single-precision `float`, so
 `0.99999999` and `1e-50` too, max-iterations below the stability window of 3, or above
 10000 under a floor) are refused before anything is measured. The options given are
-recorded as `bench_options` in `collection_manifest.json` and `generation_manifest.json`
-(`{}` for the bench's defaults) and as `benchMinTimedMs`, `benchWarmup`, `benchStability`
-and `benchMaxIterations` on every row (with `timedTotalMs` under a floor). A raw
-`--collect-immediate` response read by `import-immediate` gets the same columns from the
-options it reports (`min_timed_ms`, `warmup_iterations`, `stability_threshold`,
-`max_iterations`) where they differ from the bench's defaults. Each L1 row also carries the
-bench's `timingQuality`: `device_only`, or `unstalled` when the stall could not hold and
-the label includes host dispatch time. Two things act on the record: `dataset add` keeps
-each contribution's `bench_options` in `dataset_manifest.json` and warns when a dataset's
-training contributions were measured under different options (below), as `generate
---dataset` does for the contributions it trains on (all of them, or a `--contribution`
-subset), and a model's `train_manifest.json` records the options (`bench_timing`) and timing
-qualities (`timing_quality`) of the rows it trained on, with counts.
+passed and recorded as the bench runs them: the stability as the shortest decimal of the
+bench's `float`, so `--bench-stability 0.050000001` is passed and recorded as `0.05`, the
+default. They are recorded as `bench_options` in `collection_manifest.json` and
+`generation_manifest.json` (`{}` for the bench's defaults) and as `benchMinTimedMs`,
+`benchWarmup`, `benchStability` and `benchMaxIterations` on every row (with
+`timedTotalMs` under a floor). A raw `--collect-immediate` response read by
+`import-immediate` gets the same columns from the options it reports (`min_timed_ms`,
+`warmup_iterations`, `stability_threshold`, `max_iterations`) where they differ from the
+bench's defaults, and, under a floor, `benchMaxTimedIterations` from its
+`max_timed_iterations` when that is not 10000. Each L1 row also carries the bench's
+`timingQuality`: `device_only`, or `unstalled` when the stall could not hold and the label
+includes host dispatch time. A timing basis is these options with the bench's defaults
+filled in, the stability in that same form, so options recorded as typed by an earlier run
+compare by what the bench ran; a floored basis also holds the floor's cap (10000 unless a
+response reported another; generate does not pass one), which an unfloored basis does not.
+Two things act on the record: `dataset add` keeps each contribution's `bench_options` in
+`dataset_manifest.json` and warns when a dataset's training contributions were measured
+under different bases (below), as `generate --dataset` does for the contributions it
+trains on (all of them, or a `--contribution` subset), and a model's `train_manifest.json`
+records the bases (`bench_timing`) and timing qualities (`timing_quality`) of the rows it
+trained on, with counts.
 
 Generation preserves supplied graph UUIDs and assigns reproducible IDs to ID-less
 JSON inputs. It records the physical device ID, selector revision, commands,

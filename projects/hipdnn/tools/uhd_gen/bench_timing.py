@@ -26,14 +26,16 @@ BENCH_OPTIONS = (
 )
 
 #: The field of a hipdnn_bench `--collect-immediate` response that reports each option it ran
-#: under (TimedFloor.hpp `writeImmediateSettings`; `min_timed_ms` only under a floor).
-#: `warmup_iterations` counts the warmup runs done (HipdnnBench.cpp), which a valid response
-#: completed in full; `stability_threshold` is the bench's `float` at double precision.
+#: under (TimedFloor.hpp `writeImmediateSettings`; `min_timed_ms` and `max_timed_iterations`
+#: only under a floor). `warmup_iterations` counts the warmup runs done (HipdnnBench.cpp),
+#: which a valid response completed in full; `stability_threshold` is the bench's `float` at
+#: double precision.
 RESPONSE_FIELDS = {
     "min_timed_ms": "min_timed_ms",
     "warmup": "warmup_iterations",
     "stability": "stability_threshold",
     "max_iterations": "max_iterations",
+    "max_timed_iterations": "max_timed_iterations",
 }
 
 #: hipdnn_bench's defaults for those options (HipdnnBench.cpp `Options`), so recorded options
@@ -52,6 +54,16 @@ STABILITY_WINDOW = 3
 #: hipdnn_bench's default `--max-timed-iterations`, which generate does not forward: under a
 #: floor the bench refuses a `--max-iterations` above it.
 MAX_TIMED_ITERATIONS = 10000
+
+#: Every option a timing basis holds, by `bench_options` key, with the column a row records
+#: it under and the bench's default: those generate forwards, and the floor's cap on its
+#: timings (`--max-timed-iterations`), which only a floored response reports and which
+#: bounds a floored label alone.
+BASIS_COLUMNS = {
+    **{key: column for _, _, key, column in BENCH_OPTIONS},
+    "max_timed_iterations": "benchMaxTimedIterations",
+}
+BASIS_DEFAULTS = {**BENCH_DEFAULTS, "max_timed_iterations": MAX_TIMED_ITERATIONS}
 
 #: The most hipdnn_bench's `int` options (`--warmup`, `--max-iterations`) can hold; its
 #: parser refuses a larger value.
@@ -78,13 +90,25 @@ def shortest_bench_float(value: float) -> float:
     return target
 
 
+def as_bench_ran(options: dict) -> dict:
+    """`options` (by `bench_options` key) in the one form of what the bench runs: the
+    stability as the shortest decimal of the bench's `float`, so a request, the flag it
+    forwards and the bench's report of it agree."""
+    if "stability" not in options:
+        return dict(options)
+    return {**options, "stability": shortest_bench_float(options["stability"])}
+
+
 def bench_options(args) -> dict:
-    """The bench timing options `args` gives, by `bench_options` key; {} means the defaults."""
-    return {
-        key: value
-        for attribute, _, key, _ in BENCH_OPTIONS
-        if (value := getattr(args, attribute, None)) is not None
-    }
+    """The bench timing options `args` gives, by `bench_options` key, as the bench runs them
+    (`as_bench_ran`); {} means the defaults."""
+    return as_bench_ran(
+        {
+            key: value
+            for attribute, _, key, _ in BENCH_OPTIONS
+            if (value := getattr(args, attribute, None)) is not None
+        }
+    )
 
 
 def bench_option_flags(options: dict) -> list[str]:
@@ -132,10 +156,15 @@ def check_immediate_options(options: dict) -> None:
 
 
 def timing_basis(options: dict | None) -> dict:
-    """What the bench ran under recorded `bench_options`, defaults filled in. Unrecorded
-    (None) is the defaults: before `bench_options` was recorded, generate passed none.
-    """
-    return {**BENCH_DEFAULTS, **(options or {})}
+    """What the bench ran under recorded `bench_options`, defaults filled in, in the form of
+    `as_bench_ran`, so options recorded as typed compare by what the bench ran. Unrecorded
+    (None) is the defaults: before `bench_options` was recorded, generate passed none. The
+    floor's cap belongs to a floored basis only: without a floor the bench does not apply
+    it."""
+    basis = as_bench_ran({**BASIS_DEFAULTS, **(options or {})})
+    if not basis["min_timed_ms"] > 0:
+        del basis["max_timed_iterations"]
+    return basis
 
 
 def training_bases(frame) -> list[dict]:
@@ -143,12 +172,12 @@ def training_bases(frame) -> list[dict]:
     with defaults filled in and how many rows have it, so a model records what its labels
     were timed under. A row without the columns ran the bench's defaults."""
     columns = {
-        column: key for _, _, key, column in BENCH_OPTIONS if column in frame.columns
+        column: key for key, column in BASIS_COLUMNS.items() if column in frame.columns
     }
     counts: Counter = Counter()
     for values in frame[list(columns)].itertuples(index=False, name=None):
         options = {
-            key: type(BENCH_DEFAULTS[key])(value)
+            key: type(BASIS_DEFAULTS[key])(value)
             for key, value in zip(columns.values(), values)
             if value is not None and value == value  # NaN: a row without the option
         }
@@ -160,7 +189,7 @@ def training_bases(frame) -> list[dict]:
 
 
 def _describe(basis: dict) -> str:
-    changed = {k: v for k, v in basis.items() if v != BENCH_DEFAULTS.get(k)}
+    changed = {k: v for k, v in basis.items() if v != BASIS_DEFAULTS.get(k)}
     if not changed:
         return "the bench's defaults"
     return ", ".join(f"{key}={value}" for key, value in sorted(changed.items()))
