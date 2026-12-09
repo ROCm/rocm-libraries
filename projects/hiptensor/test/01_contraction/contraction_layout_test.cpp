@@ -367,11 +367,13 @@ namespace
         }
     }
 
-    // Deliberately avoids printing the status name: CTest treats any output containing the
-    // name of HIPTENSOR_STATUS_ARCH_MISMATCH as a skip of the whole binary.
+    // A device without contraction kernels for the compute type returns ARCH_MISMATCH; any other
+    // status, NOT_SUPPORTED included, means the library refused a contraction it must accept, and
+    // fails the test. Deliberately avoids printing the status name: CTest treats any output
+    // containing the name of HIPTENSOR_STATUS_ARCH_MISMATCH as a skip of the whole binary.
     bool isSkipStatus(hiptensorStatus_t status)
     {
-        return status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED;
+        return status == HIPTENSOR_STATUS_ARCH_MISMATCH;
     }
 
     // ---- Binary contraction ---------------------------------------------------------------
