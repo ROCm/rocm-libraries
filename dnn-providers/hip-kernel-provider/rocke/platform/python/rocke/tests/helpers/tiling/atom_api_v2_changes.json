@@ -1,3 +1,4 @@
 {
- "lds_tile.make_lds_tile": "F8: new keywords pad (row pad of the attention K tile) and row_xor (element swizzle of the gfx942 V tile); the defaults keep the old tile"
+ "lds_tile.make_lds_tile": "F8: new keywords pad (row pad of the attention K tile) and row_xor (element swizzle of the gfx942 V tile); the defaults keep the old tile",
+ "sync.SyncLedger.loop": "F8: new keyword entry (the groups in flight at the top of a trip, for a loop that keeps some in flight between trips); the default keeps the old scope"
 }

@@ -934,3 +934,157 @@ class TwoSlotPipeline:
 
 
 __all__ += ["TwoSlotPlacement", "TwoSlotPipeline"]
+
+
+# -- attention-forward frames (AICK-3607, F8) -----------------------------------------------------
+import contextlib  # noqa: E402
+
+from .sync import Counter, SyncLedger, WaitError  # noqa: E402
+
+
+@dataclass
+class LagRing:
+    """The loop frame of the gfx950 attention forward: a ring of `slots` K and V tiles, and a PV that
+    runs one trip behind the QK (lag 1).
+
+    Trip `j` reads K of tile `j` (slot `j % slots`) and V of tile `j - 1` (slot `(j + slots - 1) % slots`),
+    then loads tile `j + 1` into slot `(j + 1) % slots`. The probabilities `P` of tile `j` go to the next
+    trip through the loop carry. The frame:
+
+    1. `prologue`: load tiles `first` and `first + 1`, drain, barrier.
+    2. in the loop: `slots_of`, `top` (wait, barrier), the QK and softmax, the PV of the previous tile,
+       `bottom` (barrier, load the next tile).
+    3. after the loop: `finish` (drain, barrier). It returns the V slot of the last tile for the final PV.
+
+    **tile_groups** lists the DMA groups of one tile as `(ring name, operations per wave)`, the order of
+    issue: K first, V second. The loop top needs the group named `need` (K). **keep** is the number of
+    operations a trip leaves in flight at its top: the oldest operations of the newest tile that the
+    QK does not read. `keep` is a placement decision; `SyncLedger.wait_keeping` proves it is safe.
+    """
+
+    ledger: SyncLedger
+    tile_groups: Sequence[Tuple[str, int]]
+    need: str = "K"
+    slots: int = 2
+    keep: int = 0
+
+    def __post_init__(self) -> None:
+        if self.slots < 2:
+            raise ValueError("a lag ring needs at least 2 slots")
+        if self.need not in [name for name, _n in self.tile_groups]:
+            raise ValueError(
+                f"the awaited group {self.need!r} is not a group of a tile"
+            )
+
+    # -- slots ------------------------------------------------------------------------------------
+    def slot_of(self, b: Any, tile: Any, delta: int = 0) -> Any:
+        """`(tile + delta) % slots`."""
+        c = b.const_i32
+        return b.mod(tile if delta == 0 else b.add(tile, c(delta)), c(self.slots))
+
+    def slots_of(self, b: Any, tile: Any) -> Tuple[Any, Any, Any]:
+        """`(current, previous, next)` slots of trip `tile`: K of this trip, V of the previous trip (the
+        PV that lags), and the slot the next tile loads into."""
+        return (
+            self.slot_of(b, tile),
+            self.slot_of(b, tile, self.slots - 1),
+            self.slot_of(b, tile, 1),
+        )
+
+    def issue_tile(self) -> None:
+        """Record the DMA groups of one tile in the ledger. Call it where the loads are emitted."""
+        for name, ops in self.tile_groups:
+            self.ledger.issue(Counter.VM, ops, ring=name)
+
+    # -- frame ------------------------------------------------------------------------------------
+    def prologue(self, b: Any, first: Any, load) -> Any:
+        """Load tiles `first` and `first + 1` through `load(slot, tile)`, wait for both, barrier. Returns
+        the slot of tile `first`."""
+        s0, s1 = self.slot_of(b, first), self.slot_of(b, first, 1)
+        self.issue_tile()
+        load(s0, first)
+        self.issue_tile()
+        load(s1, b.add(first, b.const_i32(1)))
+        self.ledger.drain(b, Counter.VM)
+        self.ledger.barrier(b, "bare")
+        return s0
+
+    def steady_state(self) -> list:
+        """The groups in flight at the top of a trip: what the previous trip left of the tile before,
+        and the whole next tile."""
+        probe = self.ledger.fork(inherit=False)
+        for name, ops in self.tile_groups:
+            probe.issue(Counter.VM, ops, ring=name)
+        probe.wait_keeping(_Null(), Counter.VM, self.keep, probe.oldest(self.need))
+        for name, ops in self.tile_groups:
+            probe.issue(Counter.VM, ops, ring=name)
+        return [(t.counter, t.ops, t.ring) for t in probe.pending(Counter.VM)]
+
+    @contextlib.contextmanager
+    def loop(self):
+        """The ledger scope of the loop body: the steady state of the ring."""
+        with self.ledger.loop(entry=self.steady_state()):
+            yield self
+
+    def top(self, b: Any) -> None:
+        """The wait and the barrier at the top of a trip. The wait leaves `keep` operations in flight."""
+        self.ledger.wait_keeping(
+            b, Counter.VM, self.keep, self.ledger.oldest(self.need)
+        )
+        self.ledger.barrier(b, "bare")
+
+    def bottom(self, b: Any, tile: Any, nxt: Any, load) -> None:
+        """The barrier at the end of a trip (every wave has read the slot it overwrites next), then the
+        load of tile `tile + 1` into slot `nxt` (the third value of `slots_of`) through
+        `load(slot, tile)`."""
+        self.ledger.barrier(b, "bare")
+        self.issue_tile()
+        load(nxt, b.add(tile, b.const_i32(1)))
+
+    def finish(self, b: Any, end: Any) -> Any:
+        """After the loop: drain, barrier. Returns the V slot of the last tile (`end` is the number of
+        tiles the loop ran to)."""
+        self.ledger.drain(b, Counter.VM)
+        self.ledger.barrier(b, "bare")
+        return self.slot_of(b, end, self.slots - 1)
+
+
+class _Null:
+    """A builder that drops every call (the ledger simulation emits nothing)."""
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+@dataclass(frozen=True)
+class MmaStream:
+    """MFMA steps with side work between them (F8): the softmax `exp2` runs in the shadow of the PV MFMA.
+
+    `run` emits, for each step in order, the MFMA (`steps[i]()`), then up to `per_step` side thunks. Side
+    thunks that remain after the last step run at the end. `per_step_for(steps, side)` is the count that
+    spreads the side work evenly over the steps (`ceil(side / steps)`).
+    """
+
+    per_step: int
+
+    @staticmethod
+    def per_step_for(n_steps: int, n_side: int) -> int:
+        return -(-n_side // n_steps)
+
+    def run(
+        self, steps: Sequence[Callable[[], Any]], side: Sequence[Callable[[], Any]]
+    ) -> list:
+        results, it = [], iter(side)
+        for step in steps:
+            results.append(step())
+            for _ in range(self.per_step):
+                work = next(it, None)
+                if work is None:
+                    break
+                work()
+        for work in it:
+            work()
+        return results
+
+
+__all__ += ["LagRing", "MmaStream"]

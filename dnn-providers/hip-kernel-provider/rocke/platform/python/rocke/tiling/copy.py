@@ -767,6 +767,14 @@ class L2RT(_CopyAtom):
             raise ValueError(f"L2RT reads 16-bit elements, got {dtype.name}")
         return b.ds_read_tr16_b64(lds, index, dtype=dtype)
 
+    def emit_nd(self, b: Any, lds: Any, indices: Any, dtype: Any) -> Any:
+        """The same read at a multi-dimensional LDS index (`[slot, row, col]` of a `lds_tile_buffer`)."""
+        from ..core.ir import type_bytes
+
+        if type_bytes(dtype) != 2:
+            raise ValueError(f"L2RT reads 16-bit elements, got {dtype.name}")
+        return b.ds_read_tr16_b64(lds, *indices, dtype=dtype)
+
 
 @dataclass
 class _BoundKRowCopy:
@@ -1064,6 +1072,13 @@ class AsyncLdsRowCopy:
     def slot_bytes(self) -> int:
         return self.tile.rows * self.tile.pitch * self.elem_bytes
 
+    def slot_offset(self, b: Any, slot: Any) -> Any:
+        """The byte offset (an i64 IR value) of ring slot `slot`: pass it as `slot_off` of `ops`. Emit it
+        once per tile, before the rows."""
+        from ..core.ir import I64
+
+        return b.mul(b.zext(slot, I64), b.const_i64(self.slot_bytes))
+
     def ops(
         self,
         b: Any,
@@ -1207,3 +1222,58 @@ class RegTransposeTileCopy:
 
 
 __all__ += ["AsyncLdsRowCopy", "RegTransposeTileCopy"]
+
+
+@dataclass(frozen=True)
+class MmaOperandTrReader32:
+    """The A operand of the transposed PV `O^T = V^T P` (32 x 32 x 16 atom), from a V tile in LDS (F8).
+
+    The V tile is `[token, dim]` (rows are keys). Lane `l` (`h = l / 32`, `m = l % 32`) reads two 8-byte
+    transpose reads (`ds_read_b64_tr_b16`) and joins them into one 16-byte operand. For dim tile `n` and
+    key step `k` the reads are at
+
+        row  = 16 k + 4 h + (m / 4) % 4   (+ 8 for the second read)
+        col  = 32 n + 16 (m / 16) + 4 (m % 4)
+
+    The keys that the lane holds are half of the keys of the step, the same half the score accumulators
+    give the P operand (`AccToOperand` with `k_perm`). `tile` is the padded V tile.
+    """
+
+    tile: LdsTile
+    target: Any
+
+    def __post_init__(self) -> None:
+        L2RT(8).supported(self.target).require()
+        if (
+            self.tile.row_xor is not None
+            or self.tile.swizzle.span >> self.tile.swizzle.left > 1
+        ):
+            raise ValueError("the transpose read takes an unswizzled V tile")
+
+    def read(
+        self,
+        b: Any,
+        buf: Any,
+        slot: Any,
+        lane_h: Any,
+        lane_m: Any,
+        dim_tile: int,
+        k_step: int,
+    ) -> Any:
+        """One operand for dim tile `dim_tile` and key step `k_step`, from ring slot `slot` (IR value)."""
+        c = b.const_i32
+        col_group = b.mul(b.div(lane_m, c(16)), c(16))
+        tr_col = b.add(col_group, b.mul(b.mod(lane_m, c(4)), c(4)))
+        tr_row = b.add(
+            b.add(c(k_step * 16), b.mul(lane_h, c(4))), b.mod(b.div(lane_m, c(4)), c(4))
+        )
+        dtype = self.tile.desc.dtype
+        tr = L2RT(8)
+        r0 = tr.emit_nd(b, buf, (slot, tr_row, b.add(c(dim_tile * 32), tr_col)), dtype)
+        r1 = tr.emit_nd(
+            b, buf, (slot, b.add(tr_row, c(8)), b.add(c(dim_tile * 32), tr_col)), dtype
+        )
+        return b.vec_concat(r0, r1)
+
+
+__all__ += ["MmaOperandTrReader32"]

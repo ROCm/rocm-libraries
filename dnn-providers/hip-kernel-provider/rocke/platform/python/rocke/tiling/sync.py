@@ -199,10 +199,55 @@ class SyncLedger:
         return self.wait(b, *self.pending(counter))
 
     def barrier(self, b: Any, kind: str = "lds") -> None:
-        """A workgroup barrier. `kind="lds"` drains lgkmcnt first (`sync_lds_only`); `"all"` drains both."""
+        """A workgroup barrier. `kind="lds"` drains lgkmcnt first (`sync_lds_only`); `"all"` drains both;
+        `"bare"` is `s_barrier` alone and drains nothing."""
         barrier(b, kind)
-        drained = [Counter.LGKM] if kind == "lds" else list(Counter)
+        drained = {"lds": [Counter.LGKM], "all": list(Counter), "bare": []}[kind]
         self._pending = [t for t in self._pending if t.counter not in drained]
+
+    def wait_keeping(
+        self, b: Any, counter: Counter, keep: int, *required: Token
+    ) -> Dict[Counter, int]:
+        """Emit `s_waitcnt` that leaves at most `keep` operations of `counter` in flight, after proving that
+        `required` is complete by then.
+
+        `keep` is a placement decision: a larger value leaves more loads in flight (less stall), a smaller
+        value waits for more. The ledger derives the largest safe value from the issue order. A `keep`
+        above it is a race: the call raises `WaitError`. A `keep` at or below it is safe. Emits nothing
+        when no `required` group is in flight. Retires the groups that complete; a group that the wait cuts
+        keeps only the operations still in flight.
+        """
+        derived = self.derived_counts(*required).get(counter)
+        if derived is None:
+            return {}
+        if keep > derived:
+            raise WaitError(
+                f"wait of {counter.value}({keep}) does not complete the awaited group: the issue order "
+                f"allows at most {derived}"
+            )
+        value = min(keep, self._limits[counter])
+        b.s_waitcnt(**{counter.value: value})
+        self._retire_keeping(counter, value)
+        return {counter: value}
+
+    def _retire_keeping(self, counter: Counter, keep: int) -> None:
+        kept: List[Token] = []
+        left = keep
+        for t in reversed(
+            self.pending(counter)
+        ):  # the newest `keep` operations stay in flight
+            if left <= 0:
+                break
+            if t.ops <= left:
+                kept.append(t)
+                left -= t.ops
+            else:  # the wait cuts this group: only `left` of its operations are in flight
+                kept.append(Token(t.counter, t.serial, left, t.ring, t.ordered))
+                left = 0
+        self._pending = [t for t in self._pending if t.counter is not counter] + kept[
+            ::-1
+        ]
+        self._pending.sort(key=lambda t: t.serial)
 
     def _retire(self, counts: Dict[Counter, int]) -> None:
         for counter, value in counts.items():
@@ -237,8 +282,21 @@ class SyncLedger:
         return [_Shape(t.counter, t.ring, t.ops, t.ordered) for t in self._pending]
 
     @contextlib.contextmanager
-    def loop(self) -> Iterator["SyncLedger"]:
-        """Mark the body of a loop. The groups in flight at the end must match the start in shape."""
+    def loop(
+        self, entry: Optional[Sequence[Tuple[Counter, int, str]]] = None
+    ) -> Iterator["SyncLedger"]:
+        """Mark the body of a loop. The groups in flight at the end must match the start in shape.
+
+        **entry** lists the groups `(counter, ops, ring)` in flight at the top of a trip, oldest first,
+        when a loop leaves some in flight between trips (a wait that keeps a few operations). The
+        prologue then has fewer in flight than the steady state, which is safe: a wait derived for the
+        steady state also holds for the first trip. After the loop the ledger holds the groups in flight
+        at the end of a trip.
+        """
+        if entry is not None:
+            self._pending = []
+            for counter, ops, ring in entry:
+                self.issue(counter, ops, ring=ring)
         start = self._shape()
         yield self
         end = self._shape()
@@ -261,13 +319,16 @@ class SyncLedger:
 
 # -- free functions -------------------------------------------------------------------------------
 def barrier(b: Any, kind: str = "lds") -> None:
-    """Workgroup barrier. `"lds"`: `s_waitcnt lgkmcnt(0)` + `s_barrier`. `"all"`: also `vmcnt(0)`."""
+    """Workgroup barrier. `"lds"`: `s_waitcnt lgkmcnt(0)` + `s_barrier`. `"all"`: also `vmcnt(0)`.
+    `"bare"`: `s_barrier` alone (no wait; the kernel has drained what it needs)."""
     if kind == "lds":
         b.sync_lds_only()
     elif kind == "all":
         b.sync()
+    elif kind == "bare":
+        b.s_barrier_bare()
     else:
-        raise ValueError(f"barrier kind must be 'lds' or 'all', got {kind!r}")
+        raise ValueError(f"barrier kind must be 'lds', 'all' or 'bare', got {kind!r}")
 
 
 def fence(b: Any) -> None:
