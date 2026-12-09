@@ -582,6 +582,15 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     // its own (ClusterPublish, the workgroup's every team has the same), and past the
     // cluster's barrier (ClusterSync) every wave reads every workgroup's. A row past the
     // rows' end has no slot: nothing is written for it, and 0 is read.
+    // The slots' loads and stores: system scope (another workgroup's store is read), with the
+    // regular temporal hint. The non-temporal one (slc) writes through the caches, at twice an
+    // exchange's time (gfx1250 bf16, 128 keys, 6 heads 3.39 -> 2.58 ms, 12 heads 9.36 -> 6.05);
+    // a CU's scope is not enough (another CU's workgroup reads stale sums).
+#if defined(__gfx125__)
+    static constexpr auto kClusterCoherence = amd_buffer_coherence_enum::SYSTEM_RT;
+#else
+    static constexpr auto kClusterCoherence = amd_buffer_coherence_enum::slc;
+#endif
     struct ClusterSlots
     {
         float* base; // the tile's first row, the first workgroup
@@ -615,10 +624,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     CK_TILE_DEVICE static auto
     ClusterSlot(const ClusterSlots& c, index_t i_group, index_t i_float, const Like& like)
     {
-        // (system scope: another workgroup's store is read)
         auto view = make_naive_tensor_view<address_space_enum::global,
                                            memory_operation_enum::set,
-                                           amd_buffer_coherence_enum::slc>(
+                                           kClusterCoherence>(
             c.base + static_cast<long_index_t>(min(i_group, c.groups - 1)) * c.group_stride +
                 i_float,
             make_tuple(c.rows),
