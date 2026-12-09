@@ -50,8 +50,9 @@ out = gdpa_infer(q, k, v, ..., fused_rms_norm=True, fused_q_residual_add=True,
 ```
 
 Each norm is over a query row's `h * 128` values; the weights and the bias have that many,
-`residual` out's size (passing `q` itself, or a view of it, as `residual` is the fastest:
-the kernel then reads it once).
+`residual` out's size. The fused kernel's residual is `q` itself (pass `q`, or a view of it
+on the same memory: the kernel keeps it and does not read it again); another tensor runs the
+norms as PyTorch operators.
 
 `gdpa_varlen_func` further takes, by keyword:
 

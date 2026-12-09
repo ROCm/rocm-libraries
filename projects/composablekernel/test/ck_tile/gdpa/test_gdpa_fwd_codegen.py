@@ -169,7 +169,7 @@ struct gdpa_fwd_args {
     const void* o_ptr; int batch; int max_seqlen_q; int max_seqlen_k; int hdim_q; int hdim_v;
         int nhead_q; int nhead_k; long stride_o; long nhead_stride_o; long batch_stride_o;
     const void* rms_norm_weight_ptr = nullptr; const void* layernorm_weight_ptr = nullptr;
-    const void* layernorm_bias_ptr = nullptr; const void* norm_residual_ptr = nullptr;
+    const void* layernorm_bias_ptr = nullptr; bool prenorm_residual = false;
     void* norm_scratch_ptr = nullptr;
     const void* q_ptr = nullptr; long stride_q = 0; long nhead_stride_q = 0; long batch_stride_q = 0;
     int seqlen_q = 0; int seqlen_k = 0; float scale_s = 1;
@@ -190,8 +190,8 @@ _HOST_MAIN = """#include "gdpa_fwd.hpp"
 int main(int argc, char** argv) {
     // dtype hdim group activation batch nhead max_seqlen_q max_seqlen_k o_misalign nhead_k
     // norms (1: the pre-norm block; arguments: 8: an RMS norm weight,
-    // 16: a layer norm weight, 32: a layer norm bias, 64: a residual, 128: the residual is Q,
-    // 256: ... at another row stride)
+    // 16: a layer norm weight, 32: a layer norm bias, 64: the block's residual, Q,
+    // 256: Q at another row stride than O)
     gdpa_fwd_traits t{std::atoi(argv[2]), std::atoi(argv[2]), argv[1], std::atoi(argv[3]) != 0,
                       static_cast<ck_tile::BlockAttentionActivationEnum>(std::atoi(argv[4]))};
     const int norms = std::atoi(argv[11]);
@@ -204,9 +204,9 @@ int main(int argc, char** argv) {
         if(norms & 8) a.rms_norm_weight_ptr = o;
     if(norms & 16) a.layernorm_weight_ptr = o;
     if(norms & 32) a.layernorm_bias_ptr = o;
-    if(norms & 64) a.norm_residual_ptr = o;
+    if(norms & 64) a.prenorm_residual = true;
     a.seqlen_q = a.max_seqlen_q; a.seqlen_k = a.max_seqlen_k;
-    a.q_ptr = (norms & 128) ? o : o + 32;
+    a.q_ptr = o + 32;
     a.stride_q = a.stride_o + ((norms & 256) ? 8 : 0);
     a.nhead_stride_q = a.nhead_stride_o; a.batch_stride_q = a.batch_stride_o;
     if(gdpa_fwd(t, a, ck_tile::stream_config{}) < 0) std::printf("none\\n");
@@ -342,9 +342,9 @@ class TestDispatch(unittest.TestCase):
         self.assertEqual(self.select(batch=256, nhead=2, num_cus=257)[2], "stream")
 
     def test_prenorm_selects_its_kernels(self):
-        # The pre-norm block (1), with the norms' arguments or none. The keys staged up to 128; Q kept for a residual that is Q
-        # (64 + 128) and for streaming keys. A residual tensor of its own (64) needs the keys
-        # staged; any other combination of the norms has no instance.
+        # The pre-norm block (1), with the norms' arguments or none. The keys staged up to
+        # 128 without the residual; Q kept for the residual (64: Q and O of one layout, else
+        # no instance) and for streaming keys.
         def sel(**kw):
             r = self.select(**kw)
             return None if r is None else r[2]
@@ -353,10 +353,10 @@ class TestDispatch(unittest.TestCase):
         for args in (0, 8, 8 + 16 + 32):
             self.assertEqual(sel(norms=1 + args, seqlen_k=128), staged)
             self.assertEqual(sel(norms=1 + args, seqlen_k=129), kept)
-            self.assertEqual(sel(norms=1 + args + 64 + 128, seqlen_k=100), kept)
-            self.assertEqual(sel(norms=1 + args + 64 + 128, seqlen_k=1000), kept)
-        self.assertEqual(sel(norms=1 + 8 + 64, seqlen_k=100), staged)
-        self.assertIsNone(sel(norms=1 + 8 + 64, seqlen_k=300))
+            self.assertEqual(sel(norms=1 + args + 64, seqlen_k=100), kept)
+            self.assertEqual(sel(norms=1 + args + 64, seqlen_k=1000), kept)
+            for seqlen_k in (100, 300):
+                self.assertIsNone(sel(norms=1 + args + 64 + 256, seqlen_k=seqlen_k))
         # the norms' arguments come with the block
         for norms in (8, 16, 64):
             self.assertIsNone(sel(norms=norms), norms)

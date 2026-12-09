@@ -103,7 +103,7 @@ std::string param_name(const testing::TestParamInfo<Param>& info)
 
 // The pre-norm block in the kernel.
 // (dtype, group mode, nhead_k, keys, queries, the norms' arguments: 0, or weights, a bias,
-// another eps and a residual, 1: a tensor of its own, 2: Q, 3: none)
+// another eps, 2: with the block's residual (Q), 3: without it)
 using PreNormParam = std::tuple<std::string, bool, int, int, int, int>;
 
 class GdpaFwdPreNorm : public testing::TestWithParam<PreNormParam>
@@ -115,15 +115,15 @@ TEST_P(GdpaFwdPreNorm, MatchesReference)
     const auto [dtype, group, nhead_k, keys, queries, norm_args] = GetParam();
 
     gdpa_fwd_problem p;
-    p.norm_weights  = norm_args != 0;
-    p.norm_residual = norm_args == 3 ? 0 : norm_args;
-    p.norm_eps      = norm_args != 0 ? 1e-3f : 1e-5f;
-    p.mode          = group ? mode_enum::group : mode_enum::batch;
-    p.nhead_q       = 3; // a head a team
-    p.nhead_k       = nhead_k;
-    p.batch         = 5;
-    p.scale         = 1.f / 16;
-    p.prenorm       = true;
+    p.norm_weights     = norm_args != 0;
+    p.prenorm_residual = norm_args == 2;
+    p.norm_eps         = norm_args != 0 ? 1e-3f : 1e-5f;
+    p.mode             = group ? mode_enum::group : mode_enum::batch;
+    p.nhead_q          = 3; // a head a team
+    p.nhead_k          = nhead_k;
+    p.batch            = 5;
+    p.scale            = 1.f / 16;
+    p.prenorm          = true;
     if(group)
     {
         p.seqlen_q.clear();
@@ -145,14 +145,9 @@ TEST_P(GdpaFwdPreNorm, MatchesReference)
     config.selected_kernel       = &kname;
     const gdpa_fwd_result result = dtype == "fp16" ? run_gdpa_fwd<GdpaFwdFp16>(p, config)
                                                    : run_gdpa_fwd<GdpaFwdBf16>(p, config);
-    // Two instances: the keys staged (up to 128, and no residual that is Q), and Q kept in
-    // LDS (the rest). A residual tensor of its own needs the keys staged.
+    // Two instances: the keys staged (up to 128, without the residual), and Q kept in LDS
+    // (the rest).
     const bool kept = norm_args == 2 || keys > 128;
-    if(norm_args == 1 && kept)
-    {
-        EXPECT_EQ(result, gdpa_fwd_result::no_instance);
-        return;
-    }
     ASSERT_EQ(result, gdpa_fwd_result::success);
     const std::string path =
         std::string("_prenorm") + (kept ? "_qkept" : "") + (group ? "_pssk_" : "_npad_");
@@ -167,7 +162,6 @@ std::string prenorm_param_name(const testing::TestParamInfo<PreNormParam>& info)
       << queries
       << (norm_args == 3   ? "_args_nores"
           : norm_args == 2 ? "_args_resq"
-          : norm_args == 1 ? "_args"
                            : "");
     return s.str();
 }
@@ -198,7 +192,7 @@ INSTANTIATE_TEST_SUITE_P(NormsLongQueries,
                                           testing::Values(0)),
                          prenorm_param_name);
 
-// ... with weights, a bias and another eps, and a residual past the RMS norm (1) or none (3)
+// ... with weights, a bias and another eps, and no residual
 INSTANTIATE_TEST_SUITE_P(NormArguments,
                          GdpaFwdPreNorm,
                          testing::Combine(kPreNormDtypes,
@@ -206,7 +200,7 @@ INSTANTIATE_TEST_SUITE_P(NormArguments,
                                           testing::Values(3),
                                           testing::Values(128, 500),
                                           testing::Values(300),
-                                          testing::Values(1, 3)),
+                                          testing::Values(3)),
                          prenorm_param_name);
 INSTANTIATE_TEST_SUITE_P(NormArgumentsLongQueries,
                          GdpaFwdPreNorm,
@@ -215,7 +209,7 @@ INSTANTIATE_TEST_SUITE_P(NormArgumentsLongQueries,
                                           testing::Values(3),
                                           testing::Values(500),
                                           testing::Values(5252),
-                                          testing::Values(1, 3)),
+                                          testing::Values(3)),
                          prenorm_param_name);
 
 // ... the residual Q itself: a tile's Q kept in LDS for it (one tile, a partial one, several;

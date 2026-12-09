@@ -444,7 +444,8 @@ def gdpa_varlen_func(
 
     with the ``+ q'`` under ``fused_q_residual_add``. The weights and the bias are contiguous
     tensors of nheads * d values, residual one of out's size (added to the RMS norm in fp32),
-    all of q's dtype; None leaves them out.
+    all of q's dtype; None leaves them out. The kernel's residual is q itself (the pre-norm
+    block's); another tensor runs the norms as PyTorch operators.
 
     max_seqlen_k bounds the batches' keys. The fused norms on up to 128 keys keep to it: of a
     batch with more keys than it says, the keys past them are left out. A batch's queries past

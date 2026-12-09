@@ -46,7 +46,7 @@ int main(int argc, char* argv[])
                 "1: the pre-norm block in the kernel, O = RMSNorm(GDPA(LN(Q), K, V) + LN(Q)), "
                 "each norm over a query row's every head")
         .insert("norm_weights", "0", "1: the norms take weights (the layer norm a bias too)")
-        .insert("norm_residual", "0", "a residual added past the RMS norm, 1: a tensor, 2: Q")
+        .insert("prenorm_residual", "0", "1: O = Q + RMSNorm(...), the pre-norm block's residual")
         .insert("norm_eps", "1e-5", "eps of the norms")
         .insert("prec", "bf16", "data type: fp16/bf16")
         .insert("init", "nf", "init method. uf: uniform floats, ui: uniform integers, nf: normal")
@@ -78,12 +78,12 @@ int main(int argc, char* argv[])
             at = comma + 1;
         }
     }
-    problem.out_scale     = arg_parser.get_float("out_scale");
-    problem.mask          = mask_info::decode(arg_parser.get_str("mask"));
-    problem.prenorm       = arg_parser.get_bool("prenorm");
-    problem.norm_weights  = arg_parser.get_bool("norm_weights");
-    problem.norm_residual = arg_parser.get_int("norm_residual");
-    problem.norm_eps      = arg_parser.get_float("norm_eps");
+    problem.out_scale        = arg_parser.get_float("out_scale");
+    problem.mask             = mask_info::decode(arg_parser.get_str("mask"));
+    problem.prenorm          = arg_parser.get_bool("prenorm");
+    problem.norm_weights     = arg_parser.get_bool("norm_weights");
+    problem.prenorm_residual = arg_parser.get_bool("prenorm_residual");
+    problem.norm_eps         = arg_parser.get_float("norm_eps");
 
     gdpa_fwd_run_config config;
     config.verify      = arg_parser.get_int("v");

@@ -270,9 +270,13 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     args.rms_norm_weight_ptr  = data_ptr(rms_norm_weight);
     args.layernorm_weight_ptr = data_ptr(layernorm_weight);
     args.layernorm_bias_ptr   = data_ptr(layernorm_bias);
-    args.norm_residual_ptr    = data_ptr(residual);
-    args.rms_norm_eps         = rms_norm_eps;
-    args.layernorm_eps        = layernorm_eps;
+    // (the block's residual is Q itself: the kernel keeps Q in LDS for it. Another tensor has
+    // no kernel)
+    TORCH_CHECK_NOT_IMPLEMENTED(!residual.has_value() || residual->data_ptr() == q.data_ptr(),
+                                "No GDPA forward kernel adds a residual that is not q itself");
+    args.prenorm_residual = residual.has_value();
+    args.rms_norm_eps     = rms_norm_eps;
+    args.layernorm_eps    = layernorm_eps;
     if(ad_to_request_offset.has_value())
         args.kv_batch_ptr = static_cast<const int32_t*>(ad_to_request_offset->data_ptr());
     if(output_offset.has_value())

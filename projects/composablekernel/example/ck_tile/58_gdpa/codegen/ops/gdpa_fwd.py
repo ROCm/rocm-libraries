@@ -67,28 +67,27 @@ GFX125_GDPA_PRENORM = (
     f"(a.nhead_q <= {GFX125_GDPA_PRENORM_GROUP_HEADS} || a.norm_scratch_ptr != nullptr)"
 )
 GFX125_GDPA_PRENORM_STAGED = f"a.max_seqlen_k <= {GFX125_GDPA_PRENORM_STAGED_KEYS}"
-# The residual past the RMS norm is Q, in Q's layout: a kQKept instance takes it from the Q
-# rows it keeps in LDS instead of reading it.
+# The residual past the RMS norm is Q, which the kQKept instance keeps in LDS: Q and O of
+# one layout.
 GFX125_GDPA_PRENORM_Q_KEPT = (
-    "(a.norm_residual_ptr != nullptr && a.norm_residual_ptr == a.q_ptr && "
+    "(a.prenorm_residual && "
     "a.stride_q == a.stride_o && a.nhead_stride_q == a.nhead_stride_o && "
     "(t.is_group_mode || a.batch_stride_q == a.batch_stride_o))"
 )
 # The pre-norm instances: the block y = RMSNorm(GDPA(LN(x), K, V) + LN(x)), and x + y (the
 # layer norm, the Q residual and the RMS norm together), with the norms' weights and bias or
 # none. Two instances: the keys staged (up to GFX125_GDPA_PRENORM_STAGED_KEYS, no x), and Q
-# kept in LDS (the rest). A call of another combination of the norms has no instance
+# kept in LDS (the rest; x + y needs Q and O of one layout). A call of another combination of the norms has no instance
 # (ck_tile_gdpa then runs the norms as PyTorch operators around the attention's kernel).
 GDPA_PRENORM_KEPT = (False, True)
 
 
 def _prenorm_kept() -> str:
-    """The kQKept instance's calls: a residual that is Q, and the streaming calls with the
-    norms' arguments and no residual (for that instance's end of a tile, the layer norm in
-    registers)."""
+    """The kQKept instance's calls: the residual (Q and O of one layout), and the streaming
+    calls without it (for that instance's end of a tile, the layer norm in registers)."""
     return (
         f"({GFX125_GDPA_PRENORM_Q_KEPT} || "
-        f"(a.norm_residual_ptr == nullptr && !({GFX125_GDPA_PRENORM_STAGED})))"
+        f"(!a.prenorm_residual && !({GFX125_GDPA_PRENORM_STAGED})))"
     )
 
 _PATHS = {
@@ -329,7 +328,7 @@ float gdpa_fwd([[maybe_unused]] gdpa_fwd_traits t, [[maybe_unused]] gdpa_fwd_arg
     }
         // the norms' arguments come with their norm
     if(!t.fused_prenorm &&
-       (a.rms_norm_weight_ptr != nullptr || a.norm_residual_ptr != nullptr ||
+       (a.rms_norm_weight_ptr != nullptr || a.prenorm_residual ||
         a.layernorm_weight_ptr != nullptr || a.layernorm_bias_ptr != nullptr)) {
         return -1;
     }
@@ -417,14 +416,14 @@ class GdpaFwdKernel:
         return str(constraint)
 
     def prenorm_constraint(self) -> CppConstraint:
-        """The pre-norm instance of a call: the keys staged, or Q kept (a residual that is Q
-        whatever the keys; no residual, the keys streaming)."""
+        """The pre-norm instance of a call: the keys staged and no residual, or Q kept (the
+        residual whatever the keys; no residual, the keys streaming)."""
         if not self.is_prenorm:
             return CppConstraint()
         if self.kept:
             return CppConstraint(_prenorm_kept())
-        return CppConstraint(GFX125_GDPA_PRENORM_STAGED) & CppConstraint(
-            f"!{_prenorm_kept()}"
+        return CppConstraint("!a.prenorm_residual") & CppConstraint(
+            GFX125_GDPA_PRENORM_STAGED
         )
 
     def render(self) -> str:

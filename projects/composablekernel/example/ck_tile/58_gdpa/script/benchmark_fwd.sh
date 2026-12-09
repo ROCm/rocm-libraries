@@ -17,7 +17,7 @@ for prec in $PRECS; do
                 $EXE -prec=$prec -mode=$mode -b=768 -h=$nhead -s=5252 -s_k=$keys -v=$VALID \
                     -prenorm=1
                 $EXE -prec=$prec -mode=$mode -b=768 -h=$nhead -s=5252 -s_k=$keys -v=$VALID \
-                    -prenorm=1 -norm_weights=1 -norm_residual=2
+                    -prenorm=1 -norm_weights=1 -prenorm_residual=1
             done
         done
     done

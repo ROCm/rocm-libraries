@@ -118,13 +118,16 @@ struct gdpa_fwd_args
     ck_tile::index_t batch_stride_v = 0;
     ck_tile::index_t batch_stride_o = 0;
 
-    // The fused norms (gdpa_fwd_traits): weights and a bias of nhead_q * hdim values of the
-    // tensors' type, a row's heads one after another (null: 1 and 0), and a residual of O's
-    // type and layout (O's strides), added to the rounded RMS norm (null: none).
+    // The pre-norm block (gdpa_fwd_traits::fused_prenorm): weights and a bias of nhead_q * hdim
+    // values of the tensors' type, a row's heads one after another (null: 1 and 0).
+    // prenorm_residual: O = Q + RMSNorm(...), the block's residual, Q itself (added to the RMS
+    // norm in fp32); the kernel keeps Q in LDS for it, so Q and O have one layout (stride_q ==
+    // stride_o, nhead_stride_q == nhead_stride_o, and in batch mode batch_stride_q ==
+    // batch_stride_o).
     const void* rms_norm_weight_ptr  = nullptr;
     const void* layernorm_weight_ptr = nullptr;
     const void* layernorm_bias_ptr   = nullptr;
-    const void* norm_residual_ptr    = nullptr;
+    bool prenorm_residual            = false;
     float rms_norm_eps               = 1e-5f;
     float layernorm_eps              = 1e-5f;
     // The activation, a ck_tile::AttentionActivationId (3: fast_gelu), or one a query head (a
@@ -327,7 +330,7 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
         kargs.rms_norm_weight_ptr  = args.rms_norm_weight_ptr;
         kargs.layernorm_weight_ptr = args.layernorm_weight_ptr;
         kargs.layernorm_bias_ptr   = args.layernorm_bias_ptr;
-        kargs.norm_residual_ptr    = args.norm_residual_ptr;
+        kargs.prenorm_residual     = args.prenorm_residual;
         kargs.norm_scratch_ptr     = args.norm_scratch_ptr;
         kargs.rms_norm_eps         = args.rms_norm_eps;
         kargs.layernorm_eps        = args.layernorm_eps;

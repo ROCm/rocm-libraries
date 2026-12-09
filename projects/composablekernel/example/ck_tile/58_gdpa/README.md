@@ -69,13 +69,13 @@ each norm over a query row's every head (`nhead_q * 128` values):
 
 ```
 Q' = LayerNorm(Q) * w_ln + b_ln
-O  = RMSNorm(GDPA(Q', K, V) + Q') * w_rms + residual
+O  = RMSNorm(GDPA(Q', K, V) + Q') * w_rms [+ Q]
 ```
 
-The weights, the bias, the residual (a tensor of O's layout, added to the RMS norm in fp32)
-and the eps of each norm are `gdpa_fwd_args` (`rms_norm_weight_ptr`, `layernorm_weight_ptr`,
-`layernorm_bias_ptr`, `norm_residual_ptr`, `rms_norm_eps`, `layernorm_eps`; null pointers: 1,
-0 and no residual).
+The weights, the bias and the eps of each norm are `gdpa_fwd_args` (`rms_norm_weight_ptr`,
+`layernorm_weight_ptr`, `layernorm_bias_ptr`, `rms_norm_eps`, `layernorm_eps`; null pointers:
+1 and 0). `prenorm_residual` adds Q past the RMS norm, in fp32: the block's residual,
+`x + RMSNorm(GDPA(LayerNorm(x), K, V) + LayerNorm(x))`.
 
 It is the resident workgroup with a head a team: every team runs the same query tiles on its
 head, and between two tiles the teams exchange their heads' row sums through LDS. With fewer
@@ -91,17 +91,14 @@ contents do not matter (the runner and the Python module allocate it).
 There are two instances per data type and mode
 (`BlockFmhaPipelineQRKSVSTdmGdpaPreNormPolicy<kQKept>`): `prenorm` stages up to 128 keys a
 batch in LDS (`max_seqlen_k <= 128`); `prenorm_qkept` keeps a tile's Q in LDS until its O
-takes it, for a residual that is Q itself (`norm_residual_ptr == q_ptr`, Q and O of one
-layout: the block `x + RMSNorm(GDPA(LayerNorm(x), K, V) + LayerNorm(x))`, whose `x` is not
-read from memory a second time) and for keys that stream. A residual tensor of its own needs
-the staged keys.
+takes it, for the block's residual (`prenorm_residual`: Q and O of one layout; Q is not read
+from memory a second time) and for keys that stream.
 
 Another combination of the norms has no kernel; `ck_tile_gdpa` then runs the attention's
 kernel and the norms as PyTorch operators around it. The run-time arguments (the activation,
 the mask, `out_scale`, the head count) are every instance's.
 
-Runner: `-prenorm=1`, `-norm_weights=1`, `-norm_residual=1` (a tensor of its own) or `2`
-(Q), `-norm_eps=`.
+Runner: `-prenorm=1`, `-norm_weights=1`, `-prenorm_residual=1`, `-norm_eps=`.
 
 `max_seqlen_k` bounds the batches' keys, and is a dispatch hint as well: a caller that knows
 its batches' key lengths are short passes them so the resident kernel can be chosen. The

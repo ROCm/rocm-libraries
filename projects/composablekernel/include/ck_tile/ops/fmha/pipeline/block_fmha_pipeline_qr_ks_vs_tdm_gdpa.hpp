@@ -179,17 +179,16 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy : BlockFmhaPipelineQRKSVSTdm
 // The pre-norm kernel: BlockFmhaPipelineQRKSVSTdmGdpaResidentPolicy's workgroup with a head a team
 // (kHeadTeams: nhead_q == kTeams), every team on the same query tiles, so the workgroup holds a
 // query row's every head and normalizes it:
-//   O = RMSNorm(GDPA(Q', K, V) [+ Q']) [+ residual], Q' = Q or LayerNorm(Q),
+//   O = RMSNorm(GDPA(Q', K, V) + Q') [+ Q], Q' = LayerNorm(Q),
 // both norms over a row's kTeams * kN1 values, with the weights, bias and eps of
 // QrTdmGdpaRunArgs.
-// The norms take their arguments, weights (the layer norm a bias too) and a residual past the
-// RMS norm, or none (null pointers: 1, 0 and no residual).
-// kQKept: the residual past the RMS norm is Q itself (the rows the kernel reads: the layer
+// The norms take their weights (the layer norm a bias too) or none (null pointers: 1 and 0).
+// kQKept: the residual past the RMS norm, Q itself (the rows the kernel reads: the layer
 // norm's input), or there is none. A team then keeps a tile's Q in LDS until its O takes it, in
 // a second Q region made of four of its key slots: no residual is read from memory, and the
 // layer norm runs in registers. Its keys stream through the two K and two V buffers left (any
 // number of keys). Without it a team keeps its keys staged (up to LdsArenaLayout::kKSlots key
-// tiles a batch), and a residual is a tensor of its own.
+// tiles a batch), and there is no residual.
 template <bool kQKept_ = false>
 struct BlockFmhaPipelineQRKSVSTdmGdpaPreNormPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
 {
@@ -212,13 +211,12 @@ struct QrTdmGdpaRunArgs
     const void* rms_norm_weight  = nullptr;
     const void* layernorm_weight = nullptr;
     const void* layernorm_bias   = nullptr;
-    // the residual added past the RMS norm, or null: this (batch, head)'s rows from the
-    // workgroup's first on (residual_rows of them), residual_stride elements apart
-    const void* residual    = nullptr;
-    index_t residual_stride = 0;
-    index_t residual_rows   = 0;
-    float rms_norm_eps      = 1e-5f;
-    float layernorm_eps     = 1e-5f;
+    // Q is added past the RMS norm (kQKept: the block's residual)
+    bool residual = false;
+    // this (batch, head)'s rows from the workgroup's first on
+    index_t rows        = 0;
+    float rms_norm_eps  = 1e-5f;
+    float layernorm_eps = 1e-5f;
     // The heads of this wave's workgroup may be fewer than its teams: 1 / those heads, and
     // whether this wave's team has one of them (a team past them runs the workgroup's first
     // head once more and adds nothing to the rows' sums).
@@ -227,7 +225,7 @@ struct QrTdmGdpaRunArgs
     // More heads than a workgroup's teams: a cluster of `groups` workgroups takes a query
     // tile's heads, the teams' number each and the last one last_group_heads. Their workgroups
     // exchange their rows' sums through memory, `exchange`: three floats a workgroup of this
-    // workgroup's rows from its first on (as residual_rows counts them), exchange_stride
+    // workgroup's rows from its first on (as rows counts them), exchange_stride
     // floats a row and exchange_group_stride a workgroup apart, the first workgroup's first.
     // group: this workgroup; heads_share: its heads over the row's; inv_row_heads: 1 / the
     // row's heads.
@@ -603,7 +601,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         c.group_stride = NormArgOf(arena, team, &QrTdmGdpaRunArgs::exchange_group_stride);
         c.base         = NormArgOf(arena, team, &QrTdmGdpaRunArgs::exchange) +
                  static_cast<long_index_t>(row0) * c.stride;
-        c.rows             = NormArgOf(arena, team, &QrTdmGdpaRunArgs::residual_rows) - row0;
+        c.rows             = NormArgOf(arena, team, &QrTdmGdpaRunArgs::rows) - row0;
         c.groups           = NormArgOf(arena, team, &QrTdmGdpaRunArgs::groups);
         c.group            = NormArgOf(arena, team, &QrTdmGdpaRunArgs::group);
         c.last_group_heads = NormArgOf(arena, team, &QrTdmGdpaRunArgs::last_group_heads);
@@ -1085,8 +1083,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     // slice of kNormSliceN columns at a time (a tile's worth of registers would not fit beside
     // o_acc).
     static constexpr index_t kNormSliceN = 16;
-    // slices whose residual loads are in flight together (SwapQO)
-    static constexpr index_t kNormSliceBatch = 4;
     // The columns of a slice a lane holds: kNormLaneN of them in a row, from SliceColumn()
     // on (an O tile's lanes take a WMMA output block's 16 rows in turn, its two halves of
     // lanes the block's two halves of columns), in the order a row's elements are swept.
@@ -1291,61 +1287,24 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
     }
 
     // A head a team: this wave's rows of Q's region hold the next tile's Q' (have_next) and take
-    // the tile done (store_o: o_acc with its norm's weight plus the residual of its rows, in
-    // fp32, rounded to O's type; row0 on of the workgroup's; staged for StoreOTile's copy), while
-    // o_acc starts the next tile: at its Q residual (kQResidual: Q' / o_factor, o_factor what
-    // O takes past its trips) or at 0. A slice at a time, each O slice written once its Q is
-    // read.
+    // the tile done (store_o: o_acc with its norm's weight, rounded to O's type; staged for
+    // StoreOTile's copy), while o_acc starts the next tile at its Q residual (Q' / o_factor,
+    // o_factor what O takes past its trips). A slice at a time, each O slice written once its
+    // Q is read.
     template <typename OAccTile, typename QLdsView>
     CK_TILE_DEVICE static void SwapQO(OAccTile& o_acc,
                                       QLdsView& q_lds_view,
                                       char* arena,
                                       index_t team,
                                       float o_factor,
-                                      index_t row0,
                                       bool store_o,
                                       bool have_next)
     {
         using ODataType = typename Problem::ODataType;
         static_assert(std::is_same_v<QDataType, ODataType>);
-        // o_acc starts at Q' * start. Without the Q residual start is 0, one the compiler does
-        // not know (ParkedZero): a tile starting at a literal 0, or at one value for every
-        // element, has its first trip specialized, a second copy of the trip's code whose
-        // registers the tile's end then lacks.
-        const float start = [&]() { return 1.f / o_factor; }();
-        // (kAffine: the residual, read where the tile's end needs it)
-        [[maybe_unused]] QrTdmGdpaRunArgs norm{};
-        norm.residual        = NormArgOf(arena, team, &QrTdmGdpaRunArgs::residual);
-        norm.residual_stride = NormArgOf(arena, team, &QrTdmGdpaRunArgs::residual_stride);
-        norm.residual_rows   = NormArgOf(arena, team, &QrTdmGdpaRunArgs::residual_rows);
-
-        [[maybe_unused]] const index_t rows_left = norm.residual_rows - row0;
-        [[maybe_unused]] const bool add_residual = store_o && norm.residual != nullptr;
-        // the residual's slice s of the tile, as O's rows (a tile inside the tensor loads
-        // without the per-access bounds check)
-        const auto load_residual = [&](auto s) {
-            constexpr index_t n0 = s * kNormSliceN;
-            const auto like =
-                get_slice_tile(o_acc, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
-            const auto r_view = make_naive_tensor_view<address_space_enum::global>(
-                static_cast<const ODataType*>(norm.residual) +
-                    static_cast<long_index_t>(row0) * norm.residual_stride,
-                make_tuple(rows_left, number<kN1>{}),
-                make_tuple(norm.residual_stride, number<1>{}),
-                number<kNormLaneN>{},
-                number<1>{});
-            auto r_window = make_tile_window(r_view,
-                                             make_tuple(number<kM0>{}, number<kNormSliceN>{}),
-                                             {0, n0},
-                                             like.get_tile_distribution());
-            auto r        = make_static_distributed_tensor<ODataType>(like.get_tile_distribution());
-            if(rows_left >= kM0)
-                r = load_tile(r_window, number<-1>{}, bool_constant<false>{});
-            else
-                r = load_tile(r_window);
-            return r;
-        };
-        const auto swap_slice = [&](auto s, [[maybe_unused]] const auto& r) {
+        // o_acc starts at Q' * start
+        const float start     = [&]() { return 1.f / o_factor; }();
+        const auto swap_slice = [&](auto s) {
             constexpr index_t n0 = s * kNormSliceN;
             auto o_slice =
                 get_slice_tile(o_acc, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
@@ -1370,13 +1329,6 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                         });
                     });
                 }
-                // O = round(O + residual): the residual added in fp32
-                if constexpr(!std::is_null_pointer_v<std::decay_t<decltype(r)>>)
-                {
-                    const auto r_f32 = TileAsFloat(r);
-                    tile_elementwise_inout([](auto& o, const auto& e) { o += e; }, o_slice, r_f32);
-                }
-
                 store_tile(window, cast_tile<QDataType>(o_slice));
             }
             if(have_next)
@@ -1388,33 +1340,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                     o_acc, o_slice, sequence<0, n0>{}, sequence<kM0, n0 + kNormSliceN>{});
             }
         };
-        // kNormSliceBatch slices at a time: their residual loads are in flight together
-        constexpr index_t kSlices = kN1 / kNormSliceN;
-        static_assert(kSlices % kNormSliceBatch == 0);
-        const auto swap_slices = [&](auto with_residual) {
-            static_for<0, kSlices / kNormSliceBatch, 1>{}([&](auto g) {
-                if constexpr(with_residual)
-                {
-                    const auto residual = generate_tuple(
-                        [&](auto j) { return load_residual(number<g * kNormSliceBatch + j>{}); },
-                        number<kNormSliceBatch>{});
-                    static_for<0, kNormSliceBatch, 1>{}([&](auto j) {
-                        swap_slice(number<g * kNormSliceBatch + j>{}, residual[j]);
-                    });
-                }
-                else
-                {
-                    static_for<0, kNormSliceBatch, 1>{}(
-                        [&](auto j) { swap_slice(number<g * kNormSliceBatch + j>{}, nullptr); });
-                }
-            });
-        };
-        // (a tile without a residual takes a path of its own: none of the residual's
-        // registers set up, no branch a slice)
-        if(add_residual)
-            swap_slices(bool_constant<true>{});
-        else
-            swap_slices(bool_constant<false>{});
+        static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) { swap_slice(s); });
     }
 
     // Q kept: a key block's columns of the next tile's QK registers from its two slices of Q'
@@ -1480,7 +1406,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
         };
         // (a call without a residual takes these instances too, for their end of a tile: a
         // path of its own)
-        if(NormArgOf(arena, team, &QrTdmGdpaRunArgs::residual) != nullptr)
+        if(NormArgOf(arena, team, &QrTdmGdpaRunArgs::residual))
             store_slices(bool_constant<true>{});
         else
             store_slices(bool_constant<false>{});
@@ -2331,7 +2257,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
             const float o_factor = act_on_o ? act_o_factor : 1.f;
             // a tile done: staged over its Q rows (SwapQO), copied out
             const auto store_tile_o = [&](index_t i_q, bool next) {
-                SwapQO(o_acc, q_lds_view, arena, team, o_factor, i_q * kM0, true, next);
+                SwapQO(o_acc, q_lds_view, arena, team, o_factor, true, next);
                 store_o(o_acc, i_q + first_q_tile, static_cast<void*>(o_stage), true);
             };
             // the next tile's Q' (its rows landed): the layer norm, the QK gemm's registers
@@ -2368,7 +2294,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpa
                     block_sync_lds<0>();
                 }
                 begin_tile(0);
-                SwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
+                SwapQO(o_acc, q_lds_view, arena, team, o_factor, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
                     if constexpr(!default_call)

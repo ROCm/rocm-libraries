@@ -653,14 +653,14 @@ struct FmhaFwdKernel
     static constexpr bool kHasPingPongGroupKargs = kPipelineName == "qr_tdm_pingpong";
 
     // The GDPA pre-norm kernel's norms (is_head_teams_v): weights and a bias of num_head_q * hdim
-    // values of the tensors' type (or null), and a residual in O's layout (o_ptr's strides),
-    // added past the RMS norm (or null).
+    // values of the tensors' type (or null); prenorm_residual: Q is added past the RMS norm
+    // (the pre-norm block's residual: Q and O of one layout).
     struct FmhaFwdGdpaNormKargs
     {
         const void* rms_norm_weight_ptr  = nullptr;
         const void* layernorm_weight_ptr = nullptr;
         const void* layernorm_bias_ptr   = nullptr;
-        const void* norm_residual_ptr    = nullptr;
+        bool prenorm_residual            = false;
         float rms_norm_eps               = 1e-5f;
         float layernorm_eps              = 1e-5f;
         // more heads than the pipeline's teams: kHeadClusterFloats floats a (query row, workgroup
@@ -2107,8 +2107,8 @@ struct FmhaFwdKernel
         return true;
     }
 
-    // The GDPA pre-norm kernel's norm arguments of head i_nhead (FmhaFwdGdpaNormKargs), its
-    // residual the rows from i_m0 on of the (batch, head) whose O is at o_ptr; general: not the
+    // The GDPA pre-norm kernel's norm arguments of head i_nhead (FmhaFwdGdpaNormKargs), for
+    // the rows from i_m0 on of the (batch, head) whose O is at o_ptr; general: not the
     // default call's kernel; row_base: the
     // batch's first row as norm_scratch_ptr counts the rows.
     CK_TILE_DEVICE static auto RowNormArgs([[maybe_unused]] const Kargs& kargs,
@@ -2193,12 +2193,8 @@ struct FmhaFwdKernel
                     norm.heads_share      = static_cast<float>(group_heads) * norm.inv_row_heads;
                 }
             }
-            if(kargs.norm_residual_ptr != nullptr)
-                norm.residual = static_cast<const ODataType*>(kargs.norm_residual_ptr) +
-                                (o_ptr - static_cast<const ODataType*>(kargs.o_ptr)) +
-                                static_cast<long_index_t>(i_m0) * kargs.stride_o;
-            norm.residual_stride = kargs.stride_o;
-            norm.residual_rows   = kargs.seqlen_q - i_m0;
+            norm.residual = kargs.prenorm_residual;
+            norm.rows     = kargs.seqlen_q - i_m0;
         }
         return norm;
     }

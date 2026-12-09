@@ -40,10 +40,10 @@ struct gdpa_fwd_problem
     mask_info mask;
     // the fused norms (gdpa_fwd_traits), with weights (and a bias) or not, and a residual
     // past the RMS norm
-    bool prenorm      = false;
-    bool norm_weights = false;
-    int norm_residual = 0; // 1: a tensor of its own, 2: Q (the tensor the kernel reads)
-    float norm_eps    = 1e-5f;
+    bool prenorm          = false;
+    bool norm_weights     = false;
+    bool prenorm_residual = false; // O = Q + RMSNorm(...): the block's residual
+    float norm_eps        = 1e-5f;
 };
 
 struct gdpa_fwd_run_config
@@ -151,7 +151,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     seqstart_k_buf.ToDevice(seqstart_k.data());
     o_buf.SetBytePattern(0xff); // NaN: rows the kernel leaves unwritten fail the check
 
-    // the norms' weights and bias [nhead_q * d] (around 1 and 0) and residual (O's layout)
+    // the norms' weights and bias [nhead_q * d] (around 1 and 0); the residual, Q
     const size_t row_values = static_cast<size_t>(p.nhead_q) * d;
     std::vector<T> rms_w, ln_w, ln_b, residual;
     if(p.norm_weights && p.prenorm)
@@ -170,19 +170,13 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         for(auto& w : ln_w)
             w = ck_tile::type_convert<T>(1.f + ck_tile::type_convert<float>(w));
     }
-    if(p.norm_residual == 1)
-    {
-        residual.resize(o.size());
-        gdpa_fwd_fill(residual, c.init, 1.f, c.seed + 6);
-    }
-    else if(p.norm_residual == 2)
+    if(p.prenorm_residual)
         residual = q; // (the reference's copy: q becomes its layer norm there)
     const auto buf_bytes = [](const std::vector<T>& x) {
         return std::max<size_t>(x.size(), 1) * sizeof(T);
     };
     ck_tile::DeviceMem rms_w_buf(buf_bytes(rms_w)), ln_w_buf(buf_bytes(ln_w)),
-        ln_b_buf(buf_bytes(ln_b)),
-        residual_buf(p.norm_residual == 1 ? buf_bytes(residual) : sizeof(T));
+        ln_b_buf(buf_bytes(ln_b));
     if(!rms_w.empty())
         rms_w_buf.ToDevice(rms_w.data());
     if(!ln_w.empty())
@@ -190,8 +184,6 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
         ln_w_buf.ToDevice(ln_w.data());
         ln_b_buf.ToDevice(ln_b.data());
     }
-    if(p.norm_residual == 1)
-        residual_buf.ToDevice(residual.data());
 
     const bool group = p.mode == mode_enum::group;
     std::vector<int32_t> head_acts;
@@ -242,9 +234,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     args.rms_norm_weight_ptr  = rms_w.empty() ? nullptr : rms_w_buf.GetDeviceBuffer();
     args.layernorm_weight_ptr = ln_w.empty() ? nullptr : ln_w_buf.GetDeviceBuffer();
     args.layernorm_bias_ptr   = ln_b.empty() ? nullptr : ln_b_buf.GetDeviceBuffer();
-    args.norm_residual_ptr    = p.norm_residual == 2   ? args.q_ptr
-                                : p.norm_residual == 1 ? residual_buf.GetDeviceBuffer()
-                                                       : nullptr;
+    args.prenorm_residual     = p.prenorm_residual;
     // (the layer norm's eps twice the RMS norm's: one taken for the other shows)
     args.rms_norm_eps      = p.norm_eps;
     args.layernorm_eps     = 2 * p.norm_eps;
@@ -269,7 +259,7 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
               << nhead_k << ", s:" << max_seqlen_q << "/" << max_seqlen_k << ", d:" << d << "/" << d
               << ", scale_s:" << p.scale << ", mask:" << p.mask << ", act:" << p.activation
               << ", prenorm:" << p.prenorm << ", norm_weights:" << p.norm_weights
-              << ", norm_residual:" << p.norm_residual << std::flush;
+              << ", prenorm_residual:" << p.prenorm_residual << std::flush;
 
     // one untimed run for the check (it prints the instance's name at log level 1), then the
     // timed ones
