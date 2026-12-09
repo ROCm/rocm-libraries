@@ -117,6 +117,50 @@ def test_tile_that_cannot_partition_names_the_reason_at_depthu_128(gp_gfx950, gf
     assert "support only DepthU multiple of 2 * MatrixInstK * LocalSplitU" in out and "needs a dimension" not in out
 
 
+def _solve_data_type(gfx950_iim, assembler, mi, depth_u, dataType, **over):
+    """A Solution of the template with another input data type (the MI parameters follow the problem type)."""
+    from tensilelite.SolutionStructs.Solution import Solution
+    from tensilelite.SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters
+    params = _make_params(gfx950_iim, mi, depth_u, **over)
+    params["ProblemType"] = dict(params["ProblemType"], DataType=dataType)
+    params.update(matrixInstructionToMIParameters(mi, params["ISA"], params["WavefrontSize"], params["ProblemType"],
+                                                  params["WorkGroup"], gfx950_iim))
+    return Solution(params, True, True, False, assembler, gfx950_iim)
+
+
+_SHARED_GR_REASON = "mxfp8 odd MIWaveTile on tensor A: loadRatioGR="
+
+
+@pytest.mark.parametrize("mi,depth_u,over", [
+    (_SHARED_GR, 128, {}),                                       # 5 strips per wave against a two-strip load
+    (_SHARED_GR, 256, dict(PrefetchGlobalRead=1)),
+    ([16, 16, 128, 1, 1, 1, 4, 2, 4], 128, {}),                  # one tile per wave: the second wave is the second strip
+    ([16, 16, 128, 1, 1, 3, 2, 2, 8], 256, dict(PrefetchGlobalRead=1)),   # 3 strips against a four-strip load
+])
+def test_shared_gr_rule_rejects_an_odd_strip_count(gp_gfx950, gfx950_iim, assembler, capsys, mi, depth_u, over):
+    """The shared-global-read rule: an odd MIWaveTile on several waves whose loads cover more than one strip."""
+    sol = _solve_data_type(gfx950_iim, assembler, mi, depth_u, "F8", **over)
+    assert sol.get("Valid") is False
+    assert _SHARED_GR_REASON in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("dataType", ["F8", "F4"])
+@pytest.mark.parametrize("mi", [
+    [16, 16, 128, 1, 1, 2, 2, 2, 8],   # 2 strips per wave against a four-strip load (16 waves)
+    [16, 16, 128, 1, 1, 6, 2, 2, 8],   # 6 strips
+    [16, 16, 128, 1, 1, 2, 6, 8, 2],   # the same on N / B
+    [16, 16, 128, 1, 1, 2, 2, 8, 8],   # an eight-strip load
+    [16, 16, 128, 1, 1, 2, 4, 2, 4],   # controls: a strip count the load ratio divides
+    [16, 16, 128, 1, 1, 4, 2, 2, 8],
+])
+def test_shared_gr_rule_is_for_odd_miwavetile_only(gp_gfx950, gfx950_iim, assembler, capsys, mi, dataType):
+    """An even strip count that the load ratio does not divide is not the rule's case (MXFP8 and MXFP4): such tiles validate, as without the rule."""
+    sol = _solve_data_type(gfx950_iim, assembler, mi, 256, dataType, PrefetchGlobalRead=1)
+    out = capsys.readouterr().out
+    assert "odd MIWaveTile on tensor" not in out
+    assert sol.get("Valid") is True, out[-400:]
+
+
 def test_shared_gr_rejected_off_dual_period(gp_gfx950, gfx950_iim, assembler):
     # The data-GR shared-strip limit is independent of the scale path, so the
     # shared-GR tile stays rejected at DU256 as well.
