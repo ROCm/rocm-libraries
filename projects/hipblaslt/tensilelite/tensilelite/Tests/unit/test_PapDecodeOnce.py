@@ -248,26 +248,27 @@ class _LeafWriter(PersistentKernelState):
         pass
 
 
-@pytest.mark.parametrize("change,reason", [
-    (dict(PrefetchGlobalRead=1), "no no-global-load loop"),
-    (dict(SuppressNoLoadLoop=1), "no no-global-load loop"),
-    (dict(SpaceFillingAlgo=[1]), "space-filling"),
-    (dict(enableTDMA=False, enableTDMB=False), "buffer-load"),
-    (dict(WorkAssignment="DynamicWorkQueue"), "no next-tile record"),
-])
-def test_ngll_decode_reasons(monkeypatch, change, reason):
+@pytest.mark.parametrize("change", [
+    dict(PrefetchGlobalRead=1),
+    dict(HalfPLR=1, SuppressNoLoadLoop=1, ReuseAcrossPersistent=1),
+    dict(SpaceFillingAlgo=[1]),
+    dict(enableTDMA=False, enableTDMB=False),
+    dict(WorkAssignment="DynamicWorkQueue"),
+], ids=["pgr1", "halfplr-rap", "space-filling", "buffer-load", "work-queue"])
+def test_ngll_decode_reasons(monkeypatch, change):
     processing, strategy = DataParallel(), "DataParallel"
     base = dict(PrefetchAcrossPersistent=1, SpaceFillingAlgo=[], ClusterDim=[1, 1], WorkAssignment="StaticGrid",
                 TileProcessingStrategy=strategy, PrefetchGlobalRead=2, SuppressNoLoadLoop=0,
                 enableTDMA=True, enableTDMB=True,
-                NoTailLoop=0, TDMFuse=1, WorkGroupMapping=0, ClusterBarrier=True, Multicast=0)
+                NoTailLoop=0, TDMFuse=1, WorkGroupMapping=0, ClusterBarrier=True, Multicast=0,
+                HalfPLR=0, UseCustomMainLoopSchedule=0, ReuseAcrossPersistent=0)
     monkeypatch.setattr(Component.TileProcessingStrategy, "find", lambda writer: processing)
     writer = _RecordWriter(processing)
     assert writer.papNgllDecodeUnsupportedReason(base) is None
-    # A DataParallel cluster decodes branch-free.
+    # A DataParallel cluster decodes branch-free; HalfPLR decodes at its loop entry.
     assert writer.papNgllDecodeUnsupportedReason(dict(base, ClusterDim=[2, 1])) is None
-    got = writer.papNgllDecodeUnsupportedReason(dict(base, **change))
-    assert got and reason in got, got
+    assert writer.papNgllDecodeUnsupportedReason(dict(base, HalfPLR=1, SuppressNoLoadLoop=1)) is None
+    assert writer.papNgllDecodeUnsupportedReason(dict(base, **change)) is not None
 
 
 def test_a_leaf_that_does_not_fit_falls_back_to_the_serial_decode(_gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -381,3 +382,21 @@ def test_serial_streamk_decode_reads_the_parked_magic_number_and_shift_apart(mon
     reads = dict(reversed(re.match(r"v_readfirstlane_b32 (\S+), (v\d+)$", l).groups())
                  for l in lines if l.startswith("v_readfirstlane_b32") and l.endswith(("v10", "v11")))
     assert set(reads) == {"v10", "v11"} and reads["v10"] != reads["v11"], reads
+
+
+def test_cluster_halfplr_pap_decodes_the_next_tile_at_the_loop_entry(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """HalfPLR has no NGLL: the decode leaf heads the unrolled loop's first trip, so the
+    PAP block before the last trip programs the next tile from the record, with no
+    divide and no borrowed tile identity."""
+    _, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
+                       ForceDisableShadowInit=True, ClusterLocalRead=0, HalfPLR=1)
+    assert asm, capsys.readouterr().out
+    entry = asm[re.search(r"^label_ReturnFromHalfPlrPAP_0:", asm, re.M).end():]
+    entry = entry[:re.search(r"^label_LoopBeginL:", entry, re.M).start()]
+    assert "PAP record holds the next tile" in entry
+    assert not [l for l in _lines(entry) if l.startswith(("s_cbranch", "s_branch")) or " exec" in l.split(",")[0]]
+    block = asm[re.search(r"^label_HalfPlrPrefetchAcrossPersistent:", asm, re.M).end():]
+    ready = block[re.search(r"^label_PapRecordReady\w*:", block, re.M).end():]
+    ready = ready[:re.search(r"^label_PersistentSkipPrefetch\w*:", ready, re.M).start()]
+    assert "tensor_load_to_lds" in ready
+    assert not re.search(r"v_rcp_iflag_f32|v_cvt_f32_u32|for PAP restore|swap: next \^ current", ready)

@@ -106,17 +106,24 @@ class PersistentKernelState:
                     and kernel["enableTDMA"] and kernel["enableTDMB"])
 
     def papNgllDecodeUnsupportedReason(self, kernel):
-        """Why the next tile cannot be decoded in the no-global-load loop, or None.
+        """Why the next tile cannot be decoded ahead of the PAP issue, or None.
 
         Each reason keeps the serial decode at the PAP issue (still once, through
-        the record); None selects the NGLL decode leaf and the record-driven issue.
+        the record); None selects the decode leaf and the record-driven issue. The
+        leaf heads the first NGLL sub-iteration, or with HalfPLR, which has no NGLL,
+        the unrolled loop's first trip (halfPlrPapDecodeLeaf).
         """
         if not self.papRecordNames(kernel):
             return "no next-tile record (PAP off, a queue assignment, buffer-load PAP or no SGPRs)"
-        # HalfPLR and ReuseAcrossPersistent force SuppressNoLoadLoop: their PAP
-        # issues outside the no-load loop.
-        if kernel["PrefetchGlobalRead"] != 2 or kernel["SuppressNoLoadLoop"]:
-            return "no no-global-load loop to hide the decode in"
+        # HalfPLR and ReuseAcrossPersistent force SuppressNoLoadLoop. These HalfPLR main
+        # loops have no PAP block, so no loop entry for the leaf: subtile, custom schedule, RAP.
+        if kernel["HalfPLR"]:
+            hasLeafSite = not (kernel.get("UseSubtileImpl") or kernel["UseCustomMainLoopSchedule"]
+                               or kernel["ReuseAcrossPersistent"])
+        else:
+            hasLeafSite = kernel["PrefetchGlobalRead"] == 2 and not kernel["SuppressNoLoadLoop"]
+        if not hasLeafSite:
+            return "no no-global-load loop or HalfPLR loop entry to hide the decode in"
         if isStreamKSpatialCluster(kernel):
             return "the StreamK cluster tile mapping is not branch-free"
         if kernel["SpaceFillingAlgo"]:
@@ -335,6 +342,28 @@ class PersistentKernelState:
           labelName=self.halfPlrPrefetchAcrossPersistentEntryLabel(loopCopy).getLabelName(),
           comment="short branch to out-of-line PAP entry when LoopCounter == 1"))
       module.add(self.halfPlrPrefetchAcrossPersistentReturnLabel(loopCopy))
+      return module
+
+    def halfPlrPapDecodeLeaf(self, kernel):
+      """The decode leaf at the HalfPLR unrolled-loop entry, once per tile.
+
+      The PAP block before the last trip then reads the record instead of decoding
+      between two trips. A one-trip tile enters that block ahead of the leaf and
+      decodes there, serially; the leaf then decodes the same tile into the record
+      again and sets the ready bit, which the next head clears with the primed
+      state. The second decode is redundant, not wrong. The leaf stays after the
+      return label: moving it ahead of the branch would change every HalfPLR PAP
+      kernel to save one decode on one-trip tiles only.
+      (The backend keeps the leaf out of the first trip's WMMAs: the InitCIterWmma
+      peel starts its own block.)
+      """
+      module = Module("halfPlrPapDecodeLeaf")
+      if not kernel["HalfPLR"] or self.papNgllDecodeUnsupportedReason(kernel) is not None:
+        return module
+      leaf = self.papDecodeLeafIfItFits(kernel)
+      if leaf is not None:
+        self.states.papDecodeLeafEmitted = True
+        module.add(leaf)
       return module
 
     def emitHalfPlrPrefetchAcrossPersistentBlock(

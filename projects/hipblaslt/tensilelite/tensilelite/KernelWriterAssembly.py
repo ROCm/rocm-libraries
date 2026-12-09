@@ -11356,6 +11356,9 @@ class KernelWriterAssembly(KernelWriter):
       if loopIdx == self.states.unrollIdx:
         module.add(self.callHalfPlrPrefetchAcrossPersistent(
             kernel, 0))
+        # After the return label: a one-trip tile has already decoded serially in
+        # the PAP block, and decodes again here (see halfPlrPapDecodeLeaf).
+        module.add(self.halfPlrPapDecodeLeaf(kernel))
 
       if kernel["ExpertSchedulingMode"] > 0:
         enableESMInstr = SSetRegIMM32B32(dst=HWRegContainer(reg="26", value=[0,2]), src=int(kernel["ExpertSchedulingMode"]), comment="enable expert scheduling mode")
