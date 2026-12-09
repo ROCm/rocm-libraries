@@ -137,6 +137,22 @@ def test_calculate_magic_numbers_u31_matches_floor_division(divisor):
         )
 
 
+@pytest.mark.parametrize("divisor", [d for d in U31_DIVISORS if d > 1])
+def test_calculate_magic_numbers_u31_pair_is_in_range(divisor):
+    multiplier, shift = calculate_magic_numbers_u31(divisor)
+    assert 0 < multiplier < (1 << 32)
+    assert 0 <= shift <= 31
+
+
+def test_u31_without_one_returns_zero_for_a_divisor_of_one():
+    """``one=False`` drops the multiplier == 0 select, so divisor 1 yields 0 (the documented
+    caller contract); divisors >= 2 are unaffected."""
+    multiplier, shift = calculate_magic_numbers_u31(1)
+    assert ((((1 << 31) - 1) * multiplier) >> 32) >> shift == 0
+    multiplier, shift = calculate_magic_numbers_u31(7)
+    assert ((((1 << 31) - 1) * multiplier) >> 32) >> shift == ((1 << 31) - 1) // 7
+
+
 def test_calculate_magic_numbers_u31_rejects_a_divisor_below_one():
     with pytest.raises(ValueError):
         calculate_magic_numbers_u31(0)

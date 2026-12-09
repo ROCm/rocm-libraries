@@ -122,6 +122,10 @@ def calculate_magic_numbers_u31(divisor: int) -> Tuple[int, int]:
             break
         e = m * divisor - (1 << s)
         if e * ((1 << 31) - 1) < (1 << s):
+            if not (0 < m < (1 << 32) and 0 <= s - 32 <= 31):
+                raise ValueError(
+                    f"magic pair ({m}, {s - 32}) for divisor {divisor} out of range"
+                )
             return m, s - 32
     raise ValueError(f"no 32-bit magic for divisor {divisor}")
 
@@ -138,6 +142,9 @@ def do_magic_division_u31_dynamic(
     :func:`calculate_magic_numbers_u31`: ``umul_hi(dividend, multiplier) >> shift``, then,
     with ``one``, ``dividend`` itself where ``multiplier == 0`` (a divisor of 1). Without
     ``one`` the caller guarantees ``divisor >= 2`` (or ``dividend == 0`` where it is 1).
+    The pair must come from :func:`calculate_magic_numbers_u31` (the only encoder; it keeps
+    ``0 <= shift <= 31``, as ``lshr`` by 32 or more is poison) and ``dividend`` must be below
+    ``2**31``; neither is checkable at emit time since the pair is a runtime value.
     """
     q = b.lshr(b.umul_hi_i32(dividend, multiplier), shift)
     if not one:
