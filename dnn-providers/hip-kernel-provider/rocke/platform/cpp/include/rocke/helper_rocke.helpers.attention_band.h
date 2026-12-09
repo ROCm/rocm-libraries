@@ -15,6 +15,9 @@
  *   * RowBand           -> rocke_row_band_t
  *   * BandEmitter       -> rocke_band_emitter_t and rocke_band_*
  *   * I32_FAR           -> ROCKE_ATTN_I32_FAR
+ *   * TiledBand         -> rocke_tiled_band_t and rocke_tiled_band_*
+ *   * diagonal_offset   -> rocke_attn_diagonal_offset
+ *   * window_to_left_bound -> rocke_attn_window_to_left_bound
  *
  * Python takes "int or i32 Value" in several places; the C port spells that as
  * rocke_int_or_value_t. A field Python holds as None is an unset
@@ -140,6 +143,164 @@ rocke_status_t rocke_band_k_tile_range(rocke_band_emitter_t* self,
                                        rocke_value_t** out_stop);
 /* k_tile_count_ceil(block_k). */
 rocke_value_t* rocke_band_k_tile_count_ceil(rocke_band_emitter_t* self, int block_k);
+
+/* ---- forward shells ----------------------------------------------------- */
+
+/* window_to_left_bound(W): W keys (diagonal included) is left = W - 1; W <= 0
+ * is -1 (unbounded). */
+int rocke_attn_window_to_left_bound(int window);
+
+/* diagonal_offset(b, causal_top_left, kv_len, q_len): const 0 (top-left) or
+ * kv_len - q_len (bottom-right). */
+rocke_value_t* rocke_attn_diagonal_offset(rocke_ir_builder_t* b,
+                                          bool causal_top_left,
+                                          rocke_value_t* kv_len,
+                                          rocke_value_t* q_len);
+
+/* TiledBand (frozen dataclass). window NULL: built without a window. Emits
+ * nothing at construction. */
+typedef struct rocke_tiled_band
+{
+    rocke_ir_builder_t* b;
+    int right_bound; /* 0 causal, R > 0 lookahead, -1 unbounded */
+    rocke_value_t* window; /* runtime sliding_window (W keys), or NULL */
+} rocke_tiled_band_t;
+
+/* __post_init__: right_bound below -1 is a ValueError (status, recorded on b). */
+rocke_status_t rocke_tiled_band_init(rocke_tiled_band_t* self,
+                                     rocke_ir_builder_t* b,
+                                     int right_bound,
+                                     rocke_value_t* window);
+
+/* causal_limit: context_len + qpos (the row's diagonal key). */
+rocke_value_t* rocke_tiled_band_causal_limit(const rocke_tiled_band_t* self,
+                                             rocke_value_t* context_len,
+                                             rocke_value_t* qpos);
+rocke_value_t* rocke_tiled_band_upper_lim(const rocke_tiled_band_t* self,
+                                          rocke_value_t* causal_lim);
+rocke_value_t* rocke_tiled_band_last_key(const rocke_tiled_band_t* self,
+                                         rocke_value_t* context_len,
+                                         rocke_value_t* qpos,
+                                         rocke_value_t* seq_len);
+rocke_value_t* rocke_tiled_band_valid_tail(const rocke_tiled_band_t* self,
+                                           rocke_value_t* causal_lim,
+                                           rocke_value_t* prefix_tail);
+/* NULL when the right side is unbounded. */
+rocke_value_t* rocke_tiled_band_upper_ok(const rocke_tiled_band_t* self,
+                                         rocke_value_t* col_abs,
+                                         rocke_value_t* causal_lim);
+/* upper_ok may be NULL. */
+rocke_value_t* rocke_tiled_band_row_mask(const rocke_tiled_band_t* self,
+                                         rocke_value_t* row_ok,
+                                         rocke_value_t* upper_ok,
+                                         rocke_value_t* in_prefix);
+/* NULL without a window. */
+rocke_value_t* rocke_tiled_band_window_ok(const rocke_tiled_band_t* self,
+                                          rocke_value_t* causal_lim,
+                                          rocke_value_t* col_abs);
+rocke_value_t* rocke_tiled_band_cell_mask(const rocke_tiled_band_t* self,
+                                          rocke_value_t* row_ok,
+                                          rocke_value_t* col_abs,
+                                          rocke_value_t* causal_lim,
+                                          rocke_value_t* prefix_len);
+rocke_value_t* rocke_tiled_band_max_prefix_len(const rocke_tiled_band_t* self,
+                                               rocke_value_t* context_len,
+                                               rocke_value_t* qb_start_pos,
+                                               int last_row,
+                                               rocke_value_t* seq_len);
+/* prefix_tiles: ceil(prefix_len / block_k). */
+rocke_value_t* rocke_tiled_band_prefix_tiles(const rocke_tiled_band_t* self,
+                                             rocke_value_t* prefix_len,
+                                             int block_k);
+/* k_tile_range -> (prefix_len, num_tiles, tile_start, tile_end). */
+void rocke_tiled_band_k_tile_range(const rocke_tiled_band_t* self,
+                                   rocke_value_t* context_len,
+                                   rocke_value_t* qb_start_pos,
+                                   int last_row,
+                                   rocke_value_t* q_len,
+                                   rocke_value_t* seq_len,
+                                   int block_k,
+                                   rocke_value_t** out_prefix_len,
+                                   rocke_value_t** out_num_tiles,
+                                   rocke_value_t** out_tile_start,
+                                   rocke_value_t** out_tile_end);
+/* unmasked_tile_split: NULL (ValueError recorded on b) with a window. */
+rocke_value_t* rocke_tiled_band_unmasked_tile_split(const rocke_tiled_band_t* self,
+                                                    rocke_value_t* context_len,
+                                                    rocke_value_t* qb_start_pos,
+                                                    rocke_value_t* prefix_len,
+                                                    int block_k,
+                                                    rocke_value_t* tile_start,
+                                                    rocke_value_t* tile_end);
+
+/* diagonal_tile_split (conservative unmasked split): NULL (ValueError recorded
+ * on b) with a window. */
+rocke_value_t* rocke_tiled_band_diagonal_tile_split(const rocke_tiled_band_t* self,
+                                                    rocke_value_t* context_len,
+                                                    rocke_value_t* qb_start_pos,
+                                                    rocke_value_t* prefix_len,
+                                                    int block_k,
+                                                    rocke_value_t* tile_start,
+                                                    rocke_value_t* tile_end,
+                                                    bool top_left);
+/* Whole-block bodies (the gfx942 4-warp GQA kernels). */
+/* cell_dropped: the negated keep of one score. */
+rocke_value_t* rocke_tiled_band_cell_dropped(const rocke_tiled_band_t* self,
+                                             rocke_value_t* key,
+                                             rocke_value_t* diag,
+                                             rocke_value_t* seq_len);
+/* keyless_row: NULL (ValueError recorded on b) when right_bound < 0. */
+rocke_value_t* rocke_tiled_band_keyless_row(const rocke_tiled_band_t* self,
+                                            rocke_value_t* context_len,
+                                            rocke_value_t* qpos,
+                                            rocke_value_t* seq_len,
+                                            bool top_left);
+rocke_value_t* rocke_tiled_band_diagonal_tile_end(const rocke_tiled_band_t* self,
+                                                  rocke_value_t* context_len,
+                                                  rocke_value_t* qbase,
+                                                  int rows,
+                                                  rocke_value_t* seq_len,
+                                                  int block_k);
+rocke_value_t* rocke_tiled_band_window_tile_start(const rocke_tiled_band_t* self,
+                                                  rocke_value_t* context_len,
+                                                  rocke_value_t* qbase,
+                                                  int block_k);
+/* interior_tile_range -> (a, c); ROCKE_ERR_VALUE (recorded on b) when
+ * right_bound < 0. */
+rocke_status_t rocke_tiled_band_interior_tile_range(const rocke_tiled_band_t* self,
+                                                    rocke_value_t* context_len,
+                                                    rocke_value_t* qbase,
+                                                    int rows,
+                                                    rocke_value_t* seq_len,
+                                                    int block_k,
+                                                    rocke_value_t* tile_start,
+                                                    rocke_value_t* tile_end,
+                                                    rocke_value_t** out_a,
+                                                    rocke_value_t** out_c);
+
+/* DenseBand (frozen dataclass): the build-time band of a dense body. Only the
+ * keyless-row predicate has a C caller (the dense LSE store); the rest of the
+ * class is Python-only, like the dense bodies. */
+typedef struct rocke_dense_band
+{
+    rocke_ir_builder_t* b;
+    bool causal;
+    int right_bound; /* >= 0, causal only */
+    int window; /* W keys, 0 = none */
+} rocke_dense_band_t;
+
+/* __post_init__: right_bound < 0, right_bound > 0 without causal and window < 0
+ * are ValueErrors (status, recorded on b). */
+rocke_status_t rocke_dense_band_init(
+    rocke_dense_band_t* self, rocke_ir_builder_t* b, bool causal, int right_bound, int window);
+
+/* row_has_key(query_row, kv_length, *, diagonal): i1, the row's kept range
+ * [max(0, q - (W - 1)), min(kv_length - 1, q + right_bound)] is non-empty;
+ * diagonal / right_bound / window 0 skip their ops. */
+rocke_value_t* rocke_dense_band_row_has_key(const rocke_dense_band_t* self,
+                                            rocke_value_t* query_row,
+                                            rocke_value_t* kv_length,
+                                            int diagonal);
 
 #ifdef __cplusplus
 }
