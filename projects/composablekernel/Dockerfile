@@ -52,7 +52,16 @@ RUN if [ "$compiler_version" = "therock" ]; then \
     fi
     
 # Install SCCACHE
-ENV SCCACHE_VERSION="0.14.0"
+# 0.18.0 is the floor: before it, SCCACHE_BASEDIRS stripped base directories from the
+# preprocessed source only, not from the compiler arguments (mozilla/sccache#2840).
+# CK puts absolute -I paths on every command line, so on 0.14.0 basedirs changed nothing
+# and every workspace path produced a distinct cache key. See AGSCIN-950.
+#
+# 0.21.0 rather than the floor, because it also reads SCCACHE_BASEDIRS from each
+# compile's environment instead of only from the server's (mozilla/sccache#3065).
+# CK starts the sccache server in one sh step and builds in another, so on older
+# versions an export that lands after startup is silently ignored.
+ENV SCCACHE_VERSION="0.21.0"
 ENV SCCACHE_INSTALL_LOCATION=/usr/local/.cargo/bin
 ENV PATH=$PATH:${SCCACHE_INSTALL_LOCATION}
 RUN set -x && \

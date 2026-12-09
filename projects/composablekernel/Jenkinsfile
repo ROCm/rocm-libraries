@@ -330,6 +330,10 @@ pipeline {
             name: 'USE_CURRENT_BRANCH_FOR_CK_GROOVY',
             defaultValue: false,
             description: 'Load ck.groovy from the current branch instead of develop. Enable when testing pipeline changes (default: OFF).')
+        string(
+            name: 'SCCACHE_REDIS_OVERRIDE',
+            defaultValue: '',
+            description: 'Point sccache at a different Redis instance, as host:port. Leave blank (default) to use the CK_SCCACHE global. Set this to exercise a scratch instance without touching the cache every other CK build shares.')
     }
     environment{
         dbuser = "${dbuser}"

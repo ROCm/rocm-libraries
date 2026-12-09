@@ -396,6 +396,17 @@ def getDockerImageName(){
     return img
 }
 
+// Redis endpoint sccache reads and writes, as host:port.
+//
+// Normally the CK_SCCACHE global, which every CK build shares. SCCACHE_REDIS_OVERRIDE
+// lets one branch aim at a scratch instance instead, so a cache-key experiment cannot
+// pollute or evict from the shared cache. Returns null when the parameter is absent,
+// which is the case on the first run of a branch, before Jenkins has learned its
+// parameters; the Elvis then falls back to the global.
+def sccache_redis_endpoint() {
+    return (params.SCCACHE_REDIS_OVERRIDE ?: "${env.CK_SCCACHE}")
+}
+
 def check_host() {
     if ("${env.CK_SCCACHE}" != "null"){
         def SCCACHE_SERVER="${env.CK_SCCACHE.split(':')[0]}"
@@ -823,8 +834,14 @@ def cmake_build(Map conf=[:]){
             export COMPILERS_HASH_DIR=/tmp/.sccache
             export SCCACHE_BIN=/usr/local/.cargo/bin/sccache
             export SCCACHE_EXTRAFILES=/tmp/.sccache/rocm_compilers_hash_file
-            export SCCACHE_REDIS="redis://${env.CK_SCCACHE}"
-            echo "connect = ${env.CK_SCCACHE}" >> ../script/redis-cli.conf
+            export SCCACHE_REDIS="redis://${sccache_redis_endpoint()}"
+            echo "connect = ${sccache_redis_endpoint()}" >> ../script/redis-cli.conf
+            # Strip the workspace prefix out of the cache key. Cloud agents get a unique
+            # root per provisioning (/var/jenkins/agents/<id>/workspace/...), which the
+            # absolute -I paths carry into every key, so without this a cloud agent can
+            # never reuse another agent's entries. Read by the sccache *server* when it
+            # starts, so it has to be exported before sccache_wrapper.sh runs below.
+            export SCCACHE_BASEDIRS="${env.WORKSPACE}"
             export SCCACHE_C_CUSTOM_CACHE_BUSTER="${invocation_tag}"
             echo \$SCCACHE_C_CUSTOM_CACHE_BUSTER
             stunnel ../script/redis-cli.conf
@@ -905,6 +922,9 @@ def cmake_build(Map conf=[:]){
             sh """
                 chmod +x ../script/monitor_sccache_during_build.sh
                 mkdir -p logs
+                # Without this the monitor falls back to CK_SCCACHE and would report on
+                # the shared cache while the build is actually using the override.
+                export SCCACHE_REDIS="redis://${sccache_redis_endpoint()}"
                 export SCCACHE_C_CUSTOM_CACHE_BUSTER="${invocation_tag}"
                 ../script/monitor_sccache_during_build.sh build_monitor &
                 MONITOR_PID=\$!
