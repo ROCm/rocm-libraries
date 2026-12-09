@@ -56,7 +56,6 @@ set(hipsolverDn_test_source
   gesvd_gtest.cpp
   gesvda_gtest.cpp
   gesvdj_gtest.cpp
-  gesvdj_convergence_gtest.cpp
   larft_gtest.cpp
   potrf_gtest.cpp
   potri_gtest.cpp

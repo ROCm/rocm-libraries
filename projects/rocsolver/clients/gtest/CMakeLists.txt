@@ -64,6 +64,7 @@ set(roclapack_test_source
   lapack/gesdd_gtest.cpp
   lapack/gesvdj_gtest.cpp
   lapack/gesvdx_gtest.cpp
+  lapack/gesvdj_notransv_info_gtest.cpp
   # symmetric eigensolvers
   lapack/syev_heev_gtest.cpp
   lapack/syevd_heevd_gtest.cpp
