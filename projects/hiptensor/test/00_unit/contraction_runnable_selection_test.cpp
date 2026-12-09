@@ -220,6 +220,20 @@ namespace
     // E[n] = A[k] * B[n,k]: no mode of A in the output.
     ContractionProblem const problemWithoutM
         = {{4}, {1}, {'k'}, {4, 4}, {1, 4}, {'n', 'k'}, {}, {}, {}, {4}, {1}, {'n'}, {}};
+    // E[m,n,x] = A[m,k] * B[n,k]: the output mode x is carried by neither input.
+    ContractionProblem const problemWithOutputModeOfNoInput = {{4, 4},
+                                                               {1, 4},
+                                                               {'m', 'k'},
+                                                               {4, 4},
+                                                               {1, 4},
+                                                               {'n', 'k'},
+                                                               {},
+                                                               {},
+                                                               {},
+                                                               {4, 4, 2},
+                                                               {1, 4, 16},
+                                                               {'m', 'n', 'x'},
+                                                               {}};
     // E[m] = A[m,k] * B[k]: no mode of B alone in the output.
     ContractionProblem const problemWithoutN
         = {{4, 4}, {1, 4}, {'m', 'k'}, {4}, {1}, {'k'}, {}, {}, {}, {4}, {1}, {'m'}, {}};
@@ -369,6 +383,16 @@ TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithoutModeMOrN)
 
 // The kernels address at most six modes in each of the M, N and K groups; their arguments are
 // not built for a problem with more.
+// An output mode that neither input carries is in no group of the kernels; their arguments are
+// not built for such a problem.
+TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithAnOutputModeOfNoInput)
+{
+    MockSolution solution(0, 0);
+    EXPECT_FALSE(
+        hiptensor::runnableWorkspaceSize(solution, problemWithOutputModeOfNoInput).has_value());
+    EXPECT_EQ(solution.calls, 0);
+}
+
 TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithMoreThanSixModesInAGroup)
 {
     MockSolution solution(0, 0);
@@ -545,7 +569,7 @@ namespace
                                                  d.modes.data(),
                                                  HIPTENSOR_COMPUTE_DESC_32F);
         api.keep(op);
-        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "This contraction is not supported on this device";
         }
@@ -659,7 +683,7 @@ namespace
                                                         e.modes.data(),
                                                         HIPTENSOR_COMPUTE_DESC_32F);
         api.keep(op);
-        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "This contraction is not supported on this device";
         }
@@ -737,7 +761,7 @@ namespace
                                                  d.modes.data(),
                                                  HIPTENSOR_COMPUTE_DESC_32F);
         api.keep(op);
-        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "This contraction is not supported on this device";
         }
@@ -812,7 +836,7 @@ namespace
                                                         e.modes.data(),
                                                         HIPTENSOR_COMPUTE_DESC_32F);
         api.keep(op);
-        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "This contraction is not supported on this device";
         }
